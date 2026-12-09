@@ -301,7 +301,7 @@ runs. Tools:
 | `flui_wait` | Hold out until an element appears, goes or matches, the window settles or frames present (`timeout_ms`). |
 | `flui_motion` | Read, pause or step the animation clock. |
 | `window_log` | Read a window's log, the failures it contained (`window.log`): panics in a view's lifecycle hook or a callback, frames dropped by a panic or a layout or paint error, each with its `kind`, `message`, `site` and element `path`; `since` reads only what is new, `max_entries` bounds the answer. |
-| `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, and `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`. |
+| `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`, and `fallback` when the run replaced the process because the app did not apply the build (`no_outcome`, `unapplied`, `restart_failed`, `agent_gone`, `unknown_outcome`). |
 
 `flui_reload` is answered by the `flui run --agent` that started the app, not
 by the app: a run that rebuilds on each save serves it at a run endpoint of its

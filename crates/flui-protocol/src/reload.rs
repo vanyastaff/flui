@@ -128,6 +128,14 @@ pub struct ReloadReport {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub reason: Option<ReloadReason>,
+    /// Why the tool replaced the application's process after handing it a build to apply in
+    /// that process; absent when the reload applied the build as it was handed, and from a tool
+    /// older than protocol 0.42.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub fallback: Option<ProcessFallback>,
 }
 
 impl ReloadReport {
@@ -138,6 +146,7 @@ impl ReloadReport {
             outcome,
             elapsed_ms,
             reason: None,
+            fallback: None,
         }
     }
 
@@ -147,6 +156,57 @@ impl ReloadReport {
         self.reason = Some(reason);
         self
     }
+
+    /// The report with the reason the tool replaced the process instead of applying the build
+    /// in it.
+    #[must_use]
+    pub fn fallback(mut self, fallback: ProcessFallback) -> Self {
+        self.fallback = Some(fallback);
+        self
+    }
+}
+
+/// Why the tool replaced the application's process after it handed the running application a
+/// build to apply in its process (ADR-0393 §5): the application did not apply it there.
+///
+/// `{"kind": "no_outcome", "waited_ms": 10000}`, `{"kind": "restart_failed", "reason": {"kind":
+/// "entry_panicked"}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum ProcessFallback {
+    /// The application reported no outcome for the build within `waited_ms`.
+    NoOutcome {
+        /// How long the tool waited for the outcome.
+        waited_ms: u64,
+    },
+    /// The application restarted in its process, but left these settings as the process started
+    /// with them; a new process applies them.
+    Unapplied {
+        /// The settings the restart left.
+        settings: Vec<UnappliedSetting>,
+    },
+    /// The application could not restart in its process.
+    RestartFailed {
+        /// Why the restart composed no application.
+        reason: RestartFailureKind,
+    },
+    /// The connection to the application's agent ended before the application reported an
+    /// outcome.
+    AgentGone {
+        /// How the connection ended, as the tool saw it.
+        message: String,
+    },
+    /// The application reported an outcome the tool does not know.
+    UnknownOutcome,
+    /// A cause a newer schema added.
+    #[cfg_attr(feature = "serde", serde(other))]
+    Unknown,
 }
 
 /// What a reload came to.

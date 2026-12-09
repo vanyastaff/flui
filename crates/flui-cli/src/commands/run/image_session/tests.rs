@@ -713,3 +713,68 @@ fn a_desktop_builds_images_unless_the_run_turns_them_off() {
         super::IMAGES_VARIABLE
     );
 }
+
+/// Each cause the run restarts the process for, after it handed the running application an image
+/// it did not apply, reaches the report with the edit's reason, and the restart runs once; an
+/// image the application applied runs no restart and names no cause.
+#[test]
+fn the_cause_of_a_fallback_restart_reaches_the_report() {
+    use flui_protocol::reload::{
+        ProcessFallback, ReloadReason, RestartFailureKind, UnappliedSetting, ViewsBehind,
+    };
+
+    use crate::agent::reload_outcome::Settled;
+    use crate::commands::run::{Cause, report_reload};
+
+    let edit = ReloadReason::Bodies {
+        file: "src/lib.rs".to_owned(),
+    };
+    for fallback in [
+        ProcessFallback::NoOutcome { waited_ms: 10_000 },
+        ProcessFallback::Unapplied {
+            settings: vec![UnappliedSetting::Executors],
+        },
+        ProcessFallback::RestartFailed {
+            reason: RestartFailureKind::EntryPanicked,
+        },
+        ProcessFallback::AgentGone {
+            message: "the app exited".to_owned(),
+        },
+        ProcessFallback::UnknownOutcome,
+    ] {
+        let mut restarts = Vec::new();
+        let reload = super::settled_reload(
+            Settled::RestartProcess(fallback.clone()),
+            Vec::new(),
+            Some(edit.clone()),
+            |why| {
+                restarts.push(why.clone());
+                Ok(())
+            },
+        )
+        .expect("the restart succeeds");
+        assert_eq!(
+            restarts,
+            std::slice::from_ref(&fallback),
+            "the restart runs once"
+        );
+        let report = report_reload(reload, &Cause::Requested, std::time::Instant::now());
+        assert_eq!(
+            report.outcome,
+            Reloaded::applied(ReloadTier::ProcessRestart)
+        );
+        assert_eq!(report.reason, Some(edit.clone()), "the edit's reason stays");
+        assert_eq!(report.fallback, Some(fallback));
+    }
+
+    let applied = super::settled_reload(
+        Settled::Applied(Reloaded::reassembled(ViewsBehind::new())),
+        Vec::new(),
+        Some(edit),
+        |_| panic!("an applied image restarts nothing"),
+    )
+    .expect("an applied image reports");
+    let report = report_reload(applied, &Cause::Requested, std::time::Instant::now());
+    assert_eq!(report.outcome, Reloaded::reassembled(ViewsBehind::new()));
+    assert_eq!(report.fallback, None);
+}

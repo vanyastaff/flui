@@ -35,7 +35,7 @@ use crate::watch::SourceWatcher;
 use console::style;
 use flui_protocol::build::Diagnostics;
 use flui_protocol::reload::{
-    KeptBody, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
+    KeptBody, ProcessFallback, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
 };
 use std::io::BufRead;
 use std::num::NonZeroU64;
@@ -921,6 +921,9 @@ struct Reload {
     /// Why the strategy placed the edit where it did; `None` for a strategy that places no
     /// edit, whose reason is what started the reload (`Cause::reason`).
     placed: Option<ReloadReason>,
+    /// Why the strategy replaced the process after it handed the running app a build to apply in
+    /// that process; `None` when it did not.
+    fallback: Option<ProcessFallback>,
 }
 
 impl From<Reloaded> for Reload {
@@ -929,6 +932,7 @@ impl From<Reloaded> for Reload {
         Self {
             outcome,
             placed: None,
+            fallback: None,
         }
     }
 }
@@ -939,7 +943,15 @@ impl Reload {
         Self {
             outcome,
             placed: reason,
+            fallback: None,
         }
+    }
+
+    /// The reload, which replaced the process because the running app did not apply the build
+    /// it was handed: `fallback` says why.
+    fn fell_back(mut self, fallback: ProcessFallback) -> Self {
+        self.fallback = Some(fallback);
+        self
     }
 }
 
@@ -1178,7 +1190,10 @@ fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadR
     {
         let _ = ui::warning(warning);
     }
-    let report = ReloadReport::new(reload.outcome, elapsed_ms).reason(reason);
+    let mut report = ReloadReport::new(reload.outcome, elapsed_ms).reason(reason);
+    if let Some(fallback) = reload.fallback {
+        report = report.fallback(fallback);
+    }
     ui::emit("run.reload", &report);
     report
 }
@@ -2323,7 +2338,9 @@ impl Outcomes {
     /// went) restarts the process.
     fn settle(&mut self, version: placement::Version) -> Settled {
         let Self::Watching(watch) = self else {
-            return Settled::RestartProcess("the app's outcomes are not watched".to_owned());
+            return Settled::RestartProcess(ProcessFallback::AgentGone {
+                message: "the app's outcomes are not watched".to_owned(),
+            });
         };
         let revision =
             NonZeroU64::new(version.revision).expect("BUG: the placer mints revisions from 1");
@@ -2331,7 +2348,7 @@ impl Outcomes {
             Ok(answer) => Settled::of(answer.as_ref()),
             Err(why) => {
                 *self = Self::Unavailable;
-                Settled::RestartProcess(format!("its agent's connection ended ({why})"))
+                Settled::RestartProcess(ProcessFallback::AgentGone { message: why })
             }
         }
     }

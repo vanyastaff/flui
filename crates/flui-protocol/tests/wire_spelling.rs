@@ -640,6 +640,72 @@ fn a_reload_report_spells_its_reason_and_reads_a_newer_one() {
     }
 }
 
+/// A report of a build the application did not apply in its process names why the tool replaced
+/// the process by `kind`, leaves the cause out when there is none, and reads a cause a newer
+/// schema added as `Unknown`, keeping the rest of the report.
+#[test]
+fn a_reload_report_names_why_it_replaced_the_process() {
+    use flui_protocol::reload::{
+        ProcessFallback, ReloadReport, ReloadTier, Reloaded, RestartFailureKind, UnappliedSetting,
+    };
+
+    let report = round_trips::<ReloadReport>(json!({
+        "outcome": { "applied": { "tier": "process_restart" } },
+        "elapsed_ms": 10_400,
+        "fallback": { "kind": "no_outcome", "waited_ms": 10_000 }
+    }));
+    assert_eq!(
+        report,
+        ReloadReport::new(Reloaded::applied(ReloadTier::ProcessRestart), 10_400)
+            .fallback(ProcessFallback::NoOutcome { waited_ms: 10_000 })
+    );
+    for (fallback, spelled) in [
+        (
+            ProcessFallback::Unapplied {
+                settings: vec![UnappliedSetting::Executors],
+            },
+            json!({ "kind": "unapplied", "settings": ["executors"] }),
+        ),
+        (
+            ProcessFallback::RestartFailed {
+                reason: RestartFailureKind::Launch {
+                    message: "no window".to_owned(),
+                },
+            },
+            json!({ "kind": "restart_failed", "reason": { "kind": "launch", "message": "no window" } }),
+        ),
+        (
+            ProcessFallback::UnknownOutcome,
+            json!({ "kind": "unknown_outcome" }),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(&fallback).expect("a fallback serializes"),
+            spelled
+        );
+        assert_eq!(
+            serde_json::from_value::<ProcessFallback>(spelled).expect("a fallback reads"),
+            fallback
+        );
+    }
+    let applied = round_trips::<ReloadReport>(json!({
+        "outcome": { "applied": { "tier": "reassemble" } },
+        "elapsed_ms": 800
+    }));
+    assert_eq!(
+        applied.fallback, None,
+        "a build applied in its process names none"
+    );
+    let newer: ReloadReport = serde_json::from_value(json!({
+        "outcome": { "applied": { "tier": "process_restart" } },
+        "elapsed_ms": 3,
+        "fallback": { "kind": "a_later_cause", "detail": 1 }
+    }))
+    .expect("a newer cause reads");
+    assert_eq!(newer.fallback, Some(ProcessFallback::Unknown));
+    assert_eq!(newer.outcome, Reloaded::applied(ReloadTier::ProcessRestart));
+}
+
 /// What the process did with a build is the `reload` event: it names the version and the outcome
 /// by `kind`, no window, leaves out an empty list of settings a restart left unapplied, and reads
 /// an outcome a newer schema added as `Unknown`, keeping the version.
