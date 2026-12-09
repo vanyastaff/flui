@@ -1,8 +1,8 @@
 //! PipelineOwner manages the rendering pipeline.
 //!
 //! The four pipeline phases own their work as `run_*` methods on the
-//! phase-specific impls. Calling `run_paint` on `<Idle>` is a compile error --
-//! see the `compile_fail` doctest at the end of `pipeline/phase.rs`.
+//! phase-specific impls. Calling `run_paint` on `<Idle>` is a compile error:
+//! `tests/compile_fail/paint_from_idle.rs` pins the diagnostic.
 
 mod subtree_arena;
 

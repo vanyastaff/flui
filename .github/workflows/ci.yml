@@ -350,12 +350,16 @@ jobs:
       # line: the macOS window extension, which Linux does not compile, and
       # flui-hot-reload's scene borrows, whose dev-dependencies would make a
       # trybuild project the heaviest nested build.
+      # A block under `cfg_attr(not(feature = "…"), doc = "```compile_fail…")`
+      # is a feature's twin: the same block compiles with the feature on.
       - name: No compile_fail doctest outside the twins
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           twins='crates/flui-native/src/window/apple/macos/ext.rs packages/flui-hot-reload/src/host.rs'
-          found=$(git grep -n -E '^\s*//[/!]\s*```compile_fail' -- '*.rs' ':!**/tests/**' | grep -v -F -f <(tr ' ' '\n' <<< "$twins" | sed 's/$/:/') || true)
+          found=$(git grep -n -E '^\s*//[/!]\s*```compile_fail|doc = "```compile_fail' -- '*.rs' ':!**/tests/**' \
+            | grep -v -E 'cfg_attr\(not\(feature = "[^"]+"\), doc = "```compile_fail' \
+            | grep -v -F -f <(tr ' ' '\n' <<< "$twins" | sed 's/$/:/') || true)
           if [ -n "$found" ]; then
             echo "::error::a compile_fail doctest passes on any error; make it a trybuild case (docs/testing.md, Test Conventions)"
             echo "$found"
