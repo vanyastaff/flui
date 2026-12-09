@@ -21,7 +21,7 @@
   session), [ADR-0069](ADR-0069-a-keydown-produces-one-semantic-event.md) (one text-editing
   authority; the input method is a route), [ADR-0078](ADR-0078-rules-live-in-types-and-lints.md)
   (capability acquisition), [ADR-0082](ADR-0082-platform-api-contract-crate.md) (the trait moves
-  to `flui-platform`), [ADR-0092](ADR-0092-per-realm-text-over-parley.md) (the layout that
+  to `flui-platform`), [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) (the layout that
   answers geometry queries)
 - **Refs:** decision D10 and owner decision 8 in the [decision index](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/design/decisions.md);
   panel record in
@@ -100,7 +100,7 @@ thread, in `flui-platform` ([ADR-0082](ADR-0082-platform-api-contract-crate.md))
   granted is refused with a typed error, never blocked on. Edits made under a platform lock are
   one undo step and one change notification to the widget.
 - The implementor is the field's editing state over its text layout (a `TextFieldState` over
-  Parley, [ADR-0092](ADR-0092-per-realm-text-over-parley.md)); the controller's
+  Parley, [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)); the controller's
   `Arc<Mutex<…>>` does not survive into this surface. Until then the built-in field implements
   it over today's state ("Interim implementation" below).
 
@@ -115,8 +115,8 @@ The surface is `flui_platform::text::store`:
 - A lock is a closure: `LockGrant::Read(FnOnce(&dyn TextStoreRead))` or
   `LockGrant::ReadWrite(FnOnce(&mut dyn TextStoreEdit))`, requested with `LockTiming::{Sync,
   Async}`, answered `LockOutcome::{Granted, Deferred}` or `TextStoreError::SyncLockUnavailable`
-  (`TS_E_SYNCHRONOUS`) / `DeferredQueueFull`. Editing under a read lock does not compile (a
-  `compile_fail` doctest). `LockArbiter` is the one lock state machine every store embeds.
+  (`TS_E_SYNCHRONOUS`) / `DeferredQueueFull`. Editing under a read lock does not compile (`flui-platform`'s
+  `tests/compile_fail/a_read_lock_admits_no_edit.rs`). `LockArbiter` is the one lock state machine every store embeds.
 - Reads (`TextStoreRead`): `document_len`, `text`, `selection` (`Selection { anchor, active }`),
   `composition` (`Composition { range, hides_caret }`), `rect_for_range` (`RangeRect`),
   `document_bounds`, `index_at_point` (`PointMode { round_to_nearest_edge,
@@ -198,7 +198,7 @@ contained.
 ## Interim implementation
 
 `EditableText` implements `TextStore` over `TextEditingController` and `RenderEditable`
-(`crates/flui-widgets/src/text/text_store.rs`) until ADR-0092's `TextFieldState` replaces both
+(`crates/flui-widgets/src/text/text_store.rs`) until a `TextFieldState` over the Parley layout (§1) replaces both
 behind the same trait. The controller's `Arc<Mutex<…>>` survives behind the trait for now: the
 store reads a snapshot of it when a lock opens and writes a read-write session back once,
 checking the controller's generation in the same critical section (ADR-0142 item 3); its
@@ -294,7 +294,7 @@ In place:
 - §1: `flui-platform` `text_store::utf16::tests` (surrogates, combining marks, ZWJ, flags,
   round trips, refusals), `text_store::lock::tests` (a sync request inside a session is refused,
   deferred grants run FIFO, a full queue refuses, and `a_panicking_grant_releases_the_lock`), and the
-  `compile_fail` doctest on `text_store::lock`.
+  `tests/compile_fail/a_read_lock_admits_no_edit.rs`.
 - §2: `text_store::projection::tests` (preedit, cursor mapping and clamping, `cursor: None`,
   empty preedit with and without a composition, X11 start/end, commit, direct commit,
   `Disabled`, and a push event while commits are closed applying in order at the next anchor);

@@ -25,7 +25,8 @@ use flui_painting::{
 use crate::{
     headless::HeadlessRenderer,
     pipelines::effects::GradientKind,
-    tests::blend_oracle::{PORTER_DUFF_MODES, SIDE, assert_pixel, blend, premultiplied, to_rgba8},
+    pipelines::variants::PORTER_DUFF_MODES,
+    tests::blend_oracle::{SIDE, assert_pixel, blend, premultiplied, to_rgba8},
 };
 
 /// The destination every oracle blends into.

@@ -1,5 +1,5 @@
 //! The UI runtime's text context, lent through a pipeline's layout, intrinsic and
-//! dry queries (ADR-0092 §10 step 3), and released on every failure path.
+//! dry queries (ADR-0416 §3), and released on every failure path.
 
 use flui_foundation::Leaf;
 use flui_foundation::TextDirection;

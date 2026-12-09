@@ -25,6 +25,7 @@
 //! samples outside `content_bounds_uv` return the neutral element (transparent
 //! black for dilate, opaque white for erode) rather than clamping the UV.
 
+use crate::pixel_space::AttachmentOrigin;
 use std::sync::Arc;
 
 use bytemuck::cast_slice;
@@ -45,9 +46,9 @@ use generated::morphology;
 /// Apply a morphological filter (dilate or erode) to `source_tex` via two
 /// separable sub-passes (H then V), returning the filtered texture.
 ///
-/// The caller must composite (or otherwise use) the returned texture before
-/// dropping it.  Dropping without compositing returns the texture to the pool
-/// silently — not a soundness error, but produces an invisible layer.
+/// The caller composites (or otherwise uses) the returned texture, then hands
+/// it back with `TexturePool::release`: a texture dropped instead is freed,
+/// not pooled, and one never composited leaves the layer invisible.
 ///
 /// ## Parameters
 ///
@@ -82,7 +83,7 @@ pub(crate) fn apply_morphology(
     morph_op: MorphOp,
     source_tex: &PooledTexture,
     content_bounds: Rect<f64>,
-    fb_origin: (i64, i64),
+    fb_origin: AttachmentOrigin,
     fb_dim: (u32, u32),
     surface_format: wgpu::TextureFormat,
     pipeline: &MorphologyPipeline,
@@ -91,7 +92,10 @@ pub(crate) fn apply_morphology(
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PooledTexture {
     let (fb_w, fb_h) = fb_dim;
-    let (fb_origin_x, fb_origin_y) = fb_origin;
+    let AttachmentOrigin {
+        x: fb_origin_x,
+        y: fb_origin_y,
+    } = fb_origin;
 
     // Rebase the content AABB to fb-local UV coordinates.
     //
@@ -163,8 +167,7 @@ pub(crate) fn apply_morphology(
         encoder,
         "Morphology V Pass",
     );
-    // `h_tex` drops here, returning to the pool.  Only `v_tex` remains live.
-    drop(h_tex);
+    resources.layer_texture_pool_mut().release(h_tex);
 
     v_tex
 }

@@ -2,7 +2,7 @@
 //! the browser's accessibility tree is built from, and the DOM events an
 //! assistive technology sends back.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -320,7 +320,7 @@ fn counter_in_dom(count: u32) -> serde_json::Value {
 fn open() -> (
     WebPlatform,
     Rc<dyn HostWindow>,
-    Arc<dyn PlatformAccessibility>,
+    Rc<dyn PlatformAccessibility>,
 ) {
     super::fresh_canvas();
     open_on_page(RecordingWindowHandler::new())
@@ -331,7 +331,7 @@ fn open_on_page(
 ) -> (
     WebPlatform,
     Rc<dyn HostWindow>,
-    Arc<dyn PlatformAccessibility>,
+    Rc<dyn PlatformAccessibility>,
 ) {
     let platform = WebPlatform::try_new().expect("a browser platform");
     let window = platform
@@ -349,7 +349,7 @@ fn open_on_page(
 #[wasm_bindgen_test]
 fn the_tree_reaches_the_dom_once_the_placeholder_is_activated() {
     let (_platform, window, accessibility) = open();
-    let activations = Arc::new(Mutex::new(Vec::new()));
+    let activations = Arc::new(CrossThreadMutex::new(Vec::new()));
     let heard = Arc::clone(&activations);
     accessibility.set_activation_listener(Arc::new(move |active| {
         heard.lock().push(active);
@@ -411,7 +411,7 @@ fn the_tree_reaches_the_dom_once_the_placeholder_is_activated() {
 #[wasm_bindgen_test]
 fn a_click_on_an_element_reaches_the_action_listener() {
     let (_platform, window, accessibility) = open();
-    let actions: Arc<Mutex<Vec<ActionRequest>>> = Arc::default();
+    let actions: Arc<CrossThreadMutex<Vec<ActionRequest>>> = Arc::default();
     let heard = Arc::clone(&actions);
     accessibility.set_action_listener(Arc::new(move |request| {
         heard.lock().push(request);
@@ -709,9 +709,9 @@ fn under_root(children: Vec<(NodeId, Node)>) -> TreeUpdate {
 
 /// The action listener's record.
 fn record_actions(
-    accessibility: &Arc<dyn PlatformAccessibility>,
-) -> Arc<Mutex<Vec<ActionRequest>>> {
-    let actions: Arc<Mutex<Vec<ActionRequest>>> = Arc::default();
+    accessibility: &Rc<dyn PlatformAccessibility>,
+) -> Arc<CrossThreadMutex<Vec<ActionRequest>>> {
+    let actions: Arc<CrossThreadMutex<Vec<ActionRequest>>> = Arc::default();
     let heard = Arc::clone(&actions);
     accessibility.set_action_listener(Arc::new(move |request| {
         heard.lock().push(request);
@@ -987,7 +987,7 @@ fn form(value: &str, focus: NodeId) -> TreeUpdate {
 /// the field's store, served.
 fn served_form(
     store: &Rc<flui_testing::text_store_kit::InMemoryTextStore>,
-) -> (super::HostedCanvas, Arc<dyn PlatformAccessibility>) {
+) -> (super::HostedCanvas, Rc<dyn PlatformAccessibility>) {
     let canvas = super::HostedCanvas::open();
     let accessibility = canvas
         .window

@@ -136,28 +136,14 @@ fn read(
     env: &mut jni::Env<'_>,
     activity: &jni::objects::JObject<'_>,
 ) -> jni::errors::Result<Found> {
+    use crate::android_sdk::android::content::Context;
     use jni::{jni_sig, jni_str};
 
     let class = env.get_object_class(activity)?;
-    let name = env
-        .call_method(
-            &class,
-            jni_str!("getName"),
-            jni_sig!("()Ljava/lang/String;"),
-            &[],
-        )?
-        .l()?;
-    let activity_name = env
-        .cast_local::<jni::objects::JString<'_>>(name)?
-        .try_to_string(env)?;
+    let activity_name = class.get_name(env)?.try_to_string(env)?;
     let loader = env
-        .call_method(
-            activity,
-            jni_str!("getClassLoader"),
-            jni_sig!("()Ljava/lang/ClassLoader;"),
-            &[],
-        )?
-        .l()?;
+        .as_cast::<Context<'_>>(activity)?
+        .get_class_loader(env)?;
     let Some(host) = load_class(env, &loader, HOST_CLASS)? else {
         return Ok(Found {
             activity: activity_name,
@@ -198,23 +184,12 @@ fn read(
 #[cfg(target_os = "android")]
 pub(crate) fn load_class<'local>(
     env: &mut jni::Env<'local>,
-    loader: &jni::objects::JObject<'_>,
+    loader: &jni::objects::JClassLoader<'_>,
     name: &str,
 ) -> jni::errors::Result<Option<jni::objects::JClass<'local>>> {
-    use jni::{JValue, jni_sig, jni_str};
-
     let binary_name = env.new_string(name)?;
-    let loaded = env.call_method(
-        loader,
-        jni_str!("loadClass"),
-        jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
-        &[JValue::Object(&binary_name)],
-    );
-    match loaded {
-        Ok(class) => {
-            let class = class.l()?;
-            Ok(Some(env.cast_local::<jni::objects::JClass<'_>>(class)?))
-        }
+    match loader.load_class(env, &binary_name) {
+        Ok(class) => Ok(Some(class)),
         Err(jni::errors::Error::JavaException) => {
             env.exception_clear();
             Ok(None)
@@ -325,14 +300,16 @@ mod queue {
     use std::sync::{Arc, Weak};
 
     use android_activity::AndroidApp;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::OpenedFile;
     use jni::objects::{JClass, JIntArray, JObject, JObjectArray, JString};
     use jni::refs::Global;
     use jni::sys::jlong;
     use jni::{Env, EnvUnowned, JValue, JavaVM, NativeMethod, jni_sig, jni_str};
-    use parking_lot::Mutex;
 
     use super::{HOST_CLASS, HostEntry, load_class};
+    use crate::android_sdk::android::content::Context;
+    use crate::android_sdk::android::os::CancellationSignal;
     use crate::owner::android::activity::with_activity;
     use crate::owner::android::activity_results::Answer;
     use crate::owner::android::documents::{
@@ -381,7 +358,10 @@ mod queue {
     pub(crate) struct HostQueue {
         app: AndroidApp,
         inbox: Arc<Inbox>,
-        binding: Mutex<Binding>,
+        /// Whether the Java side holds the queue. Only the Java main thread
+        /// changes it, but the queue is an `Arc` the `Send` closures of
+        /// `main_thread::run` carry, so its fields are `Sync`.
+        binding: CrossThreadMutex<Binding>,
     }
 
     impl std::fmt::Debug for HostQueue {
@@ -400,7 +380,7 @@ mod queue {
                     pending: AtomicBool::new(false),
                     signal,
                 }),
-                binding: Mutex::new(Binding::Pending),
+                binding: CrossThreadMutex::new(Binding::Pending),
             });
             let binding = Arc::clone(&queue);
             main_thread::run(&queue.app, "FluiHost.bind", move || binding.bind());
@@ -552,13 +532,8 @@ mod queue {
         activity: &JObject<'_>,
     ) -> jni::errors::Result<JClass<'local>> {
         let loader = env
-            .call_method(
-                activity,
-                jni_str!("getClassLoader"),
-                jni_sig!("()Ljava/lang/ClassLoader;"),
-                &[],
-            )?
-            .l()?;
+            .as_cast::<Context<'_>>(activity)?
+            .get_class_loader(env)?;
         load_class(env, &loader, HOST_CLASS)?.ok_or(jni::errors::Error::JavaException)
     }
 
@@ -629,13 +604,8 @@ mod queue {
     impl CancelSignal for JavaSignal {
         fn cancel(&self) {
             let cancelled = with_activity(&self.app, |env, _| {
-                env.call_method(
-                    self.signal.as_ref(),
-                    jni_str!("cancel"),
-                    jni_sig!("()V"),
-                    &[],
-                )
-                .map(drop)
+                env.as_cast::<CancellationSignal<'_>>(self.signal.as_ref())?
+                    .cancel(env)
             });
             if let Err(error) = cancelled {
                 tracing::warn!(
@@ -652,12 +622,8 @@ mod queue {
 
         fn signal(&mut self) -> Result<JavaSignal, OpenRefusal> {
             with_activity(&self.app, |env, _| {
-                let signal = env.new_object(
-                    jni_str!("android/os/CancellationSignal"),
-                    jni_sig!("()V"),
-                    &[],
-                )?;
-                env.new_global_ref(&signal)
+                let signal = CancellationSignal::new(env)?;
+                env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&signal))
             })
             .map(|signal| JavaSignal {
                 app: self.app.clone(),

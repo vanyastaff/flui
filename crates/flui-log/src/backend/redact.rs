@@ -447,7 +447,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::sync::Arc;
 
     use tracing::span::Id;
@@ -518,9 +518,9 @@ mod tests {
     /// Stand-in sink recording exactly what crossed the redaction stage.
     #[derive(Clone, Default)]
     struct CaptureSink {
-        events: Arc<Mutex<Vec<CapturedEvent>>>,
-        span_attributes: Arc<Mutex<Vec<SeenFields>>>,
-        span_records: Arc<Mutex<Vec<SeenFields>>>,
+        events: Arc<CrossThreadMutex<Vec<CapturedEvent>>>,
+        span_attributes: Arc<CrossThreadMutex<Vec<SeenFields>>>,
+        span_records: Arc<CrossThreadMutex<Vec<SeenFields>>>,
     }
 
     impl CaptureSink {

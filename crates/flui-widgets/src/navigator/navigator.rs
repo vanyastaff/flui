@@ -9,9 +9,8 @@
 //! `BuildContext::find_ancestor_state` yields `&dyn Any` —
 //! *immutable* — while the element tree is borrowed. So `Navigator::of` can never
 //! return `&mut NavigatorState`, and it must not perform a second lookup inside
-//! that callback: a `GlobalKey` lookup would take the registry's
-//! `WidgetsBinding::inner.read()` while the tree borrow is held, and
-//! `parking_lot::RwLock` is not reentrant.
+//! that callback: a `GlobalKey` lookup would enter the binding's tree cell again
+//! while the tree borrow is held, and the cell refuses that re-entry.
 //!
 //! Both problems dissolve the same way. `Navigator::of` clones an owned,
 //! `'static` [`NavigatorHandle`] out of the state *inside* the callback and does

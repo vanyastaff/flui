@@ -5,6 +5,8 @@ use std::f64::consts::TAU;
 use std::fmt;
 use std::time::Duration;
 
+use flui_foundation::geometry::DevicePixelRatio;
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -41,8 +43,6 @@ pub enum SimulationParameter {
     /// A distance tolerance on a unit (0 → 1) motion, such as a spring
     /// curve's: it must leave the initial displacement visibly in motion.
     UnitDistance,
-    /// A device pixel ratio.
-    DevicePixelRatio,
 }
 
 impl SimulationParameter {
@@ -57,8 +57,7 @@ impl SimulationParameter {
             | Self::DampingFraction
             | Self::Duration
             | Self::SpeedLimit
-            | Self::Distance
-            | Self::DevicePixelRatio => "(0, ∞)",
+            | Self::Distance => "(0, ∞)",
             Self::Bounce => "(-1, 1)",
             Self::Drag | Self::UnitDistance => "(0, 1)",
             Self::Position | Self::Velocity => "the finite values",
@@ -82,7 +81,6 @@ impl fmt::Display for SimulationParameter {
             Self::SpeedLimit => "speed limit",
             Self::Distance => "distance",
             Self::UnitDistance => "unit distance",
-            Self::DevicePixelRatio => "device pixel ratio",
         })
     }
 }
@@ -179,7 +177,8 @@ fn before_start(time: f64) -> bool {
 ///
 /// let screen = Tolerance::try_new(0.25, SpeedLimit::Derived)?;
 /// let precise = Tolerance::try_new(1e-4, SpeedLimit::AtMost(1e-4))?;
-/// assert_eq!(screen, Tolerance::for_device_pixel_ratio(2.0)?);
+/// let two = flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio");
+/// assert_eq!(screen, Tolerance::for_device_pixel_ratio(two));
 /// assert_ne!(precise, screen);
 /// assert!(Tolerance::try_new(0.25, SpeedLimit::AtMost(f64::INFINITY)).is_err());
 /// # Ok::<(), flui_animation::SimulationError>(())
@@ -206,7 +205,8 @@ pub enum SpeedLimit {
 /// use flui_animation::{SpeedLimit, Tolerance};
 ///
 /// let precise = Tolerance::try_new(1e-4, SpeedLimit::AtMost(1e-4))?;
-/// let screen = Tolerance::for_device_pixel_ratio(2.0)?; // a quarter logical pixel
+/// let two = flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio");
+/// let screen = Tolerance::for_device_pixel_ratio(two); // a quarter logical pixel
 /// assert_ne!(precise, screen);
 /// assert!(Tolerance::try_new(f64::NAN, SpeedLimit::AtMost(1.0)).is_err());
 /// # Ok::<(), flui_animation::SimulationError>(())
@@ -253,32 +253,31 @@ impl Tolerance {
         Ok(Self { distance, speed })
     }
 
-    /// Half a device pixel at `device_pixel_ratio` device pixels per logical
-    /// pixel, with a [`SpeedLimit::Derived`] speed: the tolerance for a
-    /// motion in logical pixels whose rest must not be visible.
-    ///
-    /// # Errors
-    ///
-    /// [`SimulationError::NonFinite`] naming
-    /// [`SimulationParameter::DevicePixelRatio`] when the ratio is NaN or
-    /// infinite; [`SimulationError::OutOfRange`] when it is non-positive, or so
-    /// small that half a device pixel overflows.
+    /// Half a device pixel ([`REST_DEVICE_PIXELS`](crate::REST_DEVICE_PIXELS))
+    /// at `ratio`, in logical pixels, with a [`SpeedLimit::Derived`] speed: the
+    /// tolerance for a motion in logical pixels whose rest must not be visible
+    /// (ADR-0415 §5). Infallible: a [`DevicePixelRatio`] is within
+    /// `1/32..=32`, where half a device pixel is a finite, positive length.
     ///
     /// # Examples
     ///
     /// ```
     /// use flui_animation::{SpeedLimit, Tolerance};
+    /// use flui_foundation::geometry::DevicePixelRatio;
     ///
+    /// let two = DevicePixelRatio::try_new(2.0).expect("a ratio in range");
     /// assert_eq!(
-    ///     Tolerance::for_device_pixel_ratio(2.0)?,
+    ///     Tolerance::for_device_pixel_ratio(two),
     ///     Tolerance::try_new(0.25, SpeedLimit::Derived)?,
     /// );
     /// # Ok::<(), flui_animation::SimulationError>(())
     /// ```
-    pub fn for_device_pixel_ratio(device_pixel_ratio: f64) -> Result<Self, SimulationError> {
-        let ratio = positive(SimulationParameter::DevicePixelRatio, device_pixel_ratio)?;
-        Self::try_new(0.5 / ratio, SpeedLimit::Derived)
-            .map_err(|_| refused(SimulationParameter::DevicePixelRatio, device_pixel_ratio))
+    #[must_use]
+    pub fn for_device_pixel_ratio(ratio: DevicePixelRatio) -> Self {
+        Self {
+            distance: ratio.to_logical(crate::REST_DEVICE_PIXELS),
+            speed: SpeedLimit::Derived,
+        }
     }
 
     /// The speed limit for a motion whose natural rate is `rate` per second.
@@ -378,11 +377,7 @@ impl<S: Simulation + ?Sized> Simulation for Box<S> {
 /// `ζ = c / (2 * sqrt(km))` only. An undamped spring (`ζ = 0`) is refused because
 /// it never comes to rest.
 ///
-/// ```compile_fail
-/// use flui_animation::SpringDescription;
-///
-/// let spring = SpringDescription { omega: 10.0, zeta: -1.0 };
-/// ```
+/// `tests/compile_fail/spring_description_is_not_a_literal.rs` pins the diagnostic (the facade's `tests/thread_boundary_ui.rs`).
 ///
 /// Construction through the validated public constructor compiles:
 ///
@@ -703,7 +698,7 @@ impl SpringSimulation {
             representable(fast * x0)?;
             representable(fast * v0)?;
         }
-        let mut simulation = Self {
+        Self {
             start,
             end,
             x0,
@@ -717,15 +712,25 @@ impl SpringSimulation {
             roots,
             rest_secs: 0.0,
             tolerance,
-        };
-        let rest_secs = representable(simulation.settle_time(tolerance))?;
+        }
+        .with_tolerance(tolerance)
+    }
+
+    /// The same motion resting within `tolerance`: the trajectory is
+    /// unchanged and only the rest time is searched again, so a run can
+    /// re-plan its rest without a new start.
+    pub(crate) fn with_tolerance(&self, tolerance: Tolerance) -> Result<Self, SimulationError> {
+        let rest_secs = representable(self.settle_time(tolerance))?;
         // The propagator is evaluated only before rest, so a finite phase
         // there keeps `sin_cos` finite.
-        if let Roots::Oscillating { damped_omega } = roots {
+        if let Roots::Oscillating { damped_omega } = self.roots {
             representable(damped_omega * rest_secs)?;
         }
-        simulation.rest_secs = rest_secs;
-        Ok(simulation)
+        Ok(Self {
+            rest_secs,
+            tolerance,
+            ..self.clone()
+        })
     }
 
     /// The spring's motion regime.

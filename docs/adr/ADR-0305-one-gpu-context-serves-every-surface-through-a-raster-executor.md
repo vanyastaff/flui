@@ -26,6 +26,10 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms
   it.
+  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md)
+  for §1's warm-up and cache-save clauses only (which pipelines the worker builds, who builds a
+  second format and the keyed variants, where a worker's panic lands, what a device rebuild
+  orders, and when the pipeline cache is saved).
 - **Amends:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3, §4 and §7
   (their shape: the executor owns the context, and a slot per presentation holds what §4 calls
   its raster owner state and §7's external textures);
@@ -642,8 +646,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   than the turn tells the frame a slot's panic came with; a slot holds a panic in place of a
   refusal held before it, since the owner reports the one and only logs the other; a frame the
   owner held unsettled when it took a panic, one that replaced it, and one drawn after a panicked
-  one of the same drain have their base forgotten, as does a frame held when its window reported
-  its pixels discarded (`PlatformWindow::take_lost_contents`); the owner takes a slot's panic with its
+  one of the same drain have their base forgotten; the owner takes a slot's panic with its
   settlements under one lock (`RasterSender::drain_settlements_and_failure`) and forgets the base
   after a drain that took one,
   so the window's next frame draws in full. A surface whose
@@ -754,7 +757,7 @@ the facade. Every production use of `with_backend` becomes:
   - `a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full`;
   - `the_first_slots_attach_builds_its_pipelines_on_a_worker_once`,
     `a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inline` and
-    `a_device_rebuild_drops_a_warm_up_under_way` and, in `headless.rs`,
+    `a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices` and, in `headless.rs`,
     `a_new_renderer_warms_its_capture_pipelines_and_the_first_capture_takes_them` (the warm-up of
     §1), with the cold first frame timed by `crates/flui-engine/benches/first_frame.rs`;
   - the persisted cache of §1: `pipelines::store::tests::bytes_the_envelope_does_not_prove_are_refused_with_their_reason`,

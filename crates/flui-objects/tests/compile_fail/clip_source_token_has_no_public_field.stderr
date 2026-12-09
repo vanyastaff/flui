@@ -1,0 +1,12 @@
+error[E0532]: cannot match against a tuple struct which contains private fields
+ --> crates/flui-objects/tests/compile_fail/clip_source_token_has_no_public_field.rs:6:9
+  |
+6 |     let ClipSourceToken(..) = ClipSourceToken::fresh();
+  |         ^^^^^^^^^^^^^^^
+  |
+  = note: a struct named `ClipSourceToken` exists in another namespace
+note: constructor is not visible here due to private fields
+ --> crates/flui-objects/tests/compile_fail/clip_source_token_has_no_public_field.rs:6:25
+  |
+6 |     let ClipSourceToken(..) = ClipSourceToken::fresh();
+  |                         ^^ private field

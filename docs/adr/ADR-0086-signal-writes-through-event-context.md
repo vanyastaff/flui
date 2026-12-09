@@ -6,7 +6,10 @@
   without gaining `ctx`; they write through a captured `WriterSource`.
 - **Superseded-by:** [ADR-0161](ADR-0161-immutable-owner-local-gesture-recognizers.md),
   only §4's gesture extension signature compatibility promise; the signal write
-  boundary and widget-side `WriterSource` wrapping remain in force
+  boundary and widget-side `WriterSource` wrapping remain in force;
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md) §1
+  for §3's `Copy + Send + Sync` bound on `LocalPayloadTarget` and hit-test route tickets only:
+  render hit-test entries and lane tickets stay on the owner thread (`!Send + !Sync`)
 - **Revised:** 2026-09-28 — the transitional `SignalWrite` callback is a retained `FnMut`
   envelope invoked at most once; success disposes captures after redraw demand is durable, and
   the `WriterSource` migration preserves that ownership contract.
@@ -144,7 +147,7 @@ its own `build`, and writes from a derived computation (`WrittenDuringCompute`, 
 `EventContext<'_>`, `Writer` and, until step 3 of §8, `Reactive` —
 `fn set<W: WriteTarget + ?Sized>(self, w: &W, value: T)`. A shared reference loses nothing: a
 `Writer` still cannot escape its dispatch, because the `EventContext` lifetime bounds it, it is not
-`Clone`, and it has no public constructor (the E0521 doctest on `WriterSource`). It keeps `ctx`
+`Clone`, and it has no public constructor (`flui-view`'s `tests/ui/writer_escapes_the_dispatch.rs`, E0521). It keeps `ctx`
 reusable across several writes without explicit reborrows (`&mut EventContext` coerces to `&W`), and
 it lets the unconverted `&Reactive` callers compile unchanged during the pilot.
 

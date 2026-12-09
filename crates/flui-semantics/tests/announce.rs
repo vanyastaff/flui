@@ -10,7 +10,7 @@ use flui_semantics::{
     AnnounceError, Announcements, Announcer, SemanticsIdentitySource, SemanticsNode,
     SemanticsOwner, TreeUpdate, Urgency,
 };
-use parking_lot::Mutex;
+use std::cell::RefCell;
 
 fn root() -> SemanticsNode {
     let mut node = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
@@ -40,17 +40,21 @@ fn quiet_announcer(announcements: &Announcements) -> Announcer {
 /// the updates it delivers and a switch that makes the next deliveries panic.
 fn owner_with(
     announcements: &Announcements,
-) -> (SemanticsOwner, Arc<Mutex<Vec<TreeUpdate>>>, Arc<AtomicBool>) {
-    let received: Arc<Mutex<Vec<TreeUpdate>>> = Arc::default();
+) -> (
+    SemanticsOwner,
+    Rc<RefCell<Vec<TreeUpdate>>>,
+    Arc<AtomicBool>,
+) {
+    let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
     let failing = Arc::new(AtomicBool::new(false));
-    let sink = Arc::clone(&received);
+    let sink = Rc::clone(&received);
     let fail = Arc::clone(&failing);
     let mut owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
         assert!(
             !fail.load(Ordering::SeqCst),
             "the adapter rejects the update"
         );
-        sink.lock().push(update.clone());
+        sink.borrow_mut().push(update.clone());
     }));
     let root = owner.insert(root());
     owner.set_root(Some(root));
@@ -61,13 +65,13 @@ fn owner_with(
 
 /// The value the last delivered update gave the node of `urgency`.
 fn delivered_value(
-    received: &Mutex<Vec<TreeUpdate>>,
+    received: &RefCell<Vec<TreeUpdate>>,
     announcements: &Announcements,
     urgency: Urgency,
 ) -> Option<String> {
     let id = accesskit::NodeId(announcements.node_id(urgency).as_u64());
     received
-        .lock()
+        .borrow()
         .last()?
         .nodes
         .iter()
@@ -86,7 +90,7 @@ fn announcements_reach_the_live_region_value() {
     let polite = accesskit::NodeId(announcements.node_id(Urgency::Polite).as_u64());
     let assertive = accesskit::NodeId(announcements.node_id(Urgency::Assertive).as_u64());
     {
-        let first = &received.lock()[0];
+        let first = &received.borrow()[0];
         let root_id = first.tree.as_ref().expect("a full update").root;
         let (_, root) = first
             .nodes
@@ -124,7 +128,7 @@ fn announcements_reach_the_live_region_value() {
         Some("Message sent")
     );
     assert_eq!(
-        received.lock().last().expect("an update").nodes.len(),
+        received.borrow().last().expect("an update").nodes.len(),
         1,
         "only the polite node changed"
     );
@@ -144,7 +148,8 @@ fn announcements_reach_the_live_region_value() {
 }
 
 /// Messages of one frame are spoken together, and a message equal to the one
-/// the node shows still changes its value, so the adapter announces it again.
+/// the node shows still changes its value, so the adapter announces it again,
+/// one that itself ends in the repeat mark included; each leaves the queue.
 #[test]
 fn a_repeated_announcement_changes_the_value() {
     let announcements = announcements();
@@ -175,6 +180,20 @@ fn a_repeated_announcement_changes_the_value() {
     assert_ne!(values[1], values[2], "a second repeat is a change too");
     for value in values.iter().flatten() {
         assert_eq!(value.trim_end_matches('\u{200B}'), "Saved");
+    }
+
+    // A message that ends in the mark, announced while the node shows the
+    // marked value and while it shows the unmarked one.
+    let mut shown = values[2].clone();
+    for _ in 0..2 {
+        announcer
+            .announce("Saved\u{200B}", Urgency::Polite)
+            .expect("accepted");
+        owner.flush();
+        let value = delivered_value(&received, &announcements, Urgency::Polite);
+        assert_ne!(value, shown, "a message ending in the mark is a change");
+        assert!(!owner.needs_flush(), "the message left the queue");
+        shown = value;
     }
 }
 
@@ -415,4 +434,152 @@ fn a_root_that_clips_its_content_keeps_both_announcers() {
         assert_eq!(common_filter(&node), FilterResult::Include, "{urgency:?}");
     }
     drop(received);
+}
+
+/// Every message the journal holds, both urgencies, in the order delivered.
+fn journaled(owner: &SemanticsOwner) -> Vec<String> {
+    use flui_protocol::{events::AnnouncementsParams, tree::WindowId};
+
+    let window = WindowId::from_u64(1).expect("non-zero");
+    owner
+        .announcement_journal(&AnnouncementsParams::new(window))
+        .entries
+        .into_iter()
+        .map(|entry| entry.message)
+        .collect()
+}
+
+/// At most `MAX_PENDING` messages of one urgency wait for a frame: one more
+/// drops the oldest, the other urgency keeps its own, and what was dropped is
+/// neither spoken nor journaled.
+#[test]
+fn a_full_queue_drops_the_oldest_message() {
+    let announcements = announcements();
+    let (mut owner, received, _) = owner_with(&announcements);
+    let announcer = quiet_announcer(&announcements);
+    let sent = Announcer::MAX_PENDING + 2;
+    for index in 0..sent {
+        announcer
+            .announce(format!("Item {index}"), Urgency::Polite)
+            .expect("accepted");
+    }
+    announcer
+        .announce("Connection lost", Urgency::Assertive)
+        .expect("accepted");
+    owner.flush();
+    let kept: Vec<String> = (2..sent).map(|index| format!("Item {index}")).collect();
+    assert_eq!(kept.len(), Announcer::MAX_PENDING);
+    assert_eq!(
+        delivered_value(&received, &announcements, Urgency::Polite).as_deref(),
+        Some(kept.join("\n").as_str())
+    );
+    assert_eq!(
+        delivered_value(&received, &announcements, Urgency::Assertive).as_deref(),
+        Some("Connection lost")
+    );
+    let mut expected = kept;
+    expected.push("Connection lost".to_owned());
+    assert_eq!(journaled(&owner), expected);
+}
+
+/// A message longer than `MAX_MESSAGE_BYTES`, counted in UTF-8 bytes, is
+/// refused before it is queued; one of exactly that length is spoken.
+#[test]
+fn a_message_longer_than_the_bound_is_refused() {
+    let announcements = announcements();
+    let (mut owner, received, _) = owner_with(&announcements);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&requests);
+    let announcer = announcements.announcer(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+    let max = Announcer::MAX_MESSAGE_BYTES;
+    // `max` characters, one of them two bytes long: past the bound in bytes
+    // though not in characters.
+    let long = format!("{}é", "a".repeat(max - 1));
+    assert_eq!(long.len(), max + 1);
+    assert_eq!(long.chars().count(), max);
+    assert!(matches!(
+        announcer.announce(&long, Urgency::Polite),
+        Err(AnnounceError::MessageTooLong { bytes, .. }) if bytes == max + 1
+    ));
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "no frame for a refusal");
+    assert!(!owner.needs_flush(), "a refused message is not queued");
+
+    let exact = "a".repeat(max);
+    announcer
+        .announce(&exact, Urgency::Assertive)
+        .expect("a message of the bound's length is accepted");
+    owner.flush();
+    assert_eq!(
+        delivered_value(&received, &announcements, Urgency::Assertive).as_deref(),
+        Some(exact.as_str())
+    );
+}
+
+/// The adapter that receives an update may announce while that update is
+/// out. What it accepts stays queued for the next update, however much of
+/// the delivered batch the full queue dropped meanwhile (some of it, all of
+/// it, or all of it and one later message), and the delivered messages are
+/// journaled once, as spoken.
+#[test]
+fn messages_accepted_during_a_delivery_outlive_its_commit() {
+    for (delivered, during) in [(10_usize, 10_usize), (3, 16), (3, 17)] {
+        let announcements = announcements();
+        let announcer = quiet_announcer(&announcements);
+        let hook = Rc::new(RefCell::new(None::<Announcer>));
+        let received: Rc<RefCell<Vec<TreeUpdate>>> = Rc::default();
+        let sink = Rc::clone(&received);
+        let armed = Rc::clone(&hook);
+        let mut owner = SemanticsOwner::new(Rc::new(move |update: &TreeUpdate| {
+            sink.borrow_mut().push(update.clone());
+            if let Some(announcer) = armed.borrow_mut().take() {
+                for index in 0..during {
+                    announcer
+                        .announce(format!("Later {index}"), Urgency::Polite)
+                        .expect("accepted during the delivery");
+                }
+            }
+        }));
+        let root = owner.insert(root());
+        owner.set_root(Some(root));
+        owner.set_announcements(announcements.clone());
+        owner.flush();
+
+        let first: Vec<String> = (0..delivered)
+            .map(|index| format!("First {index}"))
+            .collect();
+        for message in &first {
+            announcer
+                .announce(message, Urgency::Polite)
+                .expect("accepted");
+        }
+        *hook.borrow_mut() = Some(quiet_announcer(&announcements));
+        owner.flush();
+        assert_eq!(
+            delivered_value(&received, &announcements, Urgency::Polite),
+            Some(first.join("\n")),
+            "{delivered} delivered, {during} during"
+        );
+        assert_eq!(
+            journaled(&owner),
+            first,
+            "{delivered} delivered, {during} during"
+        );
+        assert!(
+            owner.needs_flush(),
+            "the messages accepted during the delivery wait ({delivered}, {during})"
+        );
+
+        owner.flush();
+        let later: Vec<String> = (during.saturating_sub(Announcer::MAX_PENDING)..during)
+            .map(|index| format!("Later {index}"))
+            .collect();
+        assert_eq!(
+            delivered_value(&received, &announcements, Urgency::Polite),
+            Some(later.join("\n")),
+            "{delivered} delivered, {during} during"
+        );
+        assert_eq!(journaled(&owner).len(), delivered + later.len());
+    }
 }

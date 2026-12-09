@@ -32,12 +32,7 @@ struct DetachedRenderNode {
 ///
 /// Linear ownership is structural; cloning is unavailable:
 ///
-/// ```compile_fail
-/// use flui_rendering::pipeline::DetachedRenderSubtrees;
-/// fn duplicate(token: DetachedRenderSubtrees) {
-///     let _duplicate = token.clone();
-/// }
-/// ```
+/// `tests/compile_fail/detached_subtrees_cannot_be_cloned.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// Moving the token transfers its exclusive capability:
 ///
@@ -269,13 +264,7 @@ impl PipelineOwner {
     ///
     /// Detachment is unavailable during a frame phase:
     ///
-    /// ```compile_fail
-    /// use flui_foundation::RenderId;
-    /// use flui_rendering::pipeline::{FramePass, Layout};
-    /// fn cannot_detach_during_layout(layout: &mut FramePass<'_, Layout>) {
-    ///     layout.detach_render_subtrees(&[RenderId::new(1)]);
-    /// }
-    /// ```
+    /// `tests/compile_fail/a_frame_pass_cannot_detach_subtrees.rs` pins the diagnostic (`tests/compile_fail.rs`).
     ///
     /// The same call is available on an idle owner:
     ///
@@ -384,15 +373,7 @@ impl PipelineOwner {
     ///
     /// A frame pass cannot attach:
     ///
-    /// ```compile_fail
-    /// use flui_rendering::pipeline::{DetachedRenderSubtrees, FramePass, Layout};
-    /// fn cannot_attach_during_layout(
-    ///     layout: &mut FramePass<'_, Layout>,
-    ///     token: DetachedRenderSubtrees,
-    /// ) {
-    ///     layout.attach_render_subtrees(token);
-    /// }
-    /// ```
+    /// `tests/compile_fail/a_frame_pass_cannot_attach_subtrees.rs` pins the diagnostic (`tests/compile_fail.rs`).
     ///
     /// An idle owner accepts the same token-consuming call:
     ///
@@ -512,15 +493,7 @@ impl PipelineOwner {
     ///
     /// A frame pass cannot release:
     ///
-    /// ```compile_fail
-    /// use flui_rendering::pipeline::{DetachedRenderSubtrees, FramePass, PaintPhase};
-    /// fn cannot_release_during_paint(
-    ///     paint: &mut FramePass<'_, PaintPhase>,
-    ///     token: DetachedRenderSubtrees,
-    /// ) {
-    ///     paint.release_detached_render_subtrees_for_finalization(token);
-    /// }
-    /// ```
+    /// `tests/compile_fail/a_frame_pass_cannot_release_subtrees.rs` pins the diagnostic (`tests/compile_fail.rs`).
     ///
     /// # Errors
     ///

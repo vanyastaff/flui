@@ -19,7 +19,7 @@
 //! nothing. Whatever ended the dialog, the thread hands the answer on only
 //! when nobody dismissed it.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroIsize;
 use std::sync::Arc;
@@ -138,11 +138,11 @@ enum Stage {
 
 /// What the hold and the dialog's thread share.
 pub(crate) struct Shared {
-    stage: Mutex<Stage>,
+    stage: CrossThreadMutex<Stage>,
 }
 
 impl Shared {
-    fn stage(&self) -> parking_lot::MutexGuard<'_, Stage> {
+    fn stage(&self) -> CrossThreadMutexGuard<'_, Stage> {
         // A stage is a plain value; a panic while it was held leaves one.
         self.stage.lock()
     }
@@ -223,7 +223,7 @@ pub(super) fn show_on_thread<R: 'static>(
     answer: impl FnOnce(Outcome<R>) + Send + 'static,
 ) -> std::io::Result<ModalHold> {
     let shared = Arc::new(Shared {
-        stage: Mutex::new(Stage::Starting),
+        stage: CrossThreadMutex::new(Stage::Starting),
     });
     let thread = Arc::clone(&shared);
     std::thread::Builder::new()
@@ -389,7 +389,7 @@ fn dismissal_message(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
@@ -429,7 +429,7 @@ mod tests {
 
     fn starting() -> Arc<Shared> {
         Arc::new(Shared {
-            stage: Mutex::new(Stage::Starting),
+            stage: CrossThreadMutex::new(Stage::Starting),
         })
     }
 
@@ -483,7 +483,7 @@ mod tests {
     #[test]
     fn a_hold_dropped_before_the_dialog_shows_keeps_it_from_showing() {
         let shared = Shared {
-            stage: Mutex::new(Stage::Dismissed),
+            stage: CrossThreadMutex::new(Stage::Dismissed),
         };
         run_dialog(
             &shared,

@@ -1,9 +1,11 @@
 //! The frame driver's side of a root registry.
 
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::BuildPhase;
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::panic::RecoveryScope;
 
 use super::{Vsync, VsyncRetirement};
@@ -24,16 +26,19 @@ use crate::FrameTick;
 ///
 /// A handle has no way to tick:
 ///
-/// ```compile_fail,E0624
-/// use std::time::Duration;
-/// use flui_animation::{MotionClock, Vsync};
-///
-/// let handle = Vsync::new();
-/// handle.tick_all(&MotionClock::new().frame(Duration::ZERO));
-/// ```
-#[derive(Default)]
+/// `tests/compile_fail/a_vsync_handle_has_no_tick.rs` pins the diagnostic (the facade's `tests/thread_boundary_ui.rs`).
 pub struct VsyncDriver {
     root: Vsync,
+}
+
+/// A driver's registry answers its own ratio from the start, so a driver root
+/// attached under another registry never reads that registry's presentation.
+impl Default for VsyncDriver {
+    fn default() -> Self {
+        let root = Vsync::new();
+        root.set_device_pixel_ratio(DevicePixelRatio::ONE);
+        Self { root }
+    }
 }
 
 impl VsyncDriver {
@@ -67,6 +72,29 @@ impl VsyncDriver {
     /// [`AnimationError::MutatedDuringBuild`](crate::AnimationError::MutatedDuringBuild).
     pub fn set_build_phase(&self, phase: Option<BuildPhase>) {
         self.root.set_build_phase(phase);
+    }
+
+    /// Set the device pixel ratio of the presentation this driver ticks for.
+    ///
+    /// The registry, and every registry attached under it that has no driver
+    /// of its own, answers it from [`Vsync::device_pixel_ratio`]. A spring on
+    /// a length resolves its rest distance against it at admission, and a run
+    /// in flight re-plans its rest at its next tick (ADR-0415 §4). A driver
+    /// whose ratio was never set answers [`DevicePixelRatio::ONE`].
+    ///
+    /// Writes the cell the driver holds: its own until
+    /// [`share_device_pixel_ratio`](Self::share_device_pixel_ratio) hands it
+    /// the presentation's, and that one afterwards.
+    pub fn set_device_pixel_ratio(&self, ratio: DevicePixelRatio) {
+        self.root.set_device_pixel_ratio(ratio);
+    }
+
+    /// Read the ratio from `ratio`, the one cell the presentation stores it in
+    /// (ADR-0415 §3), in place of the driver's own: every write to that cell,
+    /// by whichever owner makes it, is the ratio the registry answers at its
+    /// next read. The value the driver held before is dropped.
+    pub fn share_device_pixel_ratio(&self, ratio: Rc<Cell<DevicePixelRatio>>) {
+        self.root.share_device_pixel_ratio(ratio);
     }
 
     /// Advance the registry's live controllers, and its attached registries',

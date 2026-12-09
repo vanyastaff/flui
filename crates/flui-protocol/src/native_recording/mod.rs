@@ -279,8 +279,8 @@ vocabulary! {
         Bytes => "bytes",
         /// The next row would have taken it past [`MAX_ROWS`].
         Rows => "rows",
-        /// The window's text store journal could not be kept (the process has no owner slot
-        /// left for it), so the window's stores are not journaled from here.
+        /// The window's text store journal could not be kept (historical recordings from the
+        /// former bounded owner-slot table), so the window's stores are not journaled from here.
         StoreJournal => "store_journal",
     }
 }

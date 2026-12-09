@@ -356,7 +356,7 @@ struct PastePlace {
     node: Cell<Option<flui_foundation::RenderId>>,
     pipeline: RefCell<Option<flui_rendering::pipeline::PipelineCell>>,
     direction: Cell<Option<TextDirection>>,
-    ticket: Cell<Option<LocalPayloadTarget>>,
+    ticket: RefCell<Option<LocalPayloadTarget>>,
     drag_and_drop: RefCell<Option<DragAndDrop>>,
 }
 
@@ -467,7 +467,8 @@ struct Paste {
 impl Action<PasteTextIntent> for Paste {
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &PasteTextIntent) -> ActionOutcome {
         let drag_and_drop = self.place.drag_and_drop.borrow().clone();
-        let (Some(drag_and_drop), Some(ticket)) = (drag_and_drop, self.place.ticket.get()) else {
+        let ticket = self.place.ticket.borrow().clone();
+        let (Some(drag_and_drop), Some(ticket)) = (drag_and_drop, ticket) else {
             return ActionOutcome::NotPerformed;
         };
         match drag_and_drop.paste(ticket, self.place.point()) {
@@ -493,7 +494,7 @@ impl ReceiverAnchor {
         let payload: Rc<dyn Any> = Rc::new(slot);
         match ctx.register_local_payload(payload) {
             Ok(target) => {
-                self.ticket.ticket.set(Some(target));
+                *self.ticket.ticket.borrow_mut() = Some(target.clone());
                 render_object.set_metadata(Some(target));
             }
             Err(error) => tracing::debug!(
@@ -533,12 +534,12 @@ impl RenderView for ReceiverAnchor {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) {
-        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().copied()
+        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().cloned()
             && let Err(error) = ctx.unregister_local_payload(target)
         {
             tracing::debug!(?error, "drop target receiver was already unregistered");
         }
-        self.ticket.ticket.set(None);
+        *self.ticket.ticket.borrow_mut() = None;
         render_object.clear_metadata();
     }
 

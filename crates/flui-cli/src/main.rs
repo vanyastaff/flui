@@ -255,8 +255,8 @@ enum Commands {
     ///
     /// Start the app with `flui run --agent`; the MCP client launches
     /// `flui mcp` in the same project. Tools: flui_windows, flui_read,
-    /// flui_locate, flui_act, flui_wait, flui_motion. stdout carries the
-    /// protocol only.
+    /// flui_locate, flui_act, flui_wait, flui_motion, window_log,
+    /// flui_reload. stdout carries the protocol only.
     Mcp {
         /// Session file written by `flui run --agent` (default: the nearest
         /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
@@ -320,17 +320,19 @@ enum Commands {
         #[arg(long)]
         universal: bool,
 
-        /// Build a named example instead of the current package's binary.
-        ///
-        /// Needed inside the FLUI source tree, where the runnable entry points
-        /// are examples (`counter`, ...) rather than
-        /// one application package.
-        #[arg(long)]
-        example: Option<String>,
+        // `--example` and `--package`, shared with `flui doctor`.
+        #[command(flatten)]
+        unit: commands::build::UnitSelection,
 
-        /// Build a named workspace package's binary.
+        /// iOS and macOS: print how the bundle would be signed (its entitlements,
+        /// the commands for the bundle as staged and where its nested code is
+        /// looked for) and compile nothing
         #[arg(long)]
-        package: Option<String>,
+        dry_run: bool,
+
+        /// Windows: package the application as MSIX, its identity from flui.toml
+        #[arg(long)]
+        msix: bool,
     },
 
     /// Run tests
@@ -417,6 +419,11 @@ enum Commands {
         /// that they open the application
         #[arg(long)]
         domains: bool,
+
+        // `--example` and `--package` select the member whose domains
+        // `--domains` checks, as `flui build` selects it.
+        #[command(flatten)]
+        unit: commands::build::UnitSelection,
     },
 
     /// List available devices
@@ -927,12 +934,23 @@ fn main() {
             release,
             output,
             universal,
-            example,
-            package,
+            unit,
             library,
             simulator,
+            dry_run,
+            msix,
         } => commands::build::execute(
-            platform, release, output, universal, example, package, library, simulator,
+            platform,
+            commands::build::BuildOptions {
+                release,
+                universal,
+                library,
+                simulator,
+                unit,
+                dry_run,
+                msix,
+            },
+            output,
         ),
 
         Commands::Test {
@@ -968,6 +986,7 @@ fn main() {
             fix,
             manifests,
             domains,
+            unit,
         } => commands::doctor::execute(commands::doctor::DoctorOptions {
             verbose: doctor_verbose || verbose,
             android,
@@ -976,6 +995,7 @@ fn main() {
             fix,
             manifests,
             domains,
+            unit,
         }),
 
         Commands::Devices { details, platform } => commands::devices::execute(details, platform),
@@ -1069,7 +1089,7 @@ fn main() {
 }
 
 /// Keep command context and its actionable underlying cause visible together.
-fn format_error_chain(error: &dyn std::error::Error) -> String {
+pub(crate) fn format_error_chain(error: &dyn std::error::Error) -> String {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {

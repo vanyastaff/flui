@@ -2,10 +2,10 @@
 
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory, reclaim_each};
 use flui_foundation::panic::FirstPanic;
+use rustc_hash::FxHashMap;
 use std::{
     any::{Any, TypeId},
     cell::{Cell, RefCell},
-    collections::HashMap,
     fmt,
     rc::Rc,
 };
@@ -34,7 +34,7 @@ pub struct RuntimeLocals {
 
 #[derive(Default)]
 struct Inner {
-    slots: RefCell<HashMap<TypeId, Rc<dyn Any>>>,
+    slots: RefCell<FxHashMap<TypeId, Rc<dyn Any>>>,
     /// The slots trimmed under memory pressure, in the order first asked for,
     /// each listed once.
     reclaimed: RefCell<Vec<(TypeId, Rc<dyn ReclaimMemory>)>>,

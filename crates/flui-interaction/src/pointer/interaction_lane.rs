@@ -1,10 +1,10 @@
 //! Owner-local interaction callback storage for ADR-0027.
 //!
-//! Executable interaction handlers remain behind owner-thread `Rc` cells; only
-//! opaque identity tickets are `Send + Sync`. Production pointer dispatch
-//! resolves hit-test `PointerTarget`s through this lane, invokes the retained
-//! owner-local cells synchronously, and releases cached routes at the end of the
-//! pointer sequence.
+//! Executable interaction handlers and the opaque target identities that name
+//! them stay on the owner thread behind `Rc` and `Weak` pointers. Production
+//! pointer dispatch resolves hit-test `PointerTarget`s directly through their
+//! owning lane, invokes the retained owner-local cells synchronously, and
+//! releases cached routes at the end of the pointer sequence.
 
 use crate::containment::keep_first;
 use flui_foundation::{AtomicIdMint, IdExhausted, IdMint};
@@ -12,9 +12,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
 use std::rc::{Rc, Weak};
-use std::thread::{self, ThreadId};
 
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::{Offset, Rect, Size};
@@ -38,12 +38,6 @@ struct TargetId(NonZeroU64);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct RouteId(NonZeroU64);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct LaneTicket {
-    lane_id: LaneId,
-    owner: ThreadId,
-}
-
 /// Why an owner-local interaction operation could not complete.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -52,14 +46,11 @@ pub enum InteractionDispatchError {
     /// A private monotonic identity source has no unused values remaining.
     #[error("interaction identity space is exhausted")]
     IdentifierExhausted,
-    /// The capability was used away from its owner thread.
-    #[error("interaction capability used from the wrong thread")]
-    WrongThread,
-    /// No interaction UI runtime is active on the owner thread.
+    /// The addressed interaction lane is not currently entered.
     #[error("no interaction ui_runtime is active")]
     InactiveRuntime,
-    /// Another UI runtime is active, or the supplied token belongs to another UI runtime.
-    #[error("interaction capability or token belongs to another ui_runtime")]
+    /// The supplied ticket belongs to another interaction lane.
+    #[error("interaction capability or ticket belongs to another interaction lane")]
     WrongRuntime,
     /// The lane that minted the capability has been dropped.
     #[error("interaction owner is gone")]
@@ -75,181 +66,186 @@ pub enum InteractionDispatchError {
     TreeBusy,
 }
 
-/// Opaque data-plane identity for an ordinary pointer event target.
+macro_rules! impl_lane_ticket {
+    ($name:ident, $field:ident) => {
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                self.lane_id == other.lane_id && self.$field == other.$field
+            }
+        }
+
+        impl Eq for $name {}
+
+        impl Hash for $name {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.lane_id.hash(state);
+                self.$field.hash(state);
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+
+        impl $name {
+            pub(crate) fn lane_handle(
+                &self,
+            ) -> Result<InteractionDispatchHandle, InteractionDispatchError> {
+                LocalLaneInner::unscoped_handle(self.lane_id, &self.lane)
+            }
+        }
+    };
+}
+
+/// Opaque owner-local identity for an ordinary pointer event target.
 ///
 /// Framework authors store this value in render objects and hit-test entries
 /// instead of storing an executable callback there. It is minted when a
 /// pointer handler is registered with the active interaction lane and is valid
 /// only with the lane that created it.
 ///
-/// `PointerTarget` is cheap to copy and is `Send + Sync`, so immutable hit-test
-/// data may cross framework execution boundaries. The value itself does not
-/// keep a handler alive: resolving a route acquires that owner-local lifetime.
-/// Its identity is intentionally opaque, with no raw constructor, raw accessor,
-/// default, or serialization contract.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// `PointerTarget` is `!Send + !Sync` and holds a weak reference to its lane,
+/// so it does not keep a handler or its lane alive: resolving a route acquires
+/// that owner-local lifetime. Its identity is intentionally opaque, with no raw
+/// constructor, raw accessor, default, or serialization contract.
+#[derive(Clone)]
 pub struct PointerTarget {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     target_id: TargetId,
 }
 
-impl fmt::Debug for PointerTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PointerTarget").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(PointerTarget, target_id);
 
-/// Opaque data-plane identity for a framework mouse-region target.
+/// Opaque owner-local identity for a framework mouse-region target.
 ///
 /// Framework authors use this type in mouse-region render data and hit-test
 /// annotations rather than carrying owner-local callbacks through the render
 /// tree. Its separate type prevents pointer and mouse target identities from
 /// being mixed accidentally.
 ///
-/// Like [`PointerTarget`], it is a copyable `Send + Sync` identity bound to its
-/// originating interaction lane. Registration and resolution remain
+/// Like [`PointerTarget`], it is an owner-local `!Send + !Sync` identity bound
+/// to its originating interaction lane. Registration and resolution remain
 /// framework-composition responsibilities; the identity exposes no raw value,
 /// constructor, default, or serialization contract.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct MouseRegionTarget {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     target_id: TargetId,
 }
 
-impl fmt::Debug for MouseRegionTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MouseRegionTarget").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(MouseRegionTarget, target_id);
 
-/// Opaque data-plane identity for an owner-local scroll/pointer-signal target.
+/// Opaque owner-local identity for a scroll/pointer-signal target.
 ///
 /// Hit-test entries store this value instead of storing executable scroll
 /// callbacks in the data plane. The callback itself remains in the active
 /// owner lane and is invoked synchronously during scroll dispatch.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct ScrollTarget {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     target_id: TargetId,
 }
 
-impl fmt::Debug for ScrollTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ScrollTarget").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(ScrollTarget, target_id);
 
-/// Opaque data-plane identity for an owner-local trackpad pan-zoom target.
+/// Opaque owner-local identity for a trackpad pan-zoom target.
 ///
 /// The counterpart of [`ScrollTarget`] for the pan-zoom lane: hit-test
 /// entries carry this identity, and the claiming handler itself stays in the
 /// active owner lane, invoked synchronously during pan-zoom dispatch. A
 /// separate type keeps a wheel claim and a pinch claim from addressing each
 /// other's handler.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct PanZoomTarget {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     target_id: TargetId,
 }
 
-impl fmt::Debug for PanZoomTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PanZoomTarget").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(PanZoomTarget, target_id);
 
-/// Opaque data-plane identity for an owner-local smart zoom target.
+/// Opaque owner-local identity for a smart zoom target.
 ///
 /// The counterpart of [`ScrollTarget`] for the platform's smart zoom
 /// ([`SmartZoomEvent`]): hit-test entries carry this identity, the claiming
 /// handler stays in the active owner lane, and the first target on the path,
 /// leaf first, that answers [`EventPropagation::Stop`] takes the event.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct SmartZoomTarget {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     target_id: TargetId,
 }
 
-impl fmt::Debug for SmartZoomTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SmartZoomTarget").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(SmartZoomTarget, target_id);
 
-/// Opaque data-plane identity for an owner-local path clipper.
+/// Opaque owner-local identity for a path clipper.
 ///
 /// Render objects store this value instead of storing a `Fn(Size) -> Path`
 /// callback. The executable clipper remains in the owner lane and is resolved
 /// synchronously when the render object needs the path for paint or hit-test.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct PathClipTarget {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     target_id: TargetId,
 }
 
-impl fmt::Debug for PathClipTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PathClipTarget").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(PathClipTarget, target_id);
 
-/// Opaque data-plane identity for an owner-local shader-mask factory.
+/// Opaque owner-local identity for a shader-mask factory.
 ///
 /// Render objects store this value instead of storing a `Fn(Rect) -> Shader`
 /// callback. The executable factory remains in the owner lane and is resolved
 /// synchronously when the render object paints with its local bounds.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct ShaderMaskTarget {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     target_id: TargetId,
 }
 
-impl fmt::Debug for ShaderMaskTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ShaderMaskTarget").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(ShaderMaskTarget, target_id);
 
-/// Opaque data-plane identity for an owner-local payload of any type.
+/// Opaque owner-local identity for a payload of any type.
 ///
 /// The untyped counterpart of the targets above, for a widget whose
 /// executable state is richer than one callback shape: a drag target's slot,
 /// a semantics node's action table. The payload stays in the owner lane as
 /// an `Rc<dyn Any>`; render objects and hit-test metadata carry only this
-/// ticket, and the owner resolves it back — synchronously, on the owner
-/// thread, inside the active lane — when it dispatches to the payload.
+/// ticket, and the owner resolves it back synchronously on the owner thread,
+/// inside the active lane, when it dispatches to the payload.
 ///
-/// Like every other target it is a copyable `Send + Sync` identity bound to
-/// its originating lane, with no raw constructor, accessor, default, or
+/// Like every other target it is an owner-local `!Send + !Sync` identity bound
+/// to its originating lane, with no raw constructor, accessor, default, or
 /// serialization contract.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct LocalPayloadTarget {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     target_id: TargetId,
 }
 
-impl fmt::Debug for LocalPayloadTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LocalPayloadTarget").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(LocalPayloadTarget, target_id);
 
 /// Opaque key for an owner-local resolved route.
 ///
 /// It carries its minting lane identity, so UI runtime recreation cannot make an old
 /// token address a route in the new owner.
 #[doc(hidden)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct ResolvedRouteToken {
     lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     route_id: RouteId,
 }
 
-impl fmt::Debug for ResolvedRouteToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ResolvedRouteToken").finish_non_exhaustive()
-    }
-}
+impl_lane_ticket!(ResolvedRouteToken, route_id);
 
 /// One target omitted while resolving a partial route.
 #[doc(hidden)]
@@ -284,8 +280,8 @@ pub struct RouteResolution {
 impl RouteResolution {
     /// The token naming the resolved live subset.
     #[must_use]
-    pub const fn token(&self) -> ResolvedRouteToken {
-        self.token
+    pub fn token(&self) -> ResolvedRouteToken {
+        self.token.clone()
     }
 
     /// Missing targets in their original path order.
@@ -817,8 +813,10 @@ impl ResolvedHitRoute {
             .then(|| capture.and_then(|capture| capture.delivery_target()))
             .flatten();
         for entry in &self.entries {
-            if selected.is_some_and(|target| target != entry.target)
-                || excluded == Some(entry.target)
+            if selected
+                .as_ref()
+                .is_some_and(|target| *target != entry.target)
+                || excluded.as_ref() == Some(&entry.target)
             {
                 continue;
             }
@@ -843,7 +841,7 @@ impl ResolvedHitRoute {
                 global: event,
                 capture: capture.map(|contact| CaptureRequest {
                     contact,
-                    target: entry.target,
+                    target: &entry.target,
                 }),
                 root_to_local: match &entry.local_transform {
                     LocalEventTransform::Local(local) => Some(local),
@@ -961,9 +959,10 @@ impl HitTestSnapshot {
 type ScrollAxisDeclaration = (flui_foundation::geometry::Axis, Rc<dyn Fn() -> bool>);
 
 struct LocalLaneInner {
-    owner: std::sync::Arc<DispatchOwner>,
-    target_owners: RefCell<FxHashMap<TargetId, std::sync::Arc<DispatchOwner>>>,
-    ticket: LaneTicket,
+    owner: Rc<DispatchOwner>,
+    target_owners: RefCell<FxHashMap<TargetId, Rc<DispatchOwner>>>,
+    lane_id: LaneId,
+    entered_depth: Cell<usize>,
     target_ids: MonotonicIdSource,
     route_ids: MonotonicIdSource,
     targets: RefCell<FxHashMap<TargetId, Rc<HandlerCell>>>,
@@ -986,23 +985,31 @@ struct LocalLaneInner {
 impl LocalLaneInner {
     fn owner_latch(&self, id: TargetId) -> OwnerLatch {
         OwnerLatch {
-            lane: std::sync::Arc::clone(&self.owner),
+            lane: Rc::clone(&self.owner),
             presentation: self.target_owners.borrow().get(&id).cloned(),
         }
     }
-}
 
-thread_local! {
-    static LOCAL_LANES: RefCell<FxHashMap<LaneId, Weak<LocalLaneInner>>> =
-        RefCell::new(FxHashMap::default());
-    #[cfg_attr(
-        target_os = "android",
-        allow(
-            clippy::missing_const_for_thread_local,
-            reason = "Android's OS-TLS `thread_local!` expansion can erase this explicit const initializer"
-        )
-    )]
-    static ACTIVE_LANES: RefCell<Vec<LaneTicket>> = const { RefCell::new(Vec::new()) };
+    fn unscoped_handle(
+        lane_id: LaneId,
+        weak: &Weak<Self>,
+    ) -> Result<InteractionDispatchHandle, InteractionDispatchError> {
+        let lane = weak.upgrade().ok_or(InteractionDispatchError::OwnerGone)?;
+        if lane.owner.is_closed() {
+            return Err(InteractionDispatchError::OwnerGone);
+        }
+        if lane.entered_depth.get() == 0 {
+            return Err(InteractionDispatchError::InactiveRuntime);
+        }
+        Ok(InteractionDispatchHandle {
+            lane_id,
+            lane: Weak::clone(weak),
+            owner: OwnerLatch {
+                lane: Rc::clone(&lane.owner),
+                presentation: None,
+            },
+        })
+    }
 }
 
 /// Owner-affine storage for local interaction handlers and resolved routes.
@@ -1024,12 +1031,10 @@ impl InteractionLane {
     pub fn try_new() -> Result<Self, InteractionDispatchError> {
         let lane_id = try_mint_lane_id(&NEXT_LANE_ID)?;
         let inner = Rc::new(LocalLaneInner {
-            owner: std::sync::Arc::new(DispatchOwner::default()),
+            owner: Rc::new(DispatchOwner::default()),
             target_owners: RefCell::new(FxHashMap::default()),
-            ticket: LaneTicket {
-                lane_id,
-                owner: thread::current().id(),
-            },
+            lane_id,
+            entered_depth: Cell::new(0),
             target_ids: MonotonicIdSource::new(),
             route_ids: MonotonicIdSource::new(),
             targets: RefCell::new(FxHashMap::default()),
@@ -1044,19 +1049,17 @@ impl InteractionLane {
             scroll_target_axes: RefCell::new(FxHashMap::default()),
             routes: RefCell::new(FxHashMap::default()),
         });
-        LOCAL_LANES.with(|registry| {
-            registry.borrow_mut().insert(lane_id, Rc::downgrade(&inner));
-        });
         Ok(Self { inner })
     }
 
-    /// Mint the Send-safe, least-privilege capability for this lane.
+    /// Mint the owner-local least-privilege capability for this lane.
     #[must_use]
     pub fn dispatch_handle(&self) -> InteractionDispatchHandle {
         InteractionDispatchHandle {
-            ticket: self.inner.ticket,
+            lane_id: self.inner.lane_id,
+            lane: Rc::downgrade(&self.inner),
             owner: OwnerLatch {
-                lane: std::sync::Arc::clone(&self.inner.owner),
+                lane: Rc::clone(&self.inner.owner),
                 presentation: None,
             },
         }
@@ -1064,11 +1067,14 @@ impl InteractionLane {
 
     /// Activate this lane for the dynamic extent of `callback`.
     pub fn enter<R>(&self, callback: impl FnOnce() -> R) -> R {
-        ACTIVE_LANES.with(|active| active.borrow_mut().push(self.inner.ticket));
-        let _activation = LaneActivation {
-            ticket: self.inner.ticket,
-            _lane: self,
-        };
+        let next = self
+            .inner
+            .entered_depth
+            .get()
+            .checked_add(1)
+            .expect("BUG: interaction lane entry depth exhausted");
+        self.inner.entered_depth.set(next);
+        let _activation = LaneActivation { lane: &self.inner };
         callback()
     }
 }
@@ -1152,15 +1158,7 @@ impl Drop for InteractionLane {
             crate::close::CloseMode::Ordinary,
             self.inner.owner.mode.clone(),
         );
-        self.inner
-            .owner
-            .closed
-            .store(true, std::sync::atomic::Ordering::Release);
-        let removed_registry_entry = LOCAL_LANES
-            .try_with(|registry| registry.borrow_mut().remove(&self.inner.ticket.lane_id))
-            .ok()
-            .flatten();
-        drop(removed_registry_entry);
+        self.inner.owner.closed.set(true);
 
         let routes = self.inner.routes.take();
         let targets = self.inner.targets.take();
@@ -1220,29 +1218,26 @@ fn ordered_lane_values<K: Ord + Copy, V>(values: FxHashMap<K, V>) -> impl Iterat
 }
 
 struct LaneActivation<'lane> {
-    ticket: LaneTicket,
-    _lane: &'lane InteractionLane,
+    lane: &'lane LocalLaneInner,
 }
 
 impl Drop for LaneActivation<'_> {
     fn drop(&mut self) {
-        let _ = ACTIVE_LANES.try_with(|active| {
-            let popped = active.borrow_mut().pop();
-            if popped != Some(self.ticket) {
-                tracing::error!("interaction lane activation stack was not LIFO");
-            }
-        });
+        self.lane
+            .entered_depth
+            .set(self.lane.entered_depth.get() - 1);
     }
 }
 
-/// Send-safe ticket for owner-local interaction registration and route access.
+/// Owner-local ticket for interaction registration and route access.
 ///
-/// It carries identity and terminal lane/presentation authority. Calls succeed while its lane is the
-/// active top scope on the owner thread.
+/// It carries a weak pointer to its lane and terminal lane/presentation
+/// authority. Calls succeed while its lane is entered on the owner thread.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct InteractionDispatchHandle {
-    ticket: LaneTicket,
+    lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
     owner: OwnerLatch,
 }
 
@@ -1254,13 +1249,14 @@ pub struct InteractionDispatchHandle {
 /// set the question its dispatch gates `add_pointer` by, so the probe keeps no
 /// copy of any target's answer.
 ///
-/// A probe holds only the lane's identity. It answers on the lane's owner
+/// A probe holds a weak pointer to its lane. It answers on the lane's owner
 /// thread while the lane lives, inside or outside the UI runtime's scope, since
-/// a platform's question arrives between owner turns; anywhere else it refuses
-/// with a typed error, which a caller treats as "do not begin".
-#[derive(Clone, Copy)]
+/// a platform's question arrives between owner turns; once the lane is gone it
+/// refuses with a typed error, which a caller treats as "do not begin".
+#[derive(Clone)]
 pub struct PressProbe {
-    ticket: LaneTicket,
+    lane_id: LaneId,
+    lane: Weak<LocalLaneInner>,
 }
 
 impl std::fmt::Debug for PressProbe {
@@ -1280,27 +1276,20 @@ impl PressProbe {
     ///
     /// # Errors
     ///
-    /// [`WrongThread`](InteractionDispatchError::WrongThread) off the lane's
-    /// owner thread, and [`OwnerGone`](InteractionDispatchError::OwnerGone)
-    /// once the lane is gone: no answer, which a caller treats as "do not
-    /// begin", never as "nothing takes it".
+    /// [`OwnerGone`](InteractionDispatchError::OwnerGone) once the lane is
+    /// gone: no answer, which a caller treats as "do not begin", never as
+    /// "nothing takes it".
     pub fn claims_press(
         &self,
         target: PointerTarget,
         dispatch: PointerDispatch<'_>,
     ) -> Result<bool, InteractionDispatchError> {
-        if thread::current().id() != self.ticket.owner {
-            return Err(InteractionDispatchError::WrongThread);
-        }
-        let lane = LOCAL_LANES
-            .with(|registry| {
-                registry
-                    .borrow()
-                    .get(&self.ticket.lane_id)
-                    .and_then(Weak::upgrade)
-            })
+        let lane = self
+            .lane
+            .upgrade()
+            .filter(|lane| !lane.owner.is_closed())
             .ok_or(InteractionDispatchError::OwnerGone)?;
-        if target.lane_id != self.ticket.lane_id {
+        if target.lane_id != self.lane_id {
             return Ok(false);
         }
         let handler = lane
@@ -1333,10 +1322,14 @@ impl PressProbe {
             PointerButton, PointerButtons, PointerId, PointerPosition, PointerPress, PointerRole,
             PointerSample, PointerSource,
         };
-        if thread::current().id() != self.ticket.owner {
-            return Err(InteractionDispatchError::WrongThread);
+        if self
+            .lane
+            .upgrade()
+            .is_none_or(|lane| lane.owner.is_closed())
+        {
+            return Err(InteractionDispatchError::OwnerGone);
         }
-        let Some(target) = entry.pointer_target else {
+        let Some(target) = entry.pointer_target.clone() else {
             return Ok(false);
         };
         let Ok(position) =
@@ -1364,13 +1357,13 @@ impl PressProbe {
 
 #[derive(Default)]
 struct DispatchOwner {
-    closed: std::sync::atomic::AtomicBool,
+    closed: Cell<bool>,
     mode: crate::close::CloseTombstone,
 }
 
 impl DispatchOwner {
     fn is_closed(&self) -> bool {
-        self.closed.load(std::sync::atomic::Ordering::Acquire)
+        self.closed.get()
     }
 }
 
@@ -1381,8 +1374,8 @@ impl DispatchOwner {
 /// and is skipped once the latch is closed.
 #[derive(Clone)]
 pub(crate) struct OwnerLatch {
-    lane: std::sync::Arc<DispatchOwner>,
-    presentation: Option<std::sync::Arc<DispatchOwner>>,
+    lane: Rc<DispatchOwner>,
+    presentation: Option<Rc<DispatchOwner>>,
 }
 
 impl OwnerLatch {
@@ -1529,10 +1522,11 @@ impl Drop for DispatchCustody {
 impl InteractionDispatchHandle {
     pub(crate) fn scoped_owner(&self) -> Self {
         Self {
-            ticket: self.ticket,
+            lane_id: self.lane_id,
+            lane: Weak::clone(&self.lane),
             owner: OwnerLatch {
-                lane: std::sync::Arc::clone(&self.owner.lane),
-                presentation: Some(std::sync::Arc::new(DispatchOwner::default())),
+                lane: Rc::clone(&self.owner.lane),
+                presentation: Some(Rc::new(DispatchOwner::default())),
             },
         }
     }
@@ -1551,9 +1545,7 @@ impl InteractionDispatchHandle {
 
     fn stamp(&self, lane: &LocalLaneInner, id: TargetId) {
         if let Some(owner) = &self.owner.presentation {
-            lane.target_owners
-                .borrow_mut()
-                .insert(id, std::sync::Arc::clone(owner));
+            lane.target_owners.borrow_mut().insert(id, Rc::clone(owner));
         }
     }
 
@@ -1581,15 +1573,7 @@ impl InteractionDispatchHandle {
     /// Withdraw this owner's authority on the owner thread, keeping custody
     /// of its captures for a later [`DispatchCustody::retire`].
     pub(crate) fn withdraw_owner(&self, mode: crate::close::CloseMode) -> Option<DispatchCustody> {
-        let lane = LOCAL_LANES
-            .try_with(|lanes| {
-                lanes
-                    .borrow()
-                    .get(&self.ticket.lane_id)
-                    .and_then(Weak::upgrade)
-            })
-            .ok()
-            .flatten();
+        let lane = self.lane.upgrade();
         self.withdraw_owner_inner(lane.as_deref(), mode)
     }
 
@@ -1600,7 +1584,7 @@ impl InteractionDispatchHandle {
         mode: crate::close::CloseMode,
     ) -> Option<DispatchCustody> {
         assert!(
-            self.ticket == lane.inner.ticket,
+            self.lane_id == lane.inner.lane_id,
             "BUG: terminal dispatch owner belongs to another ui_runtime"
         );
         self.withdraw_owner_inner(Some(&lane.inner), mode)
@@ -1614,9 +1598,7 @@ impl InteractionDispatchHandle {
         let owner = self.owner.presentation.as_ref()?;
         // The close's reentry window stays open until the custody retires.
         let failure = crate::close::ClosePanic::for_close(mode, owner.mode.clone());
-        owner
-            .closed
-            .store(true, std::sync::atomic::Ordering::Release);
+        owner.closed.set(true);
         let mut custody = DispatchCustody {
             failure: Some(failure),
             pointers: Vec::new(),
@@ -1635,7 +1617,7 @@ impl InteractionDispatchHandle {
             let mut owners = lane.target_owners.borrow_mut();
             let mut ids: Vec<_> = owners
                 .iter()
-                .filter_map(|(id, held)| std::sync::Arc::ptr_eq(held, owner).then_some(*id))
+                .filter_map(|(id, held)| Rc::ptr_eq(held, owner).then_some(*id))
                 .collect();
             ids.sort_unstable();
             for id in &ids {
@@ -1661,44 +1643,29 @@ impl InteractionDispatchHandle {
         if self.owner.is_closed() {
             return Err(InteractionDispatchError::OwnerGone);
         }
-        if thread::current().id() != self.ticket.owner {
-            return Err(InteractionDispatchError::WrongThread);
+        let lane = self
+            .lane
+            .upgrade()
+            .ok_or(InteractionDispatchError::OwnerGone)?;
+        if lane.entered_depth.get() == 0 {
+            return Err(InteractionDispatchError::InactiveRuntime);
         }
-
-        let lane = LOCAL_LANES.with(|registry| {
-            registry
-                .borrow()
-                .get(&self.ticket.lane_id)
-                .and_then(Weak::upgrade)
-        });
-        let lane = lane.ok_or(InteractionDispatchError::OwnerGone)?;
-
-        let active = ACTIVE_LANES.with(|active| active.borrow().last().copied());
-        match active {
-            None => Err(InteractionDispatchError::InactiveRuntime),
-            Some(ticket) if ticket != self.ticket => Err(InteractionDispatchError::WrongRuntime),
-            Some(_) => Ok(lane),
-        }
+        Ok(lane)
     }
 
-    /// Confirm this handle may act on the currently active ui_runtime.
-    ///
-    /// The whole of the UI runtime contract in one call — right thread, a UI runtime
-    /// active, that UI runtime is this one, and its lane is still alive — for
-    /// capabilities minted from this handle that do their own work.
+    /// Confirm this handle may act on its UI runtime right now: its lane is
+    /// alive, unclosed and entered on this owner thread.
     ///
     /// # Errors
     ///
-    /// [`WrongThread`](InteractionDispatchError::WrongThread),
-    /// [`InactiveRuntime`](InteractionDispatchError::InactiveRuntime),
-    /// [`WrongRuntime`](InteractionDispatchError::WrongRuntime), or
+    /// [`InactiveRuntime`](InteractionDispatchError::InactiveRuntime) or
     /// [`OwnerGone`](InteractionDispatchError::OwnerGone).
     pub fn check_ui_runtime(&self) -> Result<(), InteractionDispatchError> {
         self.active_lane().map(|_lane| ())
     }
 
     fn validate_lane(&self, lane_id: LaneId) -> Result<(), InteractionDispatchError> {
-        if lane_id == self.ticket.lane_id {
+        if lane_id == self.lane_id {
             Ok(())
         } else {
             Err(InteractionDispatchError::WrongRuntime)
@@ -1720,7 +1687,7 @@ impl InteractionDispatchHandle {
                 .target_owners
                 .borrow()
                 .get(&target_id)
-                .is_some_and(|held| std::sync::Arc::ptr_eq(held, owner));
+                .is_some_and(|held| Rc::ptr_eq(held, owner));
             if !owned {
                 return Err(InteractionDispatchError::TargetGone);
             }
@@ -1752,7 +1719,8 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(HandlerCell::new(Rc::new(handler))));
         Ok(PointerTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane_id,
+            lane: Rc::downgrade(&lane),
             target_id,
         })
     }
@@ -1823,12 +1791,13 @@ impl InteractionDispatchHandle {
     #[must_use]
     pub fn press_probe(&self) -> PressProbe {
         PressProbe {
-            ticket: self.ticket,
+            lane_id: self.lane_id,
+            lane: Weak::clone(&self.lane),
         }
     }
 
     /// Whether `target` declared itself a scroll-contact feed.
-    pub(crate) fn feeds_scroll_contacts(&self, target: PointerTarget) -> bool {
+    pub(crate) fn feeds_scroll_contacts(&self, target: &PointerTarget) -> bool {
         self.active_lane().is_ok_and(|lane| {
             self.validate_lane(target.lane_id).is_ok()
                 && lane
@@ -1873,7 +1842,8 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(MouseRegionCell::new(callbacks)));
         Ok(MouseRegionTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane_id,
+            lane: Rc::downgrade(&lane),
             target_id,
         })
     }
@@ -2001,7 +1971,8 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(ScrollCell::new(Rc::new(handler))));
         Ok(ScrollTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane_id,
+            lane: Rc::downgrade(&lane),
             target_id,
         })
     }
@@ -2080,7 +2051,10 @@ impl InteractionDispatchHandle {
     }
 
     /// The axis `target` declared and its probe, if it declared.
-    pub(crate) fn scroll_target_axis(&self, target: ScrollTarget) -> Option<ScrollAxisDeclaration> {
+    pub(crate) fn scroll_target_axis(
+        &self,
+        target: &ScrollTarget,
+    ) -> Option<ScrollAxisDeclaration> {
         let lane = self.active_lane().ok()?;
         self.validate_lane(target.lane_id).ok()?;
         let declared = lane.scroll_target_axes.borrow();
@@ -2145,7 +2119,8 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(PanZoomCell::new(Rc::new(handler))));
         Ok(PanZoomTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane_id,
+            lane: Rc::downgrade(&lane),
             target_id,
         })
     }
@@ -2257,7 +2232,8 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(SmartZoomCell::new(Rc::new(handler))));
         Ok(SmartZoomTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane_id,
+            lane: Rc::downgrade(&lane),
             target_id,
         })
     }
@@ -2350,7 +2326,8 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(PathClipCell::new(Rc::new(clipper))));
         Ok(PathClipTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane_id,
+            lane: Rc::downgrade(&lane),
             target_id,
         })
     }
@@ -2427,7 +2404,8 @@ impl InteractionDispatchHandle {
             .borrow_mut()
             .insert(target_id, Rc::new(ShaderMaskCell::new(Rc::new(factory))));
         Ok(ShaderMaskTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane_id,
+            lane: Rc::downgrade(&lane),
             target_id,
         })
     }
@@ -2507,7 +2485,8 @@ impl InteractionDispatchHandle {
         self.stamp(&lane, target_id);
         lane.payload_targets.borrow_mut().insert(target_id, payload);
         Ok(LocalPayloadTarget {
-            lane_id: self.ticket.lane_id,
+            lane_id: self.lane_id,
+            lane: Rc::downgrade(&lane),
             target_id,
         })
     }
@@ -2596,7 +2575,10 @@ impl InteractionDispatchHandle {
         path: &[HitTestEntry],
     ) -> Result<RouteResolution, InteractionDispatchError> {
         let lane = self.active_lane()?;
-        for target in path.iter().filter_map(|entry| entry.pointer_target) {
+        for target in path
+            .iter()
+            .filter_map(|entry| entry.pointer_target.as_ref())
+        {
             self.validate_lane(target.lane_id)?;
         }
 
@@ -2605,13 +2587,14 @@ impl InteractionDispatchHandle {
             let mut entries = Vec::new();
             let mut misses = Vec::new();
             for (path_index, entry) in path.iter().enumerate() {
-                let Some(target) = entry.pointer_target else {
+                let Some(target) = entry.pointer_target.clone() else {
                     continue;
                 };
                 if let Some(cell) = registered.get(&target.target_id) {
+                    let target_id = target.target_id;
                     entries.push(ResolvedHitEntry {
                         target,
-                        owner: lane.owner_latch(target.target_id),
+                        owner: lane.owner_latch(target_id),
                         handler_cell: Rc::clone(cell),
                         local_transform: LocalEventTransform::capture(entry.transform.as_ref()),
                     });
@@ -2628,7 +2611,8 @@ impl InteractionDispatchHandle {
             .insert(route_id, Rc::new(ResolvedHitRoute { entries }));
         Ok(RouteResolution {
             token: ResolvedRouteToken {
-                lane_id: self.ticket.lane_id,
+                lane_id: self.lane_id,
+                lane: Rc::downgrade(&lane),
                 route_id,
             },
             misses,
@@ -2787,11 +2771,23 @@ impl InteractionDispatchHandle {
                 return FirstPanic::new();
             }
         };
-        for target in path.iter().filter_map(|entry| entry.pointer_target) {
-            if let Err(error) = self.validate_lane(target.lane_id) {
+        for entry in path {
+            if let Some(target) = entry.pointer_target.as_ref()
+                && let Err(error) = self.validate_lane(target.lane_id)
+            {
                 tracing::error!(
                     ?error,
                     "pointer target from a foreign lane during interleaved hover dispatch; \
+                     event not delivered"
+                );
+                return FirstPanic::new();
+            }
+            if let Some(annotation) = entry.mouse_annotation.as_ref()
+                && let Err(error) = self.validate_lane(annotation.target.lane_id)
+            {
+                tracing::error!(
+                    ?error,
+                    "mouse region target from a foreign lane during interleaved hover dispatch; \
                      event not delivered"
                 );
                 return FirstPanic::new();
@@ -2812,7 +2808,7 @@ impl InteractionDispatchHandle {
             let targets = lane.targets.borrow();
             path.iter()
                 .filter_map(|entry| {
-                    let pointer = entry.pointer_target.and_then(|target| {
+                    let pointer = entry.pointer_target.as_ref().and_then(|target| {
                         targets.get(&target.target_id).cloned().map(|cell| {
                             (
                                 cell,
@@ -2822,10 +2818,10 @@ impl InteractionDispatchHandle {
                         })
                     });
                     let hover_callback = hover_qualifies
-                        .then_some(entry.mouse_annotation)
+                        .then_some(entry.mouse_annotation.as_ref())
                         .flatten()
                         .and_then(|annotation| {
-                            match self.resolve_mouse_region(annotation.target) {
+                            match self.resolve_mouse_region(annotation.target.clone()) {
                                 Ok((cell, latch)) => {
                                     cell.snapshot().on_hover.map(|callback| (callback, latch))
                                 }
@@ -2940,39 +2936,7 @@ impl fmt::Debug for InteractionDispatchHandle {
     }
 }
 
-/// A dispatch handle for the lane currently active on this thread.
-///
-/// This is the seam production (`GestureBinding`) and direct
-/// (`HitTestResult::dispatch`) pointer delivery share: the event is already
-/// executing on the owner thread inside a lane scope, so the active lane *is*
-/// the dispatch authority — no capability is stored in `Send` render state.
-///
-/// # Errors
-///
-/// Returns [`InteractionDispatchError::InactiveRuntime`] when no lane scope is
-/// active on the current thread.
-pub(crate) fn active_dispatch_handle() -> Result<InteractionDispatchHandle, InteractionDispatchError>
-{
-    let ticket = ACTIVE_LANES.with(|active| active.borrow().last().copied());
-    let ticket = ticket.ok_or(InteractionDispatchError::InactiveRuntime)?;
-    let lane = LOCAL_LANES
-        .with(|registry| {
-            registry
-                .borrow()
-                .get(&ticket.lane_id)
-                .and_then(Weak::upgrade)
-        })
-        .ok_or(InteractionDispatchError::OwnerGone)?;
-    Ok(InteractionDispatchHandle {
-        ticket,
-        owner: OwnerLatch {
-            lane: std::sync::Arc::clone(&lane.owner),
-            presentation: None,
-        },
-    })
-}
-
-/// Resolve a path clipper target through the currently active owner lane.
+/// Resolve a path clipper target through its owner lane.
 ///
 /// Render objects use this narrow function to keep executable clipper closures
 /// out of render storage while still resolving a size-dependent clip path at
@@ -2981,10 +2945,10 @@ pub fn resolve_path_clip_target(
     target: PathClipTarget,
     size: Size,
 ) -> Result<Path, InteractionDispatchError> {
-    active_dispatch_handle()?.invoke_path_clipper(target, size)
+    target.lane_handle()?.invoke_path_clipper(target, size)
 }
 
-/// Resolve a shader-mask target through the currently active owner lane.
+/// Resolve a shader-mask target through its owner lane.
 ///
 /// Render objects use this narrow function to keep executable shader factories
 /// out of render storage while still resolving a bounds-dependent shader at
@@ -2993,10 +2957,10 @@ pub fn resolve_shader_mask_target(
     target: ShaderMaskTarget,
     bounds: Rect<f64>,
 ) -> Result<Shader, InteractionDispatchError> {
-    active_dispatch_handle()?.invoke_shader_mask(target, bounds)
+    target.lane_handle()?.invoke_shader_mask(target, bounds)
 }
 
-/// Resolve an owner-local payload through the currently active owner lane.
+/// Resolve an owner-local payload through its owner lane.
 ///
 /// The dispatcher that found `target` in render data or hit-test metadata
 /// calls this on the owner thread and downcasts the result to the type the
@@ -3005,15 +2969,14 @@ pub fn resolve_shader_mask_target(
 ///
 /// # Errors
 ///
-/// [`InactiveRuntime`](InteractionDispatchError::InactiveRuntime) outside any lane
-/// scope, [`WrongRuntime`](InteractionDispatchError::WrongRuntime) for a ticket another
-/// lane minted (a dropped lane's included), and
-/// [`TargetGone`](InteractionDispatchError::TargetGone) once it was
-/// unregistered.
+/// [`InactiveRuntime`](InteractionDispatchError::InactiveRuntime) when `target`'s
+/// lane is not entered, [`OwnerGone`](InteractionDispatchError::OwnerGone) once
+/// that lane has dropped, and [`TargetGone`](InteractionDispatchError::TargetGone)
+/// once the payload was unregistered.
 pub fn resolve_local_payload(
     target: LocalPayloadTarget,
 ) -> Result<Rc<dyn Any>, InteractionDispatchError> {
-    active_dispatch_handle()?.resolve_local_payload(target)
+    target.lane_handle()?.resolve_local_payload(target)
 }
 
 #[cfg(test)]
@@ -3172,7 +3135,7 @@ mod tests {
                 .register_local_payload(Rc::new(1_u32))
                 .expect("register");
             handle
-                .replace_local_payload(target, Rc::new(2_u32))
+                .replace_local_payload(target.clone(), Rc::new(2_u32))
                 .expect("replace");
             let resolved = resolve_local_payload(target).expect("resolve");
             assert_eq!(resolved.downcast_ref::<u32>(), Some(&2));
@@ -3186,9 +3149,11 @@ mod tests {
             let target = handle
                 .register_local_payload(Rc::new(()))
                 .expect("register");
-            handle.unregister_local_payload(target).expect("unregister");
+            handle
+                .unregister_local_payload(target.clone())
+                .expect("unregister");
             assert_eq!(
-                resolve_local_payload(target).err(),
+                resolve_local_payload(target.clone()).err(),
                 Some(InteractionDispatchError::TargetGone)
             );
             assert_eq!(
@@ -3216,6 +3181,7 @@ mod tests {
         let first = InteractionLane::try_new().expect("first lane");
         let second = InteractionLane::try_new().expect("second lane");
         let first_handle = first.dispatch_handle();
+        let second_handle = second.dispatch_handle();
         let target = first.enter(|| {
             first_handle
                 .register_local_payload(Rc::new(()))
@@ -3223,8 +3189,12 @@ mod tests {
         });
         second.enter(|| {
             assert_eq!(
-                resolve_local_payload(target).err(),
+                second_handle.resolve_local_payload(target.clone()).err(),
                 Some(InteractionDispatchError::WrongRuntime)
+            );
+            assert_eq!(
+                resolve_local_payload(target).err(),
+                Some(InteractionDispatchError::InactiveRuntime)
             );
         });
     }

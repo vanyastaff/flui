@@ -67,9 +67,9 @@ fastrand = { workspace = true }
 # Structured diagnostics for image-provider failures — `tracing::warn!` on
 # provider errors so silent empty-box failures are visible in traces.
 tracing = { workspace = true }
-# Byte-loading and decode for `AssetImage` and `NetworkImage`'s async
+# Byte-loading and decode for the keyed providers' async
 # resolution (`ImageProvider::resolve_async`), on the caller's lanes and HTTP client.
-# Optional: only the `asset-images` feature pulls it in.
+# Optional: only the `images` feature pulls it in.
 flui-assets = { workspace = true, optional = true }
 # `EditableText` is a text store an input method pulls from: it implements
 # the `TextStore` contract and converts offsets with its `utf16` helper
@@ -86,8 +86,8 @@ criterion = { workspace = true }
 flui-animation = { workspace = true, features = ["diagnostics"] }
 tracing-subscriber = { workspace = true }
 static_assertions = { workspace = true }
-# Integration tests record what callbacks saw in shared logs.
-parking_lot = { workspace = true }
+# Encodes the sources an `Image` test decodes at the size its layout shows.
+image = { workspace = true }
 # Integration tests drive the real layout pipeline through the render harness, and
 # wake-counting tests take their wakers from the foundation kit.
 flui-foundation = { workspace = true, features = ["testing"] }
@@ -124,7 +124,7 @@ flui-runtime = { path = "../flui-runtime" }
 # The integration tests build steps for a connection alone (`testing`).
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
 flui-widgets = { path = ".", features = ["testing"] }
-# The async `Image` widget integration tests (`asset-images` feature).
+# The async `Image` widget integration tests (`images` feature).
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # `#[derive(Routable)]`: the pass and compile-fail suite (`tests/routable_ui.rs`)
 # and the round-trip property test (`tests/routable_derive.rs`).
@@ -154,6 +154,12 @@ name = "image_network"
 path = "tests/image_network.rs"
 harness = true
 
+# The compiler guards, each pinned by its exact diagnostic (trybuild): a
+# member of nextest's `trybuild` group by its `trybuild_ui::ui_tests` name.
+[[test]]
+name = "compiler_guards"
+path = "tests/compiler_guards.rs"
+
 # The `#[derive(Routable)]` trybuild suite: its own binary, because it runs a
 # nested cargo build (the `trybuild` test group in `.config/nextest.toml`).
 [[test]]
@@ -169,7 +175,7 @@ path = "tests/nested_scroll_ui.rs"
 harness = true
 
 # The counted perf scenarios, which hold `perf/baseline/` when
-# `FLUI_PERF_BASELINE` asks (CI's `perf-gates` job). A target of its own, not
+# `FLUI_PERF_BASELINE` asks (`perf.yml`, run on request). A target of its own, not
 # a module of `widgets_it`: it pins the process-global font system, installs a
 # counting global allocator and reads the environment.
 [[test]]
@@ -184,18 +190,12 @@ default = []
 # tests name private items through (ADR-0083 §4). Only the dev-dependency on
 # this crate turns it on.
 testing = []
-# Decodes PNG, JPEG and GIF bytes or files through
-# `flui_painting::paint::Image::decode`, under its decoded-size limit.
-# Required by `MemoryImage` and `FileImage`; `DirectImageProvider` compiles
-# without it.
-images = ["flui-painting/decode"]
-# Async, `flui-assets`-backed image loading: `AssetImage` and `NetworkImage`
-# resolve through the image cache each UI runtime keeps (ADR-0387) on its
-# lanes, a network image fetched with the host's HTTP capability,
-# decoded by the same `Image::decode` `images` activates. Pulls in
-# `flui-assets`, whose `ImageCache` keeps the
-# decoded images and coalesces their loads.
-asset-images = ["dep:flui-assets", "images"]
+# Decoded images: `MemoryImage`, `FileImage`, `AssetImage` and `NetworkImage` load
+# through the image cache each UI runtime keeps (`flui-assets`, ADR-0387) on its lanes,
+# decoded by `flui_painting::paint::Image::decode` under its decoded-size limit; a
+# network image is fetched with the host's HTTP capability. `DirectImageProvider`
+# compiles without it.
+images = ["dep:flui-assets", "flui-painting/decode"]
 # Serialization of the value types the widgets take, in each crate that owns some.
 serde = [
     "flui-painting/serde",

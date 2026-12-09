@@ -17,23 +17,15 @@ impl PipelineOwner {
     /// 256), measuring text through `text`.
     ///
     /// `text` is lent to every measurement this pipeline makes: layout,
-    /// intrinsics, dry layout and dry baselines (ADR-0092 §10 step 3). A
+    /// intrinsics, dry layout and dry baselines (ADR-0416 §3). A
     /// UI runtime passes the context it built over the app's font collection; a
     /// pipeline with no UI runtime behind it passes
     /// [`TextContextHandle::standalone`]. There is no constructor without a
-    /// context, so no pipeline measures on one it made up for itself:
-    /// `tests/compile_fail.rs` pins the missing-context and missing-`Default`
-    /// diagnostics alongside a passing context-backed pipeline caller.
-    ///
-    /// ```compile_fail
-    /// let owner = flui_rendering::PipelineOwner::new();
-    /// ```
-    ///
-    /// and no `Default` to pick one:
-    ///
-    /// ```compile_fail
-    /// let owner: flui_rendering::PipelineOwner = Default::default();
-    /// ```
+    /// context, so no pipeline measures on one it made up for itself
+    /// (`tests/compile_fail/context_free_pipeline.rs`), and no `Default` picks one
+    /// (`default_pipeline.rs`): `tests/compile_fail.rs` pins both diagnostics beside a
+    /// passing context-backed pipeline caller.
+    #[must_use]
     pub fn new(text: TextContextHandle) -> Self {
         Self::new_with_capacity(DEFAULT_DIRTY_CHANNEL_CAPACITY, text)
     }
@@ -42,6 +34,7 @@ impl PipelineOwner {
     /// dirty-channel capacity, measuring text through `text` (see
     /// [`Self::new`]). Use this when the default 256 doesn't match the
     /// producer profile.
+    #[must_use]
     pub fn new_with_capacity(dirty_channel_capacity: usize, text: TextContextHandle) -> Self {
         let notifier = SharedNotifier::default();
         let (dirty_sender, dirty_rx) =
@@ -94,7 +87,9 @@ impl PipelineOwner {
             retained_pixel_ratio: flui_foundation::geometry::DevicePixelRatio::ONE,
             unrecorded_paint: false,
             last_hidden_follower_ids: FxHashSet::default(),
-            device_pixel_ratio: flui_foundation::geometry::DevicePixelRatio::ONE,
+            device_pixel_ratio: std::rc::Rc::new(std::cell::Cell::new(
+                flui_foundation::geometry::DevicePixelRatio::ONE,
+            )),
             dirty_sender,
             dirty_rx,
             local_dirty,

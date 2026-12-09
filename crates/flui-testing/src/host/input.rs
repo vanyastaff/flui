@@ -3,7 +3,7 @@
 #[cfg(doc)]
 use flui_platform::WindowId;
 
-use flui_foundation::panic::{FirstPanic, catch};
+use flui_foundation::panic::FirstPanic;
 use std::rc::Rc;
 
 use std::time::Duration;
@@ -56,27 +56,30 @@ impl HeadlessHost {
             return;
         }
         self.ui_runtime().enter(|ui_runtime| {
-            // The input's panic is held so the flush still runs; the first
-            // of the two resumes once both are done.
+            // Each step is contained on its own, so a panic in one still runs
+            // the next: a move handler the flush runs can queue an arena
+            // verdict and panic, and the drain still delivers that verdict.
+            // The first panic resumes once all three are done.
             let mut first = FirstPanic::new();
             let _: Option<()> = first.contain(|| {
                 ui_runtime.handle_input_on(presentation, surface, input);
             });
-            let flushed = catch(|| {
+            let mut later = FirstPanic::new();
+            let _: Option<()> = later.contain(|| {
                 if !ui_runtime.gestures().is_resampling_enabled() {
                     ui_runtime.gestures().flush_pending_moves();
                 }
+            });
+            let _: Option<()> = later.contain(|| {
                 ui_runtime.gestures().drain_deferred_arena_resolutions();
             });
-            if let Err(later) = flushed {
-                if first.is_held() {
-                    tracing::error!(
-                        "flushing queued pointer moves panicked after the input dispatch \
-                         panicked; only the first panic is resumed"
-                    );
-                }
-                first.absorb(FirstPanic::from(later));
+            if first.is_held() && later.is_held() {
+                tracing::error!(
+                    "flushing queued pointer moves or draining arena verdicts panicked after \
+                     the input dispatch panicked; only the first panic is resumed"
+                );
             }
+            first.absorb(later);
             first.resume();
         });
         // The dispatch is over: the OS drag sessions it decided on start here,
@@ -136,7 +139,7 @@ impl HeadlessHost {
     /// owner inbox for the next pump to apply.
     #[must_use]
     pub fn accessibility_action_listener(&self) -> Option<AccessibilityActionListener> {
-        self.primary.accessibility.action.lock().clone()
+        self.primary.accessibility.action.borrow().clone()
     }
 
     /// Move the screen reader's cursor to `node` of the published tree, or
@@ -153,7 +156,7 @@ impl HeadlessHost {
             .primary
             .accessibility
             .assistive_focus
-            .lock()
+            .borrow()
             .clone()
             .expect("BUG: the UI runtime registers its cursor listener as the window opens");
         listener(node);
@@ -216,21 +219,40 @@ impl HeadlessHost {
         header
     }
 
-    /// Embed a surface in the primary window, as an embedder does through
-    /// its presentation's gesture binding: input [`dispatch_on`](Self::dispatch_on)
-    /// that surface keeps its own contacts, hover and latches (ADR-0207 §5).
+    /// Embed a surface in the primary window that shows the subtree under
+    /// `root`, as an embedder does through
+    /// [`UiRuntime::embed_surface`](flui_runtime::ui_runtime::UiRuntime::embed_surface):
+    /// input [`dispatch_on`](Self::dispatch_on) that surface is in `root`'s
+    /// local coordinates, hit-tests that subtree, and keeps its own contacts,
+    /// hover and latches (ADR-0207 §5). [`render_root`](Self::render_root)
+    /// names the window's whole tree.
     ///
     /// # Errors
     ///
-    /// [`SurfaceIdsExhausted`](flui_interaction::ids::SurfaceIdsExhausted) once the
-    /// binding minted every identity.
+    /// The refusals of
+    /// [`UiRuntime::embed_surface`](flui_runtime::ui_runtime::UiRuntime::embed_surface):
+    /// a `root` not in the primary window's render tree or a sliver, a tree a
+    /// frame holds, and an exhausted identity mint.
     pub fn embed_surface(
         &mut self,
-    ) -> Result<flui_interaction::ids::InputSurface, flui_interaction::ids::SurfaceIdsExhausted>
+        root: flui_foundation::RenderId,
+    ) -> Result<flui_interaction::ids::InputSurface, flui_runtime::ui_runtime::EmbedSurfaceError>
     {
-        let surface = self.ui_runtime().gestures().embed_surface()?;
+        let runtime = self.ui_runtime();
+        let surface = runtime.embed_surface(runtime.presentation_id(), root)?;
         self.embedded.push(surface);
         Ok(surface)
+    }
+
+    /// The root of the primary window's render tree, once a view is attached:
+    /// a surface [embedded](Self::embed_surface) at it shows the whole window,
+    /// in the window's coordinates.
+    #[must_use]
+    pub fn render_root(&self) -> Option<flui_foundation::RenderId> {
+        self.ui_runtime()
+            .widgets()
+            .pipeline_owner()?
+            .with(flui_rendering::pipeline::PipelineOwner::root_id)
     }
 
     /// [`dispatch`](Self::dispatch) `input` as `surface` of the primary window

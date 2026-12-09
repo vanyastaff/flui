@@ -31,7 +31,7 @@ pub struct RuntimeHostServices<'a> {
     pub(crate) fonts: &'a FontCollection,
     pub(crate) clock: ClockSource,
     pub(crate) preferences: Option<crate::owner::SystemPreferencesSnapshot>,
-    pub(crate) data_transfer: Arc<dyn DragTransport>,
+    pub(crate) data_transfer: Rc<dyn DragTransport>,
     pub(crate) process_nonce: ProcessNonce,
     pub(crate) flush_registry: Option<FlushRegistry>,
     pub(crate) close_vetoes: Vec<CloseReason>,
@@ -55,7 +55,7 @@ impl<'a> RuntimeHostServices<'a> {
     /// that same runtime's flag (see `UiRuntime::needs_redraw`).
     ///
     /// `fonts` is the app's shared font collection; the UI runtime owns a
-    /// `TextContext` built from it (ADR-0092 §3), which lives exactly as long
+    /// `TextContext` built from it (ADR-0416 §3), which lives exactly as long
     /// as the UI runtime.
     ///
     /// `clock` is where the UI runtime reads time: its frame-time origin, every
@@ -76,7 +76,7 @@ impl<'a> RuntimeHostServices<'a> {
             fonts,
             clock,
             preferences: None,
-            data_transfer: Arc::new(NullDragTransport),
+            data_transfer: Rc::new(NullDragTransport),
             process_nonce: ProcessNonce::mint(),
             flush_registry: None,
             close_vetoes: Vec::new(),
@@ -98,7 +98,7 @@ impl<'a> RuntimeHostServices<'a> {
     /// sessions answer the OS through (ADR-0211). Without it the runtime sees
     /// no OS drag.
     #[must_use]
-    pub fn with_data_transfer(mut self, source: Arc<dyn DragTransport>) -> Self {
+    pub fn with_data_transfer(mut self, source: Rc<dyn DragTransport>) -> Self {
         self.data_transfer = source;
         self
     }
@@ -197,13 +197,13 @@ pub(crate) struct RuntimeServices {
     /// Where the UI runtime reads time: its frame-time origin, and every
     /// presentation's gesture arena and frame clock.
     pub(crate) clock: ClockSource,
-    /// The UI runtime's text service (ADR-0092 §3): one per UI runtime, built from the
+    /// The UI runtime's text service (ADR-0416 §3): one per UI runtime, built from the
     /// app's [`FontCollection`] and dropped with the UI runtime. Every
     /// presentation's pipeline holds a clone of the handle and lends the
-    /// context to its layout (ADR-0092 §10 step 3).
+    /// context to its layout (ADR-0416 §3).
     pub(crate) text: TextContextHandle,
     /// The platform's data-transfer source, for drag sessions.
-    pub(crate) data_transfer: Arc<dyn DragTransport>,
+    pub(crate) data_transfer: Rc<dyn DragTransport>,
     /// The platform instance's nonce, naming this runtime's drags.
     pub(crate) process_nonce: ProcessNonce,
     /// What every presentation closes and persists through.

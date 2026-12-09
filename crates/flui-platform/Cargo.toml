@@ -20,7 +20,6 @@ autotests = false
 workspace = true
 
 [dependencies]
-parking_lot.workspace = true
 # `Cursor::Icon`'s `CursorIcon`, allowed in stable signatures
 # by ADR-0089.
 cursor-icon = { workspace = true }
@@ -36,6 +35,9 @@ raw-window-handle = { workspace = true, features = ["alloc"] }
 thiserror = { workspace = true }
 # `Locale` and the other platform values serialize under the `serde` feature.
 serde = { workspace = true, optional = true }
+# Tables keyed by ids the process mints (`RuntimeLocals` by `TypeId`, the
+# requests `ScriptedHttp` holds, `MemoryStorage`).
+rustc-hash = { workspace = true }
 
 [dev-dependencies]
 # Pins that the commit gate is owner-thread only.
@@ -64,7 +66,7 @@ required-features = ["testing"]
 [features]
 default = []
 serde = ["dep:serde"]
-# The doubles of the contracts this crate owns, in `testing` (ADR-0243),
+# The doubles of the contracts this crate owns, in `testing` (ADR-0243, ADR-0264 §1),
 # built on the scenario primitive.
 testing = ["scripted"]
 # The scenario primitive (`capability::scripted`) a capability's simulated

@@ -4,10 +4,12 @@
 //! system (its preferences and displays) and a window's published snapshots,
 //! replayed on the headless host.
 
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+use flui_foundation::panic::catch;
 use flui_native::OwnerPlatform;
 use flui_native::journal::codec::{
     CloseCause, CodecError, DisplayRead, FailureKind, NativeRecording, PreferenceRead, ReadFailure,
@@ -85,14 +87,14 @@ impl ReplayTarget for HostEventsTarget {
 /// served, replayed on a store of the target's own per recorded store.
 pub(crate) struct WindowTarget {
     window: HeadlessHostWindow,
-    pub(super) stores: HashMap<RecordedStore, Rc<InMemoryTextStore>>,
+    pub(super) stores: FxHashMap<RecordedStore, Rc<InMemoryTextStore>>,
 }
 
 impl WindowTarget {
     pub(crate) fn new(window: HeadlessHostWindow) -> Self {
         Self {
             window,
-            stores: HashMap::new(),
+            stores: FxHashMap::default(),
         }
     }
 }
@@ -167,7 +169,7 @@ impl Sources {
 #[derive(Default)]
 pub(crate) struct Labels {
     registry: DisplayRegistry,
-    ids: RefCell<HashMap<DisplayId, u64>>,
+    ids: RefCell<FxHashMap<DisplayId, u64>>,
 }
 
 impl Labels {
@@ -1797,7 +1799,7 @@ fn captured_streams_replay_to_what_the_session_delivered() {
                 )
         })
         .map(|id| (id.get(), id))
-        .collect::<HashMap<_, _>>();
+        .collect::<FxHashMap<_, _>>();
     assert_eq!(
         recorded_states(&states, |label| issued.get(&label).copied()),
         session
@@ -2292,11 +2294,7 @@ fn a_store_lock_past_its_bounds_or_unwound_is_incomplete() {
             LockTiming::Sync,
         )
         .expect("a free store grants a sync read");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test unwinds an input method's lock body on purpose"
-    )]
-    let _unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _unwound = catch(|| {
         served.request_lock(
             LockGrant::read_write(|session| {
                 let _ = session.insert_at_selection("x");
@@ -2304,7 +2302,7 @@ fn a_store_lock_past_its_bounds_or_unwound_is_incomplete() {
             }),
             LockTiming::Sync,
         )
-    }));
+    });
     let recording = only(&recorder.finish(), Stream::Window);
     let locks: Vec<(usize, bool)> = recording
         .rows
@@ -2375,13 +2373,7 @@ fn every_close_answer_and_cause_replays() {
             "a handler that panics",
             |window, handler| {
                 handler.react_to_close_request(|| panic!("the close guard fails"));
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: the test lets a handler's panic reach it on purpose"
-                )]
-                let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    window.simulate_close()
-                }));
+                let unwound = catch(|| window.simulate_close());
                 assert!(unwound.is_err(), "the handler's panic goes on");
             },
             vec![request(CloseAnswer::Panicked, false)],
@@ -2921,11 +2913,7 @@ fn the_granted_body_runs_when_the_store_status_panics() {
     counted.panic_status.set(true);
     let ran = Rc::new(std::cell::Cell::new(false));
     let body_ran = Rc::clone(&ran);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test lets the store's panic reach it on purpose"
-    )]
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = catch(|| {
         served.request_lock(
             LockGrant::read_write(move |session| {
                 let end = Utf16Range::collapsed(Utf16Offset::new(2));
@@ -2934,7 +2922,7 @@ fn the_granted_body_runs_when_the_store_status_panics() {
             }),
             LockTiming::Sync,
         )
-    }));
+    });
     counted.panic_status.set(false);
     assert!(ran.get(), "the granted body ran");
     assert!(
@@ -2974,13 +2962,7 @@ fn the_host_is_told_of_a_focus_when_the_store_status_panics() {
     let counted = Rc::new(CountedReads::of(InMemoryTextStore::new("ab")));
     counted.panic_status.set(true);
     SERVED.with(|served| served.replace(None));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test lets the store's panic reach it on purpose"
-    )]
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        served_store_of(Rc::clone(&counted) as Rc<dyn TextStore>)
-    }));
+    let unwound = catch(|| served_store_of(Rc::clone(&counted) as Rc<dyn TextStore>));
     counted.panic_status.set(false);
     assert!(unwound.is_err(), "the status's panic went on");
     let served = SERVED

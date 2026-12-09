@@ -63,7 +63,7 @@ pub(crate) enum Site<'a> {
     /// An entry of a version's node.
     Entry(&'a SceneVersion, EntryAddress),
     /// A version's node itself.
-    Node,
+    Node(&'a SceneVersion, SceneNodeId),
 }
 
 impl Site<'_> {
@@ -72,7 +72,7 @@ impl Site<'_> {
     pub(crate) fn follower_transform(self) -> Option<Matrix4> {
         match self {
             Self::Entry(version, at) => version.follower_transform(at),
-            Self::Node => None,
+            Self::Node(..) => None,
         }
     }
 
@@ -80,7 +80,7 @@ impl Site<'_> {
     fn key(self) -> Option<EntryAddress> {
         match self {
             Self::Entry(_, at) => Some(at),
-            Self::Node => None,
+            Self::Node(..) => None,
         }
     }
 }
@@ -140,7 +140,7 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
                     continue;
                 };
                 let placed = Item::Placed(OffsetLayer::new(node.placement().offset()));
-                if visitor.enter(Site::Node, &placed) == Step::SkipSubtree {
+                if visitor.enter(Site::Node(version, id), &placed) == Step::SkipSubtree {
                     continue;
                 }
                 stack.push(Visit::Leave(id));
@@ -153,7 +153,7 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
             Visit::Leave(id) => {
                 if let Some(node) = version.node(id) {
                     let placed = Item::Placed(OffsetLayer::new(node.placement().offset()));
-                    visitor.exit(Site::Node, &placed);
+                    visitor.exit(Site::Node(version, id), &placed);
                 }
             }
             Visit::Entries {
@@ -366,8 +366,13 @@ pub(crate) fn record_scene(
                 return Step::SkipSubtree;
             }
             self.backend.flush_active_transform();
-            if matches!(site, Site::Node) {
+            if let Site::Node(version, id) = site {
                 self.counters.nodes_entered = self.counters.nodes_entered.saturating_add(1);
+                if let Some(node) = version.node(id) {
+                    self.backend
+                        .painter_mut()
+                        .sync_scene_node(id, node.content());
+                }
             }
             let step = match item {
                 Item::Layer(layer) => self.enter_layer(site, layer),
@@ -390,7 +395,20 @@ pub(crate) fn record_scene(
                                 self.backend,
                             );
                             if let Some(entry) = entry {
-                                self.backend.painter_mut().end_chunk(&entry);
+                                let origin = match site {
+                                    Site::Entry(version, at) => version.node(at.node).map(|node| {
+                                        crate::record::cache::ChunkOrigin {
+                                            slot: crate::record::cache::ChunkSlot {
+                                                node: at.node,
+                                                owner: chunk.owner(),
+                                                ordinal: chunk.ordinal(),
+                                            },
+                                            content: node.content(),
+                                        }
+                                    }),
+                                    Site::Node(..) => None,
+                                };
+                                self.backend.painter_mut().end_chunk(&entry, origin);
                             }
                         }
                     }
@@ -420,6 +438,7 @@ pub(crate) fn record_scene(
             }
         }
     }
+    backend.painter_mut().evict_retired_scene_nodes(scene);
     let mut recorder = Recorder {
         backend,
         error: None,
@@ -468,7 +487,7 @@ mod tests {
     fn label(site: Site<'_>) -> String {
         match site {
             Site::Entry(_, at) => format!("@{}", at.entry.get()),
-            Site::Node => String::new(),
+            Site::Node(..) => String::new(),
         }
     }
 

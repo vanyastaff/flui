@@ -1,0 +1,11 @@
+error[E0599]: no method named `snapshot` found for struct `LayoutRun` in the current scope
+  --> tests/compile_fail/a_layout_run_has_no_snapshot.rs:21:17
+   |
+21 |     let _ = run.snapshot();
+   |                 ^^^^^^^^
+   |
+help: there is a method `node_snapshot` with a similar name, but with different arguments
+  --> src/testing/inspect.rs
+   |
+   |     fn node_snapshot(&self, id: RenderId) -> SnapshotNode {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

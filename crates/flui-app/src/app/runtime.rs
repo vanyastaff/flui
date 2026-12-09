@@ -23,12 +23,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::OwnerPlatform;
 use flui_painting::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed};
 #[cfg(target_os = "android")]
 use flui_platform::WindowExecutionState;
 use flui_platform::{PlatformWindow, RedrawRequester};
-use parking_lot::Mutex;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::lifecycle::{
@@ -49,10 +49,10 @@ use flui_runtime::execution::{ExecutionServices, HostExecutors};
 /// [`SharedEngineServices::resolve`] — never re-resolved on every access, and
 /// never reached ambiently from inside `UiRuntime`.
 ///
-/// Owns the app's one [`FontCollection`] (ADR-0092 §2), which every UI runtime builds its own
+/// Owns the app's one [`FontCollection`] (ADR-0416 §2), which every UI runtime builds its own
 /// `TextContext` from. The collection holds the bundled faces from the
 /// start; the host's are added off the owner thread by the feed it was
-/// built with ([`FontCollection::with_host_feed`], ADR-0092 §7), so text
+/// built with ([`FontCollection::with_host_feed`], ADR-0416 §7), so text
 /// measures, paints and places its carets in the host's faces wherever the
 /// bundled ones lack a family once that feed lands. "Per owner thread" is per app while
 /// ADR-0091 fixes one owner thread per process. Semantics state belongs
@@ -282,7 +282,7 @@ pub enum WindowPolicy {
 #[derive(Clone)]
 struct FrameWakeHandle {
     needs_redraw: Arc<AtomicBool>,
-    redraw: Arc<Mutex<Option<Arc<dyn RedrawRequester>>>>,
+    redraw: Arc<CrossThreadMutex<Option<Arc<dyn RedrawRequester>>>>,
 }
 
 impl FrameWakeHandle {
@@ -318,7 +318,7 @@ pub(super) enum QuitNotification {
 /// UI runtime the host builds so their drags name one platform instance.
 #[derive(Clone)]
 pub(crate) struct PlatformDataTransfer {
-    pub(crate) source: Arc<dyn flui_platform::transfer::data::DragTransport>,
+    pub(crate) source: Rc<dyn flui_platform::transfer::data::DragTransport>,
     pub(crate) nonce: flui_platform::transfer::drag::ProcessNonce,
 }
 
@@ -330,6 +330,19 @@ pub(crate) struct PlatformDataTransfer {
 /// active callbacks retain their installed host independently of this TLS slot.
 /// Runtime replacement preserves the platform loop and its services.
 pub(crate) struct AppRuntime {
+    /// Secondary-window opens and installations between owner turns. Each
+    /// caller clones the `Rc` out of a shared borrow and releases the borrow,
+    /// so the polls, installers and replies the queue's drain runs find this
+    /// cell free. Never replaced: the quit notification and a development
+    /// restart cancel its entries (`cancel_pending_secondary_windows`).
+    /// Declared first, so entries left at thread exit drop before the
+    /// installed host and the owner platform that made their windows.
+    #[cfg(all(
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
+    pub(super) secondary_windows: Rc<super::runner::SecondaryWindowQueue>,
     /// One strong logical/native owner, retained by active callback completion.
     pub(super) installed_host: InstalledHost,
     pub(super) owner_turn_wake: Option<Rc<dyn Fn() -> bool>>,
@@ -487,7 +500,7 @@ pub(crate) struct AppRuntime {
     redraw_window: Rc<RefCell<Option<Rc<dyn PlatformWindow>>>>,
     /// That window's redraw requester, which [`Self::frame_wake_callback`]
     /// hands to callbacks that fire off the owner thread (ADR-0254 §5).
-    redraw_requester: Arc<Mutex<Option<Arc<dyn RedrawRequester>>>>,
+    redraw_requester: Arc<CrossThreadMutex<Option<Arc<dyn RedrawRequester>>>>,
     /// The platform's clipboard capability, moved here from the retired
     /// `AppBinding` — a process/loop-scoped OS-session capability,
     /// vended to presentations rather than owned by one. `set_platform_clipboard`/
@@ -573,6 +586,12 @@ impl AppRuntime {
             quit_notification: QuitNotification::Active,
             #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
             loop_identity: Arc::new(()),
+            #[cfg(all(
+                not(target_os = "android"),
+                not(target_os = "ios"),
+                not(target_arch = "wasm32")
+            ))]
+            secondary_windows: Rc::default(),
             raster_host: super::runner::raster_host::SharedRasterHost::default(),
             #[cfg(target_os = "ios")]
             ios_controller: None,
@@ -595,7 +614,7 @@ impl AppRuntime {
             pending_host_executors: None,
             needs_redraw: Arc::new(AtomicBool::new(false)),
             redraw_window: Rc::default(),
-            redraw_requester: Arc::new(Mutex::new(None)),
+            redraw_requester: Arc::new(CrossThreadMutex::new(None)),
             platform_clipboard: Rc::default(),
             platform_primary_selection: Rc::default(),
             host_bridge: flui_platform::capability::HostBridge::new(),
@@ -1331,7 +1350,14 @@ impl AppRuntime {
         )
     )]
     pub(super) fn wake_frame(&self) {
-        self.wake_handle().wake_frame();
+        self.needs_redraw
+            .store(true, std::sync::atomic::Ordering::Release);
+        let window = self.redraw_window.borrow().clone();
+        if let Some(window) = window {
+            window.request_redraw();
+        } else {
+            self.wake_handle().wake_frame();
+        }
     }
 
     #[cfg(all(test, not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -1499,7 +1525,7 @@ impl AppRuntime {
     /// retirement outside the caller's borrow.
     pub(super) fn set_platform_data_transfer(
         &self,
-        source: Arc<dyn flui_platform::transfer::data::DragTransport>,
+        source: Rc<dyn flui_platform::transfer::data::DragTransport>,
     ) -> Option<PlatformDataTransfer> {
         self.platform_data_transfer
             .borrow_mut()
@@ -1755,8 +1781,8 @@ mod font_collection_tests {
     use super::*;
 
     /// Every UI runtime builds its `TextContext` over the app's one collection
-    /// (ADR-0092 §2), and the host's faces are fed into it once, off the
-    /// owner thread (ADR-0092 §7): repeated service and collection requests
+    /// (ADR-0416 §2), and the host's faces are fed into it once, off the
+    /// owner thread (ADR-0416 §7): repeated service and collection requests
     /// hand out clones of the same collection, the runtime launches one
     /// feed for it, and that collection is host-fed once the feed runs. The
     /// wake the feed is launched with is the runtime's own: calling it asks
@@ -1853,8 +1879,8 @@ mod font_collection_tests {
     /// it is asked for, panics for `de-DE`, and names the probe face for
     /// emoji under `ja-JP` only, so moving to `ja-JP` and away from it
     /// changes the order.
-    fn host_answering_ja() -> (AskHost, Arc<Mutex<Vec<String>>>) {
-        let asked = Arc::new(Mutex::new(Vec::new()));
+    fn host_answering_ja() -> (AskHost, Arc<CrossThreadMutex<Vec<String>>>) {
+        let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
         let family = host_family_names(&host_fonts_from(&[PROBE_MONO_100]))
             .into_iter()
             .next()
@@ -2338,8 +2364,8 @@ mod service_lifecycle_wiring_tests {
         // the same park/wake discipline the deterministic executor's own
         // tests use.
         let release = Arc::new(AtomicBool::new(false));
-        let waker_slot: Arc<parking_lot::Mutex<Option<std::task::Waker>>> =
-            Arc::new(parking_lot::Mutex::new(None));
+        let waker_slot: Arc<CrossThreadMutex<Option<std::task::Waker>>> =
+            Arc::new(CrossThreadMutex::new(None));
         let release_in_service = Arc::clone(&release);
         let waker_in_service = Arc::clone(&waker_slot);
         runtime

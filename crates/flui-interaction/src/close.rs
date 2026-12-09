@@ -5,13 +5,7 @@
 //! rejections; [`ClosePanic`] owns one close's first failure.
 
 use flui_foundation::panic::FirstPanic;
-use std::{
-    any::Any,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-};
+use std::{any::Any, cell::Cell, rc::Rc};
 
 /// Whether terminal cleanup already owes an earlier failure to its caller.
 ///
@@ -41,18 +35,18 @@ pub enum CloseMode {
 /// owes (ADR-0281 §3); once the close returns and its failure is caught,
 /// rejections through stale handles retire as ordinary ones again.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct CloseTombstone(Arc<TombstoneState>);
+pub(crate) struct CloseTombstone(Rc<TombstoneState>);
 
 #[derive(Debug, Default)]
 struct TombstoneState {
-    preserved: AtomicBool,
-    closing: AtomicUsize,
+    preserved: Cell<bool>,
+    closing: Cell<usize>,
 }
 
 impl CloseTombstone {
     /// The policy for values rejected by, or run through, the closed owner.
     pub(crate) fn mode(&self) -> CloseMode {
-        if self.0.closing.load(Ordering::Acquire) > 0 && self.preserved() {
+        if self.0.closing.get() > 0 && self.preserved() {
             CloseMode::PreservingFailure
         } else {
             CloseMode::Ordinary
@@ -61,19 +55,25 @@ impl CloseTombstone {
 
     /// Whether a close of this owner ran, or turned, preserving.
     pub(crate) fn preserved(&self) -> bool {
-        self.0.preserved.load(Ordering::Acquire)
+        self.0.preserved.get()
     }
 
     pub(crate) fn preserve(&self) {
-        self.0.preserved.store(true, Ordering::Release);
+        self.0.preserved.set(true);
     }
 
     pub(crate) fn enter_close(&self) {
-        self.0.closing.fetch_add(1, Ordering::AcqRel);
+        self.0.closing.set(
+            self.0
+                .closing
+                .get()
+                .checked_add(1)
+                .expect("BUG: close depth exhausted"),
+        );
     }
 
     pub(crate) fn exit_close(&self) {
-        self.0.closing.fetch_sub(1, Ordering::AcqRel);
+        self.0.closing.set(self.0.closing.get() - 1);
     }
 }
 

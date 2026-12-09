@@ -1,9 +1,9 @@
 # ADR-0155: Ballistic rest tolerance derives from the presentation's device pixel ratio
 
-- **Status:** Accepted (2026-10-07)
+- **Status:** Superseded (2026-12-08)
 - **Date:** 2026-10-06
-- **Superseded-by:** [ADR-0200](ADR-0200-dynamics-derived-rest-velocity.md), decision 1's
-  no-speed interpretation and its corresponding consequence only; DPR ownership and release-time acquisition remain in force.
+- **Superseded-by:** [ADR-0415](ADR-0415-motion-rests-within-half-a-device-pixel.md), whole; [ADR-0200](ADR-0200-dynamics-derived-rest-velocity.md)
+  had superseded decision 1's no-speed interpretation
 - **Amended:** 2026-10-11 — the existing approved physics contract derives the speed criterion from dynamics.
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
 

@@ -123,8 +123,8 @@ and its scroll an optional `inversion`; the format is version 4 and refuses vers
 
 ### Confirmation
 
-- The compiler: `KeyState::Up(KeyPress::AutoRepeat)` does not compile (`KeyState`'s
-  `compile_fail` doctest).
+- The compiler: `KeyState::Up(KeyPress::AutoRepeat)` does not compile (`flui-platform`'s
+  `tests/compile_fail/a_release_does_not_repeat.rs`).
 - `tests/key_vocabulary.rs` of flui-platform and its fixture tests: `NamedKey` has no `Dead`, and a carried
   variant gone upstream fails the run.
 - Tests: `a_hardware_dead_key_composes_with_the_next_key` (flui-native, the Android composer over

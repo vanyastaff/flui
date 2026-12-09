@@ -6,18 +6,18 @@ use flui_interaction::{
 };
 use flui_platform::{PlatformTextInput, text::store::TextStore};
 
-fn close_frame_reports(ui_runtime: &UiRuntime) -> Arc<parking_lot::Mutex<Vec<String>>> {
-    let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured = Arc::clone(&reports);
+fn close_frame_reports(ui_runtime: &UiRuntime) -> Rc<std::cell::RefCell<Vec<String>>> {
+    let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = Rc::clone(&reports);
     ui_runtime.set_frame_failure_detail(crate::frame_failure::FrameFailureDetail::Verbatim);
     ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
-        move |report| captured.lock().push(format!("{report:?}")),
+        move |report| captured.borrow_mut().push(format!("{report:?}")),
     )));
     reports
 }
 
-fn assert_close_frames_healthy(reports: &parking_lot::Mutex<Vec<String>>, stage: &str) {
-    let reports = reports.lock().clone();
+fn assert_close_frames_healthy(reports: &std::cell::RefCell<Vec<String>>, stage: &str) {
+    let reports = reports.borrow().clone();
     assert!(reports.is_empty(), "{stage} frame failures: {reports:?}");
 }
 
@@ -69,7 +69,7 @@ struct CloseObserver {
     key: flui_view::GlobalKey<CloseObserver>,
     focus: Rc<FocusManager>,
     input: TextInputHandle,
-    platform: Arc<CloseTextInput>,
+    platform: Rc<CloseTextInput>,
     seen: Rc<std::cell::RefCell<Vec<CloseObservation>>>,
     capabilities: Rc<std::cell::RefCell<Option<CloseCapabilities>>>,
 }
@@ -485,9 +485,8 @@ fn run_ui_runtime_sibling_child() {
 
 struct OwnershipBridge {
     delegate: flui_native::testing::FakeAccessibility,
-    external: std::sync::Weak<
-        parking_lot::Mutex<Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>>>,
-    >,
+    external:
+        std::rc::Weak<RefCell<Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>>>>,
     armed: AtomicBool,
     fail_callback: bool,
     _captures: DropCompetition,
@@ -507,7 +506,7 @@ impl flui_semantics::platform::PlatformAccessibility for OwnershipBridge {
         self.delegate.set_activation_listener(listener);
         if self.armed.load(Ordering::Relaxed) {
             if let Some(external) = self.external.upgrade() {
-                external.lock().take();
+                external.borrow_mut().take();
             }
             assert!(!self.fail_callback, "bridge withdrawal failure");
         }
@@ -529,7 +528,7 @@ fn run_platform_ownership_child(kind: &str) {
     let window_drops = Arc::new(AtomicUsize::new(0));
     let bridge_drops = Arc::new(AtomicUsize::new(0));
     let external_window = Rc::new(RefCell::new(None));
-    let external_bridge = Arc::new(parking_lot::Mutex::new(None));
+    let external_bridge = Rc::new(RefCell::new(None));
     // The window and the bridge are framework-owned (ADR-0127): close
     // releases them even after a failure, so their captures must drop.
     let bundle = |counts: &Arc<AtomicUsize>| DropCompetition {
@@ -565,16 +564,16 @@ fn run_platform_ownership_child(kind: &str) {
             })
             .keeping(bundle(&window_drops)),
     );
-    let bridge = Arc::new(OwnershipBridge {
+    let bridge = Rc::new(OwnershipBridge {
         delegate: flui_native::testing::FakeAccessibility::new(),
-        external: Arc::downgrade(&external_bridge),
+        external: Rc::downgrade(&external_bridge),
         armed: AtomicBool::new(false),
         fail_callback: fail_bridge || cursor_first,
         _captures: bundle(&bridge_drops),
     });
     *external_window.borrow_mut() = Some(window.clone() as Rc<dyn flui_platform::PlatformWindow>);
-    *external_bridge.lock() =
-        Some(bridge.clone() as Arc<dyn flui_semantics::platform::PlatformAccessibility>);
+    *external_bridge.borrow_mut() =
+        Some(bridge.clone() as Rc<dyn flui_semantics::platform::PlatformAccessibility>);
     let mut ui_runtime = UiRuntime::try_new(
         crate::presentation::PresentationWindow::new(window.clone(), Some(bridge.clone())),
         1.0,
@@ -634,7 +633,7 @@ fn run_platform_ownership_child(kind: &str) {
         "close releases the accessibility bridge"
     );
     assert!(external_window.borrow().is_none());
-    assert!(external_bridge.lock().is_none());
+    assert!(external_bridge.borrow().is_none());
     assert!(!ui_runtime.close_presentation_entered(a));
 }
 
@@ -731,8 +730,12 @@ fn run_scoped_routes_child(fail_cursor: bool) {
             .register_pointer(move |_| counts.set(counts.get() + 1))
             .expect("B target");
         let mut result = HitTestResult::new();
-        result.add(HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(target_a));
-        result.add(HitTestEntry::new(flui_foundation::RenderId::new(2)).pointer_target(target_b));
+        result.add(
+            HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(target_a.clone()),
+        );
+        result.add(
+            HitTestEntry::new(flui_foundation::RenderId::new(2)).pointer_target(target_b.clone()),
+        );
         let dispatch = ui_runtime.interaction_lane.dispatch_handle();
         let saved = dispatch
             .resolve_pointer_route(result.path())
@@ -785,7 +788,7 @@ fn run_scoped_routes_child(fail_cursor: bool) {
     ui_runtime.enter(|_| {
         assert!(
             dispatch
-                .invoke_pointer_route(saved_route, &event)
+                .invoke_pointer_route(saved_route.clone(), &event)
                 .expect("mixed route still resolves")
                 .held()
                 .is_none()
@@ -795,7 +798,9 @@ fn run_scoped_routes_child(fail_cursor: bool) {
             (1, 2),
             "retained A cannot replay while B remains live"
         );
-        let stale = [HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(a_target)];
+        let stale = [
+            HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(a_target.clone())
+        ];
         let resolution = dispatch
             .resolve_pointer_route(&stale)
             .expect("closed target is a miss");
@@ -863,14 +868,14 @@ fn run_scoped_routes_child(fail_cursor: bool) {
             .expect("B admits fresh target");
         assert_ne!(fresh, a_target, "withdrawn identity is never reused");
         let fresh_path =
-            [HitTestEntry::new(flui_foundation::RenderId::new(3)).pointer_target(fresh)];
+            [HitTestEntry::new(flui_foundation::RenderId::new(3)).pointer_target(fresh.clone())];
         let token = dispatch
             .resolve_pointer_route(&fresh_path)
             .expect("B fresh route")
             .token();
         assert!(
             dispatch
-                .invoke_pointer_route(token, &event)
+                .invoke_pointer_route(token.clone(), &event)
                 .expect("B dispatch")
                 .held()
                 .is_none()
@@ -881,7 +886,7 @@ fn run_scoped_routes_child(fail_cursor: bool) {
             .unregister_pointer(fresh)
             .expect("B fresh target release");
         dispatch
-            .release_route(saved_route)
+            .release_route(saved_route.clone())
             .expect("saved route releases safely after containment");
         assert!(matches!(
             dispatch.invoke_pointer_route(saved_route, &event),
@@ -975,12 +980,12 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
             | "outer-close"
     ));
 
-    let platform = Arc::new(CloseTextInput {
+    let platform = Rc::new(CloseTextInput {
         recorder: flui_native::testing::FakeTextInput::new(),
         fail_disable: ime_failure,
         reenter_disable: reentry,
     });
-    let capability: Arc<dyn PlatformTextInput> = platform.clone();
+    let capability: Rc<dyn PlatformTextInput> = platform.clone();
     let mut ui_runtime = UiRuntime::for_test_with_text_input(Some(capability));
     let frame_reports = close_frame_reports(&ui_runtime);
     let a = ui_runtime.presentation_id();
@@ -1020,7 +1025,7 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
         key: flui_view::GlobalKey::new(),
         focus: Rc::clone(&focus),
         input: input.clone(),
-        platform: Arc::clone(&platform),
+        platform: Rc::clone(&platform),
         seen: Rc::clone(&seen),
         capabilities: Rc::clone(&capabilities),
     };
@@ -1082,17 +1087,17 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
     } else {
         None
     };
-    let scenes = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let submitted = Arc::clone(&scenes);
+    let scenes = Rc::new(RefCell::new(Vec::new()));
+    let submitted = Rc::clone(&scenes);
     let mut sink = ScriptedSink::new(move |_, scene| {
-        submitted.lock().push(layer_content(scene));
+        submitted.borrow_mut().push(layer_content(scene));
         crate::sink::SubmitVerdict::Presented
     });
     let mut clock = flui_foundation::ManualClock::new();
     assert!(ui_runtime.pump(&mut clock, &mut sink).presented());
     assert_close_frames_healthy(&frame_reports, "initial");
     let b_scene = scenes
-        .lock()
+        .borrow()
         .last()
         .cloned()
         .expect("B presents before close");
@@ -1524,7 +1529,7 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
         sink.submit_calls, 2,
         "surviving B presents on the next frame"
     );
-    assert_eq!(scenes.lock().last(), Some(&b_scene));
+    assert_eq!(scenes.borrow().last(), Some(&b_scene));
     assert_close_frames_healthy(&frame_reports, "sibling after close");
     // Mount through the same public widget producer with A's identical key.
     // Its failed BuildOwner remains retained; explicit withdrawal must make
@@ -1900,11 +1905,11 @@ pub(crate) fn run_teardown_child(kind: &str) -> bool {
 
 /// Counts the `detached()` calls it receives.
 #[derive(Default)]
-struct DetachCounter(AtomicUsize);
+struct DetachCounter(std::cell::Cell<usize>);
 
 impl flui_foundation::observe::TreeObserver for DetachCounter {
     fn detached(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.set(self.0.get() + 1);
     }
 }
 
@@ -1922,13 +1927,12 @@ fn a_close_that_holds_a_failure_detaches_once() {
     ui_runtime
         .attach_root_widget_to_for_test(b, &SizedBox::square(30.0))
         .expect("B mounts");
-    let observer = Arc::new(DetachCounter::default());
+    let observer = std::rc::Rc::new(DetachCounter::default());
     ui_runtime
         .presentation_widgets_for_test(a)
         .with_build_owner_mut(|owner| {
-            owner.set_tree_observer(
-                Arc::clone(&observer) as Arc<dyn flui_foundation::observe::TreeObserver>
-            );
+            owner.set_tree_observer(std::rc::Rc::clone(&observer)
+                as std::rc::Rc<dyn flui_foundation::observe::TreeObserver>);
         });
     let held: Box<dyn std::any::Any + Send> = Box::new("presentation retirement failed");
     let mut held_failure = flui_foundation::panic::FirstPanic::new();
@@ -1943,12 +1947,12 @@ fn a_close_that_holds_a_failure_detaches_once() {
     );
     flui_foundation::panic::discard_payload(payload);
     assert_eq!(
-        observer.0.load(Ordering::SeqCst),
+        observer.0.get(),
         1,
         "the destroyed owner ends the stream once"
     );
     assert_eq!(
-        Arc::strong_count(&observer),
+        std::rc::Rc::strong_count(&observer),
         1,
         "the destroyed owner released its observer"
     );

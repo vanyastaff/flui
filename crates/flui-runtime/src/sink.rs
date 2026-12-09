@@ -122,6 +122,9 @@ pub struct FrameSettlement {
     /// What became of the frame: any verdict but [`SubmitVerdict::Queued`] and
     /// [`SubmitVerdict::QueuedReplacing`].
     pub verdict: SubmitVerdict,
+    /// Raster counters recorded while rendering the frame, when the backend
+    /// produces them.
+    pub counters: Option<flui_foundation::RasterCounters>,
 }
 
 impl FrameSettlement {
@@ -136,7 +139,15 @@ impl FrameSettlement {
             address,
             epoch,
             verdict,
+            counters: None,
         }
+    }
+
+    /// Attaches the raster counters settled with the frame.
+    #[must_use]
+    pub const fn counters(mut self, counters: Option<flui_foundation::RasterCounters>) -> Self {
+        self.counters = counters;
+        self
     }
 }
 
@@ -211,5 +222,13 @@ pub trait FrameSink {
     /// default, which moves nothing.
     fn take_gpu_times(&mut self, into: &mut Vec<flui_foundation::GpuFrameTime>) {
         let _ = into;
+    }
+
+    /// Take the raster counters of the frame this sink just answered inline in
+    /// [`Self::submit`], when the sink renders synchronously on a raster
+    /// backend that records them. Queued frames carry their counters on their
+    /// [`FrameSettlement`] instead.
+    fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
+        None
     }
 }

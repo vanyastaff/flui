@@ -1,0 +1,556 @@
+//! Splicing a cached [`ChunkRecording`] into a [`DrawSegment`] under an entry
+//! scissor, SDF clip, clip chain, and whole-pixel origin shift (ADR-0306 §2).
+
+use super::capture::{ArenaBases, ChunkRecording, on_grid, range, with_range};
+use crate::pixel_space::RootRect;
+use crate::record::budget::{BudgetVec, RecordingBudget};
+use crate::record::command_ir::{
+    CachedImageDraw, DrawRun, DrawSegment, RecordedRun, ScissorRect, TessellatedBatch,
+};
+use crate::record::instancing::GlyphInstance;
+use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
+use crate::record::state_stack::ResolvedClip;
+
+/// Whether two SDF clips are the same bits: the clip a recording carries
+/// and the one it is replayed under.
+fn same_clip(a: &ResolvedClip, b: &ResolvedClip) -> bool {
+    a.kind == b.kind
+        && a.rrect.map(f32::to_bits) == b.rrect.map(f32::to_bits)
+        && a.device_to_local.map(f32::to_bits) == b.device_to_local.map(f32::to_bits)
+}
+
+/// The state a recording is spliced under: the scissor, SDF clip and clip
+/// chain the chunk is entered with.
+pub(crate) struct SpliceAmbient<'a> {
+    pub(crate) scissor: ScissorRect,
+    pub(crate) clip: ResolvedClip,
+    pub(crate) chain: &'a crate::record::clip_chain::ClipChain,
+    /// The whole device pixels the chunk is entered at.
+    pub(crate) origin: PixelOrigin,
+}
+
+impl DrawSegment {
+    /// Appends `recording` as recording its chunk here, under `ambient`,
+    /// would: every range rebased onto the arenas as they stand, every device
+    /// position moved by the whole pixels between the origin it was recorded
+    /// at and the one it is entered at, the first element of each arena
+    /// merged by that arena's own rule, the ambient scissor, SDF clip and clip
+    /// chain attached, and the glyphs outside the ambient scissor left out as
+    /// recording culls them. Each arena grows through the recording budget, as a
+    /// recording's would; a refusal is recorded on it and fails the frame.
+    /// `scratch` is room the cull reuses from splice to splice.
+    pub(crate) fn splice(
+        &mut self,
+        recording: &ChunkRecording,
+        ambient: &SpliceAmbient<'_>,
+        scratch: &mut Vec<usize>,
+    ) {
+        let Self {
+            budget: _,
+            rect_batch: _,
+            circle_batch: _,
+            arc_batch: _,
+            shadow_batch: _,
+            linear_gradient_batch: _,
+            radial_gradient_batch: _,
+            sweep_gradient_batch: _,
+            current_gradient_stops: _,
+            gradient_mesh_vertices: _,
+            gradient_mesh_indices: _,
+            vertices: _,
+            indices: _,
+            tess_batches: _,
+            glyph_batch: _,
+            glyph_scissors: _,
+            rect_scissors: _,
+            circle_scissors: _,
+            arc_scissors: _,
+            shadow_scissors: _,
+            linear_gradient_runs: _,
+            radial_gradient_runs: _,
+            sweep_gradient_runs: _,
+            cached_images: _,
+            external_images: _,
+            attachment_to_root: _,
+            clip_table: _,
+            runs: _,
+            record_error: _,
+        } = &*self;
+        let ChunkRecording {
+            rects,
+            circles,
+            arcs,
+            shadows,
+            linear_gradients,
+            radial_gradients,
+            sweep_gradients,
+            glyphs,
+            stops,
+            mesh_vertices,
+            mesh_indices,
+            vertices,
+            indices,
+            tess_batches,
+            first_batch_grew,
+            glyph_scissors,
+            rect_scissors,
+            circle_scissors,
+            arc_scissors,
+            shadow_scissors,
+            linear_gradient_runs,
+            radial_gradient_runs,
+            sweep_gradient_runs,
+            cached_images,
+            runs,
+            clip,
+            origin,
+            glyph_keys: _,
+            glyph_extent,
+            bytes: _,
+        } = recording;
+        if self.budget.error().is_some() {
+            return;
+        }
+        // The u32 offsets an arena's elements hold, refused past u32 as a
+        // recording refuses them.
+        let mut offsets = [0_u32; 5];
+        for (slot, (resource, base, added)) in offsets.iter_mut().zip([
+            (
+                "gradient stops",
+                self.current_gradient_stops.len(),
+                stops.len(),
+            ),
+            (
+                "gradient mesh vertices",
+                self.gradient_mesh_vertices.len(),
+                mesh_vertices.len(),
+            ),
+            (
+                "gradient mesh indices",
+                self.gradient_mesh_indices.len(),
+                mesh_indices.len(),
+            ),
+            ("tessellated vertices", self.vertices.len(), vertices.len()),
+            ("tessellated indices", self.indices.len(), indices.len()),
+        ]) {
+            let total = base.saturating_add(added);
+            // The base is at most the total, so a total that fits holds it.
+            let (Ok(base), Ok(_)) = (u32::try_from(base), u32::try_from(total)) else {
+                self.record_limit(resource, total, u32::MAX as usize);
+                return;
+            };
+            *slot = base;
+        }
+        let [
+            stop_base,
+            mesh_vertex_base,
+            mesh_index_base,
+            vertex_base,
+            index_base,
+        ] = offsets;
+        let reclip = !same_clip(clip, &ambient.clip);
+        let entry = ambient.clip;
+        let bases = ArenaBases {
+            rects: self.rect_batch.instances.len(),
+            circles: self.circle_batch.instances.len(),
+            arcs: self.arc_batch.instances.len(),
+            shadows: self.shadow_batch.instances.len(),
+            linear_gradients: self.linear_gradient_batch.instances.len(),
+            radial_gradients: self.radial_gradient_batch.instances.len(),
+            sweep_gradients: self.sweep_gradient_batch.instances.len(),
+            tess_batches: self.tess_batches.len(),
+            cached_images: self.cached_images.len(),
+            external_images: self.external_images.len(),
+            glyphs: self.glyph_batch.instances.len(),
+        };
+
+        // Every device position moves from where the chunk was recorded to
+        // where it is entered; scissors and clips are the entry's already.
+        let shift = origin.shift_to(ambient.origin);
+        let clip_id = self
+            .clip_table
+            .intern(entry)
+            .expect("BUG: caller ensures segment clip_table has room before splice");
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.rect_batch
+                .instances
+                .extend_from_slice(&mut self.budget, rects);
+        } else {
+            self.rect_batch.instances.extend(
+                &mut self.budget,
+                rects
+                    .iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.circle_batch
+                .instances
+                .extend_from_slice(&mut self.budget, circles);
+        } else {
+            self.circle_batch.instances.extend(
+                &mut self.budget,
+                circles
+                    .iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
+        extend_moved(&mut self.budget, &mut self.arc_batch.instances, arcs, shift);
+        extend_moved(
+            &mut self.budget,
+            &mut self.shadow_batch.instances,
+            shadows,
+            shift,
+        );
+        let _ = reclip;
+        self.linear_gradient_batch.instances.extend(
+            &mut self.budget,
+            linear_gradients.iter().map(|&instance| {
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
+            }),
+        );
+        self.radial_gradient_batch.instances.extend(
+            &mut self.budget,
+            radial_gradients.iter().map(|&instance| {
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
+            }),
+        );
+        self.sweep_gradient_batch.instances.extend(
+            &mut self.budget,
+            sweep_gradients.iter().map(|&instance| {
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
+            }),
+        );
+        // A recording holds every glyph its chunk placed; the ones wholly
+        // outside the entry scissor are left out here, as recording the
+        // chunk here would have left them out. A scissor that holds every
+        // glyph on the grid leaves out none, and costs no pass over them.
+        let kept = match (ambient.scissor, glyph_extent) {
+            (Some(scissor), Some(extent))
+                if !holds(scissor, moved(*extent, shift))
+                    && kept_glyphs(glyphs, shift, scissor, scratch) =>
+            {
+                Some(scratch.as_slice())
+            }
+            _ => None,
+        };
+        match &kept {
+            None => {
+                if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+                    self.glyph_batch
+                        .instances
+                        .extend_from_slice(&mut self.budget, glyphs);
+                } else {
+                    self.glyph_batch.instances.extend(
+                        &mut self.budget,
+                        glyphs
+                            .iter()
+                            .map(|&glyph| moved(glyph, shift).with_clip_id(clip_id)),
+                    );
+                }
+            }
+            Some(kept) => self.glyph_batch.instances.extend(
+                &mut self.budget,
+                glyphs
+                    .iter()
+                    .zip(kept.windows(2))
+                    .filter(|(_, counts)| counts[1] > counts[0])
+                    .map(|(&glyph, _)| moved(glyph, shift).with_clip_id(clip_id)),
+            ),
+        }
+        self.current_gradient_stops
+            .extend_from_slice(&mut self.budget, stops);
+        // Unit-square coordinates, which the instance places.
+        self.gradient_mesh_vertices
+            .extend_from_slice(&mut self.budget, mesh_vertices);
+        self.gradient_mesh_indices.extend(
+            &mut self.budget,
+            mesh_indices.iter().map(|&index| index + mesh_vertex_base),
+        );
+        extend_moved(&mut self.budget, &mut self.vertices, vertices, shift);
+        self.indices.extend(
+            &mut self.budget,
+            indices.iter().map(|&index| index + vertex_base),
+        );
+        self.cached_images.extend(
+            &mut self.budget,
+            cached_images.iter().map(|draw| CachedImageDraw {
+                scissor: ambient.scissor,
+                instance: moved(draw.instance, shift).with_clip_id(clip_id),
+                ..draw.clone()
+            }),
+        );
+
+        // A chunk kept opens no scissor of its own, so each of its regions
+        // is the entry scissor intersected with none: the entry scissor.
+        for region in glyph_scissors {
+            let count = match &kept {
+                None => region.count,
+                Some(kept) => {
+                    let start = region.start as usize;
+                    kept_count(kept, start..start + region.count as usize)
+                }
+            };
+            if count > 0 {
+                Self::push_scissor_span(
+                    &mut self.budget,
+                    &mut self.glyph_scissors,
+                    ambient.scissor,
+                    count,
+                );
+            }
+        }
+        for (regions, captured) in [
+            (&mut self.rect_scissors, rect_scissors),
+            (&mut self.circle_scissors, circle_scissors),
+            (&mut self.arc_scissors, arc_scissors),
+            (&mut self.shadow_scissors, shadow_scissors),
+        ] {
+            for region in captured {
+                Self::push_scissor_span(&mut self.budget, regions, ambient.scissor, region.count);
+            }
+        }
+        for (gradient_runs, captured) in [
+            (&mut self.linear_gradient_runs, linear_gradient_runs),
+            (&mut self.radial_gradient_runs, radial_gradient_runs),
+            (&mut self.sweep_gradient_runs, sweep_gradient_runs),
+        ] {
+            for run in captured {
+                let mesh = run
+                    .mesh
+                    .as_ref()
+                    .map(|mesh| mesh.start + mesh_index_base..mesh.end + mesh_index_base);
+                Self::push_gradient_span(
+                    &mut self.budget,
+                    gradient_runs,
+                    ambient.scissor,
+                    run.blend,
+                    run.count,
+                    mesh,
+                );
+            }
+        }
+
+        // Tessellated batches, then the runs. A first batch the chunk began
+        // with (one that grew the batch before it, or the first of its first
+        // run) may merge into the segment's last batch as it did, or did not,
+        // where it was recorded. The batches after it are appended as the
+        // runs that name them come up, so that the first batch of a run after
+        // one the cull emptied meets the merge rule as it would recorded here.
+        let rebase_batch = |batch: &TessellatedBatch| TessellatedBatch {
+            scissor: ambient.scissor,
+            clip: entry,
+            index_start: batch.index_start + index_base,
+            ..batch.clone()
+        };
+        let mut captured_runs = runs.iter();
+        let mut pending: Option<DrawRun> = None;
+        let leads = *first_batch_grew
+            || matches!(runs.first(), Some(DrawRun::Tess(range)) if range.start == 0);
+        // How many of the recording's batches are appended, and how many of
+        // those a batch before them absorbed, each moving every later batch
+        // down one.
+        let mut appended = 0;
+        let mut absorbed = 0;
+        if leads && let Some(first) = tess_batches.first() {
+            if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain) {
+                absorbed += 1;
+            }
+            appended = 1;
+            if !*first_batch_grew
+                && let Some(DrawRun::Tess(range)) = captured_runs.next()
+                && range.end > 1
+            {
+                pending = Some(DrawRun::Tess(1..range.end));
+            }
+        }
+        let first = match pending.as_ref() {
+            Some(pending) => Some(pending),
+            None => captured_runs.next(),
+        };
+        // The first run, and a run after one the cull emptied, merge by the
+        // recording rule, as recorded here they would; the runs between were
+        // recorded apart and stay apart.
+        let mut merges = true;
+        let mut after_cull = false;
+        for run in first.into_iter().chain(captured_runs) {
+            let mut run = run.clone();
+            if let DrawRun::Tess(range) = &mut run {
+                let end = range.end.min(tess_batches.len());
+                if after_cull && range.start == appended && appended < end {
+                    if !self
+                        .push_tess_batch_apart(rebase_batch(&tess_batches[appended]), ambient.chain)
+                    {
+                        absorbed += 1;
+                    }
+                    appended += 1;
+                    range.start += 1;
+                    // The run its batch recorded is the one the rest of the
+                    // range merges into.
+                    merges = range.start < range.end;
+                    after_cull = false;
+                }
+                if appended < end {
+                    self.tess_batches.extend(
+                        &mut self.budget,
+                        tess_batches[appended..end].iter().map(rebase_batch),
+                    );
+                    appended = end;
+                }
+            }
+            match rebased_run(&run, bases, absorbed, kept) {
+                None if matches!(run, DrawRun::Glyph(_)) => {
+                    merges = true;
+                    after_cull = true;
+                }
+                None => {}
+                Some(kind) if merges => {
+                    self.record_run(kind, ambient.chain);
+                    merges = false;
+                    after_cull = false;
+                }
+                Some(kind) => {
+                    after_cull = false;
+                    self.runs.push(
+                        &mut self.budget,
+                        RecordedRun {
+                            kind,
+                            clip: ambient.chain.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        if appended < tess_batches.len() {
+            self.tess_batches.extend(
+                &mut self.budget,
+                tess_batches[appended..].iter().map(rebase_batch),
+            );
+        }
+    }
+
+    /// Pushes `batch` by the recording rule (`push_tess_batch`) and answers
+    /// whether it stands apart: `false` when the segment's last batch
+    /// absorbed it.
+    fn push_tess_batch_apart(
+        &mut self,
+        batch: TessellatedBatch,
+        chain: &crate::record::clip_chain::ClipChain,
+    ) -> bool {
+        let before = self.tess_batches.len();
+        self.push_tess_batch(batch, chain);
+        self.tess_batches.len() != before
+    }
+}
+
+/// `run` rebased by `bases`, a tessellated range moved down by the
+/// `absorbed` batches before it; a glyph range takes the glyphs `kept` keeps
+/// of it, and one that keeps none leaves no run (`None`), as does an empty
+/// range.
+fn rebased_run(
+    run: &DrawRun,
+    bases: ArenaBases,
+    absorbed: usize,
+    kept: Option<&[usize]>,
+) -> Option<DrawRun> {
+    let range = match (kept, run) {
+        (Some(kept), DrawRun::Glyph(range)) => kept[range.start]..kept[range.end],
+        _ => range(run),
+    };
+    if range.is_empty() {
+        return None;
+    }
+    // An absorbed batch merged into one at a lower index, so the batches
+    // after it sit no lower than the base less the absorbed: no underflow.
+    let base = bases.of(run);
+    let (start, end) = match run {
+        DrawRun::Tess(_) => (range.start + base - absorbed, range.end + base - absorbed),
+        _ => (range.start + base, range.end + base),
+    };
+    Some(with_range(run, start..end))
+}
+
+/// Which of `glyphs`, each moved by `shift`, a recording here would have
+/// kept under `scissor`, written into `kept`: for each index `i`, how many
+/// glyphs before `i` are kept, so `kept[i + 1] > kept[i]` keeps glyph `i` and
+/// a range `a..b` of the recording's glyphs is `kept[a]..kept[b]` of the ones
+/// spliced. `false`, and `kept` left as it was, when the scissor leaves out
+/// none.
+fn kept_glyphs(
+    glyphs: &[GlyphInstance],
+    shift: Option<PixelShift>,
+    scissor: RootRect,
+    kept: &mut Vec<usize>,
+) -> bool {
+    let outside = |glyph: &GlyphInstance| outside_scissor(&moved(*glyph, shift), Some(scissor));
+    let Some(first) = glyphs.iter().position(outside) else {
+        return false;
+    };
+    kept.clear();
+    kept.extend(0..=first);
+    // Glyph `first` is left out.
+    let mut count = first;
+    kept.push(count);
+    for glyph in &glyphs[first + 1..] {
+        if !outside(glyph) {
+            count += 1;
+        }
+        kept.push(count);
+    }
+    true
+}
+
+/// How many of the glyphs in `range` `kept` keeps.
+fn kept_count(kept: &[usize], range: std::ops::Range<usize>) -> u32 {
+    u32::try_from(kept[range.end] - kept[range.start])
+        .expect("BUG: a region keeps at most the glyphs it counts in u32")
+}
+
+/// Whether recording `glyph` under `scissor` would have left it out: the
+/// cull of `batches/text.rs`, by the same rule. A glyph under an affine
+/// placement is never culled, as in recording.
+fn outside_scissor(glyph: &GlyphInstance, scissor: ScissorRect) -> bool {
+    if !on_grid(glyph) {
+        return false;
+    }
+    // A grid quad holds whole pixels, which `f32` holds exactly below 2^24,
+    // where every quad a target can show lies, so the conversion gives back
+    // the integers the recording culls with.
+    let [x, y, w, h] = glyph.dst_rect.map(|value| value as i64);
+    crate::record::batches::outside_scissor(scissor, x, y, w, h)
+}
+
+/// Whether `scissor` holds every pixel of `extent`, so it culls no glyph
+/// inside it.
+fn holds(scissor: RootRect, extent: GridExtent) -> bool {
+    // Whole pixels, exact in `f64`, as `outside_scissor` reads them.
+    let [x, y, w, h] = extent.0.map(f64::from);
+    scissor.holds(x, y, w, h)
+}
+
+/// `item` moved by `shift`, or as it is when there is none.
+fn moved<T: Shift>(item: T, shift: Option<PixelShift>) -> T {
+    match shift {
+        Some(by) => item.shifted(by),
+        None => item,
+    }
+}
+
+/// Appends `items`, each moved by `shift`; a copy when there is none.
+fn extend_moved<T: Shift>(
+    budget: &mut RecordingBudget,
+    arena: &mut BudgetVec<T>,
+    items: &[T],
+    shift: Option<PixelShift>,
+) {
+    match shift {
+        Some(by) => arena.extend(budget, items.iter().map(|&item| item.shifted(by))),
+        None => arena.extend_from_slice(budget, items),
+    }
+}

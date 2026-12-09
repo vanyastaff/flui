@@ -1,7 +1,6 @@
 //! Every backend's haptics degradation table (ADR-0210 §7), run as pure
 //! functions on every host, and the stale-source rule (§5).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::haptics::degradation::{
@@ -717,7 +716,8 @@ fn the_headless_window_plays_a_stale_source_on_its_actuator() {
         .expect("open")
         .try_ready()
         .expect("ready");
-    let haptics: Arc<dyn PlatformHaptics> = window.haptics().expect("headless has an actuator");
+    let haptics: std::rc::Rc<dyn PlatformHaptics> =
+        window.haptics().expect("headless has an actuator");
     assert!(
         (&*haptics as &dyn std::any::Any).is::<HeadlessHaptics>(),
         "the window's own actuator, which knows no device"

@@ -18,6 +18,9 @@ mod interaction_lane;
 mod deadline_recovery;
 mod lane_retirement;
 
+#[path = "client_token.rs"]
+mod client_token;
+
 #[path = "text_input_retirement.rs"]
 mod text_input_retirement;
 
@@ -67,4 +70,5 @@ mod haptics;
 mod input_sequences;
 mod replay_determinism;
 mod scroll_contact;
+mod surface_withdrawal;
 mod touchpad_swipes;

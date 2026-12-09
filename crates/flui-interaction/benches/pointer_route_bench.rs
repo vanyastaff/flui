@@ -49,7 +49,9 @@ fn path_for(targets: &[PointerTarget]) -> Vec<HitTestEntry> {
     targets
         .iter()
         .enumerate()
-        .map(|(index, target)| HitTestEntry::new(RenderId::new(index + 1)).pointer_target(*target))
+        .map(|(index, target)| {
+            HitTestEntry::new(RenderId::new(index + 1)).pointer_target(target.clone())
+        })
         .collect()
 }
 
@@ -98,7 +100,7 @@ fn bench_invoke_cached_pointer_route(c: &mut Criterion) {
                 |b, _| {
                     b.iter(|| {
                         let panic = handle
-                            .invoke_pointer_route(black_box(route), black_box(&event))
+                            .invoke_pointer_route(black_box(route.clone()), black_box(&event))
                             .expect("cached route invocation");
                         panic.resume();
                         black_box(deliveries.get());

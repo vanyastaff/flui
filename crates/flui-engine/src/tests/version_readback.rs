@@ -1504,21 +1504,15 @@ fn a_frame_counts_the_chunks_it_records() {
         .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     let counters = capture.counters();
+    let mut expected_full = RasterCounters::default();
+    expected_full.nodes_entered = 5;
+    expected_full.chunks_recorded = 4;
+    expected_full.pipeline_builds = counters.pipeline_builds;
+    expected_full.glyph_atlas_occupancy_permille = counters.glyph_atlas_occupancy_permille;
+    expected_full.texture_atlas_occupancy_permille = counters.texture_atlas_occupancy_permille;
+    expected_full.gpu = counters.gpu;
     assert_eq!(
-        counters,
-        RasterCounters {
-            nodes_entered: 5,
-            cull_tests: 0,
-            chunks_recorded: 4,
-            region_passes: 0,
-            recording_cache_hits: 0,
-            recording_cache_evictions: 0,
-            recording_cache_bytes: 0,
-            pipeline_builds: counters.pipeline_builds,
-            glyph_atlas_occupancy_permille: counters.glyph_atlas_occupancy_permille,
-            texture_atlas_occupancy_permille: counters.texture_atlas_occupancy_permille,
-            gpu: counters.gpu,
-        },
+        counters, expected_full,
         "a full frame walks the whole row, and keeps no chunk it drew once"
     );
     capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
@@ -1538,23 +1532,17 @@ fn a_frame_counts_the_chunks_it_records() {
         capture.last_plan()
     );
     let counters = capture.counters();
-    assert_eq!(
-        counters,
-        RasterCounters {
-            nodes_entered: 2,
-            cull_tests: 5,
-            chunks_recorded: 1,
-            region_passes: 1,
-            recording_cache_hits: 0,
-            recording_cache_evictions: 0,
-            recording_cache_bytes: counters.recording_cache_bytes,
-            pipeline_builds: counters.pipeline_builds,
-            glyph_atlas_occupancy_permille: counters.glyph_atlas_occupancy_permille,
-            texture_atlas_occupancy_permille: counters.texture_atlas_occupancy_permille,
-            gpu: counters.gpu,
-        },
-        "a partial frame over one box"
-    );
+    let mut expected_partial = RasterCounters::default();
+    expected_partial.nodes_entered = 2;
+    expected_partial.cull_tests = 5;
+    expected_partial.chunks_recorded = 1;
+    expected_partial.region_passes = 1;
+    expected_partial.recording_cache_bytes = counters.recording_cache_bytes;
+    expected_partial.pipeline_builds = counters.pipeline_builds;
+    expected_partial.glyph_atlas_occupancy_permille = counters.glyph_atlas_occupancy_permille;
+    expected_partial.texture_atlas_occupancy_permille = counters.texture_atlas_occupancy_permille;
+    expected_partial.gpu = counters.gpu;
+    assert_eq!(counters, expected_partial, "a partial frame over one box");
 
     capture
         .render_scene(&Scene::from_version(row.version()))
@@ -1580,14 +1568,11 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let one_run = GpuWork {
-        render_passes: 1,
-        pipeline_binds: 1,
-        bind_group_binds: 1,
-        draws: 1,
-        texture_copies: 0,
-        clip_masks: 0,
-    };
+    let one_run = GpuWork::default()
+        .render_passes(1)
+        .pipeline_binds(1)
+        .bind_group_binds(1)
+        .draws(1);
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     let mut row = Row::new([Color::RED, Color::RED, Color::RED, Color::RED]);
     apply(
@@ -1607,10 +1592,7 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
     assert_eq!(
         capture.counters().gpu,
-        GpuWork {
-            texture_copies: 1,
-            ..one_run
-        },
+        one_run.texture_copies(1),
         "a retained full frame blits its target"
     );
 
@@ -1626,11 +1608,7 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     );
     assert_eq!(
         capture.counters().gpu,
-        GpuWork {
-            render_passes: 1,
-            texture_copies: 2,
-            ..one_run
-        },
+        one_run.render_passes(1).texture_copies(2),
         "a partial frame seeds and blits its target around one pass"
     );
 
@@ -2014,15 +1992,66 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
     assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
     assert_eq!(
         capture.counters().gpu,
-        GpuWork {
-            render_passes: 1,
-            pipeline_binds: 2,
-            bind_group_binds: 2,
-            draws: 2,
-            texture_copies: 0,
-            clip_masks: 0,
-        },
+        GpuWork::default()
+            .render_passes(1)
+            .pipeline_binds(2)
+            .bind_group_binds(2)
+            .draws(2),
         "one Early-Z content pass with folded clear: all opaque row backgrounds in 1 draw + all labels in 1 draw"
+    );
+}
+
+/// Rows of a background, a dot and a label under a rounded clip draw rect,
+/// circle, glyph, rect, and so on through the clipped pipelines. Each clipped
+/// rect after a glyph run binds the empty group 1 of its layout
+/// (`PipelineSet::shape_group_one`): with no group there, wgpu-core does not
+/// rebind the clip table after the glyph layout, and on D3D12 the rect reads
+/// the glyph atlas's descriptor table as its clip table (WARP removes the
+/// device).
+#[test]
+fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
+    use crate::frame::encoder::GpuWork;
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut owner = SceneOwner::new();
+    let rows = {
+        let mut writer = owner.writer();
+        chunk_of(&mut writer, 2, |canvas| {
+            for row in 0..3_u8 {
+                let top = 8.0 + 40.0 * f64::from(row);
+                canvas.draw_rect(
+                    Rect::from_xywh(4.0, top, 112.0, 32.0),
+                    &Paint::fill(Color::rgba(230, 230, 240, 200)),
+                );
+                canvas.draw_circle(
+                    flui_foundation::geometry::Point::new(100.0, top + 16.0),
+                    6.0,
+                    &Paint::fill(Color::rgba(40, 120, 200, 200)),
+                );
+                paint_text(canvas, "Row", Offset::new(12.0, top + 6.0));
+            }
+        })
+    };
+    let scene = Scene::from_version(publish_root(&mut owner, &[rows], Some((0, 12.0))));
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    apply(
+        &mut capture,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    capture.render_scene(&scene).expect("the rows render");
+    // Each rect binds the empty group 1 and the circle after it, which finds
+    // it bound, binds no group: without that group the frame binds three
+    // groups fewer (11), and binding it for each circle too binds three more.
+    assert_eq!(
+        capture.counters().gpu,
+        GpuWork::default()
+            .render_passes(2)
+            .pipeline_binds(10)
+            .bind_group_binds(14)
+            .draws(10)
+            .clip_masks(1),
+        "a rect after a label binds the empty group 1 of the clipped shape layout"
     );
 }
 
@@ -3512,8 +3541,8 @@ fn a_slot_that_draws_another_owners_version_drops_the_first_owners_recordings() 
     let _ = second.recolor(1, Color::GREEN);
     assert_eq!(
         draw(second.version()),
-        Some(5),
-        "a new version of one box beside the four the owner drew"
+        Some(4),
+        "recolouring one box evicts its old content version on admission"
     );
     renderer.detach_slot();
     assert_eq!(
@@ -3920,4 +3949,99 @@ fn a_heavy_chunk_redraws_a_region_under_its_bounding_box() {
         .filter(|&(x, y)| !inside(x, y) && px(&before, x, y) != px(&pixels, x, y))
         .count();
     assert_eq!(written_outside, 0, "pixels outside the pass changed");
+}
+
+#[test]
+fn retained_capture_reports_mid_frame_pipeline_builds_and_glyph_occupancy() {
+    use flui_foundation::TextDirection;
+    use flui_foundation::geometry::Offset;
+    use flui_painting::{
+        FontCollection, TextContext, TextPainter,
+        paint::{FragmentProgram, Shader},
+        typography::{TextSpan, TextStyle},
+    };
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let program = FragmentProgram::try_new(
+        "protocol_build_count_probe",
+        "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv.x, 0.5, 0.25, 1.0);
+        }",
+        0,
+    )
+    .expect("valid fragment program");
+
+    let fonts = FontCollection::new();
+    let mut text = TextPainter::new()
+        .with_text(
+            TextSpan::new("FrameProtocol").with_style(
+                TextStyle::new()
+                    .with_font_size(16.0)
+                    .with_color(Color::BLACK),
+            ),
+        )
+        .with_text_direction(TextDirection::Ltr);
+    text.layout(&mut TextContext::new(&fonts), 0.0, 120.0)
+        .expect("layout text");
+
+    let build_scene = |x: f64| {
+        let mut owner = SceneOwner::new();
+        {
+            let mut writer = owner.writer();
+            let root = writer.current().root();
+            let version = writer.next_content_version().expect("content version");
+            let mut canvas = Canvas::new();
+            canvas.draw_rect(
+                Rect::from_xywh(x, 4.0, 24.0, 24.0),
+                &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
+            );
+            text.paint(&mut canvas, Offset::new(4.0, 32.0));
+            let mut content = BoundaryContent::builder();
+            content.chunk(Arc::new(Chunk::new(
+                RenderId::new(11),
+                0,
+                version,
+                canvas.finish(),
+            )));
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(content.finish()),
+            });
+        }
+        owner.apply(SURFACE).expect("scene applies");
+        Scene::from_version(owner.current().clone())
+    };
+
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    apply(
+        &mut capture,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    capture
+        .render_scene(&build_scene(4.0))
+        .expect("cold frame renders");
+    let first = capture.counters();
+    assert!(
+        first.pipeline_builds >= 1,
+        "FrameProtocol must record mid-frame FragmentProgram compilation: {first:?}"
+    );
+    assert!(
+        first.glyph_atlas_occupancy_permille > 0,
+        "FrameProtocol must report glyph atlas occupancy on RetainedCapture: {first:?}"
+    );
+
+    apply(
+        &mut capture,
+        DamageRegion::Full(flui_layer::FullReason::DamageOff),
+    );
+    capture
+        .render_scene(&build_scene(12.0))
+        .expect("warm frame renders");
+    let second = capture.counters();
+    assert_eq!(
+        second.pipeline_builds, 0,
+        "warmed FragmentProgram compiles zero pipelines on the second frame: {second:?}"
+    );
 }

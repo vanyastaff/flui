@@ -71,6 +71,7 @@ mod sliver_to_box_adapter;
 mod sliver_varied_extent_list;
 mod sliver_visibility;
 mod snap_trigger;
+mod tree_sliver;
 mod viewport;
 
 pub use anchored_drag::{
@@ -88,6 +89,7 @@ pub use collapsing_header::{
 pub use config::{ScrollView, ScrollViewConfig};
 pub use custom_scroll_view::CustomScrollView;
 pub use decorated_sliver::DecoratedSliver;
+pub use flui_objects::TreeIndentation;
 pub use focusable_sliver::{FocusableSliver, FocusableSliverParts, IntoFocusableSliver};
 pub use grid_view::GridView;
 pub use header_frame::{HeaderFrame, HeaderFrameState, HeaderLayout};
@@ -152,6 +154,11 @@ pub use sliver_resizing_header::SliverResizingHeader;
 pub use sliver_to_box_adapter::SliverToBoxAdapter;
 pub use sliver_varied_extent_list::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
+    StickyRows, StickyRowsError,
 };
 pub use sliver_visibility::SliverVisibility;
+pub use tree_sliver::{
+    DEFAULT_TREE_TOGGLE_DURATION, TreeCommandError, TreeNodeSource, TreeRow, TreeRowExtent,
+    TreeSliver, TreeSliverController, TreeSliverState,
+};
 pub use viewport::{ShrinkWrappingViewport, Viewport};

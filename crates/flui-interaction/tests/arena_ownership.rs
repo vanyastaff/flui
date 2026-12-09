@@ -3,7 +3,7 @@
 //! cancellation a claimed contact sends the rest of its route.
 
 use flui_interaction::gesture::GestureContest;
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use flui_foundation::ManualClock;
 use flui_foundation::geometry::Offset;
@@ -287,7 +287,7 @@ pub(crate) fn composition_refuses_a_path_past_the_delay_ceiling() {
 
 pub(crate) fn closed_arena_refuses_composition() {
     let lane = InteractionLane::try_new().expect("owner lane");
-    let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+    let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
     lane.enter(|| {
         flui_interaction::__runtime::close_gestures(
             &binding,
@@ -334,7 +334,7 @@ fn event_name(event: &PointerEvent) -> &'static str {
 pub(crate) fn claimed_contact_cancels_every_other_listener_once() {
     for kind in [PointerKind::Touch, PointerKind::Mouse] {
         let lane = InteractionLane::try_new().expect("owner lane");
-        let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+        let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
         let arena = binding.arena().clone();
         let starts = Events::default();
         let started = Rc::clone(&starts);
@@ -405,7 +405,7 @@ pub(crate) fn unclaimed_wins_cancel_no_listener() {
     for kind in [PointerKind::Touch, PointerKind::Mouse] {
         let lane = InteractionLane::try_new().expect("owner lane");
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let arena = binding.arena().clone();
         let tap = TapGestureRecognizer::builder(arena.clone()).build();
         let branch = Rc::new(arena.sequenced().expect("sequenced composition"));
@@ -435,7 +435,7 @@ pub(crate) fn unclaimed_wins_cancel_no_listener() {
             [target(tap_set, &lone), target(hold_set, &held)].map(|inner| {
                 let mut route = HitTestResult::new();
                 route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(inner));
-                route.add(HitTestEntry::new(RenderId::new(2)).pointer_target(observing));
+                route.add(HitTestEntry::new(RenderId::new(2)).pointer_target(observing.clone()));
                 route
             })
         });
@@ -516,7 +516,7 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
     ];
     for (dragging, hovering, frozen_heard, heard) in cases {
         let lane = InteractionLane::try_new().expect("owner lane");
-        let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+        let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
         // A window that counts the frames asked of it.
         let window = Rc::new(
             flui_platform::testing::MockWindow::new()
@@ -551,18 +551,18 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
             )
         });
         // Region A left of x = 50, region B right of it, over one scroller.
-        let route = move |position: Offset<f64>| {
+        let route = |position: Offset<f64>| {
             let (index, region) = if position.dx < 50.0 {
-                (1, regions[0])
+                (1, regions[0].clone())
             } else {
-                (2, regions[1])
+                (2, regions[1].clone())
             };
             let id = RenderId::new(index);
             let mut route = HitTestResult::new();
             route.add(
                 HitTestEntry::new(id).mouse_annotation(MouseTrackerAnnotation::new(id, region)),
             );
-            route.add(HitTestEntry::new(RenderId::new(3)).pointer_target(scroller));
+            route.add(HitTestEntry::new(RenderId::new(3)).pointer_target(scroller.clone()));
             route
         };
         let send = |event: PointerEvent| {
@@ -612,7 +612,7 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
         lane.enter(|| {
             binding
                 .mouse_tracker()
-                .update_all_devices(|position, _| route(position));
+                .update_all_devices(|_, position, _| route(position));
         });
         assert_eq!(frozen, frozen_heard, "{dragging:?}: frozen under the latch");
         assert_eq!(
@@ -655,7 +655,7 @@ pub(crate) fn hold_on_down_beats_tap_and_long_press_not_drag() {
         for (moves, wait, heard) in cases {
             let lane = InteractionLane::try_new().expect("owner lane");
             let clock = ManualClock::new();
-            let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+            let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
             let arena = binding.arena().clone();
             let log = Events::default();
             let entry = |name: &'static str| {
@@ -890,7 +890,7 @@ pub(crate) fn an_unrecognized_inner_gesture_leaves_the_outer_tap_its_contact() {
     for (name, inner) in inners {
         let lane = InteractionLane::try_new().expect("owner lane");
         let clock = ManualClock::new();
-        let binding = GestureBinding::with_clock(Arc::new(clock.clone()));
+        let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let arena = binding.arena().clone();
         let log = Events::default();
         let tapped = Rc::clone(&log);

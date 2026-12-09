@@ -1,23 +1,27 @@
 //! The message box: an `AlertDialog` built, shown and dismissed in jobs on
 //! Java's main thread, whose three listeners are one proxy.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::sync::Arc;
 
 use flui_platform::capability::{Activity, Completion, CompletionSource, MainThreadRefused};
 use jni::objects::{Global, JObject};
-use jni::{Env, JValue, jni_sig, jni_str};
+use jni::{Env, jni_str};
 
 use super::super::message_box::{
     BoxEvent, BoxLayout, Dismissal, body, dismiss_until_landed, event_of,
 };
 use super::{CallbackSlot, Java, in_frame};
+use crate::android_sdk::android::Rdrawable;
+use crate::android_sdk::android::app::{AlertDialogBuilder, Dialog};
+use crate::android_sdk::android::content::{Context, DialogInterface};
+use crate::android_sdk::android::view::View;
 use crate::dialog::{MessageBoxRequest, MessageLevel};
 
 /// A message box between the owner thread, which may let it go, and Java's
 /// main thread, which shows and dismisses it.
 #[derive(Default)]
-pub(crate) struct BoxOnScreen(Mutex<BoxState>);
+pub(crate) struct BoxOnScreen(CrossThreadMutex<BoxState>);
 
 #[derive(Default)]
 struct BoxState {
@@ -28,7 +32,7 @@ struct BoxState {
 }
 
 impl BoxOnScreen {
-    fn state(&self) -> parking_lot::MutexGuard<'_, BoxState> {
+    fn state(&self) -> CrossThreadMutexGuard<'_, BoxState> {
         self.0.lock()
     }
 }
@@ -53,111 +57,47 @@ impl Java {
             ],
             listener,
         )?;
-        let builder = env.new_object(
-            jni_str!("android/app/AlertDialog$Builder"),
-            jni_sig!("(Landroid/content/Context;)V"),
-            &[JValue::Object(activity)],
-        )?;
+        let context = env.as_cast::<Context<'_>>(activity)?;
+        let builder = AlertDialogBuilder::new(env, &context)?;
         let message = env.new_string(body(request))?;
-        env.call_method(
-            &builder,
-            jni_str!("setMessage"),
-            jni_sig!("(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;"),
-            &[JValue::Object(&message)],
-        )?;
+        builder.set_message(env, &message)?;
         if let Some(title) = &request.title {
             let title = env.new_string(title)?;
-            env.call_method(
-                &builder,
-                jni_str!("setTitle"),
-                jni_sig!("(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;"),
-                &[JValue::Object(&title)],
-            )?;
+            builder.set_title(env, &title)?;
         }
         let icon = match request.level {
-            MessageLevel::Info => jni_str!("ic_dialog_info"),
-            MessageLevel::Warning | MessageLevel::Error => jni_str!("ic_dialog_alert"),
+            MessageLevel::Info => Rdrawable::ic_dialog_info(env)?,
+            MessageLevel::Warning | MessageLevel::Error => Rdrawable::ic_dialog_alert(env)?,
         };
-        let icon = env
-            .get_static_field(jni_str!("android/R$drawable"), icon, jni_sig!("I"))?
-            .i()?;
-        env.call_method(
-            &builder,
-            jni_str!("setIcon"),
-            jni_sig!("(I)Landroid/app/AlertDialog$Builder;"),
-            &[JValue::Int(icon)],
-        )?;
-        let setters = [
-            jni_str!("setPositiveButton"),
-            jni_str!("setNegativeButton"),
-            jni_str!("setNeutralButton"),
-        ];
-        for (label, setter) in layout.labels(request).into_iter().zip(setters) {
-            let Some(label) = label else {
-                continue;
-            };
+        builder.set_icon(env, icon)?;
+        let [positive, negative, neutral] = layout.labels(request);
+        if let Some(label) = positive {
             let label = env.new_string(label)?;
-            env.call_method(
-                &builder,
-                setter,
-                jni_sig!(
-                    "(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;"
-                ),
-                &[JValue::Object(&label), JValue::Object(&listener)],
-            )?;
+            builder.set_positive_button(env, &label, &listener)?;
         }
-        env.call_method(
-            &builder,
-            jni_str!("setOnCancelListener"),
-            jni_sig!(
-                "(Landroid/content/DialogInterface$OnCancelListener;)Landroid/app/AlertDialog$Builder;"
-            ),
-            &[JValue::Object(&listener)],
-        )?;
-        env.call_method(
-            &builder,
-            jni_str!("setOnDismissListener"),
-            jni_sig!(
-                "(Landroid/content/DialogInterface$OnDismissListener;)Landroid/app/AlertDialog$Builder;"
-            ),
-            &[JValue::Object(&listener)],
-        )?;
-        let dialog = env
-            .call_method(
-                &builder,
-                jni_str!("create"),
-                jni_sig!("()Landroid/app/AlertDialog;"),
-                &[],
-            )?
-            .l()?;
-        let leavable = JValue::Bool(layout.is_leavable());
-        env.call_method(
-            &dialog,
-            jni_str!("setCancelable"),
-            jni_sig!("(Z)V"),
-            &[leavable],
-        )?;
-        env.call_method(
-            &dialog,
-            jni_str!("setCanceledOnTouchOutside"),
-            jni_sig!("(Z)V"),
-            &[leavable],
-        )?;
-        let shown = env.new_global_ref(&dialog)?;
-        env.call_method(&dialog, jni_str!("show"), jni_sig!("()V"), &[])?;
+        if let Some(label) = negative {
+            let label = env.new_string(label)?;
+            builder.set_negative_button(env, &label, &listener)?;
+        }
+        if let Some(label) = neutral {
+            let label = env.new_string(label)?;
+            builder.set_neutral_button(env, &label, &listener)?;
+        }
+        builder.set_on_cancel_listener(env, &listener)?;
+        builder.set_on_dismiss_listener(env, &listener)?;
+        let dialog = builder.create(env)?;
+        let leavable = layout.is_leavable();
+        let window = AsRef::<Dialog<'_>>::as_ref(&dialog);
+        window.set_cancelable(env, leavable)?;
+        window.set_canceled_on_touch_outside(env, leavable)?;
+        let shown = env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&dialog))?;
+        window.show(env)?;
         // The default answer's button takes the focus once the dialog is up
         // (its buttons exist only then), so Return presses it.
         if let Some(which) = layout.button_of(request.default_answer()) {
-            let button = env
-                .call_method(
-                    &dialog,
-                    jni_str!("getButton"),
-                    jni_sig!("(I)Landroid/widget/Button;"),
-                    &[JValue::Int(which)],
-                )?
-                .l()?;
+            let button = dialog.get_button(env, which)?;
             if !button.is_null() {
-                env.call_method(&button, jni_str!("requestFocus"), jni_sig!("()Z"), &[])?;
+                env.as_cast::<View<'_>>(&button)?.request_focus(env)?;
             }
         }
         Ok(shown)
@@ -219,8 +159,9 @@ impl Java {
                 let dialog = on_screen.state().dialog.take();
                 if let Some(dialog) = dialog {
                     let _ = in_frame(frame, |env, _| {
-                        let dismissed =
-                            env.call_method(&dialog, jni_str!("dismiss"), jni_sig!("()V"), &[]);
+                        let dismissed = env
+                            .as_cast::<DialogInterface<'_>>(dialog.as_obj())
+                            .and_then(|dialog| dialog.dismiss(env));
                         if dismissed.is_err() {
                             env.exception_clear();
                         }

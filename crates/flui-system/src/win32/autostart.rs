@@ -293,7 +293,7 @@ impl LoginRegistry for Registry {
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::collections::BTreeMap;
     use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
@@ -307,8 +307,8 @@ mod tests {
     struct MemoryRegistry {
         packaged: bool,
         executable: PathBuf,
-        run: Mutex<BTreeMap<String, OsString>>,
-        approved: Mutex<BTreeMap<String, bool>>,
+        run: CrossThreadMutex<BTreeMap<String, OsString>>,
+        approved: CrossThreadMutex<BTreeMap<String, bool>>,
         write_error: Option<i32>,
     }
 
@@ -317,8 +317,8 @@ mod tests {
             Self {
                 packaged: false,
                 executable: PathBuf::from(r"C:\Apps\Notes\notes.exe"),
-                run: Mutex::new(BTreeMap::new()),
-                approved: Mutex::new(BTreeMap::new()),
+                run: CrossThreadMutex::new(BTreeMap::new()),
+                approved: CrossThreadMutex::new(BTreeMap::new()),
                 write_error: None,
             }
         }

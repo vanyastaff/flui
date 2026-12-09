@@ -661,7 +661,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let (checked_tx, checked_rx) = mpsc::channel::<()>();
         let (tried_tx, tried_rx) = mpsc::channel::<()>();
-        let tried_rx = parking_lot::Mutex::new(tried_rx);
+        let tried_rx = flui_foundation::sync::CrossThreadMutex::new(tried_rx);
 
         let first = FileStore::new(dirs_in(&dir)).with_step_hook(move |step| {
             if step == Step::VersionChecked {

@@ -1,6 +1,7 @@
 //! The headless host's accessibility: a counter of what a window published.
 
-use parking_lot::Mutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// The headless host's [`PlatformAccessibility`](flui_semantics::platform::PlatformAccessibility),
 /// backing its windows'
@@ -16,7 +17,7 @@ use parking_lot::Mutex;
 /// `flui-semantics`' trait.
 #[derive(Default)]
 pub struct FakeAccessibility {
-    state: Mutex<FakeAccessibilityState>,
+    state: RefCell<FakeAccessibilityState>,
 }
 
 #[derive(Default)]
@@ -40,14 +41,14 @@ impl FakeAccessibility {
     /// How many trees were published while active.
     #[must_use]
     pub fn published_count(&self) -> usize {
-        self.state.lock().published
+        self.state.borrow().published
     }
 
     /// How many updates the window sent, attached or not: what a composition
     /// root built for assistive technology.
     #[must_use]
     pub fn sent_count(&self) -> usize {
-        self.state.lock().sent
+        self.state.borrow().sent
     }
 
     /// How many of those were whole trees, which stand alone, rather than
@@ -55,19 +56,19 @@ impl FakeAccessibility {
     /// with.
     #[must_use]
     pub fn sent_whole_count(&self) -> usize {
-        self.state.lock().sent_whole
+        self.state.borrow().sent_whole
     }
 
     /// Simulate assistive technology attaching or detaching, notifying the
     /// registered listener.
     ///
-    /// The listener is cloned out of the lock before being called, so a
+    /// The listener is cloned out of the borrow before being called, so a
     /// listener that publishes (or otherwise re-enters this fake) does not
-    /// deadlock against the guard that dispatched it — the same
+    /// panic against the borrow that dispatched it, following the same
     /// clone-and-release discipline the real platform paths use.
     pub fn set_active(&self, active: bool) {
         let listener = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             // Attach/detach is a *transition*. Re-notifying on an unchanged
             // state would drive redundant enable/disable cycles in a
             // composition root that starts and stops assembly off this signal.
@@ -85,7 +86,7 @@ impl FakeAccessibility {
 
 impl std::fmt::Debug for FakeAccessibility {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let state = self.state.lock();
+        let state = self.state.borrow();
         f.debug_struct("FakeAccessibility")
             .field("active", &state.active)
             .field("published_count", &state.published)
@@ -96,7 +97,7 @@ impl std::fmt::Debug for FakeAccessibility {
 
 impl flui_semantics::platform::PlatformAccessibility for FakeAccessibility {
     fn publish(&self, update: accesskit::TreeUpdate) {
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         state.sent = state.sent.saturating_add(1);
         if update.tree.is_some() {
             state.sent_whole = state.sent_whole.saturating_add(1);
@@ -109,20 +110,25 @@ impl flui_semantics::platform::PlatformAccessibility for FakeAccessibility {
     }
 
     fn is_active(&self) -> bool {
-        self.state.lock().active
+        self.state.borrow().active
     }
 
     fn set_activation_listener(
         &self,
         listener: flui_semantics::platform::AccessibilityActivationListener,
     ) {
-        self.state.lock().activation_listener = Some(listener);
+        let displaced = self
+            .state
+            .borrow_mut()
+            .activation_listener
+            .replace(listener);
+        crate::owner::panic_boundary::contain_owner_callback(|| drop(displaced));
     }
 
     /// No assistive technology asks a headless window for an action, so the
     /// listener is dropped here, outside any lock.
     fn set_action_listener(&self, listener: flui_semantics::platform::AccessibilityActionListener) {
-        drop(listener);
+        crate::owner::panic_boundary::contain_owner_callback(|| drop(listener));
     }
 
     /// The native headless host plays no screen reader; `flui-testing`'s does.
@@ -145,7 +151,7 @@ impl crate::host::WindowAccessibility for FakeAccessibility {
 
 /// Each headless window gets a recorder of its own.
 impl crate::host::Accessibility<()> for FakeAccessibility {
-    fn for_window((): &()) -> std::sync::Arc<dyn crate::host::WindowAccessibility> {
-        std::sync::Arc::new(Self::new())
+    fn for_window((): &()) -> Rc<dyn crate::host::WindowAccessibility> {
+        Rc::new(Self::new())
     }
 }

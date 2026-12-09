@@ -136,22 +136,46 @@ impl Bars {
     }
 }
 
-/// Persistent state for [`LinearProgressIndicator`]: the indeterminate
-/// controller, registered with the ambient [`Vsync`] only while the
-/// indicator is indeterminate.
+/// Persistent state for [`LinearProgressIndicator`]. A determinate indicator
+/// holds no animation: the controller and its bar tracks are made the first
+/// time the indicator is indeterminate, and the controller is registered with
+/// the ambient [`Vsync`] only while it stays so.
 pub struct LinearProgressIndicatorState {
-    controller: DrivenController,
-    bars: Rc<Bars>,
+    sweep: Option<Sweep>,
     vsync: Option<Vsync>,
     /// The current configuration, used when the ambient registry changes.
     indeterminate: bool,
     fraction: Fraction,
 }
 
+/// The indeterminate animation: the repeating controller and the bar tracks
+/// the painter samples at its progress.
+struct Sweep {
+    controller: DrivenController,
+    bars: Rc<Bars>,
+}
+
+impl Sweep {
+    fn new() -> Self {
+        Self {
+            controller: AnimationController::builder(CYCLE)
+                .debug_label("ProgressIndicator")
+                .build_on(None),
+            bars: Rc::new(Bars::new()),
+        }
+    }
+}
+
 impl std::fmt::Debug for LinearProgressIndicatorState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LinearProgressIndicatorState")
-            .field("running", &self.controller.is_bound())
+            .field(
+                "running",
+                &self
+                    .sweep
+                    .as_ref()
+                    .is_some_and(|sweep| sweep.controller.is_bound()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -161,10 +185,7 @@ impl StatefulView for LinearProgressIndicator {
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         LinearProgressIndicatorState {
-            controller: AnimationController::builder(CYCLE)
-                .debug_label("ProgressIndicator")
-                .build_on(None),
-            bars: Rc::new(Bars::new()),
+            sweep: None,
             vsync: None,
             indeterminate: self.value.is_none(),
             fraction: Fraction::new(self.value),
@@ -173,20 +194,21 @@ impl StatefulView for LinearProgressIndicator {
 }
 
 impl LinearProgressIndicatorState {
-    /// Registers and repeats the controller while `indeterminate`; stops and
-    /// unregisters it otherwise.
+    /// Registers and repeats the controller while `indeterminate`, making it
+    /// on the first call that needs it; stops and unregisters it otherwise.
     fn run(&mut self, indeterminate: bool) {
         self.indeterminate = indeterminate;
         if indeterminate {
-            if let Err(error) = self.controller.rebind(self.vsync.as_ref()) {
+            let sweep = self.sweep.get_or_insert_with(Sweep::new);
+            if let Err(error) = sweep.controller.rebind(self.vsync.as_ref()) {
                 tracing::error!(%error, "progress indicator lost its frame registry");
             }
-            if !self.controller.controller().is_animating() {
-                let _ = self.controller.controller().repeat(RepeatMode::Restart);
+            if !sweep.controller.controller().is_animating() {
+                let _ = sweep.controller.controller().repeat(RepeatMode::Restart);
             }
-        } else {
-            let _ = self.controller.controller().stop();
-            let _ = self.controller.rebind(None);
+        } else if let Some(sweep) = &mut self.sweep {
+            let _ = sweep.controller.controller().stop();
+            let _ = sweep.controller.rebind(None);
         }
     }
 }
@@ -205,13 +227,15 @@ impl ViewState<LinearProgressIndicator> for LinearProgressIndicatorState {
         let colors = Theme::of(ctx).color_scheme;
         let fraction = view.value.map(|_| self.fraction.get());
         let painter = BarPainter {
-            progress: match fraction {
-                Some(fraction) => Progress::Determinate(fraction),
-                None if !self.controller.is_bound() || !moves(ctx) => Progress::StaticIndeterminate,
-                None => Progress::AnimatedIndeterminate {
-                    controller: self.controller.controller().clone(),
-                    bars: Rc::clone(&self.bars),
-                },
+            progress: match (fraction, &self.sweep) {
+                (Some(fraction), _) => Progress::Determinate(fraction),
+                (None, Some(sweep)) if sweep.controller.is_bound() && moves(ctx) => {
+                    Progress::AnimatedIndeterminate {
+                        controller: sweep.controller.controller().clone(),
+                        bars: Rc::clone(&sweep.bars),
+                    }
+                }
+                (None, _) => Progress::StaticIndeterminate,
             },
             track: colors.secondary_container,
             bar: colors.primary,
@@ -225,8 +249,11 @@ impl ViewState<LinearProgressIndicator> for LinearProgressIndicatorState {
     }
 
     fn did_update_view(&mut self, old: &LinearProgressIndicator, new: &LinearProgressIndicator) {
-        if old.value.is_some() && new.value.is_none() {
-            let _ = self.controller.controller().set_value(0.0);
+        if old.value.is_some()
+            && new.value.is_none()
+            && let Some(sweep) = &self.sweep
+        {
+            let _ = sweep.controller.controller().set_value(0.0);
         }
         self.fraction.update(new.value);
         self.run(new.value.is_none());
@@ -234,7 +261,9 @@ impl ViewState<LinearProgressIndicator> for LinearProgressIndicatorState {
 
     fn dispose(&mut self) {
         self.run(false);
-        self.controller.dispose();
+        if let Some(sweep) = &mut self.sweep {
+            sweep.controller.dispose();
+        }
     }
 }
 

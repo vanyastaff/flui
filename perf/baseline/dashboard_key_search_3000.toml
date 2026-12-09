@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_key_search_3000]
-allocated_bytes = 185829461
-allocations = 887058
+allocated_bytes = 185836693
+allocations = 887053
 builds_run = 84153
 damage_full = 0
 damage_rects = 1
@@ -13,15 +13,15 @@ elements_rebuilt = 84153
 elements_unmounted = 84003
 frames_produced = 4
 hit_test_nodes_visited = 6134
-instructions = 1959053711
-layers_produced = 9132
-layers_reused = 407
+instructions = 1955812592
+layers_produced = 9539
+layers_reused = 0
 layout_passes = 4
 layout_roots = 57006
 nodes_laid_out = 57108
 nodes_painted = 58199
 paragraphs_shaped = 10569
-reallocations = 21099
+reallocations = 21102
 render_objects_created = 57002
 scene_depth_updates = 0
 scene_nodes_visited = 4

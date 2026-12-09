@@ -55,6 +55,17 @@ pub(crate) struct SurfaceOffer {
     pub(crate) working_renderable: bool,
 }
 
+/// The two formats a window slot's frame touches, which differ when the
+/// working space is converted on the way out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SlotFormats {
+    /// The format the painter draws in: the key of its pipeline set.
+    pub(crate) working: wgpu::TextureFormat,
+    /// The swapchain texture's format: the key of the presentation
+    /// pipelines.
+    pub(crate) presented: wgpu::TextureFormat,
+}
+
 /// One window's slot.
 pub(crate) struct WindowSlot {
     lease: SurfaceLease<wgpu::Surface<'static>>,
@@ -70,6 +81,7 @@ pub(crate) struct WindowSlot {
     latency: FrameLatency,
     frame: FrameProtocol,
     recovery: SurfaceRecovery,
+    shown: bool,
     /// What every acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
     #[cfg(all(test, feature = "testing"))]
@@ -110,6 +122,7 @@ impl WindowSlot {
             latency,
             frame: FrameProtocol::new(),
             recovery: SurfaceRecovery::default(),
+            shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: None,
             #[cfg(all(test, feature = "testing"))]
@@ -171,6 +184,7 @@ impl WindowSlot {
             latency: FrameLatency::default(),
             frame: FrameProtocol::new(),
             recovery: SurfaceRecovery::default(),
+            shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: Some(answers),
             #[cfg(all(test, feature = "testing"))]
@@ -234,13 +248,23 @@ impl WindowSlot {
         self.frame.surface_changed();
     }
 
-    /// Drop retained intermediate targets while the window cannot be seen.
-    pub(crate) fn release_retained_targets(&mut self) {
-        self.frame.release_target();
+    /// Update window visibility and drop retained intermediate targets while
+    /// the window cannot be seen.
+    pub(crate) fn set_shown(&mut self, shown: bool) {
+        self.shown = shown;
+        if !shown {
+            self.frame.release_target();
+        }
     }
 
-    /// Counters recorded by the last frame run on this slot.
-    pub(crate) fn counters(&self) -> crate::frame::protocol::RasterCounters {
+    /// Whether the window is currently shown.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// What the passes of the slot's last frame that committed did, summed;
+    /// `None` when none of its passes committed.
+    pub(crate) fn counters(&self) -> Option<crate::frame::protocol::RasterCounters> {
         self.frame.counters()
     }
 
@@ -366,6 +390,7 @@ impl WindowSlot {
         frame: FrameStamp,
         timer: Option<&mut crate::device::timer::FrameGpuTimer>,
     ) -> Result<PresentOutcome> {
+        self.frame.begin_frame();
         self.frame.apply_damage(damage);
         self.frame
             .select_font_source(painter, FontSource::Ordinary, false);
@@ -389,6 +414,7 @@ impl WindowSlot {
     ) -> Result<PresentOutcome> {
         self.frame
             .select_font_source(painter, FontSource::Plugin, font_reset.should_reset());
+        self.frame.begin_frame();
         self.frame.begin_unmanaged();
         let presented = self.present(gpu, painter, offscreen, scene, None, None);
         self.frame.end_unmanaged();
@@ -396,8 +422,9 @@ impl WindowSlot {
     }
 
     /// Present `scene`, the frame `frame` names (`None` for a scene lent
-    /// outside the frames), handing the frame to the surface target with the
-    /// present so the window's presentation report names it.
+    /// outside the frames, which no report carries), handing the frame to the
+    /// surface target with the present so the window's presentation report
+    /// names it.
     fn present(
         &mut self,
         gpu: &SlotDevice<'_>,
@@ -476,7 +503,8 @@ impl WindowSlot {
         self.frame.presented();
         match reconfigure_after_suboptimal_present(&mut Acquire { slot: self, gpu }) {
             // The configure owes a repaint nothing else asks for: present the
-            // same scene again, at most once (the episode is answered).
+            // same scene again, at most once (the episode is answered). The
+            // second pass is the same frame's: its counters add to this one's.
             Ok(true) => return self.present(gpu, painter, offscreen, scene, frame, None),
             Ok(false) => {}
             Err(error) => {
@@ -494,12 +522,13 @@ impl WindowSlot {
         })
     }
 
-    /// The format the slot's frames will draw in once it is configured, read
-    /// from the surface's capabilities before any size is known; `None` while
-    /// it holds no surface or its colour cannot be resolved. It resolves the
-    /// colour as [`derive_surface_config`] does, without that
-    /// function's warnings, which the first configure logs once (ADR-0256 §1).
-    pub(crate) fn expected_format(&self, gpu: &SlotDevice<'_>) -> Option<wgpu::TextureFormat> {
+    /// The formats the slot's frames will draw in and present to once it is
+    /// configured, read from the surface's capabilities before any size is
+    /// known; `None` while it holds no surface or its colour cannot be
+    /// resolved. It resolves the colour as [`derive_surface_config`] does,
+    /// without that function's warnings, which the first configure logs once
+    /// (ADR-0256 §1).
+    pub(crate) fn expected_formats(&self, gpu: &SlotDevice<'_>) -> Option<SlotFormats> {
         let surface = self.lease.surface()?;
         let offer = self.offer(surface, gpu.adapter);
         let color = ResolvedSurfaceColor::resolve(
@@ -510,7 +539,10 @@ impl WindowSlot {
             offer.working_renderable,
         )
         .ok()?;
-        Some(color.working_format())
+        Some(SlotFormats {
+            working: color.working_format(),
+            presented: color.format(),
+        })
     }
 
     /// What `surface` offers on `adapter`.

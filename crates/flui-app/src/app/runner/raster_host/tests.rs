@@ -230,27 +230,6 @@ fn an_unchanged_scene_reaches_the_backend_unchanged() {
     assert_eq!(renders(&slots)[1], DamageRegion::Unchanged);
 }
 
-/// A window whose pixels the window system discarded draws its next version
-/// in full, though nothing changed since the one it showed. Fails if the
-/// host keeps the version's empty damage over pixels the window lost.
-fn a_window_that_lost_its_pixels_draws_in_full() {
-    let (mut host, slots) = host();
-    let mut scene = TestScene::new(AT);
-    assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
-    host.forget_shown(address());
-    scene.apply_empty_patch();
-    assert!(matches!(
-        scene.publication().damage,
-        DamageRegion::Unchanged
-    ));
-    let _ = scene.submit(&mut host);
-    assert!(
-        matches!(renders(&slots)[1], DamageRegion::Full(_)),
-        "{:?}",
-        renders(&slots)
-    );
-}
-
 /// `FLUI_DAMAGE` turns damage off with `off`, in any case and with spaces
 /// around it, and nothing else does, a typo included.
 fn the_damage_variable_selects_the_mode() {
@@ -678,10 +657,6 @@ fn raster_host_damage_matrix() {
             (
                 "an_unchanged_scene_reaches_the_backend_unchanged",
                 an_unchanged_scene_reaches_the_backend_unchanged as fn(),
-            ),
-            (
-                "a_window_that_lost_its_pixels_draws_in_full",
-                a_window_that_lost_its_pixels_draws_in_full as fn(),
             ),
             (
                 "the_damage_variable_selects_the_mode",
@@ -2333,39 +2308,6 @@ fn a_frame_held_when_its_slots_panic_was_taken_does_not_move_the_base() {
     }
 }
 
-/// A frame the raster thread holds when the window reports its pixels lost
-/// settles with its base forgotten: its settlement does not record as shown
-/// an image the system discarded after it was sent, so the window's next
-/// frame draws in full though it changed nothing.
-///
-/// Red-check: drop `lost_after` from `RasterHost::drain_settled`'s forget,
-/// or leave the held frames unmarked in `RasterHost::forget_shown`, and the
-/// base shows the held frame.
-#[test]
-fn a_frame_held_when_its_window_lost_its_pixels_does_not_move_the_base() {
-    let (shared, slots, _wakes) = threaded_host();
-    let render = slots.hold_next_render();
-    let mut scene = TestScene::new(AT);
-    let (_first, verdict) = submit_threaded(&shared, &mut scene);
-    assert_eq!(verdict, SubmitVerdict::Queued);
-    assert!(render.has_begun_within(THREAD_WAIT), "the thread renders");
-    shared
-        .try_with(|host| host.forget_shown(address()))
-        .expect("the host is idle");
-    render.release();
-    let settled = settle_threaded(&shared, 1);
-    assert_eq!(settled.len(), 1, "{settled:?}");
-    let shown = shared
-        .try_read(|host| {
-            host.placed
-                .as_ref()
-                .and_then(|placed| placed.slots.get(&address()))
-                .and_then(|slot| slot.base.shown_version())
-        })
-        .expect("the host is idle");
-    assert_eq!(shown, None, "the held frame does not move the base");
-}
-
 /// A frame the raster thread draws after one whose texture upload panicked
 /// is drawn over an image that misses the upload: settled in the same drain
 /// as the panicked one, it does not move the base either.
@@ -2817,7 +2759,6 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
         shown,
         key: surface,
         tainted,
-        lost_after: false,
     };
     let stale = Some(flui_engine::executor::FrameStatus::SurfaceStale);
     let settle = |placed: &mut super::Placed,
@@ -3255,4 +3196,89 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
     );
     flui_runtime::sink::FrameSink::take_gpu_times(&mut frame, &mut times);
     assert_eq!(times.len(), 1, "each time is handed back once");
+}
+
+/// Raster counters with distinct non-zero counts and no timings.
+fn distinct_counters() -> flui_foundation::RasterCounters {
+    let mut counters = flui_foundation::RasterCounters::default();
+    counters.nodes_entered = 1;
+    counters.cull_tests = 2;
+    counters.chunks_recorded = 3;
+    counters.recording_cache_hits = 4;
+    counters.pipeline_builds = 5;
+    counters.gpu = flui_foundation::GpuWork::default()
+        .render_passes(7)
+        .draws(8);
+    counters
+}
+
+/// `counters` without the two timings the executor measures and writes over
+/// whatever its backend reported.
+fn counts(mut counters: flui_foundation::RasterCounters) -> flui_foundation::RasterCounters {
+    counters.inbox_wait_us = 0;
+    counters.raster_cpu_us = 0;
+    counters
+}
+
+/// A frame its inline slot presented carries the counters its backend
+/// reported into the frame's snapshot, and the next frame, whose backend
+/// reported none, carries none: never the earlier frame's.
+///
+/// Red-check: leave `HostSlot::last_counters` unset in `RasterHost::submit`,
+/// or answer `None` from `SlotFrame::take_raster_counters`, and the first
+/// snapshot has no counters; keep them past the next submit and the second
+/// has the first frame's.
+#[test]
+fn an_inline_frame_carries_the_counters_its_backend_reported_and_no_others() {
+    let (mut ui_runtime, mut slot, slots) = window_shown();
+    let at = slot.address;
+    let latest = |ui_runtime: &crate::app::ui_runtime::UiRuntime| {
+        ui_runtime
+            .latest_frame_snapshot(at.presentation_id)
+            .expect("the frame is recorded")
+            .raster
+    };
+
+    slots.report_counters(Some(distinct_counters()));
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the frame presents"
+    );
+    assert_eq!(latest(&ui_runtime).map(counts), Some(distinct_counters()));
+
+    slots.report_counters(None);
+    assert!(
+        window_frame(&mut slot, &mut ui_runtime),
+        "the frame presents"
+    );
+    assert_eq!(
+        latest(&ui_runtime),
+        None,
+        "a frame with no counters of its own"
+    );
+}
+
+/// A frame a raster thread presented settles with the counters its backend
+/// reported for it.
+///
+/// Red-check: build the settlement in `RasterHost::drain_settled` without
+/// `.counters(settlement.counters)` and it carries none.
+#[test]
+fn a_threaded_frame_settles_with_the_counters_its_backend_reported() {
+    let (shared, slots, _wakes) = threaded_host();
+    slots.report_counters(Some(distinct_counters()));
+    let mut scene = TestScene::new(AT);
+    let (epoch, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    let settled = settle_threaded(&shared, 1);
+    assert_eq!(settled.len(), 1, "the frame settles");
+    assert_eq!(
+        (settled[0].epoch, settled[0].verdict),
+        (epoch, SubmitVerdict::Presented)
+    );
+    assert_eq!(
+        settled[0].counters.map(counts),
+        Some(distinct_counters()),
+        "the settlement carries its backend's counts"
+    );
 }

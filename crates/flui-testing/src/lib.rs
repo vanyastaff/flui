@@ -87,7 +87,6 @@
 )]
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
-#![warn(clippy::disallowed_types)]
 
 mod seam;
 
@@ -112,7 +111,6 @@ pub mod portal_exports;
 pub mod recording;
 pub mod replay;
 pub mod scenario;
-pub mod storage;
 pub mod tester;
 pub mod text_store_host;
 pub mod text_store_kit;

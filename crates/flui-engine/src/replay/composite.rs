@@ -114,9 +114,10 @@ impl GpuReplay {
         let pipelines: &mut PipelineSet = pipelines;
         let resources: &mut GpuResources = resources;
         let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
-        let (bounds, uv) = if let Some((x, y, w, h)) = scissor {
-            let cut = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
+        let (bounds, uv) = if let Some(scissor) = scissor {
+            let cut = scissor.bounds();
             let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
+                resources.layer_texture_pool_mut().release(texture);
                 return Ok(());
             };
             let fractions = [
@@ -140,6 +141,7 @@ impl GpuReplay {
             (bounds, uv)
         };
         if bounds.is_empty() {
+            resources.layer_texture_pool_mut().release(texture);
             return Ok(());
         }
         let unclipped = ClipChain::default();
@@ -151,7 +153,7 @@ impl GpuReplay {
         // among it) as a leaf, so the chain's own bounds crop this mask.
         let binding = self.prepare_clip_binding_with_mapping(
             attachment_to_root,
-            None,
+            false,
             chain,
             false,
             super::clip::MaskFootprint::from_scissor(None, viewport_size, self.attachment_origin),
@@ -162,7 +164,13 @@ impl GpuReplay {
             encoder,
         );
         self.uniform_size = previous_uniform_size;
-        self.viewport_bind_group = binding?;
+        self.viewport_bind_group = match binding {
+            Ok(bg) => bg,
+            Err(err) => {
+                resources.layer_texture_pool_mut().release(texture);
+                return Err(err);
+            }
+        };
         // With fractional coverage these modes cannot express
         // mix(destination, blend(source, destination), coverage) by folding
         // coverage into source alpha. Binary masks instead discard the outside
@@ -171,7 +179,19 @@ impl GpuReplay {
             || (chain.has_antialias() && crate::pipelines::variants::coverage_must_not_fold(mode));
         let composite_result = if reads_destination {
             (|| -> Result<()> {
-                let destination = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
+                let Some(destination) = target.texture else {
+                    resources.layer_texture_pool_mut().release(texture);
+                    return Err(Error::CompositeBackdropUnavailable);
+                };
+                if let Err(err) = self
+                    .admit_filter_composite(viewport_size, surface_format, resources)
+                    .and_then(|()| {
+                        admit_destination_copy(bounds, destination, surface_format, resources)
+                    })
+                {
+                    resources.layer_texture_pool_mut().release(texture);
+                    return Err(err);
+                }
                 let op = AdvancedBlendOp {
                     foreground: texture,
                     foreground_sampling,
@@ -183,8 +203,6 @@ impl GpuReplay {
                     src_uv_max: [uv[2], uv[3]],
                     clip: None,
                 };
-                self.admit_filter_composite(viewport_size, surface_format, resources)?;
-                admit_destination_copy(bounds, destination, surface_format, resources)?;
                 flush_advanced_layer(
                     op,
                     destination,
@@ -227,6 +245,7 @@ impl GpuReplay {
                     encoder,
                 },
             );
+            resources.layer_texture_pool_mut().release(texture);
             Ok(())
         };
         if !chain.is_unclipped()

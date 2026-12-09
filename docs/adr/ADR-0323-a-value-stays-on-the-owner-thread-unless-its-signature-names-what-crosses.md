@@ -13,6 +13,8 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (§3, Confirmation): the rule stands and its reader
   confirms it.
+  [ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md) for §5's Confirmation
+  only: the lock where two threads meet is a `CrossThreadMutex`, not a raw lock under `#[expect]`.
 - **Related:** [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) §1, §2 and §5 (one
   owner thread per process, which this record builds on), [ADR-0136](ADR-0136-owner-local-ui-surfaces.md)
   §2 (owner-local tasks and `Weak` handles), [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md)
@@ -154,7 +156,7 @@ positions keeps all of them unless a marker is named.
 |---|---|
 | `panic-payload` | `flui_foundation::panic::{FirstPanic::{held, fold, record, into_payload}, discard_payload, payload_text}`, `flui_view::view::error::FrameworkError::from_panic`, `flui_platform::capability::owner::PendingCompletions::retire`, `…::runtime_local::RuntimeLocals::retire`, `flui_platform::text::store::lock::CommitGate::{defer_failure, take_failure}`, `…::owner_calls::OwnerCalls::{into_failure, keep}` |
 | `waker` | `flui_foundation::claim_slot`, `flui_foundation::testing::CountingWaker::{calling, retiring_waker}`, `flui_platform::surface_target::RedrawRequester` and its blanket impl, `flui_platform::capability::owner::OwnerPoster::new`, `flui_scheduler::scheduler::UpdateScheduler::set_on_frame_scheduled`, `flui_view::dev_reload::ReloadWake::new`, `flui_view::owner::build_owner::BuildOwner::set_on_build_scheduled`, `flui_rendering::pipeline::owner::PipelineOwner::set_on_need_visual_update` |
-| `job` and `worker-result` | `flui_view::background::Background::{compute, io}`, `flui_app::{TaskSpawner::{spawn_compute, spawn_io, spawn_worker}, WorkerHandle, ServiceFuture, ServiceDefinition::new, CancellationSignal::cancelled, ServicePublisher, service_events}`, `flui_platform::executor::{ComputeJob, IoFuture, RoomFuture::new}`, `flui_platform::http::{HttpFuture, BodySource}`, `flui_platform::storage::StorageFuture`, `flui_platform::capability::owner::OwnerPoster::post`, `flui_platform::capability::completion::{CompletionSource::pending, Resolver}`, `flui_widgets::image::provider::{DecodeJob::{decode, read_then_decode}, ImageProvider::resolve_async}` and its two implementations |
+| `job` and `worker-result` | `flui_view::background::Background::{compute, io}`, `flui_app::{TaskSpawner::{spawn_compute, spawn_io, spawn_worker}, WorkerHandle, ServiceFuture, ServiceDefinition::new, CancellationSignal::cancelled, ServicePublisher, service_events}`, `flui_platform::executor::{ComputeJob, IoFuture, RoomFuture::new}`, `flui_platform::http::{HttpFuture, BodySource}`, `flui_platform::storage::StorageFuture`, `flui_platform::capability::owner::OwnerPoster::post`, `flui_platform::capability::completion::{CompletionSource::pending, Resolver}`, `flui_widgets::image::provider::{DecodeJob::{decode, read_then_decode}, ImageProvider::resolve_async}` and its four implementations |
 | `handle` | `flui_platform::executor::Executor`, `flui_runtime::execution::{HostComputePool, HostIoPool}`, `flui_platform::http::{HttpClient, HttpAuthority::of}`, `flui_platform::storage::Storage`, `flui_platform::surface_target::{SurfaceTarget, DisplayConnection}`, `flui_runtime::frame_failure::FrameFailureHandlerFactory::new`, `flui_runtime::input_tap::InputTapFactory::new`, `flui_view::dev_reload::DevReloadHook` and `flui_view::dev_agent::DevAgentHook` (`Send` only, until ADR-0311's factories carry it), `flui_devtools::Capture::on_frame` and its `CaptureSubscription` (a tracing layer is shared by every thread that emits), `flui_hot_reload::DynLib` |
 | `snapshot` | `flui_widgets::paint::annotated_region::AnnotatedRegion` and its `View` and `RenderView` impls |
 | `error` | `flui_app::LaunchError::{Platform, Service}::source`, `flui_app::AppWindowError::{Mount, Native, Renderer, Show}::source` |
@@ -219,9 +221,9 @@ are owed this, `build_owner.rs` last, since two other lines of work edit it.
   not name.
 - `cargo deny` (CI's `deps` job, over `deny.toml`) holds the crate bans.
 - For §4's removals, the proof is the change itself, as §4 says, and the entry leaving the list.
-- For §5, clippy's `disallowed-types` for `std::sync::Mutex`, `std::sync::RwLock` and
-  `parking_lot`'s in the crates whose state is owner-local, with `#[expect(…, reason)]` at a
-  site where two threads meet.
+- For §5, the lock where two threads meet is a `flui_foundation::sync::CrossThreadMutex`; `deny.toml`'s
+  `parking_lot` ban refuses a raw lock in each crate that has moved to it, and the root
+  `disallowed-types` takes the raw lock types once every crate has (ADR-0418 §3 and §4).
 
 ## Pros and cons of the options
 

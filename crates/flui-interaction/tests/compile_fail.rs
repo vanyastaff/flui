@@ -7,6 +7,8 @@ fn trybuild_ui() {
     cases.compile_fail("tests/compile_fail/recognizer_stays_on_its_thread.rs");
     cases.compile_fail("tests/compile_fail/builder_stays_on_its_thread.rs");
     cases.compile_fail("tests/compile_fail/recognizer_set_stays_on_its_thread.rs");
+    // ADR-0323 §5: the resampler's queue is owner-thread state.
+    cases.compile_fail("tests/compile_fail/a_resampler_stays_on_its_thread.rs");
     cases.compile_fail("tests/compile_fail/focus_identity_cannot_be_minted.rs");
     cases.compile_fail("tests/compile_fail/recognizer_details_are_non_exhaustive.rs");
     cases.compile_fail("tests/compile_fail/remaining_recognizer_details_are_non_exhaustive.rs");
@@ -21,4 +23,5 @@ fn trybuild_ui() {
     cases.pass("tests/compile_pass/scale_pan_or_scale.rs");
     cases.pass("tests/compile_pass/gesture_detail_constructors.rs");
     cases.pass("tests/compile_pass/owner_local_captures.rs");
+    cases.compile_fail("tests/compile_fail/a_focus_identity_is_not_a_pointer_id.rs");
 }

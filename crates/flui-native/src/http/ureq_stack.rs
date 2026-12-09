@@ -13,7 +13,7 @@
 //! lock: an abort that comes after the agent went back to the pool finds the
 //! slot empty and reaches no later request.
 
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -105,7 +105,7 @@ impl Stack for Agents {
         let outgoing = outgoing.body(request.body.clone()).map_err(|_| invalid())?;
         let agent = self.pool.take(&origin);
         Ok(Box::new(UreqConnection {
-            slot: Arc::new(Slot(Mutex::new(Some(agent.clone())))),
+            slot: Arc::new(Slot(CrossThreadMutex::new(Some(agent.clone())))),
             agent,
             pool: Arc::clone(&self.pool),
             origin,
@@ -119,7 +119,7 @@ impl Stack for Agents {
 /// The idle agents, each with the origin its last request named.
 pub(super) struct Pool {
     config: ureq::config::Config,
-    idle: Mutex<Vec<(String, Agent)>>,
+    idle: CrossThreadMutex<Vec<(String, Agent)>>,
 }
 
 impl Pool {
@@ -141,11 +141,11 @@ impl Pool {
             .build();
         Self {
             config,
-            idle: Mutex::new(Vec::new()),
+            idle: CrossThreadMutex::new(Vec::new()),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Vec<(String, Agent)>> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, Vec<(String, Agent)>> {
         self.idle.lock()
     }
 
@@ -176,7 +176,7 @@ impl Pool {
 
 /// The request's agent until either the abort shuts it down or the ended
 /// request gives it back to the pool: whichever takes it first.
-struct Slot(Mutex<Option<Agent>>);
+struct Slot(CrossThreadMutex<Option<Agent>>);
 
 impl Slot {
     fn take(&self) -> Option<Agent> {

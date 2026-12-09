@@ -17,7 +17,7 @@ use crate::sink::{FrameSink, SubmitVerdict};
 
 /// The scripted submit behavior a [`ScriptedSink`] carries: zero-based call
 /// index and submitted scene in, the verdict out.
-type SubmitScript = Box<dyn FnMut(u32, &ScenePublication) -> SubmitVerdict + Send>;
+type SubmitScript = Box<dyn FnMut(u32, &ScenePublication) -> SubmitVerdict>;
 
 /// Closure-configurable [`FrameSink`] double: the headless sink a UI runtime's
 /// frame transaction is tested against.
@@ -69,9 +69,7 @@ impl std::fmt::Debug for ScriptedSink {
 impl ScriptedSink {
     /// A sink whose `submit` runs the given script, with the call's index and
     /// the publication it was handed.
-    pub fn new(
-        script: impl FnMut(u32, &ScenePublication) -> SubmitVerdict + Send + 'static,
-    ) -> Self {
+    pub fn new(script: impl FnMut(u32, &ScenePublication) -> SubmitVerdict + 'static) -> Self {
         Self {
             script: Box::new(script),
             submit_calls: 0,

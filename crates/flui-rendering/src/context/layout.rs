@@ -211,62 +211,74 @@ where
     // ════════════════════════════════════════════════════════════════════════
 
     /// Gets the minimum width constraint.
+    #[must_use]
     pub fn min_width(&self) -> f64 {
         self.inner.constraints().min_width
     }
 
     /// Gets the maximum width constraint.
+    #[must_use]
     pub fn max_width(&self) -> f64 {
         self.inner.constraints().max_width
     }
 
     /// Gets the minimum height constraint.
+    #[must_use]
     pub fn min_height(&self) -> f64 {
         self.inner.constraints().min_height
     }
 
     /// Gets the maximum height constraint.
+    #[must_use]
     pub fn max_height(&self) -> f64 {
         self.inner.constraints().max_height
     }
 
     /// Returns loosened constraints (min set to 0).
+    #[must_use]
     pub fn loosen(&self) -> BoxConstraints {
         self.inner.constraints().loosen()
     }
 
     /// Returns tightened constraints (min set to max for both dimensions).
+    #[must_use]
     pub fn tighten(&self) -> BoxConstraints {
         let c = self.inner.constraints();
         c.tighten(Some(c.max_width), Some(c.max_height))
     }
 
     /// Returns the smallest valid size.
+    #[must_use]
     pub fn smallest(&self) -> Size {
         self.inner.constraints().smallest()
     }
 
     /// Returns the largest valid size.
+    #[must_use]
     pub fn biggest(&self) -> Size {
         self.inner.constraints().biggest()
     }
 
     /// Checks if constraints are tight (exact size required).
+    #[must_use]
     pub fn is_tight(&self) -> bool {
         self.inner.constraints().is_tight()
     }
 
     /// Constrains a size to these constraints.
+    #[must_use]
     pub fn constrain(&self, size: Size) -> Size {
         self.inner.constraints().constrain(size)
     }
 
     /// Constrains only width.
+    #[must_use]
     pub fn constrain_width(&self, width: f64) -> f64 {
         self.inner.constraints().constrain_width(width)
     }
 
     /// Constrains only height.
+    #[must_use]
     pub fn constrain_height(&self, height: f64) -> f64 {
         self.inner.constraints().constrain_height(height)
     }
@@ -342,6 +354,7 @@ where
 
     /// Returns the last known sliver constraints and geometry for a sliver
     /// child, when the production pipeline has cached them.
+    #[must_use]
     pub fn cached_sliver_child_layout(
         &self,
         index: usize,
@@ -360,6 +373,7 @@ where
     }
 
     /// Returns whether a sliver child is still marked as needing layout.
+    #[must_use]
     pub fn sliver_child_needs_layout(&self, index: usize) -> bool {
         crate::protocol::ErasedBoxLayoutContext::sliver_child_needs_layout(&self.inner, index)
     }

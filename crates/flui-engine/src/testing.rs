@@ -62,12 +62,31 @@ pub fn measure_warm_render_graph<R>(
         let _ = graph.compile().expect("valid DAG");
         let (textures, schedule) = graph.textures_and_schedule();
         bindings.materialize(textures, schedule, &mut pool);
-        bindings.release();
+        bindings.release(&mut pool);
     };
 
     step();
     step();
     measure(&mut step)
+}
+
+/// Records `scene` into `painter` with the recording cache enabled, exposing
+/// the full compositor walk and `DrawOp` routing path to allocation tests.
+///
+/// # Errors
+/// Forwards any recording limit error reported by `FramePainter`.
+pub fn record_scene_version(
+    painter: &mut FramePainter,
+    scene: &flui_layer::SceneVersion,
+) -> crate::error::Result<()> {
+    let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+    let _ = crate::layers::walk::record_scene(
+        scene,
+        None,
+        crate::record::cache::CachePolicy::Enabled,
+        &mut dispatcher,
+    )?;
+    Ok(())
 }
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
@@ -199,6 +218,8 @@ struct Script {
     render_hold: Option<HeldCall>,
     /// What the next resize waits on before it answers.
     resize_hold: Option<HeldCall>,
+    /// What each presented render reports as its raster counters.
+    counters: Option<crate::frame::protocol::RasterCounters>,
 }
 
 /// The two ends a held call waits on: it tells the test it began, then
@@ -376,6 +397,12 @@ impl ScriptedSlots {
             .lock()
             .gpu_times
             .push_back((slot, Some(crate::executor::GpuFrameTime::new(epoch, gpu))));
+    }
+
+    /// Report `counters` as the raster counters of every frame presented
+    /// from now on, or none, as a GPU context does for the frames it draws.
+    pub fn report_counters(&self, counters: Option<flui_foundation::RasterCounters>) {
+        self.script.lock().counters = counters;
     }
 
     /// Panic when `slot`'s next GPU time is taken, after the times handed
@@ -758,6 +785,14 @@ impl RasterBackend for ScriptedSlots {
         let (_, time) = script.gpu_times.remove(at)?;
         drop(script);
         Some(time.unwrap_or_else(|| panic!("scripted GPU time panic")))
+    }
+
+    fn take_last_counters(
+        &mut self,
+        slot: SlotId,
+    ) -> Option<crate::frame::protocol::RasterCounters> {
+        let _ = slot;
+        self.script.lock().counters
     }
 }
 

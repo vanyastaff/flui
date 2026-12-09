@@ -10,7 +10,9 @@
   (winit as the Linux host), and for §4 step 2 jointly with
   [ADR-0254](ADR-0254-window-contract.md) (callbacks lose `Send`); ADR-0254 alone for the other
   step of §4 (the registrations become handler methods) and for the raw-handle impls on
-  `dyn PlatformWindow` and `dyn HostWindow` in §3. The remaining sections are
+  `dyn PlatformWindow` and `dyn HostWindow` in §3;
+  [ADR-0419](ADR-0419-a-com-object-of-the-win32-host-is-send-and-sync-and-keeps-owner-state-in-a-slot-of-its-thread.md)
+  for one clause of §4 step 2 only ("and `OwnerSlot` is deleted"). The remaining sections are
   unchanged.
   Also [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) for §4 only (an owner-only callback is kept sound by the compiler, not by `OwnerSlot`'s refusal).
   Also [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
@@ -350,8 +352,9 @@ by the `flui_platform` crate doctest, which implements `PlatformTextInput` and
   `objc2-ui-kit`, `android-activity` and `ndk` forbidden for tier K, and a reach fact for
   `flui-platform` itself: its tier C set forbids the OS crates and winit, and its own
   `reach-forbid` entry (ADR-0081 §2) adds `tokio` and `accesskit`;
-- the doctests on `PlatformWindow`: one implements it with no `flui-native` in scope, and its
-  `compile_fail` twin, identical but for an `accessibility` method, is rejected with E0407;
+- `PlatformWindow`'s doctest implements it with no `flui-native` in scope, and its twin
+  `tests/compile_fail/a_window_supplies_no_accessibility_bridge.rs`, identical but for an
+  `accessibility` method, is rejected with E0407;
 - `flui-native`'s `host_window` tests (a headless `open_window` result keeps its bridge and
   upcasts to the same window; its surface target is a raw-handle source).
 

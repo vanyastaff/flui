@@ -62,9 +62,11 @@ fn device(pointer: u64) -> DeviceId {
 /// A hit path, leaf-first, over the given regions.
 fn path(regions: &[(usize, MouseRegionTarget)]) -> HitTestResult {
     let mut result = HitTestResult::new();
-    for &(region, target) in regions {
-        let id = RenderId::new(region);
-        result.add(HitTestEntry::new(id).mouse_annotation(MouseTrackerAnnotation::new(id, target)));
+    for (region, target) in regions {
+        let id = RenderId::new(*region);
+        result.add(
+            HitTestEntry::new(id).mouse_annotation(MouseTrackerAnnotation::new(id, target.clone())),
+        );
     }
     result
 }
@@ -253,7 +255,7 @@ fn departure_exits_once_and_releases_the_region(departure: Departure) {
         let mut result = HitTestResult::new();
         result.add(
             HitTestEntry::new(id)
-                .mouse_annotation(MouseTrackerAnnotation::new(id, region))
+                .mouse_annotation(MouseTrackerAnnotation::new(id, region.clone()))
                 .cursor(CursorIcon::Text),
         );
         result
@@ -297,9 +299,9 @@ fn departure_exits_once_and_releases_the_region(departure: Departure) {
             ),
             Departure::WindowLeft => binding.handle_pointer_left_window(),
         }
-        binding.mouse_tracker().update_all_devices(|_, _| over());
+        binding.mouse_tracker().update_all_devices(|_, _, _| over());
         handle
-            .unregister_mouse_region(region)
+            .unregister_mouse_region(region.clone())
             .expect("unregister region");
     });
     assert_eq!(
@@ -363,8 +365,8 @@ fn stationary_device_follows_layout_without_duplicates() {
             &HitTestResult::new(),
         );
         // Layout moves the nested regions under the still cursor.
-        tracker.update_all_devices(|_, _| nested.clone());
-        tracker.update_all_devices(|_, _| nested.clone());
+        tracker.update_all_devices(|_, _, _| nested.clone());
+        tracker.update_all_devices(|_, _, _| nested.clone());
         assert_eq!(
             take(&log),
             ["enter outer 2", "enter inner 2"],
@@ -372,7 +374,7 @@ fn stationary_device_follows_layout_without_duplicates() {
         );
 
         // Layout replaces them with a sibling: every exit precedes the enter.
-        tracker.update_all_devices(|_, _| moved.clone());
+        tracker.update_all_devices(|_, _, _| moved.clone());
         tracker.update_with_motion(
             &hover(MOUSE, PointerKind::Mouse, at, 2),
             PointerMotionKind::Hover,
@@ -384,6 +386,159 @@ fn stationary_device_follows_layout_without_duplicates() {
         ["exit inner 2", "exit outer 2", "enter sibling 2"],
         "innermost exit first, exits before enters, no duplicate on the next move"
     );
+}
+
+/// A still device on an embedded surface follows layout on that surface: the
+/// refresh probes it in its own surface's tree, apart from the window's
+/// device at the same position.
+fn stationary_device_on_an_embedded_surface_follows_layout() {
+    use flui_interaction::{binding::GestureBinding, ids::InputSurface};
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let embedded = binding.embed_surface().expect("surface");
+    let log = Log::default();
+    let (window_region, embedded_region) = lane.enter(|| {
+        (
+            logging_region(&handle, "W", &log),
+            logging_region(&handle, "E", &log),
+        )
+    });
+    let at = Offset::new(10.0, 10.0);
+    let pen = PointerKind::Pen { tool: PenTool::Tip };
+    let probes = RefCell::new(Vec::new());
+    lane.enter(|| {
+        let _ = binding.dispatch_pointer_on(
+            InputSurface::Window,
+            &hover(MOUSE, PointerKind::Mouse, at, 1),
+            |_| path(&[(1, window_region.clone())]),
+        );
+        let _ = binding.dispatch_pointer_on(embedded, &hover(PEN, pen, at, 2), |_| {
+            path(&[(1, embedded_region.clone())])
+        });
+        // The embedded surface's region moves away; the window's stays.
+        binding
+            .mouse_tracker()
+            .update_all_devices(|surface, position, kind| {
+                probes.borrow_mut().push((surface, position, kind));
+                match surface {
+                    InputSurface::Window => path(&[(1, window_region.clone())]),
+                    InputSurface::Embedded(_) => HitTestResult::new(),
+                }
+            });
+    });
+    assert_eq!(
+        take(&log),
+        ["enter W 2", "enter E 3", "exit E 3"],
+        "the embedded surface's still device exits the region its surface lost"
+    );
+    let mut probes = probes.into_inner();
+    probes.sort_by_key(|(surface, ..)| *surface);
+    assert_eq!(
+        probes,
+        [
+            (InputSurface::Window, at, PointerKind::Mouse),
+            (embedded, at, pen),
+        ],
+        "each device is probed once, on its own surface, at its last position"
+    );
+}
+
+/// The window and an embedded surface each with a still device over a
+/// region, `W` on the window's mouse and `E` on the embedded surface's pen.
+fn hovering_window_and_surface(
+    binding: &flui_interaction::binding::GestureBinding,
+    lane: &InteractionLane,
+    log: &Log,
+) -> (
+    flui_interaction::ids::InputSurface,
+    MouseRegionTarget,
+    MouseRegionTarget,
+) {
+    use flui_interaction::ids::InputSurface;
+    let handle = lane.dispatch_handle();
+    let embedded = binding.embed_surface().expect("surface");
+    let (window_region, embedded_region) = lane.enter(|| {
+        (
+            logging_region(&handle, "W", log),
+            logging_region(&handle, "E", log),
+        )
+    });
+    let at = Offset::new(10.0, 10.0);
+    lane.enter(|| {
+        let _ = binding.dispatch_pointer_on(
+            InputSurface::Window,
+            &hover(MOUSE, PointerKind::Mouse, at, 1),
+            |_| path(&[(1, window_region.clone())]),
+        );
+        let _ = binding.dispatch_pointer_on(
+            embedded,
+            &hover(PEN, PointerKind::Pen { tool: PenTool::Tip }, at, 2),
+            |_| path(&[(1, embedded_region.clone())]),
+        );
+    });
+    assert_eq!(take(log), ["enter W 2", "enter E 3"]);
+    (embedded, window_region, embedded_region)
+}
+
+/// A withdrawn surface's sources exit what they hovered there and are
+/// forgotten: the refresh after a frame probes none of them, even where its
+/// tree has a region under their last position. The window's device stays.
+fn a_withdrawn_surface_exits_and_forgets_its_sources() {
+    use flui_interaction::{binding::GestureBinding, ids::InputSurface};
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let log = Log::default();
+    let (embedded, window_region, embedded_region) =
+        hovering_window_and_surface(&binding, &lane, &log);
+    let InputSurface::Embedded(id) = embedded else {
+        panic!("embed_surface mints an embedded surface")
+    };
+    let probes = RefCell::new(Vec::new());
+    lane.enter(|| {
+        binding.withdraw_surface(id);
+        binding.mouse_tracker().update_all_devices(|surface, _, _| {
+            probes.borrow_mut().push(surface);
+            match surface {
+                InputSurface::Window => path(&[(1, window_region.clone())]),
+                InputSurface::Embedded(_) => path(&[(1, embedded_region.clone())]),
+            }
+        });
+    });
+    assert_eq!(take(&log), ["exit E 3"], "only the surface's region exits");
+    assert_eq!(
+        probes.into_inner(),
+        [InputSurface::Window],
+        "the surface's source is forgotten"
+    );
+}
+
+/// An embedded surface's device swept by a window leave is not probed at its
+/// stale position by the next refresh, so a region a frame moves under that
+/// position is not entered.
+fn an_embedded_device_swept_by_a_window_leave_is_not_reprobed() {
+    use flui_interaction::binding::GestureBinding;
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let log = Log::default();
+    let (_, window_region, embedded_region) = hovering_window_and_surface(&binding, &lane, &log);
+    let probes = Cell::new(0_usize);
+    lane.enter(|| {
+        binding.handle_pointer_left_window();
+        binding.mouse_tracker().update_all_devices(|surface, _, _| {
+            probes.set(probes.get() + 1);
+            match surface {
+                flui_interaction::ids::InputSurface::Window => path(&[(1, window_region.clone())]),
+                flui_interaction::ids::InputSurface::Embedded(_) => {
+                    path(&[(1, embedded_region.clone())])
+                }
+            }
+        });
+    });
+    let mut exits = take(&log);
+    exits.sort();
+    assert_eq!(exits, ["exit E 3", "exit W 2"], "the leave exits both");
+    assert_eq!(probes.get(), 0, "no swept device is probed");
 }
 
 /// A region whose exit counts and then panics with `message`.
@@ -423,9 +578,9 @@ fn refresh_callback_panic_reaches_every_device() {
     let pen_at = Offset::new(20.0, 20.0);
     let regions_at = |position: Offset| {
         if position == mouse_at {
-            path(&[(1, first)])
+            path(&[(1, first.clone())])
         } else {
-            path(&[(2, second)])
+            path(&[(2, second.clone())])
         }
     };
     lane.enter(|| {
@@ -443,7 +598,7 @@ fn refresh_callback_panic_reaches_every_device() {
     assert_eq!(enters.get(), 2);
 
     let failure = catch_unwind(AssertUnwindSafe(|| {
-        lane.enter(|| tracker.update_all_devices(|_, _| HitTestResult::new()));
+        lane.enter(|| tracker.update_all_devices(|_, _, _| HitTestResult::new()));
     }));
     let payload = failure.expect_err("an exit panic resumes after the refresh");
     let message = payload.downcast_ref::<&str>().copied();
@@ -454,7 +609,7 @@ fn refresh_callback_panic_reaches_every_device() {
     );
     assert_eq!(exits.get(), 2, "the other device's exit still runs");
 
-    lane.enter(|| tracker.update_all_devices(|position, _| regions_at(position)));
+    lane.enter(|| tracker.update_all_devices(|_, position, _| regions_at(position)));
     assert_eq!(enters.get(), 4, "the next refresh works for both devices");
 }
 
@@ -487,7 +642,7 @@ fn refresh_hit_test_panic_keeps_the_device_for_the_next_refresh() {
 
     let failure = catch_unwind(AssertUnwindSafe(|| {
         lane.enter(|| {
-            tracker.update_all_devices(|position, _| {
+            tracker.update_all_devices(|_, position, _| {
                 assert!(position != pen_at, "hit test failed");
                 HitTestResult::new()
             });
@@ -500,7 +655,7 @@ fn refresh_hit_test_panic_keeps_the_device_for_the_next_refresh() {
         "the healthy device's transition is delivered"
     );
 
-    lane.enter(|| tracker.update_all_devices(|_, _| HitTestResult::new()));
+    lane.enter(|| tracker.update_all_devices(|_, _, _| HitTestResult::new()));
     assert_eq!(
         take(&log),
         ["exit P 3"],
@@ -529,7 +684,7 @@ fn refresh_preserves_the_first_failure_in_device_delivery_order() {
                 (PEN, PointerKind::Pen { tool: PenTool::Tip }, pen_at),
             ] {
                 let result = if at == callback_at {
-                    path(&[(1, region)])
+                    path(&[(1, region.clone())])
                 } else {
                     HitTestResult::new()
                 };
@@ -543,7 +698,7 @@ fn refresh_preserves_the_first_failure_in_device_delivery_order() {
 
         let payload = catch_unwind(AssertUnwindSafe(|| {
             lane.enter(|| {
-                tracker.update_all_devices(|position, _| {
+                tracker.update_all_devices(|_, position, _| {
                     assert!(position != probe_at, "probe failure");
                     HitTestResult::new()
                 });
@@ -561,9 +716,9 @@ fn refresh_preserves_the_first_failure_in_device_delivery_order() {
         assert_eq!(exits.get(), 1, "the competing exit callback still runs");
 
         lane.enter(|| {
-            tracker.update_all_devices(|position, _| {
+            tracker.update_all_devices(|_, position, _| {
                 if position == callback_at {
-                    path(&[(1, region)])
+                    path(&[(1, region.clone())])
                 } else {
                     HitTestResult::new()
                 }
@@ -614,7 +769,7 @@ fn region_destructor_may_reenter_the_tracker() {
         tracker.update_with_motion(
             &hover(MOUSE, PointerKind::Mouse, at, 1),
             PointerMotionKind::Hover,
-            &path(&[(1, region)]),
+            &path(&[(1, region.clone())]),
         );
         // The region unmounts while hovered: the tracker now holds its last
         // callbacks.
@@ -722,9 +877,9 @@ fn assert_region_retirement_recovery(competing: bool) {
             PointerMotionKind::Hover,
             &path(&regions),
         );
-        for &(_, target) in &regions {
+        for (_, target) in &regions {
             handle
-                .unregister_mouse_region(target)
+                .unregister_mouse_region(target.clone())
                 .expect("unregister captured region");
         }
     });
@@ -1122,7 +1277,7 @@ fn ambient_refresh_preserves_the_latest_physical_cursor_owner() {
         &text,
     );
     let count = observed.borrow().len();
-    tracker.update_all_devices(|position, _| {
+    tracker.update_all_devices(|_, position, _| {
         if position == mouse_at {
             text.clone()
         } else {
@@ -1139,7 +1294,7 @@ fn ambient_refresh_preserves_the_latest_physical_cursor_owner() {
         count,
         "unchanged ambient geometry must not republish cursor"
     );
-    tracker.update_all_devices(|_, _| arrow.clone());
+    tracker.update_all_devices(|_, _, _| arrow.clone());
     assert_eq!(
         observed.borrow().last(),
         Some(&(
@@ -1163,7 +1318,7 @@ fn ambient_refresh_preserves_the_latest_physical_cursor_owner() {
         "removing the owner deliberately resets to arrow rather than another source"
     );
     let count = observed.borrow().len();
-    tracker.update_all_devices(|_, _| text.clone());
+    tracker.update_all_devices(|_, _, _| text.clone());
     assert_eq!(
         observed.borrow().len(),
         count,
@@ -1221,7 +1376,7 @@ fn ambient_probe_cannot_replace_reentrant_physical_observation(moved: bool, reti
             &initial_path,
         );
         take(&regions);
-        tracker.update_all_devices(|position, _| {
+        tracker.update_all_devices(|_, position, _| {
             assert_eq!(
                 position, original_position,
                 "probe uses its admitted snapshot"
@@ -1252,7 +1407,7 @@ fn ambient_probe_cannot_replace_reentrant_physical_observation(moved: bool, reti
             transitions.iter().all(|entry| !entry.contains("stale")),
             "discarded probe must not publish stale region transitions: {transitions:?}"
         );
-        tracker.update_all_devices(|position, _| {
+        tracker.update_all_devices(|_, position, _| {
             assert_eq!(position, fresh_position);
             fresh_path.clone()
         });
@@ -1321,7 +1476,7 @@ fn ambient_batch_delivers_accepted_regions_before_later_probe_reentry(
         );
         assert_eq!(take(&log), ["enter Old"]);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            tracker.update_all_devices(|position, _| {
+            tracker.update_all_devices(|_, position, _| {
                 if position == original_position {
                     transient.clone()
                 } else {
@@ -1373,7 +1528,7 @@ fn ambient_batch_delivers_accepted_regions_before_later_probe_reentry(
         assert!(fresh_hovered.get());
         assert_eq!(sibling_hovered.get(), !probe_failure);
         fail_exit.set(false);
-        tracker.update_all_devices(|position, _| {
+        tracker.update_all_devices(|_, position, _| {
             if position == fresh_position {
                 fresh.clone()
             } else {
@@ -1454,7 +1609,7 @@ fn removed_cursor_owner_failure_keeps_default_publication_deliverable() {
     );
     assert!(tracker.device_position(device(MOUSE)).is_none());
     failed.set(false);
-    tracker.update_all_devices(|_, _| panic!("removed source must not be probed"));
+    tracker.update_all_devices(|_, _, _| panic!("removed source must not be probed"));
     assert_eq!(
         *observed.borrow(),
         [
@@ -1471,7 +1626,7 @@ fn removed_cursor_owner_failure_keeps_default_publication_deliverable() {
         "ownerless default debt survives until successful publication"
     );
     let count = observed.borrow().len();
-    tracker.update_all_devices(|_, _| panic!("removed source must not be probed"));
+    tracker.update_all_devices(|_, _, _| panic!("removed source must not be probed"));
     assert_eq!(
         observed.borrow().len(),
         count,
@@ -1887,6 +2042,18 @@ fn mouse_tracking_ordering_and_cursor_deferral() {
             (
                 "stationary device follows layout",
                 stationary_device_follows_layout_without_duplicates,
+            ),
+            (
+                "stationary device on an embedded surface follows layout",
+                stationary_device_on_an_embedded_surface_follows_layout,
+            ),
+            (
+                "a withdrawn surface exits and forgets its sources",
+                a_withdrawn_surface_exits_and_forgets_its_sources,
+            ),
+            (
+                "an embedded device swept by a window leave is not reprobed",
+                an_embedded_device_swept_by_a_window_leave_is_not_reprobed,
             ),
             (
                 "deferring cursor",

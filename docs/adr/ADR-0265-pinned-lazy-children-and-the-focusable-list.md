@@ -9,6 +9,8 @@
   eviction a pin exempts a child from), [ADR-0026](ADR-0026-focus-traversal-seam.md) (the
   traversal entry a focusable list registers), [ADR-0054](ADR-0054-the-viewport-commits-one-result.md)
   (the one result a viewport commits, which a pinned child adds nothing to)
+- **Revised:** 2026-12-08: `RenderTreeSliver` joins the lazy slivers that lay a pinned child out
+  outside the band; the context, §2 and the confirmation name it.
 
 ## Context and problem statement
 
@@ -18,8 +20,8 @@ paint, hit testing and semantics all skip it. That is right for a half-typed row
 away from, and wrong for the row that has keyboard focus: a screen reader loses the focused node,
 focus geometry reads a rect from a pass that no longer holds, and the next arrow key has nothing to
 move from. The lazy multi-box slivers are `RenderSliverList`, `RenderSliverVariedExtentList`,
-`RenderSliverFixedExtentList`, `RenderSliverGrid` and `RenderSliverCarousel`, driven by
-`SliverAdaptorManager` in `flui-view`.
+`RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel` and `RenderTreeSliver`,
+driven by `SliverAdaptorManager` in `flui-view`.
 How does a lazy child stay measurable and announced outside the band without changing what the
 sliver paints, hits or reports as its extent?
 
@@ -29,7 +31,8 @@ sliver paints, hits or reports as its extent?
   arrow key moves from it.
 - The sliver's geometry, anchor correction and measured extents are a function of the band alone:
   a pinned row far away must not move the scroll extent or the anchor.
-- The contract is the same on every lazy multi-box sliver: no sliver documents an exception.
+- The contract is the same on every lazy multi-box sliver: no sliver documents an exception. A
+  child another rule of the sliver lays out, a list's stuck header, is that rule's (§2).
 - A viewport clip is not a reason a child is unpainted: under `Clip::None` there is no clip.
 - No new public surface beyond the lease; the decision stays on the element side, where ADR-0056
   put holds.
@@ -69,21 +72,34 @@ same way.
 ### §2 The sliver lays the pinned child out, and nothing else sees it
 
 Each lazy sliver keeps a `PinnedChildren` (`crates/flui-objects/src/sliver/pinned.rs`). After the
-band, it lays out every attached child whose index is pinned and outside the band, under the
-band's child constraints, at the place the band would give it: the virtualizer's offset for that
-index in `RenderSliverList` and `RenderSliverVariedExtentList` (the varied-extent list lays it out
-at its answer: the index's, or one asked once for a row the index holds none for and kept beside
-the index, since a pin moves no offset), `index × item_extent` in `RenderSliverFixedExtentList`,
-the tile layout's cell in `RenderSliverGrid`, and in `RenderSliverCarousel` the place where it
-rests on the large keyline (the keylines at the current offset park every item outside them at an
-edge, which is no place to reveal it from). The child gets a fresh placed-generation stamp, so
-semantics and focus see it at a current rect.
+band, it lays out every attached child whose index is pinned and outside the band, other than a
+list's stuck header (below), under the band's child constraints, at the place the band would give
+it: the virtualizer's offset for that index in `RenderSliverList` and
+`RenderSliverVariedExtentList` (the varied-extent list lays it out at its answer: the index's, or
+one asked once for a row the index holds none for and kept beside the index, since a pin moves no
+offset), `index × item_extent` in `RenderSliverFixedExtentList`, the tile layout's cell in
+`RenderSliverGrid`, in `RenderSliverCarousel` the place where it rests on the large keyline (the
+keylines at the current offset park every item outside them at an edge, which is no place to
+reveal it from), and in `RenderTreeSliver` its row's place as the reveals lay it out, set in by
+its depth, at its answer as the varied-extent list takes it (the same `PinnedAnswers`). The child
+gets a fresh placed-generation stamp, so semantics and focus see it at a current rect.
 
 Its extent goes into none of `scroll_extent`, `paint_extent`, `cache_extent`, the anchor
 correction or `Virtualizer::set_measured`. The sliver announces its slot on the record of what
 the layout shows (`SliverParts`, `crates/flui-objects/src/shown.rs`), which paint, hit testing
 and the semantics visit read: an announced child is published and neither painted nor hit, since
 a freshly stamped child would otherwise be painted and hit.
+
+The one child this section does not govern is the stuck header of a `RenderSliverList` or
+`RenderSliverVariedExtentList` with sticky rows (`SliverList::sticky_rows`,
+`crates/flui-objects/src/sliver/sticky_rows.rs`). A pinned or held child that is the list's stuck
+header is laid out, shown, painted, hit and measured by the sticky rule instead
+(`crates/flui-objects/src/sliver/band_parts.rs`): the pinned step skips its index; outside the
+band the sticky step lays it out under the band's child constraints and stores its extent through
+`Virtualizer::set_measured` and the anchor correction, as the band stores a row's; inside the band
+or out, the sticky step places it at its stuck offset and shows it last, so it is painted over the
+rows and hit before them, and its extent is the list's `max_scroll_obstruction_extent`. Every
+other pinned child outside the band follows the rules above.
 
 ### §3 A focusable list is one Tab stop, and its row holds the pin
 
@@ -123,16 +139,25 @@ The focus state lives in the row markers and a controller the list provides; it 
 ### Confirmation
 
 - `harness_lazy_slivers_keep_a_pinned_child_out_of_band` (`crates/flui-objects/tests/render_object_harness.rs`):
-  on all five slivers, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
+  on all six slivers, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
   place, announced, not painted, adds nothing to the sliver geometry, and leaves the tree when
   unpinned; it fails with the pinned slots shown instead of announced, or the pinned layout
   removed.
+- `harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset`
+  (`crates/flui-objects/tests/harness/sticky_rows.rs`): on `RenderSliverList` and
+  `RenderSliverVariedExtentList`, a stuck header that is pinned outside the band is laid out once,
+  at the sticky offset, and hit; `a_focused_sticky_header_is_painted_and_hit`
+  (`crates/flui-widgets/tests/sticky_rows.rs`) holds the same for a header focused far above the
+  band.
 - `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent`
   (`crates/flui-objects/tests/harness/varied_extent.rs`): a pinned item of
   `RenderSliverVariedExtentList` and of `RenderSliverList` outside the band is laid out and painted
   at its stored extent, exactly as in the band, after offsets that do not subtract back to it,
   and a varied-extent list above its eager limit lays it out at its answer after an invalidation
   forgets every answer the index held.
+- `harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent`
+  (`crates/flui-objects/tests/harness/tree_sliver.rs`): a pinned row of `RenderTreeSliver` above
+  its eager limit, outside the band, is laid out at its answer, asked once, not at the estimate.
 - `a_pinned_row_stays_announced_until_its_pin_is_released` (`crates/flui-widgets/tests/lazy_list.rs`):
   a pinned `ListView` row keeps its state and its node while scrolled away, and is evicted on the
   frame after the pin drops, with no scroll; it fails without the watcher notification or without

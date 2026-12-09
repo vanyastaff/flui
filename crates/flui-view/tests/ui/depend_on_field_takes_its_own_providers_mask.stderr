@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/depend_on_field_takes_its_own_providers_mask.rs:23:48
+   |
+23 |         ctx.depend_on_field::<SizeProvider, _>(ThemeData::FIELD_COLOR, |p| p.data.size)
+   |             ---------------------------------- ^^^^^^^^^^^^^^^^^^^^^^ expected `FieldMask<SizeData>`, found `FieldMask<ThemeData>`
+   |             |
+   |             arguments to this method are incorrect
+   |
+   = note: expected struct `FieldMask<SizeData>`
+              found struct `FieldMask<ThemeData>`
+note: method defined here
+  --> src/context/build_context.rs
+   |
+   |     fn depend_on_field<T: crate::InheritedView, R>(
+   |        ^^^^^^^^^^^^^^^

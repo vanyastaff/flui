@@ -56,17 +56,24 @@ pub(crate) enum SpatialPayload {
     Scene3d {
         scene: Arc<Scene3d>,
         /// Deduplicated live 2D surfaces referenced by `instance_surfaces`.
-        live_surfaces: Vec<Option<IsolatedSurface>>,
+        live_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
         /// Per-instance index into `live_surfaces` (`None` when using an `Image` or solid color).
-        instance_surfaces: Vec<Option<usize>>,
+        instance_surfaces: smallvec::SmallVec<[Option<u16>; 16]>,
     },
     CardScene3d {
         group: Arc<CardScene3d>,
         /// Deduplicated live 2D card surfaces referenced by `card_surface_indices`.
-        card_surfaces: Vec<Option<IsolatedSurface>>,
+        card_surfaces: smallvec::SmallVec<[Option<IsolatedSurface>; 2]>,
         /// Per-card index into `card_surfaces` (`None` when sampling a plain `Image`).
-        card_surface_indices: Vec<Option<usize>>,
+        card_surface_indices: smallvec::SmallVec<[Option<u16>; 16]>,
     },
+}
+
+/// Offscreen pixel extent and logical viewport dimensions for a 3D pass.
+#[derive(Clone, Copy)]
+pub(super) struct SpatialViewport {
+    pub(super) px: (u32, u32),
+    pub(super) logical: (f64, f64),
 }
 
 /// Ordered `DrawItem::Spatial` command recorded into `FramePainter::draw_order`.
@@ -90,6 +97,7 @@ impl GpuReplay {
     pub(crate) fn replay_spatial(
         &mut self,
         op: &mut SpatialOp,
+        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
@@ -97,6 +105,10 @@ impl GpuReplay {
         if vp_w == 0 || vp_h == 0 || op.opacity <= 0.0 {
             return Ok(());
         }
+        let vp = SpatialViewport {
+            px: (vp_w, vp_h),
+            logical: op.logical_size,
+        };
 
         let resolved_1x = match &mut op.payload {
             SpatialPayload::Scene3d {
@@ -107,8 +119,8 @@ impl GpuReplay {
                 scene,
                 live_surfaces,
                 instance_surfaces,
-                (vp_w, vp_h),
-                op.logical_size,
+                vp,
+                segment_pool,
                 ctx,
             )?,
             SpatialPayload::CardScene3d {
@@ -119,8 +131,8 @@ impl GpuReplay {
                 group,
                 card_surfaces,
                 card_surface_indices,
-                (vp_w, vp_h),
-                op.logical_size,
+                vp,
+                segment_pool,
                 ctx,
             )?,
         };
@@ -184,7 +196,7 @@ impl GpuReplay {
         let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
         let binding = self.prepare_clip_binding_with_mapping(
             op.attachment_to_root,
-            None,
+            false,
             chain,
             false,
             crate::replay::clip::MaskFootprint::from_scissor(
@@ -199,7 +211,13 @@ impl GpuReplay {
             encoder,
         );
         self.uniform_size = prev_size;
-        self.viewport_bind_group = binding?;
+        self.viewport_bind_group = match binding {
+            Ok(bg) => bg,
+            Err(err) => {
+                resources.layer_texture_pool_mut().release(resolved_1x);
+                return Err(err);
+            }
+        };
 
         let o = op.opacity.clamp(0.0, 1.0);
         self.texture_batch.clear();
@@ -233,6 +251,7 @@ impl GpuReplay {
                 encoder,
             },
         );
+        resources.layer_texture_pool_mut().release(resolved_1x);
         if !chain.is_unclipped()
             && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
         {
@@ -244,10 +263,14 @@ impl GpuReplay {
     pub(super) fn rasterize_isolated_surface(
         &mut self,
         sub: IsolatedSurface,
+        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let dim = (sub.width.max(1), sub.height.max(1));
-        let prev_origin = std::mem::take(&mut self.attachment_origin);
+        let prev_origin = std::mem::replace(
+            &mut self.attachment_origin,
+            crate::pixel_space::AttachmentOrigin::ROOT,
+        );
         let prev_size = std::mem::replace(&mut self.uniform_size, dim);
         let prev_bg = self.viewport_bind_group.clone();
 
@@ -274,6 +297,9 @@ impl GpuReplay {
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_size;
         self.viewport_bind_group = prev_bg;
+        if let Some(pool) = segment_pool {
+            pool.park_segment(layer.final_segment.into_boxed());
+        }
         out
     }
 }

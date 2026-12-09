@@ -99,19 +99,8 @@ pub enum ViewHitTest {
 /// `assert_not_impl_any!(PipelineCell: Send, Sync)` and
 /// `assert_not_impl_any!(PipelineOwner: Send, Sync)` in
 /// `flui_rendering::pipeline::owner::cell`'s own tests. A clone taken from
-/// this binding cannot cross a thread boundary. `trybuild_ui::ui_tests` pins
-/// the diagnostic and a valid local caller; this example illustrates it:
-///
-/// ```compile_fail
-/// use flui_runtime::renderer_binding::RenderingBinding;
-///
-/// let binding =
-///     RenderingBinding::new(flui_rendering::TextContextHandle::standalone());
-/// let pipeline = binding.root_pipeline_owner().clone();
-/// std::thread::spawn(move || {
-///     pipeline.with(|owner| owner.root_id());
-/// });
-/// ```
+/// this binding cannot cross a thread boundary: `tests/ui/binding_pipeline_is_not_send.rs`
+/// pins the diagnostic, beside a valid local caller (`tests/compiler_guards.rs`).
 pub struct RenderingBinding {
     /// Root of the PipelineOwner tree (shared with the owning `UiRuntime`'s
     /// presentation).
@@ -302,6 +291,30 @@ impl RenderingBinding {
         position: Offset,
         kind: flui_interaction::events::PointerKind,
     ) -> ViewHitTest {
+        self.contained_walk(|owner| owner.hit_test(position, kind, result))
+    }
+
+    /// [`hit_test`](Self::hit_test) of the subtree under `root`, at
+    /// `position` in `root`'s own local coordinates
+    /// ([`PipelineOwner::hit_test_from`]): the tree an embedded surface shows
+    /// (ADR-0207 §5). A `root` the window does not show (removed, a sliver,
+    /// not placed by an ancestor's last layout, left out by an ancestor's last
+    /// paint as an `Offstage` child is, under a hidden follower) answers with
+    /// an empty path. An ancestor that declines the window's hit test
+    /// (`IgnorePointer`, `AbsorbPointer`, a clip) does not govern the subtree.
+    pub fn hit_test_from(
+        &self,
+        result: &mut HitTestResult,
+        root: flui_foundation::RenderId,
+        position: Offset,
+        kind: flui_interaction::events::PointerKind,
+    ) -> ViewHitTest {
+        self.contained_walk(|owner| owner.hit_test_from(root, position, kind, result))
+    }
+
+    /// Runs `walk` over the laid-out tree, holding a render object's panic as
+    /// the answer's payload.
+    fn contained_walk(&self, walk: impl FnOnce(&PipelineOwner) -> bool) -> ViewHitTest {
         // Hits route through the REAL render tree (the pipeline
         // owner's), not the per-view registry — the registry views
         // are bare metric holders with no children, so testing them
@@ -319,10 +332,7 @@ impl RenderingBinding {
         // A render object's panic surfaces only after the walk completed the
         // path without it (`PipelineOwner::hit_test`); it is caught here so
         // the caller can deliver to that path first.
-        let walk = catch(|| {
-            self.root_pipeline_owner
-                .try_with_layout(|owner| owner.hit_test(position, kind, result))
-        });
+        let walk = catch(|| self.root_pipeline_owner.try_with_layout(walk));
         match walk {
             Ok(Some(_hit)) => ViewHitTest::Answered { panic: None },
             Ok(None) => ViewHitTest::TreeBusy,

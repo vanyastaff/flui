@@ -1,14 +1,14 @@
 //! OLE drag and drop, as source and as target (ADR-0312, ADR-0211).
 //!
-//! [`OleTransfer`] is the platform's one [`DragTransport`]. Every window
-//! registers a [`WindowDropTarget`] with
+//! `OleTransfer` is the platform's one `DragTransport`. Every window
+//! registers a `WindowDropTarget` with
 //! `RegisterDragDrop`; a drag over it, from this process or another, mints an
 //! offer in the transfer's table, keeps the drag's `IDataObject` for lazy
 //! fetches, and answers the OS's synchronous hover queries from the feedback
 //! the target last cached. The data object is released when the target
 //! concludes the drop or the drag leaves.
 //!
-//! A window's [`Win32DragSource`] starts an OS session from the runtime's
+//! A window's `Win32DragSource` starts an OS session from the runtime's
 //! request. The host calls it at its own outermost quiescent point, which is
 //! still inside the window callback that decided the drag; a modal loop run
 //! there would hold that window's callbacks for its whole length. So the
@@ -50,6 +50,9 @@ mod com;
 #[cfg(all(windows, test))]
 mod tests;
 
+#[cfg(feature = "testing")]
+pub(crate) use crossing::foreign_bytes_decode_within_their_size_or_fail_typed;
+
 /// The decidable half of the backend (ADR-0312, ADR-0211): which clipboard
 /// format carries each transfer format, how a payload is laid out in its
 /// `HGLOBAL`, how `DROPEFFECT` bits map to [`TransferActions`], and when the
@@ -59,6 +62,13 @@ mod tests;
 /// owner's (`owner::modal_pace`).
 ///
 /// [`TransferActions`]: flui_platform::transfer::data::TransferActions
+#[cfg_attr(
+    not(any(windows, test)),
+    allow(
+        dead_code,
+        reason = "off Windows only the property a fuzz target holds reaches the pure part"
+    )
+)]
 #[forbid(unsafe_code)]
 mod crossing {
     use std::path::PathBuf;
@@ -509,6 +519,55 @@ mod crossing {
             .ok_or(UnsupportedReason::Unavailable)
     }
 
+    /// What a fuzz target and the property tests hold of bytes another
+    /// process put in a clipboard format: in each format they decode to a
+    /// payload or to `TransferError::Decode`, without a panic, and the
+    /// payload is no larger than those bytes make. UTF-16 grows by at most
+    /// half again as it becomes UTF-8, a file list by the percent escapes of
+    /// its URIs, everything else not at all.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn foreign_bytes_decode_within_their_size_or_fail_typed(bytes: &[u8]) {
+        let formats = [
+            (NativeFormat::UnicodeText, TransferFormat::Text),
+            (NativeFormat::Html, TransferFormat::Html),
+            (NativeFormat::FileDrop, TransferFormat::UriList),
+            (
+                NativeFormat::Named("image/png".to_owned()),
+                TransferFormat::Image {
+                    mime: Mime::new("image/png"),
+                },
+            ),
+            (
+                NativeFormat::Named("application/x-test".to_owned()),
+                TransferFormat::Custom {
+                    mime: Mime::new("application/x-test"),
+                },
+            ),
+        ];
+        for (native, format) in formats {
+            match decode(&native, &format, bytes) {
+                Ok(TransferPayload::Text(text) | TransferPayload::Html(text)) => {
+                    assert!(text.len() <= bytes.len() / 2 * 3, "{native:?} {bytes:?}");
+                }
+                Ok(TransferPayload::Custom { bytes: made, .. }) => {
+                    let grown = if native == NativeFormat::FileDrop {
+                        12 * bytes.len() + 64
+                    } else {
+                        bytes.len()
+                    };
+                    assert!(made.len() <= grown, "{native:?} {bytes:?}");
+                }
+                Err(error) => {
+                    assert!(
+                        matches!(error, TransferError::Decode { .. }),
+                        "{native:?} {error:?}"
+                    );
+                }
+            }
+        }
+        let _ = identity_descriptor(bytes);
+    }
+
     #[cfg(test)]
     mod tests;
 }
@@ -517,9 +576,9 @@ mod crossing {
 
 #[cfg(windows)]
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 #[cfg(windows)]
@@ -539,8 +598,6 @@ use flui_platform::{
         DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
     },
 };
-#[cfg(windows)]
-use parking_lot::Mutex;
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::{DRAGDROP_S_DROP, GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM},
@@ -562,7 +619,6 @@ use windows_core::{ComObject, HSTRING};
 use crate::{
     drag::offers::OfferTable,
     owner::panic_boundary::contain_owner_callback,
-    owner::slot::OwnerSlot,
     owner::windows::control::{OwnerMessages, OwnerPost, OwnerWindow},
     owner::windows::modal_loop::{ModalPacing, PaceClock, PacerThread},
     owner::windows::{CreatedWindow, DropTarget, HostDrag, WindowMessages, WindowRef, WindowTable},
@@ -657,10 +713,10 @@ fn cancel_unstarted(request: OsDragRequest) {
 /// The platform's OLE drag-and-drop transport (see the module doc).
 #[cfg(windows)]
 pub struct OleTransfer {
-    offers: Mutex<Offers>,
-    owner: OwnerSlot<Rc<OwnerDrag>>,
+    offers: RefCell<Offers>,
+    owner: OwnerDrag,
     /// Where a session's start is posted: the owner window, once it exists.
-    owner_window: OnceLock<OwnerPost>,
+    owner_window: OnceCell<OwnerPost>,
 }
 
 #[cfg(windows)]
@@ -673,39 +729,25 @@ impl std::fmt::Debug for OleTransfer {
 #[cfg(windows)]
 impl OleTransfer {
     /// The transport of a platform built on the calling thread.
-    pub(crate) fn new() -> Arc<Self> {
-        let owner = OwnerSlot::new();
-        if owner.replace(Rc::new(OwnerDrag::default())).is_err() {
-            tracing::error!("drag-and-drop owner state refused; drags are unavailable");
-        }
-        Arc::new(Self {
-            offers: Mutex::new(Offers::default()),
-            owner,
-            owner_window: OnceLock::new(),
+    pub(crate) fn new() -> Rc<Self> {
+        Rc::new(Self {
+            offers: RefCell::new(Offers::default()),
+            owner: OwnerDrag::default(),
+            owner_window: OnceCell::new(),
         })
-    }
-
-    /// The owner-thread state; `None` off the owner thread.
-    fn owner(&self) -> Option<Rc<OwnerDrag>> {
-        let owner = self.owner.take()?;
-        let shared = Rc::clone(&owner);
-        let _ = self.owner.replace(owner);
-        Some(shared)
     }
 
     /// The owner window is being destroyed: the session it was to start is
     /// cancelled now, on the owner thread, rather than whenever the last
     /// holder of this transport lets it go.
     fn cancel_pending(&self) {
-        if let Some(owner) = self.owner() {
-            owner.cancel_pending();
-        }
+        self.owner.cancel_pending();
     }
 
     /// Whether `DoDragDrop` is running on this thread, read by a test.
     #[cfg(test)]
     fn is_running(&self) -> bool {
-        self.owner().is_some_and(|owner| owner.running.get())
+        self.owner.running.get()
     }
 
     /// Mint an offer for a drag entering a window, keeping its data object.
@@ -713,17 +755,16 @@ impl OleTransfer {
         &self,
         object: IDataObject,
         offered: Vec<(NativeFormat, RepresentationDescriptor)>,
-    ) -> Option<DataTransferOffer> {
-        let owner = self.owner()?;
+    ) -> DataTransferOffer {
         let (formats, representations): (Vec<_>, Vec<_>) = offered.into_iter().unzip();
         let representations: Arc<[RepresentationDescriptor]> = Arc::from(representations);
         let id = {
-            let mut offers = self.offers.lock();
+            let mut offers = self.offers.borrow_mut();
             let id = offers.table.mint(Arc::clone(&representations));
             offers.feedback.insert(id, DropFeedback::default());
             id
         };
-        let replaced = owner.open.borrow_mut().insert(
+        let replaced = self.owner.open.borrow_mut().insert(
             id,
             OpenOffer {
                 object,
@@ -732,13 +773,13 @@ impl OleTransfer {
             },
         );
         drop(replaced);
-        Some(DataTransferOffer::new(id, representations))
+        DataTransferOffer::new(id, representations)
     }
 
     /// The answer the target of `id` last cached.
     fn feedback(&self, id: DataTransferId) -> DropFeedback {
         self.offers
-            .lock()
+            .borrow()
             .feedback
             .get(&id)
             .copied()
@@ -748,13 +789,11 @@ impl OleTransfer {
     /// Retire `id` and release its data object.
     fn close_offer(&self, id: DataTransferId) {
         {
-            let mut offers = self.offers.lock();
+            let mut offers = self.offers.borrow_mut();
             let _ = offers.table.retire(id);
             offers.feedback.remove(&id);
         }
-        let released = self
-            .owner()
-            .and_then(|owner| owner.open.borrow_mut().remove(&id));
+        let released = self.owner.open.borrow_mut().remove(&id);
         // Releasing the last reference to a data object of this process runs
         // its provider's destructor: no borrow is held here.
         drop(released);
@@ -764,8 +803,7 @@ impl OleTransfer {
     /// window.
     fn start(&self, request: OsDragRequest, kind: Option<PointerKind>) -> Result<(), DragError> {
         let not_now = DragError::from(Unsupported::new(UnsupportedReason::Unavailable));
-        let owner = self.owner().ok_or(not_now)?;
-        if owner.running.get() || owner.pending.borrow().is_some() {
+        if self.owner.running.get() || self.owner.pending.borrow().is_some() {
             // One OS session at a time, as the OS runs one modal loop.
             return Err(not_now);
         }
@@ -774,11 +812,11 @@ impl OleTransfer {
         // its first question (ADR-0211 §11).
         let began = os_loop_buttons(kind, mouse_buttons_held())
             .map_err(|reason| DragError::from(Unsupported::new(reason)))?;
-        *owner.pending.borrow_mut() = Some(PendingStart { request, began });
+        *self.owner.pending.borrow_mut() = Some(PendingStart { request, began });
         if self.post_start() {
             Ok(())
         } else {
-            let refused = owner.pending.borrow_mut().take();
+            let refused = self.owner.pending.borrow_mut().take();
             drop(refused);
             Err(not_now)
         }
@@ -793,20 +831,17 @@ impl OleTransfer {
     /// Run the accepted session's `DoDragDrop`, from the owner window's
     /// [`START_DRAG`] message, and tell the session how it ended.
     fn run_pending(&self, owner_window: &OwnerWindow) {
-        let Some(owner) = self.owner() else {
-            return;
-        };
-        if owner.running.get() {
+        if self.owner.running.get() {
             return;
         }
-        let Some(PendingStart { request, began }) = owner.pending.borrow_mut().take() else {
+        let Some(PendingStart { request, began }) = self.owner.pending.borrow_mut().take() else {
             return;
         };
         // The buttons held at the start: a release since then drops the
         // session where the pointer is, at OLE's first question.
         let source = com::DropSource::new(began);
         Self::run_session(
-            &owner,
+            &self.owner,
             owner_window.hwnd(),
             owner_window.modal_pacing(),
             request,
@@ -927,13 +962,11 @@ impl OwnerMessages for OleTransfer {
 /// What a window asks of the transport: its drag source, and its drop target.
 #[cfg(windows)]
 impl HostDrag for OleTransfer {
-    fn drag_source(self: Arc<Self>, window: WindowRef) -> Arc<dyn PlatformDragSource> {
+    fn drag_source(self: Rc<Self>, window: WindowRef) -> Rc<dyn PlatformDragSource> {
         Win32DragSource::new(self, window)
     }
 
-    fn register_target(self: Arc<Self>, window: &CreatedWindow) -> Option<Box<dyn DropTarget>> {
-        // Drop targets live on the owner thread, in its OLE apartment.
-        self.owner()?;
+    fn register_target(self: Rc<Self>, window: &CreatedWindow) -> Option<Box<dyn DropTarget>> {
         let hwnd = window.hwnd;
         let target = ComObject::new(WindowDropTarget::new(window, self));
         let interface: IDropTarget = target.to_interface();
@@ -999,12 +1032,8 @@ impl DragTransport for OleTransfer {
         representation: RepresentationIndex,
         limits: TransferLimits,
     ) -> TransferRequest {
-        // The data object lives on the owner thread.
-        let Some(owner) = self.owner() else {
-            return TransferRequest::ready(Err(TransferError::SourceGone));
-        };
         let found = {
-            let open = owner.open.borrow();
+            let open = self.owner.open.borrow();
             open.get(&id).map(|offer| {
                 let index = usize::from(representation.0);
                 (
@@ -1038,7 +1067,7 @@ impl DragTransport for OleTransfer {
     }
 
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
-        if let Some(cached) = self.offers.lock().feedback.get_mut(&id) {
+        if let Some(cached) = self.offers.borrow_mut().feedback.get_mut(&id) {
             *cached = feedback;
         }
     }
@@ -1051,7 +1080,7 @@ impl DragTransport for OleTransfer {
 /// The drag source a Win32 window offers: the platform's one transport.
 #[cfg(windows)]
 struct Win32DragSource {
-    transfer: Arc<OleTransfer>,
+    transfer: Rc<OleTransfer>,
     /// The window, reached only on its owner thread and only while its
     /// handle still names it.
     window: WindowRef,
@@ -1059,8 +1088,8 @@ struct Win32DragSource {
 
 #[cfg(windows)]
 impl Win32DragSource {
-    fn new(transfer: Arc<OleTransfer>, window: WindowRef) -> Arc<Self> {
-        Arc::new(Self { transfer, window })
+    fn new(transfer: Rc<OleTransfer>, window: WindowRef) -> Rc<Self> {
+        Rc::new(Self { transfer, window })
     }
 }
 
@@ -1121,7 +1150,7 @@ impl DropTargetRegistration {
 #[cfg(windows)]
 impl WindowMessages for DropTargetRegistration {
     fn created(&self, window: &CreatedWindow) {
-        if let Some(target) = Arc::clone(&window.drag).register_target(window) {
+        if let Some(target) = Rc::clone(&window.drag).register_target(window) {
             self.windows.put(window.window(), target);
         }
     }

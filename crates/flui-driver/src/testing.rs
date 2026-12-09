@@ -33,7 +33,7 @@ pub use adb::{Responder, ScriptedAdb};
 pub use simulator_screen::ScriptedSimulatorScreen;
 pub use xcrun::{ScriptedXcrun, host_xcrun_with, simulator_lock_in};
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,7 +62,7 @@ use crate::steps::OsEvent;
 /// What a [`ScriptedLane`] was asked to do, read from the test's side.
 #[derive(Debug, Clone, Default)]
 pub struct LaneLog {
-    sent: Arc<Mutex<Vec<OsEvent>>>,
+    sent: Arc<CrossThreadMutex<Vec<OsEvent>>>,
     releases: Arc<AtomicUsize>,
     armed: Arc<AtomicUsize>,
 }
@@ -92,7 +92,7 @@ impl LaneLog {
 #[derive(Debug)]
 pub struct ScriptedGuard {
     after: Option<(usize, String)>,
-    sent: Arc<Mutex<Vec<OsEvent>>>,
+    sent: Arc<CrossThreadMutex<Vec<OsEvent>>>,
     armed: Arc<AtomicUsize>,
     watching: bool,
     reported: bool,

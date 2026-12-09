@@ -11,7 +11,7 @@
 //! a second writer of the autostart entry would disagree with the portal's
 //! record of what the user allowed.
 
-use std::collections::HashMap;
+use super::Vardict;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -111,8 +111,8 @@ impl AutostartBackend for PortalAutostart {
 fn options(
     request: &AutostartRequest,
     token: &str,
-) -> Result<HashMap<&'static str, Variant<'static>>, AutostartError> {
-    let mut options = HashMap::from([
+) -> Result<Vardict<&'static str, Variant<'static>>, AutostartError> {
+    let mut options = Vardict::from([
         ("handle_token", Variant::from(token.to_owned())),
         ("autostart", Variant::from(request.is_enabled())),
     ]);
@@ -148,7 +148,7 @@ fn entry_program(program: &Path) -> Option<String> {
 
 /// What the portal granted: refused when it did not let the application run
 /// in the background, else whether it starts it at login.
-fn granted(results: &HashMap<String, OwnedVariant>) -> AutostartResult {
+fn granted(results: &Vardict<String, OwnedVariant>) -> AutostartResult {
     let flag = |name: &str| {
         results
             .get(name)

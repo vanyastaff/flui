@@ -141,13 +141,23 @@ keeps the one Android attached it with (`ContentProvider.attachInfo`'s `Provider
 
 ### §5. Calls into the SDK
 
-Calls from Rust into the Android SDK go through `jni`. The direction is typed bindings over
-hand-written signature strings: `jni` 0.22's `bind_java_type!` (`jni-rs/jni-rs@dbfb17647
+Calls from Rust into the Android SDK go through `jni` and typed bindings, not hand-written
+signature strings: `jni` 0.22's `bind_java_type!` (`jni-rs/jni-rs@dbfb17647
 crates/jni/docs/macros/bind_java_type_0_overview.md`), generated from `android.jar` by `jbindgen`
-(`jni-rs/jbindgen@b331bcc2c README.md:22-26`) and checked in, so a misspelt method or descriptor
-fails to compile. The migration of the hand-written calls is open work
-([`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)); new code follows the
-form of the crate it lands in until that crate migrates.
+0.1.0 (`jni-rs/jbindgen@b331bcc2c README.md:22-26`) and checked in, so a misspelt method or
+descriptor fails to compile. A crate lists the members it calls in `src/android_sdk/members.txt`,
+one DEX signature a line, and `tools/android-sdk-bindings.sh` generates only those, from the
+platform of `platform-support.toml`'s `target-sdk`. `bind_java_type!` looks up every method of a
+binding on its first use, so a binding is one class's members of one API level (the level
+`data/api-versions.xml` gives), named `…Api<N>` above the floor: a newer member never fails the
+older members beside it. `flui-native` and `flui-system` each generate a set of their own
+(`tools/android-sdk-bindings.sh` runs both), since neither depends on the other; what stays
+hand-written is the calls into FLUI's own Java classes, which are not in `android.jar`, the SDK
+classes named as strings (`flui-system`'s exception classes and listener interfaces, `drag`'s
+`String` array) and the accessibility bridge's window-state event, which runs on the jni 0.21 of
+`accesskit_android`
+([`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)). New code in a crate
+that has `android_sdk/` calls the SDK through it.
 
 ### §6. Work for Java's main thread goes through the host
 
@@ -173,7 +183,9 @@ that thread by itself.
   main thread never takes ends instead of holding its caller.
 - Bad, because whoever edits a crate's Java needs a JDK and the recorded build tools, or the
   workflow; the dex is a binary under review, held to its sources only by digests.
-- Bad, because the hand-written JNI calls stay unchecked by any compiler until §5's migration.
+- Bad, because the hand-written JNI calls left stay unchecked by any compiler until §5's
+  migration ends, and regenerating the bindings needs `jbindgen`, a JDK's `javap` and the SDK
+  platform.
 - Neutral, because a feature that needs AndroidX still takes the Gradle route, at its stated cost.
 
 ### Confirmation
@@ -191,6 +203,12 @@ that thread by itself.
   `the_doctor_finds_what_the_manifest_carries`.
 - `flui-platform`'s `work_for_the_main_thread_answers_through_the_host` (the work's answer or the
   host's refusal, settled once at an owner turn).
+- `flui-native`'s `compiler_guards`: `tests/ui/android_sdk_member_is_misspelt.rs` (a member the
+  generated bindings do not declare fails to compile on Linux) beside
+  `tests/ui_pass/android_sdk_members_resolve.rs`; `tools/android-sdk-bindings.sh --check`, run by hand
+  for now (no CI job yet: [`docs/gaps.md`](../gaps.md#jni-calls-are-hand-written-signature-strings)), compares
+  the checked-in bindings of both crates (`flui-native` and `flui-system`, whose set the compiler
+  checks through the Android type-check alone) with what the platform generates.
 - The leaf rule of §1 itself (no Java for a call or a listener, no Swift outside a capability
   crate's `ios/`) is read by the reviewer of each change (ADR-0371).
 

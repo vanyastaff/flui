@@ -4,7 +4,8 @@
 consumer dependency declarations, platform scaffolding and build
 orchestration (`src/build/`), and the dev-loop source watcher
 (`src/watch.rs`). It links no framework runtime crate (its FLUI dependencies
-are the contract crate `flui-protocol` and `flui-driver`'s trace writer): the
+are the contract crate `flui-protocol`, `flui-driver`'s trace writer and the locks of
+`flui-foundation`'s `sync`): the
 runtime half of hot reload lives in `flui-hot-reload`, which the *app* links,
 and the only contract between the two is a pair of environment-variable names
 pinned by a dev-dependency test.
@@ -111,6 +112,114 @@ argument, since `adb shell` joins them for the device's shell; the package is an
 library is the one `cargo ndk -o` copied for the scene crate
 (`the_scene_plugin_is_copied_into_the_application_on_the_named_device`).
 
+### An Apple bundle's signature is planned before the compile
+
+`build/apple_signing/` signs the iOS and macOS bundles as `[signing.apple]` asks (`identity`,
+`team`, `ios_profile`, `macos_profile`, `deny_unknown_fields`). `identity.rs` holds the two values
+`codesign` and the profile checks read, `Identity` (`-`, a SHA-1 hash or a common name that
+cannot be read as a flag) and `TeamId`, refused when the file loads with the key named
+(`an_identity_is_ad_hoc_a_hash_or_a_common_name`, `a_team_id_is_ten_capitals_and_digits`,
+`an_identity_names_its_hash_or_its_team`, `the_apple_signing_table_is_checked_when_it_loads`).
+Only the common name of a certificate the Developer website issues to the team (`Apple
+Distribution`, `iPhone Distribution`, `Developer ID Application`) ends with the Team ID; a
+development certificate's parentheses hold the Team Member ID of the person it was issued to, so
+`Identity::named_team` reads no team from it (Apple's "Code Signing Identifiers Explained",
+<https://developer.apple.com/forums/thread/811970>). A common name is resolved to the certificate
+`codesign` signs with by `certificate_named` over what `security find-identity -v -p codesigning`
+lists, by codesign(1)'s rule: contained in the common name, case-sensitive, an exact match before
+a partial one, several refused (`the_keychain_identities_are_read_from_find_identity`,
+`a_common_name_selects_one_certificate_as_codesign_does`).
+
+Invariant: every refusal the project or the host decides is made before cargo compiles.
+`Plan::resolve` (`plan.rs`) takes the table, the declarations, the host's ability to sign, the
+reader of the profile file, its decoder, the keychain's identities and the clock as inputs, so
+`every_refusal_is_made_before_the_compile`
+states each case headless: a profile without an identity or a team, a team certificate's common
+name naming another team (and a development one whose parentheses differ, accepted), a common name
+the keychain holds no certificate or several under, a keychain that cannot be listed, a
+certificate found by its common name that the profile does not list, an ad hoc device build, a device certificate without `ios_profile`, a Mac certificate without
+`macos_profile` while the application declares associated domains, a missing, unreadable or
+oversized profile file (one byte past 1 MiB), a profile path holding a directory or a FIFO, found
+before anything is opened so a FIFO never blocks the build (`a_profile_is_read_to_one_byte_past_its_bound`), a
+host without `codesign`, and what the decoded profile does not allow. `flui build` resolves the
+plan right after reading `flui.toml` and before validating the toolchain
+(`an_apple_signing_refusal_is_made_before_the_compile` holds that no `target` directory exists
+after each refusal), and only where a bundle is staged: `flui build macos` off a Mac copies the
+bare executable, resolves no plan and says it is not signed, as `--universal` does
+(`a_mac_build_off_a_mac_signs_nothing_and_says_so`, `an_unbundled_mac_build_says_it_signs_nothing`).
+A Simulator bundle is always signed ad hoc with no entitlement, a device or Mac bundle without an
+identity is unsigned, and `Plan::remark` chooses what the build says of each
+(`each_plan_says_what_it_signs`), the App ID prefix each domain's `apple-app-site-association`
+names when the profile's is not the team among it.
+
+The profile is read once: the bytes `security cms -D` decodes and `profile.rs` checks are the
+ones the bundle embeds. `profile.rs` reads the plist and refuses one missing a key or of another
+shape (`a_profile_missing_a_key_or_of_another_shape_is_malformed`), then checks, in the order a
+person fixes them, the platform, the team, the SHA-1 of the certificate that signs (the one
+`identity` names, or the one its common name selects in the keychain) against
+`DeveloperCertificates`, the App ID (a trailing `*` matches a prefix), the expiry and each claimed
+entitlement against the allowlist, naming the Associated Domains capability when that is the one
+missing (`a_profile_signs_only_the_bundle_it_allows`,
+`a_hash_identity_signs_only_with_a_profile_listing_its_certificate`,
+`a_profile_expires_at_its_expiration_date`, `a_macos_profile_signs_a_mac_bundle`,
+`the_first_defect_in_order_is_reported`, `an_absent_flag_allows_only_false`,
+`a_profile_value_allows_by_its_type`). `entitlements.rs` renders the plist through the writer of
+the bundles' `Info.plist` (XML, LF, no byte-order mark, keys in byte order): the App ID under the
+profile's prefix, the team, the profile's own `get-task-allow` and `applinks:<domain>` per
+declared domain (`the_ios_entitlements_match_their_golden`,
+`the_macos_entitlements_take_the_macos_keys`). `codesign.rs` builds each argument list and finds
+the nested code where Apple's "Placing content in a bundle" puts it, library code first, and on a
+Mac the code inside each item before the item (a framework's `Versions/*/Frameworks`, `PlugIns`
+and `Helpers`, a nested bundle's own places), at most `MAX_NESTING` levels, deeper code refused,
+no symbolic link followed; an iOS item nests none ("a nested bundle, like an app extension, can't
+include a framework"), and `flui_assets/` at an iOS bundle's root is no code place.
+`--entitlements` goes only on the bundle; on a Mac with a certificate `--timestamp` goes on every
+item and `--options runtime` on each main executable, not on library code, as the framework is
+signed in Apple's "Creating distribution-signed code for the Mac"; nothing is signed with
+`--deep`, then `--verify --deep --strict --verbose=2` (`a_device_bundle_is_signed_with_its_entitlements`,
+`a_simulator_bundle_is_signed_ad_hoc`, `a_mac_bundle_takes_the_runtime_and_a_timestamp`,
+`the_signature_is_verified_strictly`, `the_nested_code_is_found_where_a_bundle_places_it`,
+`nested_code_is_found_inside_out_without_following_links`).
+
+`Plan::sign` runs once the bundle is staged and before it is published: the profile is checked
+again, its bytes written in before any signature seals the bundle, the nested code signed, then
+the bundle, and each command runs through the packager's runner with absolute paths
+(`signing_embeds_the_bytes_checked_and_signs_inside_out`,
+`a_mac_bundle_embeds_its_profile_and_signs_its_nested_code`,
+`a_plan_whose_profile_was_not_decoded_signs_nothing`, `an_ad_hoc_plan_signs_by_absolute_paths`).
+Both packagers build through `build/staging.rs`'s `Publication`: a scratch directory beside the
+output, with a lock file beside it that the build holds while it lives, every tool run by one
+`ToolRunner` under one deadline, and a rename over the output after the verification, so a failed
+or cancelled signature leaves the earlier bundle (`a_mac_bundle_is_published_only_once_signed`,
+`publication_rolls_back_and_retains_backup_when_rollback_fails`,
+`cancelled_before_publication_preserves_destination`, `the_tool_runner_answers_fails_and_stops`).
+The iOS packagers' worker is cancelled through a `CancelToken` when its future is dropped; the
+macOS bundle is built on the command's own thread, which nothing drops, so it takes no token, and
+Ctrl-C ends `flui` and the running tool together. A build killed between the two renames leaves no
+output and the earlier one in its scratch: the next build of that output finds the scratch by its
+unheld lock, puts the earlier output back when nothing is at the output path, says so, and removes
+ended scratch directories, reporting one it cannot remove
+(`the_next_build_puts_back_what_a_killed_one_left`, `a_scratch_that_cannot_be_removed_is_reported`).
+An output that is a link or a file is refused (`a_link_or_a_file_at_the_output_is_refused`), and
+the size of the staged output counts links inside it (a framework's `Versions/Current`) without
+following them and refuses one that leaves it
+(`the_size_walk_counts_files_and_refuses_a_link_out_of_the_output`). `--dry-run` prints `Plan::describe` and returns
+before the compile, refused for any other target
+(`a_dry_run_lists_the_commands_for_the_bundle_as_staged`,
+`a_dry_run_prints_the_signing_plan_and_builds_nothing`,
+`a_dry_run_is_refused_where_no_bundle_is_signed`). The `--json` result's `signing` is `signed`,
+`ad-hoc` or `unsigned` for an Apple bundle (`the_json_result_says_how_a_package_was_signed`), and
+`flui doctor --domains` reads the domains of the member the build selects, taking the build's own
+`--package` and `--example` (`commands::build::UnitSelection`), and every member's, joined under
+a warning, when nothing is named and no one binary is selectable
+(`the_domains_checked_are_those_of_the_member_the_build_selects`,
+`a_workspace_of_applications_is_checked_by_the_member_named_or_every_member`). It compares the
+`apple-app-site-association` app IDs with the prefix `profile_app_id_prefix` reads through
+`Plan::resolve`, as a dry run on this host resolves it (on a Mac, the profile's), and otherwise
+with `[signing.apple] team`, each such check noting that the prefix was taken to be the team
+(`a_plan_names_the_app_id_prefix_of_its_decoded_profile`,
+`an_apple_association_names_the_team_flui_toml_signs_with`).
+
 ### Manifests declare what the linked crates declare
 
 A crate states what it needs from the application's manifests in
@@ -126,7 +235,7 @@ which reads `cargo tree` over normal edges without procedural macros for the tar
 only the tables and the edges from `cargo metadata --filter-platform`
 (`declarations_are_joined_over_the_graph_the_target_links`).
 
-One entry, `Declarations::collect(Build, targets)`, serves the Android, iOS, macOS and Linux
+One entry, `Declarations::collect(Build, targets)`, serves the Android, iOS, macOS, Linux and MSIX
 writers, the one-instance check and `flui doctor`. A `Build` is a directory, a `Selection` and
 the features the build turns on. The selection is what the build compiles: a named member, an
 example of one (which links its package's dev-dependencies), or cargo's default for the
@@ -266,6 +375,77 @@ id `flui.toml` declares, else the executable's name in ASCII (`app_id::executabl
 (`DesktopBuilder::cargo_env`, `a_build_compiles_no_application_id_in_by_itself`): the id reaches
 the application only from the cargo configuration every command writes from `flui.toml`, so one
 application is compiled with one identity whatever command, target or example builds it.
+
+`flui build windows --msix` (`build/msix/`) makes the package Windows installs, one module per
+concept: the publisher, the identity, the manifest, the logos, the signing key and the tools. Its
+project is the `flui.toml` of the directory the build runs in, the one whose cargo configuration
+the build syncs and whose assets it packages (`project_at`,
+`msix_reads_the_project_of_the_build_directory`). Its identity is `flui.toml`'s: `Name` is
+`[app] id` with `_` as `-`, 3 to 50 of `A-Za-z0-9.-` and none of the strings the manifest schema
+prohibits (a device name such as `con` alone or before a `.`, a trailing `.`, an `xn--` label, which
+an id label `xn__` becomes), `Version` is `[app] version`'s
+`major.minor.patch` and `[app] build` as the Revision, or `.0` without one, each part at most
+65535, through `AppVersion::package_numbers` as every other packager's numbers, so a release build
+of a pre-release without `[app] build` is refused (`the_package_version_follows_the_other_packagers`;
+the Store takes only Revision 0). `ProcessorArchitecture` is the target's; `flui build windows`
+builds `x86_64-pc-windows-msvc` alone, so the CLI makes x64 packages until that command takes
+another target. `Publisher` is `[signing.windows] publisher`, a distinguished name in the manifest
+schema's case-sensitive grammar, at most 8192 characters, its relative names in any order and none
+multi-valued, with a `CN` of 1 to 256 characters, not only white space, among them (the first one,
+which `PublisherDisplayName` shows), checked when the file loads
+(`a_publisher_is_a_distinguished_name_with_a_common_name`,
+`a_declared_publisher_reads_back_from_the_manifest`). Without one the package is a test package
+published as `CN=<name>` with the organization ID Windows requires of an unsigned package
+(`an_identity_msix_refuses_is_refused`), and the build says so before the compile
+(`an_msix_test_package_is_announced_before_the_compile`) and in its `--json` result's `signing`,
+which is `signed`, `unsigned` or `test-package` for an MSIX package
+(`the_json_result_says_how_a_package_was_signed`). `msix::Plan::try_new` makes, before the
+application compiles, every refusal the project or the host decides: the identity, the signing
+key, the packager and `signtool`, the logos, the assets, a URL scheme longer than the 2048
+characters of a protocol's name, and a directory at `<output>/msix` the build did not make; after
+the compile only an executable whose name is not UTF-8, a tool's own failure, or the file
+system's, remains (`the_plan_refuses_what_the_project_decides`,
+`without_a_packager_the_plan_is_refused`, `an_msix_identity_refusal_comes_before_the_compile`,
+`an_executable_name_that_is_not_utf8_is_refused`). `AppxManifest.xml` names one full-trust
+application with `runFullTrust`, targets Windows 10 1809 (build 17763, the first to install MSIX
+itself; FLUI's own floor stays lower for the unpackaged application), and declares each URL
+scheme as a `uap:Protocol` (`a_protocol_name_is_at_most_2048_characters`) and each file type as a
+`uap:FileTypeAssociation` named by its extension, which the declarations already keep to lower-case
+letters and digits, one type per extension, with `desktop2:AllowSilentDefaultTakeOver`, so the
+extension's default stays the user's as it does for the unpackaged registration
+(`the_manifest_matches_its_golden`, `the_manifest_has_the_structure_the_packager_checks`).
+`<output>/msix/` is the build's own, marked by `.flui-msix-layout`: a build replaces a marked
+directory and refuses any other, which it keeps, and makes it under a temporary name with its
+marker before moving it into place, so a build that stops leaves no unmarked directory there
+(`a_leftover_temporary_layout_does_not_block_the_next_build`); `layout/` under it holds the
+executable, the assets, the manifest and three logos, the project's
+`platforms/windows/Assets/*.png` (each a PNG of at most 1 MiB, its whole 13-byte `IHDR` chunk
+after the signature) where present and FLUI's defaults otherwise, a symbolic link to nothing
+refused (`the_layout_holds_the_package_and_replaces_only_its_own`,
+`a_project_logo_is_a_png_file`). A Windows host packs it with the SDK's `makeappx`, found on
+`PATH` or in the highest SDK version under `%ProgramFiles(x86)%\Windows Kits\10\bin` for the
+host's architecture (an arm64 host falls back to the x64 tools, which run emulated;
+`makeappx_is_found_in_the_highest_windows_sdk`); any other host with `makemsix` on `PATH`
+(`makemsix_on_path_packs_the_layout`); a packager that exits with success and writes no package
+fails (`a_packager_that_writes_nothing_is_refused`). The package is packed and signed under a
+temporary name in `<output>/msix/` and then moved over `<output>/<name>_<version>_<arch>.msix`, so
+a tool that fails leaves the earlier package there (`a_failed_tool_keeps_the_earlier_package`,
+`a_package_signtool_signed_is_reported_signed`). Only a Windows host signs, with `signtool` and
+either the `.pfx` `[signing.windows] certificate` names, its password read from
+`FLUI_WINDOWS_CERTIFICATE_PASSWORD` through the plan's environment and passed as `/p`, cut from
+every message and from what the tool printed, or a certificate in the user's store by
+`thumbprint` (`/sha1`), with `timestamp_url` as `/tr`
+(`signtool_is_given_the_key_and_the_time_stamp`); a key named on another host is refused, since
+an unrelated NSS tool there is also called `signtool`
+(`the_signing_key_is_decided_before_the_build`). `flui doctor`'s `project.windows-identity`, for
+a project whose `target_platforms` name Windows in any case, read from the file's TOML before it
+loads whole, checks the package's identity and signing key as a release build resolves them,
+not the packager, the logos, the assets or the declarations: each refusal is a failure in the text
+the build prints (`MSIX: …`), an unset password, a key on a host other than Windows (a Windows job
+signs) and a missing publisher are warnings, and a Windows project's `flui.toml` that does not
+load is a failure with its cause (`doctor_reports_each_msix_refusal_of_a_windows_project`,
+`doctor_warns_of_a_signing_key_off_windows`,
+`doctor_warns_when_a_windows_project_names_no_publisher`).
 
 `flui doctor` reads the same declarations for a manifest the CLI does not write
 (`declarations/verify.rs`, `commands/doctor/project.rs`): the project's hand-written Android
@@ -608,7 +788,8 @@ its deadline and reported as a timeout. A `Problem` row, not an error, is the
 result of a missing or hung tool: discovery never fails the command. The
 builders' own probes run through the same deadline (`PROBE_TIMEOUT`):
 `rustc --print target-libdir` and `rustc -vV` in `build/util/environment.rs`,
-`cargo ndk --version` in `build/android.rs`.
+`cargo ndk --version` in `build/android.rs`. The MSIX packager and `signtool` run through
+`output_with_timeout` too, under ten and five minutes (`build/msix/tools.rs`).
 
 ### The dev loop multiplexes four sources
 
@@ -634,17 +815,37 @@ re-execute the test binary as a worker.
 
 ### A web build writes its page; a project's own page is a named template
 
-`flui build web` writes `index.html`, `flui.js` and `flui.css` on every build
-(`build::web_page`, ADR-0255 decision 16). The page holds no inline script or
-style, so it runs under `script-src 'self'; style-src 'self'`: it links the
-stylesheet and loads `flui.js`, which imports and starts the module
-`wasm-bindgen` wrote. It names `[web] base_href` as its `<base href>`, a
-checked `BaseHref` (absolute, plain segments, no escape: it cannot name
-another site), states `[web] description` and `[web] theme_color` escaped for
-their context, and asks for `viewport-fit=cover`, which the host's safe area
-needs. The manifest a build writes for a project that keeps none and the one
-`flui platform add web` scaffolds come from one renderer
-(`web_page::manifest`), which writes JSON through `serde_json`.
+`flui build web` writes `index.html` on every build (`build::web_page`,
+ADR-0255 decision 16). The page holds no inline script or style, so it runs
+under `script-src 'self'; style-src 'self'`: it links `flui.css` and loads
+`flui.js`, which imports and starts the module `wasm-bindgen` wrote. It names
+`[web] base_href` as its `<base href>`, a checked `BaseHref` (absolute, plain
+segments, no escape: it cannot name another site), states `[web] description`
+and `[web] theme_color` escaped for their context, and asks for
+`viewport-fit=cover`, which the host's safe area needs. The manifest a build
+writes for a project that keeps none and the one `flui platform add web`
+scaffolds come from one renderer (`web_page::manifest`), which writes JSON
+through `serde_json`.
+
+The page's code is one bundle, `pkg/<hash>/` (`build::web_bundle`):
+`wasm-bindgen` writes `app.js`, `app_bg.wasm` and its snippets into
+`pkg/.staging`, which starts empty, the build adds `flui.js` and `flui.css`,
+and the directory is renamed to the first 16 hex digits of a SHA-256 over
+every file's relative path and bytes, each prefixed by its length. A bundle
+of that name already there is kept only when it hashes the same. The page is
+written after the rename, and the earlier bundles and a leftover staging are
+removed last, once every file of the build is written, so a build that fails
+leaves the page it replaced and that page's bundle whole. Only entries whose
+names the build makes are removed; other files in `pkg/` stay. The code a
+page loads so has names its content decides and may be cached for good, and
+`index.html` is the file to revalidate. The manifest, the icons and the
+assets keep their own names (ADR-0384 §3: the runtime asks for an asset by
+key). One hash names the directory rather than each file, so the files keep
+the names `wasm-bindgen` gave them and reach each other by relative URL:
+nothing generated is rewritten, unlike Flutter's per-file hashing, which
+rewrites each script's `sourceMappingURL` and cannot rename a `.wasm`'s map.
+Two builds into one output directory at once are not supported: each
+removes the other's staging and bundles.
 
 A project's page is never overridden in silence. An `index.html` in a
 project's web platform directory that `[web] page` does not name stops the

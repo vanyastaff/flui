@@ -52,8 +52,8 @@
 //! # Implementing a capability without a backend
 //!
 //! ```
-//! use parking_lot::Mutex;
-//! use std::sync::Arc;
+//! use std::cell::RefCell;
+//! use std::rc::Rc;
 //!
 //! use flui_platform::{haptics::PlatformHaptics, PlatformTextInput};
 //! use flui_platform::HapticFeedback;
@@ -61,13 +61,13 @@
 //!
 //! #[derive(Default)]
 //! struct Recorder {
-//!     ime_allowed: Mutex<Vec<bool>>,
-//!     feedback: Mutex<Vec<HapticFeedback>>,
+//!     ime_allowed: RefCell<Vec<bool>>,
+//!     feedback: RefCell<Vec<HapticFeedback>>,
 //! }
 //!
 //! impl PlatformTextInput for Recorder {
 //!     fn set_ime_allowed(&self, allowed: bool) {
-//!         self.ime_allowed.lock().push(allowed);
+//!         self.ime_allowed.borrow_mut().push(allowed);
 //!     }
 //!
 //!     fn set_ime_cursor_area(&self, _area: Bounds) {}
@@ -79,13 +79,13 @@
 //!
 //! impl PlatformHaptics for Recorder {
 //!     fn perform(&self, feedback: HapticFeedback) {
-//!         self.feedback.lock().push(feedback);
+//!         self.feedback.borrow_mut().push(feedback);
 //!     }
 //! }
 //!
-//! let recorder = Arc::new(Recorder::default());
-//! let text_input: Arc<dyn PlatformTextInput> = recorder.clone();
-//! let haptics: Arc<dyn PlatformHaptics> = recorder.clone();
+//! let recorder = Rc::new(Recorder::default());
+//! let text_input: Rc<dyn PlatformTextInput> = recorder.clone();
+//! let haptics: Rc<dyn PlatformHaptics> = recorder.clone();
 //!
 //! text_input.set_ime_allowed(true);
 //! text_input.set_ime_cursor_area(Bounds::new(
@@ -94,9 +94,9 @@
 //! ));
 //! haptics.perform(HapticFeedback::LightImpact);
 //!
-//! assert_eq!(*recorder.ime_allowed.lock(), [true]);
+//! assert_eq!(*recorder.ime_allowed.borrow(), [true]);
 //! assert_eq!(
-//!     *recorder.feedback.lock(),
+//!     *recorder.feedback.borrow(),
 //!     [HapticFeedback::LightImpact]
 //! );
 //! ```
@@ -122,15 +122,16 @@
 // the root, ADR-0089). The areas
 // import in one direction: `window` names `input`, `text`, `transfer`,
 // `haptics`, `display` and `preferences`; `input` names `text` and
-// `transfer`; `haptics` names `input`. `window` and `capability` still name
-// each other (docs/gaps.md, "The window and capability areas of
-// flui-platform import each other").
+// `transfer`; `haptics` names `input`; `capability` names `window`, and
+// `window` names nothing of `capability`
+// (`the_window_area_names_nothing_of_the_capability_area`).
 pub mod assets;
 mod backoff;
 pub mod capability;
 mod display;
 mod environment;
 pub mod executor;
+pub mod file;
 mod flag_set;
 pub mod haptics;
 pub mod http;
@@ -226,6 +227,7 @@ pub use window::options::{
 };
 pub use window::placement::{PlacementError, PlacementOffset, ResolvedPlacement, WindowPlacement};
 pub use window::platform_window::{PlatformWindow, PreferenceQueryError, WindowAt};
+pub use window::portal_parent::{PortalParent, PortalParentAnswer};
 pub use window::state::{
     AdmissionError, AdmittedCommand, ApplyError, AspectRatio, CommandRefusal, PlatformFailure,
     SizeConstraints, SubmitError, WindowCommand, WindowControl, WindowFocus, WindowInteraction,

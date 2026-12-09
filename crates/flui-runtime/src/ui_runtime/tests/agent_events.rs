@@ -578,3 +578,175 @@ fn a_window_vended_again_after_collection_stopped_reports_the_rebuilt_tree() {
         "the tree collection rebuilt is a new one to the subscriber, whatever its revision"
     );
 }
+
+/// A waker whose destructor panics.
+struct PanicsWhenDropped;
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the waker exists for its destructor, which `Waker::noop` has not"
+)]
+impl std::task::Wake for PanicsWhenDropped {
+    fn wake(self: std::sync::Arc<Self>) {}
+}
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        panic!("the reader's waker panicked as it was destroyed");
+    }
+}
+
+/// A dropped stream's last copy of its queue holds the reader's waker, whose destructor is the
+/// reader's code: the window destroys it contained, with its subscribers released, so the frame
+/// that retires the stream presents and the window still takes and serves subscriptions.
+#[test]
+fn a_reader_whose_waker_panics_as_it_is_destroyed_leaves_the_window_serving() {
+    let (ui_runtime, window, mut sink) = shown();
+    let mut stream = subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("subscribed");
+    let waker = std::task::Waker::from(std::sync::Arc::new(PanicsWhenDropped));
+    stream.register(&waker);
+    drop(waker);
+    drop(stream);
+
+    let framed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        frame(&ui_runtime, &mut sink);
+    }));
+    assert!(framed.is_ok(), "the waker's panic stays out of the frame");
+
+    let mut next = subscribe(&ui_runtime, &window, &[EventKind::Frame]).expect("subscribed again");
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut sink);
+    assert!(
+        kinds(&drain(&mut next)).contains(&EventKind::Frame),
+        "the window still reports its frames"
+    );
+}
+
+/// How long a test waits for a reader thread before it calls the read hung.
+const READER_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Reads `stream` on a thread of its own, as an agent does, and hands back what the read
+/// returned with the time it took. The owner thread keeps the runtime, which is not `Send`.
+fn read_on_thread(
+    mut stream: AgentEvents,
+    timeout: std::time::Duration,
+) -> std::sync::mpsc::Receiver<(Option<Event>, std::time::Duration)> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let event = stream.recv_timeout(timeout);
+        let _ = sender.send((event, started.elapsed()));
+    });
+    receiver
+}
+
+/// Runs `scenario` on a thread that owns its runtime, and waits for its answer up to
+/// [`READER_BOUND`]. A reader that never parks properly can hold the queue's lock against the
+/// owner, so the owner is the thread a hang is observed from, not the test's own.
+pub(super) fn on_owner_thread<T: Send + 'static>(
+    what: &str,
+    scenario: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (sender, answer) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let _ = sender.send(scenario());
+    });
+    match answer.recv_timeout(READER_BOUND) {
+        Ok(answered) => answered,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("{what} hung"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match owner.join() {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(()) => panic!("{what} answered nothing"),
+        },
+    }
+}
+
+/// A read parked on the queue gets what the owner publishes next, promptly: the push wakes it,
+/// for a finite deadline and for one past the clock's range (the untimed wait).
+#[test]
+fn a_parked_read_gets_the_event_the_owner_publishes_next() {
+    use std::time::Duration;
+    for timeout in [Duration::from_secs(30), Duration::MAX] {
+        let (event, elapsed) = on_owner_thread(&format!("the read of {timeout:?}"), move || {
+            let (ui_runtime, window, mut sink) = shown();
+            let stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame]);
+            let answer = read_on_thread(stream, timeout);
+            std::thread::sleep(Duration::from_millis(200));
+
+            tap(&ui_runtime, &window);
+            frame(&ui_runtime, &mut sink);
+
+            answer.recv().expect("the reader answers")
+        });
+        assert!(
+            matches!(event, Some(Event::Frame(_))),
+            "the read of {timeout:?} got {event:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the read of {timeout:?} woke only after {elapsed:?}"
+        );
+    }
+}
+
+/// A read parked on the queue sees the window close promptly: the last window event, then the
+/// end of the stream.
+#[test]
+fn a_parked_read_sees_the_window_close() {
+    use std::time::Duration;
+    for timeout in [Duration::from_secs(30), Duration::MAX] {
+        let (last, end, elapsed) =
+            on_owner_thread(&format!("the read of {timeout:?}"), move || {
+                let mut ui_runtime = UiRuntime::for_test();
+                let second = ui_runtime.install_second_presentation_for_test();
+                let window = ui_runtime
+                    .dev_agent_window(second)
+                    .expect("the ui_runtime hosts the second presentation");
+                let mut stream = subscribe_to(&ui_runtime, &window, &[EventKind::Window]);
+                let (sender, answer) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let last = stream.recv_timeout(timeout);
+                    let end = stream.recv_timeout(timeout);
+                    let _ = sender.send((last, end, started.elapsed()));
+                });
+                std::thread::sleep(Duration::from_millis(200));
+
+                assert!(ui_runtime.close_presentation_entered(second));
+
+                answer.recv().expect("the reader answers")
+            });
+        assert!(
+            matches!(last, Some(Event::Window(_))),
+            "the read of {timeout:?} got {last:?} first"
+        );
+        assert!(end.is_none(), "the stream ended: {end:?}");
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "the read of {timeout:?} woke only after {elapsed:?}"
+        );
+    }
+}
+
+/// A read with a finite deadline and nothing queued gives up at the deadline, not before and
+/// not never.
+#[test]
+fn a_read_with_nothing_queued_returns_none_at_its_deadline() {
+    use std::time::Duration;
+    let (ui_runtime, window, _sink) = shown();
+    let stream = subscribe_to(&ui_runtime, &window, &[EventKind::Frame]);
+    let answer = read_on_thread(stream, Duration::from_millis(50));
+
+    let answered = answer.recv_timeout(READER_BOUND);
+    assert!(answered.is_ok(), "the read never reached its deadline");
+    let (event, elapsed) = answered.expect("the check above answered");
+    assert!(event.is_none(), "nothing was queued: {event:?}");
+    assert!(
+        elapsed >= Duration::from_millis(50),
+        "the read gave up early, after {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the read gave up late, after {elapsed:?}"
+    );
+}

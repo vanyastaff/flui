@@ -38,6 +38,7 @@ use flui_engine::{
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_layer::{DamageMode, RasterBase, SurfaceKey};
 use flui_platform::{DisplayColor, FramePacing, RedrawRequester, SurfaceTarget};
@@ -200,7 +201,7 @@ impl Executor {
 /// out under the lock and calls with the lock released: a requester is the
 /// platform's code.
 #[derive(Clone, Default)]
-struct Redraws(Arc<parking_lot::Mutex<RedrawList>>);
+struct Redraws(Arc<CrossThreadMutex<RedrawList>>);
 
 /// The redraw requesters of every attached window, shared with the wake.
 type RedrawList = Arc<[Arc<dyn RedrawRequester>]>;
@@ -283,6 +284,9 @@ struct HostSlot {
     /// a frame that finds another count repaints in full
     /// ([`RasterHost::before_frame`]).
     painters: PainterEpoch,
+    /// Raster counters from the last inline frame settled on this slot, until
+    /// `SlotFrame`'s `take_raster_counters` takes them.
+    last_counters: Option<flui_foundation::RasterCounters>,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.
@@ -298,10 +302,6 @@ struct PendingFrame {
     /// so its settlement forgets the base and the next frame draws in full.
     /// A frame that replaces it inherits it.
     tainted: bool,
-    /// Whether the window reported its pixels discarded while the frame was
-    /// held: what the frame drew may have gone with them, so its settlement
-    /// forgets the base instead of moving it, as the report did.
-    lost_after: bool,
 }
 
 impl HostSlot {

@@ -16,7 +16,7 @@
 // the flui-view benches carry the same allow).
 
 use std::hint::black_box;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use flui_devtools::InspectorCounters;
@@ -60,7 +60,7 @@ impl RenderView for KeyedLeafBox {
 }
 
 impl View for KeyedLeafBox {
-    fn create_element(self: std::rc::Rc<Self>) -> flui_sdk::view::element::ElementKind {
+    fn create_element(self: Rc<Self>) -> flui_sdk::view::element::ElementKind {
         flui_sdk::view::element::ElementKind::render_variable(self)
     }
 
@@ -117,7 +117,7 @@ impl RenderView for MultiBox {
 }
 
 impl View for MultiBox {
-    fn create_element(self: std::rc::Rc<Self>) -> flui_sdk::view::element::ElementKind {
+    fn create_element(self: Rc<Self>) -> flui_sdk::view::element::ElementKind {
         flui_sdk::view::element::ElementKind::render_variable(self)
     }
 }
@@ -143,9 +143,7 @@ fn drive_rotation(
     owner.build_scope(tree);
 }
 
-fn setup(
-    observer: Option<Arc<dyn TreeObserver>>,
-) -> (BuildOwner, ElementTree, ElementId, Vec<u32>) {
+fn setup(observer: Option<Rc<dyn TreeObserver>>) -> (BuildOwner, ElementTree, ElementId, Vec<u32>) {
     let mut owner = BuildOwner::new();
     if let Some(observer) = observer {
         owner.set_tree_observer(observer);
@@ -173,7 +171,7 @@ fn bench_observer_overhead(c: &mut Criterion) {
     });
 
     group.bench_function("noop_observer", |b| {
-        let (mut owner, mut tree, root, mut order) = setup(Some(Arc::new(NoOpObserver)));
+        let (mut owner, mut tree, root, mut order) = setup(Some(Rc::new(NoOpObserver)));
         b.iter(|| {
             drive_rotation(&mut owner, &mut tree, root, &mut order);
             black_box(tree.len());
@@ -181,9 +179,9 @@ fn bench_observer_overhead(c: &mut Criterion) {
     });
 
     group.bench_function("counting_inspector", |b| {
-        let counters = Arc::new(InspectorCounters::new());
+        let counters = InspectorCounters::new();
         let (mut owner, mut tree, root, mut order) =
-            setup(Some(Arc::clone(&counters) as Arc<dyn TreeObserver>));
+            setup(Some(Rc::new(counters.clone()) as Rc<dyn TreeObserver>));
         b.iter(|| {
             drive_rotation(&mut owner, &mut tree, root, &mut order);
             black_box(counters.snapshot().rebuilds);

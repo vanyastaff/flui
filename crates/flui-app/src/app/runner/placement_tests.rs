@@ -10,11 +10,11 @@ use flui_foundation::ManualClock;
 use flui_foundation::geometry::{DevicePixelRatio, Point, Size};
 use flui_platform::PlacementOffset;
 use flui_platform::capability::ProviderContext;
+use flui_platform::testing::MemoryStorage;
 use flui_platform::{
     PlatformWindow, Storage, StorageName, Unsupported, WindowExtent, WindowInteraction, WindowMode,
     WindowPlacement,
 };
-use flui_testing::storage::MemoryStorage;
 use flui_view::persist::{StorageCapability, StorageHandle};
 
 use crate::app::placement_recorder::RECALL_BOUND;
@@ -384,7 +384,7 @@ struct PostedStore {
 
 /// A write's answer and the waker of whoever waits for it.
 type WriteSlot = Arc<
-    parking_lot::Mutex<(
+    flui_foundation::sync::CrossThreadMutex<(
         Option<Result<flui_platform::StoredVersion, flui_platform::StorageError>>,
         Option<std::task::Waker>,
     )>,

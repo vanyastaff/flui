@@ -87,6 +87,32 @@ children for a second teardown after their render objects have disappeared.
 `sparse_reconcile_containment_matrix` and `element_tree_contract_matrix` cover
 retake, recovery and identity refusal.
 
+### A lazy element keeps one set of children outside its band
+
+A lazy sliver's element keeps built the children of the band its render object
+retained, and one set outside it: the residents a keep-alive lease holds
+([ADR-0056](../../docs/adr/ADR-0056-keep-alive-is-an-element-side-lease.md), the
+focused row of ADR-0265 among them) and the index the render object names through
+`LazyMultiBoxRender::kept_outside_band` (a list's stuck header). The manager forms
+the set once per service pass, before the reconcile, as a `KeptOutsideBand`, which
+the reconcile and the build admission read; the band eviction reads its kept index
+and resolves the holds again after the reconcile, whose updates may take or release
+one. A kept keyless resident is reconciled like one in the band, so a stuck header
+shows its data as it changes, and a view built for the kept index is mounted in
+that pass when it replaces the resident's. The kept index comes from the last
+layout, which may have run before or after the data moved: the resident at it when
+the set forms stays kept wherever a key moves it, and the resident the reconcile
+places at it is kept too. A build outside the band is admitted only for the kept
+index. Pinned in this crate by `the_kept_index_is_rebuilt_not_carried_over`,
+`the_kept_index_is_mounted_outside_the_band` and
+`the_band_eviction_spares_a_child_held_after_the_kept_set_formed`
+(`sparse_reconcile_containment_matrix`), and in `flui-widgets` by
+`a_stuck_header_outside_the_band_rebuilds_when_its_data_changes`,
+`a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass`,
+`a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it`,
+`a_sticky_header_that_is_no_longer_current_is_released` and
+`a_hold_taken_in_an_update_keeps_a_row_the_band_leaves`.
+
 ### Missing inherited providers remain ancestry dependencies
 
 A `depend_on` lookup that returns `None` still depends on the element's ancestry
@@ -597,7 +623,7 @@ This preflight is not rollback of effects a user callback has already performed.
 Pinned by the `reactive/writer.rs` unit tests and `static_assertions`,
 `tests/writer_source.rs` (the production context's source rebuilds the reader), the `reactive`
 unit test `writes_and_creations_during_build_are_refused` (a write opened in `build` is
-refused), the `compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
+refused), `tests/ui/writer_source_minting_is_private.rs` and `build_context_has_no_writer_source.rs`, and the
 `tests/ui/signal_write_*`, `unit_closure_*`, `let_bound_*` and `writer_escapes_*` snapshots.
 
 ### Signal mutation is commit-on-unwind, not transactional
@@ -931,8 +957,9 @@ module is always compiled, so no build configuration changes what `WidgetsBindin
 has no semver promise. The methods it adds to `WidgetsBinding` are on the sealed
 `BindingRuntime` trait rather than inherent, so they resolve only where the trait is imported.
 `flui::view` and `flui_sdk::view` re-export this crate as a glob module with a private
-`mod __runtime {}` that shadows the glob's, so the seam is not reachable through them; a
-`compile_fail,E0603` doctest on each pins it. Pinned from outside the crate by
+`mod __runtime {}` that shadows the glob's, so the seam is not reachable through them; a trybuild case
+of each pins its E0603 (`flui-sdk`'s `sdk_runtime_is_private`, the facade's
+`facade_runtime_seam_is_private`). Pinned from outside the crate by
 `tests/runtime_seam.rs`.
 
 ### A presentation's URL owner is a slot below the catalog
@@ -1018,7 +1045,7 @@ source allocation alive after its original owner is dropped.
 
 **Rule.** Tree emission and outgoing `detached()` callbacks borrow their owned
 observer envelopes inside the unwind boundary (ADR-0040). After a caught
-failure the failed observer Arc is destroyed under containment, and the
+failure the failed observer `Rc` is destroyed under containment, and the
 payload is kept or discarded through `flui_foundation::panic` before any
 diagnostics run. Emission clears the slot without invoking `detached()`;
 replacement keeps its newly installed observer. Failure reporting has its own
@@ -1026,7 +1053,7 @@ unwind boundary and discards a competing subscriber payload. A destructor that
 panics after an observer callback has already failed cannot replace that
 failure (ADR-0281).
 
-Successful `detached()` calls keep ordinary Arc retirement semantics. This
+Successful `detached()` calls keep ordinary `Rc` retirement semantics. This
 boundary does not recover from an abort inside callback code, or from several
 panicking capture destructors inside one aggregate. It neither changes the
 observer's non-reentrancy rule nor covers `replay_mounts`, whose install

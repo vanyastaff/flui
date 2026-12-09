@@ -6,7 +6,7 @@
     not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
 ))]
 
-use parking_lot::Mutex;
+use flui_sdk::foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 
 use flui_app::testing::HeadlessRun;
@@ -24,14 +24,14 @@ use flui_testing::log_capture::capture;
 /// asked and nothing is counted.
 #[test]
 fn an_apps_dev_tree_observer_counts_its_runtimes_mounts() {
-    let counters = Arc::new(InspectorCounters::new());
-    let asked: Arc<Mutex<Vec<UiRuntimeId>>> = Arc::default();
+    let counters = InspectorCounters::new();
+    let asked: Arc<CrossThreadMutex<Vec<UiRuntimeId>>> = Arc::default();
     let config = quiet().dev_tree_observer({
-        let counters = Arc::clone(&counters);
+        let counters = counters.clone();
         let asked = Arc::clone(&asked);
         move |runtime| {
             asked.lock().push(runtime);
-            Arc::clone(&counters) as Arc<dyn TreeObserver>
+            std::rc::Rc::new(counters.clone()) as std::rc::Rc<dyn TreeObserver>
         }
     });
 

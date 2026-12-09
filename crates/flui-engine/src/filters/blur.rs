@@ -8,6 +8,7 @@
 //! downsample/upsample pyramid (`fs_kawase_down` + `fs_kawase_up`) scheduled
 //! through [`crate::graph::RenderGraph`].
 
+use crate::pixel_space::AttachmentOrigin;
 use std::sync::Arc;
 
 use bytemuck::cast_slice;
@@ -132,7 +133,7 @@ pub(crate) fn apply_blur(
     tile_mode: TileMode,
     source_tex: &PooledTexture,
     content_bounds: Rect<f64>,
-    fb_origin: (i64, i64),
+    fb_origin: AttachmentOrigin,
     fb_dim: (u32, u32),
     surface_format: wgpu::TextureFormat,
     pipeline: &BlurPipeline,
@@ -141,7 +142,10 @@ pub(crate) fn apply_blur(
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PooledTexture {
     let (fb_w, fb_h) = fb_dim;
-    let (fb_origin_x, fb_origin_y) = fb_origin;
+    let AttachmentOrigin {
+        x: fb_origin_x,
+        y: fb_origin_y,
+    } = fb_origin;
     let tile_code = encode_tile_mode(tile_mode);
 
     let content_rect_uv_h = [
@@ -264,7 +268,7 @@ pub(crate) fn apply_blur(
             encoder,
         );
     }
-    transients.release();
+    transients.release(pool);
 
     v_tex
 }
@@ -449,7 +453,7 @@ fn apply_dual_kawase_pyramid(
             encoder,
         );
     }
-    transients.release();
+    transients.release(pool);
 
     out_tex
 }

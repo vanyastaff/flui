@@ -11,6 +11,7 @@ use crate::text_store_host::RecordingTextStoreHost;
 use flui_runtime::owner_turn::CloseRequestRouter;
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::portal_exports::HeadlessPortalExports;
@@ -45,7 +46,7 @@ pub struct HeadlessWindow {
     pub(super) size: Cell<flui_platform::WindowExtent>,
     pub(super) scale_factor: Cell<DevicePixelRatio>,
     cursor: RefCell<Cursor>,
-    text_input: Option<Arc<RecordingTextInput>>,
+    text_input: Option<Rc<RecordingTextInput>>,
     /// The pull host to offer, by who it says draws the selection UI.
     pub(super) text_store_host: Option<SelectionUi>,
     pub(super) gesture_preset: flui_interaction::gesture::GestureProfiles,
@@ -70,8 +71,8 @@ pub struct HeadlessWindow {
     /// every change this double makes to it.
     revision: Cell<flui_platform::WindowRevision>,
     input_regions: RefCell<SentInputRegions>,
-    haptics: Arc<flui_platform::testing::FakeHaptics>,
-    os_drags: Arc<HeadlessOsDrags>,
+    haptics: Rc<flui_platform::testing::FakeHaptics>,
+    os_drags: Rc<HeadlessOsDrags>,
     /// Whether the simulated platform reports when frames reached the screen
     /// ([`HeadlessWindow::with_presentation_reports`]).
     pub(super) reports_presentation: bool,
@@ -306,8 +307,8 @@ impl HeadlessWindow {
             insets: Cell::new(flui_platform::WindowInsets::ZERO),
             revision: Cell::new(flui_platform::WindowRevision::ZERO),
             input_regions: RefCell::default(),
-            haptics: Arc::new(flui_platform::testing::FakeHaptics::new()),
-            os_drags: Arc::new(HeadlessOsDrags::default()),
+            haptics: Rc::new(flui_platform::testing::FakeHaptics::new()),
+            os_drags: Rc::new(HeadlessOsDrags::default()),
             reports_presentation: false,
             capabilities: Self::published_capabilities(),
             chrome: RefCell::default(),
@@ -532,7 +533,7 @@ impl HeadlessWindow {
     /// `TextInputHandle` over it.
     #[must_use]
     pub fn with_text_input(mut self) -> Self {
-        self.text_input = Some(Arc::new(RecordingTextInput::default()));
+        self.text_input = Some(Rc::new(RecordingTextInput::default()));
         self
     }
 
@@ -548,7 +549,7 @@ impl HeadlessWindow {
     pub fn ime_cursor_areas(&self) -> Option<Vec<Bounds<f64>>> {
         self.text_input
             .as_ref()
-            .map(|input| input.cursor_areas.lock().clone())
+            .map(|input| input.cursor_areas.borrow().clone())
     }
 
     /// Every IME enable (`true`) and disable (`false`) the UI runtime asked for,
@@ -557,7 +558,7 @@ impl HeadlessWindow {
     pub fn ime_allowed_calls(&self) -> Option<Vec<bool>> {
         self.text_input
             .as_ref()
-            .map(|input| input.ime_allowed.lock().clone())
+            .map(|input| input.ime_allowed.borrow().clone())
     }
 
     /// Every field status the UI runtime told the window's text input (a
@@ -567,7 +568,7 @@ impl HeadlessWindow {
     pub fn ime_field_statuses(&self) -> Option<Vec<TextStoreStatus>> {
         self.text_input
             .as_ref()
-            .map(|input| input.field_statuses.lock().clone())
+            .map(|input| input.field_statuses.borrow().clone())
     }
 
     /// Every input-region set this window handed the OS, in device pixels and delivery
@@ -636,10 +637,10 @@ impl PlatformWindow for HeadlessWindow {
         Arc::new(flui_platform::testing::NoNativeSurface)
     }
 
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
         self.text_input
             .as_ref()
-            .map(|input| Arc::clone(input) as Arc<dyn PlatformTextInput>)
+            .map(|input| Rc::clone(input) as Rc<dyn PlatformTextInput>)
     }
 
     /// Records `cursor`; an image is refused `Unsupported`, as `set_cursor`
@@ -664,16 +665,16 @@ impl PlatformWindow for HeadlessWindow {
         Ok(())
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-        Some(Arc::clone(&self.haptics) as Arc<dyn flui_platform::haptics::PlatformHaptics>)
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+        Some(Rc::clone(&self.haptics) as Rc<dyn flui_platform::haptics::PlatformHaptics>)
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
         None
     }
 
-    fn drag_source(&self) -> Option<Arc<dyn PlatformDragSource>> {
-        Some(Arc::clone(&self.os_drags) as Arc<dyn PlatformDragSource>)
+    fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>> {
+        Some(Rc::clone(&self.os_drags) as Rc<dyn PlatformDragSource>)
     }
 
     fn set_input_regions(&self, regions: &[InputRegion]) -> Result<(), flui_platform::Unsupported> {
@@ -698,17 +699,13 @@ impl PlatformWindow for HeadlessWindow {
 
     /// A new export for each request when the window plays an exported
     /// Wayland window ([`HeadlessWindow::with_portal_export`]), else no window.
-    fn portal_parent(
-        &self,
-        answer: flui_platform::capability::Resolver<flui_platform::capability::PortalParent>,
-    ) {
+    fn portal_parent(&self, answer: flui_platform::PortalParentAnswer) {
         // A closed window names nothing, as on every host.
         let parent = match &self.portal_exports {
             Some(exports) if !self.closed.get() => exports.export(),
-            _ => flui_platform::capability::PortalParent::none(),
+            _ => flui_platform::PortalParent::none(),
         };
-        // The owner retiring first leaves nothing waiting for the answer.
-        let _ = answer.resolve(parent);
+        answer.answer(parent);
     }
 
     /// Shown and focused, with no position (as on Wayland), its logical size

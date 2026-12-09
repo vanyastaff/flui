@@ -5,6 +5,7 @@ use std::sync::Arc;
 use flui_painting::paint::ImageDecodeError;
 use flui_platform::assets::AssetLoadError;
 use flui_platform::executor::SpawnError;
+use flui_platform::file;
 use flui_platform::http::{HttpError, StatusCode};
 
 use crate::image_cache::ImageSource;
@@ -56,12 +57,12 @@ impl std::error::Error for ImageLoadError {}
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum ImageLoadErrorKind {
-    /// The bundle holds no asset under the key.
-    #[error("the bundle holds no asset under this key")]
+    /// The bundle holds no asset under the key, or no file is at the path.
+    #[error("no image is found at the source")]
     NotFound,
-    /// The asset's key names something other than a regular file (a
-    /// directory, a FIFO, a device), which is never opened.
-    #[error("the asset is not a regular file")]
+    /// The asset's key or the file's path names something other than a
+    /// regular file (a directory, a FIFO, a device), which is never opened.
+    #[error("the source is not a regular file")]
     NotAFile,
     /// The encoded image is larger than a load reads, and was not read
     /// whole.
@@ -71,8 +72,8 @@ pub enum ImageLoadErrorKind {
         /// ([`MAX_ENCODED_IMAGE_BYTES`](flui_painting::paint::MAX_ENCODED_IMAGE_BYTES)).
         limit: u64,
     },
-    /// Reading the asset failed.
-    #[error("reading the asset failed: {0}")]
+    /// Reading the asset or the file failed.
+    #[error("reading the image failed: {0}")]
     Io(Arc<std::io::Error>),
     /// The bytes did not decode into an image.
     #[error("{0}")]
@@ -113,6 +114,18 @@ impl ImageLoadErrorKind {
             AssetLoadError::Io { source, .. } => Self::Io(Arc::new(source)),
             // `NotUtf8` answers only `load_string`; a failure a later reader
             // adds is its platform's.
+            other => Self::Io(Arc::new(std::io::Error::other(other))),
+        }
+    }
+
+    /// The kind a failed read of an image file answers.
+    pub(crate) fn from_file(error: file::ReadError) -> Self {
+        match error {
+            file::ReadError::NotFound => Self::NotFound,
+            file::ReadError::NotAFile => Self::NotAFile,
+            file::ReadError::TooLarge { limit } => Self::TooLarge { limit },
+            file::ReadError::Io(source) => Self::Io(Arc::new(source)),
+            // A failure a later version of the reader adds.
             other => Self::Io(Arc::new(std::io::Error::other(other))),
         }
     }

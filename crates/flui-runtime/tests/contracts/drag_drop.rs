@@ -141,7 +141,7 @@ impl RenderView for ReceiverAnchor {
         // As `DropTarget` does: an unmounted receiver no longer resolves. At the runtime's
         // teardown the lane owner is gone already and answers `OwnerGone`, which is not this
         // test's concern.
-        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().copied() {
+        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().cloned() {
             let _already_withdrawn = ctx.unregister_local_payload(target);
         }
         render_object.clear_metadata();
@@ -394,7 +394,7 @@ fn runtime_over(
             &flui_painting::FontCollection::new(),
             flui_scheduler::ClockSource::Platform,
         )
-        .with_data_transfer(platform.data_transfer())
+        .with_data_transfer(flui_native::testing::data_transfer(platform))
         .with_process_nonce(nonce),
     )
     .expect("runtime")
@@ -1236,7 +1236,7 @@ fn a_start_that_panics_is_a_refusal_and_the_next_still_starts() {
     // A headless window that starts OS drags through the panicking source.
     let window: Rc<dyn PlatformWindow> = Rc::new(
         flui_platform::testing::MockWindow::over(as_platform(&host))
-            .with_drag_source(Arc::new(FirstStartPanics::default())),
+            .with_drag_source(Rc::new(FirstStartPanics::default())),
     );
     let runtime = runtime_over(
         &platform,

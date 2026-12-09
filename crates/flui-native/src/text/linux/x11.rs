@@ -49,7 +49,6 @@ use crate::owner::linux::x11::{
     Doorbell, KeyTypist, LoopText, WindowRef, WindowScale, X11Connection, X11Key, X11WindowText,
 };
 use crate::owner::panic_boundary::contain_owner_callback;
-use crate::owner::slot::OwnerCell;
 use crate::text::{TextInput, WindowTextInput};
 
 mod bus;
@@ -57,6 +56,9 @@ mod bus;
 mod bus_tests;
 mod fence;
 mod xim;
+
+#[cfg(feature = "testing")]
+pub(crate) use self::xim::server_bytes_decode_or_are_refused;
 
 use bus::{Bus, ContextId, Heard, Reach, Request};
 use fence::{Fence, Fences};
@@ -73,27 +75,27 @@ const FOCUS_RETRY: std::time::Duration = std::time::Duration::from_millis(20);
 pub struct X11Text;
 
 impl Text<WindowRef> for X11Text {
-    fn for_window(_window: &WindowRef) -> Arc<dyn TextInput> {
-        Arc::new(WindowText::new())
+    fn for_window(_window: &WindowRef) -> Rc<dyn TextInput> {
+        Rc::new(WindowText::new())
     }
 }
 
 /// One window's text input: its client, made on the owner thread with the
 /// window.
 pub struct WindowText {
-    client: OwnerCell<Option<Rc<TextInputClient>>>,
+    client: RefCell<Option<Rc<TextInputClient>>>,
 }
 
 impl WindowText {
     fn new() -> Self {
-        let client = OwnerCell::new();
-        client.with(|client| *client = Some(TextInputClient::new()));
-        Self { client }
+        Self {
+            client: RefCell::new(Some(TextInputClient::new())),
+        }
     }
 
     /// The window's client, on the owner thread, until the window goes.
     fn client(&self) -> Option<Rc<TextInputClient>> {
-        self.client.with(|client| client.clone()).flatten()
+        self.client.borrow().clone()
     }
 }
 
@@ -114,12 +116,12 @@ impl TextInput for WindowText {
     fn fence_sizing(&self) {}
 
     fn detach(&self) {
-        if let Some(client) = self.client.with(Option::take).flatten() {
+        if let Some(client) = self.client.borrow_mut().take() {
             client.retire();
         }
     }
 
-    fn x11_text(self: Arc<Self>) -> Option<Arc<dyn X11WindowText>> {
+    fn x11_text(self: Rc<Self>) -> Option<Rc<dyn X11WindowText>> {
         Some(self)
     }
 }
@@ -356,7 +358,7 @@ fn locate(
 /// A window as the input method reaches it.
 struct Attached {
     window: WindowRef,
-    text: Arc<WindowText>,
+    text: Rc<WindowText>,
     wire: Rc<BusWire>,
     /// Types the keys the input method forwards into the window.
     typist: rc::Weak<dyn KeyTypist>,
@@ -770,13 +772,13 @@ impl LoopText for X11Ime {
         &self,
         window: WindowRef,
         scale: WindowScale,
-        text: Option<Arc<dyn X11WindowText>>,
+        text: Option<Rc<dyn X11WindowText>>,
         typist: rc::Weak<dyn KeyTypist>,
     ) {
         let Some(text) = text else {
             return;
         };
-        let text: Arc<dyn Any + Send + Sync> = text;
+        let text: Rc<dyn Any> = text;
         let Ok(text) = text.downcast::<WindowText>() else {
             return;
         };

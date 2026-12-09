@@ -1,12 +1,12 @@
 //! Sans-IO fragment-recording paint context.
 //!
 //! Paint is a pure encoder pass: a render object's `paint` records a
-//! node-local [`PaintFragment`] — draw-command runs, child splice
-//! markers, and clip-layer scopes — without ever touching the live
-//! render tree, the layer tree, or the GPU. The pipeline owner replays
-//! fragments top-down into a `LayerTree` (see
-//! `PipelineOwner::run_paint`), recursing at child markers and
-//! splitting repaint-boundary subtrees into their own `OffsetLayer`s.
+//! node-local [`PaintFragment`] (draw-command runs, child splice
+//! markers, and clip-layer scopes) without ever touching the live
+//! render tree, the retained scene, or the GPU. The pipeline owner
+//! lowers dirty boundaries' fragments into `BoundaryContent` chunks and
+//! effect entries published through a `SceneWriter` (see
+//! `PipelineOwner::run_paint`, ADR-0304).
 //!
 //! Why this shape (design amendments D1/D9):
 //!
@@ -16,19 +16,20 @@
 //!   render objects cannot observe or corrupt it.
 //! * **No live recursion.** `paint_child` records a marker instead of
 //!   re-entering the pipeline, so `paint` borrows nothing but the
-//!   recorder and, when it asks, the text context — a self-contained
+//!   recorder and, when it asks, the text context: a self-contained
 //!   encode that a later change can run per-boundary on the data plane.
 //! * **Local coordinates.** The recorder pre-translates every run to
-//!   the node's origin, so paint code draws in the node's own space —
-//!   no manual offset arithmetic (a recurring paint-bug class).
+//!   the node's origin, so paint code draws in the node's own space
+//!   with no manual offset arithmetic (a recurring paint-bug class).
 //!
 //! # Coordinate model
 //!
-//! Inline children bake into the parent's picture space: the composer
-//! merges adjacent runs into one `DisplayList` (commands carry their
-//! own transforms). Repaint-boundary children are rebased to
-//! `Offset::ZERO` under an `OffsetLayer` by the composer. Clip scopes
-//! do **not** rebase — the clip shape is recorded in the current layer
+//! Inline children sit in the boundary's space: the composer emits one
+//! `Chunk` (`DisplayList`) per painting render object and preserves clean
+//! chunks' `ContentVersion`s across repaints (ADR-0304 §2). Repaint-boundary
+//! children are rebased to `Offset::ZERO` and placed in their parent's
+//! `BoundaryContent` as `Entry::Slot` nodes with a `Placement`. Clip scopes
+//! do **not** rebase: the clip shape is recorded in the current boundary
 //! space.
 //!
 //! # Canvas state is run-local
@@ -221,6 +222,7 @@ pub struct PaintFragment {
 impl PaintFragment {
     /// `true` when the fragment recorded nothing at all — no draws, no
     /// child markers, no scopes. (An offstage subtree, for example.)
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
     }
@@ -231,6 +233,7 @@ impl PaintFragment {
     /// Consumers enabling `flui-rendering/testing` can pattern-match on
     /// [`FragmentOp`] to inspect paint output in their own tests.
     #[cfg(any(test, feature = "testing"))]
+    #[must_use]
     pub fn ops(&self) -> &[FragmentOp] {
         &self.ops
     }
@@ -303,6 +306,7 @@ pub struct FragmentRecorder {
 impl FragmentRecorder {
     /// Creates a recorder for a node positioned at `origin` within the
     /// current layer space.
+    #[must_use]
     pub fn new(origin: Offset, device_pixel_ratio: DevicePixelRatio) -> Self {
         Self {
             ops: Vec::new(),
@@ -476,14 +480,7 @@ impl FragmentRecorder {
 /// text context through [`Self::text`], as layout does; the loan records the
 /// node, so registering a font paints it again.
 ///
-/// ```compile_fail
-/// use flui_rendering::context::PaintContext;
-/// use flui_foundation::{Leaf, Single};
-///
-/// fn paint(ctx: &mut PaintContext<'_, Leaf>) {
-///     ctx.paint_child();
-/// }
-/// ```
+/// `tests/compile_fail/a_leaf_paints_no_child.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// The same call is available to a single-child render object's paint method:
 ///
@@ -575,6 +572,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     }
 
     /// Device pixel ratio for this paint pass.
+    #[must_use]
     pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
         self.rec.device_pixel_ratio()
     }
@@ -582,12 +580,14 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// This node's position relative to the nearest paint anchor at or above
     /// it, with the anchor's size; `None` when no ancestor is an anchor.
     /// See [`PaintAnchor`].
+    #[must_use]
     pub fn paint_anchor(&self) -> Option<PaintAnchor> {
         self.rec.anchor_read.set(true);
         self.rec.anchor
     }
 
     /// Number of children attached to this node.
+    #[must_use]
     pub fn child_count(&self) -> usize {
         self.child_count
     }
@@ -599,6 +599,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// committed size without caching a per-object `size` field
     /// (2B field dedup). For the box protocol this is the box `Size`; for
     /// slivers it is the absolute paint size.
+    #[must_use]
     pub fn size(&self) -> Size {
         self.size
     }
@@ -804,6 +805,7 @@ impl PaintContext<'_, Single> {
 
 impl PaintContext<'_, Optional> {
     /// `true` when a child is attached.
+    #[must_use]
     pub fn has_child(&self) -> bool {
         self.child_count > 0
     }

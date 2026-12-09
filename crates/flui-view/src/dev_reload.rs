@@ -413,13 +413,7 @@ pub trait DevReloadHook: Send + 'static {
     /// call or when dropped. Borrowing the scene alone does not prevent its
     /// shared payloads from being cloned.
     ///
-    /// ```compile_fail,E0133
-    /// use flui_view::dev_reload::DevReloadHook;
-    /// fn render_frame(hook: &mut dyn DevReloadHook) {
-    ///     // SAFETY: this callback retains no plugin-backed data.
-    ///     hook.scene_frame(100.0, 100.0, &mut |_scene, _reset_fonts| true);
-    /// }
-    /// ```
+    /// `tests/ui/scene_frame_is_unsafe.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
     ///
     /// A caller meeting the payload lifetime contract acknowledges it explicitly:
     ///

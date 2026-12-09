@@ -57,8 +57,9 @@ pub struct HandleInfo {
 
 /// Builds the touch handles of a [`SelectionArea`](super::SelectionArea).
 ///
-/// The handle is laid out under the end's line, its top centre at the
-/// bottom of that line where the end sits; the laid-out box is what takes
+/// The handle is laid out under the end's line, the point its
+/// [`anchor`](SelectionHandles::anchor) names (its top centre by default) at
+/// the bottom of that line where the end sits; the laid-out box is what takes
 /// the touch, so a handle that wants a larger target pads itself.
 ///
 /// # Examples
@@ -71,6 +72,14 @@ pub struct HandleInfo {
 pub trait SelectionHandles: 'static {
     /// The handle for `info`'s end.
     fn build(&self, info: &HandleInfo, ctx: &dyn BuildContext) -> BoxedView;
+
+    /// The point of the built handle placed on `info`'s end, at the bottom
+    /// of its line, relative to the handle's own box: a look whose handle
+    /// stands beside its end, rather than under it, says so here, so the box
+    /// that takes the touch is where the handle is drawn.
+    fn anchor(&self, _info: &HandleInfo) -> Alignment {
+        Alignment::TOP_CENTER
+    }
 }
 
 /// Round handles in one colour, the default.
@@ -453,10 +462,13 @@ fn handle(
         )
         .child(look.handles().build(&info, ctx));
     Some(
-        Positioned::new(LinkFollower::new(model.handles.link(side), dragged))
-            .left(0.0)
-            .top(0.0)
-            .boxed(),
+        Positioned::new(
+            LinkFollower::new(model.handles.link(side), dragged)
+                .anchored(look.handles().anchor(&info)),
+        )
+        .left(0.0)
+        .top(0.0)
+        .boxed(),
     )
 }
 
@@ -483,6 +495,13 @@ impl LinkFollower {
             offset: Offset::ZERO,
             child: Child::some(child.into_view()),
         }
+    }
+
+    /// The point `at` of the child, rather than its top centre, at the
+    /// leader's bottom-left corner.
+    pub(crate) fn anchored(mut self, at: Alignment) -> Self {
+        self.anchors.1 = at;
+        self
     }
 
     /// The child's top-left corner at `offset` from the leader's top-left

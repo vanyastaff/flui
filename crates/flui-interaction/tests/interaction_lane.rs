@@ -184,12 +184,12 @@ impl flui_interaction::pointer::PointerTargetHandler for ClaimsLeftHalf {
 /// A press probe asks each target's own handler about a Down, in the
 /// target's own space, outside the UI runtime's scope (a platform asks
 /// between owner turns): a closure registered as a handler only observes and
-/// claims nothing, an unregistered target claims nothing, and off the lane's
-/// owner thread the probe refuses instead of answering.
+/// claims nothing, an unregistered target claims nothing, and once the lane
+/// is gone the probe refuses instead of answering.
 ///
 /// Fails with the Down left in the root's space for a transformed entry, with
-/// the probe requiring the runtime's scope, and with an off-thread question
-/// answered as "nothing claims it".
+/// the probe requiring the runtime's scope, and with a question after the
+/// lane is dropped answered as "nothing claims it".
 #[test]
 fn a_press_probe_asks_each_targets_own_handler() {
     use flui_foundation::geometry::{Matrix4, Offset};
@@ -205,7 +205,9 @@ fn a_press_probe_asks_each_targets_own_handler() {
         let gone = handle
             .register_pointer_handler(ClaimsLeftHalf)
             .expect("target");
-        handle.unregister_pointer(gone).expect("unregistered");
+        handle
+            .unregister_pointer(gone.clone())
+            .expect("unregistered");
         (observing, left_half, gone)
     });
     let probe = handle.press_probe();
@@ -216,9 +218,12 @@ fn a_press_probe_asks_each_targets_own_handler() {
             .claims_press_on(entry, at(x), touch)
             .expect("the owner thread is answered")
     };
-    assert!(claims(&hit_entry(left_half), 10.0), "inside what it claims");
-    assert!(!claims(&hit_entry(left_half), 60.0), "outside it");
-    let mut shifted = hit_entry(left_half);
+    assert!(
+        claims(&hit_entry(left_half.clone()), 10.0),
+        "inside what it claims"
+    );
+    assert!(!claims(&hit_entry(left_half.clone()), 60.0), "outside it");
+    let mut shifted = hit_entry(left_half.clone());
     shifted.transform = Some(Matrix4::translation(-50.0, 0.0, 0.0));
     assert!(claims(&shifted, 60.0), "asked in the target's own space");
     assert!(
@@ -227,15 +232,181 @@ fn a_press_probe_asks_each_targets_own_handler() {
     );
     assert!(!claims(&hit_entry(gone), 10.0), "an unregistered target");
 
-    let elsewhere = std::thread::spawn(move || {
-        probe.claims_press_on(&hit_entry(left_half), Offset::new(10.0, 10.0), touch)
-    })
-    .join()
-    .expect("the probe does not panic off its thread");
+    drop(lane);
     assert_eq!(
-        elsewhere,
-        Err(InteractionDispatchError::WrongThread),
-        "off the owner thread the probe refuses"
+        probe.claims_press_on(&hit_entry(left_half), Offset::new(10.0, 10.0), touch),
+        Err(InteractionDispatchError::OwnerGone),
+        "once its lane is gone the probe refuses"
+    );
+}
+
+/// A probe answers only for targets its own lane minted: target ids are
+/// minted per lane, so lane B holds a target with lane A's first target id,
+/// and B's probe asked about A's target refuses instead of consulting it.
+///
+/// Fails when the probe compares ids without the lane's identity, which makes
+/// it answer with lane B's own claiming handler.
+#[test]
+fn a_press_probe_refuses_a_target_of_another_lane() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::PointerKind;
+
+    let lane_a = InteractionLane::try_new().expect("lane a");
+    let lane_b = InteractionLane::try_new().expect("lane b");
+    let handle_a = lane_a.dispatch_handle();
+    let handle_b = lane_b.dispatch_handle();
+    let target_a = lane_a.enter(|| {
+        handle_a
+            .register_pointer_handler(ClaimsLeftHalf)
+            .expect("a")
+    });
+    let target_b = lane_b.enter(|| {
+        handle_b
+            .register_pointer_handler(ClaimsLeftHalf)
+            .expect("b")
+    });
+    let (probe_a, probe_b) = (handle_a.press_probe(), handle_b.press_probe());
+    let at = Offset::new(10.0, 10.0);
+    let touch = PointerKind::Touch;
+
+    assert_eq!(
+        probe_a.claims_press_on(&hit_entry(target_a.clone()), at, touch),
+        Ok(true),
+        "the owning lane's own handler claims the press"
+    );
+    assert_eq!(
+        probe_b.claims_press_on(&hit_entry(target_b.clone()), at, touch),
+        Ok(true),
+        "so does the other lane's"
+    );
+    assert_eq!(
+        probe_b.claims_press_on(&hit_entry(target_a), at, touch),
+        Ok(false),
+        "a target another lane registered is not consulted"
+    );
+    assert_eq!(
+        probe_a.claims_press_on(&hit_entry(target_b), at, touch),
+        Ok(false),
+        "in either direction"
+    );
+}
+
+/// Counts its own drops.
+struct DropFlag(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
+/// Withdrawing a presentation's dispatch owner through the physical lane
+/// hands back its custody, which holds the owner's captured handlers until it
+/// retires; closing through the lane retires them at once.
+///
+/// Fails when the withdrawal hands back nothing: the handlers then stay on
+/// the lane, undropped, after the owner closed.
+#[test]
+fn withdrawing_a_dispatch_owner_in_its_lane_hands_back_its_captures() {
+    use flui_interaction::__runtime::{
+        CloseMode, close_dispatch_in, presentation_dispatch, retire_dispatch, withdraw_dispatch_in,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let owner = presentation_dispatch(&lane.dispatch_handle());
+    let register = |flag: &Rc<Cell<bool>>| {
+        let capture = DropFlag(Rc::clone(flag));
+        lane.enter(|| {
+            owner
+                .register_pointer(move |_| {
+                    let _ = &capture;
+                })
+                .expect("target")
+        });
+    };
+
+    let withdrawn = Rc::new(Cell::new(false));
+    register(&withdrawn);
+    let custody = withdraw_dispatch_in(&lane, &owner, CloseMode::Ordinary)
+        .expect("a presentation's owner hands back its custody");
+    assert!(!withdrawn.get(), "the custody holds the capture");
+    retire_dispatch(custody, CloseMode::Ordinary);
+    assert!(withdrawn.get(), "retiring the custody drops the capture");
+
+    let closed = Rc::new(Cell::new(false));
+    let second = presentation_dispatch(&lane.dispatch_handle());
+    let capture = DropFlag(Rc::clone(&closed));
+    lane.enter(|| {
+        second
+            .register_pointer(move |_| {
+                let _ = &capture;
+            })
+            .expect("target")
+    });
+    close_dispatch_in(&lane, &second, CloseMode::Ordinary);
+    assert!(closed.get(), "closing through the lane drops the capture");
+}
+
+/// Asks its probe about its target from its `Drop`, which runs while the
+/// lane that holds it is being dropped, and records the answer.
+struct AsksOnDrop {
+    probe: flui_interaction::pointer::PressProbe,
+    target: std::rc::Rc<std::cell::RefCell<Option<PointerTarget>>>,
+    answer: std::rc::Rc<std::cell::RefCell<Option<Result<bool, InteractionDispatchError>>>>,
+}
+
+impl Drop for AsksOnDrop {
+    fn drop(&mut self) {
+        let target = self
+            .target
+            .borrow_mut()
+            .take()
+            .expect("the target was registered");
+        let answer = self.probe.claims_press_on(
+            &hit_entry(target),
+            flui_foundation::geometry::Offset::new(10.0, 10.0),
+            flui_interaction::events::PointerKind::Touch,
+        );
+        *self.answer.borrow_mut() = Some(answer);
+    }
+}
+
+/// A probe asked while its lane is being dropped, from the `Drop` of a value
+/// a handler on that lane captured, refuses: the lane's storage is still
+/// allocated, but its drop has begun and no target can answer any more.
+///
+/// Fails with the probe resolving the lane while its storage is alive and
+/// answering from the emptied target table that nothing claims the press.
+#[test]
+fn a_press_probe_asked_during_its_lanes_drop_refuses() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let target = Rc::new(RefCell::new(None));
+    let answer = Rc::new(RefCell::new(None));
+    let asks = AsksOnDrop {
+        probe: handle.press_probe(),
+        target: Rc::clone(&target),
+        answer: Rc::clone(&answer),
+    };
+    let registered = lane.enter(|| {
+        handle
+            .register_pointer(move |_| {
+                let _ = &asks;
+            })
+            .expect("target")
+    });
+    *target.borrow_mut() = Some(registered);
+
+    drop(lane);
+    assert_eq!(
+        answer.borrow_mut().take(),
+        Some(Err(InteractionDispatchError::OwnerGone)),
+        "a probe asked during its lane's drop refuses"
     );
 }
 
@@ -395,10 +566,10 @@ fn capture_release_keeps_another_pointers_committed_frame_motion() {
     let binding = Rc::new(GestureBinding::new());
     let first = PointerId::try_from(11_u64).expect("first");
     let second = PointerId::try_from(12_u64).expect("second");
-    let held = Rc::new(RefCell::new(std::collections::HashMap::<
+    let held = Rc::new(RefCell::new(rustc_hash::FxHashMap::<
         PointerId,
         PointerCapture,
-    >::new()));
+    >::default()));
     let tokens = held.clone();
     let owner = Rc::downgrade(&binding);
     let log = Rc::new(RefCell::new(Vec::new()));
@@ -426,9 +597,10 @@ fn capture_release_keeps_another_pointers_committed_frame_motion() {
         }).expect("target");
         for pointer in [first, second] {
             let down = make_down_event_for_id(pointer, Offset::ZERO, PointerKind::Touch).expect("down");
-            binding.handle_pointer_event(&down, |_| {
+            let down_target = target.clone();
+            binding.handle_pointer_event(&down, move |_| {
                 let mut path = HitTestResult::new();
-                path.add(hit_entry(target));
+                path.add(hit_entry(down_target));
                 path
             });
         }
@@ -481,7 +653,7 @@ fn capture_release_refuses_only_its_own_device_tail() {
             .expect("target");
         let path = || {
             let mut result = HitTestResult::new();
-            result.add(hit_entry(target));
+            result.add(hit_entry(target.clone()));
             result
         };
         let mut down = make_down_event_for_id(id, Offset::ZERO, PointerKind::Mouse).expect("down");
@@ -747,8 +919,8 @@ fn assert_capture_route(case: CaptureCase) {
             .expect("second target");
         let path = || {
             let mut result = HitTestResult::new();
-            result.add(hit_entry(first));
-            result.add(hit_entry(second));
+            result.add(hit_entry(first.clone()));
+            result.add(hit_entry(second.clone()));
             result
         };
         binding.handle_pointer_event(&down, |_| path());
@@ -2248,8 +2420,8 @@ fn velocity_for_hardware_trace(producer: HardwareVelocityProducer, flush_each: b
         ids::PointerId,
         pointer::{HitTestResult, PointerDispatch},
     };
-    use std::{cell::RefCell, rc::Rc, sync::Arc};
-    let binding = GestureBinding::with_clock(Arc::new(ManualClock::new()));
+    use std::{cell::RefCell, rc::Rc};
+    let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
     let velocities = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&velocities);
     struct DragClient(Rc<RefCell<Vec<f64>>>);
@@ -2432,7 +2604,7 @@ fn superseding_down_cancels_the_old_contact_once() {
             .expect("target");
         let path = || {
             let mut result = HitTestResult::new();
-            result.add(hit_entry(target));
+            result.add(hit_entry(target.clone()));
             result
         };
         let send = |event| {
@@ -2479,7 +2651,7 @@ fn contact_limit_supersedes_the_oldest_contact() {
             .expect("target");
         let path = || {
             let mut result = HitTestResult::new();
-            result.add(hit_entry(target));
+            result.add(hit_entry(target.clone()));
             result
         };
         let pointer = |raw: u64| PointerId::try_from(raw).expect("nonzero pointer");
@@ -2602,10 +2774,13 @@ fn unregistered_target_hears_only_its_contacts_end() {
             .expect("target");
         binding.handle_pointer_event(
             &make_down_event_for_id(finger, Offset::ZERO, PointerKind::Touch).expect("down"),
-            |_| {
-                let mut result = HitTestResult::new();
-                result.add(hit_entry(target));
-                result
+            {
+                let down_target = target.clone();
+                move |_| {
+                    let mut result = HitTestResult::new();
+                    result.add(hit_entry(down_target));
+                    result
+                }
             },
         );
         handle.unregister_pointer(target).expect("unregister");
@@ -2728,7 +2903,7 @@ fn refusal_saturation_preserves_admitted_contacts_and_resets_with_lifecycle() {
             .expect("target");
         let path = || {
             let mut result = HitTestResult::new();
-            result.add(hit_entry(target));
+            result.add(hit_entry(target.clone()));
             result
         };
         let send = |event: PointerEvent| {
@@ -3077,9 +3252,10 @@ fn assert_signal_owner_batch(device_removal: bool, native: bool) {
                 unreachable!()
             };
             press.pointer = press.pointer.with_device(device);
-            binding.handle_pointer_event(&PointerEvent::Down(press), |_| {
+            let down_observer = observer.clone();
+            binding.handle_pointer_event(&PointerEvent::Down(press), move |_| {
                 let mut path = HitTestResult::new();
-                path.add(hit_entry(observer));
+                path.add(hit_entry(down_observer));
                 path
             });
         }
@@ -3272,7 +3448,7 @@ fn assert_signal_claim_retirement(competing: bool, native: bool) {
     let binding = GestureBinding::new();
     let selected_calls = Rc::new(Cell::new(0));
     let other_calls = Rc::new(Cell::new(0));
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     enum Target {
         Wheel(flui_interaction::pointer::ScrollTarget),
         Native(flui_interaction::pointer::PanZoomTarget),
@@ -3282,7 +3458,7 @@ fn assert_signal_claim_retirement(competing: bool, native: bool) {
         Target::Native(target) => HitTestEntry::new(RenderId::new(id)).pan_zoom_target(target),
     };
     lane.enter(|| {
-        let slot = Rc::new(Cell::new(None));
+        let slot = Rc::new(std::cell::RefCell::new(None));
         let own_slot = Rc::clone(&slot);
         let own_handle = handle.clone();
         let calls = Rc::clone(&selected_calls);
@@ -3290,7 +3466,8 @@ fn assert_signal_claim_retirement(competing: bool, native: bool) {
         let claim = move || {
             let _ = &capture;
             calls.set(calls.get() + 1);
-            match own_slot.get().expect("published target") {
+            let target = own_slot.borrow().clone().expect("published target");
+            match target {
                 Target::Wheel(target) => own_handle.unregister_scroll(target),
                 Target::Native(target) => own_handle.unregister_pan_zoom(target),
             }
@@ -3310,7 +3487,7 @@ fn assert_signal_claim_retirement(competing: bool, native: bool) {
                     .expect("selected target"),
             )
         };
-        slot.set(Some(selected));
+        *slot.borrow_mut() = Some(selected.clone());
         let observer = handle
             .register_pointer(move |_| {
                 assert!(!competing, "scroll observer first failure");
@@ -4432,8 +4609,9 @@ fn native_staged_generation_survives_geometry_and_reentry() {
                     } else { EventPropagation::Continue }
                 }).expect("staged target");
                 let mut start_path = HitTestResult::new();
-                start_path.add(HitTestEntry::new(RenderId::new(1)).pan_zoom_target(leaf));
-                start_path.add(HitTestEntry::new(RenderId::new(2)).pan_zoom_target(ancestor));
+                start_path.add(HitTestEntry::new(RenderId::new(1)).pan_zoom_target(leaf.clone()));
+                start_path
+                    .add(HitTestEntry::new(RenderId::new(2)).pan_zoom_target(ancestor.clone()));
                 let mut only_leaf = HitTestResult::new();
                 only_leaf.add(HitTestEntry::new(RenderId::new(1)).pan_zoom_target(leaf));
                 let mut only_ancestor = HitTestResult::new();
@@ -4540,7 +4718,7 @@ fn assert_signal_lease(case: ScrollLeaseCase, native: bool) {
     let fresh_calls = Rc::new(Cell::new(0));
     let observed = Rc::new(Cell::new(0));
     let failing = Rc::new(Cell::new(false));
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     enum Target {
         Wheel(flui_interaction::pointer::ScrollTarget),
         Native(flui_interaction::pointer::PanZoomTarget),
@@ -4622,7 +4800,7 @@ fn assert_signal_lease(case: ScrollLeaseCase, native: bool) {
             )
         };
         let mut selected_path = HitTestResult::new();
-        selected_path.add(entry(1, selected));
+        selected_path.add(entry(1, selected.clone()));
         binding.handle_pointer_event(&packet(ScrollPhase::Began), |_| selected_path.clone());
         match case {
             ScrollLeaseCase::Failure | ScrollLeaseCase::Competing => {
@@ -4769,14 +4947,22 @@ fn captured_pinch_first_failure_survives_claim_failure() {
 }
 
 assert_not_impl_any!(InteractionLane: Send, Sync);
-// Hit-test metadata is owner-local, so the entries and paths that carry it are too.
+// Hit-test metadata and lane tickets are owner-local, so the entries and paths that carry them are too.
 assert_not_impl_any!(HitMetadata: Send, Sync);
 assert_not_impl_any!(HitTestEntry: Send, Sync);
 assert_not_impl_any!(flui_interaction::pointer::HitTestResult: Send, Sync);
-assert_impl_all!(InteractionDispatchHandle: Clone, Send, Sync);
-assert_impl_all!(PointerTarget: Copy, Send, Sync);
-assert_impl_all!(MouseRegionTarget: Copy, Send, Sync);
-assert_impl_all!(ResolvedRouteToken: Copy, Send, Sync);
+assert_impl_all!(InteractionDispatchHandle: Clone);
+// Every capability and ticket that resolves a lane holds it by `Weak`: none of
+// them can leave the owner thread, so no thread-local or run-time thread check
+// stands behind them.
+assert_not_impl_any!(InteractionDispatchHandle: Send, Sync);
+assert_not_impl_any!(flui_interaction::pointer::PressProbe: Send, Sync);
+assert_impl_all!(PointerTarget: Clone);
+assert_not_impl_any!(PointerTarget: Send, Sync);
+assert_impl_all!(MouseRegionTarget: Clone);
+assert_not_impl_any!(MouseRegionTarget: Send, Sync);
+assert_impl_all!(ResolvedRouteToken: Clone);
+assert_not_impl_any!(ResolvedRouteToken: Send, Sync);
 
 // Lane capability matrix: least-privilege handle and ui_runtime recreation.
 #[test]
@@ -4787,8 +4973,8 @@ fn lane_capability_matrix() {
             super::lane_retirement::activation_restores_exact_owner,
         ),
         (
-            "lane_mints_a_send_safe_least_privilege_handle",
-            lane_mints_a_send_safe_least_privilege_handle,
+            "lane_mints_an_owner_local_least_privilege_handle",
+            lane_mints_an_owner_local_least_privilege_handle,
         ),
         (
             "ui_runtime_recreation_rejects_every_old_capability",
@@ -4803,7 +4989,7 @@ fn lane_capability_matrix() {
     }
 }
 
-fn lane_mints_a_send_safe_least_privilege_handle() {
+fn lane_mints_an_owner_local_least_privilege_handle() {
     let lane = InteractionLane::try_new().expect("lane identity should be available");
     let handle = lane.dispatch_handle();
     assert_eq!(format!("{handle:?}"), "InteractionDispatchHandle { .. }");
@@ -4815,7 +5001,7 @@ fn ui_runtime_recreation_rejects_every_old_capability() {
     let (old_target, old_route) = old_lane.enter(|| {
         let target = old_handle.register_pointer(|_| {}).expect("old target");
         let route = old_handle
-            .resolve_pointer_route(&[hit_entry(target)])
+            .resolve_pointer_route(&[hit_entry(target.clone())])
             .expect("old route")
             .token();
         (target, route)
@@ -5298,7 +5484,7 @@ fn assert_saved_route_entry_retirement() {
                     let _keep_capture_alive = &capture;
                 })
                 .expect("target");
-            result.add(hit_entry(target));
+            result.add(hit_entry(target.clone()));
             targets.push(target);
         }
         let token = handle
@@ -5323,13 +5509,13 @@ fn assert_saved_route_entry_retirement() {
             .register_pointer(move |_| counter.set(counter.get() + 1))
             .expect("next target");
         let token = handle
-            .resolve_pointer_route(&[hit_entry(next)])
+            .resolve_pointer_route(&[hit_entry(next.clone())])
             .expect("next route")
             .token();
         let event = make_down_event(Offset::ZERO, PointerKind::Touch).expect("finite input");
         assert!(
             handle
-                .invoke_pointer_route(token, &event)
+                .invoke_pointer_route(token.clone(), &event)
                 .expect("dispatch")
                 .held()
                 .is_none()
@@ -6515,22 +6701,22 @@ fn scoped_handle_cannot_mutate_a_sibling_owners_targets() {
             .register_mouse_region(MouseRegionCallbacks::default())
             .expect("mouse region");
         assert_eq!(
-            sibling.replace_pointer(pointer, |_| {}),
+            sibling.replace_pointer(pointer.clone(), |_| {}),
             Err(InteractionDispatchError::TargetGone)
         );
         assert_eq!(
-            sibling.unregister_pointer(pointer),
+            sibling.unregister_pointer(pointer.clone()),
             Err(InteractionDispatchError::TargetGone)
         );
         assert_eq!(
-            sibling.unregister_scroll(scroll),
+            sibling.unregister_scroll(scroll.clone()),
             Err(InteractionDispatchError::TargetGone)
         );
         assert!(
-            sibling.detach_mouse_region(region).is_err(),
+            sibling.detach_mouse_region(region.clone()).is_err(),
             "a sibling cannot detach the region"
         );
-        assert_eq!(owner.replace_pointer(pointer, |_| {}), Ok(()));
+        assert_eq!(owner.replace_pointer(pointer.clone(), |_| {}), Ok(()));
         assert_eq!(owner.unregister_pointer(pointer), Ok(()));
         assert_eq!(owner.unregister_scroll(scroll), Ok(()));
         assert!(owner.detach_mouse_region(region).is_ok());

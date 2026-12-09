@@ -708,9 +708,7 @@ impl Semantics {
     /// There is no separate expand or collapse handler to attach without a
     /// state:
     ///
-    /// ```compile_fail
-    /// let _ = flui_widgets::Semantics::new().on_expand(|_ctx| {});
-    /// ```
+    /// `tests/ui/semantics_has_no_bare_expand_handler.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     ///
     /// Register the expanded state and both transition handlers together:
     ///
@@ -1160,7 +1158,7 @@ impl Semantics {
     /// The handler that tells `target`'s table where the assistive
     /// technology's cursor is.
     fn assistive_focus_route(target: LocalPayloadTarget) -> flui_semantics::AssistiveFocusHandler {
-        Rc::new(move |within| deliver_assistive_focus(target, within))
+        Rc::new(move |within| deliver_assistive_focus(target.clone(), within))
     }
 
     /// Register this build's action table in the owner lane and mint the
@@ -1170,7 +1168,9 @@ impl Semantics {
         let cell = self.action_cell(ctx)?;
         match ctx.register_local_payload(cell) {
             Ok(target) => {
-                let handler: SemanticsActionHandler = Rc::new(move |call| deliver(target, call));
+                let deliver_target = target.clone();
+                let handler: SemanticsActionHandler =
+                    Rc::new(move |call| deliver(deliver_target.clone(), call));
                 let route = SemanticsActionRoute::new(target, handler);
                 Some(self.with_assistive_focus_route(route))
             }

@@ -1,10 +1,9 @@
 //! The seats' text inputs as the dispatch reaches them: what a seat's text
 //! input reported reaches its window in order with the seat's going.
 
-use parking_lot::Mutex;
+use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
-use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::rc::{Rc, Weak};
 
 use flui_platform::WindowId;
 use flui_platform::text::store::{TextStore, TextStoreHost};
@@ -21,17 +20,17 @@ use crate::owner::linux::wayland::{
 
 /// The seats' queue as the dispatch fills it.
 #[derive(Default)]
-struct Queued(Mutex<Vec<TextWire>>);
+struct Queued(RefCell<Vec<TextWire>>);
 
 impl Queued {
     fn take(&self) -> Vec<TextWire> {
-        std::mem::take(&mut *self.0.lock())
+        std::mem::take(&mut *self.0.borrow_mut())
     }
 }
 
 impl TextRecorder for Queued {
     fn record_text(&self, wire: TextWire) {
-        self.0.lock().push(wire);
+        self.0.borrow_mut().push(wire);
     }
 }
 
@@ -45,18 +44,16 @@ fn a_seat_gone_in_a_dispatch_keeps_what_its_input_method_sent_first() {
         let connection = Connection::from_socket(socket).expect("a connection over the socket");
         let backend = connection.backend().downgrade();
         let queue = connection.new_event_queue::<WaylandState>();
-        let queued = Arc::new(Queued::default());
+        let queued = Rc::new(Queued::default());
         let recorder: Weak<dyn TextRecorder> =
-            Arc::downgrade(&(Arc::clone(&queued) as Arc<dyn TextRecorder>));
+            Rc::downgrade(&(Rc::clone(&queued) as Rc<dyn TextRecorder>));
         let seat = WlSeat::inert(backend.clone());
         let surface = WlSurface::inert(backend.clone());
 
         let texts = SeatTexts::new();
-        texts.objects.with(|objects| {
-            objects.manager = Some((7, ZwpTextInputManagerV3::inert(backend.clone())));
-        });
+        texts.objects.borrow_mut().manager = Some((7, ZwpTextInputManagerV3::inert(backend)));
         texts.seat_added(&seat, &queue.handle(), &recorder);
-        let text = Arc::new(WindowText::new());
+        let text = Rc::new(WindowText::new());
         let store = InMemoryTextStore::new("");
         text.client()
             .expect("the window's client on its thread")
@@ -64,15 +61,13 @@ fn a_seat_gone_in_a_dispatch_keeps_what_its_input_method_sent_first() {
         texts.attach(
             WindowId::try_from_raw(1).expect("a nonzero window id"),
             &surface,
-            &(Arc::clone(&text) as Arc<dyn SeatWindowText>),
+            &(Rc::clone(&text) as Rc<dyn SeatWindowText>),
         );
-        let (input, wire) = texts
-            .objects
-            .with(|objects| {
-                let held = &objects.inputs[0];
-                (held.wire.object.id(), Rc::clone(&held.wire))
-            })
-            .expect("the seat's text input");
+        let (input, wire) = {
+            let objects = texts.objects.borrow();
+            let held = &objects.inputs[0];
+            (held.wire.object.id(), Rc::clone(&held.wire))
+        };
         texts.deliver(TextWire {
             input: input.clone(),
             event: TextEvent::Enter(surface),
@@ -103,8 +98,8 @@ fn a_seat_gone_in_a_dispatch_keeps_what_its_input_method_sent_first() {
             "manager_removed={manager_removed}: the commit reached the field"
         );
         assert_eq!(
-            texts.objects.with(|objects| objects.inputs.len()),
-            Some(0),
+            texts.objects.borrow().inputs.len(),
+            0,
             "manager_removed={manager_removed}: the text input is gone once delivered"
         );
     }

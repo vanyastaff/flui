@@ -101,5 +101,13 @@ mod asset_key;
 #[path = "assets.rs"]
 mod assets;
 
+// `MemoryStorage` is a testing item, compiled only with the feature.
+#[cfg(feature = "testing")]
+#[path = "memory_storage.rs"]
+mod memory_storage;
+
 #[path = "target_platform.rs"]
 mod target_platform;
+
+#[path = "area_imports.rs"]
+mod area_imports;

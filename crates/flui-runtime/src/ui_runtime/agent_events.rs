@@ -17,13 +17,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_foundation::PresentationId;
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_protocol::{
     events::Event, events::EventFilter, events::EventKind, events::FrameEvent, events::GapEvent,
     events::SemanticsEvent, events::WindowEvent, tree::WindowId,
 };
 use flui_view::__runtime::{EventSource, Reply, WakeSlot};
 use flui_view::dev_agent::AgentEvents;
-use parking_lot::{Condvar, Mutex};
 
 use super::agent::{AgentError, ReplySender, send_reply};
 use super::{DrainReport, UiRuntime};
@@ -50,8 +50,8 @@ struct QueueState {
 /// the only one left once the stream is dropped, which is how a dropped subscription is seen.
 #[derive(Default)]
 struct Queue {
-    state: Mutex<QueueState>,
-    arrived: Condvar,
+    state: CrossThreadMutex<QueueState>,
+    arrived: CrossThreadCondvar,
     /// The reader's waker, woken by the hub's caller once the hub is let go.
     wake: WakeSlot,
 }
@@ -75,13 +75,13 @@ impl Queue {
                 // The gap took the last place: this event is missed too, and the next gap says so.
                 state.missed = 1;
                 drop(state);
-                self.arrived.notify_one();
+                self.arrived.notify_all();
                 return true;
             }
         }
         state.events.push_back(event);
         drop(state);
-        self.arrived.notify_one();
+        self.arrived.notify_all();
         true
     }
 
@@ -106,6 +106,32 @@ impl Queue {
 fn wake_readers(queues: Vec<Arc<Queue>>) {
     for queue in queues {
         queue.wake.wake();
+    }
+}
+
+/// The readers a publish queued an event for, whose wakers have not run yet, and the
+/// subscriptions it found dropped, not destroyed yet: a waker and its destructor are a reader's
+/// code, run once the hub is let go. Each waker runs contained ([`WakeSlot::wake`]) and each
+/// retired subscription is destroyed contained, so neither unwinds into the caller.
+#[must_use = "a reader whose waker never runs sees the event only at its next poll"]
+pub(crate) struct ReaderWakes {
+    woken: Vec<Arc<Queue>>,
+    retired: Vec<Subscriber>,
+}
+
+impl ReaderWakes {
+    /// Runs the readers' wakers, then destroys the retired subscriptions.
+    pub(crate) fn wake(self) {
+        wake_readers(self.woken);
+        retire(self.retired);
+    }
+}
+
+/// Destroys subscriptions the hub let go, each contained: the last copy of a queue holds its
+/// reader's waker, whose destructor is the reader's code. Call it with the hub released.
+fn retire(subscribers: Vec<Subscriber>) {
+    for subscriber in subscribers {
+        flui_foundation::panic::drop_contained(subscriber);
     }
 }
 
@@ -136,16 +162,13 @@ impl EventStream {
             }
             match deadline {
                 Some(deadline) => {
-                    if self
-                        .queue
-                        .arrived
-                        .wait_until(&mut state, deadline)
-                        .timed_out()
-                    {
+                    if self.queue.arrived.wait_until(&mut state, deadline) == WaitEnd::TimedOut {
                         return state.events.pop_front();
                     }
                 }
-                None => self.queue.arrived.wait(&mut state),
+                None => {
+                    self.queue.arrived.wait(&mut state);
+                }
             }
         }
     }
@@ -211,10 +234,14 @@ pub(crate) struct EventHub {
 }
 
 impl EventHub {
-    /// Forgets the subscribers whose stream was dropped.
-    fn prune(&mut self) {
+    /// Forgets the subscribers whose stream was dropped and hands them back: the last copy of
+    /// a queue holds its reader's waker, whose destructor is the reader's code, so the caller
+    /// destroys them once the hub is let go.
+    #[must_use]
+    fn prune(&mut self) -> Vec<Subscriber> {
         self.subscribers
-            .retain(|subscriber| Arc::strong_count(&subscriber.queue) > 1);
+            .extract_if(.., |subscriber| Arc::strong_count(&subscriber.queue) <= 1)
+            .collect::<Vec<Subscriber>>()
     }
 
     fn subscribe(
@@ -227,7 +254,6 @@ impl EventHub {
                 reason: "a subscription names at least one event",
             });
         }
-        self.prune();
         if self.subscribers.len() >= MAX_SUBSCRIPTIONS {
             return Err(AgentError::TooManySubscriptions);
         }
@@ -240,18 +266,17 @@ impl EventHub {
         Ok(EventStream { queue })
     }
 
-    /// Queues `event` for the streams that select it; the queues whose readers are to be
-    /// woken, once the hub is let go.
-    #[must_use]
-    fn publish(&mut self, window: WindowId, event: &Event) -> Vec<Arc<Queue>> {
-        self.prune();
+    /// Queues `event` for the streams that select it; the readers to wake and the dropped
+    /// subscriptions to destroy, once the hub is let go.
+    fn publish(&mut self, window: WindowId, event: &Event) -> ReaderWakes {
+        let retired = self.prune();
         let mut woken = Vec::new();
         for subscriber in &self.subscribers {
             if subscriber.selects(window, event) && subscriber.queue.push(event.clone()) {
                 woken.push(Arc::clone(&subscriber.queue));
             }
         }
-        woken
+        ReaderWakes { woken, retired }
     }
 
     /// Ends every stream; `last` goes to the ones that select it, past their bound. The
@@ -276,14 +301,18 @@ impl PresentationState {
 
     /// Emits `event` to the window's subscribers and notes it for the waits parked on it.
     pub(crate) fn emit_agent_event(&self, event: Event) {
+        self.publish_agent_event(&event).wake();
+    }
+
+    /// Queues `event` for the window's subscribers and notes it for the waits parked on it,
+    /// leaving the readers' wakers to the caller: a sampling report's readers are woken as the
+    /// report is delivered, after the pass and the owner checkout.
+    pub(crate) fn publish_agent_event(&self, event: &Event) -> ReaderWakes {
         for wait in self.agent_waits.borrow_mut().iter_mut() {
             wait.note_event(event.kind());
         }
-        let woken = self
-            .agent_events
-            .borrow_mut()
-            .publish(self.agent_window(), &event);
-        wake_readers(woken);
+        let window = self.agent_window();
+        self.agent_events.borrow_mut().publish(window, event)
     }
 
     /// A window vend starts semantics collection: with no subscriber listening, the hub counts
@@ -294,12 +323,16 @@ impl PresentationState {
     pub(crate) fn begin_agent_events(&self) {
         let frames = (self.frames_rendered(), self.frames_dropped());
         let revision = self.published_revision();
-        let mut hub = self.agent_events.borrow_mut();
-        hub.prune();
-        if hub.subscribers.is_empty() {
-            hub.frames = frames;
-            hub.revision = revision;
-        }
+        let retired = {
+            let mut hub = self.agent_events.borrow_mut();
+            let retired = hub.prune();
+            if hub.subscribers.is_empty() {
+                hub.frames = frames;
+                hub.revision = revision;
+            }
+            retired
+        };
+        retire(retired);
     }
 
     /// The tree revision the semantics owner last published; revision 0 is an owner that has
@@ -317,7 +350,8 @@ impl PresentationState {
     /// and the tree revision when it changed.
     pub(crate) fn publish_frame_events(&self) {
         // A dropped stream stops holding the window collecting semantics from here.
-        self.agent_events.borrow_mut().prune();
+        let retired = self.agent_events.borrow_mut().prune();
+        retire(retired);
         let window = self.agent_window();
         let (rendered, dropped) = (self.frames_rendered(), self.frames_dropped());
         let (seen_rendered, seen_dropped) = {
@@ -391,6 +425,9 @@ impl UiRuntime {
             .any(|filter| filter.kind == EventKind::Semantics)
             .then(|| state.semantics_host().ensure_semantics());
         let wants_tree = semantics.is_some();
+        // Dropped streams free their slots before the bound is checked.
+        let retired = state.agent_events.borrow_mut().prune();
+        retire(retired);
         let result = state
             .agent_events
             .borrow_mut()

@@ -41,7 +41,7 @@ impl<'a> TextMeasurement<'a> {
         }
         let sizing = self.effective_sizing(painter);
         let fonts = TextPainter::font_key(self.context);
-        if let Some(cache) = painter.layout_cache.as_ref()
+        if let Some(cache) = painter.layout_cache.current()
             && cache.fonts.matches(&fonts)
             && cache.sizing.matches(&sizing)
             && (cache.min_width == min_width || (cache.min_width - min_width).abs() < f64::EPSILON)
@@ -72,7 +72,7 @@ impl<'a> TextMeasurement<'a> {
         self.context.note_lent();
         let sizing = self.effective_sizing(painter);
         let fonts = TextPainter::font_key(self.context);
-        if let Some(cache) = painter.layout_cache.as_ref()
+        if let Some(cache) = painter.layout_cache.current()
             && cache.fonts.matches(&fonts)
             && cache.sizing.matches(&sizing)
         {

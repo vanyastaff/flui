@@ -6,11 +6,11 @@ use super::*;
 /// A concrete headless recorder and the same value viewed through the
 /// platform capability supplied to the presentation.
 fn headless_text_input() -> (
-    Arc<flui_native::testing::FakeTextInput>,
-    Arc<dyn flui_platform::PlatformTextInput>,
+    Rc<flui_native::testing::FakeTextInput>,
+    Rc<dyn flui_platform::PlatformTextInput>,
 ) {
-    let fake = Arc::new(flui_native::testing::FakeTextInput::new());
-    let capability: Arc<dyn flui_platform::PlatformTextInput> = fake.clone();
+    let fake = Rc::new(flui_native::testing::FakeTextInput::new());
+    let capability: Rc<dyn flui_platform::PlatformTextInput> = fake.clone();
     (fake, capability)
 }
 
@@ -453,4 +453,133 @@ pub(crate) fn a_press_outside_the_field_commits_the_composition_before_its_handl
         [("abcとうきょう".to_owned(), false)],
         "the press's handler sees the committed text"
     );
+}
+
+/// A payload that logs its name when it is destroyed.
+struct NamedPayload(
+    &'static str,
+    Arc<flui_foundation::sync::CrossThreadMutex<Vec<&'static str>>>,
+);
+
+impl Drop for NamedPayload {
+    fn drop(&mut self) {
+        self.1.lock().push(self.0);
+    }
+}
+
+/// A pump whose owed anchor fails and whose frame then fails too resumes the anchor's failure,
+/// which came first, and destroys the frame's once; the next pump pays the debt.
+pub(crate) fn a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_failure() {
+    let (mut ui_runtime, store, _phases) = unwound_frame_with_a_queued_grant();
+    ui_runtime.mark_rendered();
+    let blocked = TextCommitsHeld::shut(&ui_runtime);
+    assert_eq!(
+        store.request_lock(
+            LockGrant::read_write(|_| {
+                std::panic::panic_any("the anchor failure");
+            }),
+            LockTiming::Async,
+        ),
+        Ok(LockOutcome::Deferred)
+    );
+    drop(blocked);
+    let destroyed: Arc<flui_foundation::sync::CrossThreadMutex<Vec<&'static str>>> = Arc::default();
+    let log = Arc::clone(&destroyed);
+    ui_runtime
+        .scheduler()
+        .add_post_frame_callback(Box::new(move |_| {
+            std::panic::panic_any(NamedPayload("frame failure", log));
+        }));
+
+    let reported = catch_unwind(AssertUnwindSafe(|| {
+        ui_runtime.pump(
+            &mut flui_foundation::ManualClock::new(),
+            &mut ScriptedSink::always_presents(),
+        )
+    }))
+    .expect_err("both failures leave the pump");
+
+    assert_eq!(
+        reported.downcast_ref::<&str>(),
+        Some(&"the anchor failure"),
+        "the anchor's failure came first"
+    );
+    drop(reported);
+    assert_eq!(
+        *destroyed.lock(),
+        ["frame failure"],
+        "the frame's failure is destroyed, not resumed"
+    );
+    let _ = ui_runtime.pump(
+        &mut flui_foundation::ManualClock::new(),
+        &mut ScriptedSink::always_presents(),
+    );
+    assert!(!ui_runtime.owes_anchor(), "a later pump pays the debt");
+}
+
+/// A press on an embedded surface that the composition's commit releases is
+/// refused after the commit: the surface shows nothing by then, so the press
+/// opens no contact.
+pub(crate) fn a_press_on_a_surface_the_composition_commit_releases_is_refused() {
+    let (_fake, text_input) = headless_text_input();
+    let ui_runtime = Rc::new(UiRuntime::for_test_with_text_input(Some(text_input)));
+    let id = ui_runtime.presentation_id();
+    let (store, client) = in_memory_client("abc");
+    let _token = ui_runtime
+        .text_input_handle()
+        .attach(client)
+        .expect("headless presentation supports text input");
+    ui_runtime
+        .attach_root_widget(&SizedBox::new(40.0, 40.0))
+        .expect("root attaches");
+    ui_runtime.synchronize_window_snapshot(
+        id,
+        flui_platform::WindowExecutionState::Running,
+        true,
+        true,
+    );
+    ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
+    let root = ui_runtime
+        .widgets()
+        .pipeline_owner()
+        .and_then(|owner| owner.with(flui_rendering::pipeline::PipelineOwner::root_id))
+        .expect("a mounted tree");
+    let surface = ui_runtime
+        .embed_surface(id, root)
+        .expect("the presentation mints a surface");
+    let flui_interaction::ids::InputSurface::Embedded(embedded) = surface else {
+        panic!("embed_surface mints an embedded surface");
+    };
+    let released = Rc::new(std::cell::Cell::new(false));
+    let (owner, done) = (Rc::clone(&ui_runtime), Rc::clone(&released));
+    store.set_owner_listener(Some(Rc::new(move || {
+        if !done.replace(true) {
+            owner
+                .release_surface(id, embedded)
+                .expect("the surface is bound");
+        }
+    })));
+    ui_runtime.enter(|ui_runtime| {
+        ui_runtime.handle_input_addressed(
+            id,
+            PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+                text: "とうきょう".into(),
+                cursor: None,
+            }),
+        );
+    });
+    assert!(store.composition().is_some(), "the field composes");
+    released.set(false);
+
+    let down = flui_interaction::events::make_down_event(
+        flui_foundation::geometry::Offset::new(4.0, 6.0),
+        flui_interaction::events::PointerKind::Mouse,
+    )
+    .expect("finite test position");
+    ui_runtime.enter(|ui_runtime| {
+        ui_runtime.handle_input_on(id, surface, PlatformInput::Pointer(down));
+    });
+    assert!(released.get(), "the commit released the surface");
+    let presentation = ui_runtime.presentations.get(id).expect("installed");
+    assert_eq!(presentation.gestures().active_pointer_count(), 0);
 }

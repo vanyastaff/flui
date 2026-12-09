@@ -6,9 +6,9 @@
 //! the semantics visit and the reported clip all read it.
 //!
 //! The overflow boxes (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
-//! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-//! `RenderAnimatedInset`) are each built by an [`OverflowBox`] over the same
-//! content: a 200×200
+//! `RenderGrid`, `RenderFittedBox`, `RenderAnimatedSize`,
+//! `RenderConstraintsTransformBox`, `RenderAnimatedInset`) are each built by an
+//! [`OverflowBox`] over the same content: a 200×200
 //! unclipped stack holding `target`, which lies partly outside the 100×100
 //! box, and `wholly`, which lies wholly outside it. Each child is a labelled
 //! semantics container over a system-gesture-exclusion input region over a
@@ -17,7 +17,8 @@
 //! of an unscrolled viewport, so the box's coordinates are the root's.
 //!
 //! The lazy slivers (`RenderSliverList`, `RenderSliverVariedExtentList`,
-//! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`) are
+//! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`,
+//! `RenderTreeSliver`) are
 //! each a [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport
 //! whose item at index 0 is such a child. The resizing header
 //! (`RenderSliverResizingHeader`) is a [`ResizingHeaderKeeper`] whose one
@@ -44,12 +45,12 @@ use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
     HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
-    RenderFirstThatFits, RenderFittedBox, RenderIgnorePointer, RenderIndexedStack,
+    RenderFirstThatFits, RenderFittedBox, RenderGrid, RenderIgnorePointer, RenderIndexedStack,
     RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
     RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
     RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderSliverVariedExtentList, RenderStack, RenderViewport, RenderWrap, SizeMotion,
-    SizeMotionHandle,
+    RenderSliverVariedExtentList, RenderStack, RenderTreeSliver, RenderViewport, RenderWrap,
+    SizeMotion, SizeMotionHandle, TrackSize, TreeIndentation,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
@@ -74,7 +75,7 @@ use flui_semantics::{SemanticsAction, SemanticsConfiguration};
 
 use super::{
     LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
-    varied_extent, viewport_with_scroll,
+    tree_sliver, varied_extent, viewport_with_scroll,
 };
 
 // ============================================================================
@@ -355,6 +356,19 @@ fn animated_inset_filled(clip: Clip, child: TreeNode) -> TreeNode {
     animated_inset_at(RelativeRect::from_ltrb(0.0, 0.0, 0.0, 0.0), clip, child)
 }
 
+/// A grid of one flex column and one content row over `child`: the column is the box's width,
+/// and the row is as tall as the child at that width, which the box cannot shrink.
+fn grid(clip: Clip, child: TreeNode) -> TreeNode {
+    tight_box(
+        box_node(
+            RenderGrid::new()
+                .with_columns(vec![TrackSize::Flex(1.0)])
+                .with_clip_behavior(clip),
+        )
+        .child(child),
+    )
+}
+
 const STACK: OverflowBox = overflow_box!("stack", RenderStack, stack, remove_the_child);
 const INDEXED_STACK: OverflowBox = overflow_box!(
     "indexed_stack",
@@ -363,6 +377,7 @@ const INDEXED_STACK: OverflowBox = overflow_box!(
     hide_the_index
 );
 const WRAP: OverflowBox = overflow_box!("wrap", RenderWrap, wrap, remove_the_child);
+const GRID: OverflowBox = overflow_box!("grid", RenderGrid, grid, remove_the_child);
 /// Not among [`OVERFLOW_BOXES`]: it runs the shared row, and the other rows
 /// of the overflow boxes are the plain wrap's.
 const WRAP_THAT_STOPS: OverflowBox = overflow_box!(
@@ -395,10 +410,11 @@ const ANIMATED_INSET: OverflowBox = overflow_box!(
 );
 
 /// The overflow boxes.
-const OVERFLOW_BOXES: [OverflowBox; 7] = [
+const OVERFLOW_BOXES: [OverflowBox; 8] = [
     STACK,
     INDEXED_STACK,
     WRAP,
+    GRID,
     FITTED_BOX,
     ANIMATED_SIZE,
     CONSTRAINTS_TRANSFORM_BOX,
@@ -706,6 +722,12 @@ pub(super) fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
     });
 }
 
+pub(super) fn harness_grid_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderGrid>(GRID, || {
+        grid(Clip::HardEdge, content(leaf_of(TARGET)))
+    });
+}
+
 /// The wrap that stops shows `target` in its first run, and the early exit
 /// takes every child away, its indicator too.
 pub(super) fn harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints() {
@@ -936,13 +958,35 @@ const SLIVER_CAROUSEL: LazySliverKeeper = lazy_sliver!(
     true
 );
 
+/// Every row a 50 px root, as the roster answers.
+fn tree_rows(count: usize) -> TreeNode {
+    sliver_node(RenderTreeSliver::new(
+        tree_sliver::Tree::flat(count, 50.0).revision(),
+        TreeIndentation::STANDARD,
+    ))
+    .label("sliver")
+}
+
+/// The tree's rows have one source, its roster's revision, so its item count is changed by
+/// handing over a roster of that many rows.
+const TREE_SLIVER: LazySliverKeeper = LazySliverKeeper {
+    set_item_count: |run: &mut FrameRun, count: usize| {
+        let id = run.id("sliver");
+        run.update::<RenderTreeSliver>(id, |tree| {
+            let _impact = tree.set_rows(tree_sliver::Tree::flat(count, 50.0).revision());
+        });
+    },
+    ..lazy_sliver!("tree_sliver", RenderTreeSliver, tree_rows, 1, false)
+};
+
 /// The lazy slivers.
-const LAZY_SLIVERS: [LazySliverKeeper; 5] = [
+const LAZY_SLIVERS: [LazySliverKeeper; 6] = [
     SLIVER_LIST,
     VARIED_EXTENT_LIST,
     SLIVER_FIXED_EXTENT_LIST,
     SLIVER_GRID,
     SLIVER_CAROUSEL,
+    TREE_SLIVER,
 ];
 
 /// `sliver` over `items`, each seeded with the logical index of its position.
@@ -1056,6 +1100,12 @@ pub(super) fn harness_varied_extent_list_hits_and_publishes_a_child_only_where_i
         VARIED_EXTENT_LIST,
         || VARIED_EXTENT_LIST.shows(),
     );
+}
+
+pub(super) fn harness_tree_sliver_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderTreeSliver>(TREE_SLIVER, || {
+        TREE_SLIVER.shows()
+    });
 }
 
 pub(super) fn harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
@@ -1854,6 +1904,7 @@ fn keeper_of(sliver: LazySliver) -> LazySliverKeeper {
         LazySliver::Grid => SLIVER_GRID,
         LazySliver::Carousel => SLIVER_CAROUSEL,
         LazySliver::VariedExtentList => VARIED_EXTENT_LIST,
+        LazySliver::Tree => TREE_SLIVER,
     }
 }
 
@@ -2015,6 +2066,10 @@ pub(super) fn harness_sliver_list_publishes_its_pinned_child_without_painting_it
 
 pub(super) fn harness_varied_extent_list_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::VariedExtentList);
+}
+
+pub(super) fn harness_tree_sliver_publishes_its_pinned_child_without_painting_it() {
+    publishes_its_pinned_child_without_painting_it(LazySliver::Tree);
 }
 
 pub(super) fn harness_sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it() {

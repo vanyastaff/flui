@@ -116,7 +116,9 @@ impl ClipPath {
         let clipper = Rc::clone(&self.clipper);
         match render_object.path_clip_target() {
             Some(target) => {
-                if let Err(error) = ctx.replace_path_clipper(target, move |size| clipper(size)) {
+                if let Err(error) =
+                    ctx.replace_path_clipper(target.clone(), move |size| clipper(size))
+                {
                     tracing::warn!(?error, "ClipPath clipper replacement failed");
                 }
                 if identity_changed {

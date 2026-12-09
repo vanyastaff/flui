@@ -134,7 +134,7 @@ impl HeadlessHost {
     /// the runner, the headless host does not write a failed value again), or the last
     /// block a query's request held released (every window that refused
     /// carried its close out, every subscriber let go), as a runner tells its
-    /// platform (`Platform::release_session_end`).
+    /// platform (`OwnerPlatform::release_session_end`).
     #[must_use]
     pub fn session_end_releases(&self) -> usize {
         self.session_end_releases.get()

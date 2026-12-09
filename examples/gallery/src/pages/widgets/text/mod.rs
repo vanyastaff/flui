@@ -13,6 +13,7 @@ mod selection_area;
 mod selection_container;
 mod text;
 mod toolbar_items;
+mod toolbar_pages;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
 pub(super) const FAMILY: Family = Family {
@@ -32,4 +33,5 @@ const PAGES: &[&Page] = &[
     &selection_container::PAGE,
     &text::PAGE,
     &toolbar_items::PAGE,
+    &toolbar_pages::PAGE,
 ];

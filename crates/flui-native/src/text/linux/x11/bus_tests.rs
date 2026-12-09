@@ -21,11 +21,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::WindowId;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{Selection, TextStore, TextStoreHost};
 use flui_testing::text_store_kit::InMemoryTextStore;
-use parking_lot::Mutex;
 use web_time::Instant;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{self, FocusInEvent, NotifyDetail, NotifyMode};
@@ -72,7 +72,7 @@ impl Drop for PrivateBus {
 }
 
 /// What the stand-in heard, in order.
-type Heard = Arc<Mutex<Vec<String>>>;
+type Heard = Arc<CrossThreadMutex<Vec<String>>>;
 
 /// The stand-in's `org.freedesktop.IBus`: it hands out input contexts.
 struct StandInBus {
@@ -363,7 +363,7 @@ struct Rig {
     runtime: tokio::runtime::Runtime,
     ime: X11Ime,
     window: WindowRef,
-    text: Arc<WindowText>,
+    text: Rc<WindowText>,
     store: Rc<InMemoryTextStore>,
     heard: Heard,
     delivered: Delivered,
@@ -414,7 +414,7 @@ impl Rig {
             xid: 7,
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),
         };
-        let text = Arc::new(WindowText::new());
+        let text = Rc::new(WindowText::new());
         let store = InMemoryTextStore::new("");
         let delivered = Delivered::default();
         let typist = Rc::new(ForwardedKeys {
@@ -425,7 +425,7 @@ impl Rig {
         ime.window_opened(
             window,
             WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
-            Some(Arc::clone(&text) as _),
+            Some(Rc::clone(&text) as _),
             Rc::downgrade(&typist) as std::rc::Weak<dyn KeyTypist>,
         );
         text.client()

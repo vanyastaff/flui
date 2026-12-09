@@ -6,6 +6,7 @@ use flui_animation::{
     SimulationBounds, SimulationError, SimulationParameter, SpeedLimit, SpringDescription,
     Tolerance,
 };
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_painting::styling::Color;
 
 fn friction(drag: f64, position: f64, velocity: f64) -> FrictionSimulation {
@@ -323,12 +324,23 @@ fn valid_tolerances() {
     assert!(Tolerance::try_new(1e-3, SpeedLimit::AtMost(1e-3)).is_ok());
     assert!(Tolerance::try_new(0.5, SpeedLimit::Derived).is_ok());
     assert_eq!(
-        Tolerance::for_device_pixel_ratio(1.0),
+        Ok(Tolerance::for_device_pixel_ratio(DevicePixelRatio::ONE)),
         Tolerance::try_new(0.5, SpeedLimit::Derived)
     );
     assert_eq!(
-        Tolerance::for_device_pixel_ratio(4.0),
+        Ok(Tolerance::for_device_pixel_ratio(
+            DevicePixelRatio::try_new(4.0).expect("a ratio in range")
+        )),
         Tolerance::try_new(0.125, SpeedLimit::Derived)
+    );
+    // Every ratio a presentation can have gives a finite, positive distance.
+    assert_eq!(
+        Ok(Tolerance::for_device_pixel_ratio(DevicePixelRatio::MIN)),
+        Tolerance::try_new(16.0, SpeedLimit::Derived)
+    );
+    assert_eq!(
+        Ok(Tolerance::for_device_pixel_ratio(DevicePixelRatio::MAX)),
+        Tolerance::try_new(1.0 / 64.0, SpeedLimit::Derived)
     );
 }
 fn refused_tolerances() {
@@ -359,17 +371,6 @@ fn refused_tolerances() {
         }),
         "an infinite fixed limit is refused by name"
     );
-    for ratio in [f64::NAN, 0.0, -1.0, f64::INFINITY, 1e-310] {
-        match Tolerance::for_device_pixel_ratio(ratio) {
-            Err(SimulationError::OutOfRange { parameter, .. }) if ratio.is_finite() => {
-                assert_eq!(parameter, SimulationParameter::DevicePixelRatio);
-            }
-            Err(SimulationError::NonFinite { parameter }) if !ratio.is_finite() => {
-                assert_eq!(parameter, SimulationParameter::DevicePixelRatio);
-            }
-            other => panic!("ratio {ratio} must be refused, got {other:?}"),
-        }
-    }
 }
 fn device_pixel_ratio_scales_the_rest() {
     // 8000 px/s at drag 0.135 leaves half a device pixel at 4.4874 s (dpr 1)
@@ -379,7 +380,9 @@ fn device_pixel_ratio_scales_the_rest() {
             0.135,
             0.0,
             8000.0,
-            Tolerance::for_device_pixel_ratio(dpr).expect("ratio"),
+            Tolerance::for_device_pixel_ratio(
+                DevicePixelRatio::try_new(dpr).expect("a ratio in range"),
+            ),
         )
         .expect("friction")
     };

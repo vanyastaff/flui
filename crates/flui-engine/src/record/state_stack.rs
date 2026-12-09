@@ -12,6 +12,8 @@
 
 use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
 
+use crate::pixel_space::RootRect;
+
 /// GPU draw state and complete snapshots for nested save/restore scopes.
 ///
 /// `FramePainter` holds one `GpuStateStack` and delegates all
@@ -158,7 +160,7 @@ impl GpuStateStack {
         shape: crate::record::clip_geometry::ValidatedClip,
         op: crate::record::clip_chain::ClipOp,
         hard: bool,
-        budget: &std::sync::Arc<crate::record::budget::RecordingBudget>,
+        budget: &mut crate::record::budget::RecordingBudget,
     ) -> Result<(), crate::record::command_ir::RecordError> {
         self.clip_opened = true;
         let affine = crate::record::clip_geometry::ValidatedAffine::try_new(self.current_transform)
@@ -183,6 +185,10 @@ impl GpuStateStack {
 
     pub(crate) fn clear_clip_pool(&mut self) {
         self.clip_pool.clear();
+    }
+
+    pub(crate) fn clip_pool_mut(&mut self) -> &mut crate::record::clip_chain::ClipLinkPool {
+        &mut self.clip_pool
     }
 
     /// Construct a pristine stack with identity transform, no scissor, and no SDF clips.
@@ -448,8 +454,8 @@ impl GpuStateStack {
     /// nothing behind it that must keep every partly covered pixel uses
     /// [`Self::clip_rect_enclosing`].
     pub(crate) fn clip_rect(&mut self, rect: Rect<f64>, surface_size: (u32, u32)) {
-        let (x, y, width, height) = self.scissor_of(rect, surface_size);
-        self.commit_scissor(rect, (x, y, width, height), surface_size);
+        let scissor = self.scissor_of(rect, surface_size);
+        self.commit_scissor(rect, scissor, surface_size);
     }
 
     /// Set an axis-aligned scissor clip rounded OUTWARD to the pixel grid.
@@ -499,7 +505,7 @@ impl GpuStateStack {
     }
 
     /// Preserve signed device coordinates; replay clips against its attachment.
-    fn recorded_scissor(rect: Rect<f64>) -> (i64, i64, u32, u32) {
+    fn recorded_scissor(rect: Rect<f64>) -> RootRect {
         // All admitted filter frames lie within the exact f32 integer lattice
         // (2^24). Clamp BOTH edges to a wider conservative range before deriving
         // u32 extents; saturating an extent alone could erase an enclosing clip.
@@ -508,7 +514,7 @@ impl GpuStateStack {
         let y = (rect.top() as i64).clamp(-COORD_LIMIT, COORD_LIMIT);
         let right = (rect.right() as i64).clamp(-COORD_LIMIT, COORD_LIMIT);
         let bottom = (rect.bottom() as i64).clamp(-COORD_LIMIT, COORD_LIMIT);
-        (
+        RootRect::new(
             x,
             y,
             right.saturating_sub(x).clamp(0, i64::from(u32::MAX)) as u32,
@@ -581,7 +587,7 @@ impl GpuStateStack {
 
     /// The hard-edge scissor of [`Self::clip_rect`]: edges snapped under a
     /// translation plus a positive scale, the bounding box covered otherwise.
-    fn scissor_of(&self, rect: Rect<f64>, _surface_size: (u32, u32)) -> (i64, i64, u32, u32) {
+    fn scissor_of(&self, rect: Rect<f64>, _surface_size: (u32, u32)) -> RootRect {
         let device = self.device_bounds_typed(rect);
         let aligned = if self.is_translate_scale() {
             geometry::snap_device_edges(device)
@@ -597,31 +603,10 @@ impl GpuStateStack {
     }
 
     /// Intersect membership without clipping a foreground filter's input halo.
-    fn commit_scissor(
-        &mut self,
-        rect: Rect<f64>,
-        scissor: (i64, i64, u32, u32),
-        _surface_size: (u32, u32),
-    ) {
-        let (x, y, width, height) = scissor;
-        let new_scissor = if let Some((cx, cy, cw, ch)) = self.current_scissor {
-            let intersection_left = x.max(cx);
-            let intersection_top = y.max(cy);
-            let right = x
-                .saturating_add(i64::from(width))
-                .min(cx.saturating_add(i64::from(cw)));
-            let bottom = y
-                .saturating_add(i64::from(height))
-                .min(cy.saturating_add(i64::from(ch)));
-            (
-                intersection_left,
-                intersection_top,
-                right.saturating_sub(intersection_left).max(0) as u32,
-                bottom.saturating_sub(intersection_top).max(0) as u32,
-            )
-        } else {
-            scissor
-        };
+    fn commit_scissor(&mut self, rect: Rect<f64>, scissor: RootRect, _surface_size: (u32, u32)) {
+        let new_scissor = self
+            .current_scissor
+            .map_or(scissor, |current| scissor.intersection(current));
         self.current_scissor = Some(new_scissor);
         self.clip_opened = true;
         #[cfg(debug_assertions)]
@@ -876,23 +861,32 @@ mod tests {
 
         let mut identity = identity_stack();
         identity.clip_rect(Rect::from_ltrb(0.75, 0.75, 10.75, 10.75), surface);
-        assert_eq!(identity.current_scissor(), Some((1, 1, 10, 10)));
+        assert_eq!(
+            identity.current_scissor(),
+            Some(RootRect::new(1, 1, 10, 10))
+        );
 
         // Half-way edges: 0.5 and 10.5 both snap up, so the width stays 10.
         let mut half = identity_stack();
         half.clip_rect(Rect::from_ltrb(0.5, 0.5, 10.5, 10.5), surface);
-        assert_eq!(half.current_scissor(), Some((1, 1, 10, 10)));
+        assert_eq!(half.current_scissor(), Some(RootRect::new(1, 1, 10, 10)));
 
         // Under scale(2) + translate(0.1): [0.3, 5.3] → device [0.7, 10.7] → [1, 11).
         let mut scaled = identity_stack();
         scaled.translate(Offset::new(0.1, 0.1));
         scaled.scale(2.0, 2.0);
         scaled.clip_rect(Rect::from_ltrb(0.3, 0.3, 5.3, 5.3), surface);
-        assert_eq!(scaled.current_scissor(), Some((1, 1, 10, 10)));
+        assert_eq!(scaled.current_scissor(), Some(RootRect::new(1, 1, 10, 10)));
         let mut outside = identity_stack();
         outside.clip_rect(Rect::from_ltrb(-12.0, -8.0, 72.0, 80.0), surface);
-        assert_eq!(outside.current_scissor(), Some((-12, -8, 84, 88)));
+        assert_eq!(
+            outside.current_scissor(),
+            Some(RootRect::new(-12, -8, 84, 88))
+        );
         outside.clip_rect(Rect::from_ltrb(-6.0, -20.0, 70.0, 75.0), surface);
-        assert_eq!(outside.current_scissor(), Some((-6, -8, 76, 83)));
+        assert_eq!(
+            outside.current_scissor(),
+            Some(RootRect::new(-6, -8, 76, 83))
+        );
     }
 }

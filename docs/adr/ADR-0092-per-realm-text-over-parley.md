@@ -1,56 +1,39 @@
 # ADR-0092: Text shapes per UI runtime over Parley and crosses the display list as neutral shaped runs
 
-- **Superseded-by:** [ADR-0183](ADR-0183-explicit-numeric-text-sizing.md) for
-  raw query capability boundaries and fallible text-loan acquisition (§10, 3a).
-  Runtime ownership of reusable shaping resources remains in force.
-  [ADR-0270](ADR-0270-the-emoji-generic-starts-with-the-platforms-colour-face.md) for §7's
-  clause "The common list is the emoji generic": the emoji generic starts with the platform's
-  colour emoji faces.
-  [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md) for §7's
-  clause that FLUI's tables are the whole fallback order: the host's own answer comes first,
-  and the tables follow it.
-  [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md) for §4's clause
-  "with span colour and decoration as today": a run carries its colour alone, and a span's
-  shadows and background cross as ops of their own.
-  [ADR-0397](ADR-0397-an-icon-face-is-in-a-binary-only-where-a-package-or-the-application-asks-for-it.md)
-  for migration step 4a's clause that `bundled-fonts` installs Material Icons and
-  CupertinoIcons: `bundled-fonts` embeds Roboto, and each icon face has a feature of its own;
-  and for §7's clause that a host face of a family the collection does not hold is fed: no
-  host face of either icon family is fed, embedded or not.
-- **Status:** Accepted (2026-10-01)
+- **Status:** Superseded (2026-12-08)
 - **Date:** 2026-09-25
-- **Revised:** 2026-10-11 — retired font-stack records retain immutable history links; their surviving clauses are owned here. Current per-painter atlas ownership is distinguished from proposed threaded raster placement.
-- **Revised:** 2026-11-16 — the call every runner site builds its UI runtime with is named as it now is, `build_lending_ui_runtime`, which also lends the window the opened URLs held for it (ADR-0339); the font-collection rule is unchanged.
-- **Superseded-by:** ADR-0114 for §10 step 4b's direction-only line alignment; other decisions remain in force.
-- **Superseded-by:** [ADR-0122](ADR-0122-validated-glyph-image.md) for §5's
-  `GlyphImage` representation and admission only; the raster trait, font identity,
-  registry ownership and shaping decisions remain in force.
-  [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
-  for the `xtask globals` and `xtask reach` gates only (§10, Verification): the rule stands and
-  its reader confirms it.
-  [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) for §5's `swash` rasterizer
-  choice only: `FontRasterizer` draws outlines, `COLRv0`/`COLRv1`, bitmap strikes and 3-channel
-  `MSDF` directly over Parley's `skrifa` and `zeno`.
-  [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for step 6a's
-  "`parking_lot` leaves flui-painting" only: flui-painting's host face cache, off the text path, locks with
-  `parking_lot`.
-- **Revised:** 2026-09-26 (rasterization prototype; see Context); 2026-09-29 (§10 step 3
-  split into 3a and 3b; the UI runtime lends its context through a shared handle; Parley
-  measurement behind `parley-layout`; a pipeline is built with its context, and the hot-reload
-  plugin image is a UI runtime of its own for text); 2026-09-30 (§7: the host's faces come from the
-  process font system's discovery, with one family rule and one fallback order for both
-  shapers; §10 step 3c; §10 step 4 split into 4a and 4b, and 4a's face-agreement gate
-  decided: host faces first; then 4a and 4b land together, §4's blob table is per paragraph,
-  and variation interning and the subpixel bin move to the raster side); 2026-09-30 (§2 and
-  §10 step 3b: the collection-changed event is the collection's generation, read by each
-  pipeline at its next frame); 2026-09-30 (§10 step 5 rewritten to what ships: no caret
-  rollback flag, the base direction and the off-thread host scan moved to later steps, and
-  Parley's `complex-scripts` feature stays off); 2026-09-30 (§10 step 6 split into 6a, 6b and
-  6c; §7: the app's shared engine services own one fontdb scan and FLUI owns the fallback
-  lists; gates 2, 6 and 7 closed with the findings in Context); 2026-09-30 (§10 step 6b: the
-  host feed runs off the owner thread and registers one file at a time; §3, §7, gate 6 and
-  Context rewritten for it); 2026-09-30 (§10 step 6c: the editor's boundaries are ICU4X's, §6
-  accepted, and the record Accepted)
+- **Superseded-by:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
+  whole: it states the whole current rule, the clauses the ten records below replaced included.
+- **Superseded-by:** [ADR-0114](ADR-0114-paragraph-allocation-line-alignment.md) for §10 step 4b
+  only (its direction-only line alignment: lines align inside the allocated box).
+- **Superseded-by:** [ADR-0122](ADR-0122-validated-glyph-image.md) for §5 only (the representation
+  and admission of the `GlyphImage` the rasterizer returns).
+- **Superseded-by:** [ADR-0183](ADR-0183-explicit-numeric-text-sizing.md) for §10 only (the raw
+  query and text-acquisition contract: raw query hooks receive the whole query context, and a text
+  loan is fallible).
+- **Superseded-by:** [ADR-0270](ADR-0270-the-emoji-generic-starts-with-the-platforms-colour-face.md)
+  for §7 only (its clause "The common list is the emoji generic": the emoji generic starts with
+  the platform's colour emoji faces).
+- **Superseded-by:** [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md)
+  for §7 only (its clause that FLUI's tables are the whole fallback order: the host's answer comes
+  first, and the tables follow it).
+- **Superseded-by:** [ADR-0309](ADR-0309-every-text-paint-attribute-crosses-the-display-list.md)
+  for §4 only (its clause "with span colour and decoration as today": a run carries its colour
+  alone, and a span's shadows and background cross as ops of their own).
+- **Superseded-by:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
+  for §10 and Verification only (the `xtask globals` and `xtask reach` gates: the rule stands and
+  its reader confirms it).
+- **Superseded-by:** [ADR-0397](ADR-0397-an-icon-face-is-in-a-binary-only-where-a-package-or-the-application-asks-for-it.md)
+  for §10 step 4a and §7 only (step 4a's clause that `bundled-fonts` installs Material Icons and
+  CupertinoIcons: `bundled-fonts` embeds Roboto, and each icon face has a feature of its own;
+  §7's clause that a host face of a family the collection does not hold is fed: no host face of
+  either icon family is fed, embedded or not).
+- **Superseded-by:** [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for §10
+  step 6a only (its "`parking_lot` leaves flui-painting": the host face cache, off the text path,
+  locks with `parking_lot`).
+- **Superseded-by:** [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) for §5 only
+  (its `swash` rasterizer choice: `FontRasterizer` draws outlines, `COLRv0`/`COLRv1`, bitmap
+  strikes and 3-channel MSDF over `skrifa` and `zeno`).
 - **Supersedes:** [ADR-0077](https://github.com/vanyastaff/flui/blob/6af2cf426809dbf8a33bbb415e904f0bfdc847c4/docs/adr/ADR-0077-migrate-to-parley.md) (absorbed: its direction, its
   preconditions and its "If later Rejected" branch are carried here)
 - **Supersedes:** [ADR-0016](https://github.com/vanyastaff/flui/blob/6af2cf426809dbf8a33bbb415e904f0bfdc847c4/docs/adr/ADR-0016-unified-font-system-registration.md),
@@ -70,8 +53,7 @@
 
 ## Context
 
-Two things this record leaves to others: the bidi base direction (Parley 0.11.1 takes it from
-the first strong character; flui-painting mapping decision 12), and how a hot-reload plugin's
+One thing this record leaves to others: how a hot-reload plugin's
 font bytes cross its FFI boundary ([ADR-0311](ADR-0311-development-reload-is-a-hook-the-application-installs.md) §7).
 
 Text was one process-wide, locked object when this record was written (the file and line
@@ -775,9 +757,8 @@ that wires what it adds.
      this step removes, and measurement and paint have had no rollback since step 4.
    - `pub use cosmic_text::fontdb::Family` goes: once `ResolvedFont` is gone, no public
      signature names it, so FLUI needs no family type of its own to replace it.
-   - Not in this step: the bidi base direction (Parley 0.11.1 still takes it from the first
-     strong character, mapping decision 12; setting it needs a leading mark and an offset map
-     through every query, its own step), and the host scan off the owner thread (step 6,
+   - Not in this step: the bidi base direction, which `RangedBuilder::set_base_direction` sets
+     in the Parley FLUI pins, 0.13 (mapping decision 12), and the host scan off the owner thread (step 6,
      which rewrites discovery). The `system` feature question is settled: `fontique/system`
      reaches `windows`, which tier S forbids, and needs fontconfig headers on Linux, so it is
      not used.

@@ -6,6 +6,7 @@
 //! The list is written to the user's profile, so each change runs on its
 //! own apartment thread ([`ShellThreads`]). An empty list deletes it.
 
+use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,13 +14,16 @@ use std::sync::Arc;
 use flui_platform::capability::Resolver;
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
-use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0};
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
-    DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink,
+    DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, SHStrDupW,
+    ShellLink,
 };
 use windows::core::{HSTRING, Interface as _, PCWSTR, PWSTR};
 
@@ -142,12 +146,31 @@ fn code(error: &windows::core::Error) -> i32 {
     os_code(error.code())
 }
 
+/// `title` as a property store's value: a `VT_LPWSTR` whose string the COM
+/// allocator owns, so the value's own `Drop` (`PropVariantClear`, which frees
+/// a `VT_LPWSTR` with `CoTaskMemFree`) releases what it holds.
+fn title_value(title: &str) -> windows::core::Result<PROPVARIANT> {
+    let title = wide(title);
+    // SAFETY: `title` is a NUL-terminated buffer that outlives the call,
+    // which copies it into a block of the COM allocator.
+    let owned: PWSTR = unsafe { SHStrDupW(PCWSTR(title.as_ptr())) }?;
+    Ok(PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: core::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_LPWSTR,
+                Anonymous: PROPVARIANT_0_0_0 { pwszVal: owned },
+                ..Default::default()
+            }),
+        },
+    })
+}
+
 /// A shell link to `executable` for `link`.
 fn shell_link(executable: &Path, link: &TaskLink) -> windows::core::Result<IShellLinkW> {
     // SAFETY: created and used on this apartment thread only; each string
     // is a NUL-terminated buffer or `HSTRING` that outlives its call, and
-    // the title's `PROPVARIANT` points at a buffer of ours that outlives
-    // `SetValue`, which copies it, and is never cleared by COM.
+    // the title's value and its key outlive `SetValue`, which copies the
+    // value.
     unsafe {
         let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let path = wide(executable);
@@ -157,16 +180,7 @@ fn shell_link(executable: &Path, link: &TaskLink) -> windows::core::Result<IShel
             shell_link.SetDescription(&HSTRING::from(description.as_str()))?;
         }
         let store = shell_link.cast::<IPropertyStore>()?;
-        let mut title = wide(&link.title);
-        let mut value = PROPVARIANT {
-            Anonymous: PROPVARIANT_0 {
-                Anonymous: core::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
-                    vt: VT_LPWSTR,
-                    ..Default::default()
-                }),
-            },
-        };
-        (*value.Anonymous.Anonymous).Anonymous.pwszVal = PWSTR(title.as_mut_ptr());
+        let value = title_value(&link.title)?;
         let key = PKEY_Title;
         store.SetValue(&raw const key, &raw const value)?;
         store.Commit()?;
@@ -174,11 +188,62 @@ fn shell_link(executable: &Path, link: &TaskLink) -> windows::core::Result<IShel
     }
 }
 
+/// A destination-list session: opened by `begin`, closed by `commit` or
+/// `abort`.
+trait ListSession {
+    /// The tasks a session adds.
+    type Tasks;
+    fn begin(&self) -> Result<(), i32>;
+    fn add_user_tasks(&self, tasks: &Self::Tasks) -> Result<(), i32>;
+    fn commit(&self) -> Result<(), i32>;
+    fn abort(&self);
+}
+
+/// Write `tasks` in one session of `session`. A session `begin` opened and
+/// no `commit` closed is abandoned with `abort` on every exit, a panic
+/// included; the abort's own failure is not reported, the first failure is.
+fn write_session<S: ListSession>(session: &S, tasks: &S::Tasks) -> Result<(), i32> {
+    session.begin()?;
+    let open = DropGuard::new(session, S::abort);
+    session.add_user_tasks(tasks)?;
+    session.commit()?;
+    DropGuard::dismiss(open);
+    Ok(())
+}
+
+impl ListSession for ICustomDestinationList {
+    type Tasks = IObjectArray;
+
+    fn begin(&self) -> Result<(), i32> {
+        let mut slots = 0_u32;
+        // SAFETY: called on the apartment thread that created the list;
+        // `slots` outlives the call.
+        let _removed: IObjectArray =
+            unsafe { self.BeginList(&raw mut slots) }.map_err(|error| code(&error))?;
+        Ok(())
+    }
+
+    fn add_user_tasks(&self, tasks: &IObjectArray) -> Result<(), i32> {
+        // SAFETY: called on the apartment thread that created the list.
+        unsafe { self.AddUserTasks(tasks) }.map_err(|error| code(&error))
+    }
+
+    fn commit(&self) -> Result<(), i32> {
+        // SAFETY: called on the apartment thread that created the list.
+        unsafe { self.CommitList() }.map_err(|error| code(&error))
+    }
+
+    fn abort(&self) {
+        // SAFETY: called on the apartment thread that created the list.
+        let _ = unsafe { self.AbortList() };
+    }
+}
+
 impl JumpListSystem for DestinationLists {
     fn commit(&self, executable: &Path, links: &[TaskLink]) -> Result<(), i32> {
         // SAFETY: the list and collection are created and used on this
         // apartment thread only; every call is a checked method of them.
-        unsafe {
+        let (list, tasks) = unsafe {
             let list: ICustomDestinationList =
                 CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)
                     .map_err(|error| code(&error))?;
@@ -187,10 +252,7 @@ impl JumpListSystem for DestinationLists {
                     .DeleteList(PCWSTR::null())
                     .map_err(|error| code(&error));
             }
-            let mut slots = 0_u32;
-            let _removed: IObjectArray = list
-                .BeginList(&raw mut slots)
-                .map_err(|error| code(&error))?;
+            // The tasks are built before the session opens.
             let collection: IObjectCollection =
                 CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)
                     .map_err(|error| code(&error))?;
@@ -203,12 +265,9 @@ impl JumpListSystem for DestinationLists {
             let tasks = collection
                 .cast::<IObjectArray>()
                 .map_err(|error| code(&error))?;
-            if let Err(error) = list.AddUserTasks(&tasks) {
-                let _ = list.AbortList();
-                return Err(code(&error));
-            }
-            list.CommitList().map_err(|error| code(&error))
-        }
+            (list, tasks)
+        };
+        write_session(&list, &tasks)
     }
 }
 
@@ -252,11 +311,70 @@ mod tests {
         );
     }
 
+    /// The shell's own link object, made on this thread and never written to
+    /// the profile: the title it was given is read back from its property
+    /// store after the value it was set from is gone.
+    #[test]
+    fn a_shell_link_holds_the_title_of_its_task() {
+        use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
+        use windows::Win32::System::Variant::VT_LPWSTR;
+        use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+        use windows::core::Interface as _;
+
+        let _apartment = crate::win32::threads::Apartment::enter();
+        let titles = ["New note", "Заметка 📝"];
+        for title in titles {
+            let link = TaskLink {
+                title: title.to_owned(),
+                arguments: "--new".to_owned(),
+                description: Some("Start a note".to_owned()),
+            };
+            let shell_link = super::shell_link(std::path::Path::new(r"C:\flui\notes.exe"), &link)
+                .expect("the shell makes a link");
+            let store = shell_link
+                .cast::<IPropertyStore>()
+                .expect("a shell link is a property store");
+            let key = PKEY_Title;
+            // SAFETY: the store is used on the thread that made it, inside
+            // the apartment entered above, and the key outlives the call.
+            let value = unsafe { store.GetValue(&raw const key) }.expect("the link has a title");
+            assert_eq!(value.vt(), VT_LPWSTR, "{title:?}");
+            // SAFETY: a `VT_LPWSTR` value holds a NUL-terminated string the
+            // value owns until it is dropped, after this read.
+            let read = unsafe { value.Anonymous.Anonymous.Anonymous.pwszVal.to_string() }
+                .expect("the title is UTF-16");
+            assert_eq!(read, title);
+        }
+    }
+
+    /// The value a title is set from holds a string of its own: it reads the title
+    /// after the string it was made from is dropped, and its copy reads it
+    /// after the value itself is dropped.
+    #[test]
+    fn a_title_value_and_its_copy_each_hold_a_string_of_their_own() {
+        use windows::Win32::System::Variant::VT_LPWSTR;
+
+        let read = |value: &super::PROPVARIANT| {
+            // SAFETY: a `VT_LPWSTR` value holds a NUL-terminated string it
+            // owns for as long as it lives.
+            unsafe { value.Anonymous.Anonymous.Anonymous.pwszVal.to_string() }
+                .expect("the title is UTF-16")
+        };
+        let source = String::from("New note");
+        let value = super::title_value(&source).expect("the allocator has room");
+        drop(source);
+        assert_eq!(value.vt(), VT_LPWSTR);
+        assert_eq!(read(&value), "New note");
+        let copy = value.clone();
+        drop(value);
+        assert_eq!(read(&copy), "New note");
+    }
+
     /// A destination list that keeps the links it was committed, and fails
     /// a commit with the code it was given.
     #[derive(Default)]
     struct KeptLists {
-        committed: parking_lot::Mutex<Vec<Vec<TaskLink>>>,
+        committed: flui_foundation::sync::CrossThreadMutex<Vec<Vec<TaskLink>>>,
         fail: Option<i32>,
     }
 
@@ -339,5 +457,92 @@ mod tests {
             set(&failing, vec![JumpListTask::new("New")]),
             Err(JumpListError::Failed(SystemFailure::Os(5)))
         );
+    }
+
+    /// A session that fails or panics at the steps it names and sends each
+    /// step it was asked for.
+    struct SessionSteps {
+        fail: Option<&'static str>,
+        panic_at: Option<&'static str>,
+        steps: std::sync::mpsc::Sender<&'static str>,
+    }
+
+    impl SessionSteps {
+        fn step(&self, name: &'static str) -> Result<(), i32> {
+            self.steps.send(name).expect("the test keeps the receiver");
+            assert_ne!(self.panic_at, Some(name), "the session panics at {name}");
+            if self.fail == Some(name) {
+                Err(7)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl super::ListSession for SessionSteps {
+        type Tasks = ();
+
+        fn begin(&self) -> Result<(), i32> {
+            self.step("begin")
+        }
+
+        fn add_user_tasks(&self, (): &()) -> Result<(), i32> {
+            self.step("add")
+        }
+
+        fn commit(&self) -> Result<(), i32> {
+            self.step("commit")
+        }
+
+        fn abort(&self) {
+            self.steps
+                .send("abort")
+                .expect("the test keeps the receiver");
+        }
+    }
+
+    #[test]
+    fn a_session_that_is_not_committed_is_aborted() {
+        type Case = (
+            Option<&'static str>,
+            Option<&'static str>,
+            Option<Result<(), i32>>,
+            &'static [&'static str],
+        );
+        // (fails at, panics at, answer or `None` for a panic, steps)
+        let cases: [Case; 6] = [
+            (None, None, Some(Ok(())), &["begin", "add", "commit"]),
+            (Some("begin"), None, Some(Err(7)), &["begin"]),
+            (Some("add"), None, Some(Err(7)), &["begin", "add", "abort"]),
+            (
+                Some("commit"),
+                None,
+                Some(Err(7)),
+                &["begin", "add", "commit", "abort"],
+            ),
+            (None, Some("add"), None, &["begin", "add", "abort"]),
+            (
+                None,
+                Some("commit"),
+                None,
+                &["begin", "add", "commit", "abort"],
+            ),
+        ];
+        for (fail, panic_at, answer, steps) in cases {
+            let (sent, received) = std::sync::mpsc::channel::<&'static str>();
+            let session = SessionSteps {
+                fail,
+                panic_at,
+                steps: sent,
+            };
+            // A thread of its own holds a panic of the session to its join.
+            let written = std::thread::spawn(move || super::write_session(&session, &())).join();
+            assert_eq!(written.ok(), answer, "{fail:?} {panic_at:?}");
+            assert_eq!(
+                received.try_iter().collect::<Vec<&str>>(),
+                steps,
+                "{fail:?} {panic_at:?}"
+            );
+        }
     }
 }

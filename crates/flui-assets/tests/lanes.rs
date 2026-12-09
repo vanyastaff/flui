@@ -14,9 +14,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use flui_assets::LoadServices;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::CountingWaker;
 use flui_platform::executor::{ComputeJob, Executor, IoFuture, Lane, RoomFuture, SpawnError};
-use parking_lot::Mutex;
 
 /// How long [`block_on`] waits before it fails the test.
 const BLOCK_ON_BUDGET: Duration = Duration::from_secs(10);
@@ -47,7 +47,7 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 /// A native host's default lanes: a one-worker tokio runtime for IO, a
 /// thread per compute job.
 pub struct ThreadLanes {
-    io: Mutex<Option<tokio::runtime::Runtime>>,
+    io: CrossThreadMutex<Option<tokio::runtime::Runtime>>,
 }
 
 impl ThreadLanes {
@@ -58,7 +58,7 @@ impl ThreadLanes {
             .build()
             .expect("the IO lane's runtime starts");
         Arc::new(Self {
-            io: Mutex::new(Some(runtime)),
+            io: CrossThreadMutex::new(Some(runtime)),
         })
     }
 
@@ -119,10 +119,14 @@ impl Drop for ThreadLanes {
 
 /// Lanes that queue what they accept and run it only in
 /// [`run_until_idle`](Self::run_until_idle), on the test's thread.
+///
+/// Its queues are locks although one thread reaches them: `Executor` is
+/// `Send + Sync`, so a lane's state crosses threads by its signature
+/// (ADR-0418 §2).
 #[derive(Default)]
 pub struct QueuedLanes {
-    compute: Mutex<VecDeque<ComputeJob>>,
-    io: Mutex<Vec<IoFuture>>,
+    compute: CrossThreadMutex<VecDeque<ComputeJob>>,
+    io: CrossThreadMutex<Vec<IoFuture>>,
     /// What each lane answers, and who waits for room on it.
     refusals: Arc<Refusals>,
     /// Compute jobs accepted so far.
@@ -136,14 +140,14 @@ pub struct QueuedLanes {
 /// room on them.
 #[derive(Default)]
 struct Refusals {
-    compute: Mutex<Option<SpawnError>>,
-    io: Mutex<Option<SpawnError>>,
+    compute: CrossThreadMutex<Option<SpawnError>>,
+    io: CrossThreadMutex<Option<SpawnError>>,
     /// Waiting for room while a lane refuses as saturated.
-    room: Mutex<Vec<Waker>>,
+    room: CrossThreadMutex<Vec<Waker>>,
 }
 
 impl Refusals {
-    fn of(&self, lane: Lane) -> &Mutex<Option<SpawnError>> {
+    fn of(&self, lane: Lane) -> &CrossThreadMutex<Option<SpawnError>> {
         match lane {
             Lane::Compute => &self.compute,
             _ => &self.io,
@@ -307,5 +311,43 @@ impl Executor for QueuedLanes {
                 Some(refusal) => Poll::Ready(Err(refusal)),
             }
         }))
+    }
+}
+
+/// Lanes shutting down that run the test's code inside the first IO spawn,
+/// before they refuse it: code an executor runs while a load starts on it.
+pub struct RefusingLanes {
+    on_spawn: CrossThreadMutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl RefusingLanes {
+    pub fn new(on_spawn: impl FnOnce() + Send + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            on_spawn: CrossThreadMutex::new(Some(Box::new(on_spawn))),
+        })
+    }
+
+    /// The lanes as a load's services take them.
+    pub fn services(self: &Arc<Self>) -> LoadServices {
+        LoadServices::new().lanes(Arc::clone(self) as Arc<dyn Executor>)
+    }
+}
+
+impl Executor for RefusingLanes {
+    fn spawn_compute(&self, _job: ComputeJob) -> Result<(), SpawnError> {
+        Err(SpawnError::ShuttingDown)
+    }
+
+    fn spawn_io(&self, _future: IoFuture) -> Result<(), SpawnError> {
+        // Taken under the lock and run after it: the hook may spawn again.
+        let on_spawn = self.on_spawn.lock().take();
+        if let Some(on_spawn) = on_spawn {
+            on_spawn();
+        }
+        Err(SpawnError::ShuttingDown)
+    }
+
+    fn room(&self, _lane: Lane) -> RoomFuture {
+        RoomFuture::ready(Err(SpawnError::ShuttingDown))
     }
 }

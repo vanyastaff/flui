@@ -1,6 +1,6 @@
 //! The launcher over the `OpenURI` and `Trash` portals.
 
-use std::collections::HashMap;
+use super::Vardict;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -210,7 +210,7 @@ fn judge_opened(file: &File) -> Result<(), LaunchError> {
     Ok(())
 }
 
-type Options = HashMap<&'static str, Variant<'static>>;
+type Options = Vardict<&'static str, Variant<'static>>;
 
 enum OpenUriBody {
     Uri((String, String, Options)),
@@ -218,7 +218,7 @@ enum OpenUriBody {
 }
 
 fn options(token: &str) -> Options {
-    HashMap::from([("handle_token", Variant::from(token.to_owned()))])
+    Vardict::from([("handle_token", Variant::from(token.to_owned()))])
 }
 
 fn launch_error(error: PortalError) -> LaunchError {

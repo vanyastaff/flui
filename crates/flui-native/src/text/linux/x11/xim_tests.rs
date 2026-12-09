@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::WindowId;
 use flui_platform::text::store::{TextStore, TextStoreHost};
 use flui_testing::text_store_kit::InMemoryTextStore;
-use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use web_time::Instant;
 use x11rb::connection::Connection as _;
@@ -58,7 +58,7 @@ const NIHO: &[u8] = &[
 const N: &[u8] = &[0x1b, 0x25, 0x47, 0xe3, 0x82, 0x93, 0x1b, 0x25, 0x40];
 
 /// What the stand-in heard, as lines.
-type Heard = Arc<Mutex<Vec<String>>>;
+type Heard = Arc<CrossThreadMutex<Vec<String>>>;
 
 /// What a test has the stand-in do apart from its script.
 enum Control {
@@ -307,7 +307,7 @@ struct Rig {
     conn: RustConnection,
     ime: X11Ime,
     window: WindowRef,
-    text: Arc<WindowText>,
+    text: Rc<WindowText>,
     store: Rc<InMemoryTextStore>,
     heard: Heard,
     delivered: Delivered,
@@ -359,11 +359,11 @@ impl Rig {
             xid,
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),
         };
-        let text = Arc::new(WindowText::new());
+        let text = Rc::new(WindowText::new());
         ime.window_opened(
             window,
             WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
-            Some(Arc::clone(&text) as _),
+            Some(Rc::clone(&text) as _),
             std::rc::Weak::<KeysAsTyped>::new(),
         );
         let store = InMemoryTextStore::new("");

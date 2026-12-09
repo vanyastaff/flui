@@ -1,6 +1,6 @@
 //! The file dialogs over the `FileChooser` portal.
 
-use std::collections::HashMap;
+use super::Vardict;
 use std::ffi::OsStr;
 use std::future::Future;
 use std::os::unix::ffi::OsStrExt;
@@ -106,10 +106,10 @@ impl PortalDialogs {
     }
 }
 
-type Options = HashMap<&'static str, Variant<'static>>;
+type Options = Vardict<&'static str, Variant<'static>>;
 
 /// A dialog's results, by name.
-type Results = HashMap<String, OwnedVariant>;
+type Results = Vardict<String, OwnedVariant>;
 
 /// One filter as the portal's `(sa(us))` carries it: the name, then each
 /// pattern with its kind, `0` for a glob and `1` for a MIME type.

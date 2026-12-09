@@ -107,6 +107,10 @@ pub(crate) enum BuildError {
     #[error("signing the APK: {0}")]
     AndroidSigning(#[from] crate::build::android_signing::AndroidSigningError),
 
+    /// An MSIX package cannot be made
+    #[error("MSIX: {0}")]
+    Msix(#[from] crate::build::msix::Error),
+
     /// The application's version has no form a package can state
     #[error("flui.toml: [app] {0}")]
     AppVersion(#[from] crate::build::app_version::AppVersionError),
@@ -155,6 +159,10 @@ pub(crate) enum BuildError {
         /// The APK Gradle wrote
         apk: PathBuf,
     },
+
+    /// An Apple bundle cannot be signed as `flui.toml` asks
+    #[error("signing the Apple bundle: {0}")]
+    AppleSigning(#[from] crate::build::apple_signing::Error),
 
     /// I/O error occurred
     #[error("I/O error")]

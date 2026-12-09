@@ -3,6 +3,7 @@ use crate::{
     device::domain::PreparedCost,
     error::{Error, Result},
     frame::RenderTarget,
+    pixel_space::TexelRect,
     resources::GpuResources,
     resources::texture_pool::PooledTexture,
 };
@@ -16,6 +17,7 @@ fn limit(resource: &'static str, requested: usize, limit: usize) -> Error {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct PortableCoveragePipeline {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -113,6 +115,10 @@ impl PreparedCoverageBackdrop {
         })
     }
 
+    pub(crate) fn release(self, pool: &mut crate::resources::texture_pool::TexturePool) {
+        pool.release(self.snapshot);
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Consumes the admitted backdrop with independent resolved tiles and frame-scoped GPU resources"
@@ -127,7 +133,7 @@ impl PreparedCoverageBackdrop {
         foreground: &PooledTexture,
         coverage: &PooledTexture,
         mode: BlendMode,
-        scissor: Option<(u32, u32, u32, u32)>,
+        scissor: Option<TexelRect>,
     ) -> Result<()> {
         for tile in [foreground, coverage] {
             let texture = tile.texture();
@@ -147,18 +153,19 @@ impl PreparedCoverageBackdrop {
                         | wgpu::TextureFormat::R8Unorm
                 )
             {
+                self.release(resources.layer_texture_pool_mut());
                 return Err(Error::InvalidRenderTarget {
                     reason: "invalid coverage tile source",
                 });
             }
         }
         PreparedCoverage {
-            _source: None,
-            _coverage: None,
+            source_tex: None,
+            coverage_tex: None,
             source: foreground.view().clone(),
             coverage: coverage.view().clone(),
             destination: self.snapshot.view().clone(),
-            _destination: self.snapshot,
+            destination_tex: self.snapshot,
             size: self.extent,
             origin: self.origin,
             target_size: self.target_size,
@@ -277,7 +284,7 @@ impl PortableCoveragePipeline {
                 crate::shaders::PORTABLE_COVERAGE,
             )),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Portable Coverage Composite"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -295,14 +302,7 @@ impl PortableCoveragePipeline {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[(
-                        "clamp_plus",
-                        if format == wgpu::TextureFormat::Rgba16Float {
-                            0.0
-                        } else {
-                            1.0
-                        },
-                    )],
+                    constants: &crate::shaders::clamp_plus_constant(format),
                     ..Default::default()
                 },
             }),
@@ -310,7 +310,7 @@ impl PortableCoveragePipeline {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
         Self {
             layout,
@@ -321,9 +321,9 @@ impl PortableCoveragePipeline {
 }
 
 pub(crate) struct PreparedCoverage {
-    _source: Option<PooledTexture>,
-    _coverage: Option<PooledTexture>,
-    _destination: PooledTexture,
+    source_tex: Option<PooledTexture>,
+    coverage_tex: Option<PooledTexture>,
+    destination_tex: PooledTexture,
     source: wgpu::TextureView,
     coverage: wgpu::TextureView,
     destination: wgpu::TextureView,
@@ -338,7 +338,7 @@ impl PreparedCoverage {
         device: &wgpu::Device,
         resources: &mut GpuResources,
         target: RenderTarget<'_>,
-        region: (u32, u32, u32, u32),
+        region: TexelRect,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<Self> {
         let texture = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
@@ -355,8 +355,8 @@ impl PreparedCoverage {
                 reason: "coverage requires a single-layer, single-sample D2 COPY_SRC render attachment",
             });
         }
-        let size = (region.2, region.3);
-        let origin = (region.0, region.1);
+        let size = (region.width(), region.height());
+        let origin = (region.x(), region.y());
         let target_size = (texture.width(), texture.height());
         if origin
             .0
@@ -425,9 +425,9 @@ impl PreparedCoverage {
             source: source.view().clone(),
             coverage: coverage.view().clone(),
             destination: destination.view().clone(),
-            _source: Some(source),
-            _coverage: Some(coverage),
-            _destination: destination,
+            source_tex: Some(source),
+            coverage_tex: Some(coverage),
+            destination_tex: destination,
             size,
             origin,
             target_size,
@@ -442,6 +442,16 @@ impl PreparedCoverage {
         &self.coverage
     }
 
+    pub(crate) fn release(self, pool: &mut crate::resources::texture_pool::TexturePool) {
+        if let Some(source) = self.source_tex {
+            pool.release(source);
+        }
+        if let Some(coverage) = self.coverage_tex {
+            pool.release(coverage);
+        }
+        pool.release(self.destination_tex);
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "disjoint borrows of pipeline, device, resources, encoder, and target"
@@ -454,84 +464,89 @@ impl PreparedCoverage {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         mode: BlendMode,
-        scissor: Option<(u32, u32, u32, u32)>,
+        scissor: Option<TexelRect>,
     ) -> Result<()> {
-        let mode = mode_index(mode)?;
-        if pipeline.format != self.format {
-            return Err(Error::CompositeBackdropUnavailable);
-        }
-        let scissor = scissor.unwrap_or((0, 0, self.target_size.0, self.target_size.1));
-        if scissor.2 == 0 || scissor.3 == 0 {
-            return Ok(());
-        }
-        if scissor
-            .0
-            .checked_add(scissor.2)
-            .is_none_or(|right| right > self.target_size.0)
-            || scissor
-                .1
-                .checked_add(scissor.3)
-                .is_none_or(|bottom| bottom > self.target_size.1)
-        {
-            return Err(Error::InvalidTargetSize {
-                width: scissor.2,
-                height: scissor.3,
+        let result = (|| -> Result<()> {
+            let mode = mode_index(mode)?;
+            if pipeline.format != self.format {
+                return Err(Error::CompositeBackdropUnavailable);
+            }
+            let Some(scissor) = scissor.or_else(|| TexelRect::whole(self.target_size)) else {
+                return Ok(());
+            };
+            if scissor
+                .x()
+                .checked_add(scissor.width())
+                .is_none_or(|right| right > self.target_size.0)
+                || scissor
+                    .y()
+                    .checked_add(scissor.height())
+                    .is_none_or(|bottom| bottom > self.target_size.1)
+            {
+                return Err(Error::InvalidTargetSize {
+                    width: scissor.width(),
+                    height: scissor.height(),
+                });
+            }
+            let left = scissor.x().max(self.origin.0);
+            let top = scissor.y().max(self.origin.1);
+            let right = scissor.right().min(self.origin.0 + self.size.0);
+            let bottom = scissor.bottom().min(self.origin.1 + self.size.1);
+            if right <= left || bottom <= top {
+                return Ok(());
+            }
+            let Some(scissor) = TexelRect::try_new(left, top, right - left, bottom - top) else {
+                return Ok(());
+            };
+            let uniform_slice = resources.uniform_pool_mut().alloc(bytemuck::cast_slice(&[
+                mode,
+                self.origin.0,
+                self.origin.1,
+                0,
+            ]));
+            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Portable Coverage Composite"),
+                layout: &pipeline.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.coverage),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.destination),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: uniform_slice.as_binding_resource(),
+                    },
+                ],
             });
-        }
-        let left = scissor.0.max(self.origin.0);
-        let top = scissor.1.max(self.origin.1);
-        let right = (scissor.0 + scissor.2).min(self.origin.0 + self.size.0);
-        let bottom = (scissor.1 + scissor.3).min(self.origin.1 + self.size.1);
-        if right <= left || bottom <= top {
-            return Ok(());
-        }
-        let scissor = (left, top, right - left, bottom - top);
-        let uniform_slice = resources.uniform_pool_mut().alloc(bytemuck::cast_slice(&[
-            mode,
-            self.origin.0,
-            self.origin.1,
-            0,
-        ]));
-        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Portable Coverage Composite"),
-            layout: &pipeline.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self.source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.coverage),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.destination),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: uniform_slice.as_binding_resource(),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Portable Coverage Composite"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target.view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(&pipeline.pipeline);
-        pass.set_bind_group(0, &binding, &[]);
-        pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-        pass.draw(0..3, 0..1);
-        Ok(())
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Portable Coverage Composite"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline.pipeline);
+            pass.set_bind_group(0, &binding, &[]);
+            pass.set_scissor(scissor);
+            pass.draw(0..3, 0..1);
+            Ok(())
+        })();
+        self.release(resources.layer_texture_pool_mut());
+        result
     }
 }
 

@@ -1,7 +1,7 @@
 //! Paragraph recording: shaped glyphs → atlas slots → glyph instances.
 //!
 //! A paragraph reaches the batcher already shaped ([`ShapedParagraph`],
-//! ADR-0065, ADR-0092 §4); recording it is handing each run's face to the
+//! ADR-0065, ADR-0416 §4); recording it is handing each run's face to the
 //! atlas's rasterizer, placing each glyph in device pixels, fetching (or
 //! rasterising) its bitmap through the [`TextAtlas`], and pushing one quad
 //! per inked glyph into the segment's glyph batch — with the paint state
@@ -167,7 +167,9 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment.glyph_batch.add(instance);
+                        let _ = segment
+                            .glyph_batch
+                            .add_budgeted(&mut segment.budget, instance);
                     }
                 }
                 Placement::Affine {
@@ -228,7 +230,9 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment.glyph_batch.add(instance);
+                        let _ = segment
+                            .glyph_batch
+                            .add_budgeted(&mut segment.budget, instance);
                     }
                 }
             }
@@ -237,6 +241,7 @@ impl DrawBatcher {
         if run_end > run_start {
             segment.record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
             DrawSegment::push_scissor_span(
+                &mut segment.budget,
                 &mut segment.glyph_scissors,
                 scissor,
                 (run_end - run_start) as u32,
@@ -319,9 +324,5 @@ pub(crate) fn outside_scissor(
     w: i64,
     h: i64,
 ) -> bool {
-    let Some((sx, sy, sw, sh)) = scissor else {
-        return false;
-    };
-    let (sr, sb) = (sx + i64::from(sw), sy + i64::from(sh));
-    x + w <= sx || y + h <= sy || x >= sr || y >= sb
+    scissor.is_some_and(|scissor| scissor.misses(x, y, w, h))
 }

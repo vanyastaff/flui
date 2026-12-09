@@ -61,7 +61,7 @@ pub struct PipelineCounters {
     /// Nodes carried by the accessibility updates the semantics owner
     /// delivered. A flush whose diff is empty adds nothing.
     pub semantics_nodes_updated: u64,
-    /// `run_frame` calls that committed a layer tree.
+    /// `run_frame` calls whose paint pass committed its scene work.
     pub frames_produced: u64,
 }
 

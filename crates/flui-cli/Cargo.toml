@@ -53,8 +53,11 @@ bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "zip"
 
 [dependencies]
-parking_lot.workspace = true
-# The one internal dependency is the contract crate `flui-protocol`, for the
+# `sync`: the locks the CLI shares with its spinner, pipe-reader, browser and serve threads (ADR-0418).
+# The driver below already brings it into the install graph.
+flui-foundation = { workspace = true }
+# Beside `flui-foundation`'s locks and `flui-driver`'s recording writer, the internal
+# dependency is the contract crate `flui-protocol`, for the
 # driver agent's launch contract and wire types (ADR-0239). The build pipeline
 # (`src/build/`) and the source watcher (`src/watch.rs`) are modules here, the hot-reload
 # runtime half stays in `flui-hot-reload`, linked by the app, with the env-var
@@ -68,6 +71,9 @@ cargo_metadata = { workspace = true }
 cargo-platform = { workspace = true }
 tempfile = { workspace = true }
 sha2 = { workspace = true }
+# `[signing.apple] identity` by its SHA-1 hash is compared with the hash of each
+# certificate a provisioning profile lists (`build/apple_signing/profile.rs`).
+sha1 = { workspace = true }
 # Reads the exports of an image `flui run` builds (`commands/run/image_session.rs`): an image
 # without the entry `#[flui::main]` writes is run by process restart.
 object = { version = "0.41", default-features = false, features = ["read", "std"] }
@@ -136,6 +142,12 @@ zip = { workspace = true }
 # list FLUI did not write, to list what the linked crates declare and it lacks.
 roxmltree = { workspace = true }
 
+# `flui build ios|macos` signing: reads the property list `security cms -D`
+# decodes from a provisioning profile (its team, App ID, expiry date and
+# entitlements), typed dates included. No `serde` feature: the profile is
+# read as a `plist::Value`.
+plist = { version = "1.10", default-features = false }
+
 # `flui doctor --domains`: fetches each associated domain's files with the
 # client the built-in HTTP capability runs on Linux (ADR-0280), rustls with
 # the platform's verifier, so the system's trust store decides.
@@ -175,10 +187,6 @@ tokio = { workspace = true, features = ["macros"] }
 # `cargo install` graph. No `version`: a path-only dev-dependency is dropped
 # from the published manifest, so the CLI publishes without the framework.
 flui-hot-reload = { path = "../../packages/flui-hot-reload" }
-# Only for the tests holding `app_id::AppId` to `flui_foundation::AppId`'s grammar and
-# `app_id::executable_class` to its namesake; path-only, so dropped from the published
-# manifest like the line above.
-flui-foundation = { path = "../flui-foundation" }
 # Only for the test holding the packaged asset keys (`build::assets`) to
 # `flui_platform::assets::AssetKey`'s allow-list; path-only like the lines above.
 flui-platform = { path = "../flui-platform" }

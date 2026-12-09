@@ -1,19 +1,18 @@
-//! Owner-thread-only storage for a value that is not `Send` (ADR-0082 §4).
+//! Owner-thread-only storage for a COM object's state (`ADR-0419`).
 //!
-//! A [`OwnerSlot`] lives in a `Send + Sync` window, but the value it holds
-//! lives in its owner thread's own table and is created, reached and dropped
-//! on that thread only. A store from any other thread is refused and the value
-//! handed back, so it is dropped where it was made; a read from another thread
-//! sees nothing. That is what lets a window take an input callback that
-//! captures an `Rc`: no other thread can ever run, move or drop it.
+//! An [`OwnerSlot`] lives in a `Send + Sync` COM object, while the value it
+//! holds lives in its owner thread's own table and is created, reached and
+//! dropped on that thread only. A store from any other thread is refused and
+//! the value handed back, so it is dropped where it was made; a read from
+//! another thread sees nothing.
 //!
 //! A slot dropped on its owner drops its value there, under containment and
-//! during an unwind too (ADR-0281). A slot dropped elsewhere
-//! cannot: it leaves its key with the owner's table, which drops the value at
-//! its next use on the owner thread (a window's next delivery, the next slot
-//! made there). The table leaks rather than drops what it still holds when the
-//! thread exits.
+//! during an unwind too (`ADR-0281`). A slot dropped elsewhere cannot: it
+//! leaves its key with the owner's table, which drops the value at its next
+//! use on the owner thread. The table leaks rather than drops what it still
+//! holds when the thread exits.
 
+use flui_foundation::sync::CrossThreadMutex;
 use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::cell::RefCell;
@@ -29,11 +28,10 @@ thread_local! {
 /// The table behind [`OWNER_VALUES`].
 ///
 /// A value still in it when its thread exits is leaked, not dropped: its
-/// destructor is host code (a window's teardown) that may reach thread-locals
-/// already destroyed, and a panic there aborts the process. A slot dropped on
-/// its owner takes its value out first, so only what a slot dropped on another
-/// thread, or never dropped (a window in a reference cycle until it closes),
-/// left behind is leaked, as it would have been without the table.
+/// destructor is host code that may reach thread-locals already destroyed, and
+/// a panic there aborts the process. A slot dropped on its owner takes its
+/// value out first, so only what a slot dropped on another thread, or never
+/// dropped, left behind is leaked.
 #[derive(Default)]
 struct OwnerValues {
     values: FxHashMap<u64, Box<dyn Any>>,
@@ -43,7 +41,7 @@ struct OwnerValues {
 }
 
 /// Keys left by slots dropped off their owner thread.
-type Orphans = std::sync::Arc<parking_lot::Mutex<Vec<u64>>>;
+type Orphans = std::sync::Arc<CrossThreadMutex<Vec<u64>>>;
 
 impl std::ops::Deref for OwnerValues {
     type Target = FxHashMap<u64, Box<dyn Any>>;
@@ -169,23 +167,6 @@ impl<T: 'static> OwnerSlot<T> {
         }
     }
 
-    /// Store `value` only if the slot is empty.
-    ///
-    /// # Errors
-    ///
-    /// Hands `value` back when the slot is occupied or the caller is not its
-    /// owner.
-    pub(crate) fn restore(&self, value: T) -> Result<(), T> {
-        if self.is_occupied() != Some(false) {
-            return Err(value);
-        }
-        match self.replace(value) {
-            Ok(None) => Ok(()),
-            Ok(Some(_)) => unreachable!("BUG: an empty owner slot was checked just before"),
-            Err(value) => Err(value),
-        }
-    }
-
     /// Take the value out; `None` when empty or off the owner thread.
     pub(crate) fn take(&self) -> Option<T> {
         let key = self.owned_key()?;
@@ -216,155 +197,12 @@ impl<T: 'static> OwnerSlot<T> {
 
     /// Whether a value is stored; `None` off the owner thread, which cannot
     /// tell.
+    #[cfg(test)]
     pub(crate) fn is_occupied(&self) -> Option<bool> {
         let key = self.owned_key()?;
         OWNER_VALUES
             .try_with(|values| values.borrow().contains_key(&key))
             .ok()
-    }
-}
-
-/// A weak reference to a value of the owner thread, such as a window, that
-/// any thread may carry (in a queued close, a state publisher, an opened
-/// window's answer): it upgrades on the thread that made it, and nowhere
-/// else (ADR-0254 §5).
-pub(crate) struct OwnerWeak<T: ?Sized + 'static>(OwnerSlot<std::rc::Weak<T>>);
-
-impl<T: ?Sized + 'static> OwnerWeak<T> {
-    /// A weak reference to `value`, made on its owner thread.
-    pub(crate) fn new(value: &std::rc::Rc<T>) -> Self {
-        let slot = OwnerSlot::new();
-        if slot.replace(std::rc::Rc::downgrade(value)).is_err() {
-            tracing::error!("a weak owner reference could not be kept: owner slots are exhausted");
-        }
-        Self(slot)
-    }
-
-    /// The value, on the owner thread while it lives; `None` anywhere else.
-    pub(crate) fn upgrade(&self) -> Option<std::rc::Rc<T>> {
-        self.0.cloned()?.upgrade()
-    }
-
-    /// Whether the caller is on the thread that made the reference.
-    pub(crate) fn is_owner_thread(&self) -> bool {
-        self.0.is_owner_thread()
-    }
-}
-
-/// A value of a `Send + Sync` host structure that only its owner thread
-/// reaches, such as a host's table of its open windows, which are not `Send`
-/// (ADR-0254 §5).
-///
-/// The cell belongs to the thread that makes it: a host builds the structure
-/// on the thread that owns its loop. Every other thread reaches nothing. `T`
-/// is borrowed for the closure alone: a caller runs no user code inside it.
-pub(crate) struct OwnerCell<T: 'static> {
-    slot: OwnerSlot<std::rc::Rc<RefCell<T>>>,
-}
-
-impl<T: Default + 'static> OwnerCell<T> {
-    /// A cell of the calling thread, holding `T::default()`.
-    pub(crate) fn new() -> Self {
-        let slot = OwnerSlot::new();
-        if slot
-            .replace(std::rc::Rc::new(RefCell::new(T::default())))
-            .is_err()
-        {
-            tracing::error!("an owner cell holds nothing: owner slots are exhausted");
-        }
-        Self { slot }
-    }
-
-    /// Run `f` with the value on the thread that made the cell; `None`
-    /// anywhere else.
-    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        let cell = self.slot.cloned()?;
-        let mut value = cell.borrow_mut();
-        Some(f(&mut value))
-    }
-}
-
-impl<T: Default + 'static> Default for OwnerCell<T> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<T: 'static> std::fmt::Debug for OwnerCell<T> {
-    /// The value is the owner thread's, and formatting may happen anywhere.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OwnerCell").finish_non_exhaustive()
-    }
-}
-
-/// A map of a `Send + Sync` host structure that only its owner thread
-/// reaches: an [`OwnerCell`] of an `FxHashMap`, for a host's table of open
-/// windows. Off the owner thread it is empty and takes nothing.
-pub(crate) struct OwnerMap<K: 'static, V: 'static> {
-    cell: OwnerCell<FxHashMap<K, V>>,
-}
-
-impl<K: std::hash::Hash + Eq + Copy + 'static, V: Clone + 'static> OwnerMap<K, V> {
-    /// An empty map of the calling thread.
-    pub(crate) fn new() -> Self {
-        Self {
-            cell: OwnerCell::new(),
-        }
-    }
-
-    /// Store `value` under `key` on the thread that made the map: what it
-    /// replaced, or `value` back when the caller is not that thread.
-    ///
-    /// # Errors
-    ///
-    /// Hands `value` back off the owner thread.
-    #[cfg_attr(
-        not(any(feature = "scripted", target_os = "macos")),
-        expect(
-            dead_code,
-            reason = "only the AppKit window registry and the headless host's deferred opens insert"
-        )
-    )]
-    pub(crate) fn insert(&self, key: K, value: V) -> Result<Option<V>, V> {
-        let mut value = Some(value);
-        self.cell
-            .with(|map| map.insert(key, value.take().expect("BUG: stored once")))
-            .ok_or_else(|| value.take().expect("BUG: not stored off the owner"))
-    }
-
-    /// Take the value under `key` out.
-    pub(crate) fn remove(&self, key: &K) -> Option<V> {
-        self.cell.with(|map| map.remove(key)).flatten()
-    }
-}
-
-/// How the AppKit host reads its window table.
-#[cfg(target_os = "macos")]
-impl<K: std::hash::Hash + Eq + Copy + 'static, V: Clone + 'static> OwnerMap<K, V> {
-    /// A snapshot of the values.
-    pub(crate) fn values(&self) -> Vec<V> {
-        self.cell
-            .with(|map| map.values().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// A snapshot of the keys.
-    pub(crate) fn keys(&self) -> Vec<K> {
-        self.cell
-            .with(|map| map.keys().copied().collect())
-            .unwrap_or_default()
-    }
-
-    /// Whether the map holds nothing; `true` off the owner thread, which holds
-    /// nothing.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.cell.with(|map| map.is_empty()).unwrap_or(true)
-    }
-}
-
-impl<K: std::hash::Hash + Eq + Copy + 'static, V: Clone + 'static> Default for OwnerMap<K, V> {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -414,8 +252,10 @@ mod tests {
     fn only_the_owner_stores_and_reaches_the_value() {
         let slot = std::sync::Arc::new(OwnerSlot::<Rc<u8>>::new());
         assert!(slot.replace(Rc::new(1)).expect("owner stores").is_none());
+        assert_eq!(slot.cloned().as_deref(), Some(&1));
         let foreign = std::sync::Arc::clone(&slot);
         std::thread::spawn(move || {
+            assert_eq!(foreign.cloned(), None);
             assert_eq!(foreign.take(), None, "another thread reaches nothing");
             assert_eq!(foreign.is_occupied(), None);
         })
@@ -458,22 +298,5 @@ mod tests {
             "the owner drops what a slot dropped elsewhere left behind"
         );
         drop(next);
-    }
-
-    #[test]
-    fn an_owner_map_belongs_to_the_thread_that_made_it() {
-        let map = std::sync::Arc::new(OwnerMap::<u8, Rc<u8>>::new());
-        let foreign = std::sync::Arc::clone(&map);
-        std::thread::spawn(move || {
-            // `Rc` cannot cross, so the foreign thread offers a plain value it
-            // builds there.
-            let refused = foreign.insert(1, Rc::new(1));
-            assert!(refused.is_err(), "another thread's store is refused");
-            assert!(foreign.remove(&1).is_none());
-        })
-        .join()
-        .expect("foreign thread");
-        assert_eq!(map.insert(2, Rc::new(2)).ok().flatten(), None);
-        assert_eq!(map.remove(&2).as_deref(), Some(&2));
     }
 }

@@ -2,7 +2,7 @@
 
 `flui-painting` is two things under one name: the recorder that turns a
 render object's (or a `CustomPaint` painter's) drawing into a
-[`DisplayList`](src/display_list/mod.rs), and the text stack that shapes an
+[`DisplayList`](src/display_list.rs), and the text stack that shapes an
 inline span on Parley, answers layout queries on the result and hands the
 engine a rasterizer for its glyphs. Nothing is rasterised here — `flui-engine`
 replays the list.
@@ -23,7 +23,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs` | `TextPainter`; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,caret}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
-| Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0092 §6); each query segments from the start of its line |
+| Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,colr,bitmap,msdf}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, bitmap strikes, and 3-channel MSDF), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (`Rgba8` and `Ktx2Image` `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` containers with mipmaps), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional and hemisphere lights), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
@@ -31,7 +31,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing/mod.rs` | `record`, the collection and host-scan queries tests read, and `EVERY_BLEND_MODE`, a list a compile-time match keeps complete (`testing` feature) |
+| Test support | `testing.rs` | `record`, the collection and host-scan queries tests read, and `EVERY_BLEND_MODE`, a list a compile-time match keeps complete (`testing` feature) |
 
 ---
 
@@ -81,7 +81,7 @@ The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-comma
 
 `Paint` is interned per canvas: each `draw_*` scans a small pool of `Arc<Paint>`s
 for an equal paint and shares the `Arc` (`Canvas::intern_paint`,
-`src/canvas/mod.rs:101`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
+`src/canvas.rs`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
@@ -114,7 +114,7 @@ atlas, and a colour filter) live in the list's payload buffer, which `clear`
 empties and keeps, and the op holds a `PayloadId<T>` that
 `DrawCommand::payload` resolves; a payload equal to the last one stored, known
 without building it, is stored once (ADR-0333). `const` assertions in
-`src/display_list/mod.rs` hold `DrawOp` at most 64 bytes and a stored command
+`src/display_list.rs` hold `DrawOp` at most 64 bytes and a stored command
 at most 72; `display_list_record` (criterion) measures the recording cost.
 
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`
@@ -175,7 +175,7 @@ a registration (the collection's generation) and `reclaim` drop it.
 both resets.
 
 `TextPainter::paint` records `DrawOp::Paragraph { paragraph, offset, color }`
-with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0092 §4):
+with the very `Arc<ShapedParagraph>` its cache holds (ADR-0065, ADR-0416 §4):
 the engine rasterises those runs and shapes nothing. The root colour rides on
 the command; a span's own colour is carried by its runs. A glyph run's brush is
 the index of its paint run (adjacent non-empty spans of one colour), whose
@@ -239,7 +239,7 @@ collection (decision 11). The embedded faces (`fonts.rs`) are in every collectio
 `bundled-fonts` the text face, which binds its generics (decision 16), and each icon face with
 its own feature, which the package that draws with the family turns on (ADR-0397).
 
-The raster side is `glyphs` (ADR-0092 §5). What crosses to the engine is the
+The raster side is `glyphs` (ADR-0416 §5). What crosses to the engine is the
 `ShapedParagraph`; the engine's atlas registers each run's face in its
 `FontRegistry` (`FontRegistry::prepare_run`, which also interns the run's
 variation coordinates) and places the run's glyphs with
@@ -296,8 +296,7 @@ The public `glyph_images_admit_only_complete_mask_and_color_buffers` row in
 format/length disagreement, empty-axis extremes, overflow and a healthy next
 image. `compile_fail::trybuild_ui` pins E0451 for literal construction, E0616
 for dimension mutation and E0594 for pixel mutation through the getter, with a
-passing constructor-and-getter caller. `GlyphImage`'s compile-fail doctests
-illustrate these restrictions. The bitmap oracle continues to
+passing constructor-and-getter caller. The bitmap oracle continues to
 pin actual producer output.
 
 ---
@@ -322,7 +321,7 @@ OS scheduling or wall-clock overlap. The
 `FontCollection` they share is fontique's shared mode: a registration takes
 fontique's mutex and bumps a version, and each context re-reads the collection
 under that mutex once, on its next shape; otherwise a shape costs one atomic
-load (ADR-0092 §3 cites the fontique lines). `FontRasterizer` takes no lock
+load (ADR-0416 §3 cites the fontique lines). `FontRasterizer` takes no lock
 either: it owns its `FontRegistry` and scaler, is `Send`, and is used through
 `&mut` by whoever owns the atlas, so it can rasterize on another thread while
 shaping continues. A `ShapedParagraph` is immutable and `Send + Sync`; its
@@ -627,8 +626,8 @@ the collection reaches every context built from it, including ones built
 before the registration. The collection offers no removal. This crate provides
 both types; the runtime constructs them (the app's shared engine services hold
 the collection, and each UI runtime owns a context built in its constructor,
-ADR-0092 §10 step 2). Layout, intrinsic and dry queries measure through the
-UI runtime's context (step 3, decision 14); layout measures on it (step 4a).
+ADR-0416 §2 and §3). Layout, intrinsic and dry queries measure through the
+UI runtime's context (decision 14), and Parley measures (ADR-0416 §1).
 
 **Why:** FLUI runs several UI runtimes on their own threads (ADR-0027, ADR-0091).
 An ambient collection behind one lock makes every UI runtime's shaping wait on the
@@ -636,7 +635,7 @@ others, which is what the cosmic-text path's `FONT_SYSTEM` did until ADR-0092
 §10 step 6a removed it, and is process-global state ADR-0097 retires. Passing the collection keeps it out of
 any `static`; a context per UI runtime keeps shaping lock-free. Removal is left out
 because a glyph key names its face by blob and must not outlive it
-(ADR-0092 §2).
+(ADR-0416 §2).
 
 **Accepted trade-off:** a registration makes each UI runtime deep-copy the
 collection's data once, on its next shape, and `register_font` itself clones
@@ -657,27 +656,21 @@ Locked by `two_ui_runtimes_shape_in_parallel` and
 (`src/text_layout/context.rs`).
 
 
-### 12. Explicit direction resolves alignment, not the bidi base direction
+### 12. Explicit direction is the bidi base direction and resolves alignment
 
-**Rule:** `ParagraphSpec::text_align` aligns each line in the allocated box
-(ADR-0114). `direction` resolves `Start` and `End` to explicit left/right
-alignment. The bidi base direction is Parley's own, taken from the
-paragraph's first strong character, so Latin-first text under `Rtl` is still
-ordered as an LTR paragraph, and Hebrew-first text under `Ltr` is ordered RTL.
+**Rule:** `ParagraphSpec::direction` is the paragraph's bidi base direction
+(Parley's `RangedBuilder::set_base_direction`), so Latin-first text under
+`Rtl` is ordered as a right-to-left paragraph and Hebrew-first text under
+`Ltr` as a left-to-right one. It also resolves `TextAlign::Start` and `End`
+to explicit left or right alignment of each line in the allocated box
+(ADR-0114).
 
-**Why:** Parley 0.11.1 has no way to set it: its analysis calls the bidi
-resolver with `None` for the base level (`analysis/mod.rs:539-546`), and
-neither the builder nor the layout exposes one. Explicit directional
-alignment can be honoured without changing run order.
-
-**Accepted trade-off:** a right-to-left paragraph whose text starts with Latin
-or neutrals lays out its runs in the wrong order until the base direction can
-be set. Setting it needs a leading directional mark and an offset map through
-spans, the ellipsis cut and every caret query, a step of its own after
-ADR-0092 §10 step 5. Measurement, paint and carets read one layout, so they
-agree on the order they have (decision 15). This is a divergence of the
-default build from Flutter's. Locked by
-`rtl_aligns_lines_right_without_setting_the_base_direction`
+**Why:** SkParagraph takes the paragraph direction from
+`ParagraphStyle::textDirection`, and Flutter always passes the ambient
+`Directionality`; a base direction inferred from the first strong character
+lays out a right-to-left paragraph that starts with Latin or neutrals in the
+wrong run order. The shaping cache keys on the direction, so a flip shapes
+again. Locked by `the_direction_sets_the_base_direction_and_the_line_start`
 (`src/parley_text/shape.rs`).
 
 ### 13. `Color::lerp` interpolates in Oklab, premultiplied
@@ -711,13 +704,13 @@ effective numeric sizing authority and constraints.
 **Why:** a UI runtime owns its text context (decision 11), and a UI runtime's layout
 must measure with it rather than with whichever context is ambient. Passing it
 makes the UI runtime visible in every signature that measures, which is what keeps
-two UI runtimes' layouts apart (ADR-0092 §3). Keying the cache on the collection
+two UI runtimes' layouts apart (ADR-0416 §3). Keying the cache on the collection
 closes the case a single ambient collection never had: one painter measured
 through two collections.
 
 **Accepted trade-off:** every signature that measures names the context or its
 measurement loan, even where only one UI runtime exists. Text resources remain
-explicit in every build (ADR-0092 §10, superseded in part by ADR-0183).
+explicit in every build (ADR-0416 §3, ADR-0183).
 Locked by `measurement_follows_the_context_it_is_given`,
 `intrinsic_widths_follow_the_context_they_are_asked_through` and
 `a_registration_on_the_collection_invalidates_the_painter_cache`
@@ -807,8 +800,6 @@ against a clone):
   has the CR of a CR LF (decision 18), so they are not read. Parley's
   `complex-scripts` feature stays off: without dictionary or LSTM data, CJK
   and Thai word selection is per character, where Flutter uses dictionaries.
-- **The base direction** is still the first strong character's (decision
-  12).
 - **A CR before an LF** is shaped as a space (decision 18), so the rect of
   that one scalar is a space wide; only an exact input-method selection can
   land between CR and LF.
@@ -900,7 +891,7 @@ per app: flui-app's shared engine services build it with the bundled faces
 (`FontCollection::with_host_feed`) and run the returned `HostFontFeed` on a
 thread of its own, which scans and feeds what `FontCollection::with_host_fonts`
 would, then raises the generation once if that changed the collection, and on
-unwind (ADR-0092 §7; `a_feed_that_adds_nothing_leaves_the_generation_alone`).
+unwind (ADR-0416 §7; `a_feed_that_adds_nothing_leaves_the_generation_alone`).
 The feed keeps what it delivered in its `HostFaceCache`: a development restart
 builds the later application's fresh collection from it, with no second scan,
 and one built before the feed lands is the collection the feed then feeds
@@ -1088,8 +1079,7 @@ cosmic-text paint it replaced:
   `"A\r\nB"` is two lines: Parley would break at the CR and again at the LF,
   so the painter hands it a CR directly before an LF as a space, the CR's
   one byte, and every byte offset into the layout still indexes the text
-  (`crlf_breaks`, `crlf_puts_b_on_line_two`; the owner's decision, ADR-0092
-  §10 step 4);
+  (`crlf_breaks`, `crlf_puts_b_on_line_two`; ADR-0416 §1);
   U+0085 does not break (`next_line_does_not_break`).
 - Fallback is per cluster over the collection's fallback families, where
   cosmic-text walked per word, so a mixed-script run can pick another face.
@@ -1315,9 +1305,10 @@ that a non-finite axis value leaves the valid settings in place.
 
 ## Open items
 
-- **`Save`/`Restore` carry a transform nobody reads.** Every command is
-  stamped, the markers included; a marker-only shape would save 64 bytes
-  per scope at the cost of a second command type on the wire.
+- **`Save`/`Restore` carry a `TransformId` nobody reads.** Every `RecordedOp`
+  stores a 1-word `TransformId`, the scope markers included; a marker-only
+  variant would save one `usize` per scope at the cost of splitting the uniform
+  `RecordedOp` array.
 
 ### Font fixtures and distribution provenance
 
@@ -1355,11 +1346,11 @@ order. `a_last_kept_soft_line_retains_native_justification` pins the policy that
 truncation without ellipsis does not turn a kept soft line into a hard or final
 line of the original paragraph.
 
-The dependency adapter confines Parley 0.11.1's public but doc-hidden line-width
+The dependency adapter confines Parley 0.13's public but doc-hidden line-width
 escape hatch. Upstream describes the separate alignment-width use while warning
 that the escape hatch has not been carefully evaluated; the behavioral controls
 pin the contract on which FLUI relies. This adds a line-break pass and makes no
-performance improvement claim. It does not override inferred bidi base direction.
+performance improvement claim. The base direction is the paragraph's (decision 12).
 
 
 ### Image fitting preserves source texels and repeat placement
@@ -1387,6 +1378,23 @@ repeat retains natural tile size and destination-origin phase. Color filters
 and optional Paint survive dispatch. ADR-0115 specifies the command, instance
 and replay contract; actual producer readbacks join the engine's existing
 `painter_images_and_offscreen_results_read_back_as_specified` family.
+
+### Decoding at a size
+
+`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into RGBA8 pixels at the
+source's size, refusing a header whose size passes `MAX_DECODED_IMAGE_BYTES` before any pixel
+decodes. `Image::decode_at(bytes, size_for)` decodes in full under the same limits and keeps the
+size `size_for` answers for the source's size, each axis in `1..=source`: it reduces through
+`fast_image_resize`, in premultiplied alpha where the source has an alpha channel, with a box
+filter where both axes keep half or less and a triangle filter where either keeps more, where a
+box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
+the source's size, which layout reads, so a reduced decode lays out as the full one.
+
+`ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
+or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.
+`decode_step` rounds the size a source is drawn at up to the smallest step `source × 2^(-k/4)`
+at least as large. `ImageRequest`, `DecodedImage` and `decode_step` build without the `decode`
+feature, since `flui-widgets`' image providers name them with or without it.
 
 ### Radial decoration carries both defining circles
 

@@ -41,15 +41,15 @@ impl ClassWindows for CountedWindows {
 fn a_due_deadline_gets_one_modal_frame_per_generation() {
     use crate::owner::app_delivery::testing::{AppLog, bound};
 
-    let windows = Arc::new(CountedWindows::default());
+    let windows = Rc::new(CountedWindows::default());
     let frames_asked = || windows.frames_asked.load(Ordering::Relaxed);
     let app = AppLog::new();
     app.answer_deadline(Some(web_time::Instant::now()));
     let run = bound(app);
     let frames = Rc::new(FrameCount::default());
     let modal = ModalFrames::new(
-        Arc::clone(&run.delivery),
-        Arc::downgrade(&windows) as std::sync::Weak<dyn ClassWindows>,
+        Rc::clone(&run.delivery),
+        Rc::downgrade(&windows) as std::rc::Weak<dyn ClassWindows>,
         Rc::clone(&frames),
         std::sync::Weak::new(),
     );
@@ -81,7 +81,7 @@ fn a_due_turn_deadline_wakes_the_owner_from_a_modal_loop() {
     use crate::owner::app_delivery::testing::{AppLog, bound};
     use crate::owner::signal::{OwnerSignal, OwnerTurnSlot};
 
-    let windows = Arc::new(CountedWindows::default());
+    let windows = Rc::new(CountedWindows::default());
     let app = AppLog::new();
     let due = web_time::Instant::now();
     app.answer_turn_deadline_with(move || Some(due));
@@ -93,16 +93,14 @@ fn a_due_turn_deadline_wakes_the_owner_from_a_modal_loop() {
         Ok(())
     }));
     let modal = ModalFrames::new(
-        Arc::clone(&run.delivery),
-        Arc::downgrade(&windows) as std::sync::Weak<dyn ClassWindows>,
+        Rc::clone(&run.delivery),
+        Rc::downgrade(&windows) as std::rc::Weak<dyn ClassWindows>,
         Rc::new(FrameCount::default()),
         Arc::downgrade(&signal),
     );
     signal.start().expect("the owner starts");
     let slot = Rc::new(OwnerTurnSlot::default());
-    signal
-        .register_in(&slot, Box::new(|| {}))
-        .expect("the owner takes a turn callback");
+    signal.register_in(&slot, Box::new(|| {}));
     wakes.store(0, Ordering::SeqCst);
 
     let _ = modal.deliver();
@@ -149,14 +147,14 @@ fn a_delivery_that_panics_leaves_the_pacing_asking_again() {
     use crate::owner::app_delivery::testing::{AppLog, bound};
     use crate::owner::modal_pace::PaceTimer;
 
-    let windows = Arc::new(CountedWindows::default());
+    let windows = Rc::new(CountedWindows::default());
     let app = AppLog::new();
     app.answer_deadline_with(|| panic!("the wake deadline"));
     let run = bound(app);
     let pacing = ModalPacing::new(
         ModalFrames::new(
-            Arc::clone(&run.delivery),
-            Arc::downgrade(&windows) as std::sync::Weak<dyn ClassWindows>,
+            Rc::clone(&run.delivery),
+            Rc::downgrade(&windows) as std::rc::Weak<dyn ClassWindows>,
             Rc::new(FrameCount::default()),
             std::sync::Weak::new(),
         ),

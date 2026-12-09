@@ -31,8 +31,7 @@
 )]
 
 use std::cell::Cell;
-use std::rc::Rc;
-use std::sync::Weak;
+use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::{Bounds, Point};
 use flui_platform::text::store::TextStoreHost;

@@ -4,7 +4,7 @@
 //!
 //! A handler waits between calls in a [`HandlerSlot`], wherever its host keeps
 //! it: a field of a state mutex, a `RefCell` the owner thread borrows, a
-//! window's own `Mutex<Option<_>>`. [`call`] takes it out under the slot's
+//! window's own `CrossThreadMutex<Option<_>>`. [`call`] takes it out under the slot's
 //! lock or borrow, releases them, runs it inside a panic boundary, and then
 //! puts it back, unless a handler was installed while it ran: the newer one
 //! stays and the one that ran is retired. Every caller holds no lock or borrow
@@ -22,9 +22,10 @@
 use std::any::Any;
 #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 
-use parking_lot::Mutex;
+use flui_foundation::panic::catch;
+use flui_foundation::sync::CrossThreadMutex;
 
 use super::panic_boundary::contain_owner_callback;
 
@@ -171,16 +172,12 @@ where
     let Some(mut handler) = slot.take() else {
         return Called::Vacant;
     };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the handler is restored after its call, whether or not it panicked"
-    )]
-    let outcome = catch_unwind(AssertUnwindSafe(|| body(&mut handler)));
+    let outcome = catch(|| body(&mut handler));
     let displaced = slot.restore(handler);
     retire(displaced);
     match outcome {
         Ok(value) => Called::Returned(value),
-        Err(payload) => Called::Panicked(Failure(Some(payload))),
+        Err(failure) => Called::Panicked(Failure(Some(failure.into_payload()))),
     }
 }
 
@@ -212,7 +209,7 @@ pub(crate) trait Guarded {
 }
 
 #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-impl<T: ?Sized> Guarded for Mutex<T> {
+impl<T: ?Sized + Send> Guarded for CrossThreadMutex<T> {
     type Target = T;
 
     fn with<R>(&self, body: impl FnOnce(&mut T) -> R) -> R {
@@ -246,7 +243,7 @@ impl<S: HandlerSlot + ?Sized> HandlerSlot for &S {
 }
 
 /// A handler slot of its own, as a window keeps each of its callbacks.
-impl<H> HandlerSlot for Mutex<Option<H>> {
+impl<H: Send> HandlerSlot for CrossThreadMutex<Option<H>> {
     type Handler = H;
 
     fn take(&self) -> Option<H> {

@@ -16,6 +16,9 @@
 //! [`ClipboardError::Gone`]: no retry gives it one.
 
 #[cfg(target_os = "android")]
+use std::cell::RefCell;
+
+#[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 use flui_platform::ClipboardRead;
 #[cfg(target_os = "android")]
@@ -23,17 +26,22 @@ use flui_platform::{
     ClipboardError, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
 };
 #[cfg(target_os = "android")]
-use jni::objects::{JByteArray, JClass, JObject};
+use jni::objects::{JByteArray, JCharSequence, JClass, JObject};
 #[cfg(target_os = "android")]
 use jni::{JValue, jni_sig, jni_str};
+
+#[cfg(target_os = "android")]
+use crate::android_sdk::android::content::{
+    ClipData, ClipDataItem, ClipDescriptionApi24, ClipboardManager, ClipboardManagerApi28, Context,
+};
+#[cfg(target_os = "android")]
+use crate::android_sdk::android::os::{BaseBundle, PersistableBundle};
 
 #[cfg(target_os = "android")]
 use crate::host::{ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, SyncClipboard};
 use crate::host::{admit_text, host_text};
 #[cfg(target_os = "android")]
 use crate::owner::android::activity::with_activity;
-#[cfg(target_os = "android")]
-use crate::owner::slot::OwnerCell;
 #[cfg(target_os = "android")]
 use crate::version::gate::android::{AndroidApi, ClearPrimaryClip, ClipExtras};
 
@@ -109,10 +117,9 @@ pub(crate) struct AndroidClipboard {
     /// entry number another process's FLUI application wrote is not ours.
     writer: i64,
     /// The last expiring entry this clipboard landed, with the marks its clip
-    /// carries: the owner thread's alone. The platform keeps the clipboard in
-    /// its `Send + Sync` state, so the record is an owner cell, which every
-    /// other thread reaches as nothing.
-    expiring: OwnerCell<ExpiringRecord<ClipMarks>>,
+    /// carries: the owner thread's alone, as the loop that holds the
+    /// clipboard is (ADR-0327 §1).
+    expiring: RefCell<ExpiringRecord<ClipMarks>>,
 }
 
 /// The marks an expiring clip carries in its description's extras: the
@@ -138,7 +145,7 @@ impl AndroidClipboard {
             app,
             api,
             writer: writer_mark(),
-            expiring: OwnerCell::new(),
+            expiring: RefCell::default(),
         }
     }
 }
@@ -158,29 +165,21 @@ fn writer_mark() -> i64 {
 #[cfg(target_os = "android")]
 struct JavaClipItem<'a, 'local> {
     env: &'a mut jni::Env<'local>,
-    item: JObject<'local>,
+    item: ClipDataItem<'local>,
     view: JClass<'local>,
 }
 
 #[cfg(target_os = "android")]
 impl<'local> ClipItem for JavaClipItem<'_, 'local> {
-    type Text = JObject<'local>;
+    type Text = JCharSequence<'local>;
     type Error = jni::errors::Error;
 
-    fn text(&mut self) -> jni::errors::Result<Option<JObject<'local>>> {
-        let text = self
-            .env
-            .call_method(
-                &self.item,
-                jni_str!("getText"),
-                jni_sig!("()Ljava/lang/CharSequence;"),
-                &[],
-            )?
-            .l()?;
+    fn text(&mut self) -> jni::errors::Result<Option<JCharSequence<'local>>> {
+        let text = self.item.get_text(self.env)?;
         Ok((!text.is_null()).then_some(text))
     }
 
-    fn utf8_len(&mut self, text: &JObject<'local>) -> jni::errors::Result<usize> {
+    fn utf8_len(&mut self, text: &JCharSequence<'local>) -> jni::errors::Result<usize> {
         let len = self
             .env
             .call_static_method(
@@ -193,7 +192,7 @@ impl<'local> ClipItem for JavaClipItem<'_, 'local> {
         Ok(usize::try_from(len).unwrap_or(usize::MAX))
     }
 
-    fn utf8(&mut self, text: &JObject<'local>) -> jni::errors::Result<Vec<u8>> {
+    fn utf8(&mut self, text: &JCharSequence<'local>) -> jni::errors::Result<Vec<u8>> {
         let bytes = self
             .env
             .call_static_method(
@@ -217,13 +216,8 @@ fn clipboard_manager<'local>(
     context: &JObject<'_>,
 ) -> jni::errors::Result<JObject<'local>> {
     let name = env.new_string("clipboard")?;
-    env.call_method(
-        context,
-        jni_str!("getSystemService"),
-        jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-        &[JValue::Object(&name)],
-    )?
-    .l()
+    env.as_cast::<Context<'_>>(context)?
+        .get_system_service(env, &name)
 }
 
 #[cfg(target_os = "android")]
@@ -235,30 +229,16 @@ impl SyncClipboard for AndroidClipboard {
                 return Ok(Ok(None));
             }
             let clip = env
-                .call_method(
-                    &manager,
-                    jni_str!("getPrimaryClip"),
-                    jni_sig!("()Landroid/content/ClipData;"),
-                    &[],
-                )?
-                .l()?;
+                .as_cast::<ClipboardManager<'_>>(&manager)?
+                .get_primary_clip(env)?;
             if clip.is_null() {
                 return Ok(Ok(None));
             }
-            let items = env
-                .call_method(&clip, jni_str!("getItemCount"), jni_sig!("()I"), &[])?
-                .i()?;
+            let items = clip.get_item_count(env)?;
             if items < 1 {
                 return Ok(Ok(None));
             }
-            let item = env
-                .call_method(
-                    &clip,
-                    jni_str!("getItemAt"),
-                    jni_sig!("(I)Landroid/content/ClipData$Item;"),
-                    &[JValue::Int(0)],
-                )?
-                .l()?;
+            let item = clip.get_item_at(env, 0)?;
             let view = crate::owner::android::java_view::view_class(env, activity)?;
             item_text(&mut JavaClipItem { env, item, view })
         })
@@ -292,25 +272,12 @@ impl SyncClipboard for AndroidClipboard {
             }
             let label = env.new_string("")?;
             let text = env.new_string(write.as_text())?;
-            let clip = env
-                .call_static_method(
-                    jni_str!("android/content/ClipData"),
-                    jni_str!("newPlainText"),
-                    jni_sig!(
-                        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
-                    ),
-                    &[JValue::Object(&label), JValue::Object(&text)],
-                )?
-                .l()?;
+            let clip = ClipData::new_plain_text(env, &label, &text)?;
             if sensitive {
                 mark_sensitive(env, &clip, marks)?;
             }
-            env.call_method(
-                &manager,
-                jni_str!("setPrimaryClip"),
-                jni_sig!("(Landroid/content/ClipData;)V"),
-                &[JValue::Object(&clip)],
-            )?;
+            env.as_cast::<ClipboardManager<'_>>(&manager)?
+                .set_primary_clip(env, &clip)?;
             Ok(Ok(()))
         });
         let written = written.unwrap_or_else(|error| {
@@ -322,9 +289,9 @@ impl SyncClipboard for AndroidClipboard {
             Err(ClipboardError::Unavailable)
         });
         if written.is_ok() {
-            self.expiring.with(|expiring| {
-                expiring.landed(entry, marks.unwrap_or(ClipMarks::NONE));
-            });
+            self.expiring
+                .borrow_mut()
+                .landed(entry, marks.unwrap_or(ClipMarks::NONE));
         }
         written
     }
@@ -369,40 +336,26 @@ impl SyncClipboard for AndroidClipboard {
             let Some(marks) = primary_marks(env, &manager)? else {
                 return Ok(ExpiredClear::Unseen);
             };
-            let decision = expiring.with(|expiring| expiring.decide(entry, &marks));
+            let decision = expiring.borrow_mut().decide(entry, &marks);
             match decision {
-                // Off the owner thread the record is out of reach.
-                None => return Ok(ExpiredClear::Failed(ClipboardError::Gone)),
-                Some(ClearDecision::NotHeld) => return Ok(ExpiredClear::NotHeld),
-                Some(ClearDecision::Clear) => {}
+                ClearDecision::NotHeld => return Ok(ExpiredClear::NotHeld),
+                ClearDecision::Clear => {}
             }
             if clears {
-                env.call_method(&manager, jni_str!("clearPrimaryClip"), jni_sig!("()V"), &[])?;
+                env.as_cast::<ClipboardManagerApi28<'_>>(&manager)?
+                    .clear_primary_clip(env)?;
             } else {
                 // Before API 28 the manager has no clear: an empty clip
                 // takes the entry's place.
                 let empty = env.new_string("")?;
-                let clip = env
-                    .call_static_method(
-                        jni_str!("android/content/ClipData"),
-                        jni_str!("newPlainText"),
-                        jni_sig!(
-                            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
-                        ),
-                        &[JValue::Object(&empty), JValue::Object(&empty)],
-                    )?
-                    .l()?;
-                env.call_method(
-                    &manager,
-                    jni_str!("setPrimaryClip"),
-                    jni_sig!("(Landroid/content/ClipData;)V"),
-                    &[JValue::Object(&clip)],
-                )?;
+                let clip = ClipData::new_plain_text(env, &empty, &empty)?;
+                env.as_cast::<ClipboardManager<'_>>(&manager)?
+                    .set_primary_clip(env, &clip)?;
             }
             // Forgotten once the clear succeeded, so a failed one keeps the
             // entry for its retry. The system tells clip listeners through
             // the main looper, never inside the call, so no write lands here.
-            expiring.with(|expiring| expiring.landed(None, ClipMarks::NONE));
+            expiring.borrow_mut().landed(None, ClipMarks::NONE);
             Ok(ExpiredClear::Cleared)
         });
         cleared.unwrap_or_else(|error| {
@@ -435,36 +388,21 @@ fn primary_marks(
     manager: &JObject<'_>,
 ) -> jni::errors::Result<Option<ClipMarks>> {
     let description = env
-        .call_method(
-            manager,
-            jni_str!("getPrimaryClipDescription"),
-            jni_sig!("()Landroid/content/ClipDescription;"),
-            &[],
-        )?
-        .l()?;
+        .as_cast::<ClipboardManager<'_>>(manager)?
+        .get_primary_clip_description(env)?;
     if description.is_null() {
         return Ok(None);
     }
     let extras = env
-        .call_method(
-            &description,
-            jni_str!("getExtras"),
-            jni_sig!("()Landroid/os/PersistableBundle;"),
-            &[],
-        )?
-        .l()?;
+        .as_cast::<ClipDescriptionApi24<'_>>(&description)?
+        .get_extras(env)?;
     if extras.is_null() {
         return Ok(Some(ClipMarks::NONE));
     }
+    let extras = AsRef::<BaseBundle<'_>>::as_ref(&extras);
     let mut mark = |key: &str| -> jni::errors::Result<i64> {
         let key = env.new_string(key)?;
-        env.call_method(
-            &extras,
-            jni_str!("getLong"),
-            jni_sig!("(Ljava/lang/String;J)J"),
-            &[JValue::Object(&key), JValue::Long(0)],
-        )?
-        .j()
+        extras.get_long(env, &key, 0)
     };
     Ok(Some(ClipMarks {
         writer: mark(WRITER_EXTRA)?,
@@ -481,46 +419,22 @@ fn primary_marks(
 #[cfg(target_os = "android")]
 fn mark_sensitive(
     env: &mut jni::Env<'_>,
-    clip: &JObject<'_>,
+    clip: &ClipData<'_>,
     marks: Option<ClipMarks>,
 ) -> jni::errors::Result<()> {
-    let description = env
-        .call_method(
-            clip,
-            jni_str!("getDescription"),
-            jni_sig!("()Landroid/content/ClipDescription;"),
-            &[],
-        )?
-        .l()?;
-    let extras = env.new_object(
-        jni_str!("android/os/PersistableBundle"),
-        jni_sig!("()V"),
-        &[],
-    )?;
+    let description = clip.get_description(env)?;
+    let extras = PersistableBundle::new(env)?;
+    let bundle = AsRef::<BaseBundle<'_>>::as_ref(&extras);
     let key = env.new_string(SENSITIVE_EXTRA)?;
-    env.call_method(
-        &extras,
-        jni_str!("putBoolean"),
-        jni_sig!("(Ljava/lang/String;Z)V"),
-        &[JValue::Object(&key), JValue::Bool(true)],
-    )?;
+    bundle.put_boolean(env, &key, true)?;
     if let Some(marks) = marks {
         for (name, value) in [(WRITER_EXTRA, marks.writer), (ENTRY_EXTRA, marks.entry)] {
             let name = env.new_string(name)?;
-            env.call_method(
-                &extras,
-                jni_str!("putLong"),
-                jni_sig!("(Ljava/lang/String;J)V"),
-                &[JValue::Object(&name), JValue::Long(value)],
-            )?;
+            bundle.put_long(env, &name, value)?;
         }
     }
-    env.call_method(
-        &description,
-        jni_str!("setExtras"),
-        jni_sig!("(Landroid/os/PersistableBundle;)V"),
-        &[JValue::Object(&extras)],
-    )?;
+    env.as_cast::<ClipDescriptionApi24<'_>>(&description)?
+        .set_extras(env, &extras)?;
     Ok(())
 }
 

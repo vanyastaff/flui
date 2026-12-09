@@ -45,7 +45,7 @@ that owns each name. The layers, bottom to top:
 
 1. `support`, `localization`, `widget_state`, `anchored_box`
 2. `layout`, `paint`, `clip`, `semantics`, `stack`, `wrap`, `physical_model`,
-   `container`, `value_listenable_builder`, `async_builders`
+   `container`, `value_listenable_builder`, `async_builders`, `observe`
 3. `flex`, `image`, `transitions`, `overlay`, `magnifier`
 4. `animated`
 5. `motion`
@@ -129,13 +129,13 @@ their query signature and open the viewer's lifecycle-acquired `WriterSource`
 only for the interaction notifications. `PopScope` preserves synchronous
 navigation outcome delivery and the existing observer ordering.
 
-A widget whose render data must stay `Send + Sync` registers its owner-local state (a
+A widget that separates its render node from mutable callback captures registers its owner-local state (a
 `DropTarget`'s receiver, a `Semantics` node's action table, each with its
 `WriterSource`) in the interaction lane and stores only the lane's
 `LocalPayloadTarget` ticket; the drag session and the semantics action handler resolve it
-inside the UI runtime (ADR-0086 §3). The receiver is described under "`DropTarget`
+inside the UI runtime (ADR-0086 §3, ADR-0323 §1). The receiver is described under "`DropTarget`
 registers one `DropReceiver` for its whole life", the action table under "`Semantics`
-action handlers are owner-local `EventContext` callbacks behind one `Send + Sync` ticket
+action handlers are owner-local `EventContext` callbacks behind one lane ticket
 handler per node".
 
 Animation listeners accept owner-local captures. Each `AnimatedSize` completed
@@ -410,7 +410,7 @@ as:
 
 - `ParentDataView::{debug_type_name, typical_ancestor_description}` — catalog
   widgets (`Expanded`/`Flexible`/`Positioned`/`DirectionalPositioned`/`TableCell`/
-  `LayoutId`/`SliverCrossAxisItem`) override with short labels and ancestor
+  `GridCell`/`LayoutId`/`SliverCrossAxisItem`) override with short labels and ancestor
   families;
 - `RenderObject::child_parent_data_type_id` — the render parent declares the
   `ParentData` `TypeId` it expects on children;
@@ -447,6 +447,54 @@ even when the new delegate declines a configuration-driven semantics rebuild.
 label-only replacement and resized region bounds through the adapter-facing
 accessibility tree, retaining the host/key identity (ADR-0223).
 
+### An observer is a watch on a leader it places
+
+**Choice:** `GeometryObserver` (`observe/`) wraps its child in a leader of its own
+(`RenderLeaderLayer` under a `LayerLink` minted with the state) and takes a
+`LeaderWatch` on that link in `create_state`. The state owns the watch and the
+listener's `Subscription` in one `Option`, `None` without a pipeline or a post-frame
+lane, and is dropped with the state; the listener holds a `Weak` to the record that keeps the
+latest callback, and runs it through `commit`. The report divides the watch's origin,
+which is in the scene root's device pixels, by the pipeline's device pixel ratio.
+
+**Why:** the pipeline owner already compares every live watch with each applied scene
+and queues one post-frame delivery for a leader that changed, so the observer asks for
+no frame and runs no comparison per frame of its own. A loop of post-frame callbacks
+that each observer re-registers and that reads the presented placement would cost about
+as much (once per observer on each frame, where the pass runs once per watch on each
+applied scene), and it would add a registration to each frame that each observer must keep
+and drop with its state. The pass holds when a delivery is queued, the re-queue after a
+listener's panic and the pruning of dead watches; each observer holds its latest callback
+and the geometry it last reported (next section). What the pass and the
+leaders cost is in `docs/gaps.md` ("A composited-layer update copies every observer's leader
+in its boundary").
+**Test:** `a_geometry_observer_reports_a_size_change_once`,
+`an_observer_whose_subtree_does_not_move_runs_nothing_in_a_frame`.
+
+### An observer keeps the geometry it last reported
+
+**Choice:** the record a report reads (`Observation`) keeps the `ObservedGeometry` its last
+report carried, in logical pixels, `None` before the first and after a report that found the
+leader out of the scene. A delivery reads the watch when it runs, converts it with the
+pipeline's scale at that moment and reports nothing when the logical value equals the kept
+one, so the delivery a change of scale factor queues for a stationary child runs no
+callback; the kept value is set before the callback runs, so a change the callback
+panicked on is not delivered again. An offstage round trip that a deferred delivery
+spans is coalesced by the watch and not reported (`docs/gaps.md`, "A leader watch
+coalesces an offstage round trip that a deferred delivery spans").
+
+**Why:** the watch compares each applied scene with the one before it, not with what a
+listener heard. A delivery that a panic in the post-frame lane puts off to the next frame
+runs after that frame's comparison, which may have moved the leader back: it would report
+the geometry the callback already had, and the change that queued it is gone. Carrying
+the geometry with the queued delivery would report that stale value instead, and the
+frame that moved the leader back queues nothing more while a delivery waits, so the
+callback would end on the wrong geometry; it would also change the watch in
+`flui-rendering`, which compares with the previous scene and not with what a listener
+heard. The watch's comparison stays the one source of when a delivery is
+queued; the kept value decides only whether a queued delivery still carries news.
+**Test:** `a_deferred_report_of_a_child_moved_back_runs_nothing`.
+
 ## Controls
 
 ### Controlled catalog inputs
@@ -481,36 +529,114 @@ cases also exercise nested isolation across pause, relocation and resumption.
 
 ## Images
 
-### Asset and network images load through their UI runtime's cache
+### Every keyed image loads through its UI runtime's cache
 
 Each UI runtime keeps one `flui_assets::ImageCache`, which `Image` acquires in
-`init_state` as `ImageCacheCapability` beside its lanes and HTTP client and
+`create_state` as `ImageCacheCapability` beside its lanes and HTTP client and
 hands its provider in `ImageServices` (ADR-0387). The cache keeps the decoded
 images within a byte budget and the loads in flight (ADR-0250; `flui-assets`'
 `ARCHITECTURE.md`): it coalesces loads and cancels one when its last waiter is
-dropped, so every `AssetImage` and `NetworkImage` of one source in one runtime
-shares a decode, another runtime keeps its own, and the runtime trims its cache
-under memory pressure. Eviction cannot invalidate a pixel handle held by an
-already displayed image. `Image` probes `ImageProvider::cached` before it starts a
-load, so an image the provider already holds renders in the same frame. On a host
-without the capability a load answers `ImageProviderError::ImageCacheUnavailable` and
-reads nothing. An `AssetImage` reads through the asset bundle `Image` acquires as
-`AssetBundleCapability` (ADR-0384 §6). Their `ImageCacheKey` holds the asset key or the URL
-alone: the cache, the bundle and the client an `Image` acquired do not change while it is
-mounted, so the key need not name them. Two HTTP clients can be answered different images at one
-URL, so the cache keeps a network image under its client's `HttpAuthority` as
-well (ADR-0280 §6), and `NetworkImage::cached` probes with the client its
-`Image` acquired. A custom provider keys by a typed value
-(`ImageCacheKey::custom`), never equal to a built-in key or to a value of
-another type.
+dropped, so every `AssetImage`, `NetworkImage`, `MemoryImage` and `FileImage` of
+one source in one runtime shares the one decode the cache keeps for every request
+it covers. A request it does not cover (a larger box, or `full_resolution()`)
+starts an upgrade, a decode at the larger size that replaces the entry, and
+requests made meanwhile join it. Another runtime keeps its own, and the
+runtime trims its cache under memory pressure. Eviction cannot invalidate a pixel
+handle held by an already displayed image. `Image` probes `ImageProvider::cached`
+before it starts a load, so an image the provider already holds renders in the
+same frame. On a host without the capability an asset or network load answers
+`ImageProviderError::ImageCacheUnavailable` and reads nothing, while a memory or
+file image decodes through a cache of its own with a budget of zero, so it still
+shows. An `AssetImage` reads through the asset bundle `Image` acquires as
+`AssetBundleCapability` (ADR-0384 §6). Their `ImageCacheKey` holds the asset key,
+the URL, the encoded bytes or the path alone: the cache, the bundle and the client
+an `Image` acquired do not change while it is mounted, so the key need not name
+them. A `MemoryImage` keys by its bytes' content (a hash, then the bytes on a tie),
+so two copies of one buffer share a decode; a `FileImage` keys by its path, so an
+image rewritten on disk shows as first decoded until the cache drops it. Two HTTP
+clients can be answered different images at one URL, so the cache keeps a network
+image under its client's `HttpAuthority` as well (ADR-0280 §6), and
+`NetworkImage::cached` probes with the client its `Image` acquired. A custom
+provider keys by a typed value (`ImageCacheKey::custom`), never equal to a
+built-in key or to a value of another type.
 
 **Tests:** `asset_images_share_their_runtimes_cache_until_memory_pressure`,
+`memory_and_file_images_share_their_runtimes_cache`,
+`memory_and_file_images_decode_without_a_cache`,
 `network_images_scope_cached_and_pending_responses_to_their_cache`,
 `an_image_missing_a_service_answers_which_one`,
 `one_cache_keeps_two_clients_images_of_one_url_apart` (`flui-assets`), and
 `asset_image_async_reuses_completed_decodes_after_cold_failure_recovery`, which
 removes the actual source after decoding and repeats async resolution, including
 cold failure followed by recovery.
+
+### An image decodes at the size its layout can show
+
+`Image` hands its `RenderImage` a `DisplayDemand` its state owns (ADR-0422 §1). Layout writes the
+folded constraints there, and their change registers the state's check with `PostFrameHandle`,
+which asks for no frame. The check runs after the frame, and builds the `ImageRequest` from those
+constraints, the device pixel ratio `MediaQuery::device_pixel_ratio_of` gave the last build (the
+pipeline's without a `MediaQuery`, one for a ratio that is not finite and positive), and the
+placement: the box `RenderImage::box_size` takes for the source, the rectangle the fit draws in
+it, then `decode_step` per axis (§2, §3). `BoxFit::None`, a nine-slice and
+`Image::full_resolution` ask for the whole source. So a keyed image starts its first load one
+frame after its first layout, except that a source the cache already holds at any size shows at
+once, and a resize that stays within a step starts no load. A first load stays in flight whatever
+the layout asks meanwhile, within its step or past it, since its step is known only once its
+answer gives the source's size, and that answer checks again: a box animated during the first
+load starts one load, and one more after the answer if it grew past the step. An upgrade asks for
+the per-axis maximum of the pixels shown and the step the layout needs, so an answer that keeps
+what it asked for covers the pixels shown and shows; a `Fill` box that grows wider and shorter
+asks for the width it needs and the height it holds. In a context with no post-frame queue no
+check can run, and the whole source loads as the image mounts; where the queue refuses a check
+(its UI runtime retired), the next build loads the whole source, since the refusal comes from a
+layout's wake or a load's own task, where no provider code may run.
+
+Each source change opens a generation (§5). An answer of an older one is dropped; an answer is
+shown when nothing of its generation is shown yet, or when it covers what is shown on both axes
+and exceeds it on one, so a late smaller answer never replaces a larger one, and a
+`gapless_playback` source change keeps the old pixels until the new source's first answer. A
+failed first load, or one whose provider panics, stops the generation's loads. A failed or
+panicking upgrade, one answered short of its size, or one answered and not shown, keeps the
+pixels and refuses the size it asked for, and no size a refused one covers is asked again until
+the source changes or the widget mounts again. A generation keeps `REFUSED_KEPT` refused sizes
+apart (`image::resolve`), none covering another, and past that folds them into their per-axis
+maximum, so failures at sizes that do not cover each other are not asked again in turn. A panic
+in `cached`, `decode_job`, `resolve_async` or its future is caught with
+`flui_foundation::panic::catch`, recorded, and raised again. The future that ends is destroyed
+under the same `FirstPanic` as its last poll: a destructor that panics after an answer fails the
+load in its place, and one that panics after a panicking poll leaves the poll's panic the one
+raised. A future that panics as a source change cancels it has its panic raised once the new
+source has started. A panic in `cache_key` is not
+contained and unwinds through `init_state` or `did_update_view`, where an update keeps the old
+provider. A provider answers the request it is given: `resolve_async`, `cached` and `decode_job`
+take the `ImageRequest` and answer a `DecodedImage`, whose `source_size` is what the render
+object lays out by and a nine-slice's centre is measured in (§6, §8).
+
+**Tests:** `a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source`,
+`each_placement_asks_for_the_pixels_it_draws`, `each_layout_asks_for_the_pixels_it_draws`,
+`growing_past_a_step_loads_once_and_keeps_the_old_pixels_until_the_answer`,
+`a_fill_box_grown_wider_and_shorter_loads_once_and_shows_both_axes`,
+`shrinking_loads_nothing`, `a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again`,
+`failures_at_sizes_that_do_not_cover_each_other_are_each_asked_once`,
+`a_provider_that_panics_is_not_asked_again`,
+`a_provider_whose_cached_panics_loads_nothing_of_that_source`,
+`a_cancelled_load_that_panics_as_it_drops_still_starts_the_new_source`,
+`a_first_load_in_flight_is_kept_while_its_box_changes`,
+`an_answer_smaller_than_the_pixels_shown_does_not_replace_them`,
+`a_gapless_source_change_shows_the_new_sources_first_answer`,
+`a_device_pixel_ratio_change_asks_again`,
+`a_device_pixel_ratio_that_is_not_finite_and_positive_reads_as_one`,
+`an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands`,
+`a_nine_slice_of_a_source_cached_reduced_draws_at_its_scaled_centre`,
+`without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts` and
+`a_refused_check_loads_the_whole_source_at_the_next_build_not_in_layout`; the rule of which
+answer shows is held by
+`an_answer_shows_only_when_it_covers_and_exceeds_what_its_generation_shows`,
+`an_upgrade_answered_and_not_shown_refuses_its_size`,
+`refused_sizes_keep_apart_until_the_bound_and_then_fold` and an answer of an
+older generation by `a_late_answer_of_an_older_generation_is_dropped`, all in `image::resolve`,
+and by `a_retired_providers_late_completion_cannot_replace_the_current_image`.
 
 ## Icons
 
@@ -743,6 +869,26 @@ of `animation_and_visibility` pin each rule (`a_paused_ticker_catches_up_in_fixe
 `non_finite_particles_never_reach_the_atlas`, `a_controller_drives_one_emitter`,
 `presets_never_flash`, …).
 
+### The catalog's motion components under reduced motion
+
+Under `MotionOverride::Reduce` an ordinary finite run finishes on the next tick (ADR-0195,
+ADR-0218); decorative motion is never kept alive through `Preserve`, and physical scrolling and
+momentum stay on `Preserve` as ADR-0195 requires. One row per component, each held by the test it
+names:
+
+| Component | Under reduced motion | Test |
+|---|---|---|
+| `AnimatedIcon` | the frame at the target progress, no morph | `animated_icon::reduced_motion_shows_the_target_frame` |
+| `SymbolEffect` | discrete and repeating effects keep the icon still; `replace`, `appear`, `disappear`, `draw_on` and `draw_off` show their end on the next frame | `symbol_effect::reduced_motion_keeps_the_icon_still_or_at_its_end` |
+| `ReorderableList`, `ReorderableGrid` | `reorderable::reduced_motion_moves_the_rows_at_once` |
+| `Carousel` | autoplay off; `animate_to_item` jumps; the snap after a user's fling is physical scrolling and unchanged | `carousel::reduced_motion_stops_autoplay_and_moves_at_once` |
+| `PageIndicator` | the dots follow the page without a transition | `page_indicator::reduced_motion_turns_the_page_at_once` |
+| `ParticleEmitter` | emits nothing; live particles are gone on the next frame | `particles::reduced_motion_emits_nothing` |
+| Wavy progress indicators (`flui-material`) | amplitude 0, the flat Expressive style | `progress_variants::waves_rise_lie_flat_and_travel` |
+| Indeterminate progress indicators (`flui-material`) | a still, visible frame (ADR-0192) | `progress_indicator::reduced_motion_keeps_visible_loading_without_continuation` |
+| `LoadingIndicator` (`flui-material`) | one still shape | `progress_variants::loading_indicator_stands_still` |
+| Determinate progress (`flui-material`) | the value jumps, no tween | `progress_indicator::reduced_motion_determinate_switches_keep_their_meaning` |
+
 ### Selected pointer coordinates retain the admitted motion sample
 
 A selected hit path carries its global-to-local mapping through delivery.
@@ -755,7 +901,7 @@ Removing the transition's hit transform makes this acceptance row fail.
 
 ## Semantics
 
-### `Semantics` action handlers are owner-local `EventContext` callbacks behind one `Send + Sync` ticket handler per node
+### `Semantics` action handlers are owner-local `EventContext` callbacks behind one lane ticket handler per node
 
 **Rule:** the lane mechanism is ADR-0086 §3; how this
 widget uses it is local to this crate, so it is recorded here rather than in an
@@ -1041,6 +1187,34 @@ and `SwipeActions` keep taking commands: the caller chooses the intent their
 gesture performs, and the gesture performs the first command of the same
 alternatives.
 
+The input-path matrix (ADR-0216) is one row per behavioural widget: a test
+that reaches the widget's intent by its gesture and by every alternative path
+(the semantics custom action, the keys, the visible control or the menu
+pressed with a mouse, a finger and a virtual pointer, and under reduced
+motion), through `assert_gesture_alternatives` or, for a pair of widgets, the
+same paths driven by hand:
+
+| Widget | Rows (`flui-widgets` tests unless named) |
+|--------|------|
+| `Dismissible` | `dismissible_with_a_visible_control`, `dismissible_with_a_context_menu` |
+| `SwipeActions` | `swipe_actions_with_visible_controls`, `swipe_actions_with_the_plain_context_menu`, `swipe_actions_with_a_presented_menu` |
+| `ContextMenuArea` | `context_menu_area`, `context_menu_area_right_to_left` |
+| `ReorderableList`, `ReorderableGrid` | `reorderable_list`, `reorderable_grid` |
+| `Draggable` with `DropTarget` | `draggable_and_drop_target_by_every_path` |
+| `RefreshIndicator` | `refresh_indicator_with_a_visible_control` |
+| `PageView` | `page_view_with_page_controls`, `page_view_with_buttons_beside_it` |
+| `InteractiveViewer` | `interactive_viewer_with_pan_controls`, `interactive_viewer_with_zoom_controls` |
+| `AnchoredDrag` | `anchored_drag_with_anchor_controls` |
+| flui-material's `TabBarView` | `tab_bar_view_with_its_tab_bar`, `tab_bar_view_without_a_tab_bar` (flui-material) |
+| a package's own behavioural widget | `a_package_gesture_widget_reaches_its_intent_on_every_path` (flui-sdk) |
+
+`GestureDetector` takes no alternatives: it is the raw recognizer layer a
+behavioural widget builds on, and its `on_long_press` reaches assistive
+technology only as `ShowContextMenu`. What the matrix cannot show is delivery through
+a platform adapter: no AccessKit adapter routes custom actions or
+`ShowContextMenu` yet ([gaps](../../docs/gaps.md#no-accessibility-on-mobile-and-the-web)), so the focus-revealed
+control stays on every menu.
+
 ### Mounted gesture policy ownership
 
 `RawGestureDetector` (and through it every `GestureDetector`), `Draggable` and
@@ -1097,9 +1271,9 @@ receiver per build would be a new receiver to every drag over it: one leave,
 one enter, a lost spring-loading clock and a dropped acceptance on each
 rebuild, and a rebuild is exactly what its builder's `DropHover` causes.
 
-**Consequences:** the payload a hit test carries is only the ticket, so the
-render data stays `Send + Sync` while the callbacks stay owner-local and take
-`&mut EventContext` (ADR-0086 §3). `accept` is a query asked at every enter and
+**Consequences:** the payload a hit test carries is only the owner-local ticket, while the
+callbacks stay registered once in the lane and take
+`&mut EventContext` (ADR-0086 §3, ADR-0323 §1). `accept` is a query asked at every enter and
 move and takes no `EventContext`; `on_drop` and the spring-loading callback run
 inside the drag's dispatch, so a drop lands before the source's
 `on_drag_end`. Unmounting the target unregisters the ticket, which the drag
@@ -1194,16 +1368,23 @@ panic reaches the caller. Unmounting the area removes its route.
 
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
-and down, flipped across the anchor on an axis without room and then kept
-inside the overlay. The anchor is converted from root coordinates into the
-overlay's space through the render node every serving `Overlay` publishes
-(an `AnchoredBox` around its theater), so a navigator that does not start at
-the window's corner still places the menu at the pointer. The overlay does
-not inherit the area's `Directionality`, so the panel takes the area's
-direction explicitly. There is no type-ahead and no press-drag-release
-selection after a long press; the design packages style the panel. Pinned by
-the `context_menu_area` family in `tests/contracts.rs`
-(`the_menu_opens_where_the_pointer_points`,
+and down. The overlay's `AnchoredPlacement` places it: inside the overlay
+less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
+trailing edge where it would run past the area, over the anchor where there
+is no room under it, and, with room on neither side, at its full size on the
+side with more room, kept inside the area. Once over the anchor it stays
+there until under the anchor has room to spare again. The anchor is
+converted from root coordinates into the overlay's space through the render
+node every serving `Overlay` publishes (an `AnchoredBox` around its
+theater), so a navigator that does not start at the window's corner still
+places the menu at the pointer. The overlay does not inherit the area's
+`Directionality`, so the panel takes the area's direction explicitly. There
+is no type-ahead and no press-drag-release selection after a long press; the
+design packages style the panel. Pinned by the `context_menu_area` family in
+`tests/contracts.rs` (`the_menu_opens_where_the_pointer_points`,
+`the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+`the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare`,
+`the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`,
 `the_menu_opens_below_the_row_for_assistive_technology`,
 `arrow_keys_home_and_end_move_between_items`,
 `escape_and_an_outside_tap_close_the_menu_and_restore_focus`,
@@ -1562,14 +1743,14 @@ Raw text-store/IME scalar selection remains exact under ADR-0090.
 
 ### Word and grapheme movement use ICU4X (UAX #29), not dictionary segmentation
 
-**Rule:** one Unicode source (ADR-0092 §6): graphemes and words are segmented
+**Rule:** one Unicode source (ADR-0416 §6): graphemes and words are segmented
 by ICU4X, the data Parley shapes with, and no second segmenter is a dependency.
 
 **Choice:** the controller's grapheme steps (arrow keys, Backspace, Delete,
 the selection setters' snap) and keyboard word jumps walk the boundaries in
 `flui_painting::text_boundaries`: ICU4X's grapheme segmenter and its word
 segmenter for non-complex scripts, the data Parley already brings and clusters
-the painted text by (ADR-0092 §6). The obscuring mask and the text store's
+the painted text by (ADR-0416 §6). The obscuring mask and the text store's
 obscured ranges count the same clusters. Double-tap word selection
 (`TextPainter::word_boundary`; flui-painting's `ARCHITECTURE.md`, "Carets,
 selection and hit-testing read the layout that measured") picks
@@ -1597,7 +1778,7 @@ segments per character/script-run rather than per linguistic word).
 **Why no dictionary.** The dictionary and LSTM data — both the
 Thai/Lao/Khmer/Myanmar lexicons and `cjdict` — are the expensive part,
 megabytes of data, not an algorithm, and Parley's `complex-scripts` feature,
-which would bring them, stays off (ADR-0092 gate 4). Every script with
+which would bring them, stays off (ADR-0416 §6). Every script with
 UAX #29-recognized boundaries (Latin, Cyrillic, Greek, Arabic, Hebrew,
 Hangul, and more) already works without it.
 
@@ -2227,7 +2408,8 @@ case, round nothing. The latch is per axis of the leaf's plane (`LatchFrame` car
 and back); `held_above` and `leaf_holds` read it by the leaf's own axes. A plane that cannot be crossed
 offers its participant nothing, and a runner whose plane has no way back takes its step alone.
 Every step names its focal point (the contact, the wheel's pointer, else the middle of the
-leaf, set by `ScrollSequence::aim`) and the pixel ratio of the sequence's latest user input; a
+leaf, set by `ScrollSequence::aim`) and the presentation's `DevicePixelRatio` at the sequence's latest
+user input, read from its pipeline cell, which no frame holds (ADR-0415 §5); a
 run keeps its release's. Rows: `steps_carry_the_focal_point_and_the_device_pixel_ratio` and
 `each_participant_is_offered_the_step_in_its_own_plane`.
 
@@ -2835,6 +3017,104 @@ stagger delay for its index. Rows `a_removed_item_plays_its_exit_and_then_drops`
 `a_staggered_list_mounts_its_items_one_after_another` and
 `a_panicking_item_drop_leaves_the_list_working` pin these through mounted trees.
 
+### A tree sliver owns its expansion, its rows and its reveals in one model
+
+`TreeSliver` (`scroll/tree_sliver/`) keeps what was decided for each node's
+expansion (`Expansion`), the roster of visible rows and the animation of each
+block that is revealing or hiding in one `Model`, held by its state and reached by a
+`TreeSliverController` through a `Weak`. A command that finds the model gone is
+refused with `TreeCommandError::Detached`, and one that arrives from code the
+model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `Clone`) with
+`Busy`.
+
+- **A controller drives one tree at a time.** The first live tree given a
+  controller holds it (`Holding`). A second tree given the same one while the
+  first lives waits for it and builds its rows with a controller of its own;
+  when the first tree lets go (its element is disposed, or it is given another
+  controller) the oldest tree still waiting takes its place, and a tree that
+  lets go while it waits leaves the list. So a tree that replaces another in
+  one build takes the controller over, whichever of the two the framework
+  reaches first, and disposing a tree that only waited detaches nothing.
+- **The source is asked when a node expands.** A toggle asks the node's
+  children before it changes any state, then edits the roster at once: an
+  expansion inserts the node's visible descendants, a collapse keeps them until
+  its block's animation settles. A second toggle while the block animates turns
+  its clock back from where it is. Without a duration, or without a `Vsync`
+  above the tree, a toggle changes the rows at once. Under the platform's
+  reduced-motion policy it does too: a block's clock is an
+  `AnimationController` of `AnimationBehavior::Normal`, which the motion clock
+  settles at its first sample (`flui-animation`, `controller/policy.rs`), the
+  seam the implicit animations go through, so the tree reads no policy of its
+  own. A walk of the source shows each node's children once: a node the walk
+  met already, the node being expanded and a node whose children the roster
+  already shows are shown without their children, on a mount and on a toggle
+  alike, and the walk stops at 2^20 rows; both refusals are logged. The mount
+  is one walk from the roots, so a node that starts expanded has its children
+  asked once.
+- **A node starts as its source says when it gets a row.** The walk asks
+  `is_initially_expanded` of each node with children that nothing was decided
+  for, at mount and under a node that expands later alike, and a node that
+  starts expanded is walked as expanded and decided so. `Expansion`
+  (`expansion.rs`) keeps every expanded node and each collapsed node that would
+  start expanded, so a node a command collapsed does not reopen, and a node
+  with no row and no decision answers a command as its source says it starts.
+- **A toggle runs the application's code before its first change.** The
+  source's answers, a node's `Eq`, `Hash` and `Clone`, the copy of rows a
+  revision still holds (`Roster::unshare`) and the end of the oldest animation
+  when the tree is at `MAX_TREE_REVEALS` all run before the node's expansion,
+  its rows or its clock change, so a panic in any of them leaves the three as
+  they were. The node is decided before its clock turns or starts: a clock that
+  turned under a node decided the other way would settle where nothing ends
+  its block.
+- **Code the tree does not own runs after the model commits.** Every command,
+  `build` and lifecycle hook runs through `commit_model`, a
+  `flui_foundation::panic::commit` that queues the release of what the model
+  retired before the change runs: the nodes, rows, animations and rosters the
+  model lets go of are kept by `Retired` (`retired.rs`) and released once the
+  borrow ends, whether the change returned or panicked, each on its own, so a
+  `Drop` that panics finds the expansion, the roster and its edit number
+  already in step, and the first panic resumes after every release. A value
+  the model may still hand on (the rows and levels of a walk, a copy of the
+  rows, the node of a new animation) is held (`Held`), so a panic that unwinds
+  past it keeps it for that release and drops it nowhere else. A walk clones
+  no node: it tells the nodes it met apart by their hash and their rows.
+- **Settling happens in `build`.** A clock that settles schedules a rebuild,
+  and `build` ends every settled block, looking again from the oldest after
+  each, since ending one drops the animations of the blocks inside its rows: a
+  collapsed node's rows leave the roster with them. A block's animation stays
+  in the model until its rows are gone: finding and removing them runs the
+  node's `Eq`, `Hash` and `Clone`, and a panic there leaves the block with the
+  animation that ends it. A settled clock asks for one build, so the build that
+  failed asks for the one that ends the block again, `SETTLE_RETRIES` (3) times
+  until a settlement completes: a panic that persists stops asking for frames,
+  and the next command builds the tree again. At most `MAX_TREE_REVEALS` blocks
+  animate; a toggle that may start one more ends the oldest first.
+- **The roster is copy on write.** Each revision handed to `RenderTreeSliver`
+  holds the rows as they were (`scroll/tree_sliver/roster.rs`); the next edit
+  copies them once, `O(n)` per batch of edits between two builds, is numbered
+  in a log of the latest 64, and hands the rows it removes back to the model to
+  retire. The roster hands out one revision between two edits, so the builds
+  between them share it and the node index it builds on the first key lookup.
+  A changed source, extent rule (`TreeRowExtent::same_as`) or controller
+  starts a new roster, which the render object resets on, and drops every
+  running animation; the expansion is kept. A revision tells the render object
+  where a row of an earlier one went by its node (`TreeRowDelegate::row_of`),
+  so the row at the top of the viewport stays there across a new roster and
+  across more edits than the log keeps, when the new revision still holds that
+  row's node (ADR-0417 §4).
+- **A row follows its node.** Each row is keyed by its node (`ValueKey`), and
+  the sliver finds a key's row through the revision's node index, so a row's
+  element and state move with it when rows are inserted or removed above it.
+  A row is a tree item whose level is its depth plus one, whose position is its
+  place among its siblings and which, with children, publishes whether it is
+  expanded ([gaps](../../docs/gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)).
+  A row of a block that is revealing or hiding is wrapped in an `ExcludeFocus`
+  that excludes until the block settles: the reveal may hide the row whole,
+  and its element is built all the same
+  ([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)).
+
+The tests of `tests/tree_sliver.rs` pin these through mounted trees.
+
 ## Reorderable lists and swipe rows
 
 ### A reorderable row is a drag session over its own list's rows
@@ -3368,7 +3648,7 @@ undelivered.
 `an_unmounted_router_resolves_its_pending_results_to_none` and the
 `terminal-result-waker` row of `router_observer_failure_and_terminal_retirement`
 (`crates/flui-widgets/tests/router.rs`), `an_unmounted_navigators_owed_removal_is_severed`
-(`crates/flui-widgets/tests/navigator.rs`), and the `compile_fail` doctest on
+(`crates/flui-widgets/tests/navigator.rs`), and `tests/ui/route_result_is_not_send.rs` on
 `RouteResult`.
 
 ### Navigation commits precede observer effects

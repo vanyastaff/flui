@@ -4,7 +4,7 @@
 //! that produces what it carries, and implemented by the backends in
 //! `flui-native`. A window offers it through
 //! `flui_native::HostWindow::accessibility`, the
-//! same fallible `Option<Arc<dyn _>>` discovery used for text input
+//! same fallible `Option<Rc<dyn _>>` discovery used for text input
 //! (ADR-0030) and haptics (ADR-0031): a backend with no accessibility
 //! integration returns `None` rather than every window inheriting methods it
 //! cannot honor. It is on the host-side subtrait, not on `PlatformWindow`,
@@ -163,12 +163,10 @@ pub type RouteChangeSink = Rc<dyn Fn(RouteChange)>;
 
 /// Platform capability for exposing one window's accessibility tree.
 ///
-/// The window's owner thread holds and calls it. It keeps `Send + Sync` while
-/// a host still shares its window across threads (the Android window and the
-/// Win32 UI Automation bridge, ADR-0327 §5); the listeners it is handed stay
-/// `Send + Sync` for good, since an adapter calls them from the thread its
-/// platform speaks on, such as AT-SPI's D-Bus thread.
-pub trait PlatformAccessibility: Send + Sync {
+/// The window's owner thread holds and calls it (ADR-0327 §1). The listeners it
+/// is handed stay `Send + Sync`, since an adapter calls them from the thread
+/// its platform speaks on, such as AT-SPI's D-Bus thread.
+pub trait PlatformAccessibility {
     /// Hand the platform an update — incremental or self-contained.
     ///
     /// `SemanticsOwner::flush` publishes incrementally: most updates carry
@@ -225,5 +223,62 @@ pub trait PlatformAccessibility: Send + Sync {
     /// [`Native`](RouteChangeSupport::Native).
     fn route_changed(&self, change: RouteChange) {
         drop(change);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use static_assertions::assert_not_impl_any;
+
+    use super::*;
+
+    assert_not_impl_any!(dyn PlatformAccessibility: Send, Sync);
+
+    struct OwnerLocalAccessibility {
+        active: Rc<Cell<bool>>,
+        updates: Rc<Cell<u32>>,
+    }
+
+    impl PlatformAccessibility for OwnerLocalAccessibility {
+        fn publish(&self, _: TreeUpdate) {
+            self.updates.set(self.updates.get() + 1);
+        }
+
+        fn is_active(&self) -> bool {
+            self.active.get()
+        }
+
+        fn set_activation_listener(&self, listener: AccessibilityActivationListener) {
+            drop(listener);
+        }
+
+        fn set_action_listener(&self, listener: AccessibilityActionListener) {
+            drop(listener);
+        }
+
+        fn assistive_focus_support(&self) -> AssistiveFocusSupport {
+            AssistiveFocusSupport::Unreported
+        }
+    }
+
+    #[test]
+    fn owner_local_accessibility_bridge_needs_no_thread_bounds() {
+        let active = Rc::new(Cell::new(true));
+        let updates = Rc::new(Cell::new(0));
+        let bridge: Rc<dyn PlatformAccessibility> = Rc::new(OwnerLocalAccessibility {
+            active: Rc::clone(&active),
+            updates: Rc::clone(&updates),
+        });
+        assert!(bridge.is_active());
+        bridge.publish(TreeUpdate {
+            nodes: Vec::new(),
+            tree: None,
+            tree_id: accesskit::TreeId::ROOT,
+            focus: accesskit::NodeId(1),
+        });
+        assert_eq!(updates.get(), 1);
     }
 }

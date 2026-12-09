@@ -13,7 +13,7 @@ the entry attribute is `flui::main`.
 | `#[derive(StatelessView)]`, `#[derive(StatefulView)]` | `impl View` for a type that implements the authoring trait, with its key and creation site from the fields marked `#[view(key)]` and `#[view(site)]` | `flui_view` |
 | `#[derive(InheritedData)]` | one `FIELD_<NAME>` mask per field and `impl InheritedData` | `flui_view` |
 | `#[derive(Inspect)]` | `impl Inspect` for a struct or an enum | `flui_foundation::inspect` |
-| `#[derive(MotionValue)]` | `impl MotionValue` from each field's vector and rest thresholds | `flui_animation` |
+| `#[derive(MotionValue)]` | `impl MotionValue` from each field's vector and rest distances; a field written `f64` states `#[motion(length)]` or `#[motion(fraction)]` | `flui_animation` |
 | `#[derive(Lerp)]` | a fieldwise `impl Lerp` | `flui_foundation::geometry` |
 | `#[derive(Routable)]` | `impl Routable` from `#[route("…")]` patterns | `flui_widgets` |
 | `#[flui::main]` | the entry every platform starts an application from | `flui` |

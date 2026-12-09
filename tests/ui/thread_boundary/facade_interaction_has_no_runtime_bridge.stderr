@@ -1,0 +1,5 @@
+error[E0432]: unresolved import `flui::interaction::__runtime`
+ --> tests/ui/thread_boundary/facade_interaction_has_no_runtime_bridge.rs:4:28
+  |
+4 |     use flui::interaction::__runtime::CloseMode;
+  |                            ^^^^^^^^^ could not find `__runtime` in `interaction`

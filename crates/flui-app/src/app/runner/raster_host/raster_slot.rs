@@ -71,6 +71,13 @@ impl FrameSink for SlotFrame {
             .host
             .try_read(|host| host.drain_gpu_times(address, into));
     }
+
+    fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
+        let address = self.address;
+        self.host
+            .try_with(|host| host.take_last_counters(address))
+            .flatten()
+    }
 }
 
 /// What a window's frames a raster thread finished became, as
@@ -248,21 +255,6 @@ impl RasterSlot {
         self.host
             .try_read(|host| host.window_deadline(address))
             .flatten()
-    }
-
-    /// The window system discarded the window's pixels: the raster host
-    /// forgets the version it showed, so the next frame draws in full
-    /// ([`RasterHost::forget_shown`](super::RasterHost::forget_shown)).
-    /// Answers whether it was told; `false` while the host is turning.
-    #[cfg_attr(
-        any(target_arch = "wasm32", target_os = "android", target_os = "ios"),
-        expect(dead_code, reason = "only a desktop window reports pixels it lost")
-    )]
-    pub(crate) fn forget_shown(&self) -> bool {
-        let address = self.address;
-        self.host
-            .try_with(|host| host.forget_shown(address))
-            .is_some()
     }
 
     /// Tell the executor whether the window can be seen (`shown`): a slot

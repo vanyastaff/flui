@@ -336,7 +336,6 @@ where
                 deadlines,
                 reveal_window: Rc::downgrade(&window),
                 device_retry,
-                lost_contents: false,
             },
         ))
         .map_err(|error| crate::app::AppWindowError::Mount {
@@ -458,9 +457,6 @@ pub(super) struct DesktopFrameDriver {
     pub(super) scene_plugin: ScenePlugin,
     pub(super) reveal_window: std::rc::Weak<dyn PlatformWindow>,
     pub(super) device_retry: Option<crate::app::application_control::DeviceRetryWatch>,
-    /// The window said the window system discarded its pixels and the raster
-    /// host has not forgotten what it showed yet: it was turning then.
-    pub(super) lost_contents: bool,
 }
 
 /// Presentation-owned pacing sources, retained even while its driver is leased.
@@ -606,16 +602,6 @@ impl DesktopFrameDriver {
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         presentation: flui_foundation::PresentationId,
     ) -> bool {
-        // The window system discarded pixels of the window (an X11 `Expose`): the image it
-        // shows is no published version, so the frame repaints and draws in full.
-        self.lost_contents |= self
-            .reveal_window
-            .upgrade()
-            .is_some_and(|window| window.take_lost_contents());
-        if self.lost_contents && self.raster.forget_shown() {
-            self.lost_contents = false;
-            ui_runtime.mark_primary_needs_full_repaint();
-        }
         // The application's request to rebuild a given-up device: it takes
         // the device out of the runtime's abandoned state, which the frame's
         // slot reads as the request (`RasterSlot::pump`).

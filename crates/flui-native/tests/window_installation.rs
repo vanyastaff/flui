@@ -54,7 +54,7 @@ fn failed_wake_does_not_undo_installation_acknowledgement() {
     let installed = std::rc::Rc::clone(&saved);
     Box::new(platform)
         .run(crate::app::on_ready(move |owner| {
-            owner.on_wake(Box::new(|| {}))?;
+            owner.on_wake(Box::new(|| {}));
             *installed.borrow_mut() = Some(owner);
             Ok(())
         }))

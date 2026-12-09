@@ -15,6 +15,7 @@ use crate::context::FragmentRecorder;
 use super::{
     ChildPaintOrder,
     composer::BoundaryBuild,
+    effect_layers::EffectSlots,
     kept_chunks::ChunkIndex,
     reach::ReachCache,
     records::{Placed, Refreshed},
@@ -97,6 +98,30 @@ impl PaintScratch {
     }
 }
 
+/// Emptied effect-slot lists kept for the next boundaries to fill: at most
+/// [`KEPT_EFFECT_SLOT_LISTS`] of them, none with room past [`KEPT_CAPACITY`].
+#[derive(Debug, Default)]
+pub(super) struct EffectSlotPool(Vec<Vec<(RenderId, EffectSlots)>>);
+
+impl EffectSlotPool {
+    /// An empty list for a boundary's effect slots, one kept if any is.
+    pub(super) fn take(&mut self) -> Vec<(RenderId, EffectSlots)> {
+        self.0.pop().unwrap_or_default()
+    }
+
+    /// Keeps `slots`, emptied, for a later boundary, unless it has no room,
+    /// has room past [`KEPT_CAPACITY`] or the pool is full.
+    pub(super) fn give_back(&mut self, mut slots: Vec<(RenderId, EffectSlots)>) {
+        if slots.capacity() > 0
+            && slots.capacity() <= KEPT_CAPACITY
+            && self.0.len() < KEPT_EFFECT_SLOT_LISTS
+        {
+            slots.clear();
+            self.0.push(slots);
+        }
+    }
+}
+
 /// The most entries a collection [`PaintScratch`] keeps between passes may
 /// have room for.
 const KEPT_CAPACITY: usize = 1024;
@@ -104,6 +129,9 @@ const KEPT_CAPACITY: usize = 1024;
 /// The bytes of command values a pass keeps room for between passes: a
 /// paragraph of a few thousand glyphs is compared without allocating.
 const KEPT_VALUE_BYTES: usize = 64 * 1024;
+
+/// The most emptied effect-slot lists [`EffectSlotPool`] keeps.
+const KEPT_EFFECT_SLOT_LISTS: usize = 256;
 
 /// The least room for fragment operations the pass's shared buffer keeps
 /// between passes, whatever the last passes needed: enough for the path down
@@ -237,6 +265,7 @@ pub(super) struct ComposerScratch {
     /// inside its paint's containment and pushed before its children paint:
     /// empty between nodes.
     pub(super) own_effects: Vec<Effect>,
+    pub(super) effect_slot_vecs: EffectSlotPool,
     /// The words of [`PaintedSlots`](super::kept_chunks::PaintedSlots) of the nodes on the path being painted
     /// that needed them, each after its ancestors': empty between passes.
     pub(super) painted_slots: Vec<u64>,

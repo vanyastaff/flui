@@ -482,17 +482,9 @@ impl ProvidedValues {
                 None => set_changed = true,
             }
         }
-        if set_changed {
-            // Readers of a type that went resolve another provider now.
-            for old in &self.slots {
-                if !staged
-                    .iter()
-                    .any(|slot| slot.value_type() == old.value_type())
-                {
-                    changed |= self.known_field_of(old.value_type());
-                }
-            }
-        }
+        // The readers of a type that went are not in `changed`: a changed set
+        // marks the scope stale, and its refresh wakes every reader below
+        // (`BuildOwner::refresh_provided_scope`).
         // The replaced values go back to the caller: their `Drop` is user
         // code and runs after what this commit owes is on record.
         let replaced = std::mem::replace(&mut self.slots, staged);

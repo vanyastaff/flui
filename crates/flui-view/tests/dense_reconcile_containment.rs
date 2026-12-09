@@ -3,11 +3,9 @@
 //! A `BUG:` payload prefix classifies a recovered panic as an internal
 //! invariant; it never routes the panic or expands the containment window.
 
-use std::{
-    any::TypeId,
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::any::TypeId;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use flui_foundation::geometry::Size;
 use flui_foundation::{ElementId, RenderId};
@@ -182,12 +180,12 @@ pub(super) enum DenseObservation {
 
 #[derive(Default)]
 pub(super) struct DenseObserver {
-    events: parking_lot::Mutex<Vec<DenseObservation>>,
+    events: std::cell::RefCell<Vec<DenseObservation>>,
 }
 
 impl flui_foundation::observe::TreeObserver for DenseObserver {
     fn element_mounted(&self, event: &flui_foundation::observe::ElementMounted) {
-        self.events.lock().push(DenseObservation::Mount {
+        self.events.borrow_mut().push(DenseObservation::Mount {
             element: event.element,
             parent: event.parent,
             slot: event.slot,
@@ -196,13 +194,13 @@ impl flui_foundation::observe::TreeObserver for DenseObserver {
     }
 
     fn element_unmounted(&self, event: &flui_foundation::observe::ElementUnmounted) {
-        self.events.lock().push(DenseObservation::Unmount {
+        self.events.borrow_mut().push(DenseObservation::Unmount {
             element: event.element,
         });
     }
 
     fn element_moved(&self, event: &flui_foundation::observe::ElementMoved) {
-        self.events.lock().push(DenseObservation::Move {
+        self.events.borrow_mut().push(DenseObservation::Move {
             element: event.element,
             parent: event.parent,
             slot: event.slot,
@@ -210,7 +208,7 @@ impl flui_foundation::observe::TreeObserver for DenseObserver {
     }
 
     fn element_rebuilt(&self, event: &flui_foundation::observe::ElementRebuilt) {
-        self.events.lock().push(DenseObservation::Rebuilt {
+        self.events.borrow_mut().push(DenseObservation::Rebuilt {
             element: event.element,
             view_type_id: event.view_type_id,
             reasons: event.reasons,
@@ -220,7 +218,7 @@ impl flui_foundation::observe::TreeObserver for DenseObserver {
 
 impl DenseObserver {
     pub(super) fn events(&self) -> Vec<DenseObservation> {
-        self.events.lock().clone()
+        self.events.borrow().clone()
     }
 
     fn lifecycle_events_for(&self, element: ElementId) -> Vec<DenseObservation> {
@@ -241,7 +239,7 @@ impl DenseObserver {
 pub(super) struct DenseSnapshot {
     pub(super) child_ids: Vec<ElementId>,
     pub(super) render_children: Vec<RenderId>,
-    pub(super) live_ids: HashSet<ElementId>,
+    pub(super) live_ids: FxHashSet<ElementId>,
 }
 
 fn dense_children_with(slot: usize, child: BoxedView) -> Vec<BoxedView> {
@@ -312,9 +310,9 @@ pub(super) fn run_real_pipeline_frame(
 fn assert_observer_conservation(
     tree: &ElementTree,
     observer: &DenseObserver,
-) -> HashSet<ElementId> {
-    let mut active = HashSet::new();
-    let mut mounted_before_unmount = HashSet::new();
+) -> FxHashSet<ElementId> {
+    let mut active = FxHashSet::default();
+    let mut mounted_before_unmount = FxHashSet::default();
     for event in observer.events() {
         match event {
             DenseObservation::Mount { element, .. } => {
@@ -342,7 +340,7 @@ fn assert_observer_conservation(
         }
     }
 
-    let live_ids: HashSet<_> = tree.iter_nodes().map(|(id, _)| id).collect();
+    let live_ids: FxHashSet<_> = tree.iter_nodes().map(|(id, _)| id).collect();
     assert_eq!(
         active, live_ids,
         "the observer's exact active-id set must equal the slab's live generational ids"
@@ -365,7 +363,7 @@ pub(super) fn assert_dense_snapshot_with_count(
         "the parent must store exactly one child id per declared dense slot"
     );
     assert_eq!(
-        child_ids.iter().copied().collect::<HashSet<_>>().len(),
+        child_ids.iter().copied().collect::<FxHashSet<_>>().len(),
         expected_child_count,
         "the parent's stored generational child ids must be unique"
     );
@@ -467,17 +465,17 @@ pub(super) fn mount_dense_root(
     ElementTree,
     BuildOwner,
     PipelineCell,
-    Arc<DenseObserver>,
+    std::rc::Rc<DenseObserver>,
     ElementId,
 ) {
     let pipeline = PipelineCell::new(PipelineOwner::new(
         flui_rendering::TextContextHandle::standalone(),
     ));
-    let observer = Arc::new(DenseObserver::default());
+    let observer = std::rc::Rc::new(DenseObserver::default());
     let mut owner = BuildOwner::new();
-    owner.set_tree_observer(
-        Arc::clone(&observer) as Arc<dyn flui_foundation::observe::TreeObserver>
-    );
+    owner
+        .set_tree_observer(std::rc::Rc::clone(&observer)
+            as std::rc::Rc<dyn flui_foundation::observe::TreeObserver>);
     let mut tree = ElementTree::new();
     let root_id = tree.mount_root_with_pipeline_owner(
         &root.boxed(),
@@ -577,7 +575,7 @@ pub(crate) fn repeated_dense_mount_panics_do_not_accumulate_ghosts() {
     owner.build_scope(&mut tree);
     run_real_pipeline_frame(&tree, &pipeline, parent);
     let initial = assert_dense_snapshot(&tree, &pipeline, parent, &observer);
-    let healthy_ids: HashMap<_, _> = initial
+    let healthy_ids: FxHashMap<_, _> = initial
         .child_ids
         .iter()
         .copied()

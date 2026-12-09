@@ -57,8 +57,6 @@
 // Lint levels come from `[workspace.lints]`. Every public
 // item is documented; keep it that way.
 #![deny(missing_docs)]
-// Ids the process mints hash with `rustc_hash`; std maps need an `#[expect]` (AGENTS.md "Current forms").
-#![warn(clippy::disallowed_types)]
 #![expect(
     clippy::module_inception,
     reason = "a one-type family module named after its type (`flex/flex.rs`, `text/text.rs`) is the catalog's house style"
@@ -120,6 +118,7 @@ mod motion;
 // routes and heroes an application names are re-exported below, and the stack,
 // its lifecycle and the result channel are not public.
 mod navigator;
+mod observe;
 // `Overlay` / `OverlayEntry` (ADR-0076): the types and the lookup contract are
 // re-exported below; `OverlayScope` and the `Theater`/`OverlayState`
 // machinery are not.
@@ -186,14 +185,16 @@ pub use icon::{
     IconCommandBuf, IconData, IconDataError, IconPath, IconPathBuf, IconTheme, IconThemeData,
     IndefiniteEffect, PathEffect, RotateEffect, Speed, SymbolEffect,
 };
-#[cfg(feature = "asset-images")]
+#[cfg(feature = "images")]
 pub use image::AssetImage;
-#[cfg(feature = "asset-images")]
+#[cfg(feature = "images")]
 pub use image::NetworkImage;
 pub use image::{
-    DecodeJob, DirectImageProvider, FileImage, Image, ImageCacheKey, ImageProvider,
-    ImageProviderError, ImageServices, ImageState, MemoryImage, Texture,
+    DecodeJob, DirectImageProvider, Image, ImageCacheKey, ImageProvider, ImageProviderError,
+    ImageServices, ImageState, Texture,
 };
+#[cfg(feature = "images")]
+pub use image::{FileImage, MemoryImage};
 pub use interaction::{
     AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, ActivateLinkIntent,
     ActivationPressIntent, Alternative, AlternativeKind, AnimatedCrossFade, AnimatedCrossFadeState,
@@ -219,10 +220,10 @@ pub use interaction::{DragSlot, ForcePressSlot, TransformSlot};
 pub use layout::{
     Align, AspectRatio, Baseline, Center, ConstrainedBox, CustomMultiChildLayout,
     CustomSingleChildLayout, FirstThatFits, FittedBox, Flow, FractionalTranslation,
-    FractionallySizedBox, IgnoreBaseline, IntrinsicHeight, IntrinsicWidth, LayoutBuilder, LayoutId,
-    LimitedBox, ListBody, OverflowBar, OverflowBox, Padding, PreferredSize, PreferredSizeView,
-    RotatedBox, SizedBox, SizedOverflowBox, Table, TableCell, TableRow, Transform,
-    UnconstrainedBox,
+    FractionallySizedBox, Grid, GridCell, IgnoreBaseline, IntrinsicHeight, IntrinsicWidth,
+    LayoutBuilder, LayoutId, LimitedBox, ListBody, OverflowBar, OverflowBox, Padding,
+    PreferredSize, PreferredSizeView, RotatedBox, SizedBox, SizedOverflowBox, Table, TableCell,
+    TableRow, Transform, UnconstrainedBox,
 };
 pub use motion::{
     Animate, AnimateExt, AnimateState, AnimatedSwitcher, AnimatedSwitcherLayoutBuilder,
@@ -246,11 +247,18 @@ pub use navigator::{
     RouteContentBuilder, RouteId, RoutePageBuilder, RouteResult, RouteResultError, RouteSettings,
     RouteTransitionsBuilder,
 };
+pub use observe::{GeometryObserver, GeometryObserverState, ObservedGeometry};
 pub use popup_menu::PlainSelectionMenu;
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
 pub use overlay::{InsertPosition, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle};
+// The placement of a floating child (a menu, a selection toolbar) against
+// its anchor, inside the overlay less the keyboard and the safe area.
+pub use overlay::{
+    AnchoredLayout, AnchoredPlacement, NoFit, Placed, PlacementAlignment, PlacementArea,
+    PlacementMemory, PlacementSide,
+};
 pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, ColoredBox, CustomPaint,
     DecoratedBox, IgnorePointer, Opacity, RepaintBoundary,
@@ -297,7 +305,12 @@ pub use scroll::{
     CarouselState, KeylineSnap, MIN_AUTOPLAY_PERIOD,
 };
 pub use scroll::{
+    DEFAULT_TREE_TOGGLE_DURATION, TreeCommandError, TreeIndentation, TreeNodeSource, TreeRow,
+    TreeRowExtent, TreeSliver, TreeSliverController, TreeSliverState,
+};
+pub use scroll::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
+    StickyRows, StickyRowsError,
 };
 pub use scroll::{
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderFrameState,
@@ -325,7 +338,8 @@ pub use text::{
     SelectionChangeCause, SelectionContainer, SelectionController, SelectionHandles,
     SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy, SelectionPopup,
     SelectionStyle, SubmitCallback, Text, TextEditingController, ToolbarItems,
-    ToolbarItemsController, ToolbarItemsState,
+    ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
+    ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide,
 };
 pub use transitions::{
     AlignTransition, AlignTransitionState, AnimatedBuilder, AnimatedBuilderState,
@@ -370,29 +384,30 @@ pub mod prelude {
         EditableTextState, ExcludeFocus, ExcludeSemantics, Expanded, ExpansionState, FirstThatFits,
         FittedBox, Flex, Flexible, FlightDirection, Flow, Focus, FocusScope, FocusTraversalGroup,
         Form, FormField, FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox,
-        FutureBuilder, GestureDetector, GridView, HandleInfo, HandleSide, Hero, HeroController,
-        HeroMode, HitSlop, Icon, IconData, IconTheme, IconThemeData, IgnoreBaseline, IgnorePointer,
-        Image, ImageProvider, IndexedSemantics, IndexedStack, InheritedTheme, Intent,
-        IntrinsicHeight, IntrinsicWidth, LayoutBuilder, LayoutId, LimitedBox, ListBody, ListView,
-        Listener, Localizations, LocalizationsDelegate, MergeSemantics, MouseRegion,
-        NextFocusAction, NextFocusIntent, Offstage, Opacity, OverflowBar, OverflowBox, Overlay,
-        OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController, PageHandle,
-        PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel, PhysicalShape,
-        PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView, PreviousFocusAction,
-        PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,
-        RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle, Row, SafeArea,
-        ScrollController, ScrollListener, ScrollView, Scrollable, Scrollbar, SelectAllTextIntent,
-        SelectionArea, SelectionContainer, SelectionController, SelectionHandles, SelectionStyle,
-        Semantics, Shortcuts, ShrinkWrappingViewport, SingleActivator, SingleChildScrollView,
-        SizedBox, SizedOverflowBox, Slider, SliderState, SliverChildBuilderDelegate,
-        SliverClipRRect, SliverClipRect, SliverFadeTransition, SliverFillRemaining,
-        SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
-        SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverOffstage,
-        SliverOpacity, SliverPadding, SliverToBoxAdapter, SliverVisibility, Spacer, Stack,
-        StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextEditingController,
-        TickerMode, Transform, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
-        VisibilityGate, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
-        WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
+        FutureBuilder, GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo,
+        HandleSide, Hero, HeroController, HeroMode, HitSlop, Icon, IconData, IconTheme,
+        IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageProvider, IndexedSemantics,
+        IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder,
+        LayoutId, LimitedBox, ListBody, ListView, Listener, Localizations, LocalizationsDelegate,
+        MergeSemantics, MouseRegion, NextFocusAction, NextFocusIntent, Offstage, Opacity,
+        OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
+        PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
+        PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,
+        PreferredSizeView, PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField,
+        RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable,
+        Router, RouterHandle, Row, SafeArea, ScrollController, ScrollListener, ScrollView,
+        Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer,
+        SelectionController, SelectionHandles, SelectionStyle, Semantics, Shortcuts,
+        ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox,
+        Slider, SliderState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
+        SliverFadeTransition, SliverFillRemaining, SliverFillRemainingAndOverscroll,
+        SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
+        SliverIgnorePointer, SliverList, SliverOffstage, SliverOpacity, SliverPadding,
+        SliverToBoxAdapter, SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table,
+        TableCell, TableRow, Text, TextEditingController, TickerMode, Transform, UnconstrainedBox,
+        ValueListenableBuilder, Viewport, Visibility, VisibilityGate, WidgetState,
+        WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
+        WidgetsApp, WidgetsLocalizations, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.
@@ -422,8 +437,8 @@ pub mod prelude {
     };
     pub use flui_objects::{
         ClipOverlapBehavior, CrossAxisAlignment, FitAxes, HitShape, MainAxisAlignment,
-        MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TableColumnWidth,
-        VerticalDirection, WrapAlignment, WrapCrossAlignment,
+        MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TrackSize, VerticalDirection,
+        WrapAlignment, WrapCrossAlignment,
     };
     pub use flui_painting::paint::{Clip, ImageRepeat};
     pub use flui_painting::styling::{Color, TableBorder};

@@ -34,7 +34,6 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::time::Duration;
 
 use flui_foundation::panic::{FailureClass, FirstPanic, RecoveryScope};
@@ -127,7 +126,7 @@ struct Entry {
 }
 
 type Observer = Box<dyn FnMut(HapticTicket, HapticOutcome)>;
-type Actuator = Box<dyn Fn() -> Option<Arc<dyn PlatformHaptics>>>;
+type Actuator = Box<dyn Fn() -> Option<Rc<dyn PlatformHaptics>>>;
 
 /// One registered observer. `observer` is `None` while a pass is calling it.
 struct Slot {
@@ -140,7 +139,7 @@ struct Slot {
 }
 
 struct State {
-    clock: Arc<dyn MonotonicClock>,
+    clock: Rc<dyn MonotonicClock>,
     dispatched: DispatchedInputCell,
     actuator: Actuator,
     request_frame: Box<dyn Fn()>,
@@ -625,11 +624,11 @@ impl HapticsHost {
     /// [`refresh_period`](HapticsHostBuilder::refresh_period) say otherwise.
     pub fn builder(
         binding: &crate::binding::GestureBinding,
-        actuator: impl Fn() -> Option<Arc<dyn PlatformHaptics>> + 'static,
+        actuator: impl Fn() -> Option<Rc<dyn PlatformHaptics>> + 'static,
     ) -> HapticsHostBuilder {
         HapticsHostBuilder {
             state: State {
-                clock: Arc::clone(binding.clock()),
+                clock: Rc::clone(binding.clock()),
                 dispatched: binding.dispatched_input_cell(),
                 actuator: Box::new(actuator),
                 request_frame: Box::new(|| {}),

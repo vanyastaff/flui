@@ -34,6 +34,9 @@ impl RasterHost {
             tracing::error!("BUG: raster host: a frame for a window with no executor");
             return SubmitVerdict::Failed;
         };
+        if let Some(slot) = placed.slots.get_mut(&address) {
+            slot.last_counters = None;
+        }
         // A dead executor takes no frame (ADR-0305 §9): the frame is finished
         // as far as the window can tell, and commits, so input and the agent
         // keep reading the tree while the window draws nothing. Its texture
@@ -116,7 +119,6 @@ impl RasterHost {
             shown,
             key,
             tainted: false,
-            lost_after: false,
         };
         if placed.executor.inline().is_none() {
             return Self::queue(placed, address, frame, receipt);
@@ -128,11 +130,12 @@ impl RasterHost {
         let turned = Self::turn_for(placed, address);
         placed.settlements.clear();
         placed.sender.drain_outcomes(id, &mut placed.settlements);
-        let settled = placed
+        let settled_outcome = placed
             .settlements
             .iter()
-            .find(|settlement| settlement.epoch == epoch)
-            .map(|settlement| settlement.status);
+            .find(|settlement| settlement.epoch == epoch);
+        let settled = settled_outcome.map(|settlement| settlement.status);
+        let counters = settled_outcome.and_then(|settlement| settlement.counters);
         let Some(verdict) = Self::settle_one(placed, address, frame, settled, turned) else {
             let slot = placed
                 .slots
@@ -143,6 +146,9 @@ impl RasterHost {
             });
             return SubmitVerdict::Failed;
         };
+        if let Some(slot) = placed.slots.get_mut(&address) {
+            slot.last_counters = counters;
+        }
         verdict
     }
 
@@ -353,7 +359,7 @@ impl RasterHost {
                 continue;
             };
             let frame = slot.pending.remove(at);
-            let forget = frame.tainted || frame.lost_after || torn;
+            let forget = frame.tainted || torn;
             let verdict = Self::settle_one(
                 placed,
                 address,
@@ -375,11 +381,10 @@ impl RasterHost {
             } else {
                 verdict
             };
-            into.push(flui_runtime::sink::FrameSettlement::new(
-                address,
-                settlement.epoch,
-                verdict,
-            ));
+            into.push(
+                flui_runtime::sink::FrameSettlement::new(address, settlement.epoch, verdict)
+                    .counters(settlement.counters),
+            );
         }
         // A dead executor's frames still held never settle, or settle only
         // if a wedged render returns: the window settles them now, as
@@ -423,6 +428,19 @@ impl RasterHost {
         if let Some(slot) = placed.slots.get(&address) {
             let _drained = placed.sender.drain_gpu_times(slot.slot, into);
         }
+    }
+
+    /// Take the raster counters of `address`'s last inline frame, if any.
+    pub(super) fn take_last_counters(
+        &mut self,
+        address: PresentationAddress,
+    ) -> Option<flui_foundation::RasterCounters> {
+        self.placed
+            .as_mut()?
+            .slots
+            .get_mut(&address)?
+            .last_counters
+            .take()
     }
 
     /// How many frames of `address`'s window its sink may hold unsettled

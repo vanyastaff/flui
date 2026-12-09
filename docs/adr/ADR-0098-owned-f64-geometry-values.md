@@ -16,8 +16,11 @@
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask api-closure` gate only (the Closure list): the rule stands and its reader confirms
   it.
+- **Superseded-by:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §6's tie of a content edge, where
+  to snap, the animated layer, text, what layout snaps and the inner edge of a border, and §5's
+  `snap_device_edges` only; the clauses are quoted in its "What changes in accepted records".
 - **Related:** [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) (kept as is: this
-  record needs no exception to it), [ADR-0092](ADR-0092-per-realm-text-over-parley.md),
+  record needs no exception to it), [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md),
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md),
   [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md),
   [ADR-0088](ADR-0088-official-packages-sdk-and-facade.md)
@@ -83,9 +86,9 @@ doc comment names the invariant (§5's `DevicePixelRatio` and `DeviceCoord` are 
 - **One narrowing point.** The display list records `f64`; `flui-engine` narrows to `f32` where
   it ingests a command (the kurbo-to-lyon adapter, instance baking, uniform packing). By then
   coordinates are relative to the current layer, so they are small. The GPU stays `f32`. This
-  mirrors Flutter's `double` framework over a `float` engine. Narrowing at record time instead
-  would halve `DrawOp` (224 bytes now) but split the conversion across every recorder; measure
-  before moving it.
+  mirrors Flutter's `double` framework over a `float` engine. Record-time narrowing has no size
+  case left: ADR-0333 holds a large payload by id, and `DrawOp` is at most 64 bytes
+  (`crates/flui-painting/src/display_list/mod.rs`).
 - **One widening point.** Parley's `f32` metrics widen at the text boundary; widening is exact.
 - **Tolerances follow Flutter's scale.** Scroll-axis comparisons use Flutter's
   `precisionErrorTolerance` (1e-10). Every single-precision epsilon and `1e-3` layout tolerance is

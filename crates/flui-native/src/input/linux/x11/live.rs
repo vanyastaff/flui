@@ -541,7 +541,7 @@ impl X11Input {
     /// do), so a change costs one query per device it names, up to the
     /// devices the decoder knows, and a device's events after it in the
     /// same batch find it known.
-    fn hierarchy(&self, change: &xinput::HierarchyEvent) -> Vec<(Arc<WindowDelivery>, Delivery)> {
+    fn hierarchy(&self, change: &xinput::HierarchyEvent) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let change: Vec<HierarchyInfo> = change
             .infos
             .iter()
@@ -565,7 +565,7 @@ impl X11Input {
     fn device_changes(
         &self,
         change: impl FnOnce(&mut X11Pointers, EventTime) -> DeviceChanges,
-    ) -> Vec<(Arc<WindowDelivery>, Delivery)> {
+    ) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let time = EventTime::from_nanos(event_timestamp_ns());
         let capabilities = self.capabilities_now();
         self.with_state(|state| {
@@ -575,12 +575,12 @@ impl X11Input {
             for (surface, input) in changes {
                 for target in state.windows.values() {
                     if surface.is_none_or(|surface| surface == surface_of(target.window)) {
-                        out.push((Arc::clone(&target.delivery), Delivery::Input(input.clone())));
+                        out.push((Rc::clone(&target.delivery), Delivery::Input(input.clone())));
                     }
                 }
             }
             for target in state.windows.values() {
-                out.push((Arc::clone(&target.delivery), Delivery::Present(present)));
+                out.push((Rc::clone(&target.delivery), Delivery::Present(present)));
             }
             out
         })
@@ -618,12 +618,12 @@ impl X11Input {
         &self,
         window: xproto::Window,
         event: &XiEvent,
-    ) -> Vec<(Arc<WindowDelivery>, Delivery)> {
+    ) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         self.with_state(|state| {
             let Some(target) = state.windows.get(&window) else {
                 return Vec::new();
             };
-            let delivery = Arc::clone(&target.delivery);
+            let delivery = Rc::clone(&target.delivery);
             let decoded =
                 state
                     .pointers
@@ -632,13 +632,13 @@ impl X11Input {
             // what ends the contact.
             let mut out = Vec::new();
             if decoded.hover == Some(true) {
-                out.push((Arc::clone(&delivery), Delivery::Hover(true)));
+                out.push((Rc::clone(&delivery), Delivery::Hover(true)));
             }
             out.extend(
                 decoded
                     .inputs
                     .into_iter()
-                    .map(|input| (Arc::clone(&delivery), Delivery::Input(input))),
+                    .map(|input| (Rc::clone(&delivery), Delivery::Input(input))),
             );
             if decoded.hover == Some(false) {
                 out.push((delivery, Delivery::Hover(false)));
@@ -655,7 +655,7 @@ impl X11Input {
         window: xproto::Window,
         passed: &[Event],
         last: XiEvent,
-    ) -> Vec<(Arc<WindowDelivery>, Delivery)> {
+    ) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let motions: Vec<XiEvent> = passed
             .iter()
             .filter_map(copied_event)
@@ -666,12 +666,12 @@ impl X11Input {
             let Some(target) = state.windows.get(&window) else {
                 return Vec::new();
             };
-            let delivery = Arc::clone(&target.delivery);
+            let delivery = Rc::clone(&target.delivery);
             state
                 .pointers
                 .motions(surface_of(target.window), target.scale.get(), &motions)
                 .into_iter()
-                .map(|input| (Arc::clone(&delivery), Delivery::Input(input)))
+                .map(|input| (Rc::clone(&delivery), Delivery::Input(input)))
                 .collect()
         })
     }
@@ -688,7 +688,7 @@ impl X11Input {
         self.with_state(|input| {
             let target = input.windows.get(&event.event)?;
             let window = target.window;
-            let delivery = Arc::clone(&target.delivery);
+            let delivery = Rc::clone(&target.delivery);
             let core = input.keyboard.as_mut()?;
             let keysym = core.keyboard.keysym(event.detail);
             let keycode = event.detail;
@@ -788,13 +788,13 @@ impl X11Input {
 
     /// The focus left `window`: its contacts end, the compose sequence in
     /// progress ends and each key still held is released there.
-    fn focus_out(&self, window: xproto::Window) -> Vec<(Arc<WindowDelivery>, Delivery)> {
+    fn focus_out(&self, window: xproto::Window) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let time = EventTime::from_nanos(event_timestamp_ns());
         self.with_state(|state| {
             let Some(target) = state.windows.get(&window) else {
                 return Vec::new();
             };
-            let delivery = Arc::clone(&target.delivery);
+            let delivery = Rc::clone(&target.delivery);
             let mut inputs = state.pointers.cancel_surface(
                 surface_of(target.window),
                 NativeCancel::FocusLost,
@@ -810,7 +810,7 @@ impl X11Input {
             }
             inputs
                 .into_iter()
-                .map(|input| (Arc::clone(&delivery), Delivery::Input(input)))
+                .map(|input| (Rc::clone(&delivery), Delivery::Input(input)))
                 .collect()
         })
     }
@@ -951,7 +951,7 @@ impl X11Input {
     /// Only a slave device's own event is read: the server sends a
     /// grabbed master's raw event to the grabbing client twice, through
     /// its grab and through its root selection, and its slave's once.
-    fn raw_motion(&self, raw: &xinput::RawMotionEvent) -> Vec<(Arc<WindowDelivery>, Delivery)> {
+    fn raw_motion(&self, raw: &xinput::RawMotionEvent) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let Some(held) = self
             .held
             .get()
@@ -994,7 +994,7 @@ impl X11Input {
                     xi_time(raw.time),
                     delta,
                 )
-                .map(|input| (Arc::clone(&target.delivery), Delivery::Input(input)))
+                .map(|input| (Rc::clone(&target.delivery), Delivery::Input(input)))
                 .into_iter()
                 .collect()
         })
@@ -1103,7 +1103,7 @@ fn surface_of(window: WindowRef) -> NativeSurface {
 /// Deliver `deliveries` in order, each in a boundary of its own: one
 /// handler's panic leaves the rest delivered, and the first is raised
 /// again after.
-fn deliver(deliveries: Vec<(Arc<WindowDelivery>, Delivery)>) {
+fn deliver(deliveries: Vec<(Rc<WindowDelivery>, Delivery)>) {
     let mut failure = flui_foundation::panic::FirstPanic::new();
     for (delivery, item) in deliveries {
         failure.contain(|| match item {
@@ -1139,7 +1139,7 @@ impl KeyTypist for X11Input {
                 state,
                 time,
             );
-            Some((Arc::clone(&target.delivery), event))
+            Some((Rc::clone(&target.delivery), event))
         });
         // The window's handler runs with no borrow of the input held.
         if let Some((delivery, event)) = typed {
@@ -1194,12 +1194,12 @@ impl LoopInput for X11Input {
             let Some(target) = state.windows.get(&window) else {
                 return Vec::new();
             };
-            let delivery = Arc::clone(&target.delivery);
+            let delivery = Rc::clone(&target.delivery);
             state
                 .pointers
                 .cancel_surface(surface_of(target.window), NativeCancel::CaptureLost, time)
                 .into_iter()
-                .map(|input| (Arc::clone(&delivery), Delivery::Input(input)))
+                .map(|input| (Rc::clone(&delivery), Delivery::Input(input)))
                 .collect()
         });
         deliver(deliveries);

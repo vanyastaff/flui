@@ -98,8 +98,7 @@ impl RasterBase {
         self.shown = Some(Shown { version, surface });
     }
 
-    /// The raster side lost what it held: a device or surface reset, or a
-    /// window whose pixels the system discarded (an X11 exposure).
+    /// The raster side lost what it held: a device or surface reset.
     pub fn forget(&mut self) {
         self.shown = None;
     }

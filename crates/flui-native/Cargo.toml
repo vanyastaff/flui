@@ -13,7 +13,7 @@ categories = ["gui", "os"]
 
 # Dev-only files a `cargo package --list` sweep found leaking into the
 # published archive (internal architecture docs, criterion benches, etc.):
-exclude = ["/ARCHITECTURE.md"]
+exclude = ["/ARCHITECTURE.md", "/fuzz/"]
 # Single-binary integration-test consolidation: every root test file is a
 # module of `tests/main.rs` (one link of the full dep stack instead of 11
 # separate binaries). See the `[[test]] name = "platform_it"` target below.
@@ -65,9 +65,6 @@ smallvec = { workspace = true }
 flui-protocol = { workspace = true, optional = true, features = ["serde"] }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true, features = ["float_roundtrip"] }
-
-# Synchronization
-parking_lot = { workspace = true }
 
 # Window handle abstraction
 raw-window-handle = "0.6"
@@ -754,6 +751,9 @@ flui-platform = { workspace = true, features = ["testing"] }
 tracing-subscriber = { workspace = true }
 # Exact diagnostics for owner capabilities and retired public names.
 trybuild = { workspace = true }
+# The generated Android SDK bindings compiled on every host, so a misspelt member fails
+# `compiler_guards` on Linux CI (`tests/ui/android_sdk_member_is_misspelt.rs`).
+jni.workspace = true
 # The native recordings read straight into `flui-protocol`'s schema, as a
 # reader without this crate reads them, and the browser fixtures' JSON. A
 # replay reproduces the delivered floats only if every number reads back to
@@ -776,6 +776,37 @@ sha2 = { workspace = true }
 # backend there without a feature this crate does not ship.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest = { workspace = true }
+
+# libFuzzer's runtime, for the fuzz targets below. Named under `cfg(fuzzing)`,
+# which only `.cargo/fuzz.toml` sets, so no other build compiles it.
+[target.'cfg(fuzzing)'.dev-dependencies]
+libfuzzer-sys = { workspace = true }
+
+# The fuzz targets of the parsers of bytes another process sends (fuzz.yml's
+# `xim_wire`, `clipboard_text`, `drag_offer`, `ole_drag` and `wayland_arrays`):
+# examples, so they share this manifest's lock and dev-dependencies, whose
+# dependency on this crate turns on the `testing` feature that exports each
+# parser's property (`testing::foreign_bytes`). Built without `--cfg fuzzing`
+# each replays the files named on its command line.
+[[example]]
+name = "fuzz_xim_wire"
+path = "fuzz/xim_wire.rs"
+
+[[example]]
+name = "fuzz_clipboard_text"
+path = "fuzz/clipboard_text.rs"
+
+[[example]]
+name = "fuzz_drag_offer"
+path = "fuzz/drag_offer.rs"
+
+[[example]]
+name = "fuzz_ole_drag"
+path = "fuzz/ole_drag.rs"
+
+[[example]]
+name = "fuzz_wayland_arrays"
+path = "fuzz/wayland_arrays.rs"
 
 # Browser API fixtures mutate JS globals and therefore have their own process.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

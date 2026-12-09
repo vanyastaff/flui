@@ -5,5 +5,16 @@
 [layout_change_small]
 allocated_bytes = 256
 allocations = 8
-instructions = 252195
+frames_produced = 8
+instructions = 253611
+layers_produced = 8
+layers_reused = 0
+layout_mark_steps = 16
+layout_passes = 8
+layout_roots = 8
+nodes_acquired = 16
+nodes_laid_out = 16
+nodes_painted = 16
 reallocations = 0
+scene_ops = 8
+semantics_nodes_updated = 0

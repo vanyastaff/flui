@@ -3,7 +3,7 @@
 //! with its main window on the headless platform through `flui_app::testing`,
 //! where the window renders with the kit's stand-in renderer.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -65,7 +65,7 @@ struct Observed {
     /// The presentation's close guard, once the root is mounted.
     guard: Rc<RefCell<Option<CloseGuard>>>,
     /// The device rebuild each frame dropped on a lost device reported.
-    device_reports: Arc<Mutex<Vec<DeviceRecovery>>>,
+    device_reports: Arc<CrossThreadMutex<Vec<DeviceRecovery>>>,
     /// Frames a panic dropped, as the frame-failure handler was told.
     frame_panics: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -1652,10 +1652,6 @@ fn runner_close() {
                 a_lost_device_waits_out_its_rebuild_backoff,
             ),
             (
-                "a_given_up_device_renders_again_when_the_application_asks",
-                a_given_up_device_renders_again_when_the_application_asks,
-            ),
-            (
                 "two_windows_draw_on_one_device",
                 two_windows_draw_on_one_device,
             ),
@@ -1696,5 +1692,17 @@ fn runner_close() {
                 a_window_over_the_rebuilt_device_limit_waits_for_a_size_it_takes,
             ),
         ],
+    );
+}
+
+// It waits a real rebuild backoff (11 s), so it stands alone to run beside the table.
+#[test]
+fn a_given_up_device_renders_again_when_the_application_asks_alone() {
+    crate::run_table(
+        "a_given_up_device_renders_again_when_the_application_asks",
+        &[(
+            "a_given_up_device_renders_again_when_the_application_asks",
+            a_given_up_device_renders_again_when_the_application_asks,
+        )],
     );
 }

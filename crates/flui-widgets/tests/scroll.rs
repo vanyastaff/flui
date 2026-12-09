@@ -40,6 +40,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flui_foundation::geometry::DevicePixelRatio;
+
 use crate::common::{LaidOut, lay_out, tight};
 use crate::nested_scroll::{Device, at, line, seq, show};
 use flui_animation::{SharedCurve, Vsync, curves};
@@ -1953,18 +1955,17 @@ pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
 
 pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
     use crate::nested_scroll::framed;
-    use parking_lot::Mutex;
 
     let mut failures = Vec::new();
     for (family, cancelled) in [("scrollable", false), ("scrollable", true)] {
         let old = ScrollController::new();
         let new = ScrollController::new();
         let incoming = new.position();
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let sink = observed.clone();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&observed);
         let watched = incoming.clone();
         let subscription = incoming.add_activity_listener(std::rc::Rc::new(move || {
-            sink.lock()
+            sink.borrow_mut()
                 .push((watched.is_scrolling(), watched.user_scroll_direction()));
         }));
         let mut t = show(300.0, 300.0, long_list(&old));
@@ -2004,7 +2005,7 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
                 "{family}: retired terminal started replacement motion or activity"
             ));
         }
-        observed.lock().clear();
+        observed.borrow_mut().clear();
         let fresh = new.pixels();
         finger.press(&mut t, pt(150.0, 250.0));
         finger.move_to(&mut t, pt(150.0, 200.0));
@@ -2014,7 +2015,9 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
             "fresh contact drives replacement content"
         );
         assert!(
-            observed.lock().contains(&(true, ScrollDirection::Reverse)),
+            observed
+                .borrow()
+                .contains(&(true, ScrollDirection::Reverse)),
             "fresh movement reaches the real activity consumer"
         );
         finger.cancel(&mut t);
@@ -2889,7 +2892,7 @@ pub(crate) fn cancelling_bouncing_overscroll_settles_without_release_velocity() 
 /// Clamping physics that records the metrics each release hands it.
 #[derive(Debug, Default)]
 struct RecordingPhysics {
-    ratios: parking_lot::Mutex<Vec<f64>>,
+    ratios: std::cell::RefCell<Vec<DevicePixelRatio>>,
 }
 
 impl flui_widgets::ScrollPhysics for RecordingPhysics {
@@ -2906,7 +2909,7 @@ impl flui_widgets::ScrollPhysics for RecordingPhysics {
         metrics: &flui_widgets::ScrollMetrics,
         velocity_px_per_sec: f64,
     ) -> Option<Box<dyn flui_animation::Simulation>> {
-        self.ratios.lock().push(metrics.device_pixel_ratio);
+        self.ratios.borrow_mut().push(metrics.device_pixel_ratio);
         ClampingScrollPhysics::new().create_ballistic_simulation(metrics, velocity_px_per_sec)
     }
 }
@@ -2914,11 +2917,14 @@ impl flui_widgets::ScrollPhysics for RecordingPhysics {
 /// A release hands the physics the presentation's device pixel ratio, and a
 /// fling rests once half a device pixel of glide remains: 8000 px/s at drag
 /// 0.135 rests at 4.4874 s at a ratio of 1 and at 4.8336 s at a ratio of 2
-/// (`8000·0.135ᵗ / |ln 0.135| = 0.5 / ratio`).
+/// (`8000·0.135ᵗ / |ln 0.135| = 0.5 / ratio`), the distance
+/// `Tolerance::for_device_pixel_ratio` gives (ADR-0415 §5).
 pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
     use crate::nested_scroll::framed;
+    use flui_animation::{SpeedLimit, Tolerance};
     use flui_widgets::{ScrollMetrics, ScrollPhysics};
 
+    let two = DevicePixelRatio::try_new(2.0).expect("a ratio in range");
     let controller = ScrollController::new();
     let recording = Rc::new(RecordingPhysics::default());
     let physics: SharedScrollPhysics = recording.clone();
@@ -2926,14 +2932,12 @@ pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
         .controller(controller.clone())
         .physics(physics)
         .child(SizedBox::new(300.0, 5000.0));
-    let dense = WindowSpec::new(300, 300).scale(
-        flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
-    );
+    let dense = WindowSpec::new(300, 300).scale(two);
     let mut t = Tester::mount_in(framed(300.0, 300.0, widget), TestWindow::new(dense));
     stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
     assert_eq!(
-        *recording.ratios.lock(),
-        [2.0],
+        *recording.ratios.borrow(),
+        [two],
         "the release reads the presentation's device pixel ratio"
     );
     // The run ends here: the end of the test waits for no fling.
@@ -2942,7 +2946,12 @@ pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
         .expect("no build is running");
     t.finish();
 
-    let fling = |ratio: f64| {
+    assert_eq!(
+        Ok(Tolerance::for_device_pixel_ratio(two)),
+        Tolerance::try_new(0.25, SpeedLimit::Derived),
+        "half a device pixel at 2"
+    );
+    let fling = |ratio: DevicePixelRatio| {
         ClampingScrollPhysics::new()
             .create_ballistic_simulation(
                 &ScrollMetrics::new(0.0, 0.0, 1e9, 300.0).with_device_pixel_ratio(ratio),
@@ -2950,11 +2959,11 @@ pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
             )
             .expect("a fling")
     };
-    let (single, double) = (fling(1.0), fling(2.0));
+    let (single, double) = (fling(DevicePixelRatio::ONE), fling(two));
     assert!(!single.is_done(4.4874) && single.is_done(4.4875));
     assert!(!double.is_done(4.8335) && double.is_done(4.8336));
     let bouncing = BouncingScrollPhysics::new().create_ballistic_simulation(
-        &ScrollMetrics::new(0.0, 0.0, 1e9, 300.0).with_device_pixel_ratio(2.0),
+        &ScrollMetrics::new(0.0, 0.0, 1e9, 300.0).with_device_pixel_ratio(two),
         8000.0,
     );
     let bouncing = bouncing.expect("a fling");
@@ -2971,7 +2980,6 @@ pub(crate) fn inverted_extents_do_not_fling() {
     for metrics in [
         ScrollMetrics::new(50.0, 100.0, 0.0, 300.0),
         ScrollMetrics::new(f64::NAN, 0.0, 100.0, 300.0),
-        ScrollMetrics::new(50.0, 0.0, 100.0, 300.0).with_device_pixel_ratio(f64::NAN),
     ] {
         for physics in physics {
             assert!(
@@ -3654,7 +3662,7 @@ pub(crate) fn nested_fling_parent_boundary_policy_receives_presentation_pixel_ra
     struct HighDensityPhysics;
     impl ScrollPhysics for HighDensityPhysics {
         fn apply_boundary_conditions(&self, metrics: &ScrollMetrics, proposed: f64) -> f64 {
-            if metrics.device_pixel_ratio != 2.0 {
+            if metrics.device_pixel_ratio.get() != 2.0 {
                 return metrics.pixels;
             }
             ClampingScrollPhysics::new().apply_boundary_conditions(metrics, proposed)

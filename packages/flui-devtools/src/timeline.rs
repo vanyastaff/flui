@@ -31,8 +31,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use flui_sdk::foundation::sync::CrossThreadMutex;
 use flui_sdk::foundation::{PresentationId, UiRuntimeId};
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use web_time::{Duration, Instant};
@@ -248,7 +248,7 @@ struct EventHandle(u64);
 #[must_use = "EventGuard does nothing if not held"]
 #[derive(Debug)]
 pub struct EventGuard {
-    timeline: Arc<Mutex<TimelineInner>>,
+    timeline: Arc<CrossThreadMutex<TimelineInner>>,
     event_handle: EventHandle,
     start: Instant,
 }
@@ -362,7 +362,7 @@ impl TimelineInner {
 /// produced.
 #[derive(Clone)]
 pub struct Timeline {
-    inner: Arc<Mutex<TimelineInner>>,
+    inner: Arc<CrossThreadMutex<TimelineInner>>,
     /// The capture of framework spans this timeline is a view over, if any.
     #[cfg(feature = "profiling")]
     capture: Option<crate::Capture>,
@@ -381,7 +381,7 @@ impl Timeline {
     /// is allocated up front.
     pub fn bounded(max_events: usize) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(TimelineInner::new(max_events))),
+            inner: Arc::new(CrossThreadMutex::new(TimelineInner::new(max_events))),
             #[cfg(feature = "profiling")]
             capture: None,
         }
@@ -395,7 +395,7 @@ impl Timeline {
     #[must_use]
     pub fn over(capture: &crate::Capture) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(TimelineInner::starting_at(
+            inner: Arc::new(CrossThreadMutex::new(TimelineInner::starting_at(
                 10_000,
                 capture.epoch(),
                 true,
@@ -787,6 +787,26 @@ fn produced_event(frame: &crate::ProducedFrame) -> TimelineEvent {
     // A frame's GPU time arrives after its telemetry (ADR-0388): until then it has none.
     if let Some(gpu) = frame.gpu_time() {
         args["gpu_us"] = json!(saturating_micros(gpu));
+    }
+    if let Some(raster) = frame.raster() {
+        args["nodes_entered"] = json!(raster.nodes_entered);
+        args["cull_tests"] = json!(raster.cull_tests);
+        args["chunks_recorded"] = json!(raster.chunks_recorded);
+        args["region_passes"] = json!(raster.region_passes);
+        args["recording_cache_hits"] = json!(raster.recording_cache_hits);
+        args["recording_cache_evictions"] = json!(raster.recording_cache_evictions);
+        args["recording_cache_bytes"] = json!(raster.recording_cache_bytes);
+        args["pipeline_builds"] = json!(raster.pipeline_builds);
+        args["glyph_atlas_occupancy_permille"] = json!(raster.glyph_atlas_occupancy_permille);
+        args["texture_atlas_occupancy_permille"] = json!(raster.texture_atlas_occupancy_permille);
+        args["inbox_wait_us"] = json!(raster.inbox_wait_us);
+        args["raster_cpu_us"] = json!(raster.raster_cpu_us);
+        args["render_passes"] = json!(raster.gpu.render_passes);
+        args["pipeline_binds"] = json!(raster.gpu.pipeline_binds);
+        args["bind_group_binds"] = json!(raster.gpu.bind_group_binds);
+        args["draws"] = json!(raster.gpu.draws);
+        args["texture_copies"] = json!(raster.gpu.texture_copies);
+        args["clip_masks"] = json!(raster.gpu.clip_masks);
     }
     TimelineEvent {
         name: format!(

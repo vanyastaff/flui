@@ -31,20 +31,39 @@ pub(super) fn global_key_of(view: &dyn View) -> Option<&dyn ViewKey> {
 /// Register the `(key → id)` mapping on the owner.
 ///
 /// Reaching this with the SAME key already registered to a DIFFERENT
-/// element means one key is live on two elements at once inside one tree —
-/// a real duplicate, not the hash accident the old hash-keyed registry
-/// could also produce here (two distinct keys that collide now hold two
-/// independent entries and never meet). Debug builds panic;
-/// release builds trace and fall through to
-/// last-write-wins so an application does not crash on it, and the frame
-/// boundary's reservation check reports the duplicate as data.
+/// element means one key is live on two elements at once inside one tree: a
+/// real duplicate, not the hash accident the old hash-keyed registry could
+/// also produce here (two distinct keys that collide now hold two
+/// independent entries and never meet). Debug builds panic; release builds
+/// trace and fall through to last-write-wins so an application does not
+/// crash on it, and the frame boundary's reservation check reports the
+/// duplicate as data.
+///
+/// Two holders are not duplicates, because they leave the tree this frame
+/// and the new element takes the key from them:
+///
+/// - an *inactive* element, which left the tree and could not be retaken;
+/// - an element whose view has another concrete type: it cannot be retaken,
+///   so its replacement mounts fresh, under its own parent or another one,
+///   before the old holder's parent rebuilds and lets it go (Flutter's
+///   `_registerGlobalKey` admits a holder of another `runtimeType` the same
+///   way, `flutter/flutter@3.50.2`
+///   `packages/flutter/lib/src/widgets/framework.dart:3195`).
+///
+/// A holder of another type that stays live is a duplicate all the same: the
+/// frame boundary's reservation check reports it. The holder's finalization
+/// leaves the key with the new element (`remove_finalized_inner` unregisters
+/// only a key still registered to the element it disposes).
 pub(super) fn register_global_key_with_collision_check(
+    tree: &ElementTree,
     owner: &mut crate::ElementOwner<'_>,
     key: &dyn ViewKey,
     id: ElementId,
 ) {
     if let Some(existing) = owner.element_for_global_key(key)
         && existing != id
+        && !owner.is_inactive(existing)
+        && !is_another_type(tree, existing, id)
     {
         tracing::error!(
             key = ?key,
@@ -61,6 +80,16 @@ pub(super) fn register_global_key_with_collision_check(
         }
     }
     owner.register_global_key(key, id);
+}
+
+/// Whether the view of `existing` has another concrete type than the view of
+/// the new element `id`: a holder that cannot be retaken, which a replacement
+/// takes the key from.
+fn is_another_type(tree: &ElementTree, existing: ElementId, id: ElementId) -> bool {
+    let (Some(old), Some(new)) = (tree.get(existing), tree.get(id)) else {
+        return false;
+    };
+    old.element().view_type_id() != new.element().view_type_id()
 }
 
 /// State-migration entry point. If `key` resolves to an existing element,

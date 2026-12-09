@@ -103,7 +103,7 @@ returned request or poll `try_result` to obtain the window result."
 //! | `cupertino-icons` | off | the Cupertino Icons face (family `"CupertinoIcons"`) in the binary, for an application that draws that family with [`widgets::Icon`]; the `cupertino` catalog draws no glyph of it and does not bring it, as Flutter takes the face from the `cupertino_icons` package |
 //! | `system` | off | `flui::services::system`: `flui-system`'s OS shell services (dialogs, launching, sharing, shortcuts and the rest its crate documentation lists) |
 //! | `http` | off | the built-in `HttpCapability` provider, each host's own HTTP stack (`ureq` over rustls on Linux and the BSDs); off, an `HttpCapability` request is refused as not registered and no HTTP client or TLS stack is linked |
-//! | `images` | off | `flui::assets` and the widgets' `Image::asset` and `Image::network`, with the decoded-image cache each UI runtime keeps; a network image also needs `http`; off, no image decoder is linked |
+//! | `images` | off | `flui::assets` and the widgets' `Image::asset`, `Image::network`, `Image::memory` and `Image::file`, with the decoded-image cache each UI runtime keeps; a network image also needs `http`; off, no image decoder is linked |
 //! | `webgl2` | off | the WebGL2 fallback of a web build, for a browser that gives no WebGPU adapter; `flui create` names it in every application it generates, and off the wasm32 module carries no GL backend, about 2 MB smaller, and refuses a browser without WebGPU at start (ADR-0404); no other target builds anything for it |
 //! | `single-instance` | off | one instance per user session on Linux and Windows (`Application::single_instance`): a later launch hands the running instance its links and files; off, each launch is a process of its own, and `flui build` and `flui run` refuse a desktop build of an application that declares URL schemes or file types |
 //! | `unstable-input` | off | `flui::platform::input_capabilities` and `flui::platform::haptics`, the unstable input vocabulary (ADR-0213 §5, ADR-0210 §9) |
@@ -224,9 +224,7 @@ pub mod testing;
 /// not application surface: an application receives a `Vsync` handle from its
 /// tree and never ticks or closes a registry.
 ///
-/// ```compile_fail,E0603
-/// use flui::animation::__runtime::VsyncDriver;
-/// ```
+/// `tests/ui/thread_boundary/facade_animation_runtime_is_private.rs` pins the diagnostic (`tests/thread_boundary_ui.rs`).
 pub mod animation {
     pub use flui_animation::*;
     #[expect(
@@ -392,20 +390,20 @@ pub mod platform {
         NativeMouseGeometry, NativeTouchGeometry, NumberingSystem, OpenTarget, Opened, OpenedFile,
         OpenedOverflow, OpeningGeometry, OsRelease, PlacementError, PlacementOffset,
         PlatformFailure, PlatformInput, PlatformSystemChrome, PlatformTextInput, PlatformWindow,
-        PointerFrame, PreferenceParts, PreferenceQueryError, PublicationMint, RedrawRequester,
-        RefreshPeriod, RegionOverride, RegionalFormats, RegionalParts, ResolvedPlacement,
-        ScrollBarParts, ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick,
-        SessionEndAnswer, SessionEndBlock, SessionEndBlockError, SessionEndRequest,
-        SizeConstraints, SoftKeyboard, SrgbColor, Storage, StorageError, StorageFuture,
-        StorageName, Stored, StoredVersion, SubmitError, SurfaceColorSpace, SurfaceTarget,
-        SwapChainStatistics, SystemControls, SystemFailure, SystemNotice, SystemPreferences,
-        SystemUiOverlayStyle, TargetPlatform, TextWeightPreference, Unsupported, UnsupportedReason,
-        Weekday, WheelParts, WheelPreferences, WheelStep, WindowAt, WindowCapabilities,
-        WindowCapability, WindowCommand, WindowDisplay, WindowExecutionState, WindowExtent,
-        WindowFocus, WindowFrame, WindowGeometry, WindowId, WindowInsets, WindowInteraction,
-        WindowLevel, WindowMaterial, WindowMode, WindowOption, WindowOptions, WindowPlacement,
-        WindowPosition, WindowReveal, WindowRevision, WindowRevisionExhausted, WindowState,
-        WindowStateParts, WriteMode,
+        PointerFrame, PortalParent, PortalParentAnswer, PreferenceParts, PreferenceQueryError,
+        PublicationMint, RedrawRequester, RefreshPeriod, RegionOverride, RegionalFormats,
+        RegionalParts, ResolvedPlacement, ScrollBarParts, ScrollBarPreferences,
+        ScrollBarVisibility, ScrollTrackClick, SessionEndAnswer, SessionEndBlock,
+        SessionEndBlockError, SessionEndRequest, SizeConstraints, SoftKeyboard, SrgbColor, Storage,
+        StorageError, StorageFuture, StorageName, Stored, StoredVersion, SubmitError,
+        SurfaceColorSpace, SurfaceTarget, SwapChainStatistics, SystemControls, SystemFailure,
+        SystemNotice, SystemPreferences, SystemUiOverlayStyle, TargetPlatform,
+        TextWeightPreference, Unsupported, UnsupportedReason, Weekday, WheelParts,
+        WheelPreferences, WheelStep, WindowAt, WindowCapabilities, WindowCapability, WindowCommand,
+        WindowDisplay, WindowExecutionState, WindowExtent, WindowFocus, WindowFrame,
+        WindowGeometry, WindowId, WindowInsets, WindowInteraction, WindowLevel, WindowMaterial,
+        WindowMode, WindowOption, WindowOptions, WindowPlacement, WindowPosition, WindowReveal,
+        WindowRevision, WindowRevisionExhausted, WindowState, WindowStateParts, WriteMode,
     };
     /// Capabilities: what an application registers, and the contracts a provider and a host meet.
     pub mod capability {
@@ -414,10 +412,10 @@ pub mod platform {
             CapabilityProvider, CapabilityRegistrar, Completion, CompletionSource, DataRefused,
             HostBridge, IntentFrame, InvalidResultKey, JniFrame, MAX_POSTED_WORK,
             MainThreadRefused, OwnerJob, OwnerPoster, OwnerRetired, OwnerScope, PendingCompletions,
-            Plugin, PortalParent, PostedWork, ProviderContext, RegisteredProvider, RequestKey,
-            Resolver, ResultCode, ResultIntent, ResultIntentHold, ResultKey, ResultMint,
-            ResultOutcome, ResultRefused, ResultRequest, ResultTicket, ResultTicketHold,
-            ResultToken, RuntimeLocals, WindowCloseWatch, WindowLifetime, WindowRef,
+            Plugin, PostedWork, ProviderContext, RegisteredProvider, RequestKey, Resolver,
+            ResultCode, ResultIntent, ResultIntentHold, ResultKey, ResultMint, ResultOutcome,
+            ResultRefused, ResultRequest, ResultTicket, ResultTicketHold, ResultToken,
+            RuntimeLocals, WindowCloseWatch, WindowLifetime, WindowRef,
         };
         /// Scripted capability scenarios for tests; with the `testing` feature.
         #[cfg(feature = "testing")]
@@ -525,9 +523,7 @@ pub use flui_widgets as widgets;
 /// `thread_boundary_ui` pins the module-privacy diagnostic alongside valid
 /// facade view and internal composition-root callers.
 ///
-/// ```compile_fail,E0603
-/// use flui::view::__runtime;
-/// ```
+/// `tests/ui/thread_boundary/facade_runtime_seam_is_private.rs` pins the diagnostic (`tests/thread_boundary_ui.rs`).
 pub mod view {
     pub use flui_view::*;
     #[expect(

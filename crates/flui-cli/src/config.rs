@@ -18,11 +18,31 @@
 //! [platforms.ios]
 //! min = "15.0"
 //!
+//! # Optional: the certificate `flui build ios|macos` signs the bundle with
+//! # (from the keychain, by its common name or SHA-1 hash; "-" signs ad hoc),
+//! # its team, and the provisioning profiles that allow the entitlements.
+//! [signing.apple]
+//! identity = "Apple Development: Jane Doe (ABCDE12345)"
+//! team = "ABCDE12345"
+//! ios_profile = "signing/Notes.mobileprovision"
+//! macos_profile = "signing/Notes.provisionprofile"
+//!
 //! # Optional: the key a release APK is signed with; its passwords come from
 //! # FLUI_ANDROID_KEYSTORE_PASSWORD (and FLUI_ANDROID_KEY_PASSWORD).
 //! [signing.android]
 //! keystore = "keys/upload.jks"
 //! alias = "upload"
+//!
+//! # Optional: who publishes the MSIX package (`flui build windows --msix`),
+//! # the subject of the certificate that signs it; without it the package is
+//! # an unsigned test package. The key is a `.pfx` file, its password from
+//! # FLUI_WINDOWS_CERTIFICATE_PASSWORD, or `thumbprint`, a certificate in the
+//! # user's store; `timestamp_url` keeps the signature valid past the
+//! # certificate's expiry.
+//! [signing.windows]
+//! publisher = "CN=Example Corp, O=Example Corp, C=US"
+//! certificate = "keys/example.pfx"
+//! timestamp_url = "http://timestamp.digicert.com"
 //!
 //! # Optional: the path a web build is served from, its page's `<base href>`.
 //! [web]
@@ -40,6 +60,7 @@ use crate::app_id::AppId;
 use crate::build::android_signing::AndroidReleaseKey;
 use crate::build::app_floor::{AppFloors, PlatformsConfig};
 use crate::build::app_version::{AppVersion, BuildNumber};
+use crate::build::msix::WindowsSigning;
 use crate::build::web_page::{BaseHref, ThemeColor, WebPage};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::types::{DisplayName, ProjectName};
@@ -87,18 +108,26 @@ impl AssetsConfig {
     }
 }
 
-/// `[signing]`: the key each environment's release packages are signed
+/// `[signing]`: the key each environment's packages are signed
 /// with, when the application names one.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct SigningConfig {
+    /// `[signing.apple]`: the certificate, team and profiles an Apple
+    /// bundle is signed with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) apple: Option<crate::build::apple_signing::Settings>,
     /// `[signing.android]`: the release key of the APK.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) android: Option<AndroidReleaseKey>,
+    /// `[signing.windows]`: the MSIX package's publisher and the certificate
+    /// that signs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) windows: Option<WindowsSigning>,
 }
 
 impl SigningConfig {
     fn is_empty(&self) -> bool {
-        self.android.is_none()
+        self.android.is_none() && self.apple.is_none() && self.windows.is_none()
     }
 }
 
@@ -285,6 +314,23 @@ pub(crate) fn nearest_project(root: &Path) -> CliResult<Option<Project>> {
     }))
 }
 
+/// The project whose `flui.toml` is in `root` itself, the file a build in
+/// `root` brings its cargo configuration in line with; `None` when `root`
+/// holds none, whatever a directory above it holds.
+///
+/// # Errors
+/// When `flui.toml` cannot be read or parsed.
+pub(crate) fn project_at(root: &Path) -> CliResult<Option<Project>> {
+    let path = root.join("flui.toml");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(Project {
+        config: FluiConfig::load_from(&path)?,
+        dir: root.to_path_buf(),
+    }))
+}
+
 /// Why a `flui.toml` with the `[hot_reload]` section of a host/worker project is refused, and
 /// what replaces it: the worker path is gone (ADR-0394 §7), and an application's own library
 /// reloads as images.
@@ -294,6 +340,30 @@ const WORKER_RELOAD_REMOVED: &str = "`[hot_reload]` belongs to the removed host/
      `hot_reload_worker!`, put `#[flui::main]` on a `run` function in that crate's `src/lib.rs` \
      and call it from `src/main.rs`, as `flui create` writes. `flui run` then reloads the library \
      as images (docs/hot-reload.md)";
+
+/// Whether the `flui.toml` at `path` names Windows (in any case) in
+/// `[build] target_platforms`, read from its TOML alone, so a file whose
+/// other tables do not load still answers.
+///
+/// # Errors
+///
+/// When the file cannot be read or is not TOML.
+pub(crate) fn targets_windows(path: &Path) -> CliResult<bool> {
+    let table = read_bounded(path)?
+        .parse::<toml::Table>()
+        .with_context(|| format!("failed to parse {}", path.display()))?;
+    Ok(table
+        .get("build")
+        .and_then(|build| build.get("target_platforms"))
+        .and_then(toml::Value::as_array)
+        .is_some_and(|platforms| {
+            platforms.iter().any(|platform| {
+                platform
+                    .as_str()
+                    .is_some_and(|platform| platform.eq_ignore_ascii_case("windows"))
+            })
+        }))
+}
 
 /// Whether `content` declares the `[hot_reload]` section of a host/worker project.
 fn declares_worker_reload(content: &str) -> bool {
@@ -514,6 +584,81 @@ mod tests {
         }
     }
 
+    /// `[signing.apple]` is read with its four keys, and each value the
+    /// signing cannot use is refused when the file loads, naming its key; a
+    /// key the table does not have is refused by name.
+    #[test]
+    fn the_apple_signing_table_is_checked_when_it_loads() {
+        let with = |table: &str| {
+            format!(
+                "[app]\nname = \"a\"\nversion = \"0.1.0\"\nid = \"com.example.a\"\n\n\
+                 [signing.apple]\n{table}"
+            )
+        };
+        let read = toml::from_str::<FluiConfig>(&with(
+            "identity = \"Apple Development: Jane Doe (ABCDE12345)\"\nteam = \"ABCDE12345\"\n\
+             ios_profile = \"signing/a.mobileprovision\"\nmacos_profile = \"signing/a.provisionprofile\"\n",
+        ))
+        .expect("a signing table");
+        let apple = read.signing.apple.as_ref().expect("[signing.apple]");
+        assert_eq!(
+            apple
+                .identity
+                .as_ref()
+                .map(crate::build::apple_signing::Identity::as_str),
+            Some("Apple Development: Jane Doe (ABCDE12345)")
+        );
+        assert_eq!(
+            apple
+                .team
+                .as_ref()
+                .map(crate::build::apple_signing::TeamId::as_str),
+            Some("ABCDE12345")
+        );
+        assert_eq!(
+            toml::from_str::<FluiConfig>(&toml::to_string_pretty(&read).expect("written"))
+                .expect("read back"),
+            read
+        );
+        for (table, key) in [
+            ("identity = \"--deep\"\n", "[signing.apple] identity"),
+            ("identity = \"\"\n", "[signing.apple] identity"),
+            ("team = \"abcde12345\"\n", "[signing.apple] team"),
+            ("team = \"ABCDE1234\"\n", "[signing.apple] team"),
+            ("password = \"secret\"\n", "password"),
+        ] {
+            let refused = toml::from_str::<FluiConfig>(&with(table)).expect_err(table);
+            assert!(refused.to_string().contains(key), "{table}: {refused}");
+        }
+    }
+
+    /// The project of a build is the `flui.toml` of the directory it runs
+    /// in, the one `sync_app_id_env` and the assets read: a member crate
+    /// under a project's directory has none of its own.
+    #[test]
+    fn a_build_reads_the_project_of_its_own_directory() {
+        let workspace = tempfile::tempdir().expect("a temporary directory");
+        let member = workspace.path().join("member");
+        std::fs::create_dir_all(&member).expect("the member");
+        std::fs::write(
+            workspace.path().join("flui.toml"),
+            "[app]\nname = \"a\"\nversion = \"0.1.0\"\nid = \"com.example.a\"\n",
+        )
+        .expect("a flui.toml");
+
+        assert!(project_at(&member).expect("nothing to read").is_none());
+        assert!(
+            nearest_project(&member)
+                .expect("the project above")
+                .is_some()
+        );
+        let project = project_at(workspace.path())
+            .expect("a flui.toml")
+            .expect("the project");
+        assert_eq!(project.dir, workspace.path());
+        assert_eq!(project.config.app.id.as_str(), "com.example.a");
+    }
+
     #[test]
     fn a_web_base_path_is_read_and_a_bad_one_refused() {
         let with = |web: &str| {
@@ -689,6 +834,7 @@ mod tests {
                 true,
             ),
             ("version = \"1.2.3\"\ndisplay_name = \"\"", false),
+            ("version = \"1.2.3\"\ndisplay_name = \"   \"", false),
             ("version = \"1.2.3\"\ndisplay_name = \"a\\u0001\"", false),
             ("version = \"1.2.3\"\ndisplay_name = \"a\\uFFFF\"", false),
             (too_long.as_str(), false),

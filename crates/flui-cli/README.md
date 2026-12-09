@@ -93,13 +93,13 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
-| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. |
+| `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build windows --msix` also makes an MSIX package. |
 | `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
 | `flui clean` | Cargo artifacts and every platform's build output; `--platform <android\|ios\|web\|desktop>` cleans one platform's output instead, and `--deep` adds what platform build tools write in `platforms/`. A directory given to `flui build --output` is yours to clean. |
 | `flui add <capability>` | Link a capability crate (`flui add system`): enables its facade feature, prints the `.plugin(…)` line that registers it and what it declares for the manifests. |
-| `flui doctor` | Environment and project checks with fix hints; `--fix` installs missing `rustup` targets, `--manifest` checks a manifest FLUI does not write, `--domains` fetches what each associated domain serves. |
+| `flui doctor` | Environment and project checks with fix hints; `--fix` installs missing `rustup` targets, `--manifest` checks a manifest FLUI does not write, `--domains` fetches what each associated domain serves, of the member `--package` or `--example` names. |
 | `flui devices` | Desktop, Android (`adb`), iOS simulators and browsers, with the ids `--device` takes. |
 | `flui emulators list|launch` | List and start Android AVDs and iOS simulators. |
 | `flui platform add|remove|list` | Manage the platforms declared in `flui.toml` (`remove --yes` for scripts). |
@@ -180,7 +180,7 @@ force-stop the app.
 
 In a browser the project's `fn main` is compiled for `wasm32-unknown-unknown`
 as it is (`run_app` picks the web runner there), `wasm-bindgen --target web`
-produces `pkg/app.js` + `pkg/app_bg.wasm`, the build writes the page that loads them
+produces `app.js` + `app_bg.wasm` under `pkg/<hash>/`, the build writes the page that loads them
 and a dev server on `127.0.0.1` serves that directory. Every rebuild reloads
 the open page; `r` rebuilds by hand, `q` stops the server.
 
@@ -300,6 +300,7 @@ runs. Tools:
 | `flui_act` | Perform an action a node advertises (`invoke`, `toggle`, `set_value`, …). |
 | `flui_wait` | Hold out until an element appears, goes or matches, the window settles or frames present (`timeout_ms`). |
 | `flui_motion` | Read, pause or step the animation clock. |
+| `window_log` | Read a window's log, the failures it contained (`window.log`): panics in a view's lifecycle hook or a callback, frames dropped by a panic or a layout or paint error, each with its `kind`, `message`, `site` and element `path`; `since` reads only what is new, `max_entries` bounds the answer. |
 | `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, and `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`. |
 
 `flui_reload` is answered by the `flui run --agent` that started the app, not
@@ -365,11 +366,13 @@ both on the acceptance application (ADR-0396 §4).
 
 ```bash
 flui build desktop --release                # this machine's binary
-flui build macos --release                  # staged .app bundle
-flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled)
+flui build macos --release                  # .app bundle on a Mac, signed with [signing.apple]
+flui build macos --universal                # arm64 + x86_64 binary fused with lipo (not bundled or signed)
 flui build ios --simulator <UDID>           # native app for one simulator
 flui build ios --lib --universal            # XCFramework instead of an app
+flui build ios --dry-run                    # how the bundle is signed; compiles nothing
 flui build android --release                # APK signed with [signing.android], no Gradle needed
+flui build windows --release --msix         # MSIX package, identity from flui.toml
 flui build web --release
 flui build desktop --example counter   # inside the FLUI checkout
 flui build desktop --package my-app-host
@@ -414,6 +417,153 @@ signed with the debug key, and the build says so: a store refuses it. The result
 `platforms/android/gradlew`, Gradle builds the APK instead, so an app that
 grows Java or Kotlin code keeps working with the same command.
 
+`flui build windows --msix` packs the application into `<output>/<name>_<version>_<arch>.msix`
+with the Windows SDK's `makeappx` on Windows, or with `makemsix` from Microsoft's
+[msix-packaging](https://github.com/microsoft/msix-packaging) tools on another host. It reads the
+`flui.toml` of the directory it runs in and refuses, before anything compiles, whatever the project
+or the host decides: the identity, the signing key, a missing packager or `signtool`, a logo, an
+asset, a URL scheme longer than the 2048 characters of a protocol's name. The package's files are
+staged under `<output>/msix/layout/`; `<output>/msix/` is the build's own, marked by a
+`.flui-msix-layout` file, and a directory there without it is refused and left as it is. The package is packed and
+signed under a temporary name and then moved over the final one, so a tool that fails keeps the
+earlier package. It is named by `[app] id` (`_` becomes `-`), versioned `major.minor.patch` from
+`[app] version` with `[app] build` as the fourth part (Revision) when it is at most 65535, or `.0`
+without one; as for the other packages, a release build of a pre-release needs `[app] build`. The
+Store takes only Revision 0, so a Store submission is of a release version without
+`[app] build`. A release built after a pre-release that had `[app] build` needs a higher `build`:
+the release's Revision is its `build`, or 0 without one, and Windows installs only a higher
+version over a lower one. The package declares the URL schemes and file types the linked crates
+declare, installs on Windows 10 1809 or later, and holds an x64 executable, the one
+`flui build windows` builds. Its logos are `platforms/windows/Assets/StoreLogo.png`, `Square150x150Logo.png` and
+`Square44x44Logo.png` when the project has them (each a PNG of at most 1 MiB), FLUI's otherwise.
+Who publishes it, and the key that signs it:
+
+```toml
+[signing.windows]
+publisher = "CN=Example Corp, O=Example Corp, C=US"   # the certificate's subject
+certificate = "keys/example.pfx"                      # optional; relative to flui.toml
+# thumbprint = "0123…"                                # or a certificate in your store
+timestamp_url = "http://timestamp.digicert.com"       # optional; keeps the signature valid
+```
+
+`publisher` is the certificate's subject, its names in any order with a `CN`, which the package
+shows as its publisher. A `.pfx` `certificate` takes its password from
+`FLUI_WINDOWS_CERTIFICATE_PASSWORD`; `signtool` accepts a `.pfx` password only on its command line
+(`/p`), so other processes of the host can read it while `signtool` runs. `thumbprint`, the 40 hex
+digits of a certificate in the user's certificate store, signs with no password (`/sha1`); name
+`certificate` or `thumbprint`, not both. Without `timestamp_url` (passed as `/tr <url> /td
+SHA256`) the signature lapses when the certificate expires, and Windows then refuses to install
+the package. Only a Windows host signs (`signtool`); elsewhere a key is refused, and a package with
+a publisher but no key is left for you to sign. Without a publisher the package is a test package,
+which `Add-AppxPackage -AllowUnsigned <file>` installs, and `flui doctor` warns about it. The
+build's `--json` result says which it made: its `signing` is `signed`, `unsigned` or
+`test-package`.
+
+### Signing iOS and macOS bundles
+
+`flui build ios` and `flui build macos` (and `flui build desktop` on a Mac)
+sign the bundle with the certificate `flui.toml` names:
+
+```toml
+[signing.apple]
+identity = "Apple Development: Jane Doe (XYZ9876543)"  # its SHA-1 hash, or "-" for ad hoc
+team = "ABCDE12345"
+ios_profile = "signing/Notes_Development.mobileprovision"     # relative to flui.toml
+macos_profile = "signing/Notes_Development.provisionprofile"
+```
+
+The certificate's key stays in the keychain, so no password is named. The
+table takes only these four keys, and each value is checked when the file
+loads: `identity` is `-`, 40 hex digits or a common name, `team` ten capitals
+and digits.
+
+The entitlements come from the profile and from what the application
+declares: the App ID (`application-identifier` on iOS,
+`com.apple.application-identifier` on macOS, the profile's prefix and the
+bundle identifier), `com.apple.developer.team-identifier`, the profile's own
+`get-task-allow`, and `com.apple.developer.associated-domains` with an
+`applinks:<domain>` entry per declared associated domain. Before anything
+compiles, the profile file is read once (a file over 1 MiB is refused), those
+bytes are decoded with `security cms -D` and checked: its platform, its team,
+the certificate (it must be one of the profile's `DeveloperCertificates`), its
+App ID (a wildcard such as `ABCDE12345.com.example.*` covers the bundle), its
+expiry, and every entitlement the bundle claims, a missing one named (an App
+ID without the Associated Domains capability is the usual case). An
+`identity` given by its common name is first found in the keychain as
+`codesign` finds it, by `security find-identity -v -p codesigning`: the one
+valid signing identity whose common name contains it, an exact match before
+a partial one; none or several are refused. The common name of a certificate
+issued to the team (`Apple Distribution`, `iPhone Distribution`, `Developer
+ID Application`) ends with the Team ID in parentheses, which must be `team`;
+an `Apple Development` or `iPhone Developer` name ends with the person's Team
+Member ID instead, so its parentheses are not compared.
+
+The bundle is staged and signed in a scratch directory beside its output and
+moved there only once its signature is verified, so a failed signature leaves
+the earlier bundle in place. A build stopped while it replaces the bundle
+leaves the earlier one in its scratch directory (`.flui-stage-…`); the next
+build of that output puts it back when no bundle is there, says so, and
+removes the scratch directories of builds that have ended. The bytes checked are written into it
+(`embedded.mobileprovision` on iOS, `Contents/embedded.provisionprofile` on
+macOS); the code it nests where Apple places code (`Frameworks`, `PlugIns`,
+and on macOS `XPCServices`, `Helpers` and `Library/LoginItems`) is signed
+before the bundle, never with `--deep`. On macOS the code inside each of those
+is signed before it, deepest first and at most four levels down (deeper code
+is refused): a
+framework's `Versions/*/Frameworks`, `PlugIns` and `Helpers`, a nested
+bundle's own places; no symbolic link is followed, so a framework's
+`Versions/Current` is signed once. An iOS app extension nests no framework,
+and the assets at an iOS bundle's root (`flui_assets/`) are never taken for
+code. The entitlements go to the bundle alone, and `codesign --verify --deep
+--strict` checks the result. On macOS a certificate adds a secure timestamp to
+every code item and the hardened runtime to each main executable (the bundle
+and each nested app, extension, XPC service, helper or login item) but not to
+a framework or a dynamic library, as Apple's "Creating distribution-signed
+code for the Mac" signs them; notarisation refuses a main executable without
+it.
+
+- A Simulator build is signed ad hoc, with no device entitlements, whatever
+  the table says.
+- An iOS device build needs `ios_profile` once it names a certificate, and
+  refuses `identity = "-"`, since a device runs no ad hoc signature.
+- A macOS build signed with a certificate needs `macos_profile` when the
+  application declares associated domains; without domains it signs without a
+  profile and claims no entitlement.
+- Without an identity a device or Mac bundle is not signed, and the build says
+  so, adding that the declared domains' links will not open it.
+- When the profile's App ID prefix is not `team`, the build names the prefix
+  each domain's `apple-app-site-association` must use.
+
+Every refusal is made before cargo compiles. Signing runs `codesign` and
+`security`, so it needs a Mac; elsewhere an iOS build naming an identity is
+refused, and `flui build macos`, which stages no bundle off a Mac, copies the
+bare executable and says it is not signed, as `--universal` does on any host.
+The bundle's `signing` in the `--json` result is `signed`, `ad-hoc` or `unsigned`.
+
+`--dry-run` resolves the same plan and prints it: the profile file read before
+the compile, `security cms -D` over a temporary copy of the bytes read and,
+for a common name, `security find-identity`, the
+places nested code is looked for with the command each item found there is
+signed with, then those bytes written into the bundle and the commands that
+sign and verify it, shown at the path it is published at, the notes, and the
+entitlements plist, which the build writes in its scratch directory. It
+compiles, stages and signs nothing. With `--json` it emits `build.start`, one
+`build.plan` event carrying that plan, and `build.done` with `"dry_run": true`
+and no artifact. Off a Mac the profile is not decoded and a common name is
+not looked up, so the entitlements show the team as the App ID prefix and
+leave out `get-task-allow`, and a note says the certificate is checked on a
+Mac. Reading
+what the application declares runs `cargo metadata`, which writes
+`Cargo.lock` when the project has none. `--dry-run` is refused for every
+other target and with `--lib` or `--universal`.
+
+```bash
+flui build ios --dry-run
+flui build macos --dry-run --json
+```
+
+Notarisation is not built.
+
 ## Checking the environment
 
 ```bash
@@ -434,7 +584,15 @@ what the crates the app links declare for its manifests
 (`[package.metadata.flui.declares]`, ADR-0307) and fails on a malformed table,
 as `flui build` would. `project.android-manifest` fails when
 `<project>/platforms/android/app/src/main/AndroidManifest.xml` was not written by
-`flui build`, listing what it lacks. `--manifest PATH`, repeatable, checks a
+`flui build`, listing what it lacks. `project.windows-identity`, for a project whose
+`target_platforms` name `windows` (in any case), read before the rest of `flui.toml` loads, checks
+the package's identity and signing key as a release `flui build windows --msix` resolves them (not
+the packager, the logos or the assets) and fails with the text the build prints for each it
+refuses; it warns when no `[signing.windows] publisher` is named, since the MSIX package would be
+a test package, when the certificate's password is not set, and on a host other than Windows when
+a key is named, which a Windows job then signs with. A Windows project's `flui.toml` that does not
+load fails it; a project that does not target Windows gets no such check.
+`--manifest PATH`, repeatable, checks a
 manifest FLUI does not write, such as an embedding project's
 `AndroidManifest.xml` or `PrivacyInfo.xcprivacy` (XML form), against the
 crates of the project in the current directory: one `project.manifest` check
@@ -452,8 +610,21 @@ Android (`/.well-known/assetlinks.json`) read to verify the application's
 `https` links, over the built-in HTTP client and without following a redirect, as the platforms
 do: one `project.apple-app-site-association` and one `project.assetlinks`
 check per domain, the address in the event's `url`. It is the only network
-`flui doctor` touches, so it runs only when asked; the team identifier and the
-certificate fingerprints are not compared with the signing identity.
+`flui doctor` touches, so it runs only when asked. The domains are those of
+the application `flui build` compiles, read with `cargo metadata` and `cargo
+tree` as the build reads them (which writes `Cargo.lock` when the project has
+none): `--package` and `--example` name the member as they do for `flui
+build`. Without them, in a workspace where no one binary is selectable, every
+member's domains are checked, joined, under a `project.domains` warning.
+
+The Apple file must name the application under the App ID prefix `flui build`
+signs it with. On a Mac, with `ios_profile` (else `macos_profile`) named in
+`[signing.apple]`, that is the profile's prefix, read, decoded and checked as
+`flui build --dry-run` does. Elsewhere, or when that plan is refused, it is
+taken to be `[signing.apple] team`, and each Apple check, passing or failing,
+carries a note saying so; without a team the note says the team was not
+compared. The Android certificate fingerprints are not compared with the
+signing key.
 
 ## Devices and emulators
 
@@ -489,6 +660,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
+| `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
 | `test.start`, `test.done`, `analyze.skill`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
@@ -546,6 +718,15 @@ min = 26
 base_href = "/apps/demo/"
 description = "A FLUI application."
 theme_color = "#1a73e8"
+
+# Optional: who publishes the MSIX package (`flui build windows --msix`) and
+# the key that signs it: a `.pfx` file, its password in
+# FLUI_WINDOWS_CERTIFICATE_PASSWORD, or `thumbprint`, a certificate in the
+# user's store; `timestamp_url` keeps the signature valid past its expiry.
+[signing.windows]
+publisher = "CN=Example Corp, O=Example Corp, C=US"
+certificate = "keys/example.pfx"
+timestamp_url = "http://timestamp.digicert.com"
 ```
 
 `[app].id` is the application's one identifier; `flui create` makes it from
@@ -565,8 +746,13 @@ for `windows` (a build number), `macos` and `ios` (a release in quotes) and
 APK, the `Info.plist` and the deployment target rustc links with, and the app
 refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
 
-`flui build web` writes the page (`index.html`), `flui.js` and `flui.css` on
-every build. The page has no inline script or style, so it runs under
+`flui build web` writes the page (`index.html`) on every build, and puts the
+code it loads (`app.js`, `app_bg.wasm`, `flui.js`, `flui.css`) under
+`pkg/<hash>/`, named by the hash of its content, and removes the bundles of
+earlier builds once the new page is written. A server may cache a bundle for
+good (`Cache-Control: public, max-age=31536000, immutable`); the page, the
+manifest, the icons and the assets keep their names and are revalidated. The
+page has no inline script or style, so it runs under
 `script-src 'self'; style-src 'self'`; it names `[web] base_href` as its
 `<base href>` (the site's root when absent: an absolute path of plain
 segments, starting and ending with `/`), asks for `viewport-fit=cover` so the

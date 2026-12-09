@@ -24,12 +24,15 @@ use flui_platform::PlatformInput;
 use flui_protocol::events::EventFilter;
 use flui_protocol::record::RecordParams;
 use flui_protocol::wait::SettleScope;
+use flui_scheduler::FrameSnapshot;
 use flui_view::__runtime::{Reply, WindowCall};
 use flui_view::dev_agent::{AgentEvents, AgentRecording};
 
+use super::agent_events::ReaderWakes;
 use super::agent_held::{Frameless, Pass};
 use super::agent_inspect::StagedLayerRead;
 use super::{DrainReport, UiRuntime};
+use crate::frame_failure::{FrameFailureDetail, FrameFailureReport};
 use crate::presentation::PresentationState;
 use crate::settledness::Unsettled;
 
@@ -85,6 +88,16 @@ pub(crate) trait AgentSide {
     /// A running perf span takes the frames presented since its last pull.
     fn after_frame(&self, ui_runtime: &UiRuntime);
 
+    /// The platform reported a frame of `presentation` shown after its snapshot was recorded
+    /// (ADR-0347): a running perf span that took the frame before the report counts its inputs'
+    /// latency now.
+    fn frame_shown(
+        &self,
+        ui_runtime: &UiRuntime,
+        presentation: PresentationId,
+        frame: &FrameSnapshot,
+    );
+
     /// An owner turn ended without a frame: the acts, their queued input and the readings they owe
     /// whose deadline passed are answered in the windows `turn` answers ([`Frameless`]), and the
     /// waits agents parked that hold without reading settledness see the window as it is.
@@ -123,6 +136,16 @@ pub(crate) trait AgentSide {
         input: &PlatformInput,
         injected: bool,
     );
+
+    /// The runtime reports a failure `presentation` contained: its agent's log journal
+    /// records it, with the text `detail` keeps. The readers it queued an event for are
+    /// returned unwoken, for the caller to wake where a reader's code may run.
+    fn journal_failure(
+        &self,
+        presentation: &PresentationState,
+        report: &FrameFailureReport,
+        detail: FrameFailureDetail,
+    ) -> Option<ReaderWakes>;
 
     /// `presentation` left the runtime: the recordings of it end.
     fn end_recordings_of(&self, ui_runtime: &UiRuntime, presentation: PresentationId)
@@ -220,6 +243,16 @@ impl AgentSide for AgentOwnerSide {
         ui_runtime.evaluate_agent_waits(true);
     }
 
+    fn frame_shown(
+        &self,
+        ui_runtime: &UiRuntime,
+        presentation: PresentationId,
+        frame: &FrameSnapshot,
+    ) {
+        // No user code runs in sampling.
+        ui_runtime.sample_agent_shown(presentation, frame);
+    }
+
     fn after_turn(&self, ui_runtime: &UiRuntime, turn: Frameless) {
         // A held act whose deadline passed is answered on a turn without a frame too, and so are
         // the input an act queued that no frame started by its deadline and the reading an act
@@ -273,6 +306,15 @@ impl AgentSide for AgentOwnerSide {
         injected: bool,
     ) {
         ui_runtime.journal_input(presentation, input, injected);
+    }
+
+    fn journal_failure(
+        &self,
+        presentation: &PresentationState,
+        report: &FrameFailureReport,
+        detail: FrameFailureDetail,
+    ) -> Option<ReaderWakes> {
+        super::agent_log::journal(presentation, report, detail)
     }
 
     fn end_recordings_of(

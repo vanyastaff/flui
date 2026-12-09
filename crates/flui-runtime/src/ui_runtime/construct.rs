@@ -1,5 +1,6 @@
 //! `UiRuntime` construction, identity, and frame-failure reporting.
 
+use super::agent_events::ReaderWakes;
 use super::commands::{UiCommandSender, WakeDebt};
 use super::input::FocusCoordinator;
 use super::presentation_lifecycle::HostLifecycle;
@@ -12,7 +13,7 @@ use crate::presentation::{PresentationState, PresentationWindow, RuntimeCapabili
 use crate::presentation_forest::PresentationForest;
 use crate::runtime_services::{RuntimeHostServices, RuntimeServices};
 use crossbeam_channel::bounded;
-use flui_foundation::panic::{catch, drop_contained};
+use flui_foundation::panic::{FirstPanic, catch, drop_contained};
 use flui_foundation::{PresentationId, UiRuntimeId};
 use flui_interaction::pointer::InteractionLane;
 #[cfg(any(test, feature = "testing"))]
@@ -288,7 +289,7 @@ impl UiRuntime {
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn for_test_with_text_input(
-        platform_text_input: Option<Arc<dyn PlatformTextInput>>,
+        platform_text_input: Option<Rc<dyn PlatformTextInput>>,
     ) -> Self {
         Self::for_test_with_window(crate::presentation::test_platform_window(
             platform_text_input,
@@ -486,7 +487,44 @@ impl UiRuntime {
         kind: FrameFailureKind,
     ) {
         let report = self.frame_failure_report(presentation, kind);
-        self.pending_sampling_reports.borrow_mut().push(report);
+        // The queued report is delivered without the runtime, so its agent records it here. The
+        // readers of its event are woken as it is delivered, outside the pass and the checkout.
+        let wakes = self.journal_failure(presentation, &report);
+        self.pending_sampling_reports
+            .borrow_mut()
+            .push(QueuedSamplingReport { report, wakes });
+    }
+
+    /// Records `report` in `presentation`'s agent log, when an agent was handed the window,
+    /// before any handler sees it, and returns the readers its event is queued for, unwoken.
+    /// The journal runs contained, so a panic in it (a framework defect) still lets the report
+    /// reach its handler; the panic is traced, its text kept or redacted as the report's is,
+    /// and its payload discarded (ADR-0281).
+    fn journal_failure(
+        &self,
+        presentation: &PresentationState,
+        report: &FrameFailureReport,
+    ) -> Option<ReaderWakes> {
+        let agent = self.agent_side.get()?;
+        let detail = self.frame_failure_detail.get();
+        let mut caught = FirstPanic::new();
+        let wakes = caught
+            .contain(|| agent.journal_failure(presentation, report, detail))
+            .flatten();
+        if let Some(payload) = caught.held() {
+            // The payload's text follows the same retention policy as the report's. A
+            // subscriber's panic is contained too; the collectors discard both payloads.
+            let panic = crate::frame_failure::panic_text(detail, payload);
+            FirstPanic::new().contain(|| {
+                tracing::error!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    panic = %panic,
+                    "the development agent's log journal panicked; the failure is not journaled"
+                );
+            });
+        }
+        wakes
     }
 
     pub(crate) fn take_pending_sampling_reports(&self) -> PendingSamplingReports {
@@ -504,6 +542,15 @@ impl UiRuntime {
     }
 
     pub(super) fn deliver_failure_report(&self, report: FrameFailureReport) {
+        if report.address.ui_runtime_id == self.id
+            && let Some(presentation) = self
+                .presentations
+                .iter()
+                .find(|presentation| presentation.id() == report.address.presentation_id)
+            && let Some(wakes) = self.journal_failure(presentation, &report)
+        {
+            wakes.wake();
+        }
         Self::deliver_failure_report_to(
             &self.frame_failure_handler,
             self.frame_failure_detail.get(),
@@ -646,18 +693,28 @@ impl UiRuntime {
     }
 }
 
+/// A sampling failure queued for delivery after the pass, with the readers of its log entry
+/// still to wake.
+pub(crate) struct QueuedSamplingReport {
+    report: FrameFailureReport,
+    wakes: Option<ReaderWakes>,
+}
+
 /// An owned report handoff with no runtime reference or outstanding tree loan.
 /// The shared handler slot observes replacement between reports without making
 /// an embedder participate in the owner runtime's checkout protocol.
 pub(crate) struct PendingSamplingReports {
-    reports: Vec<FrameFailureReport>,
+    reports: Vec<QueuedSamplingReport>,
     handler: Rc<RefCell<Option<FrameFailureHandler>>>,
     detail: FrameFailureDetail,
 }
 
 impl PendingSamplingReports {
     pub(crate) fn deliver(self) {
-        for report in self.reports {
+        for QueuedSamplingReport { report, wakes } in self.reports {
+            if let Some(wakes) = wakes {
+                wakes.wake();
+            }
             UiRuntime::deliver_failure_report_to(&self.handler, self.detail, report);
         }
     }

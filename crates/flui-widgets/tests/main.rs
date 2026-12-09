@@ -42,6 +42,7 @@ mod actions;
 #[path = "activity_indicator.rs"]
 mod activity_indicator;
 mod anchored_drag;
+mod anchored_placement;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -54,6 +55,8 @@ mod animated_icon;
 )]
 #[path = "animated_list.rs"]
 mod animated_list;
+#[path = "animated_rest.rs"]
+mod animated_rest;
 #[path = "animated_size.rs"]
 mod animated_size;
 #[path = "back_gesture.rs"]
@@ -80,6 +83,8 @@ mod collection_semantics;
 mod component_child_ordering;
 #[path = "composition.rs"]
 mod composition;
+#[path = "control_cursor.rs"]
+mod control_cursor;
 #[path = "controller_labels.rs"]
 mod controller_labels;
 #[path = "custom_multi_child_layout.rs"]
@@ -126,10 +131,14 @@ mod focus;
 mod form;
 #[path = "future_builder.rs"]
 mod future_builder;
+#[path = "geometry_observer.rs"]
+mod geometry_observer;
 #[path = "gesture_detector.rs"]
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]
 mod gesture_detector_advanced;
+#[path = "grid.rs"]
+mod grid;
 mod haptics;
 #[path = "hero.rs"]
 mod hero;
@@ -148,6 +157,8 @@ mod hero_waypoint_tracks;
 mod hit_slop;
 #[path = "hot_reload_state.rs"]
 mod hot_reload_state;
+#[cfg(feature = "images")]
+mod image_display_size;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -176,10 +187,6 @@ mod media_query_fields;
 mod modal_barrier;
 #[path = "modal_route.rs"]
 mod modal_route;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "motion.rs"]
 mod motion;
 #[path = "navigator.rs"]
@@ -289,6 +296,8 @@ mod sliver_persistent_header;
 mod sliver_visibility;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
+#[path = "sticky_rows.rs"]
+mod sticky_rows;
 #[path = "stream_builder.rs"]
 mod stream_builder;
 mod swipe_actions;
@@ -316,14 +325,18 @@ mod text_field_widget;
 mod text_store_kit;
 #[path = "toolbar_items.rs"]
 mod toolbar_items;
+#[path = "toolbar_pages.rs"]
+mod toolbar_pages;
 #[path = "transition_route.rs"]
 mod transition_route;
 #[expect(
     deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
+    reason = "ADR-0400: three rows drive a controller on a registry the test owns"
 )]
 #[path = "transitions.rs"]
 mod transitions;
+#[path = "tree_sliver.rs"]
+mod tree_sliver;
 #[path = "unchanged_child.rs"]
 mod unchanged_child;
 #[path = "url_owner.rs"]

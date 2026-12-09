@@ -113,9 +113,9 @@ and edits its row.
 | An owner changes its state, then runs code it does not own | `flui_foundation::panic::commit` / `commit_into` and `Outbox` (ADR-0287) | calling the listener, waker or `Drop` with the borrow or guard still held |
 | Keep the first of several caught panics and resume it after cleanup | `FirstPanic`; a payload nobody resumes goes to `discard_payload` (ADR-0281); a delivery a seam lends (`RecoveryScope` through a notifier, `commit_into`) keeps `PanicRecovery` (ADR-0287 §3) | a crate-local first-failure fold, `PanicRecovery` as a local fold that lends its scope to no seam, retaining or `mem::forget`ting a payload |
 | State only the owner thread touches | `Rc` with `Cell`/`RefCell`; a re-entry that finds it busy gets a typed outcome (ADR-0323 §1) | `Arc<Mutex<_>>`, atomics, `try_lock` as a re-entrancy detector, `Send + Sync` on a callback that never leaves the thread |
-| State two threads share | `parking_lot::Mutex` (`RwLock`, `ReentrantMutex` where that is the shape) and `parking_lot::Condvar`; `lock()` returns the guard, and no lock poisons (ADR-0408) | `std::sync::Mutex`, `RwLock` or `Condvar`, a `lock().expect(…)` that fails every call after a contained panic, `unwrap_or_else(PoisonError::into_inner)` |
+| State two threads share | `flui_foundation::sync::CrossThreadMutex` and `CrossThreadCondvar`, `CrossThreadReentrantMutex` where its holder may lock again, only for a crossing ADR-0323 §2 names; `lock()` returns the guard, and no lock poisons (ADR-0418); a read-write lock stays `parking_lot`'s `RwLock` until its `CrossThread*` form lands | a raw `parking_lot::Mutex`, `ReentrantMutex` or `Condvar` ([gaps](docs/gaps.md#crates-still-lock-with-raw-parking_lot-types)); `std::sync::Mutex`, `RwLock` or `Condvar`, a `lock().expect(…)` that fails every call after a contained panic, `unwrap_or_else(PoisonError::into_inner)` |
 | A list of listeners | `Notifier<Arg>`, `ChangeNotifier`; a listener's owned handle is a `Subscription` from its channel's `listen` or `subscribe` | a hand-rolled `Vec` of callbacks guarded by a `notifying: bool` |
-| A hash table keyed by ids or fingerprints the process mints | `rustc_hash::FxHashMap`/`FxHashSet`; a per-frame set over tree ids is `flui_foundation::SlotSet`/`SlotIndex`; a crate holds it with `#![warn(clippy::disallowed_types)]` ([gaps](docs/gaps.md#most-crates-still-hash-ids-with-siphash)) | std `HashMap`/`HashSet` with its SipHash seed; a table keyed by values an application or its content supplies (view-key hashes, authored sizes, font names and paths) keeps std with `#[expect(clippy::disallowed_types, reason = "…")]` |
+| A hash table keyed by ids or fingerprints the process mints | `rustc_hash::FxHashMap`/`FxHashSet`; a per-frame set over tree ids is `flui_foundation::SlotSet`/`SlotIndex`; the workspace holds every crate to it (`disallowed_types` in `[workspace.lints]`, the list in `clippy.toml`) | std `HashMap`/`HashSet` with its SipHash seed; a table keyed by values an application or its content supplies (view-key hashes, authored sizes, font names and paths) keeps std with `#[expect(clippy::disallowed_types, reason = "…")]` |
 | A new identity | `IdMint<I>` and `IdExhausted` (`flui_foundation::sequence`), its `AtomicIdMint` where two threads mint one id domain, or a generational key whose slot generations `GenSlots` carries (ADR-0313) | `wrapping_add`, a `pub` integer field, an ID derived from an OS handle or pointer |
 | A state's signals and capability handles | created in `StatefulView::create_state(&self, ctx)`, so the state is born bound | an `Option` field that `init_state` fills with `Some(ctx.…)` |
 | An element holds the view it was built from | the shared `Rc<V>` that `View::create_element(self: Rc<Self>)` receives; a `BoxedView` hands its `Rc` on, so an element never copies its view (ADR-0245) | a clone of the view kept beside the parent's `BoxedView`, a `Weak` back to the source to compare identity |
@@ -160,9 +160,9 @@ conversation:
   ([Accepted ADR sections not built yet](docs/gaps.md#accepted-adr-sections-not-built-yet)).
   While ADR-0304, ADR-0305 or ADR-0306 has a bullet there, a change to `flui-layer`,
   `flui-rendering`, `flui-painting` or `flui-engine` builds a task of
-  `docs/plans/specs/render-scaling/` or fixes a
-  defect, and it writes a new ADR for that pipeline only when the step it builds cannot be built
-  without one.
+  `docs/plans/specs/render-scaling/`, closes an item of `docs/gaps.md`, fixes a defect, or
+  carries an ADR (writing a new one or superseding an outdated one and rewriting the documents
+  that taught it in the same change).
 - **A replacement finishes in its own change.** A PR that brings a form to replace another (a
   primitive, an API, a rule, an ADR decision) moves every user of the old form and deletes it, or
   marks it `#[deprecated(note = "use …")]` and adds a `docs/gaps.md` entry for what is left.
@@ -194,13 +194,14 @@ conversation:
   the rest.
 - Commits are `area: what changed`. On a pull request `ci.yml` runs one fixed gate, `clippy` and
   `test` on Linux (ADR-0375): main checks wasm32, type-checks the Windows, macOS, iOS and Android
-  backends and runs the nested, compile-fail and feature-gated suites, the sizes, perf and miri,
+  backends and runs the nested, compile-fail and feature-gated suites, the sizes and miri,
   and Windows, macOS, the iOS Simulator and an Android emulator run nightly on main
   (`nightly-platforms.yml`). So a change to a native backend, a shader or a trybuild case is run
   locally before the PR, and a change that can move a size (the changes
   [testing](docs/testing.md) lists beside the `size` job) or that changes the steps of a job only
   main runs ("Before each push" item 14) is run on its branch with
-  `gh workflow run CI --ref <branch>`. A red
+  `gh workflow run CI --ref <branch>`. The perf scenarios run in `perf.yml` on request only, and a change
+  that moves a perf count runs `gh workflow run Perf --ref <branch>`. A red
   `main` is fixed forward within the hour or reverted.
 - No process markers (`Cycle N`, `PR #NNN review`, `Phase B`, slice labels) in code or docs.
   Archival roots are exempt (`docs/plans`). That root holds the live specs, and their task IDs
@@ -253,7 +254,7 @@ are checked by `cargo heli nextest run` of the crates that own them.
 | A line a change adds to Markdown or a Rust comment holds no long dash and no word of the prose stop-list, and an added, copied or renamed-into file path outside `docs/plans/` holds no process marker | `tools/prose-check.sh`, a step of CI's `checks` job |
 | A value crosses a thread because the compiler proves it may: `send_wrapper`-style crates are banned | `deny.toml` (ADR-0323 §3) |
 | User code runs through `flui_foundation::panic` (`commit`, `FirstPanic`, `catch`) and an OS entry through `os_entry`: `std::panic::catch_unwind` is a disallowed method, and a site that still catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its statement or function (ADR-0303 §6) | clippy (`disallowed-methods`) |
-| State two threads share is locked with `parking_lot`, which does not poison: a std `Mutex`, `RwLock` or `Condvar` guard is a disallowed method (ADR-0408) | clippy (`disallowed-methods`) |
+| No lock poisons: a std `Mutex`, `RwLock` or `Condvar` guard is a disallowed method (ADR-0408) | clippy (`disallowed-methods`) |
 
 ### Rules a reader holds
 
@@ -276,7 +277,7 @@ and the readers of "Before a merge" look for a change that breaks one:
   cell the view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), shows stale content. Such a view is
   marked `#[view(always_rebuild)]` or reads the value through a signal (ADR-0412).
 - No process-global state: a `static` or `thread_local!` outside tests is immutable data, a
-  private ID counter, or granted by ADR-0097; one an ADR is to remove is debt with its bullet in
+  private ID counter, or granted by ADR-0097 (or ADR-0419 §3, for `OWNER_VALUES`); one an ADR is to remove is debt with its bullet in
   `docs/gaps.md`.
 - A UI runtime path (the drain, a frame, an owner turn, input, settlement, a close, the
   runtime's drop) reaches the development agent only through `ui_runtime::agent_side::AgentSide`,

@@ -198,6 +198,13 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         run: cargo nextest run -p test-desktop --locked --no-fail-fast
 
+      # flui-system's Win32 providers (`src/win32/`: the jump list, the dialogs,
+      # the launcher, the taskbar), whose `cfg(windows)` code and tests no Linux job
+      # compiles. `testing` adds the scripted providers its tests register.
+      - name: cargo nextest run -p flui-system
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        run: cargo nextest run -p flui-system --locked --features testing --no-fail-fast
+
       # The reader of an image's code ranges, whose Mach-O and PE parts no
       # Linux job compiles to run (ADR-0394 §2).
       - name: cargo nextest run -p flui-hot-reload (code ranges)
@@ -226,6 +233,9 @@ jobs:
 
       - name: Counter and acceptance scenarios on the desktop
         if: ${{ !cancelled() }}
+        # The step takes 40 to 65 min, most of it building the scenarios' apps: a
+        # scenario that stops answering fails the step at 100 min instead of holding the job.
+        timeout-minutes: 100
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           FLUI_FRAME_TIMES: ${{ runner.temp }}/frame-times.jsonl
@@ -280,6 +290,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Counter and acceptance scenarios on the desktop
+        timeout-minutes: 100
         env:
           FLUI_CLI_LIVE_DEVICE: desktop
           WAYLAND_DISPLAY: ""

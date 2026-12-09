@@ -374,7 +374,7 @@ impl ChunkBlock {
 /// only the blocks.
 #[derive(Debug, Default)]
 pub(crate) struct ChunkBlocks {
-    blocks: Box<[ChunkBlock]>,
+    blocks: Vec<ChunkBlock>,
 }
 
 impl ChunkBlocks {
@@ -418,21 +418,26 @@ fn level_ends(entries: usize) -> SmallVec<[usize; 8]> {
     ends
 }
 
-/// The [`ChunkBlocks`] of a content as its entries are read, in one
-/// allocation sized from their count: [`Self::push`] each entry's own block
-/// in order, then [`Self::finish`].
+/// The [`ChunkBlocks`] of a content as its entries are read, into a
+/// stream's retained block vector when it has room for every level:
+/// [`Self::push`] each entry's own block in order, then [`Self::finish`].
 struct ChunkBlocksBuilder {
     blocks: Vec<ChunkBlock>,
     ends: SmallVec<[usize; 8]>,
 }
 
 impl ChunkBlocksBuilder {
-    fn with_entries(entries: usize) -> Self {
+    fn over(mut blocks: Vec<ChunkBlock>, entries: usize) -> Self {
+        blocks.clear();
         let ends = level_ends(entries);
-        Self {
-            blocks: Vec::with_capacity(ends.last().copied().unwrap_or(0)),
-            ends,
+        let needed = ends.last().copied().unwrap_or(0);
+        if blocks.capacity() < needed {
+            // One allocation of the exact size the levels take: growing the
+            // emptied vector would copy nothing worth keeping and round its
+            // room up past what the content needs.
+            blocks = Vec::with_capacity(needed);
         }
+        Self { blocks, ends }
     }
 
     /// Folds the block of the entry at `position` into the first level.
@@ -465,9 +470,8 @@ impl ChunkBlocksBuilder {
             debug_assert_eq!(self.blocks.len(), next, "BUG: a level's size");
             start = end;
         }
-        // Sized to every level, so nothing is copied.
         ChunkBlocks {
-            blocks: self.blocks.into_boxed_slice(),
+            blocks: self.blocks,
         }
     }
 }
@@ -514,9 +518,7 @@ impl Stream {
             chunk_textures: Vec::new(),
             chunk_closures: Vec::new(),
             commands: 0,
-            blocks: ChunkBlocks {
-                blocks: Box::default(),
-            },
+            blocks: ChunkBlocks { blocks: Vec::new() },
         }
     }
 
@@ -531,9 +533,7 @@ impl Stream {
         self.chunk_closures.clear();
         self.top_chunks = Reach::Nothing;
         self.commands = 0;
-        self.blocks = ChunkBlocks {
-            blocks: Box::default(),
-        };
+        self.blocks.blocks.clear();
     }
 
     /// The vectors any of this stream's indexes holds room in, summed: what
@@ -545,6 +545,7 @@ impl Stream {
             + self.slot_entries.capacity()
             + self.chunk_textures.capacity()
             + self.chunk_closures.capacity()
+            + self.blocks.blocks.capacity()
     }
 
     /// Indexes `entries` in the vectors this stream holds, which
@@ -556,17 +557,19 @@ impl Stream {
         let mut slots = std::mem::take(&mut self.slot_entries);
         let mut chunk_textures = std::mem::take(&mut self.chunk_textures);
         let mut chunk_closures = std::mem::take(&mut self.chunk_closures);
+        let prev_blocks = std::mem::take(&mut self.blocks.blocks);
         debug_assert!(
             self.entries.is_empty()
                 && effects.is_empty()
                 && structural.is_empty()
                 && slots.is_empty()
                 && chunk_textures.is_empty()
-                && chunk_closures.is_empty(),
+                && chunk_closures.is_empty()
+                && prev_blocks.is_empty(),
             "BUG: a stream is reindexed only once cleared"
         );
         let mut commands: u64 = 0;
-        let mut blocks = ChunkBlocksBuilder::with_entries(entries.len());
+        let mut blocks = ChunkBlocksBuilder::over(prev_blocks, entries.len());
         // An effect or a slot is no chunk a cull may skip.
         let structural_block = ChunkBlock {
             reach: Reach::Nothing,

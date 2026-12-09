@@ -14,8 +14,8 @@
   confirms it.
   [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for §7's `parking_lot`
   line only (`DisplayRegistry` on `std::sync::Mutex` and `parking_lot` in the contract's
-  `reach-forbid`): the contract locks with `parking_lot` and names none of its types in a public
-  signature.
+  `reach-forbid`): the contract locks with `flui_foundation::sync::CrossThreadMutex` (ADR-0418)
+  and names none of its types in a public signature.
 - **Amended:** 2026-10-22 — section 8: the Activity enters the core host through one function,
   `android_platform(app)`; the confirmation checks the core host's paths on every target it builds
   a host for.
@@ -463,7 +463,7 @@ containment, the owner hearing committed text) stand. `InMemoryTextStore` moves 
   the Android and Web hosts read it). It stays in the contract, and the application's window
   configuration, its consumer, sets it in the same series.
 - **Dependencies.** The contract does not log: the caller of a contract function does, so
-  `tracing` goes and joins the contract's `reach-forbid`. Its locks are `parking_lot`'s ([ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md)),
+  `tracing` goes and joins the contract's `reach-forbid`. Its locks do not poison ([ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md)) and are `CrossThreadMutex`es where it has moved to them ([ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md)),
   which no public signature names.
 
 ### 8. The escape hatch is published, typed and cannot panic

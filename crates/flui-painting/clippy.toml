@@ -1,24 +1,72 @@
 # flui-painting's clippy configuration. clippy reads only the nearest
-# `clippy.toml`, so the workspace settings are repeated here; keep them in step
-# with the root file.
+# `clippy.toml`, so this file is the root's with one addition: the text path's
+# entries in `disallowed-types` (ADR-0416 §3, ADR-0418 §4). Keep the rest a copy
+# of the root file.
+#
+# Panic policy support (docs/PANIC-POLICY.md): a panic in test code IS the
+# failure report, so `#[test]` fns and `#[cfg(test)]` modules are exempt from
+# the `unwrap_used` gate that guards production paths.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+# `print_stdout`/`print_stderr` (on in the foundation crates) do not apply to
+# tests, where printing is how a failure explains itself.
 allow-print-in-tests = true
 
-# No FLUI lock on the text path (ADR-0092 §3): each UI runtime shapes through its own
-# `TextContext` behind `&mut`.
-disallowed-types = [
-    { path = "parking_lot::Mutex", reason = "the text path takes no FLUI lock (ADR-0092 §3)" },
-    { path = "parking_lot::RwLock", reason = "the text path takes no FLUI lock (ADR-0092 §3)" },
-    { path = "std::sync::Mutex", reason = "the text path takes no FLUI lock (ADR-0092 §3)" },
-    { path = "std::sync::RwLock", reason = "the text path takes no FLUI lock (ADR-0092 §3)" },
-    # The root's entries, repeated: hash ids with FxHash.
-    { path = "std::collections::HashMap", reason = "hash ids with rustc_hash::FxHashMap; per-frame sets over tree ids are flui_foundation::SlotSet" },
-    { path = "std::collections::HashSet", reason = "hash ids with rustc_hash::FxHashSet; per-frame sets over tree ids are flui_foundation::SlotSet" },
-]
+# Async work runs at IO/scheduling edges. Flag nested future frames above
+# 8 KiB so their stack footprint is reviewed before growing further.
+future-size-threshold = 8192
 
-# The root's entries, repeated (ADR-0244, ADR-0303 §6).
+# The MSRV comes from `rust-version` in Cargo.toml; clippy reads it there.
+
+# An OS version check is a typed gate in `flui-native`'s `version::gate` (ADR-0244): a
+# marker above the floor and a `Since` proof the call takes, never an inline comparison.
+disallowed-macros = [
+    { path = "objc2::available", reason = "ADR-0244: gate the call on a `Gate` marker in flui-native's version::gate" },
+]
 disallowed-methods = [
     { path = "android_activity::AndroidApp::sdk_version", reason = "ADR-0244: ask the platform's `AndroidApi` for a `Gate` in flui-native's version::gate" },
-    { path = "std::panic::catch_unwind", reason = "ADR-0287: run user code through flui_foundation::panic (commit, FirstPanic), an OS entry through owner::panic_boundary::os_entry (ADR-0151 §16)" },
+    # ADR-0303 §6: a site that still catches by hand carries
+    # `#[expect(clippy::disallowed_methods, reason = "ADR-0287: <why>")]` on its statement or
+    # function, never on a file or module; test code is exempt at the crate root (ADR-0303 §5).
+    { path = "std::panic::catch_unwind", reason = "ADR-0287: run user code through flui_foundation::panic (commit, FirstPanic, catch), an OS entry through flui_foundation::panic::os_entry (ADR-0151 §16)" },
+    # A widget reads the platform whose conventions it follows from `PlatformConvention::of`;
+    # only the app runner, which installs that value at the root, takes the compile target.
+    { path = "flui_platform::TargetPlatform::current", reason = "ADR-0028: read the platform from flui_view::environment::PlatformConvention::of; the runner is the one root default" },
+    # A Wayland compositor is a peer whose every collection the host bounds (flui-native
+    # ARCHITECTURE.md). This helper keeps each global the compositor announces in a list
+    # that only grows with them.
+    { path = "wayland_client::globals::registry_queue_init", reason = "it keeps every global the compositor announces: read the registry through a `Dispatch<WlRegistry, ()>` that binds a global as it is announced and keeps none" },
+    # No lock poisons (ADR-0408): state two threads share is a `flui_foundation::sync::CrossThreadMutex`
+    # (ADR-0418), and a crate not yet moved to it locks with `parking_lot`.
+    # Listing the calls that take a std guard refuses a std lock in production code; test code is
+    # exempt at its crate root (ADR-0303 §5), where a reader holds the rule.
+    { path = "std::sync::Mutex::lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::Mutex::try_lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::RwLock::write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::RwLock::try_read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::RwLock::try_write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::Condvar::wait", reason = "ADR-0418: wait with flui_foundation::sync::CrossThreadCondvar on a CrossThreadMutexGuard" },
+    # flui-engine tallies the GPU work of each frame (`frame::encoder::GpuWork`): a render pass
+    # begins and a texture copy is encoded through `FrameEncoder`, so neither escapes the count.
+    { path = "wgpu::CommandEncoder::begin_render_pass", reason = "begin it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
+    { path = "wgpu::CommandEncoder::copy_texture_to_texture", reason = "encode it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
+]
+
+# A hash table on an owner or frame path hashes with `rustc_hash` (FxHashMap/FxHashSet); a
+# per-frame set over tree ids is a `SlotSet`/`SlotIndex`. std's SipHash with a random seed
+# costs time on every lookup and buys protection from keys an attacker picks, which ids and
+# fingerprints are not. The workspace sets the lint to `warn` (Cargo.toml `[workspace.lints]`), so
+# every crate holds it; a table whose keys come from outside the process keeps SipHash under
+# `#[expect(clippy::disallowed_types, reason = "…")]`.
+disallowed-types = [
+    # No FLUI lock on the text path (ADR-0416 §3): each UI runtime shapes through its own
+    # `TextContext` behind `&mut`.
+    { path = "flui_foundation::sync::CrossThreadMutex", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
+    { path = "parking_lot::Mutex", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
+    { path = "parking_lot::RwLock", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
+    { path = "std::sync::Mutex", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
+    { path = "std::sync::RwLock", reason = "the text path takes no FLUI lock (ADR-0416 §3)" },
+    { path = "std::collections::HashMap", reason = "hash ids with rustc_hash::FxHashMap; per-frame sets over tree ids are flui_foundation::SlotSet" },
+    { path = "std::collections::HashSet", reason = "hash ids with rustc_hash::FxHashSet; per-frame sets over tree ids are flui_foundation::SlotSet" },
 ]

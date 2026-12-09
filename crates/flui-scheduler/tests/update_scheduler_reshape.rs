@@ -89,6 +89,7 @@ fn a_late_frame_names_its_slowest_phase() {
             phases: FramePhaseDurations::new(ms(2), ms(3), ms(4)),
         },
         PresentOutcome::Presented,
+        None,
     );
     assert_eq!(snapshot.phase_duration(FramePhase::Paint), ms(4));
     assert_eq!(snapshot.phase_duration(FramePhase::Composite), ms(21));
@@ -135,6 +136,7 @@ fn frame_pace_ignores_idle_gaps() {
                     phases: FramePhaseDurations::default(),
                 },
                 PresentOutcome::Presented,
+                None,
             )
         })
         .collect();
@@ -179,6 +181,7 @@ fn a_frame_recorded_after_its_cut_keeps_its_id_and_its_inputs() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
     let two = clock.record_frame(
         second,
@@ -186,6 +189,7 @@ fn a_frame_recorded_after_its_cut_keeps_its_id_and_its_inputs() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
     assert!(
         one.frame_id < two.frame_id,
@@ -245,6 +249,7 @@ fn a_frame_recorded_out_of_order_reaches_a_consumer_past_the_later_one() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Errored,
+        None,
     );
     let seen = clock.frames_since(None);
     assert_eq!(
@@ -258,6 +263,7 @@ fn a_frame_recorded_out_of_order_reaches_a_consumer_past_the_later_one() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
     assert!(
         settled.frame_id < later.frame_id,
@@ -303,6 +309,7 @@ fn an_evicted_cursor_resumes_in_recording_order_and_repeats_none() {
             FrameEpoch::ZERO,
             times,
             PresentOutcome::Presented,
+            None,
         )
         .frame_id;
     let cuts = (0..=flui_scheduler::FRAME_HISTORY_CAPACITY)
@@ -316,6 +323,7 @@ fn an_evicted_cursor_resumes_in_recording_order_and_repeats_none() {
             FrameEpoch::ZERO,
             times,
             PresentOutcome::Presented,
+            None,
         );
     }
     let late = clock.record_frame(
@@ -324,6 +332,7 @@ fn an_evicted_cursor_resumes_in_recording_order_and_repeats_none() {
         FrameEpoch::ZERO,
         times,
         PresentOutcome::Presented,
+        None,
     );
 
     let pulled = clock.frames_since(Some(cursor));
@@ -339,12 +348,19 @@ fn an_evicted_cursor_resumes_in_recording_order_and_repeats_none() {
     );
 }
 
-/// A frame's GPU time arrives after its snapshot was recorded and lands on
-/// that snapshot by the stamp it was handed to its sink under; a second
-/// answer for the frame, an unstamped frame and one the ring dropped take
-/// nothing (ADR-0388).
-#[test]
-fn a_gpu_time_lands_on_the_snapshot_of_the_frame_its_stamp_names() {
+/// An answer about a frame that arrives after its snapshot was recorded lands on that snapshot by
+/// the stamp it was handed to its sink under: `record` gives it to the clock and `read` reads it
+/// back, and `answers` are four distinct values. A second answer for the frame, an unstamped
+/// frame and one the ring dropped take nothing, and an answer that came before its frame was
+/// recorded rides on it once it is.
+fn an_answer_lands_on_the_snapshot_of_the_frame_its_stamp_names<
+    T: Copy + PartialEq + std::fmt::Debug,
+>(
+    record_answer: impl Fn(&FrameClock, FrameEpoch, T) -> Option<flui_scheduler::FrameSnapshot>,
+    read: impl Fn(&flui_scheduler::FrameSnapshot) -> Option<T>,
+    answers: [T; 4],
+) {
+    let [answer, second_answer, early, late] = answers;
     let clock = FrameClock::new();
     let start = Instant::now();
     let times = FrameTimes {
@@ -367,66 +383,69 @@ fn a_gpu_time_lands_on_the_snapshot_of_the_frame_its_stamp_names() {
             FrameEpoch::from_raw(epoch),
             times,
             PresentOutcome::Presented,
+            None,
         )
     };
     let first = record(1);
     let second = record(2);
-    assert_eq!(first.gpu_time, None, "no answer yet");
+    assert_eq!(read(&first), None, "no answer yet");
 
-    let gpu = Duration::from_micros(700);
-    let timed = clock
-        .record_gpu_time(FrameEpoch::from_raw(1), gpu)
-        .expect("the ring holds the frame");
+    let answered =
+        record_answer(&clock, FrameEpoch::from_raw(1), answer).expect("the ring holds the frame");
     assert_eq!(
-        (timed.frame_id, timed.gpu_time),
-        (first.frame_id, Some(gpu))
+        (answered.frame_id, read(&answered)),
+        (first.frame_id, Some(answer))
     );
     let pulled = clock.frames_since(None);
     assert_eq!(
         pulled
             .iter()
-            .map(|snapshot| (snapshot.frame_id, snapshot.gpu_time))
+            .map(|snapshot| (snapshot.frame_id, read(snapshot)))
             .collect::<Vec<_>>(),
-        [(first.frame_id, Some(gpu)), (second.frame_id, None)],
-        "a later pull sees the time on its own frame only"
+        [(first.frame_id, Some(answer)), (second.frame_id, None)],
+        "a later pull sees the answer on its own frame only"
     );
     assert!(
-        clock
-            .record_gpu_time(FrameEpoch::from_raw(1), Duration::from_micros(9))
-            .is_none(),
-        "a frame keeps its first time"
+        record_answer(&clock, FrameEpoch::from_raw(1), second_answer).is_none(),
+        "a frame keeps its first answer"
+    );
+    let _first_unstamped = record(0);
+    assert!(
+        record_answer(&clock, FrameEpoch::ZERO, answer).is_none(),
+        "an unstamped frame takes no answer"
     );
     let unstamped = record(0);
-    assert!(
-        clock.record_gpu_time(FrameEpoch::ZERO, gpu).is_none(),
-        "an unstamped frame takes no time"
+    assert_eq!(
+        read(&unstamped),
+        None,
+        "nor is one held for a later unstamped frame"
     );
 
-    // A queued frame is recorded when its settlement is drained, which can come after its time.
-    let early = Duration::from_micros(300);
+    // A queued frame is recorded when its settlement is drained, which can come after its answer.
     assert!(
-        clock
-            .record_gpu_time(FrameEpoch::from_raw(50_000), early)
-            .is_none(),
+        record_answer(&clock, FrameEpoch::from_raw(50_000), early).is_none(),
         "the frame is not recorded yet"
     );
     assert!(
-        clock
-            .record_gpu_time(FrameEpoch::from_raw(50_000), Duration::from_micros(5))
-            .is_none(),
+        record_answer(&clock, FrameEpoch::from_raw(50_000), late).is_none(),
         "a second answer for a waiting frame is not taken"
     );
+    // Three answers for other frames fill the ring: the second answer above took no slot, so
+    // the first still waits.
+    for epoch in 60_001..=60_003 {
+        assert!(record_answer(&clock, FrameEpoch::from_raw(epoch), late).is_none());
+    }
     let settled = record(50_000);
     assert_eq!(
-        settled.gpu_time,
+        read(&settled),
         Some(early),
-        "the held time rides on its frame"
+        "the held answer rides on its frame"
     );
     assert_eq!(
         clock
             .frames_since(Some(unstamped.frame_id))
             .iter()
-            .map(|snapshot| snapshot.gpu_time)
+            .map(&read)
             .collect::<Vec<_>>(),
         [Some(early)]
     );
@@ -435,9 +454,39 @@ fn a_gpu_time_lands_on_the_snapshot_of_the_frame_its_stamp_names() {
         let _ = record(epoch);
     }
     assert!(
-        clock
-            .record_gpu_time(FrameEpoch::from_raw(2), gpu)
-            .is_none(),
+        record_answer(&clock, FrameEpoch::from_raw(2), answer).is_none(),
         "the ring dropped the frame"
+    );
+
+    // Past the ring's four slots the oldest held answer gives way to the newest.
+    for epoch in 70_001..=70_005 {
+        assert!(record_answer(&clock, FrameEpoch::from_raw(epoch), early).is_none());
+    }
+    assert_eq!(
+        read(&record(70_001)),
+        None,
+        "the oldest held answer was pushed out"
+    );
+    assert_eq!(read(&record(70_005)), Some(early), "the newest is held");
+}
+
+/// A frame's GPU time lands on its snapshot by its stamp (ADR-0388).
+#[test]
+fn a_gpu_time_lands_on_the_snapshot_of_the_frame_its_stamp_names() {
+    an_answer_lands_on_the_snapshot_of_the_frame_its_stamp_names(
+        FrameClock::record_gpu_time,
+        |snapshot| snapshot.gpu_time,
+        [700, 9, 300, 5].map(Duration::from_micros),
+    );
+}
+
+/// The time the platform showed a frame lands on its snapshot by its stamp (ADR-0347).
+#[test]
+fn a_shown_time_lands_on_the_snapshot_of_the_frame_its_stamp_names() {
+    let start = Instant::now();
+    an_answer_lands_on_the_snapshot_of_the_frame_its_stamp_names(
+        FrameClock::record_shown,
+        |snapshot| snapshot.shown_at,
+        [16, 32, 48, 64].map(|ms| start + Duration::from_millis(ms)),
     );
 }

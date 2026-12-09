@@ -267,10 +267,6 @@ fn runner_teardown() {
                 a_session_end_with_nothing_to_save_proceeds,
             ),
             (
-                "a_hung_service_and_compute_job_end_within_the_exit_budget",
-                a_hung_service_and_compute_job_end_within_the_exit_budget,
-            ),
-            (
                 "a_service_watches_the_application_pause_and_resume",
                 a_service_watches_the_application_pause_and_resume,
             ),
@@ -315,16 +311,8 @@ fn runner_teardown() {
                 a_notify_only_session_end_leaves_the_application_running,
             ),
             (
-                "session_end_skips_detached_once_the_notice_spent_the_margin",
-                session_end_skips_detached_once_the_notice_spent_the_margin,
-            ),
-            (
                 "a_repeated_session_end_query_does_not_release_the_session",
                 a_repeated_session_end_query_does_not_release_the_session,
-            ),
-            (
-                "a_slow_observer_stops_the_session_end_delivery",
-                a_slow_observer_stops_the_session_end_delivery,
             ),
             (
                 "a_refused_session_end_is_released_by_an_explicit_close",
@@ -333,10 +321,6 @@ fn runner_teardown() {
             (
                 "a_window_closed_during_the_query_does_not_hold_the_session",
                 a_window_closed_during_the_query_does_not_hold_the_session,
-            ),
-            (
-                "session_end_tears_down_only_with_time_left",
-                session_end_tears_down_only_with_time_left,
             ),
             (
                 "a_notice_subscriber_panic_never_leaves_the_handler",
@@ -363,14 +347,6 @@ fn runner_teardown() {
                 a_session_end_handler_panic_refuses,
             ),
             (
-                "session_end_flushes_the_registry_within_the_framework_budget",
-                session_end_flushes_the_registry_within_the_framework_budget,
-            ),
-            (
-                "a_phone_holds_its_background_until_what_is_unstored_is_stored",
-                a_phone_holds_its_background_until_what_is_unstored_is_stored,
-            ),
-            (
                 "session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code",
                 session_end_with_a_checked_out_runtime_writes_registry_bytes_and_calls_no_user_code,
             ),
@@ -381,10 +357,6 @@ fn runner_teardown() {
             (
                 "session_end_never_blocks_for_work_in_progress",
                 session_end_never_blocks_for_work_in_progress,
-            ),
-            (
-                "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
-                a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok,
             ),
             (
                 "a_blocked_store_keeps_frames_and_input_live",
@@ -1301,10 +1273,10 @@ pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
 /// Red-check: release a refusal only from the guard's settlement — the
 /// platform stays held after the window closed.
 pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
-    let refused = std::sync::Arc::new(parking_lot::Mutex::new(None));
-    let seen = std::sync::Arc::clone(&refused);
+    let refused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = std::rc::Rc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
-        *seen.lock() = Some(request.address());
+        seen.set(Some(request.address()));
         flui_app::CloseResponse::KeepOpen
     });
     let (run, events, _shared) = guarded_run_with(
@@ -1317,7 +1289,7 @@ pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
     );
     assert_eq!(events.session_end_releases(), 0, "the handler refused");
 
-    let address = refused.lock().expect("the handler was asked");
+    let address = refused.get().expect("the handler was asked");
     flui_app::request_presentation_close(address).expect("the window closes");
     assert_eq!(
         events.session_end_releases(),
@@ -1353,19 +1325,17 @@ pub(crate) fn a_session_end_handler_panic_refuses() {
 /// Red-check: record the refusals only after every window was asked — the
 /// closed window's refusal is installed afterwards and the query blocks.
 pub(crate) fn a_window_closed_during_the_query_does_not_hold_the_session() {
-    let refused = std::sync::Arc::new(parking_lot::Mutex::new(None));
-    let seen = std::sync::Arc::clone(&refused);
+    let refused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = std::rc::Rc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
-        let mut first = seen.lock();
-        match *first {
+        match seen.get() {
             // The first window asked waits for its save.
             None => {
-                *first = Some(request.address());
+                seen.set(Some(request.address()));
                 flui_app::CloseResponse::KeepOpen
             }
             // The next one finishes that save and closes the first window.
             Some(address) => {
-                drop(first);
                 flui_app::request_presentation_close(address).expect("the first window closes");
                 flui_app::CloseResponse::Close
             }
@@ -1762,7 +1732,7 @@ pub(crate) fn capture_drop_panic_keeps_the_first_failure_and_still_flushes() {
 
 /// The contained callback panics an application's frame-failure handler
 /// was told of, by their text.
-type CallbackPanics = std::sync::Arc<parking_lot::Mutex<Vec<String>>>;
+type CallbackPanics = std::sync::Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>>;
 
 /// An application config whose frame-failure handler records each
 /// `CallbackPanic` into `panics`.
@@ -2808,4 +2778,83 @@ pub(crate) fn a_blocked_store_keeps_frames_and_input_live() {
     note.run.run_owner_turn();
     let report = note.run.join().expect("the run returns Ok");
     assert_eq!(report.code(), 0);
+}
+
+// Each of these waits a real exit or session-end budget (2 to 12 s), so it stands alone to run beside the table.
+
+#[test]
+fn a_hung_service_and_compute_job_end_within_the_exit_budget_alone() {
+    crate::run_table(
+        "a_hung_service_and_compute_job_end_within_the_exit_budget",
+        &[(
+            "a_hung_service_and_compute_job_end_within_the_exit_budget",
+            a_hung_service_and_compute_job_end_within_the_exit_budget,
+        )],
+    );
+}
+
+#[test]
+fn session_end_skips_detached_once_the_notice_spent_the_margin_alone() {
+    crate::run_table(
+        "session_end_skips_detached_once_the_notice_spent_the_margin",
+        &[(
+            "session_end_skips_detached_once_the_notice_spent_the_margin",
+            session_end_skips_detached_once_the_notice_spent_the_margin,
+        )],
+    );
+}
+
+#[test]
+fn a_slow_observer_stops_the_session_end_delivery_alone() {
+    crate::run_table(
+        "a_slow_observer_stops_the_session_end_delivery",
+        &[(
+            "a_slow_observer_stops_the_session_end_delivery",
+            a_slow_observer_stops_the_session_end_delivery,
+        )],
+    );
+}
+
+#[test]
+fn session_end_tears_down_only_with_time_left_alone() {
+    crate::run_table(
+        "session_end_tears_down_only_with_time_left",
+        &[(
+            "session_end_tears_down_only_with_time_left",
+            session_end_tears_down_only_with_time_left,
+        )],
+    );
+}
+
+#[test]
+fn session_end_flushes_the_registry_within_the_framework_budget_alone() {
+    crate::run_table(
+        "session_end_flushes_the_registry_within_the_framework_budget",
+        &[(
+            "session_end_flushes_the_registry_within_the_framework_budget",
+            session_end_flushes_the_registry_within_the_framework_budget,
+        )],
+    );
+}
+
+#[test]
+fn a_phone_holds_its_background_until_what_is_unstored_is_stored_alone() {
+    crate::run_table(
+        "a_phone_holds_its_background_until_what_is_unstored_is_stored",
+        &[(
+            "a_phone_holds_its_background_until_what_is_unstored_is_stored",
+            a_phone_holds_its_background_until_what_is_unstored_is_stored,
+        )],
+    );
+}
+
+#[test]
+fn a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok_alone() {
+    crate::run_table(
+        "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
+        &[(
+            "a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok",
+            a_write_past_the_deadline_leaves_a_whole_file_and_exits_ok,
+        )],
+    );
 }

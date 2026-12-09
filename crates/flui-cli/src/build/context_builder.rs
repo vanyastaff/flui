@@ -200,6 +200,7 @@ impl BuilderContextBuilder<HasPlatform, HasProfile> {
             bundle: self.bundle,
             floors: self.floors,
             agent_driver: self.agent_driver,
+            apple_signing: None,
         }
     }
 }

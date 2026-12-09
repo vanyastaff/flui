@@ -1,9 +1,9 @@
 //! What a window delivers to the handler it was opened with (ADR-0254 §4).
 //!
-//! A host keeps one [`WindowDelivery`] per window. It holds the window's
-//! [`WindowHandler`], made before the window's first event and kept in an
-//! owner-thread slot, so it is reached, called and dropped only on the owner
-//! thread. Every delivery goes through one causal FIFO: an event raised while
+//! A host keeps one owner-local [`WindowDelivery`] (`!Send + !Sync`) per
+//! window. It holds the window's [`WindowHandler`], made before the window's
+//! first event and kept in a `RefCell` on the owner thread, so it is reached,
+//! called and dropped only there. Every delivery goes through one causal FIFO: an event raised while
 //! a handler method runs (a command that closes the window from its input, a
 //! frame its state change requests) is queued behind the running method and
 //! delivered after it returns, in order, whatever its kind. Each method is
@@ -14,12 +14,15 @@
 //! delivered, each in its own containment, and the first panic resumes
 //! afterwards (ADR-0207 §7).
 
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-use parking_lot::Mutex;
+use flui_foundation::panic::catch;
+use static_assertions::assert_not_impl_any;
 
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{
@@ -27,11 +30,10 @@ use flui_platform::{
     WindowHandler,
 };
 
-use super::call_point::{Called, Failure, HandlerSlot, call, retire};
+use super::call_point::{Called, Failure, HandlerSlot, call};
 use super::frame_timing::{PresentationReports, frame_request_now};
 use super::panic_boundary::contain_owner_callback;
 use super::signal::WindowWake;
-use super::slot::OwnerSlot;
 
 /// Keys remembered as answered "not handled" while queued; a platform sends
 /// its follow-up right after the answer, so a few suffice.
@@ -142,13 +144,13 @@ impl Retirement {
 /// panicked. Only a clone that is the last one, because the window let go of
 /// its handler meanwhile, goes back to the call point, which drops it outside
 /// every lock under containment, after a failed method too (ADR-0281).
-struct ResidentHandler<'a>(&'a OwnerSlot<Rc<dyn WindowHandler>>);
+struct ResidentHandler<'a>(&'a RefCell<Option<Rc<dyn WindowHandler>>>);
 
 impl HandlerSlot for ResidentHandler<'_> {
     type Handler = Rc<dyn WindowHandler>;
 
     fn take(&self) -> Option<Self::Handler> {
-        self.0.cloned()
+        self.0.borrow().clone()
     }
 
     fn restore(&self, handler: Self::Handler) -> Option<Self::Handler> {
@@ -156,7 +158,7 @@ impl HandlerSlot for ResidentHandler<'_> {
     }
 
     fn replace(&self, handler: Self::Handler) -> Option<Self::Handler> {
-        self.0.replace(handler).unwrap_or_else(Some)
+        self.0.borrow_mut().replace(handler)
     }
 }
 
@@ -165,7 +167,7 @@ impl HandlerSlot for ResidentHandler<'_> {
 /// [`WindowHandler::state_changed`]. A window's host builds it over a weak
 /// reference to the window ([`WindowDelivery::publish_through_owner`]), so the
 /// delivery never keeps its window alive.
-pub(crate) type StatePublisher = Arc<dyn Fn() -> Publication + Send + Sync>;
+pub(crate) type StatePublisher = Rc<dyn Fn() -> Publication>;
 
 /// What a [`StatePublisher`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,17 +217,17 @@ enum Delivery {
 
 /// Run by a queued clear once the handler is let go (Win32 orders its
 /// window-destroyed notice after the handler's release this way).
-type RetirementNotice = Box<dyn FnOnce() + Send>;
+type RetirementNotice = Box<dyn FnOnce()>;
 
 /// A diagnostic a window hands its delivery to be said in the window's turn,
 /// outside whatever borrows the code that found it held. One that panics (a
 /// `tracing` subscriber's panic) is contained, logged and discarded, as on
 /// every owner callback path, and the queue goes on.
-type Diagnostic = Box<dyn FnOnce() + Send>;
+type Diagnostic = Box<dyn FnOnce()>;
 
 /// Closes a window whose queued close request the handler granted, without
 /// asking it again.
-type DeferredClose = Box<dyn FnOnce() + Send>;
+type DeferredClose = Box<dyn FnOnce()>;
 
 struct DispatchState {
     pending: VecDeque<Delivery>,
@@ -233,16 +235,16 @@ struct DispatchState {
 }
 
 /// Owns one FIFO drain. On normal exhaustion it clears `dispatching` under
-/// the queue lock, closing the enqueue-vs-finish race. Dropped while still
+/// the queue borrow, closing the enqueue-vs-finish race. Dropped while still
 /// active (an unwind past the recovery, which delivers the tail first), it
-/// clears the flag and drops what is left outside the lock.
+/// clears the flag and drops what is left outside the borrow.
 struct Drain<'a> {
-    state: &'a Mutex<DispatchState>,
+    state: &'a RefCell<DispatchState>,
     active: bool,
     /// How many deliveries are still queued ahead of the one that began this
-    /// drain: other threads raised them first, and they are delivered first.
-    /// `None` once that delivery was taken, and for a drain that began with
-    /// none of its own.
+    /// drain: a state change after a read queued ahead of it is delivered
+    /// first. `None` once that delivery was taken, and for a drain that began
+    /// with none of its own.
     ahead_of_own: Option<usize>,
 }
 
@@ -259,7 +261,7 @@ impl<'a> Drain<'a> {
     /// `ahead_of_own` is how many deliveries precede the drain's own, `None`
     /// for a drain that has none.
     fn claim(
-        state: &'a Mutex<DispatchState>,
+        state: &'a RefCell<DispatchState>,
         queue: &mut DispatchState,
         ahead_of_own: Option<usize>,
     ) -> Option<Self> {
@@ -276,8 +278,8 @@ impl<'a> Drain<'a> {
 
     /// Queue `delivery` and begin its drain, unless one runs: that one
     /// reaches it in order.
-    fn begin(state: &'a Mutex<DispatchState>, delivery: Delivery) -> Option<Self> {
-        let mut queue = state.lock();
+    fn begin(state: &'a RefCell<DispatchState>, delivery: Delivery) -> Option<Self> {
+        let mut queue = state.borrow_mut();
         let ahead = queue.pending.len();
         queue.pending.push_back(delivery);
         Self::claim(state, &mut queue, Some(ahead))
@@ -285,13 +287,13 @@ impl<'a> Drain<'a> {
 
     /// Queue `idle` and begin its drain when none runs, else queue `behind`
     /// for the one that does. The delivery left unqueued is handed back, for
-    /// the caller to drop once the queue's lock is released.
+    /// the caller to drop once the queue's borrow is released.
     fn begin_or_queue(
-        state: &'a Mutex<DispatchState>,
+        state: &'a RefCell<DispatchState>,
         idle: Delivery,
         behind: Delivery,
     ) -> (Option<Self>, Delivery) {
-        let mut queue = state.lock();
+        let mut queue = state.borrow_mut();
         let ahead = queue.pending.len();
         let drain = Self::claim(state, &mut queue, Some(ahead));
         let (queued, unqueued) = if drain.is_some() {
@@ -304,8 +306,8 @@ impl<'a> Drain<'a> {
     }
 
     /// A drain of what is already queued, unless one runs or nothing is.
-    fn resume(state: &'a Mutex<DispatchState>) -> Option<Self> {
-        let mut queue = state.lock();
+    fn resume(state: &'a RefCell<DispatchState>) -> Option<Self> {
+        let mut queue = state.borrow_mut();
         if queue.pending.is_empty() {
             return None;
         }
@@ -313,7 +315,7 @@ impl<'a> Drain<'a> {
     }
 
     fn next(&mut self) -> Option<Taken> {
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         if let Some(delivery) = state.pending.pop_front() {
             let began_drain = self.ahead_of_own == Some(0);
             self.ahead_of_own = self.ahead_of_own.and_then(|ahead| ahead.checked_sub(1));
@@ -332,11 +334,11 @@ impl Drop for Drain<'_> {
     fn drop(&mut self) {
         if self.active {
             let pending = {
-                let mut state = self.state.lock();
+                let mut state = self.state.borrow_mut();
                 state.dispatching = false;
                 std::mem::take(&mut state.pending)
             };
-            // Payloads are user values: dropped outside the lock.
+            // Payloads are user values: dropped outside the borrow.
             for delivery in pending {
                 contain_owner_callback(|| drop(delivery));
             }
@@ -346,6 +348,7 @@ impl Drop for Drain<'_> {
 
 /// The capability snapshot a window owes its handler, and the capabilities
 /// in effect.
+#[derive(Clone, Copy)]
 struct InputFront {
     capabilities: InputCapabilities,
     /// The handler has not received its first input, the snapshot.
@@ -353,21 +356,16 @@ struct InputFront {
 }
 
 /// What a window delivers to its [`WindowHandler`]: one per window, made as
-/// the window opens, on its owner thread.
-///
-/// `Send + Sync` so a window that is still shared across threads can hold
-/// it; the handler itself lives in an owner-thread slot. A delivery raised
-/// on any other thread is queued in order and delivered in an owner turn
-/// ([`Self::resume_through`]).
+/// the window opens, on its owner thread (`!Send + !Sync`).
 pub struct WindowDelivery {
-    handler: OwnerSlot<Rc<dyn WindowHandler>>,
-    /// Asks the owner for a turn that delivers what other threads queued.
-    owner_turn: Mutex<Option<WindowWake>>,
-    input: Mutex<InputFront>,
+    handler: RefCell<Option<Rc<dyn WindowHandler>>>,
+    /// Asks the owner for a turn that delivers what a read queued.
+    owner_turn: RefCell<Option<WindowWake>>,
+    input: Cell<InputFront>,
     /// Keys answered "not handled" while queued behind a running method,
     /// newest last, whose platform follow-up must not be delivered again.
-    unanswered_keys: Mutex<VecDeque<flui_platform::input::keyboard::KeyEvent>>,
-    dispatch: Mutex<DispatchState>,
+    unanswered_keys: RefCell<VecDeque<flui_platform::input::keyboard::KeyEvent>>,
+    dispatch: RefCell<DispatchState>,
     /// Incremented each time `frame_requested` produces a frame (or fails, or panics),
     /// nested requests delivered later included; a declined request, or one
     /// with no handler to run, leaves it unchanged. Shareable so a backend can count frames across every window
@@ -376,26 +374,23 @@ pub struct WindowDelivery {
     /// Called on the owner thread, the only one it is reached from, at the
     /// end of each run of the FIFO, one that unwinds included
     /// (`after_each_run`). Runs no user code.
-    run_hook: OwnerSlot<Rc<dyn Fn()>>,
-    /// Whether `run_hook` holds a hook: a run of a window without one does
-    /// not reach the slot for nothing.
-    run_hook_installed: bool,
+    run_hook: Option<Rc<dyn Fn()>>,
     /// The answer of the close request asked with the FIFO idle
     /// ([`Self::dispatch_close_request`]), left by its delivery.
-    close_answer: Mutex<Option<CloseDecision>>,
+    close_answer: Cell<Option<CloseDecision>>,
     /// A close request was granted: the window is closing, and a request
     /// queued behind it is not asked.
-    close_granted: AtomicBool,
+    close_granted: Cell<bool>,
     /// Publishes the window's snapshot when the window system reports a fact;
     /// see [`Self::set_state_publisher`].
-    state_publisher: Mutex<Option<StatePublisher>>,
+    state_publisher: RefCell<Option<StatePublisher>>,
     /// What the last hover report said: whatever reports it (Win32 or web
     /// input, AppKit's tracking area, the Linux seats' pointer events), a hover reaches
     /// the window through [`Self::report_hover`] alone, and the window's
     /// snapshot reads it here ([`Self::hovered`]).
-    hovered: AtomicBool,
+    hovered: Cell<bool>,
     /// `closed` was delivered: nothing is delivered after it.
-    closed: AtomicBool,
+    closed: Cell<bool>,
     /// The window's native retirement has started: an immediate delivery
     /// cannot overtake a clear queued in the FIFO.
     retiring: Retirement,
@@ -409,7 +404,23 @@ pub struct WindowDelivery {
     /// journaled host handed out for it and shared by every later one, so
     /// they agree on the focused store and issue each store key once.
     #[cfg(all(debug_assertions, feature = "native-capture"))]
-    store_journal: OwnerSlot<Rc<crate::journal::store_capture::StoreJournal>>,
+    store_journal: RefCell<Option<Rc<crate::journal::store_capture::StoreJournal>>>,
+    _owner_affine: PhantomData<*const ()>,
+}
+
+assert_not_impl_any!(WindowDelivery: Send, Sync);
+
+impl Drop for WindowDelivery {
+    fn drop(&mut self) {
+        let handler = self.handler.get_mut().take();
+        let publisher = self.state_publisher.get_mut().take();
+        let pending = std::mem::take(&mut self.dispatch.get_mut().pending);
+        contain_owner_callback(|| drop(handler));
+        contain_owner_callback(|| drop(publisher));
+        for delivery in pending {
+            contain_owner_callback(|| drop(delivery));
+        }
+    }
 }
 
 impl WindowDelivery {
@@ -431,33 +442,25 @@ impl WindowDelivery {
         capabilities: InputCapabilities,
         frames_run: Arc<AtomicU64>,
     ) -> Self {
-        let slot = OwnerSlot::new();
-        if let Err(refused) = slot.replace(handler) {
-            // Only possible once the process issued every slot key: the
-            // window delivers nothing, and says so.
-            tracing::error!("a window could not keep its handler: owner slots are exhausted");
-            retire(refused);
-        }
         Self {
-            handler: slot,
-            owner_turn: Mutex::new(None),
-            input: Mutex::new(InputFront {
+            handler: RefCell::new(Some(handler)),
+            owner_turn: RefCell::new(None),
+            input: Cell::new(InputFront {
                 capabilities,
                 snapshot_due: true,
             }),
-            unanswered_keys: Mutex::new(VecDeque::new()),
-            dispatch: Mutex::new(DispatchState {
+            unanswered_keys: RefCell::new(VecDeque::new()),
+            dispatch: RefCell::new(DispatchState {
                 pending: VecDeque::new(),
                 dispatching: false,
             }),
             frames_run,
-            run_hook: OwnerSlot::new(),
-            run_hook_installed: false,
-            close_answer: Mutex::new(None),
-            close_granted: AtomicBool::new(false),
-            state_publisher: Mutex::new(None),
-            hovered: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
+            run_hook: None,
+            close_answer: Cell::new(None),
+            close_granted: Cell::new(false),
+            state_publisher: RefCell::new(None),
+            hovered: Cell::new(false),
+            closed: Cell::new(false),
             retiring: Retirement::default(),
             presented: PresentationReports::default(),
             #[cfg(all(debug_assertions, feature = "native-capture"))]
@@ -465,34 +468,27 @@ impl WindowDelivery {
                 flui_protocol::native_recording::Stream::Window,
             ),
             #[cfg(all(debug_assertions, feature = "native-capture"))]
-            store_journal: OwnerSlot::new(),
+            store_journal: RefCell::new(None),
+            _owner_affine: PhantomData,
         }
     }
 
     /// `host`, journaling into this window's stream what its input method
     /// does to the stores it serves; `host` itself when no capture was
-    /// installed as the window opened, or off the window's owner thread.
+    /// installed as the window opened.
     #[cfg(all(debug_assertions, feature = "native-capture"))]
     pub(crate) fn journaled_store_host(
         &self,
         host: Rc<dyn flui_platform::text::store::TextStoreHost>,
     ) -> Rc<dyn flui_platform::text::store::TextStoreHost> {
-        if !self.journal.is_reporting() || !self.store_journal.is_owner_thread() {
+        if !self.journal.is_reporting() {
             return host;
         }
-        if let Some(state) = self.store_journal.cloned() {
+        if let Some(state) = self.store_journal.borrow().clone() {
             return crate::journal::store_capture::JournaledHost::wrap(host, &self.journal, state);
         }
         let state = Rc::new(crate::journal::store_capture::StoreJournal::default());
-        if self.store_journal.replace(Rc::clone(&state)).is_err() {
-            // A journal only this host held would issue keys another host
-            // issues again: the window's stream says it ends here, and its
-            // stores go unjournaled.
-            self.journal_close(crate::journal::capture::Captured::Cut(
-                flui_protocol::native_recording::CutReason::StoreJournal,
-            ));
-            return host;
-        }
+        *self.store_journal.borrow_mut() = Some(Rc::clone(&state));
         crate::journal::store_capture::JournaledHost::wrap(host, &self.journal, state)
     }
 
@@ -520,15 +516,7 @@ impl WindowDelivery {
     ))]
     #[must_use]
     pub(crate) fn after_each_run(mut self, hook: impl Fn() + 'static) -> Self {
-        let hook: Rc<dyn Fn()> = Rc::new(hook);
-        if self.run_hook.replace(hook).is_err() {
-            tracing::error!(
-                "a window's run hook was installed off its owner thread or with owner slots \
-                 exhausted; the runs end in no hook"
-            );
-            return self;
-        }
-        self.run_hook_installed = true;
+        self.run_hook = Some(Rc::new(hook));
         self
     }
 
@@ -549,40 +537,19 @@ impl WindowDelivery {
     /// Set how this window publishes its snapshot (ADR-0254 §1). The host
     /// sets it once, when the window opens; [`Self::publish_state`] runs it.
     pub(crate) fn set_state_publisher(&self, publisher: StatePublisher) {
-        *self.state_publisher.lock() = Some(publisher);
-    }
-
-    /// [`Self::set_state_publisher`] over a weak reference to the window:
-    /// `publish` reads the window again and says what it published, and a
-    /// window that is gone publishes nothing.
-    #[cfg(target_os = "android")]
-    pub(crate) fn publish_through<W: Send + Sync + 'static>(
-        &self,
-        window: std::sync::Weak<W>,
-        publish: fn(&W) -> Publication,
-    ) {
-        self.set_state_publisher(Arc::new(move || {
-            window
-                .upgrade()
-                .map_or(Publication::Unchanged, |window| publish(&window))
-        }));
+        *self.state_publisher.borrow_mut() = Some(publisher);
     }
 
     /// [`Self::set_state_publisher`] for a window that lives on the owner
-    /// thread (ADR-0254 §5): the window is reached, and read, there alone; a
-    /// publication raised elsewhere publishes nothing, and the owner's next
-    /// read publishes what changed.
-    ///
-    /// The headless, X11, Wayland, AppKit, UIKit and web windows publish this
-    /// way; the Win32 window publishes through its window procedure, and the
-    /// Android window, which its looper shares, through `publish_through`.
+    /// thread (ADR-0254 §5): `publish` reads the window again and says what
+    /// it published, and a window that is gone publishes nothing.
     pub(crate) fn publish_through_owner<W: 'static>(
         &self,
         window: &Rc<W>,
         publish: fn(&W) -> Publication,
     ) {
-        let window = super::slot::OwnerWeak::new(window);
-        self.set_state_publisher(Arc::new(move || {
+        let window = Rc::downgrade(window);
+        self.set_state_publisher(Rc::new(move || {
             window
                 .upgrade()
                 .map_or(Publication::Unchanged, |window| publish(&window))
@@ -592,12 +559,12 @@ impl WindowDelivery {
     /// Whether the pointer is over the window, as the last hover report said;
     /// `false` before the first.
     pub(crate) fn hovered(&self) -> bool {
-        self.hovered.load(Ordering::Acquire)
+        self.hovered.get()
     }
 
     /// Run the publisher, if the host set one.
     fn publish(&self) -> Publication {
-        let publisher = self.state_publisher.lock().clone();
+        let publisher = self.state_publisher.borrow().clone();
         publisher.map_or(Publication::Unchanged, |publisher| publisher())
     }
 
@@ -616,7 +583,7 @@ impl WindowDelivery {
     /// or web input, AppKit's tracking area, the Linux seats' pointer events), with no
     /// edge from the input to the window.
     pub(crate) fn report_hover(&self, hovered: bool) {
-        self.hovered.store(hovered, Ordering::Release);
+        self.hovered.set(hovered);
         self.publish_state();
     }
 
@@ -664,7 +631,7 @@ impl WindowDelivery {
     /// (a renderer and its surface), and to destroy its native window after
     /// that release, or keep it when a keep was recorded before it; the
     /// completion settles the fate itself ([`Retirement::settle`]).
-    pub(crate) fn clear_then(&self, on_retired: impl FnOnce() + Send + 'static) {
+    pub(crate) fn clear_then(&self, on_retired: impl FnOnce() + 'static) {
         self.clear_with(Some(Box::new(on_retired)));
     }
 
@@ -673,43 +640,25 @@ impl WindowDelivery {
         self.drain(Delivery::Clear(retired));
     }
 
-    /// Let go of the handler now. Off the owner thread this reaches nothing:
-    /// the handler stays in its owner's table until that thread lets go.
+    /// Let go of the handler now.
     fn clear_now(&self) {
-        let handler = self.handler.take();
-        let publisher = self.state_publisher.lock().take();
+        let handler = self.handler.borrow_mut().take();
+        let publisher = self.state_publisher.borrow_mut().take();
         contain_owner_callback(|| drop(handler));
         contain_owner_callback(|| drop(publisher));
     }
 
     /// Queue `delivery` and, unless a drain already runs, drain the FIFO.
     fn drain(&self, delivery: Delivery) {
-        if !self.handler.is_owner_thread() {
-            self.queue_for_owner(delivery);
-            return;
-        }
         if let Some(drain) = Drain::begin(&self.dispatch, delivery) {
             let _ = self.run(drain);
-        }
-    }
-
-    /// Keep a delivery raised on another thread (a command applied from a
-    /// worker publishes the window's new state there) in the FIFO, and ask
-    /// the owner for a turn that delivers it ([`Self::deliver_queued`]).
-    fn queue_for_owner(&self, delivery: Delivery) {
-        self.dispatch.lock().pending.push_back(delivery);
-        if !self.ask_for_owner_turn() {
-            // Still queued: the owner's next delivery to this window drains it.
-            tracing::warn!(
-                "a window delivery raised off its owner thread waits for the owner's next one"
-            );
         }
     }
 
     /// Ask the owner for a turn that delivers what is queued; `false` where
     /// the window's loop gave it no way to ask ([`Self::resume_through`]).
     fn ask_for_owner_turn(&self) -> bool {
-        let wake = self.owner_turn.lock().clone();
+        let wake = self.owner_turn.borrow().clone();
         wake.map(|wake| wake()).is_some()
     }
 
@@ -732,7 +681,7 @@ impl WindowDelivery {
     /// the host's own event, with no caller above it.
     pub(crate) fn state_changed_after_read(&self) {
         self.dispatch
-            .lock()
+            .borrow_mut()
             .pending
             .push_back(Delivery::StateChanged);
         let _asked = self.ask_for_owner_turn();
@@ -742,41 +691,43 @@ impl WindowDelivery {
     /// never here: whoever reads the window may hold borrows a `tracing`
     /// subscriber takes again. It waits in the FIFO as an announcement after
     /// a read does ([`Self::state_changed_after_read`]).
-    pub(crate) fn diagnose(&self, diagnostic: impl FnOnce() + Send + 'static) {
+    pub(crate) fn diagnose(&self, diagnostic: impl FnOnce() + 'static) {
         self.dispatch
-            .lock()
+            .borrow_mut()
             .pending
             .push_back(Delivery::Diagnostic(Box::new(diagnostic)));
         let _asked = self.ask_for_owner_turn();
     }
 
-    /// Ask for the owner turns that deliver what other threads raise; `wake`
+    /// Ask for the owner turns that deliver what a read queues; `wake`
     /// runs [`Self::deliver_queued`] on the owner thread.
     pub(crate) fn resume_through(&self, wake: WindowWake) {
-        *self.owner_turn.lock() = Some(wake);
+        *self.owner_turn.borrow_mut() = Some(wake);
     }
 
-    /// [`Self::resume_through`] an owner turn of `signal`, the loop's own
-    /// wake: the turn delivers what other threads queued, and holds this
-    /// delivery weakly, so a queued turn keeps no window alive.
+    /// [`Self::resume_through`] an owner turn of `signal` over `slot`: the
+    /// turn delivers what a read queued, and holds this delivery weakly, so a
+    /// queued turn keeps no window alive.
     pub(crate) fn resume_through_signal(
-        self: &Arc<Self>,
+        self: &Rc<Self>,
         signal: &Arc<super::signal::OwnerSignal>,
+        slot: &super::signal::OwnerTurnSlot,
     ) {
-        let queued = Arc::downgrade(self);
-        self.resume_through(super::signal::OwnerSignal::window_wake(signal, move || {
-            if let Some(delivery) = queued.upgrade() {
-                delivery.deliver_queued();
-            }
-        }));
+        let queued = Rc::downgrade(self);
+        self.resume_through(super::signal::OwnerSignal::owner_wake(
+            signal,
+            slot,
+            move || {
+                if let Some(delivery) = queued.upgrade() {
+                    delivery.deliver_queued();
+                }
+            },
+        ));
     }
 
-    /// Deliver, on the owner thread, what other threads queued; nothing when
-    /// a drain is already running there, which reaches it in order.
+    /// Deliver, on the owner thread, what was queued without draining; nothing
+    /// when a drain is already running, which reaches it in order.
     pub(crate) fn deliver_queued(&self) {
-        if !self.handler.is_owner_thread() {
-            return;
-        }
         if let Some(drain) = Drain::resume(&self.dispatch) {
             // A panic resumes here, in the owner turn's own containment.
             let _ = self.run(drain);
@@ -784,30 +735,20 @@ impl WindowDelivery {
     }
 
     /// Run `drain` to its end. Returns the handler's answer to the delivery
-    /// that began it, when that was an input: what other threads queued ahead
-    /// is delivered first, and an input among it was answered where it was
-    /// raised, so its answer is not this caller's.
+    /// that began it, when that was an input.
     fn run(&self, mut drain: Drain<'_>) -> Option<DispatchEventResult> {
-        let _after = AfterRun(
-            self.run_hook_installed
-                .then(|| self.run_hook.cloned())
-                .flatten(),
-        );
+        let _after = AfterRun(self.run_hook.clone());
         let mut own_answer = None;
         let failure = loop {
             let Some(taken) = drain.next() else {
                 return own_answer;
             };
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a handler's panic stops the drain but the queued tail is delivered"
-            )]
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = catch(|| {
                 let answer = self.deliver(taken.delivery);
                 if taken.began_drain {
                     own_answer = answer;
                 }
-            }));
+            });
             if let Err(failure) = outcome {
                 break failure;
             }
@@ -820,7 +761,7 @@ impl WindowDelivery {
                 let _ = self.deliver(taken.delivery);
             });
         }
-        std::panic::resume_unwind(failure)
+        failure.raise()
     }
 
     /// One delivery of the window's FIFO. An input the handler was asked
@@ -837,7 +778,7 @@ impl WindowDelivery {
             contain_owner_callback(diagnostic);
             return None;
         }
-        if self.closed.load(Ordering::SeqCst) {
+        if self.closed.get() {
             // `closed` is the last obligation.
             return None;
         }
@@ -882,12 +823,12 @@ impl WindowDelivery {
             })
             .or_resume(()),
             Delivery::Closed => {
-                self.closed.store(true, Ordering::SeqCst);
+                self.closed.set(true);
                 #[cfg(all(debug_assertions, feature = "native-capture"))]
                 {
                     use flui_protocol::native_recording::CloseCause;
                     self.journal_close(crate::journal::capture::Captured::Closed(
-                        if self.close_granted.load(Ordering::SeqCst) {
+                        if self.close_granted.get() {
                             CloseCause::GrantedRequest
                         } else {
                             CloseCause::NoRequest
@@ -900,7 +841,7 @@ impl WindowDelivery {
                 .or_resume(());
             }
             Delivery::CloseRequest(later) => {
-                if self.close_granted.load(Ordering::SeqCst) {
+                if self.close_granted.get() {
                     // An earlier request was granted and the window is
                     // closing: there is nothing left to ask.
                     #[cfg(all(debug_assertions, feature = "native-capture"))]
@@ -909,7 +850,7 @@ impl WindowDelivery {
                         queued: later.is_some(),
                     });
                     if later.is_none() {
-                        *self.close_answer.lock() = Some(CloseDecision::KeepOpen);
+                        self.close_answer.set(Some(CloseDecision::KeepOpen));
                     }
                     return None;
                 }
@@ -929,10 +870,10 @@ impl WindowDelivery {
                 }
                 let decision = called.or_resume(CloseDecision::Close);
                 if decision == CloseDecision::Close {
-                    self.close_granted.store(true, Ordering::SeqCst);
+                    self.close_granted.set(true);
                 }
                 match later {
-                    None => *self.close_answer.lock() = Some(decision),
+                    None => self.close_answer.set(Some(decision)),
                     Some(close) if decision == CloseDecision::Close => {
                         contain_owner_callback(close);
                     }
@@ -955,14 +896,13 @@ impl WindowDelivery {
     /// delivered, and the caller resumes it afterwards.
     #[must_use = "the snapshot's panic is the first failure: resume it"]
     fn deliver_snapshot_if_due(&self) -> Option<Failure> {
-        let capabilities = {
-            let mut front = self.input.lock();
-            if !front.snapshot_due {
-                return None;
-            }
-            front.snapshot_due = false;
-            front.capabilities
-        };
+        let mut front = self.input.get();
+        if !front.snapshot_due {
+            return None;
+        }
+        front.snapshot_due = false;
+        self.input.set(front);
+        let capabilities = front.capabilities;
         match call(&self.handler(), |handler| {
             handler.input(PlatformInput::Capabilities(capabilities));
         }) {
@@ -994,17 +934,12 @@ impl WindowDelivery {
             self.set_input_capabilities(capabilities);
             return DispatchEventResult::DEFERRED;
         }
-        if !self.handler.is_owner_thread() {
-            // Its answer comes in an owner turn, too late for the caller.
-            self.queue_for_owner(Delivery::Input(event));
-            return DispatchEventResult::DEFERRED;
-        }
         let key = match &event {
             PlatformInput::Keyboard(key) => Some(key.clone()),
             _ => None,
         };
         if let Some(key) = &key {
-            let mut unanswered = self.unanswered_keys.lock();
+            let mut unanswered = self.unanswered_keys.borrow_mut();
             if let Some(index) = unanswered.iter().position(|marker| marker == key) {
                 unanswered.remove(index);
                 return DispatchEventResult::default();
@@ -1017,7 +952,7 @@ impl WindowDelivery {
             let Some(key) = key else {
                 return DispatchEventResult::DEFERRED;
             };
-            let mut unanswered = self.unanswered_keys.lock();
+            let mut unanswered = self.unanswered_keys.borrow_mut();
             if unanswered.len() == UNANSWERED_KEYS {
                 unanswered.pop_front();
             }
@@ -1034,8 +969,9 @@ impl WindowDelivery {
     /// window.
     pub(crate) fn set_input_capabilities(&self, capabilities: InputCapabilities) {
         {
-            let mut front = self.input.lock();
+            let mut front = self.input.get();
             front.capabilities = capabilities;
+            self.input.set(front);
             if front.snapshot_due {
                 return;
             }
@@ -1046,7 +982,7 @@ impl WindowDelivery {
     /// The window's current input capabilities.
     #[must_use]
     pub(crate) fn input_capabilities(&self) -> InputCapabilities {
-        self.input.lock().capabilities
+        self.input.get().capabilities
     }
 
     /// Deliver a frame request that carries no platform timestamp: its vsync
@@ -1092,14 +1028,10 @@ impl WindowDelivery {
     /// without asking again.
     pub(crate) fn dispatch_close_request(
         &self,
-        close_later: impl FnOnce() + Send + 'static,
+        close_later: impl FnOnce() + 'static,
     ) -> CloseDecision {
-        if !self.handler.is_owner_thread() {
-            self.queue_for_owner(Delivery::CloseRequest(Some(Box::new(close_later))));
-            return CloseDecision::KeepOpen;
-        }
         // With the FIFO idle the deferred close is not needed: it is dropped
-        // when this call returns, outside the queue's lock.
+        // when this call returns, outside the queue's borrow.
         let (drain, _unqueued) = Drain::begin_or_queue(
             &self.dispatch,
             Delivery::CloseRequest(None),
@@ -1110,10 +1042,7 @@ impl WindowDelivery {
         };
         // The request's answer is left in `close_answer`.
         let _ = self.run(drain);
-        self.close_answer
-            .lock()
-            .take()
-            .unwrap_or(CloseDecision::Close)
+        self.close_answer.take().unwrap_or(CloseDecision::Close)
     }
 
     /// Deliver an iOS surface change in its own transaction, even when an
@@ -1128,7 +1057,7 @@ impl WindowDelivery {
     #[cfg(target_os = "ios")]
     #[must_use = "the handler's panic is the first failure: resume it"]
     pub(crate) fn dispatch_surface_immediate(&self, change: SurfaceChange) -> Option<Failure> {
-        if self.retiring.is_retired() || self.closed.load(Ordering::SeqCst) {
+        if self.retiring.is_retired() || self.closed.get() {
             return None;
         }
         match call(&self.handler(), |handler| handler.surface_changed(change)) {
@@ -1149,8 +1078,8 @@ impl WindowDelivery {
 impl std::fmt::Debug for WindowDelivery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WindowDelivery")
-            .field("handler", &self.handler.is_occupied())
-            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .field("handler", &self.handler.borrow().is_some())
+            .field("closed", &self.closed.get())
             .finish_non_exhaustive()
     }
 }

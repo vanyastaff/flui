@@ -1,8 +1,8 @@
 //! Installed owner delivery through a private capture failure seam. No SDK calls.
 
 use super::*;
+use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
-use flui_native::Platform;
 use flui_native::testing::HeadlessPlatform;
 use flui_runtime::ui_runtime::UiRuntime;
 use std::sync::Arc;
@@ -21,9 +21,9 @@ fn installed_capture(
     let installed = Rc::new(RefCell::new(None));
     let completed = Rc::clone(&installed);
     Box::new(platform)
-        .run(crate::app::runner::app_handler(move |owner| {
+        .run_raising(crate::app::runner::app_handler(move |owner| {
             let owner = Rc::new(owner);
-            owner.on_wake(Box::new(refresh_installed_after_wake))?;
+            owner.on_wake(Box::new(refresh_installed_after_wake));
             let window = owner
                 .open_routed(flui_platform::WindowOptions::default())?
                 .try_ready()?;

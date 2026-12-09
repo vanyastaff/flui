@@ -8,8 +8,6 @@
 - **`flui-view`**: `#[view(always_rebuild)]` on a derived view declines the comparison below.
 - **`flui-painting`**: `DisplayList::draws_as` answers whether two lists draw the same, command by
   command, with the scratch `CommandValues` it compares through.
-- **`flui-platform`**: `PlatformWindow::take_lost_contents` reports once that the system discarded
-  the window's pixels; its default answers `false`.
 
 ### Changed
 
@@ -34,6 +32,3 @@
 
 - **`flui-rendering`**: a layout root whose layout fails for good marks its boundary for
   paint, as a layout that finishes does, so what it laid out before failing is painted.
-- **`flui-native`**: an X11 window reports the pixels an `Expose` says the server discarded
-  (`PlatformWindow::take_lost_contents`), and the desktop runner draws its next frame in full, so
-  a window uncovered or first mapped on a server without a compositor shows its content again.

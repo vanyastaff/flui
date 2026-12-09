@@ -72,6 +72,7 @@
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
 //! | `RenderListBody` | `harness_list_body_*` | yes | yes | — | yes | dry baseline |
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
+//! | `RenderToolbarPages` | `harness_toolbar_pages_*` | yes | yes | yes | yes | report, semantics |
 //! | `RenderFlow` | `harness_flow_*` | yes | yes | yes | yes | order, paint transform |
 //! | `RenderTable` | `harness_table_*` | yes | yes | yes | yes | column widths |
 //! | `RenderAbsorbPointer` | `harness_absorb_pointer_*` | yes | yes | — | yes | — |
@@ -95,8 +96,9 @@
 //! | `RenderSliverFillRemainingWithScrollable` | `harness_sliver_fill_remaining_with_scrollable_*` | yes | — | — | yes | — |
 //! | `RenderSliverIgnorePointer` | `harness_sliver_ignore_pointer_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through |
 //! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | — | attach identity, pass-through |
-//! | `RenderSliverList` | `harness_sliver_list_*` | yes | yes | yes | yes | shown record |
-//! | `RenderSliverVariedExtentList` | `harness_varied_extent_list_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, shown record |
+//! | `RenderSliverList` | `harness_sliver_list_*`, `harness_sticky_row_*` | yes | yes | yes | yes | shown record, sticky rows |
+//! | `RenderSliverVariedExtentList` | `harness_varied_extent_list_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*`, `harness_sticky_row_*` | yes | yes | yes | yes | authored extents, shown record, sticky rows |
+//! | `RenderTreeSliver` | `harness_tree_sliver_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, reveals, roster edits, shown record |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
 //! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
@@ -109,6 +111,7 @@
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
 //! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
 //! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
+//! | `RenderGrid` | `harness_grid_*` | yes | yes | no | yes | intrinsics, dry layout, dry baseline, rtl, errors |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |
@@ -166,6 +169,8 @@ mod first_that_fits;
 mod flutter_corpus;
 #[path = "harness/frame_contracts.rs"]
 mod frame_contracts;
+#[path = "harness/grid.rs"]
+mod grid;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
 #[path = "harness/layout_geometry.rs"]
@@ -188,6 +193,12 @@ mod sliver_layout_builder;
 mod sliver_pass_through;
 #[path = "harness/sliver_testing.rs"]
 mod sliver_testing;
+#[path = "harness/sticky_rows.rs"]
+mod sticky_rows;
+#[path = "harness/toolbar_pages.rs"]
+mod toolbar_pages;
+#[path = "harness/tree_sliver.rs"]
+mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
 mod varied_extent;
 #[path = "harness/wrap_overflow.rs"]
@@ -208,7 +219,7 @@ use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::{HitTestBehavior, HitTestResult, MouseRegionCallbacks};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
 use flui_layer::{LayerLink, LeaderClip};
-use flui_objects::TableColumnWidth;
+use flui_objects::TrackSize;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
 use flui_painting::{Canvas, DrawOp, paint::Paint};
@@ -322,8 +333,10 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderListBody",
     "RenderFlow",
     "RenderTable",
+    "RenderGrid",
     "RenderTheater",
     "RenderToolbarItems",
+    "RenderToolbarPages",
     "RenderAbsorbPointer",
     "RenderContentShape",
     "RenderHitSlop",
@@ -349,6 +362,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverSubtreeAnchor",
     "RenderSliverList",
     "RenderSliverVariedExtentList",
+    "RenderTreeSliver",
     "RenderSliverOffstage",
     "RenderSliverOpacity",
     "RenderSliverAnimatedOpacity",
@@ -1432,7 +1446,7 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
         // DeferToChild over a hittable ColoredBox: the listener registers when
         // the child is hit.
         box_node(RenderListener::new(
-            Some(target),
+            Some(target.clone()),
             HitTestBehavior::DeferToChild,
         ))
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
@@ -1460,7 +1474,7 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
         result
             .path()
             .iter()
-            .any(|entry| entry.pointer_target == Some(target)),
+            .any(|entry| entry.pointer_target.as_ref() == Some(&target)),
         "the listener's hit entry must carry its pointer target:\n{}",
         run.render_snapshot(),
     );
@@ -1493,7 +1507,7 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
     let mut mouse = RenderMouseRegion::new();
     mouse.set_mouse_region_target(Some(mouse_target));
     let mut interactive = RenderInteractive::new(RenderListener::new(
-        Some(pointer_target),
+        Some(pointer_target.clone()),
         HitTestBehavior::Opaque,
     ));
     assert!(interactive.set_mouse(Some(mouse)).is_none());
@@ -1523,7 +1537,7 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
         result
             .path()
             .iter()
-            .any(|entry| entry.pointer_target == Some(pointer_target)),
+            .any(|entry| entry.pointer_target.as_ref() == Some(&pointer_target)),
         "the hit entry carries the pointer target:\n{}",
         run.render_snapshot(),
     );
@@ -1810,7 +1824,7 @@ fn harness_mouse_region_uses_one_tracker_target_for_hover_enter_and_exit() {
     });
 
     let mut region = RenderMouseRegion::new();
-    region.set_mouse_region_target(Some(mouse_target));
+    region.set_mouse_region_target(Some(mouse_target.clone()));
 
     let run = RenderTester::mount(box_node(region))
         .with_constraints(BoxConstraints::tight(Size::new(60.0, 30.0)))
@@ -3890,6 +3904,59 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
     assert_eq!(half.box_geometry(half.root()), Size::new(300.0, 0.0),);
 }
 
+/// A matrix change that keeps the container's `TransformLayer` patches it;
+/// one that makes or removes the layer (none, a translation painted as an
+/// offset, a matrix that collapses or is not finite) repaints. A childless
+/// container owns the layer too, since it paints its chrome through it; a
+/// childless `RenderTransform` paints nothing and owns none.
+fn harness_container_transform_change_patches_only_a_kept_layer() {
+    use flui_rendering::RenderUpdateImpact;
+    let turn = Matrix4::rotation_z(0.1);
+    let flat = Matrix4::scaling(0.0, 1.0, 1.0);
+    let endless = Matrix4::translation(f64::INFINITY, 0.0, 0.0);
+    let moved = Matrix4::translation(10.0, 0.0, 0.0);
+    for (case, from, to, patched) in [
+        (
+            "a turn to another turn",
+            Some(turn),
+            Some(Matrix4::rotation_z(0.2)),
+            true,
+        ),
+        ("a translation to a turn", Some(moved), Some(turn), false),
+        ("a turn to a translation", Some(turn), Some(moved), false),
+        (
+            "a turn to a flattened matrix",
+            Some(turn),
+            Some(flat),
+            false,
+        ),
+        (
+            "a turn to a non-finite translation",
+            Some(turn),
+            Some(endless),
+            false,
+        ),
+        ("none to a turn", None, Some(turn), false),
+    ] {
+        let mut container = RenderContainer::new();
+        let _ = container.set_transform(from);
+        let impact = container.set_transform(to);
+        let expected = if patched {
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+        } else {
+            RenderUpdateImpact::PAINT
+        } | RenderUpdateImpact::SEMANTICS_GEOMETRY;
+        assert_eq!(impact, expected, "{case}");
+    }
+    // A transform with no child paints nothing, so it owns no layer to patch.
+    let mut childless = RenderTransform::new(turn);
+    assert_eq!(
+        childless.set_transform(Matrix4::rotation_z(0.2)),
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+        "a childless transform repaints"
+    );
+}
+
 /// A singular matrix compresses the subtree below a pixel, so nothing is
 /// painted and nothing is hit.
 fn harness_container_singular_transform_paints_and_hits_nothing() {
@@ -4596,6 +4663,40 @@ fn harness_animated_transform_tick_dirty_marking() {
     );
 }
 
+/// A translation fraction rests within 0.001 of its target, a unitless
+/// distance that no display ratio scales: a critically damped spring at
+/// `ω = 10` from 0 to 1 stays within it from about 920 ms, so its run
+/// completes a rest transition (`1/ω`) later on a ratio-3 presentation too.
+#[test]
+fn a_translation_fraction_rests_within_a_thousandth() {
+    let driver = VsyncDriver::new();
+    driver.set_device_pixel_ratio(
+        flui_foundation::geometry::DevicePixelRatio::try_new(3.0).expect("a ratio in range"),
+    );
+    let mut clock = MotionClock::new();
+    let spring = flui_animation::SpringDescription::with_damping_ratio(1.0, 100.0, 1.0)
+        .expect("admitted spring");
+    let mut value = flui_animation::AnimatedValue::try_new(
+        TranslationFraction::ZERO,
+        MotionSpec::Spring(spring),
+        Some(driver.vsync()),
+    )
+    .expect("finite value");
+    let run = value
+        .animate_to(TranslationFraction::new(1.0, 0.0))
+        .expect("admitted spring");
+    let complete = (0..=3_000_u64)
+        .find(|&millis| {
+            driver.tick_all(&clock.frame(Duration::from_millis(millis)));
+            run.is_complete()
+        })
+        .expect("the spring completes within three seconds");
+    assert!(
+        (1_000..=1_050).contains(&complete),
+        "the run completes {complete} ms after admission"
+    );
+}
+
 /// A pixel translation moves the child by its offset in logical pixels,
 /// whatever the child's size, and hit-testing follows it; a moving one
 /// patches its layer like any other.
@@ -4757,19 +4858,19 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
 #[derive(Debug, Clone)]
 struct ScriptedAnimation {
     controller: AnimationController,
-    value: Arc<parking_lot::Mutex<f64>>,
+    value: Rc<Cell<f64>>,
 }
 
 impl ScriptedAnimation {
     fn new(value: f64) -> Self {
         Self {
             controller: ticking_controller(100, 0.0),
-            value: Arc::new(parking_lot::Mutex::new(value)),
+            value: Rc::new(Cell::new(value)),
         }
     }
 
     fn set(&self, value: f64) {
-        *self.value.lock() = value;
+        self.value.set(value);
         let poke = if self.controller.value() == 0.0 {
             1.0
         } else {
@@ -4805,7 +4906,7 @@ impl Animation<f64> for ScriptedAnimation {
         self.controller.listen_status_with_recovery(observer)
     }
     fn value(&self) -> f64 {
-        *self.value.lock()
+        self.value.get()
     }
     fn status(&self) -> flui_animation::AnimationStatus {
         self.controller.status()
@@ -7099,10 +7200,10 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     // region ID. The pipeline must discard that foreign tree before publication.
     let mut foreign_source = SemanticsIdentitySource::default();
     let foreign_id = foreign_source.allocate(1).unwrap()[0];
-    let updates = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let updates = Rc::new(std::cell::RefCell::new(Vec::new()));
     let delivered = updates.clone();
     let mut owner = SemanticsOwner::new(Rc::new(move |update| {
-        delivered.lock().push(update.clone());
+        delivered.borrow_mut().push(update.clone());
     }));
     let node = owner.insert(
         SemanticsNode::new()
@@ -7119,7 +7220,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
         "owner replacement rebuilds under the pipeline authority"
     );
     {
-        let published = updates.lock();
+        let published = updates.borrow();
         assert_eq!(
             published.len(),
             2,
@@ -8103,7 +8204,7 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
             let mut run = RenderTester::mount(
                 box_node(
                     RenderPhysicalShape::new(Color::WHITE)
-                        .with_path_clip_target(target)
+                        .with_path_clip_target(target.clone())
                         .with_clip_behavior(initial),
                 )
                 .child(
@@ -9843,6 +9944,7 @@ enum LazySliver {
     Grid,
     Carousel,
     VariedExtentList,
+    Tree,
 }
 
 impl LazySliver {
@@ -9886,6 +9988,14 @@ impl LazySliver {
                 );
                 let _ = list.set_pinned_indices(pinned);
                 sliver_node(list)
+            }
+            Self::Tree => {
+                let mut tree = RenderTreeSliver::new(
+                    tree_sliver::Tree::flat(count, 50.0).revision(),
+                    TreeIndentation::STANDARD,
+                );
+                let _ = tree.set_pinned_indices(pinned);
+                sliver_node(tree)
             }
         }
         .label("sliver");
@@ -9931,6 +10041,11 @@ impl LazySliver {
                     let _ = list.set_pinned_indices(pinned);
                 });
             }
+            Self::Tree => {
+                run.update::<RenderTreeSliver>(sliver, |tree| {
+                    let _ = tree.set_pinned_indices(pinned);
+                });
+            }
         }
     }
 }
@@ -9964,6 +10079,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
         LazySliver::Grid,
         LazySliver::Carousel,
         LazySliver::VariedExtentList,
+        LazySliver::Tree,
     ] {
         // The grid fits six tiles a row; give it as many rows as a list.
         let count = match sliver {
@@ -10382,7 +10498,7 @@ fn harness_sliver_opacity_alpha_zero_emits_no_opacity_layer() {
 // the `RenderBox` blanket impl already does (render_box.rs:630).
 //
 // The pipeline compositing-bits walk (`PipelineOwner::update_subtree_compositing_bits`,
-// owner/mod.rs:2355) calls `node.always_needs_compositing()`, which dispatches
+// `pipeline/owner/compositing.rs`) calls `node.always_needs_compositing()`, which dispatches
 // through `RenderNode` → `dyn RenderObject<SliverProtocol>::always_needs_compositing()`.
 // Without the forward the vtable returns the default `false`, so a
 // `RenderSliverOpacity` with partial alpha never gets its own compositing layer
@@ -10685,6 +10801,84 @@ fn harness_viewport_degraded_pass_does_not_move_the_scroll_position() {
         "the frame after the failure still reads a stand-in and still \
          publishes nothing"
     );
+}
+
+/// A sliver that returns a scroll offset correction of 10 from its first layout and panics in
+/// every layout after it, so the geometry the walk keeps for it is the one with the correction.
+#[derive(Debug)]
+struct CorrectsThenPanics {
+    layouts: Rc<Cell<usize>>,
+}
+
+inspect_nothing!(CorrectsThenPanics);
+
+impl flui_rendering::traits::RenderSliver for CorrectsThenPanics {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::SliverPhysicalParentData;
+
+    fn perform_layout(
+        &mut self,
+        _ctx: &mut flui_rendering::context::SliverLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_rendering::constraints::SliverGeometry> {
+        self.layouts.set(self.layouts.get() + 1);
+        assert!(
+            self.layouts.get() == 1,
+            "the layout after the correction panics"
+        );
+        Ok(flui_rendering::constraints::SliverGeometry::scroll_offset_correction(10.0))
+    }
+}
+
+/// A correction is applied once, also when the layout the viewport runs after it fails. The
+/// sliver returns 10 and panics when laid out again at the corrected offset; the frames after
+/// it serve the failed sliver the geometry the walk kept for it, the one with the correction,
+/// as its stand-in, and the offset stays at 10 in either viewport.
+fn harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails() {
+    use flui_rendering::view::{ScrollPosition, ViewportOffset};
+
+    for shrink_wrapping in [false, true] {
+        let position = ScrollPosition::fixed(0.0);
+        let layouts = Rc::new(Cell::new(0));
+        let viewport = if shrink_wrapping {
+            box_node(RenderShrinkWrappingViewport::with_offset(
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                position.clone(),
+            ))
+        } else {
+            box_node(RenderViewport::with_offset(
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                position.clone(),
+            ))
+        };
+        let mut run = RenderTester::mount(
+            viewport.label("viewport").child(
+                sliver_node(CorrectsThenPanics {
+                    layouts: Rc::clone(&layouts),
+                })
+                .label("fragile"),
+            ),
+        )
+        .with_size(Size::new(300.0, 400.0))
+        .run_layout();
+        let (fragile, viewport) = (run.id("fragile"), run.id("viewport"));
+        assert!(
+            layouts.get() == 2 && run.owner().is_layout_poisoned(fragile),
+            "shrink-wrapping {shrink_wrapping}: precondition, the layout after the correction \
+             failed, of {} layouts",
+            layouts.get()
+        );
+        for frame in 0..3 {
+            assert_eq!(
+                position.pixels(),
+                10.0,
+                "shrink-wrapping {shrink_wrapping}, frame {frame}: the correction is applied once"
+            );
+            run.owner_mut().mark_needs_layout(viewport);
+            let _ = run.owner_mut().layout_pass().run_layout();
+        }
+    }
 }
 
 /// A viewport at 250 px over a lazy list of 100 px items, with `item1` built
@@ -11588,9 +11782,6 @@ fn harness_intrinsic_width_shrink_wrapping_width_oracle() {
 /// GREEN once the dry-intrinsics channel is wired and would be RED
 /// before it (the accessor did not exist).
 fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
-    use parking_lot::Mutex;
-    use std::sync::Arc;
-
     use flui_foundation::Single;
     use flui_rendering::{
         constraints::BoxConstraints,
@@ -11600,13 +11791,13 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     };
 
     // Shared cell: `compute_dry_layout` writes the child intrinsic it observed.
-    let captured: Arc<Mutex<f64>> = Arc::new(Mutex::new(f64::NAN));
+    let captured: Rc<Cell<f64>> = Rc::new(Cell::new(f64::NAN));
 
     // Inline proxy whose only job is to expose the child's max-intrinsic-width
     // during a dry-layout pass.
     #[derive(Debug)]
     struct IntrinsicCapture {
-        captured: Arc<Mutex<f64>>,
+        captured: Rc<Cell<f64>>,
     }
 
     inspect_nothing!(IntrinsicCapture);
@@ -11643,7 +11834,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
             Ok({
                 // Read the child's max intrinsic width through the new channel.
                 let via_channel = ctx.child_max_intrinsic_width(0, f64::INFINITY)?;
-                *self.captured.lock() = via_channel;
+                self.captured.set(via_channel);
                 // Return the child dry size so the tree is structurally valid.
                 ctx.child_dry_layout(0, constraints)?
             })
@@ -11654,7 +11845,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     // Flex row max-intrinsic-width = sum of children = 100.
     let mut run = RenderTester::mount(
         box_node(IntrinsicCapture {
-            captured: Arc::clone(&captured),
+            captured: Rc::clone(&captured),
         })
         .child(
             box_node(RenderFlex::row())
@@ -11673,7 +11864,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
     let constraints = BoxConstraints::new(0.0, 500.0, 0.0, 300.0);
     run.dry_layout(run.root(), constraints);
 
-    let via_channel = *captured.lock();
+    let via_channel = captured.get();
     assert!(
         !via_channel.is_nan(),
         "compute_dry_layout was not called — channel not exercised"
@@ -12250,6 +12441,10 @@ fn table_tight_width_loose_height(width: f64, max_height: f64) -> BoxConstraints
     BoxConstraints::new(width, width, 0.0, max_height)
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
+)]
 fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // 2 columns: Fixed(50) + Flex(1.0, the default) under a tight 200px
     // width -> column widths resolve to [50, 150] (pass 2 grows the flex
@@ -12257,8 +12452,7 @@ fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // tallest cell: row 0 = max(20, 30) = 30; row 1 = max(15, 10) = 15.
     let run = RenderTester::mount(
         box_node(
-            RenderTable::new(2)
-                .with_column_widths(HashMap::from([(0, TableColumnWidth::Fixed(50.0))])),
+            RenderTable::new(2).with_column_widths(HashMap::from([(0, TrackSize::Fixed(50.0))])),
         )
         .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("a"))
         .child(box_node(RenderColoredBox::green(150.0, 30.0)).label("b"))
@@ -13606,6 +13800,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     first_that_fits,
     flutter_corpus,
     frame_contracts,
+    grid,
     image_paint,
     layout_geometry,
     overflow_bar,
@@ -13617,6 +13812,9 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_layout_builder,
     sliver_pass_through,
     sliver_testing,
+    sticky_rows,
+    toolbar_pages,
+    tree_sliver,
     varied_extent,
     wrap_overflow
 ];
@@ -13765,57 +13963,75 @@ fn is_mounted(root: &str, name: &str) -> bool {
         .any(|(pair, compiled)| compiled && pair[0] == path_line && pair[1] == mod_line)
 }
 
-/// How many rows of the root and of the mounted family files name `type_name`.
-/// A row starts at a column-0 `fn harness_` under any visibility that the
-/// compiler builds (`compiled_at_top_level`: no attribute over it, no block
-/// comment opened above it). A row whose opening line's code (`code_of`) ends
-/// with `}` (a one-line row such as `fn harness_x() {} // to come`) is that
-/// line alone; any other row is its opening line and the lines after it up
-/// to, not including, its closing line, the first that starts at column 0
+/// The code of each row the guard counts, one string per row with its lines
+/// joined by `\n`. The rows are those of the root and of the mounted family
+/// files. A row starts at a column-0 `fn harness_` under any visibility that
+/// the compiler builds (`compiled_at_top_level`: no attribute over it, no
+/// block comment opened above it). A row whose opening line's code (`code_of`)
+/// ends with `}` (a one-line row such as `fn harness_x() {} // to come`) is
+/// that line alone; any other row is its opening line and the lines after it
+/// up to, not including, its closing line, the first that starts at column 0
 /// with `}`. When a signature does not leave room for its `{`, rustfmt puts
 /// the brace on the next line: at column 0 when the signature fits its line,
 /// after one space when the signature itself is longer; either line belongs
 /// to the row. Lines are read without a `\r` before their `\n`, so a source
 /// saved with CRLF ends its rows where an LF source does.
 ///
-/// The name is searched in the code of each line (`code_of`, cut again at a
-/// block comment left open), so a comment that names a type does not cover
-/// it, and a row's lines below an unclosed opener are not read. A string
-/// that names it does: by convention a row that names a type in a string,
-/// such as an assertion message, exercises it.
-fn rows_naming(root: &str, families: &[(&str, &str)], type_name: &str) -> usize {
+/// Only code is kept (`code_of`, cut again at a block comment left open), so
+/// a comment that names a type does not cover it, and a row's lines below an
+/// unclosed opener are not read. A string that names a type does: by
+/// convention a row that names a type in a string, such as an assertion
+/// message, exercises it.
+fn counted_row_codes(root: &str, families: &[(&str, &str)]) -> Vec<String> {
     let mounted = families
         .iter()
         .filter(|(name, _)| is_mounted(root, name))
         .map(|&(_, source)| source);
-    std::iter::once(root)
-        .chain(mounted)
-        .map(|source| {
-            let lines: Vec<&str> = source.lines().collect();
-            let compiled = compiled_at_top_level(&lines);
-            let read_to = first_block_comment(&lines).map_or(lines.len(), |opener| opener + 1);
-            (0..lines.len())
-                .filter(|&start| compiled[start] && opens_row(lines[start]))
-                .filter(|&start| {
-                    let end = if code_of(lines[start]).ends_with('}') {
-                        start + 1
-                    } else {
-                        lines[start + 1..]
-                            .iter()
-                            .position(|line| line.starts_with('}'))
-                            .map_or(lines.len(), |length| start + 1 + length)
-                    };
-                    lines[start..end.min(read_to)].iter().any(|line| {
-                        let code = code_of(line);
-                        let code = code
-                            .split_once(BLOCK_COMMENT_OPENER)
-                            .map_or(code.as_str(), |(before, _)| before);
-                        names_whole_identifier(code, type_name)
-                    })
+    let mut rows = Vec::new();
+    for source in std::iter::once(root).chain(mounted) {
+        let lines: Vec<&str> = source.lines().collect();
+        let compiled = compiled_at_top_level(&lines);
+        let read_to = first_block_comment(&lines).map_or(lines.len(), |opener| opener + 1);
+        for start in (0..lines.len()).filter(|&start| compiled[start] && opens_row(lines[start])) {
+            let end = if code_of(lines[start]).ends_with('}') {
+                start + 1
+            } else {
+                lines[start + 1..]
+                    .iter()
+                    .position(|line| line.starts_with('}'))
+                    .map_or(lines.len(), |length| start + 1 + length)
+            };
+            let code: Vec<String> = lines[start..end.min(read_to)]
+                .iter()
+                .map(|line| {
+                    let code = code_of(line);
+                    code.split_once(BLOCK_COMMENT_OPENER)
+                        .map_or(code.as_str(), |(before, _)| before)
+                        .to_owned()
                 })
-                .count()
-        })
-        .sum()
+                .collect();
+            rows.push(code.join("\n"));
+        }
+    }
+    rows
+}
+
+/// How many rows of the root and of the mounted family files name `type_name`
+/// as a whole identifier (`counted_row_codes` says which rows count).
+fn rows_naming(root: &str, families: &[(&str, &str)], type_name: &str) -> usize {
+    counted_row_codes(root, families)
+        .iter()
+        .filter(|row| names_whole_identifier(row, type_name))
+        .count()
+}
+
+/// Every whole identifier that at least one counted row names: what
+/// `rows_naming` finds for a name, read once for all of them.
+fn identifiers_named_by_rows(rows: &[String]) -> std::collections::BTreeSet<&str> {
+    rows.iter()
+        .flat_map(|row| row.split(|c: char| !is_identifier_char(c)))
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 
 /// The stems of the `.rs` files in `directory`, sorted (`rs_stems`). A
@@ -13890,9 +14106,11 @@ fn catalog_covers_every_render_object_name() {
             first_block_comment(&lines).map(|at| format!("{name}.rs:{}", at + 1))
         })
         .collect();
+    let rows = counted_row_codes(root, FAMILY_FILES);
+    let named = identifiers_named_by_rows(&rows);
     for &type_name in RENDER_OBJECT_TYPES {
         assert!(
-            rows_naming(root, FAMILY_FILES, type_name) > 0,
+            named.contains(type_name),
             "{type_name} must appear as a whole identifier in at least one `fn harness_*` row; \
              a row under an attribute or below the first block comment of its file does not \
              count (block comments open at {block_comments:?})",
@@ -15476,6 +15694,10 @@ fn family_content_paint() {
                 "container_singular_transform_paints_and_hits_nothing",
                 harness_container_singular_transform_paints_and_hits_nothing,
             ),
+            (
+                "container_transform_change_patches_only_a_kept_layer",
+                harness_container_transform_change_patches_only_a_kept_layer,
+            ),
         ],
     );
 }
@@ -16224,6 +16446,30 @@ fn family_image_paint() {
                 "image_paint_properties_mark_paint_only_on_a_change",
                 image_paint::harness_image_paint_properties_mark_paint_only_on_a_change,
             ),
+            (
+                "image_lays_out_by_its_source_and_draws_its_pixels_over_it",
+                image_paint::harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it,
+            ),
+            (
+                "image_slices_a_reduced_decode_at_its_scaled_centre",
+                image_paint::harness_image_slices_a_reduced_decode_at_its_scaled_centre,
+            ),
+            (
+                "image_box_size_is_the_box_its_layout_takes",
+                image_paint::harness_image_box_size_is_the_box_its_layout_takes,
+            ),
+            (
+                "image_writes_its_folded_constraints_to_its_display_demand",
+                image_paint::harness_image_writes_its_folded_constraints_to_its_display_demand,
+            ),
+            (
+                "image_source_size_and_display_demand_mark_layout_only_on_a_change",
+                image_paint::harness_image_source_size_and_display_demand_mark_layout_only_on_a_change,
+            ),
+            (
+                "image_scales_a_slice_centre_only_for_a_reduced_finite_source",
+                image_paint::harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source,
+            ),
         ],
     );
 }
@@ -16244,6 +16490,10 @@ fn family_shown() {
             (
                 "wrap_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_wrap_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "grid_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_grid_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
                 "wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints",
@@ -16276,6 +16526,10 @@ fn family_shown() {
             (
                 "varied_extent_list_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "tree_sliver_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_tree_sliver_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
                 "sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints",
@@ -16332,6 +16586,10 @@ fn family_shown() {
             (
                 "varied_extent_list_publishes_its_pinned_child_without_painting_it",
                 shown::harness_varied_extent_list_publishes_its_pinned_child_without_painting_it,
+            ),
+            (
+                "tree_sliver_publishes_its_pinned_child_without_painting_it",
+                shown::harness_tree_sliver_publishes_its_pinned_child_without_painting_it,
             ),
             (
                 "sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it",
@@ -16689,6 +16947,75 @@ fn family_first_that_fits() {
 }
 
 #[test]
+fn family_grid() {
+    run_family(
+        "grid",
+        &[
+            (
+                "grid_places_a_child_at_the_cell_its_parent_data_names",
+                grid::harness_grid_places_a_child_at_the_cell_its_parent_data_names,
+            ),
+            (
+                "grid_shares_free_space_among_fraction_tracks",
+                grid::harness_grid_shares_free_space_among_fraction_tracks,
+            ),
+            (
+                "grid_sizes_a_content_track_to_its_widest_child",
+                grid::harness_grid_sizes_a_content_track_to_its_widest_child,
+            ),
+            (
+                "grid_shares_the_width_of_a_spanning_child_among_its_tracks",
+                grid::harness_grid_shares_the_width_of_a_spanning_child_among_its_tracks,
+            ),
+            (
+                "grid_shares_the_height_of_a_spanning_child_among_its_rows",
+                grid::harness_grid_shares_the_height_of_a_spanning_child_among_its_rows,
+            ),
+            (
+                "grid_sizes_rows_after_columns",
+                grid::harness_grid_sizes_rows_after_columns,
+            ),
+            (
+                "grid_places_unplaced_children_in_row_order",
+                grid::harness_grid_places_unplaced_children_in_row_order,
+            ),
+            (
+                "grid_refuses_overlapping_explicit_cells",
+                grid::harness_grid_refuses_overlapping_explicit_cells,
+            ),
+            (
+                "grid_refuses_a_cell_past_its_track_limit",
+                grid::harness_grid_refuses_a_cell_past_its_track_limit,
+            ),
+            (
+                "grid_refuses_tracks_and_gaps_past_the_largest_finite_length",
+                grid::harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length,
+            ),
+            (
+                "grid_intrinsics_match_its_layout",
+                grid::harness_grid_intrinsics_match_its_layout,
+            ),
+            (
+                "grid_mirrors_its_columns_in_rtl",
+                grid::harness_grid_mirrors_its_columns_in_rtl,
+            ),
+            (
+                "grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error",
+                grid::harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error,
+            ),
+            (
+                "grid_setters_report_what_they_change",
+                grid::harness_grid_setters_report_what_they_change,
+            ),
+            (
+                "grid_describes_its_tracks_alignment_and_direction",
+                grid::harness_grid_describes_its_tracks_alignment_and_direction,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_varied_extent() {
     run_family(
         "varied_extent",
@@ -16768,6 +17095,175 @@ fn family_varied_extent() {
             (
                 "sliver_list_records_each_child_at_its_own_extent",
                 varied_extent::harness_sliver_list_records_each_child_at_its_own_extent,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_sticky_rows() {
+    run_family(
+        "sticky_rows",
+        &[
+            (
+                "sticky_row_stays_at_the_leading_edge_within_its_section",
+                sticky_rows::harness_sticky_row_stays_at_the_leading_edge_within_its_section,
+            ),
+            (
+                "sticky_row_is_pushed_off_by_the_next_header",
+                sticky_rows::harness_sticky_row_is_pushed_off_by_the_next_header,
+            ),
+            (
+                "sticky_row_is_hit_before_the_row_it_covers",
+                sticky_rows::harness_sticky_row_is_hit_before_the_row_it_covers,
+            ),
+            (
+                "sticky_row_reports_its_extent_as_obstruction",
+                sticky_rows::harness_sticky_row_reports_its_extent_as_obstruction,
+            ),
+            (
+                "sticky_row_works_in_all_four_axis_directions",
+                sticky_rows::harness_sticky_row_works_in_all_four_axis_directions,
+            ),
+            (
+                "sticky_row_sticks_below_a_pinned_sliver_before_the_list",
+                sticky_rows::harness_sticky_row_sticks_below_a_pinned_sliver_before_the_list,
+            ),
+            (
+                "sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached",
+                sticky_rows::harness_sticky_row_sticks_nothing_in_a_list_the_viewport_has_not_reached,
+            ),
+            (
+                "sticky_row_ignores_a_header_past_the_item_count",
+                sticky_rows::harness_sticky_row_ignores_a_header_past_the_item_count,
+            ),
+            (
+                "the_list_without_sticky_rows_paints_and_hits_as_before",
+                sticky_rows::harness_the_list_without_sticky_rows_paints_and_hits_as_before,
+            ),
+            (
+                "a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset",
+                sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset,
+            ),
+        ],
+    );
+}
+#[test]
+fn family_tree_sliver() {
+    run_family(
+        "tree_sliver",
+        &[
+            (
+                "tree_sliver_indents_a_row_by_its_depth",
+                tree_sliver::harness_tree_sliver_indents_a_row_by_its_depth,
+            ),
+            (
+                "tree_sliver_indents_from_the_right_in_rtl",
+                tree_sliver::harness_tree_sliver_indents_from_the_right_in_rtl,
+            ),
+            (
+                "tree_sliver_paints_a_row_at_its_offset_minus_the_scroll_offset",
+                tree_sliver::harness_tree_sliver_paints_a_row_at_its_offset_minus_the_scroll_offset,
+            ),
+            (
+                "tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing_edge",
+                tree_sliver::harness_tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing_edge,
+            ),
+            (
+                "tree_sliver_reveal_clip_holds_under_a_scroll_offset",
+                tree_sliver::harness_tree_sliver_reveal_clip_holds_under_a_scroll_offset,
+            ),
+            (
+                "tree_sliver_a_row_under_the_reveal_clip_takes_no_hit",
+                tree_sliver::harness_tree_sliver_a_row_under_the_reveal_clip_takes_no_hit,
+            ),
+            (
+                "tree_sliver_a_nested_reveal_is_clipped_by_both_blocks",
+                tree_sliver::harness_tree_sliver_a_nested_reveal_is_clipped_by_both_blocks,
+            ),
+            (
+                "tree_sliver_a_toggle_asks_only_for_the_rows_it_adds",
+                tree_sliver::harness_tree_sliver_a_toggle_asks_only_for_the_rows_it_adds,
+            ),
+            (
+                "tree_sliver_two_toggles_in_one_update_apply_in_order",
+                tree_sliver::harness_tree_sliver_two_toggles_in_one_update_apply_in_order,
+            ),
+            (
+                "tree_sliver_an_outrun_edit_log_resets_the_index",
+                tree_sliver::harness_tree_sliver_an_outrun_edit_log_resets_the_index,
+            ),
+            (
+                "tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place",
+                tree_sliver::harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place,
+            ),
+            (
+                "tree_sliver_the_revision_and_reveals_it_holds_are_no_change",
+                tree_sliver::harness_tree_sliver_the_revision_and_reveals_it_holds_are_no_change,
+            ),
+            (
+                "tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index",
+                tree_sliver::harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index,
+            ),
+            (
+                "tree_sliver_ignores_an_item_count_that_differs_from_its_revision",
+                tree_sliver::harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision,
+            ),
+            (
+                "tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked",
+                tree_sliver::harness_tree_sliver_keeps_the_top_row_in_place_when_rows_above_are_first_asked,
+            ),
+            (
+                "tree_sliver_builds_the_rows_a_hidden_block_brings_into_view",
+                tree_sliver::harness_tree_sliver_builds_the_rows_a_hidden_block_brings_into_view,
+            ),
+            (
+                "tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change",
+                tree_sliver::harness_tree_sliver_asks_every_row_again_when_the_dimensions_its_rows_read_change,
+            ),
+            (
+                "tree_sliver_refuses_a_non_finite_extent",
+                tree_sliver::harness_tree_sliver_refuses_a_non_finite_extent,
+            ),
+            (
+                "tree_sliver_lays_a_pinned_row_out_at_its_own_extent",
+                tree_sliver::harness_tree_sliver_lays_a_pinned_row_out_at_its_own_extent,
+            ),
+            (
+                "tree_sliver_a_walk_that_fails_owes_what_its_answers_moved",
+                tree_sliver::harness_tree_sliver_a_walk_that_fails_owes_what_its_answers_moved,
+            ),
+            (
+                "tree_sliver_a_correction_outlives_the_pass_that_asked_for_it",
+                tree_sliver::harness_tree_sliver_a_correction_outlives_the_pass_that_asked_for_it,
+            ),
+            (
+                "tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row",
+                tree_sliver::harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row,
+            ),
+            (
+                "tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds",
+                tree_sliver::harness_tree_sliver_a_replaced_roster_keeps_the_top_row_it_still_holds,
+            ),
+            (
+                "tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced",
+                tree_sliver::harness_tree_sliver_a_replaced_roster_owes_nothing_of_the_rows_it_replaced,
+            ),
+            (
+                "tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it",
+                tree_sliver::harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it,
+            ),
+            (
+                "tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end",
+                tree_sliver::harness_tree_sliver_a_removal_of_the_tail_with_the_top_row_lands_on_the_new_end,
+            ),
+            (
+                "tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for",
+                tree_sliver::harness_tree_sliver_forgets_a_pinned_rows_answer_with_the_rows_or_dimensions_it_was_for,
+            ),
+            (
+                "tree_sliver_animates_at_most_its_limit_of_blocks",
+                tree_sliver::harness_tree_sliver_animates_at_most_its_limit_of_blocks,
             ),
         ],
     );
@@ -17081,6 +17577,10 @@ fn family_recovery() {
                 harness_viewport_degraded_pass_does_not_move_the_scroll_position,
             ),
             (
+                "viewport_applies_a_correction_once_when_the_layout_after_it_fails",
+                harness_viewport_applies_a_correction_once_when_the_layout_after_it_fails,
+            ),
+            (
                 "viewport_does_not_serve_a_cache_built_by_a_degraded_pass",
                 harness_viewport_does_not_serve_a_cache_built_by_a_degraded_pass,
             ),
@@ -17263,5 +17763,46 @@ fn harness_editable_direction_relays_out_and_describes_again() {
     assert_eq!(
         editable.set_text_direction(TextDirection::Rtl),
         flui_rendering::RenderUpdateImpact::NONE,
+    );
+}
+
+#[test]
+fn family_toolbar_pages() {
+    run_family(
+        "toolbar_pages",
+        &[
+            (
+                "toolbar_pages_fill_each_page_and_step_between_them",
+                toolbar_pages::harness_toolbar_pages_fill_each_page_and_step_between_them,
+            ),
+            (
+                "toolbar_pages_show_no_button_when_one_page_holds_every_item",
+                toolbar_pages::harness_toolbar_pages_show_no_button_when_one_page_holds_every_item,
+            ),
+            (
+                "toolbar_pages_fit_an_item_wider_than_its_page",
+                toolbar_pages::harness_toolbar_pages_fit_an_item_wider_than_its_page,
+            ),
+            (
+                "toolbar_pages_mirror_a_right_to_left_page",
+                toolbar_pages::harness_toolbar_pages_mirror_a_right_to_left_page,
+            ),
+            (
+                "toolbar_pages_report_their_intrinsics",
+                toolbar_pages::harness_toolbar_pages_report_their_intrinsics,
+            ),
+            (
+                "toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need",
+                toolbar_pages::harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need,
+            ),
+            (
+                "toolbar_pages_clip_a_page_wider_than_its_room",
+                toolbar_pages::harness_toolbar_pages_clip_a_page_wider_than_its_room,
+            ),
+            (
+                "toolbar_pages_fill_their_height_and_hold_their_divider",
+                toolbar_pages::harness_toolbar_pages_fill_their_height_and_hold_their_divider,
+            ),
+        ],
     );
 }

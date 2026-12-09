@@ -428,6 +428,17 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
+    ("RenderGrid", || {
+        // Two content columns of 50: the grid fits the larger window and overflows the smaller.
+        box_node(
+            RenderGrid::new()
+                .with_columns(vec![TrackSize::Intrinsic { flex: None }; 2])
+                .with_column_gap(4.0),
+        )
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
+    }),
     ("RenderTheater", || {
         box_node(RenderTheater::new().with_skip_count(1))
             .child(leaf())
@@ -449,6 +460,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderToolbarItems", || {
         box_node(RenderToolbarItems::new(ToolbarItemsSplit::new()).with_expanded(true))
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+    }),
+    ("RenderToolbarPages", || {
+        box_node(RenderToolbarPages::new(ToolbarPagesReport::new()))
+            .child(leaf())
             .child(leaf())
             .child(leaf())
             .child(leaf())
@@ -566,6 +584,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         with_items(sliver_node(RenderSliverVariedExtentList::new(
             Rc::new(super::varied_extent::Extents::fixed(40.0)),
             12,
+        )))
+    }),
+    ("RenderTreeSliver", || {
+        with_items(sliver_node(RenderTreeSliver::new(
+            super::tree_sliver::Tree::flat(12, 40.0).revision(),
+            TreeIndentation::STANDARD,
         )))
     }),
     ("RenderSliverOffstage", || {
@@ -739,7 +763,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
         "300",
     ),
     ("RenderToolbarItems", "row_len", "2"),
+    ("RenderToolbarPages", "page_count", "1"),
     ("RenderFirstThatFits", "shown", "1"),
+    ("RenderGrid", "has_visual_overflow", "false"),
     ("RenderListener", "has_child", "true"),
     ("RenderSliverClipRect", "clip", "0,0 400x40"),
     ("RenderSliverClipRRect", "clip", "0,0 400x40"),
@@ -752,6 +778,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverVariedExtentList", "shown", "12"),
     ("RenderSliverVariedExtentList", "exact", "true"),
     ("RenderSliverVariedExtentList", "pending_correction", "0"),
+    ("RenderTreeSliver", "shown", "12"),
+    ("RenderTreeSliver", "exact", "true"),
+    ("RenderTreeSliver", "pending_correction", "0"),
     ("RenderPinnedHeaderSliver", "measured", "true"),
     ("RenderPinnedHeaderSliver", "max_extent", "1000"),
     ("RenderSliverResizingHeader", "shown", "1"),

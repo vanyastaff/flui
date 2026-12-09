@@ -30,13 +30,23 @@ mod request;
 mod shortcuts;
 mod user_dirs;
 
-use parking_lot::Mutex;
+/// A D-Bus `a{sv}` dictionary as zbus reads and writes it. Its keys are option
+/// and result names a portal's specification defines, or names a portal sends,
+/// never an id the process mints, so it keeps std's hasher.
+#[expect(
+    clippy::disallowed_types,
+    reason = "a D-Bus a{sv} is keyed by names a portal specification defines or a portal sends"
+)]
+type Vardict<K, V> = std::collections::HashMap<K, V>;
+
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use flui_platform::capability::{CompletionSource, PortalParent, ProviderContext, WindowRef};
+use flui_platform::PortalParent;
+use flui_platform::capability::{CompletionSource, ProviderContext, WindowRef};
 use flui_platform::launch::Launcher;
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
@@ -193,7 +203,7 @@ pub(crate) struct Desktop {
     /// still showing something closes it then.
     pub(crate) retired: Dismissal,
     /// The versions the bus has read of this portal instance.
-    versions: Arc<Mutex<Versions>>,
+    versions: Arc<CrossThreadMutex<Versions>>,
 }
 
 impl Desktop {
@@ -303,15 +313,13 @@ pub(crate) struct Bus {
     /// The application's id, which an unsandboxed application names itself
     /// to the portal by.
     app_id: Option<AppName>,
-    connection: Mutex<Option<zbus::Connection>>,
-    registration: Mutex<Registration>,
+    connection: CrossThreadMutex<Option<zbus::Connection>>,
+    registration: CrossThreadMutex<Registration>,
     /// What each portal instance reported of its interfaces.
-    versions: Arc<Mutex<Versions>>,
+    versions: Arc<CrossThreadMutex<Versions>>,
     /// Whether the process runs inside Flatpak or Snap, read once on the
     /// portal's thread.
     sandboxed: OnceLock<bool>,
-    /// Ends with the UI runtime: dropped by the worker as it stops.
-    retire: Mutex<Option<DismissOnDrop>>,
     retired: Dismissal,
     /// The portal's executor, whose clock a renewal waits on.
     timer: zruntime::SharedRuntime,
@@ -327,25 +335,18 @@ impl Bus {
         address: Option<Arc<str>>,
         app_id: Option<AppName>,
         timer: zruntime::SharedRuntime,
+        retired: Dismissal,
     ) -> Self {
-        let (retire, retired) = Dismissal::pair();
         Self {
             address,
             app_id,
-            connection: Mutex::new(None),
-            registration: Mutex::new(Registration::default()),
+            connection: CrossThreadMutex::new(None),
+            registration: CrossThreadMutex::new(Registration::default()),
             versions: Arc::default(),
             sandboxed: OnceLock::new(),
-            retire: Mutex::new(Some(retire)),
             retired,
             timer,
         }
-    }
-
-    /// The UI runtime retired: every request still showing something closes
-    /// it, and every watch ends.
-    fn retire(&self) {
-        drop(lock(&self.retire).take());
     }
 
     /// Completes once the UI runtime retired.
@@ -373,15 +374,19 @@ impl Bus {
         // Two requests may both connect; the open one stored first wins and
         // the other connection closes with its last clone.
         let mut stored = lock(&self.connection);
-        match &*stored {
-            Some(winner) if !winner.is_closed() => Ok(winner.clone()),
+        let replaced = match &*stored {
+            Some(winner) if !winner.is_closed() => return Ok(winner.clone()),
             _ => {
                 // A new connection is a new peer: the portal knows it by no
                 // id yet.
                 lock(&self.registration).settled_with = None;
-                Ok(stored.insert(connection).clone())
+                stored.replace(connection.clone())
             }
-        }
+        };
+        drop(stored);
+        // The closed connection it replaced is dropped after the lock.
+        drop(replaced);
+        Ok(connection)
     }
 
     /// The portal as a request reaches it: connected, its current owner
@@ -421,7 +426,7 @@ impl Bus {
         if lock(&self.registration).settled_with.as_ref() == Some(&peers) {
             return;
         }
-        let options = std::collections::HashMap::<&str, zbus::Variant<'_>>::new();
+        let options = Vardict::<&str, zbus::Variant<'_>>::new();
         let _ = connection
             .call_method(
                 Some(owner.as_str()),
@@ -443,7 +448,7 @@ fn is_sandboxed() -> bool {
 
 /// `mutex`'s guard: a panic while one is held leaves only a value that is
 /// whole (a connection, a registration), never one half written.
-fn lock<T>(mutex: &Mutex<T>) -> parking_lot::MutexGuard<'_, T> {
+fn lock<T: Send>(mutex: &CrossThreadMutex<T>) -> CrossThreadMutexGuard<'_, T> {
     mutex.lock()
 }
 
@@ -452,6 +457,9 @@ struct Worker {
     runtime: zruntime::SharedRuntime,
     stop: Arc<zruntime::Event>,
     bus: Arc<Bus>,
+    /// Dropped as the worker stops: every request still showing something
+    /// closes it, and every watch ends.
+    retire: Option<DismissOnDrop>,
     tasks: Vec<zruntime::Task<(), zruntime::Shared>>,
 }
 
@@ -464,11 +472,13 @@ impl Worker {
         std::thread::Builder::new()
             .name("flui-portal".to_owned())
             .spawn(move || driven.block_on(stopped))?;
-        let bus = Arc::new(Bus::new(address, app_id, runtime.clone()));
+        let (retire, retired) = Dismissal::pair();
+        let bus = Arc::new(Bus::new(address, app_id, runtime.clone(), retired));
         Ok(Self {
             runtime,
             stop,
             bus,
+            retire: Some(retire),
             tasks: Vec::new(),
         })
     }
@@ -484,7 +494,7 @@ impl Drop for Worker {
         // `Session` (the dialog goes down, the shortcuts are unbound) and
         // ends, dropping its resolver and the window parent it holds; the
         // thread stops once all have, or at the bound, cancelling the rest.
-        self.bus.retire();
+        drop(self.retire.take());
         let tasks = std::mem::take(&mut self.tasks);
         let stop = Arc::clone(&self.stop);
         let timer = self.runtime.clone();

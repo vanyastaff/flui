@@ -135,6 +135,7 @@ pub(crate) fn mode_to_u32(mode: BlendMode) -> u32 {
 ///
 /// `REPLACE` (no fixed-function blending): the fragment shader emits the full
 /// premultiplied composite directly; the GPU hardware must not re-blend it.
+#[derive(Clone)]
 pub(crate) struct AdvancedBlendPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -176,7 +177,7 @@ impl AdvancedBlendPipeline {
             )),
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Advanced Blend Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -197,7 +198,10 @@ impl AdvancedBlendPipeline {
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &crate::shaders::clamp_plus_constant(surface_format),
+                    ..Default::default()
+                },
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -215,7 +219,7 @@ impl AdvancedBlendPipeline {
                 alpha_to_coverage_enabled: false,
             },
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
 
         let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {

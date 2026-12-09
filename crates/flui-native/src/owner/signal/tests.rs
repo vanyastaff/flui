@@ -1,44 +1,53 @@
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use super::{OwnerSignal, OwnerTurnSlot};
 
-/// Reading the owner's platform first drops what slots dropped on other
-/// threads left with the owner, and such a destructor may ask the signal
-/// again: the read holds no lock of the signal's while it does.
-fn an_orphan_dropped_while_the_owner_reads_its_platform_may_ask_the_signal_again() {
-    struct AsksAgain(std::sync::Weak<OwnerSignal>);
-    impl Drop for AsksAgain {
+/// An owner-local wake registered in [`OwnerTurnSlot`] stays on the owner
+/// thread, runs when woken from another thread, and drops on the owner thread
+/// when its cross-thread handle drops elsewhere.
+fn an_owner_wake_runs_on_the_owner_and_retires_there_when_dropped_off_thread() {
+    let slot = OwnerTurnSlot::default();
+    let signal = OwnerSignal::new(Arc::new(|| Ok(())));
+    signal.start().expect("start");
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+    let dropped_on = Arc::new(CrossThreadMutex::new(None));
+    struct OwnerOnly {
+        runs: std::rc::Rc<std::cell::Cell<usize>>,
+        dropped_on: Arc<CrossThreadMutex<Option<std::thread::ThreadId>>>,
+    }
+    impl Drop for OwnerOnly {
         fn drop(&mut self) {
-            if let Some(signal) = self.0.upgrade() {
-                let _ = signal.request_exit_policy_reevaluation();
-            }
+            *self.dropped_on.lock() = Some(std::thread::current().id());
         }
     }
-    let (answered, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let signal = OwnerSignal::new(Arc::new(|| Ok(())));
-        let platform: std::rc::Rc<dyn crate::platform::Platform> =
-            std::rc::Rc::new(crate::testing::HeadlessPlatform::new());
-        signal.serve_platform(&platform);
-        let orphan = crate::owner::slot::OwnerSlot::new();
-        assert!(
-            orphan.replace(AsksAgain(Arc::downgrade(&signal))).is_ok(),
-            "the owner stores the value"
-        );
-        std::thread::spawn(move || drop(orphan))
-            .join()
-            .expect("the slot is dropped on another thread");
-        let _ = answered.send(signal.request_exit_policy_reevaluation().is_ok());
+    let guard = OwnerOnly {
+        runs: std::rc::Rc::clone(&runs),
+        dropped_on: Arc::clone(&dropped_on),
+    };
+    let wake = OwnerSignal::owner_wake(&signal, &slot, move || {
+        guard.runs.set(guard.runs.get() + 1);
     });
+    std::thread::spawn(move || {
+        wake();
+        wake();
+    })
+    .join()
+    .expect("worker");
+    assert_eq!(runs.get(), 0, "the closure never runs off the owner");
+    assert!(!signal.drive_in(&slot));
+    assert_eq!(runs.get(), 1, "coalesced into one owner-turn run");
     assert_eq!(
-        answer.recv_timeout(std::time::Duration::from_secs(10)),
-        Ok(true),
-        "the owner asked its platform without deadlocking on its own signal"
+        *dropped_on.lock(),
+        Some(std::thread::current().id()),
+        "dropped on the owner thread once retired"
     );
+    signal.close_in(&slot);
 }
 
 fn worker_burst_coalesces_and_reentrant_wake_gets_a_later_finite_turn() {
@@ -53,19 +62,17 @@ fn worker_burst_coalesces_and_reentrant_wake_gets_a_later_finite_turn() {
     let recorded = Arc::clone(&calls);
     let weak = Arc::downgrade(&signal);
     let weak_slot = std::rc::Rc::downgrade(&slot);
-    signal
-        .register_in(
-            &slot,
-            Box::new(move || {
-                if recorded.fetch_add(1, Ordering::SeqCst) == 0 {
-                    let signal = weak.upgrade().expect("live");
-                    let slot = weak_slot.upgrade().expect("live");
-                    signal.wake().expect("reentrant wake");
-                    assert!(!signal.drive_in(&slot));
-                }
-            }),
-        )
-        .expect("register");
+    signal.register_in(
+        &slot,
+        Box::new(move || {
+            if recorded.fetch_add(1, Ordering::SeqCst) == 0 {
+                let signal = weak.upgrade().expect("live");
+                let slot = weak_slot.upgrade().expect("live");
+                signal.wake().expect("reentrant wake");
+                assert!(!signal.drive_in(&slot));
+            }
+        }),
+    );
     signal.start().expect("start");
     let worker = Arc::clone(&signal);
     std::thread::spawn(move || {
@@ -99,18 +106,16 @@ fn a_wake_while_the_loop_reads_gets_a_turn_that_reads_again() {
     }));
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
-    signal
-        .register_in(
-            &slot,
-            Box::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .expect("register");
+    signal.register_in(
+        &slot,
+        Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
     signal.start().expect("start");
     // What a background source records for the loop to read, and wakes
     // the owner for.
-    let changes = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let changes = Arc::new(CrossThreadMutex::new(Vec::<u32>::new()));
     changes.lock().push(1);
     signal.wake().expect("wake");
     assert_eq!(posts.load(Ordering::SeqCst), 1);
@@ -154,14 +159,12 @@ fn an_undriven_turn_posts_the_next_one() {
     }));
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
-    signal
-        .register_in(
-            &slot,
-            Box::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .expect("register");
+    signal.register_in(
+        &slot,
+        Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
     signal.start().expect("start");
     signal.wake().expect("wake");
     assert_eq!(posts.load(Ordering::SeqCst), 1);
@@ -187,41 +190,109 @@ fn an_undriven_turn_posts_the_next_one() {
 /// its state, as a message taken from the queue would: a modal loop it opens
 /// (a turn it drives) still runs the owner's work.
 fn work_outside_the_turn_runs_after_it_released_its_state() {
+    thread_local! {
+        static SLOT: OwnerTurnSlot = OwnerTurnSlot::default();
+    }
     let signal = OwnerSignal::new(Arc::new(|| Ok(())));
     signal.start().expect("start");
-    let nested = Arc::new(AtomicUsize::new(0));
-    let (weak, seen) = (Arc::downgrade(&signal), Arc::clone(&nested));
+    let nested = Rc::new(Cell::new(0_usize));
+    let counted = Rc::clone(&nested);
+    let wake = SLOT.with(|slot| {
+        OwnerSignal::owner_wake(&signal, slot, move || {
+            counted.set(counted.get() + 1);
+        })
+    });
+    let weak = Arc::downgrade(&signal);
     signal.run_outside_turn(Arc::new(move || {
         let Some(signal) = weak.upgrade() else {
             return;
         };
-        let counted = Arc::clone(&seen);
-        signal.run_for_window(Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-        }));
+        wake();
         // The modal loop's own turn.
-        let _quit = signal.drive_in(&OwnerTurnSlot::default());
+        SLOT.with(|slot| {
+            let _quit = signal.drive_in(slot);
+        });
     }));
-    assert!(!signal.drive_in(&OwnerTurnSlot::default()));
+    SLOT.with(|slot| {
+        assert!(!signal.drive_in(slot));
+        signal.close_in(slot);
+    });
     assert_eq!(
-        nested.load(Ordering::SeqCst),
+        nested.get(),
         1,
         "a turn nested in the work ran the owner's work"
     );
 }
 
-/// The owner signal's contracts: an orphan dropped while the owner reads its
-/// platform may ask the signal again; a burst coalesces and a re-entrant wake
-/// gets a later turn; a wake that lands while the loop reads gets a turn that
-/// reads again; a begun turn dropped undriven posts the next one.
+/// An unwoken owner-wake handle dropped on another thread retires its
+/// owner-local closure on the owner thread, both when an idle turn is driven
+/// and when the next wake is registered.
+fn an_unwoken_owner_wake_dropped_off_thread_retires_on_the_owner() {
+    struct DropRecorder(Arc<CrossThreadMutex<Option<std::thread::ThreadId>>>);
+    impl Drop for DropRecorder {
+        fn drop(&mut self) {
+            *self.0.lock() = Some(std::thread::current().id());
+        }
+    }
+
+    let slot = OwnerTurnSlot::default();
+    let signal = OwnerSignal::new(Arc::new(|| Ok(())));
+    signal.start().expect("start");
+    let owner_thread = std::thread::current().id();
+
+    let first_drop = Arc::new(CrossThreadMutex::new(None));
+    let guard = DropRecorder(Arc::clone(&first_drop));
+    let wake = OwnerSignal::owner_wake(&signal, &slot, move || {
+        let _ = &guard;
+    });
+    std::thread::spawn(move || drop(wake))
+        .join()
+        .expect("worker");
+    assert!(
+        first_drop.lock().is_none(),
+        "never dropped on the worker thread"
+    );
+    assert!(!signal.drive_in(&slot));
+    assert_eq!(
+        *first_drop.lock(),
+        Some(owner_thread),
+        "retired on the owner thread even with no queued owner work"
+    );
+
+    let second_drop = Arc::new(CrossThreadMutex::new(None));
+    let guard = DropRecorder(Arc::clone(&second_drop));
+    let wake = OwnerSignal::owner_wake(&signal, &slot, move || {
+        let _ = &guard;
+    });
+    std::thread::spawn(move || drop(wake))
+        .join()
+        .expect("worker");
+    assert!(second_drop.lock().is_none());
+    let _replacement = OwnerSignal::owner_wake(&signal, &slot, || {});
+    assert_eq!(
+        *second_drop.lock(),
+        Some(owner_thread),
+        "swept on the owner thread when the next wake registers"
+    );
+    signal.close_in(&slot);
+}
+
+/// The owner signal's contracts: an owner-local wake stays and drops on the
+/// owner thread; a burst coalesces and a re-entrant wake gets a later turn; a
+/// wake that lands while the loop reads gets a turn that reads again; a begun
+/// turn dropped undriven posts the next one.
 #[test]
 fn the_owner_signal_honours_its_contracts() {
     crate::table_test::run_table(
         "owner signal",
         &[
             (
-                "an orphan that asks the signal while the owner reads its platform",
-                an_orphan_dropped_while_the_owner_reads_its_platform_may_ask_the_signal_again,
+                "an owner wake runs and retires on the owner thread",
+                an_owner_wake_runs_on_the_owner_and_retires_there_when_dropped_off_thread,
+            ),
+            (
+                "an unwoken owner wake dropped off thread retires on the owner",
+                an_unwoken_owner_wake_dropped_off_thread_retires_on_the_owner,
             ),
             (
                 "worker burst and reentrant wake",

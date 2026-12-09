@@ -3,19 +3,19 @@
 # counts, not timings.
 
 [dashboard_messages_resize_1000]
-allocated_bytes = 563885493
-allocations = 2667512
+allocated_bytes = 563871093
+allocations = 2667494
 builds_run = 600
 damage_full = 0
-damage_rects = 0
+damage_rects = 1
 elements_mounted = 0
 elements_rebuilt = 600
 elements_unmounted = 0
 frames_produced = 61
 hit_test_nodes_visited = 20723
-instructions = 44907964950
-layers_produced = 121828
-layers_reused = 1052
+instructions = 44907576402
+layers_produced = 122880
+layers_reused = 0
 layout_passes = 61
 layout_roots = 120
 nodes_laid_out = 363061

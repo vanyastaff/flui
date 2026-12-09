@@ -115,6 +115,8 @@ fn paint_matrix() {
         ("paint_fragment_snapshot::a_picture_run_holds_one_render_objects_output", crate::paint_fragment_snapshot::a_picture_run_holds_one_render_objects_output),
         ("paint_fragment_snapshot::repaint_boundary_child_splits_into_rebased_offset_layer", crate::paint_fragment_snapshot::repaint_boundary_child_splits_into_rebased_offset_layer),
         ("dpr_pipeline::paint_root_carries_the_dpr_scale_and_ops_stay_logical", crate::dpr_pipeline::paint_root_carries_the_dpr_scale_and_ops_stay_logical),
+        ("dpr_pipeline::a_replaced_owner_keeps_the_cells_ratio", crate::dpr_pipeline::a_replaced_owner_keeps_the_cells_ratio),
+        ("dpr_pipeline::an_installed_semantics_owner_takes_the_pipelines_ratio", crate::dpr_pipeline::an_installed_semantics_owner_takes_the_pipelines_ratio),
         ("animation_pipeline::animated_opacity_layer_follows_and_zero_alpha_skips", crate::animation_pipeline::animated_opacity_layer_follows_and_zero_alpha_skips),
         ("retained_boundary_layers::a_retained_frame_matches_what_a_full_repaint_produces", crate::retained_boundary_layers::a_retained_frame_matches_what_a_full_repaint_produces),
         ("retained_boundary_layers::an_alpha_change_updates_the_layer_without_repainting_the_subtree", crate::retained_boundary_layers::an_alpha_change_updates_the_layer_without_repainting_the_subtree),
@@ -246,6 +248,22 @@ fn hit_test_matrix() {
         (
             "hit_test_pipeline::padding_child_hits_leaf_first_at_laid_out_offset",
             crate::hit_test_pipeline::padding_child_hits_leaf_first_at_laid_out_offset,
+        ),
+        (
+            "hit_test_pipeline::a_subtree_walk_hits_in_its_roots_local_coordinates",
+            crate::hit_test_pipeline::a_subtree_walk_hits_in_its_roots_local_coordinates,
+        ),
+        (
+            "hit_test_pipeline::a_subtree_walk_from_an_unreached_root_hits_nothing",
+            crate::hit_test_pipeline::a_subtree_walk_from_an_unreached_root_hits_nothing,
+        ),
+        (
+            "hit_test_pipeline::a_subtree_walk_from_under_a_hidden_follower_hits_nothing",
+            crate::hit_test_pipeline::a_subtree_walk_from_under_a_hidden_follower_hits_nothing,
+        ),
+        (
+            "hit_test_pipeline::a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it",
+            crate::hit_test_pipeline::a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it,
         ),
         (
             "hit_test_pipeline::transform_child_hits_through_inverse_matrix",

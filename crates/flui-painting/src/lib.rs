@@ -74,8 +74,8 @@
 // Every `expect` on a shipped path names its invariant.
 #![warn(clippy::expect_used)]
 #![warn(clippy::panic)]
-// No FLUI lock on the text path and no SipHash table (clippy.toml `disallowed-types`).
-#![warn(clippy::disallowed_types)]
+// A result nothing reads is a defect: a query and a builder that returns `Self` are `#[must_use]`.
+#![warn(clippy::must_use_candidate, clippy::return_self_not_must_use)]
 
 mod alignment;
 mod box_fit;
@@ -99,7 +99,7 @@ mod text_layout;
 mod text_painter;
 pub mod typography;
 
-// Paragraph shaping on Parley (ADR-0092): the runtime builds the app's
+// Paragraph shaping on Parley (ADR-0416): the runtime builds the app's
 // `FontCollection`, each ui_runtime owns a `TextContext` over it, and
 // `TextPainter` measures on it and paints the same layout's runs.
 pub mod parley_text;

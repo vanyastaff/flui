@@ -36,7 +36,7 @@
 
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use flui_platform::{ClipboardError, ClipboardRead, capability::Resolver};
 use wayland_client::protocol::wl_registry::WlRegistry;
@@ -50,11 +50,11 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 use web_time::Instant;
 
-use super::{MAX_WRITERS, Shared, TRANSFER_TIMEOUT};
+use super::{MAX_WRITERS, TRANSFER_TIMEOUT, clipboard_of};
 use crate::clipboard::linux::offered::{SelectionText, answer_with, ask, drop_retired};
 use crate::clipboard::text::TextForm;
 use crate::owner::linux::wayland::WaylandState;
-use crate::transfer::linux::wayland::{DeviceOffers, OfferData, pipe};
+use crate::transfer::linux::wayland::{DeviceOffers, OfferData, ToldOffers, pipe};
 
 /// The primary selection's part of the clipboard's state, reached on the
 /// owner thread.
@@ -64,6 +64,8 @@ pub(super) struct Primary {
     manager: Option<(u32, ZwpPrimarySelectionDeviceManagerV1)>,
     queue: Option<QueueHandle<WaylandState>>,
     devices: Vec<PrimaryDevice>,
+    /// What the compositor told of the offers of the devices.
+    told: ToldOffers<ZwpPrimarySelectionOfferV1>,
     /// The application's selection.
     owned: Option<Owned>,
     /// The application's closures the dispatch retired, dropped at the
@@ -174,11 +176,7 @@ impl Primary {
     }
 
     /// Keep a device on each of `seats`; the devices of seats gone.
-    pub(super) fn seats(
-        &mut self,
-        seats: &[WlSeat],
-        shared: &Weak<Shared>,
-    ) -> Vec<PrimaryDeviceGone> {
+    pub(super) fn seats(&mut self, seats: &[WlSeat]) -> Vec<PrimaryDeviceGone> {
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.devices)
             .into_iter()
             .partition(|device| seats.contains(&device.seat));
@@ -188,13 +186,7 @@ impl Primary {
                 if self.devices.iter().any(|device| device.seat == *seat) {
                     continue;
                 }
-                let device = manager.get_device(
-                    seat,
-                    queue,
-                    DeviceData {
-                        shared: Weak::clone(shared),
-                    },
-                );
+                let device = manager.get_device(seat, queue, DeviceData);
                 self.devices.push(PrimaryDevice {
                     seat: seat.clone(),
                     device,
@@ -208,6 +200,7 @@ impl Primary {
     /// Everything to let go of as the loop ends.
     pub(super) fn take(&mut self) -> Released {
         self.released = true;
+        self.told = ToldOffers::default();
         Released {
             devices: std::mem::take(&mut self.devices),
             owned: self.owned.take(),
@@ -255,8 +248,9 @@ impl Released {
 impl super::SeatClipboard {
     pub(super) fn offer_primary(&self, text: SelectionText) {
         // A claim is set only under a serial this window may still use.
-        let last = self.shared.last_input.latest_in_focus();
-        let previous = self.shared.primary.with(|primary| {
+        let last = self.last_input.latest_in_focus();
+        let previous = {
+            let mut primary = self.primary.borrow_mut();
             let source = last.and_then(|input| {
                 let (_, manager) = primary.manager.as_ref()?;
                 let queue = primary.queue.as_ref()?;
@@ -264,12 +258,7 @@ impl super::SeatClipboard {
                     .devices
                     .iter()
                     .find(|device| device.seat == input.seat)?;
-                let source = manager.create_source(
-                    queue,
-                    SourceData {
-                        shared: Arc::downgrade(&self.shared),
-                    },
-                );
+                let source = manager.create_source(queue, SourceData);
                 for form in TextForm::OFFERED {
                     source.offer(form.name().to_owned());
                 }
@@ -277,37 +266,32 @@ impl super::SeatClipboard {
                 Some((input.seat, source))
             });
             primary.owned.replace(Owned { text, source })
-        });
+        };
         // The closure replaced is dropped with nothing held.
-        if let Some(previous) = previous.flatten() {
+        if let Some(previous) = previous {
             drop(previous.release());
         }
     }
 
     pub(super) fn withdraw_primary(&self) {
-        let previous = self.shared.primary.with(|primary| primary.owned.take());
+        let previous = self.primary.borrow_mut().owned.take();
         // Destroying the source unsets the selection it is.
-        if let Some(previous) = previous.flatten() {
+        if let Some(previous) = previous {
             drop(previous.release());
         }
     }
 
     pub(super) fn owns_primary(&self) -> bool {
-        self.shared
-            .primary
-            .with(|primary| primary.owned.is_some())
-            .unwrap_or(false)
+        self.primary.borrow().owned.is_some()
     }
 
     pub(super) fn read_primary(&self, answer: Resolver<ClipboardRead>) {
-        let last_seat = self.shared.last_input.latest().map(|input| input.seat);
-        let read = self
-            .shared
-            .primary
-            .with(|primary| {
-                if primary.released {
-                    return Read::Now(Err(ClipboardError::Gone));
-                }
+        let last_seat = self.last_input.latest().map(|input| input.seat);
+        let read = {
+            let primary = self.primary.borrow();
+            if primary.released {
+                Read::Now(Err(ClipboardError::Gone))
+            } else {
                 let device = primary
                     .devices
                     .iter()
@@ -321,28 +305,25 @@ impl super::SeatClipboard {
                 if let Some(owned) = &primary.owned
                     && owned.holds(device.map(|device| &device.seat))
                 {
-                    return Read::Ask(Rc::clone(&owned.text));
+                    Read::Ask(Rc::clone(&owned.text))
+                } else {
+                    device
+                        .and_then(|device| device.offers.selection())
+                        .and_then(|offer| {
+                            let (form, mime) = super::preferred(primary.told.get(offer)?)?;
+                            Some(Read::Offer(offer.clone(), form, mime))
+                        })
+                        .unwrap_or(Read::Now(Ok(None)))
                 }
-                device
-                    .and_then(|device| device.offers.selection())
-                    .and_then(|offer| {
-                        let (form, mime) = super::preferred(offer.data::<OfferData>()?)?;
-                        Some(Read::Offer(offer.clone(), form, mime))
-                    })
-                    .unwrap_or(Read::Now(Ok(None)))
-            })
-            // Off the owner thread no read can reach the selection.
-            .unwrap_or(Read::Now(Err(ClipboardError::Gone)));
+            }
+        };
         match read {
             // A retired owner has nobody left to answer.
             Read::Now(text) => drop(answer.resolve(text)),
             // Asked with nothing held: the closure may call back in.
             Read::Ask(text) => answer_with(text, answer),
             Read::Offer(offer, form, mime) => {
-                let admitted = self
-                    .shared
-                    .primary
-                    .with(|primary| primary.reads.admit(offer.id(), answer));
+                let admitted = self.primary.borrow_mut().reads.admit(offer.id(), answer);
                 super::read_offer(admitted, form, "flui-wayland-primary", |pipe| {
                     offer.receive(mime, pipe);
                 });
@@ -357,23 +338,17 @@ impl super::SeatClipboard {
         // nothing of the current selection taken yet: a destructor that
         // withdraws the current selection and then panics leaves no snapshot
         // of it for the unwind to drop.
-        let retired = self
-            .shared
-            .primary
-            .with(|primary| std::mem::take(&mut primary.retired))
-            .unwrap_or_default();
+        let retired = std::mem::take(&mut self.primary.borrow_mut().retired);
         drop_retired(retired);
-        let (sends, text) = self
-            .shared
-            .primary
-            .with(|primary| {
-                let sends = std::mem::take(&mut primary.sends);
-                let current = primary.owned.as_ref().and_then(|owned| {
-                    Some((owned.source.as_ref()?.1.clone(), Rc::clone(&owned.text)))
-                });
-                (sends, current)
-            })
-            .unwrap_or_default();
+        let (sends, text) = {
+            let mut primary = self.primary.borrow_mut();
+            let sends = std::mem::take(&mut primary.sends);
+            let current = primary
+                .owned
+                .as_ref()
+                .and_then(|owned| Some((owned.source.as_ref()?.1.clone(), Rc::clone(&owned.text))));
+            (sends, current)
+        };
         if sends.is_empty() {
             return;
         }
@@ -423,14 +398,10 @@ impl super::SeatClipboard {
 // handler.
 
 /// A primary selection device's user data.
-pub(crate) struct DeviceData {
-    shared: Weak<Shared>,
-}
+pub(crate) struct DeviceData;
 
 /// A primary selection source's user data.
-pub(crate) struct SourceData {
-    shared: Weak<Shared>,
-}
+pub(crate) struct SourceData;
 
 impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for WaylandState {
     fn event(
@@ -447,91 +418,97 @@ impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for WaylandState {
 
 impl Dispatch<ZwpPrimarySelectionDeviceV1, DeviceData> for WaylandState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         device: &ZwpPrimarySelectionDeviceV1,
         event: zwp_primary_selection_device_v1::Event,
-        data: &DeviceData,
+        _: &DeviceData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = data.shared.upgrade() else {
+        let Some(clipboard) = clipboard_of(state) else {
             return;
         };
-        let unheld = shared
-            .primary
-            .with(|primary| {
-                use zwp_primary_selection_device_v1::Event;
+        let unheld = {
+            let mut primary = clipboard.primary.borrow_mut();
+            use zwp_primary_selection_device_v1::Event;
 
-                let Some(held) = primary
-                    .devices
-                    .iter_mut()
-                    .find(|held| held.device == *device)
-                else {
-                    // A device let go of holds nothing: the offer its event
-                    // brings goes as it comes.
-                    return match event {
-                        Event::DataOffer { offer } => Some(offer),
-                        Event::Selection { id } => id,
-                        _ => None,
-                    };
-                };
-                let id = match event {
-                    Event::DataOffer { offer } => return held.offers.introduce(offer),
-                    Event::Selection { id } => id,
-                    _ => return None,
-                };
-                let foreign = id.is_some();
-                let replaced = held.offers.select(id);
-                // A selection held in this process with no source is the
-                // selection until another client's arrives; its closure is
-                // dropped at the next turn, outside the dispatch.
-                if foreign
-                    && primary
-                        .owned
-                        .as_ref()
-                        .is_some_and(|owned| owned.source.is_none())
-                    && let Some(owned) = primary.owned.take()
-                {
-                    primary.retired.push(owned.text);
+            if let Some(held) = primary
+                .devices
+                .iter_mut()
+                .find(|held| held.device == *device)
+            {
+                match event {
+                    Event::DataOffer { offer } => held.offers.introduce(offer),
+                    Event::Selection { id } => {
+                        let foreign = id.is_some();
+                        let replaced = held.offers.select(id);
+                        // A selection held in this process with no source is the
+                        // selection until another client's arrives; its closure is
+                        // dropped at the next turn, outside the dispatch.
+                        if foreign
+                            && primary
+                                .owned
+                                .as_ref()
+                                .is_some_and(|owned| owned.source.is_none())
+                            && let Some(owned) = primary.owned.take()
+                        {
+                            primary.retired.push(owned.text);
+                        }
+                        replaced
+                    }
+                    _ => None,
                 }
-                replaced
-            })
-            .flatten();
+            } else {
+                // A device let go of holds nothing: the offer its event
+                // brings goes as it comes.
+                match event {
+                    Event::DataOffer { offer } => Some(offer),
+                    Event::Selection { id } => id,
+                    _ => None,
+                }
+            }
+        };
         if let Some(offer) = unheld {
             offer.destroy();
         }
     }
 
     event_created_child!(WaylandState, ZwpPrimarySelectionDeviceV1, [
-        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, OfferData::new()),
+        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, OfferData),
     ]);
 }
 
 impl Dispatch<ZwpPrimarySelectionOfferV1, OfferData> for WaylandState {
     fn event(
-        _: &mut Self,
-        _: &ZwpPrimarySelectionOfferV1,
+        state: &mut Self,
+        offer: &ZwpPrimarySelectionOfferV1,
         event: zwp_primary_selection_offer_v1::Event,
-        data: &OfferData,
+        _: &OfferData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event {
-            data.offer(mime_type);
+        if let zwp_primary_selection_offer_v1::Event::Offer { mime_type } = event
+            && let Some(clipboard) = clipboard_of(state)
+        {
+            let mut primary = clipboard.primary.borrow_mut();
+            // After the loop's release no read asks an offer.
+            if !primary.released {
+                primary.told.tell(offer, |told| told.offer(mime_type));
+            }
         }
     }
 }
 
 impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         source: &ZwpPrimarySelectionSourceV1,
         event: zwp_primary_selection_source_v1::Event,
-        data: &SourceData,
+        _: &SourceData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = data.shared.upgrade() else {
+        let Some(clipboard) = clipboard_of(state) else {
             if matches!(event, zwp_primary_selection_source_v1::Event::Cancelled) {
                 source.destroy();
             }
@@ -543,20 +520,20 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
                 let Some(form) = TextForm::named(&mime_type) else {
                     return;
                 };
-                shared.primary.with(|primary| {
-                    // Bounded as the writers are: a client asking faster
-                    // than the loop turns is answered with nothing past it.
-                    if primary.sends.len() < MAX_WRITERS {
-                        primary.sends.push(Request {
-                            source: source.clone(),
-                            form,
-                            fd,
-                        });
-                    }
-                });
+                let mut primary = clipboard.primary.borrow_mut();
+                // Bounded as the writers are: a client asking faster
+                // than the loop turns is answered with nothing past it.
+                if primary.sends.len() < MAX_WRITERS {
+                    primary.sends.push(Request {
+                        source: source.clone(),
+                        form,
+                        fd,
+                    });
+                }
             }
             zwp_primary_selection_source_v1::Event::Cancelled => {
-                shared.primary.with(|primary| {
+                {
+                    let mut primary = clipboard.primary.borrow_mut();
                     if primary.owned.as_ref().is_some_and(|owned| {
                         owned
                             .source
@@ -567,7 +544,7 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
                         // Dropped at the next turn, outside the dispatch.
                         primary.retired.push(owned.text);
                     }
-                });
+                }
                 // The source is the protocol's to destroy, once.
                 source.destroy();
             }

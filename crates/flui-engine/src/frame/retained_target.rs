@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::device::domain::{DeviceDomain, PreparedCost, PreparedPermit};
+use crate::device::domain::{DeviceDomain, PreparedCost, PreparedPermit, SubmissionPermits};
 use crate::error::{Error, Result};
 
 #[derive(Default)]
@@ -29,7 +29,7 @@ impl Drop for Slot {
         // Earlier clear/content/copy/blit submissions may still use this image.
         // Only the charge is captured; no Domain/Device ownership cycle.
         self.domain
-            .retire_after_previous_submissions(vec![Arc::clone(&self.permit)]);
+            .retire_after_previous_submissions(smallvec::smallvec![Arc::clone(&self.permit)]);
     }
 }
 
@@ -43,10 +43,13 @@ impl CandidateTarget {
         &self.0.view
     }
 
-    pub(crate) fn submission_permits(&self) -> Vec<Arc<PreparedPermit>> {
-        std::iter::once(Arc::clone(&self.0.permit))
-            .chain(self.1.iter().cloned())
-            .collect()
+    pub(crate) fn submission_permits(&self) -> SubmissionPermits {
+        let mut permits = SubmissionPermits::new();
+        permits.push(Arc::clone(&self.0.permit));
+        if let Some(copy_permit) = &self.1 {
+            permits.push(Arc::clone(copy_permit));
+        }
+        permits
     }
 }
 
@@ -84,8 +87,10 @@ impl RetainedTarget {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
         let candidate = self.begin_encoded(domain, size, format, partial, &mut encoder)?;
         if partial {
-            domain
-                .submit(domain.prepare(vec![encoder.finish()], candidate.submission_permits())?)?;
+            domain.submit(domain.prepare(
+                smallvec::smallvec![encoder.finish()],
+                candidate.submission_permits(),
+            )?)?;
         }
         Ok(candidate)
     }

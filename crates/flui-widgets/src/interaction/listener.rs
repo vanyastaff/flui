@@ -2,10 +2,8 @@
 //! pointer events landing on its child to callbacks, each one carrying both
 //! the listener's own space and the root's (`PointerDispatch`).
 
-use std::{
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    rc::Rc,
-};
+use flui_foundation::panic::FirstPanic;
+use std::rc::Rc;
 
 use flui_foundation::geometry::Axis;
 use flui_interaction::events::ScrollEvent;
@@ -221,32 +219,20 @@ impl PointerTargetHandler for ListenerHandler {
     // The event KIND is the same in both spaces, so the routing match reads
     // the local one and each callback receives the whole pair.
     fn deliver(&self, dispatch: PointerDispatch<'_>) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a pointer callback's panic must not stop the recognizers"
-        )]
-        let raw = catch_unwind(AssertUnwindSafe(|| {
+        // The recognizers see the event even when a raw callback panicked;
+        // the first panic resumes once both ran.
+        let mut first = FirstPanic::new();
+        let _: Option<()> = first.contain(|| {
             if let Some(callbacks) = &self.callbacks {
                 callbacks.deliver(&self.writer, dispatch);
             }
-        }));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a recognizer's panic must not skip the pointer callbacks' result"
-        )]
-        let recognized = catch_unwind(AssertUnwindSafe(|| {
+        });
+        let _: Option<()> = first.contain(|| {
             if self.recognizer_input.admits(dispatch.local) {
                 self.recognizers.dispatch(dispatch);
             }
-        }));
-        match (raw, recognized) {
-            (Err(first), Err(later)) => {
-                flui_foundation::panic::discard_payload(later);
-                resume_unwind(first);
-            }
-            (Err(payload), Ok(())) | (Ok(()), Err(payload)) => resume_unwind(payload),
-            (Ok(()), Ok(())) => {}
-        }
+        });
+        first.resume();
     }
 
     /// Whether a recognizer here would contend for the press, by the gate
@@ -598,7 +584,7 @@ impl Listener {
         let handler = self.owner_handler(ctx)?;
         match ctx.register_pointer_handler(handler) {
             Ok(target) => {
-                self.sync_scroll_contact_feed(ctx, target);
+                self.sync_scroll_contact_feed(ctx, target.clone());
                 Some(target)
             }
             Err(error) => {
@@ -619,7 +605,7 @@ impl Listener {
         let claim = self.on_scroll_claim.clone()?;
         match ctx.register_scroll(move |event| claim(event)) {
             Ok(target) => {
-                self.sync_scroll_axis(ctx, target);
+                self.sync_scroll_axis(ctx, target.clone());
                 Some(target)
             }
             Err(error) => {
@@ -668,7 +654,7 @@ impl Listener {
         match (render_object.claimed_scroll_target(), &self.on_scroll_claim) {
             (Some(target), Some(claim)) => {
                 let claim = claim.clone();
-                if let Err(error) = ctx.replace_scroll(target, move |event| claim(event)) {
+                if let Err(error) = ctx.replace_scroll(target.clone(), move |event| claim(event)) {
                     tracing::warn!(?error, "Listener scroll-claim replacement failed");
                 }
                 self.sync_scroll_axis(ctx, target);
@@ -840,7 +826,7 @@ impl RenderView for Listener {
         match render_object.target() {
             Some(target) => {
                 if let Some(handler) = self.owner_handler(ctx)
-                    && let Err(error) = ctx.replace_pointer_handler(target, handler)
+                    && let Err(error) = ctx.replace_pointer_handler(target.clone(), handler)
                 {
                     tracing::warn!(?error, "Listener handler replacement failed");
                 }

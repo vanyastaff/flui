@@ -24,10 +24,6 @@ use crate::window::linux::x11::support::capabilities;
 use crate::window::state::not_carried_out;
 
 impl PlatformWindow for X11Window {
-    fn take_lost_contents(&self) -> bool {
-        self.lost_contents.replace(false)
-    }
-
     fn id(&self) -> WindowId {
         self.id
     }
@@ -189,16 +185,12 @@ impl PlatformWindow for X11Window {
 
     /// `x11:<XID>`: the server's id names the window to every client while
     /// it exists, so the name needs nothing held.
-    fn portal_parent(
-        &self,
-        answer: flui_platform::capability::Resolver<flui_platform::capability::PortalParent>,
-    ) {
+    fn portal_parent(&self, answer: flui_platform::PortalParentAnswer) {
         let parent = std::num::NonZeroU32::new(self.xid).map_or_else(
-            flui_platform::capability::PortalParent::none,
-            flui_platform::capability::PortalParent::x11,
+            flui_platform::PortalParent::none,
+            flui_platform::PortalParent::x11,
         );
-        // The owner retiring first leaves nothing waiting for the answer.
-        let _ = answer.resolve(parent);
+        answer.answer(parent);
     }
 
     /// The chrome regions a press on a window without decorations is answered
@@ -220,24 +212,24 @@ impl PlatformWindow for X11Window {
         Ok(())
     }
 
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
         self.facets
             .text
             .window_text_input()
             .and_then(WindowTextInput::ime)
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-        Some(Arc::clone(&self.facets.haptics))
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+        Some(Rc::clone(&self.facets.haptics))
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-        Some(Arc::clone(&self.facets.chrome))
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+        Some(Rc::clone(&self.facets.chrome))
     }
 
     /// Its sessions run over XDND on the loop's transfer.
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-        Some(Arc::clone(&self.drag).drag_source(self.window_ref()))
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+        Some(Rc::clone(&self.drag).drag_source(self.window_ref()))
     }
 }
 
@@ -256,8 +248,8 @@ impl HostWindow for X11Window {
 
     /// The window's AT-SPI bridge, which announced the window on the bus as
     /// it opened.
-    fn accessibility(&self) -> Option<Arc<dyn PlatformAccessibility>> {
-        Some(Arc::clone(&self.facets.accessibility) as _)
+    fn accessibility(&self) -> Option<Rc<dyn PlatformAccessibility>> {
+        Some(Rc::clone(&self.facets.accessibility) as _)
     }
 
     fn capture_text_sizing(
@@ -285,7 +277,7 @@ impl host::Window<X11Loop> for X11Window {
 
     fn open(
         owner: &X11Loop,
-        shared: &Arc<X11Windows>,
+        shared: &Rc<X11Windows>,
         options: WindowOptions,
         handler: Rc<dyn WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {

@@ -20,6 +20,8 @@
 )]
 
 use std::collections::{HashMap, VecDeque};
+
+use rustc_hash::FxHashMap;
 use std::hash::Hash;
 
 use crate::error::{HandleKind, ToolError, ToolResult};
@@ -33,7 +35,14 @@ pub const CAPACITY: usize = 20_000;
 /// Maps stable element identities to handles and handles to OS objects.
 #[derive(Debug)]
 pub struct ElementCache<K, T> {
-    by_handle: HashMap<u64, (K, T, u64)>,
+    by_handle: FxHashMap<u64, (K, T, u64)>,
+    /// Keyed by the identity the inspected application's accessibility
+    /// provider gives an element (a UIA runtime id), which the server does not
+    /// choose, so it keeps the seeded hash.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the keys are element identities another application supplies"
+    )]
     by_key: HashMap<K, u64>,
     /// `(handle, touch)` in the order handles were last touched, oldest
     /// first. An entry is current only while its touch matches the handle's;
@@ -55,7 +64,11 @@ impl<K: Eq + Hash + Clone, T> ElementCache<K, T> {
     /// A cache holding at most `capacity` handles.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
-            by_handle: HashMap::new(),
+            by_handle: FxHashMap::default(),
+            #[expect(
+                clippy::disallowed_types,
+                reason = "the keys are element identities another application supplies"
+            )]
             by_key: HashMap::new(),
             order: VecDeque::new(),
             capacity: capacity.max(1),

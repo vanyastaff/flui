@@ -72,6 +72,7 @@ pub struct RevealedOffset {
 
 impl RevealedOffset {
     /// Creates a new `RevealedOffset`.
+    #[must_use]
     pub fn new(offset: f64, rect: Rect) -> Self {
         Self { offset, rect }
     }
@@ -87,6 +88,7 @@ impl RevealedOffset {
     /// * `leading_edge_offset` - The offset that would align the leading edge
     /// * `trailing_edge_offset` - The offset that would align the trailing edge
     /// * `current_offset` - The current scroll offset
+    #[must_use]
     pub fn clamp_offset(
         leading_edge_offset: RevealedOffset,
         trailing_edge_offset: RevealedOffset,

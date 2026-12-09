@@ -3,6 +3,7 @@
 //! system clipboard. It lives beside the table, not in the `clipboard` feature,
 //! because a loop holds it and the owner thread names no feature.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -292,49 +293,21 @@ impl<C: SyncClipboard> NativeClipboard for C {
     }
 }
 
-/// A clipboard a loop holds for its whole life, which a `Send + Sync`
-/// platform keeps in its state; each [`Platform::clipboard`](crate::Platform::clipboard)
-/// hands out an owner-local `Rc` over it.
-pub(crate) trait SharedClipboard: NativeClipboard + Send + Sync {}
-
-impl<C: NativeClipboard + Send + Sync> SharedClipboard for C {}
-
-impl<C: NativeClipboard + ?Sized> NativeClipboard for Arc<C> {
-    fn read_text(&self, answer: Resolver<ClipboardRead>) {
-        (**self).read_text(answer);
-    }
-
-    fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
-        (**self).write(write, answer);
-    }
-
-    fn concealment(&self) -> Concealment {
-        (**self).concealment()
-    }
-
-    fn expiry_clearing(&self) -> ExpiryClearing {
-        (**self).expiry_clearing()
-    }
-
-    fn clear_expired(&self, entry: ExpiredEntry, answer: Resolver<ExpiredClear>) {
-        (**self).clear_expired(entry, answer);
-    }
-
-    fn clear_expired_before_exit(&self, within: Duration) -> ExpiredClear {
-        (**self).clear_expired_before_exit(within)
-    }
-}
-
 /// The in-memory clipboard of the headless host and of a host without a
 /// system clipboard yet: it reads back what the application wrote.
 ///
 /// An expiring write is cleared by its entry while no write replaced it; the
-/// check and the clear are one step under the clipboard's lock, so nothing
+/// check and the clear are one step under one borrow of its state, so nothing
 /// written meanwhile is taken for the entry.
 #[derive(Default)]
 pub struct MemoryClipboard {
-    state: parking_lot::Mutex<MemoryState>,
+    state: RefCell<MemoryState>,
 }
+
+// Owner-local (ADR-0327 §1): its state is borrowed, never locked, so no two
+// threads share it. The headless loop holds it in an `Rc`, which stays on the
+// loop's thread.
+static_assertions::assert_not_impl_any!(MemoryClipboard: Sync);
 
 /// What the in-memory clipboard holds.
 #[derive(Default)]
@@ -368,7 +341,7 @@ impl MemoryClipboard {
     #[cfg(test)]
     pub(crate) fn copy_from_elsewhere(&self, text: impl Into<String>) {
         self.state
-            .lock()
+            .borrow_mut()
             .hold(Some(Arc::<str>::from(Into::<String>::into(text))), None);
     }
 }
@@ -378,24 +351,24 @@ impl std::fmt::Debug for MemoryClipboard {
     // any is safe to show.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MemoryClipboard")
-            .field("has_text", &self.state.lock().text.is_some())
+            .field("has_text", &self.state.borrow().text.is_some())
             .finish()
     }
 }
 
 impl SyncClipboard for MemoryClipboard {
     fn read_now(&self) -> ClipboardRead {
-        // Clone out and release the guard first: the admission may emit a
+        // Clone out and release the borrow first: the admission may emit a
         // `tracing` event, and a subscriber is user code that may re-enter
         // this clipboard.
-        let text: Option<Arc<str>> = self.state.lock().text.clone();
+        let text: Option<Arc<str>> = self.state.borrow().text.clone();
         text.as_ref().map_or(Ok(None), owned_text)
     }
 
     fn write_now(&self, write: ClipboardWrite) -> ClipboardWritten {
         let entry = write.entry();
         let text = Arc::<str>::from(write.into_text());
-        self.state.lock().hold(Some(text), entry);
+        self.state.borrow_mut().hold(Some(text), entry);
         Ok(())
     }
 
@@ -410,10 +383,10 @@ impl SyncClipboard for MemoryClipboard {
     }
 
     fn clear_expired_now(&self, entry: ExpiredEntry) -> ExpiredClear {
-        // The text cleared drops after the guard: it holds no user code, but
+        // The text cleared drops after the borrow: it holds no user code, but
         // a secret is let go of with nothing held either way.
         let cleared = {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let now = state.revision;
             match state.expiring.decide(entry, &now) {
                 ClearDecision::NotHeld => return ExpiredClear::NotHeld,

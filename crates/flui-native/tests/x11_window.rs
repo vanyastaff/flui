@@ -31,7 +31,7 @@ mod native_recording;
 
 #[cfg(target_os = "linux")]
 mod cases {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::cell::{Cell, RefCell};
     use std::process::{Child, Command, Stdio};
     use std::rc::Rc;
@@ -41,6 +41,7 @@ mod cases {
 
     use flui_foundation::geometry::{Size, WindowMetrics};
     use flui_native::testing::app::{AppCall, AppLog, with_log};
+    use flui_native::testing::portal::PortalParentRequest;
     use flui_native::testing::x11::run_for;
     use flui_native::{
         AppHandler, CurrentHost, HostStart, HostWindow, NativeExecutor, Platform as _,
@@ -80,6 +81,10 @@ mod cases {
         ),
         ("the_x11_window_conforms", the_x11_window_conforms),
         (
+            "a_window_names_itself_to_a_portal_by_its_xid",
+            a_window_names_itself_to_a_portal_by_its_xid,
+        ),
+        (
             "a_window_opened_in_a_mode_is_mapped_in_it",
             a_window_opened_in_a_mode_is_mapped_in_it,
         ),
@@ -108,8 +113,8 @@ mod cases {
             a_covered_window_reads_occluded_and_shown,
         ),
         (
-            "an_exposed_window_reports_its_pixels_lost",
-            an_exposed_window_reports_its_pixels_lost,
+            "an_uncovered_window_is_asked_for_a_frame_that_draws_it_again",
+            an_uncovered_window_is_asked_for_a_frame_that_draws_it_again,
         ),
         (
             "a_frame_asked_for_on_another_thread_wakes_the_loop",
@@ -219,7 +224,7 @@ mod cases {
 
     /// The harness's window manager, which a case that kills it starts again
     /// before it ends: the cases after it are managed too.
-    static WINDOW_MANAGER: Mutex<Option<Child>> = Mutex::new(None);
+    static WINDOW_MANAGER: CrossThreadMutex<Option<Child>> = CrossThreadMutex::new(None);
 
     pub(super) fn main() {
         let mut arguments = libtest_mimic::Arguments::from_args();
@@ -959,6 +964,19 @@ mod cases {
         );
     }
 
+    /// A portal names an X11 window `x11:<XID>`, answered at once and holding
+    /// nothing.
+    fn a_window_names_itself_to_a_portal_by_its_xid() {
+        let platform = X11Platform::try_new().expect("the X11 platform");
+        let window = platform
+            .open_window(WindowOptions::default(), RecordingWindowHandler::new())
+            .expect("an X11 window opens");
+        let xid = xid_of(window.as_ref());
+        let mut request = PortalParentRequest::ask(window.as_ref());
+        let parent = request.answer().expect("an X11 window answers at once");
+        assert_eq!(parent.as_str(), format!("x11:{xid:x}"));
+    }
+
     /// A window opened maximized is mapped once `_NET_WM_STATE` holds the
     /// mode, so the window manager maps it maximized and it never shows in
     /// normal mode first.
@@ -1298,40 +1316,101 @@ mod cases {
         run_for(&platform, Duration::from_millis(100)).expect("the loop turns");
     }
 
-    /// The server keeps no pixels of a window: its first map and a cover
-    /// taken off it each expose it, and the window reports the pixels lost
-    /// once, so the renderer's next frame draws the whole window. Fails if an
-    /// `Expose` is not reported or a report is read twice.
-    fn an_exposed_window_reports_its_pixels_lost() {
+    /// What a window shows is lost on a server no compositing manager
+    /// redirects windows for wherever the window is mapped or uncovered: each
+    /// `Expose` asks for a frame whose request says so, so the handler draws
+    /// the window again though nothing in it changed. A window revealed after
+    /// its first frame takes one at its map, since that frame was drawn into a
+    /// window the server did not show. A frame asked for otherwise says nothing
+    /// was lost.
+    fn an_uncovered_window_is_asked_for_a_frame_that_draws_it_again() {
         let platform = X11Platform::try_new().expect("the X11 platform");
         let server = RustConnection::connect(None)
             .expect("the X server answers")
             .0;
         let handler = RecordingWindowHandler::new();
         let window = platform
-            .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
+            .open_window(
+                WindowOptions::default().reveal(WindowReveal::AfterFirstFrame),
+                Rc::clone(&handler) as _,
+            )
             .expect("an X11 window opens");
-        let settle = |what: &str, done: &dyn Fn() -> bool| {
+        let frames = || -> Vec<flui_platform::FrameRequest> {
+            handler
+                .take_calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    HandlerCall::FrameRequested(request) => Some(request),
+                    _ => None,
+                })
+                .collect()
+        };
+        let settle = |what: &str, done: &mut dyn FnMut() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(10);
             while !done() {
                 assert!(Instant::now() < deadline, "timed out waiting for {what}");
                 run_for(&platform, Duration::from_millis(20)).expect("the loop turns");
             }
         };
-        settle("the first map's exposure", &|| window.take_lost_contents());
-        assert!(!window.take_lost_contents(), "a report is read once");
+        // The first frame, drawn while the window waits to be shown.
+        window.request_redraw();
+        let mut unmapped = Vec::new();
+        settle("the first frame", &mut || {
+            unmapped.extend(frames());
+            !unmapped.is_empty()
+        });
+        assert!(
+            unmapped.iter().all(|request| !request.content_lost),
+            "nothing is lost before the window is shown: {unmapped:?}"
+        );
 
+        window.reveal_after_first_frame();
+        let mut mapped = Vec::new();
+        settle("the frame the map asks for", &mut || {
+            mapped.extend(frames());
+            mapped.iter().any(|request| request.content_lost)
+        });
+        settle("the window shown and uncovered", &mut || {
+            let state = window.state();
+            state.visible && !state.occluded
+        });
+        run_for(&platform, Duration::from_millis(200)).expect("the loop turns");
+        let _shown = frames();
+
+        window.request_redraw();
+        let mut asked = Vec::new();
+        settle("the frame asked for", &mut || {
+            asked.extend(frames());
+            !asked.is_empty()
+        });
+        assert!(
+            asked.iter().all(|request| !request.content_lost),
+            "a frame asked for with nothing uncovered says nothing was lost: {asked:?}"
+        );
+
+        // Over the window's left half: a window covered whole reads occluded.
+        let xid = xid_of(window.as_ref());
+        let size = server
+            .get_geometry(xid)
+            .expect("request")
+            .reply()
+            .expect("the window's size");
         let screen = &server.setup().roots[0];
+        let at = server
+            .translate_coordinates(xid, screen.root, 0, 0)
+            .expect("request")
+            .reply()
+            .expect("where the window is");
         let cover = server.generate_id().expect("an id");
         server
             .create_window(
                 screen.root_depth,
                 cover,
                 screen.root,
-                0,
-                0,
-                screen.width_in_pixels,
-                screen.height_in_pixels,
+                at.dst_x,
+                at.dst_y,
+                size.width / 2,
+                size.height,
                 0,
                 WindowClass::INPUT_OUTPUT,
                 0,
@@ -1341,14 +1420,12 @@ mod cases {
             )
             .expect("request");
         server.map_window(cover).expect("request");
-        server.flush().expect("flush");
-        settle("the window covered", &|| window.state().occluded);
-        // What the cover's map exposed of the window was read with it.
-        let _ = window.take_lost_contents();
         server.destroy_window(cover).expect("request");
         server.flush().expect("flush");
-        settle("the uncovered window's exposure", &|| {
-            window.take_lost_contents()
+        let mut uncovered = Vec::new();
+        settle("the frame the uncovered part asks for", &mut || {
+            uncovered.extend(frames());
+            uncovered.iter().any(|request| request.content_lost)
         });
         window.close_for_cleanup();
         run_for(&platform, Duration::from_millis(100)).expect("the loop turns");
@@ -1411,7 +1488,7 @@ mod cases {
                 const { RefCell::new(None) };
         }
         let platform = Box::new(X11Platform::try_new().expect("the X11 platform"));
-        let heard = Arc::new(parking_lot::Mutex::new(None));
+        let heard = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
         let answer = Arc::clone(&heard);
         let app = with_log(move |log, owner| {
             log.answer_deadline(None);
@@ -1659,15 +1736,13 @@ mod cases {
             // gives the turn fails the assertion below instead of hanging.
             quit_after(owner.proxy(), Duration::from_secs(3));
             let quit = owner.proxy();
-            owner
-                .on_wake(Box::new(move || {
-                    let now = web_time::Instant::now();
-                    seen.borrow_mut().push(now);
-                    if quit_at.get().is_some_and(|due| now >= *due) {
-                        let _ = quit.request_quit();
-                    }
-                }))
-                .expect("the owner takes a wake callback");
+            owner.on_wake(Box::new(move || {
+                let now = web_time::Instant::now();
+                seen.borrow_mut().push(now);
+                if quit_at.get().is_some_and(|due| now >= *due) {
+                    let _ = quit.request_quit();
+                }
+            }));
             Ok(())
         });
         platform

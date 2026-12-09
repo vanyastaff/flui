@@ -1,23 +1,24 @@
 //! Post-frame callbacks run **after** the pipeline, in the same frame.
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{Instant, SchedulerPhase, UpdateScheduler};
-use parking_lot::Mutex;
 
 /// Append-only log of the order things happened in.
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<&'static str>>>);
+struct Log(Rc<RefCell<Vec<&'static str>>>);
 
 impl Log {
     fn push(&self, s: &'static str) {
-        self.0.lock().push(s);
+        self.0.borrow_mut().push(s);
     }
     fn get(&self) -> Vec<&'static str> {
-        self.0.lock().clone()
+        self.0.borrow().clone()
     }
 }
 

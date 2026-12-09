@@ -53,9 +53,6 @@
 // A `_` arm must not absorb a variant added later; see the
 // `wildcard_enum_match_arm` entry in the workspace `Cargo.toml`.
 #![warn(clippy::wildcard_enum_match_arm)]
-// Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
-// by values an application supplies says so at its site.
-#![warn(clippy::disallowed_types)]
 
 // Modules
 mod app;
@@ -121,7 +118,7 @@ pub use app::{
     DecisionRow, HostInput, InputOutcome, InputRecord, InputRow, InputTap, InputTapFactory,
     PreferencesRow, RecordingStart, RecordingWindow, ShownFrame, WindowObservation,
 };
-// The app's font registration door (ADR-0092 §2).
+// The app's font registration door (ADR-0416 §2).
 pub use app::EXIT_CODE_HUNG;
 pub use app::{FontRegistrationError, register_font};
 // Host-injected execution seam: an embedded host provides its

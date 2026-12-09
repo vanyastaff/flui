@@ -77,6 +77,8 @@ mod session_controller;
 ))]
 mod stand_in_renderer;
 mod terminal;
+#[cfg(test)]
+pub(crate) use terminal::RunRaising;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -94,6 +96,12 @@ pub(in crate::app) use installed_host::InstalledHost;
 #[cfg(target_os = "ios")]
 use ios::run_ios;
 pub(crate) use opened::OpenSettings;
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+pub(in crate::app) use secondary_window::SecondaryWindowQueue;
 // The reload loop's restart tests install a loop's agents as a runner does.
 #[cfg(all(
     test,
@@ -184,16 +192,14 @@ pub(crate) fn presentation_window(
 pub(super) fn opened_window(
     opened: flui_native::OpenedWindow,
 ) -> Result<Rc<dyn flui_native::HostWindow>, flui_native::OpenWindowError> {
-    match opened.window() {
-        flui_native::OpenedWindowReach::Open(window) => Ok(window),
-        flui_native::OpenedWindowReach::Closed => Err(flui_native::OpenWindowError::Backend {
+    match host::with_owner_platform(|owner| owner.opened_window(&opened)) {
+        Some(Some(window)) => Ok(window),
+        Some(None) => Err(flui_native::OpenWindowError::Backend {
             message: "the window closed before it was installed".to_owned(),
         }),
-        flui_native::OpenedWindowReach::OtherThread => {
-            Err(flui_native::OpenWindowError::Unavailable {
-                message: "a deferred window is installed on the thread that owns it".to_owned(),
-            })
-        }
+        None => Err(flui_native::OpenWindowError::Unavailable {
+            message: "a deferred window is installed on the thread that owns it".to_owned(),
+        }),
     }
 }
 
@@ -823,7 +829,7 @@ mod tests {
             let _clear_guard = OwnerHostClearGuard::arm();
             let platform = headless_platform();
             let _ = platform.run(crate::app::runner::app_handler(|owner| {
-                install_owner_platform(owner).expect("install owner wake transport");
+                install_owner_platform(owner);
                 panic!("exercise on_ready panic cleanup");
             }));
         }));
@@ -848,7 +854,7 @@ mod tests {
 
     /// A host that records what it was told to focus, from wherever the
     /// headless platform's factory built it.
-    struct FocusLog(std::sync::Arc<parking_lot::Mutex<Vec<bool>>>);
+    struct FocusLog(std::sync::Arc<flui_foundation::sync::CrossThreadMutex<Vec<bool>>>);
 
     impl flui_platform::text::store::TextStoreHost for FocusLog {
         fn focus_store(
@@ -881,16 +887,14 @@ mod tests {
     fn presentation_window_hands_a_pull_window_s_host_to_its_presentation() {
         use std::sync::Arc;
 
-        use flui_native::Platform as _;
-
-        let heard = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let heard = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&heard);
         let platform = flui_native::testing::HeadlessPlatform::new()
             .with_text_store_host(move || std::rc::Rc::new(FocusLog(Arc::clone(&log))));
         let _clear_guard = OwnerHostClearGuard::arm();
         Box::new(platform)
-            .run(crate::app::runner::app_handler(|owner| {
-                install_owner_platform(owner).expect("install owner wake transport");
+            .run_raising(crate::app::runner::app_handler(|owner| {
+                install_owner_platform(owner);
                 let window = with_owner_platform(|owner| {
                     owner.open_routed(flui_platform::WindowOptions::default())
                 })

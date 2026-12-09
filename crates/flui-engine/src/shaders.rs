@@ -372,6 +372,25 @@ pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
 /// Stripped fragment entry suffix appended after a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_SUFFIX: &str = wgsl_source!("include/fragment_folded.wgsl");
 
+/// The `clamp_plus` override of `ADVANCED_BLEND` and the portable coverage
+/// composite for a pipeline that writes `format`: `Plus` clamps its sum to
+/// `1.0` on a unit-range target and keeps a sum above it on a float target
+/// (`Rgba16Float` extended-range output), where alpha alone stays clamped.
+pub(crate) fn clamp_plus_constant(format: wgpu::TextureFormat) -> [(&'static str, f64); 1] {
+    use wgpu::TextureFormat as F;
+    let float_target = matches!(
+        format,
+        F::R16Float
+            | F::Rg16Float
+            | F::Rgba16Float
+            | F::R32Float
+            | F::Rg32Float
+            | F::Rgba32Float
+            | F::Rg11b10Ufloat
+    );
+    [("clamp_plus", if float_target { 0.0 } else { 1.0 })]
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -436,6 +455,150 @@ mod tests {
         }
     }
 
+    /// No implicit-derivative operation (`textureSample`, `textureSampleBias`,
+    /// `dpdx`, `dpdy`, `fwidth`) is evaluated inside a loop, directly or
+    /// through a helper. The validation above runs naga's uniformity analysis,
+    /// which records nothing for a `break` or `continue` taken under a
+    /// per-fragment condition, so a derivative after one inside a loop passes
+    /// naga and fails Tint, the compiler of every browser. A loop samples at an
+    /// explicit level (`textureSampleLevel`, `textureLoad`) instead.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn no_shader_evaluates_implicit_derivatives_inside_a_loop() {
+        use wgpu::naga::{Block, Expression, Function, Handle, Module, SampleLevel, Statement};
+
+        fn expr_uses_implicit_derivatives(expr: &Expression) -> bool {
+            matches!(
+                expr,
+                Expression::Derivative { .. }
+                    | Expression::ImageSample {
+                        level: SampleLevel::Auto | SampleLevel::Bias(_),
+                        ..
+                    }
+            )
+        }
+
+        fn function_uses_implicit_derivatives(
+            module: &Module,
+            handle: Handle<Function>,
+            visiting: &mut Vec<Handle<Function>>,
+        ) -> bool {
+            if visiting.contains(&handle) {
+                return false;
+            }
+            visiting.push(handle);
+            let func = &module.functions[handle];
+            let direct = func
+                .expressions
+                .iter()
+                .any(|(_, expr)| expr_uses_implicit_derivatives(expr));
+            let result = direct || block_calls_derivative_fn(module, &func.body, visiting);
+            visiting.pop();
+            result
+        }
+
+        fn block_calls_derivative_fn(
+            module: &Module,
+            block: &Block,
+            visiting: &mut Vec<Handle<Function>>,
+        ) -> bool {
+            for stmt in block {
+                let hit = match stmt {
+                    Statement::Block(inner) => block_calls_derivative_fn(module, inner, visiting),
+                    Statement::If { accept, reject, .. } => {
+                        block_calls_derivative_fn(module, accept, visiting)
+                            || block_calls_derivative_fn(module, reject, visiting)
+                    }
+                    Statement::Switch { cases, .. } => cases
+                        .iter()
+                        .any(|case| block_calls_derivative_fn(module, &case.body, visiting)),
+                    Statement::Loop {
+                        body, continuing, ..
+                    } => {
+                        block_calls_derivative_fn(module, body, visiting)
+                            || block_calls_derivative_fn(module, continuing, visiting)
+                    }
+                    Statement::Call { function, .. } => {
+                        function_uses_implicit_derivatives(module, *function, visiting)
+                    }
+                    _ => false,
+                };
+                if hit {
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn check_block(
+            shader_name: &str,
+            fn_name: &str,
+            module: &Module,
+            func: &Function,
+            block: &Block,
+            in_loop: bool,
+        ) {
+            for stmt in block {
+                match stmt {
+                    Statement::Block(inner) => {
+                        check_block(shader_name, fn_name, module, func, inner, in_loop);
+                    }
+                    Statement::If { accept, reject, .. } => {
+                        check_block(shader_name, fn_name, module, func, accept, in_loop);
+                        check_block(shader_name, fn_name, module, func, reject, in_loop);
+                    }
+                    Statement::Switch { cases, .. } => {
+                        for case in cases {
+                            check_block(shader_name, fn_name, module, func, &case.body, in_loop);
+                        }
+                    }
+                    Statement::Loop {
+                        body, continuing, ..
+                    } => {
+                        check_block(shader_name, fn_name, module, func, body, true);
+                        check_block(shader_name, fn_name, module, func, continuing, true);
+                    }
+                    Statement::Emit(range) if in_loop => {
+                        for handle in range.clone() {
+                            let expr = &func.expressions[handle];
+                            assert!(
+                                !expr_uses_implicit_derivatives(expr),
+                                "{shader_name} ({fn_name}) evaluates implicit-derivative expression {expr:?} inside a loop"
+                            );
+                        }
+                    }
+                    Statement::Call { function, .. } if in_loop => {
+                        let mut visiting = Vec::new();
+                        assert!(
+                            !function_uses_implicit_derivatives(module, *function, &mut visiting),
+                            "{shader_name} ({fn_name}) calls helper {:?} that evaluates implicit derivatives inside a loop",
+                            module.functions[*function].name
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        for (name, text) in compiled_texts() {
+            let module = wgpu::naga::front::wgsl::parse_str(text).expect("valid WGSL");
+            for (_, func) in module.functions.iter() {
+                let fn_name = func.name.as_deref().unwrap_or("<unnamed>");
+                check_block(&name, fn_name, &module, func, &func.body, false);
+            }
+            for ep in &module.entry_points {
+                check_block(
+                    &name,
+                    &ep.name,
+                    &module,
+                    &ep.function,
+                    &ep.function.body,
+                    false,
+                );
+            }
+        }
+    }
+
     /// The constants above are the only way to a shader file: a Rust source
     /// outside `shaders` that names one includes it with its comments, past
     /// both tests above.
@@ -474,6 +637,44 @@ mod tests {
                     index + 1
                 );
             }
+        }
+    }
+
+    /// `Plus` keeps an extended-range sum on every float target and clamps it
+    /// to `1.0` on every unit-range one.
+    #[test]
+    fn plus_clamps_on_unit_range_targets_and_keeps_float_sums() {
+        use wgpu::TextureFormat as F;
+        let float = [
+            F::R16Float,
+            F::Rg16Float,
+            F::Rgba16Float,
+            F::R32Float,
+            F::Rg32Float,
+            F::Rgba32Float,
+            F::Rg11b10Ufloat,
+        ];
+        let unit = [
+            F::Rgba8Unorm,
+            F::Rgba8UnormSrgb,
+            F::Bgra8Unorm,
+            F::Bgra8UnormSrgb,
+            F::Rgb10a2Unorm,
+            F::Rgba16Unorm,
+        ];
+        for format in float {
+            assert_eq!(
+                super::clamp_plus_constant(format),
+                [("clamp_plus", 0.0)],
+                "{format:?} keeps a Plus sum above 1.0"
+            );
+        }
+        for format in unit {
+            assert_eq!(
+                super::clamp_plus_constant(format),
+                [("clamp_plus", 1.0)],
+                "{format:?} clamps a Plus sum to 1.0"
+            );
         }
     }
 }

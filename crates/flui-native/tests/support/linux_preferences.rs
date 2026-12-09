@@ -3,6 +3,10 @@
 //! `xvfb-run -a cargo run -p flui-native --test linux_preferences` runs it on the native X11
 //! host.
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "zbus's `interface` expansion builds its property maps with std `HashMap`"
+)]
 pub mod linux {
     use flui_native::{Platform, PlatformProxy, X11Platform};
     use flui_platform::{Brightness, MotionPreference};
@@ -170,7 +174,7 @@ pub mod linux {
         scale_read: Arc<tokio::sync::Notify>,
         /// `accent-color`'s red, green and blue; out of range is unset, and
         /// `None` is a backend without the key.
-        accent: parking_lot::Mutex<Option<(f64, f64, f64)>>,
+        accent: flui_foundation::sync::CrossThreadMutex<Option<(f64, f64, f64)>>,
         overlay_scrolling: AtomicBool,
     }
 
@@ -338,7 +342,7 @@ pub mod linux {
             high_contrast: AtomicBool::new(true),
             text_scale: std::sync::atomic::AtomicU64::new(f64::to_bits(initial_scale)),
             scale_read: Arc::clone(&scale_read),
-            accent: parking_lot::Mutex::new(Some(ACCENT)),
+            accent: flui_foundation::sync::CrossThreadMutex::new(Some(ACCENT)),
             overlay_scrolling: AtomicBool::new(true),
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -459,7 +463,7 @@ pub mod linux {
                         high_contrast: AtomicBool::new(true),
                         text_scale: std::sync::atomic::AtomicU64::new(f64::to_bits(1.25)),
                         scale_read: Arc::new(tokio::sync::Notify::new()),
-                        accent: parking_lot::Mutex::new(None),
+                        accent: flui_foundation::sync::CrossThreadMutex::new(None),
                         overlay_scrolling: AtomicBool::new(true),
                     };
                     connection
@@ -509,7 +513,7 @@ pub mod linux {
                         eprintln!("owner observed neither {before:?} nor {after:?}: {current:?}");
                         proxy.request_quit().expect("stop failed observation");
                     }
-                }))?;
+                }));
                 start.send(owner.proxy()).expect("start live change");
                 Ok(())
             }))
@@ -673,7 +677,7 @@ pub mod linux {
                         witness.store(true, Ordering::SeqCst);
                         proxy.request_quit().expect("late backend owner quit");
                     }
-                }))?;
+                }));
                 Ok(())
             }))
             .expect("owner loop");
@@ -747,7 +751,9 @@ pub mod linux {
                 .expect("isolated portal service")
         });
         let (start, begin) = tokio::sync::oneshot::channel::<PlatformProxy>();
-        let counts = Arc::new(parking_lot::Mutex::new(None::<(u32, u32)>));
+        let counts = Arc::new(flui_foundation::sync::CrossThreadMutex::new(
+            None::<(u32, u32)>,
+        ));
         let measured = Arc::clone(&counts);
         let listener = runtime.spawn(async move {
             let Ok(owner) = begin.await else {
@@ -1068,7 +1074,7 @@ pub mod linux {
                                 return;
                             }
                         };
-                    }))?;
+                    }));
                 } else {
                     if late_proxy {
                         late_send

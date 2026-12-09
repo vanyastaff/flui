@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::events::{
-    make_down_event, make_down_event_for_id, make_move_event, make_move_event_for_id, make_up_event,
+    make_down_event, make_down_event_for_id, make_move_event, make_move_event_for_id,
+    make_up_event, make_up_event_for_id,
 };
 
 #[derive(Debug, Default)]
@@ -123,7 +124,7 @@ fn contact_move_uses_down_route_and_fresh_mouse_tracking_route() {
 
         let down_target_id = RenderId::new(1);
         let mut down_result = HitTestResult::new();
-        down_result.add(HitTestEntry::new(down_target_id).pointer_target(pointer_target));
+        down_result.add(HitTestEntry::new(down_target_id).pointer_target(pointer_target.clone()));
         let position = Offset::new(10.0, 10.0);
         binding.handle_pointer_event(
             &from_device(make_down_event(position, PointerKind::Mouse).expect("finite input")),
@@ -132,10 +133,9 @@ fn contact_move_uses_down_route_and_fresh_mouse_tracking_route() {
 
         let mouse_target_id = RenderId::new(2);
         let mut fresh_result = HitTestResult::new();
-        fresh_result.add(
-            HitTestEntry::new(mouse_target_id)
-                .mouse_annotation(MouseTrackerAnnotation::new(mouse_target_id, mouse_target)),
-        );
+        fresh_result.add(HitTestEntry::new(mouse_target_id).mouse_annotation(
+            MouseTrackerAnnotation::new(mouse_target_id, mouse_target.clone()),
+        ));
         let callback_fresh_hit_tests = Rc::clone(&fresh_hit_tests);
         binding.handle_pointer_event(
             &from_device(make_move_event(position, PointerKind::Mouse).expect("finite input")),
@@ -569,7 +569,7 @@ fn per_target_panic_still_delivers_later_targets_and_cleans_up_the_sequence() {
             .expect("register later");
 
         let mut result = HitTestResult::new();
-        result.add(HitTestEntry::new(RenderId::new(1)).pointer_target(panicking));
+        result.add(HitTestEntry::new(RenderId::new(1)).pointer_target(panicking.clone()));
         result.add(HitTestEntry::new(RenderId::new(2)).pointer_target(later));
 
         let down =
@@ -613,7 +613,7 @@ fn target_panic_wins_over_a_later_route_cleanup_panic() {
                 }
             })
             .expect("register target");
-        let result = hit_result(target);
+        let result = hit_result(target.clone());
         let down =
             make_down_event(Offset::new(5.0, 5.0), PointerKind::Mouse).expect("finite input");
         binding.handle_pointer_event(&down, |_| result);
@@ -683,11 +683,13 @@ fn cancel_all_pointer_sequences_finishes_after_the_first_cleanup_panic() {
         let first_down =
             make_down_event_for_id(first_pointer, Offset::new(1.0, 1.0), PointerKind::Touch)
                 .expect("finite input");
-        binding.handle_pointer_event(&first_down, |_| hit_result(first_target));
+        let first_hit = first_target.clone();
+        binding.handle_pointer_event(&first_down, move |_| hit_result(first_hit));
         let later_down =
             make_down_event_for_id(later_pointer, Offset::new(2.0, 2.0), PointerKind::Touch)
                 .expect("finite input");
-        binding.handle_pointer_event(&later_down, |_| hit_result(later_target));
+        let later_hit = later_target.clone();
+        binding.handle_pointer_event(&later_down, move |_| hit_result(later_hit));
 
         let first_token = binding
             .contacts
@@ -761,7 +763,8 @@ fn cancel_all_rejects_reentrant_input_from_route_destructors() {
             .expect("register target");
         let down =
             make_down_event(Offset::new(2.0, 2.0), PointerKind::Touch).expect("finite input");
-        binding.handle_pointer_event(&down, |_| hit_result(target));
+        let down_hit = target.clone();
+        binding.handle_pointer_event(&down, move |_| hit_result(down_hit));
         handle
             .unregister_pointer(target)
             .expect("cached route owns target");
@@ -780,7 +783,7 @@ fn reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
     let binding = GestureBinding::new();
-    let target_slot = Rc::new(Cell::new(None));
+    let target_slot = Rc::new(RefCell::new(None));
     let did_unregister = Rc::new(Cell::new(false));
     let later_deliveries = Rc::new(Cell::new(0));
 
@@ -793,17 +796,17 @@ fn reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup() {
             .register_pointer(move |_| {
                 let _keep_owner_alive = &panic_on_terminal_drop;
                 if !did_unregister_in_target.replace(true) {
+                    let target = slot_for_target
+                        .borrow()
+                        .clone()
+                        .expect("target installed before dispatch");
                     handle_for_target
-                        .unregister_pointer(
-                            slot_for_target
-                                .get()
-                                .expect("target installed before dispatch"),
-                        )
+                        .unregister_pointer(target)
                         .expect("unregister target reentrantly");
                 }
             })
             .expect("register unregistering target");
-        target_slot.set(Some(unregistering_target));
+        *target_slot.borrow_mut() = Some(unregistering_target.clone());
 
         let later_count = Rc::clone(&later_deliveries);
         let later_target = handle
@@ -811,7 +814,7 @@ fn reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup() {
             .expect("register later target");
         let mut result = HitTestResult::new();
         result.add(HitTestEntry::new(RenderId::new(1)).pointer_target(unregistering_target));
-        result.add(HitTestEntry::new(RenderId::new(2)).pointer_target(later_target));
+        result.add(HitTestEntry::new(RenderId::new(2)).pointer_target(later_target.clone()));
         let members = [
             Rc::new(CountingArenaMember::default()),
             Rc::new(CountingArenaMember::default()),
@@ -876,7 +879,7 @@ fn assert_arena_accept_panic_cleanup(entry_point: BindingEntryPoint) {
                 }
             })
             .expect("register hit target");
-        let result = hit_result(target);
+        let result = hit_result(target.clone());
 
         let down =
             make_down_event(Offset::new(5.0, 5.0), PointerKind::Touch).expect("finite input");
@@ -930,4 +933,70 @@ fn an_exhausted_surface_mint_refuses_permanently() {
         Err(SurfaceIdsExhausted),
         "refusal is permanent, never a wrapped reissue"
     );
+}
+
+/// The map of embedded contacts' sequences keeps only the sequence dispatched
+/// last and those of live generations: presses whose contests ended leave at
+/// most the last one, a window press is never mapped, and a withdrawal
+/// forgets the surface's sequences.
+#[test]
+fn the_embedded_sequence_map_is_bounded_by_the_live_contests() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let InputSurface::Embedded(id) = binding.embed_surface().expect("surface") else {
+        panic!("embed_surface mints an embedded surface")
+    };
+    let surface = InputSurface::Embedded(id);
+
+    lane.enter(|| {
+        let arena = binding.arena().clone();
+        let members = [
+            Rc::new(CountingArenaMember::default()),
+            Rc::new(CountingArenaMember::default()),
+        ];
+        let target = handle
+            .register_pointer(move |dispatch| {
+                if let PointerEvent::Down(down) = dispatch.local {
+                    for member in &members {
+                        arena.add(down.pointer.id, member);
+                    }
+                }
+            })
+            .expect("register hit target");
+        let result = hit_result(target);
+        let press = |on: InputSurface, pointer: u64| {
+            let pointer = PointerId::new(NonZeroU64::new(pointer).expect("nonzero"));
+            let down = make_down_event_for_id(pointer, Offset::ZERO, PointerKind::Touch)
+                .expect("finite input");
+            let _ = binding.dispatch_pointer_on(on, &down, |_| result.clone());
+            assert!(!binding.arena().is_empty(), "the Down opened a contest");
+            let up = make_up_event_for_id(pointer, Offset::ZERO, PointerKind::Touch)
+                .expect("finite input");
+            let _ = binding.dispatch_pointer_on(on, &up, |_| result.clone());
+            binding.drain_deferred_arena_resolutions();
+            assert!(binding.arena().is_empty(), "the Up ended the contest");
+        };
+
+        for pointer in 1..=64 {
+            press(InputSurface::Window, pointer);
+        }
+        assert_eq!(
+            binding.arena.embedded_sequences(),
+            0,
+            "a window press is not mapped"
+        );
+
+        for pointer in 1..=64 {
+            press(surface, pointer);
+            assert_eq!(
+                binding.arena.embedded_sequences(),
+                1,
+                "only the last press's sequence is left"
+            );
+        }
+
+        binding.withdraw_surface(id);
+        assert_eq!(binding.arena.embedded_sequences(), 0);
+    });
 }

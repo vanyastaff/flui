@@ -30,7 +30,8 @@ testing = ["flui-platform/testing", "flui-layer/testing"]
 # `UiRuntime::perform_reassemble_entered`). Names no hot-reload crate; `flui-app` always turns it
 # on and applies an installed `DevReloadHook`'s versions with it (ADR-0393 §3).
 hot-reload = []
-# The image cache each UI runtime keeps for `Image::asset` and `Image::network`
+# The image cache each UI runtime keeps for the keyed images (`Image::asset`,
+# `Image::network`, `Image::memory`, `Image::file`)
 # (`flui_assets::ImageCacheCapability`, ADR-0387), registered among the
 # built-ins in every window system and trimmed by the runtime under memory
 # pressure. A host forwards its own `images` feature here, so a headless test
@@ -62,7 +63,7 @@ smallvec = { workspace = true }
 # presentation drives; no backend (ADR-0082).
 flui-platform = { workspace = true }
 # Window sizes and geometry; `FontCollection`/`TextContext`, the text service
-# each UI runtime owns over the app's font collection (ADR-0092 §3).
+# each UI runtime owns over the app's font collection (ADR-0416 §3).
 flui-painting = { workspace = true }
 # The image cache the built-ins register (`images`).
 flui-assets = { workspace = true, optional = true }
@@ -78,7 +79,6 @@ flui-scheduler = { workspace = true }
 flui-animation = { workspace = true }
 # The UI runtime's bounded owner inbox.
 crossbeam-channel = { workspace = true }
-parking_lot = { workspace = true }
 # The hash tables keyed by ids the process mints (`TypeId`, presentation
 # addresses, element references).
 rustc-hash = { workspace = true }

@@ -9,7 +9,7 @@
 //! `flui run`'s server does, `serve.rs`).
 //!
 //! The page holds no inline script and no inline style: it links
-//! [`STYLESHEET`] and loads [`BOOTSTRAP`], both written beside it, so it runs
+//! [`STYLESHEET`] and loads [`BOOTSTRAP`], both in the build's bundle, so it runs
 //! under a Content Security Policy of `script-src 'self'; style-src 'self'`.
 //!
 //! A project that needs its own page names a template (`[web] page` in
@@ -19,6 +19,8 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use crate::build::web_bundle::BundleDir;
 
 /// The path a web build is served from: absolute, starting and ending with
 /// `/` (`/`, `/apps/demo/`), each segment between non-empty, not `.` or
@@ -108,16 +110,17 @@ impl fmt::Display for BaseHref {
     }
 }
 
-/// The directory, relative to the page's base, that `wasm-bindgen` writes
-/// the module into.
+/// The directory, relative to the page's base, that holds the build's
+/// content-addressed bundle (`web_bundle`).
 pub(crate) const PKG_DIR: &str = "pkg";
-/// The module's name: `wasm-bindgen --out-name` writes `<PKG_DIR>/<OUT_NAME>.js`.
+/// The module's name: `wasm-bindgen --out-name` writes `<OUT_NAME>.js` into
+/// the bundle.
 pub(crate) const OUT_NAME: &str = "app";
 /// The web app manifest the page links, relative to its base.
 pub(crate) const MANIFEST: &str = "manifest.json";
-/// The module the page loads, which starts the application.
+/// The module the page loads from the bundle, which starts the application.
 pub(crate) const BOOTSTRAP: &str = "flui.js";
-/// The stylesheet the page links.
+/// The stylesheet the page links from the bundle.
 pub(crate) const STYLESHEET: &str = "flui.css";
 
 /// The CSS named colours (CSS Color Module Level 4, §6.1), sorted.
@@ -397,12 +400,18 @@ impl Placeholder {
     }
 
     /// What the build puts in its place for the application named `title`.
-    fn value(self, title: &str, page: &WebPage) -> String {
+    fn value(self, title: &str, page: &WebPage, bundle: &BundleDir) -> String {
         match self {
             Self::Base => format!(r#"<base href="{}">"#, page.base_href),
             Self::Manifest => format!(r#"<link rel="manifest" href="{MANIFEST}">"#),
-            Self::Stylesheet => format!(r#"<link rel="stylesheet" href="{STYLESHEET}">"#),
-            Self::Module => format!(r#"<script type="module" src="{BOOTSTRAP}"></script>"#),
+            Self::Stylesheet => format!(
+                r#"<link rel="stylesheet" href="{}">"#,
+                bundle.file(STYLESHEET)
+            ),
+            Self::Module => format!(
+                r#"<script type="module" src="{}"></script>"#,
+                bundle.file(BOOTSTRAP)
+            ),
             Self::Title => escape(title),
             Self::Description => escape(page.description.as_deref().unwrap_or_default()),
             Self::ThemeColor => escape(page.theme_color.as_ref().map_or("", ThemeColor::as_str)),
@@ -419,9 +428,23 @@ pub(crate) enum InvalidTemplate {
     NoModule,
 }
 
-/// The page `template` makes for the application named `title`: each
-/// placeholder replaced in one pass, left to right, never inside a value it
-/// put in, so a value that holds a placeholder's text stays text.
+/// Whether `template` can be a page: it has to start the application.
+///
+/// # Errors
+/// [`InvalidTemplate::NoModule`] when the template has no
+/// `{{flui_module}}`.
+pub(crate) fn check_template(template: &str) -> Result<(), InvalidTemplate> {
+    if template.contains(Placeholder::Module.token()) {
+        Ok(())
+    } else {
+        Err(InvalidTemplate::NoModule)
+    }
+}
+
+/// The page `template` makes for the application named `title` whose code is
+/// in `bundle`: each placeholder replaced in one pass, left to right, never
+/// inside a value it put in, so a value that holds a placeholder's text stays
+/// text.
 ///
 /// # Errors
 /// [`InvalidTemplate::NoModule`] when the template has no
@@ -430,10 +453,9 @@ pub(crate) fn render_template(
     template: &str,
     title: &str,
     page: &WebPage,
+    bundle: &BundleDir,
 ) -> Result<String, InvalidTemplate> {
-    if !template.contains(Placeholder::Module.token()) {
-        return Err(InvalidTemplate::NoModule);
-    }
+    check_template(template)?;
     let mut page_text = String::with_capacity(template.len() + 256);
     let mut rest = template;
     while let Some(start) = rest.find("{{flui_") {
@@ -443,7 +465,7 @@ pub(crate) fn render_template(
             .into_iter()
             .find(|placeholder| from.starts_with(placeholder.token()))
         {
-            page_text.push_str(&placeholder.value(title, page));
+            page_text.push_str(&placeholder.value(title, page, bundle));
             rest = &from[placeholder.token().len()..];
         } else {
             // Not a placeholder: kept as written.
@@ -456,10 +478,11 @@ pub(crate) fn render_template(
 }
 
 /// The page of the application named `title`, from `page`'s description,
-/// theme colour and base path: the fixed skeleton's placeholders replaced in
+/// theme colour and base path, whose code is in `bundle`: the fixed
+/// skeleton's placeholders replaced in
 /// one pass ([`render_template`]).
 #[must_use]
-pub(crate) fn render(title: &str, page: &WebPage) -> String {
+pub(crate) fn render(title: &str, page: &WebPage, bundle: &BundleDir) -> String {
     let description = if page.description.is_some() {
         "\n    <meta name=\"description\" content=\"{{flui_description}}\">"
     } else {
@@ -491,15 +514,15 @@ pub(crate) fn render(title: &str, page: &WebPage) -> String {
 </html>
 "#
     );
-    render_template(&skeleton, title, page)
+    render_template(&skeleton, title, page, bundle)
         .expect("BUG: the generated page holds the module's placeholder")
 }
 
-/// The module the page loads: it imports the application's module and
-/// starts it.
+/// The module the page loads: it imports the application's module beside it
+/// in the bundle and starts it.
 #[must_use]
 pub(crate) fn bootstrap() -> String {
-    format!("import init from './{PKG_DIR}/{OUT_NAME}.js';\ninit();\n")
+    format!("import init from './{OUT_NAME}.js';\ninit();\n")
 }
 
 /// The page's stylesheet: no margin and no scrolling, so the host's root
@@ -551,6 +574,10 @@ fn escape(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn bundle() -> BundleDir {
+        BundleDir::fixed("0123456789abcdef")
+    }
+
     fn page(base: &str) -> WebPage {
         WebPage {
             base_href: BaseHref::try_new(base).expect("a base path"),
@@ -560,7 +587,7 @@ mod tests {
 
     #[test]
     fn the_page_matches_its_golden() {
-        insta::assert_snapshot!(render("Demo", &page("/")));
+        insta::assert_snapshot!(render("Demo", &page("/"), &bundle()));
     }
 
     /// The page names its base, covers the display, links the manifest and
@@ -572,7 +599,7 @@ mod tests {
         let mut described = page("/apps/demo/");
         described.description = Some("Cats & \"dogs\"".to_owned());
         described.theme_color = Some(ThemeColor::try_new("#1a73e8").expect("a colour"));
-        let html = render("Tom & \"Jerry\" <3", &described);
+        let html = render("Tom & \"Jerry\" <3", &described, &bundle());
         for (part, what) in [
             (r#"<base href="/apps/demo/">"#, "the base"),
             (
@@ -584,11 +611,11 @@ mod tests {
                 "the manifest",
             ),
             (
-                r#"<link rel="stylesheet" href="flui.css">"#,
+                r#"<link rel="stylesheet" href="pkg/0123456789abcdef/flui.css">"#,
                 "the stylesheet",
             ),
             (
-                r#"<script type="module" src="flui.js"></script>"#,
+                r#"<script type="module" src="pkg/0123456789abcdef/flui.js"></script>"#,
                 "the module",
             ),
             (
@@ -612,7 +639,7 @@ mod tests {
             !html.contains("<script>") && !html.contains("<script type=\"module\">"),
             "no inline script"
         );
-        assert!(bootstrap().contains("import init from './pkg/app.js';"));
+        assert!(bootstrap().contains("import init from './app.js';"));
         assert!(stylesheet().contains("overscroll-behavior: none"));
     }
 
@@ -625,16 +652,16 @@ mod tests {
         let mut described = page("/x/");
         described.description = Some("A <b>".to_owned());
         described.theme_color = Some(ThemeColor::try_new("teal").expect("a colour"));
-        let html = render_template(template, "T&T", &described).expect("a template");
+        let html = render_template(template, "T&T", &described, &bundle()).expect("a template");
         assert_eq!(
             html,
             "<head><base href=\"/x/\"><link rel=\"manifest\" href=\"manifest.json\">\
-             <link rel=\"stylesheet\" href=\"flui.css\"><title>T&amp;T</title>{{flui_other}}</head>\
+             <link rel=\"stylesheet\" href=\"pkg/0123456789abcdef/flui.css\"><title>T&amp;T</title>{{flui_other}}</head>\
              <body data-d=\"A &lt;b&gt;\" data-t=\"teal\">\
-             <script type=\"module\" src=\"flui.js\"></script></body>"
+             <script type=\"module\" src=\"pkg/0123456789abcdef/flui.js\"></script></body>"
         );
         assert_eq!(
-            render_template("<body></body>", "T", &described),
+            render_template("<body></body>", "T", &described, &bundle()),
             Err(InvalidTemplate::NoModule)
         );
     }
@@ -647,7 +674,7 @@ mod tests {
             let token = placeholder.token();
             let mut described = page("/");
             described.description = Some(token.to_owned());
-            let html = render(token, &described);
+            let html = render(token, &described, &bundle());
             assert_eq!(
                 html.matches("<script").count(),
                 1,

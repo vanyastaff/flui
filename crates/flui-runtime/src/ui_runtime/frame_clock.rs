@@ -145,12 +145,7 @@ impl UiRuntime {
     }
 
     pub(super) fn request_redraw_for(&self, presentation: &PresentationState) {
-        // A presentation that cannot be seen asks for no frame: its mark waits for it to be seen
-        // (`set_presentation_hidden`) or for the frame it owes a kept surface (ADR-0357).
-        if !presentation.clock().is_hidden() {
-            self.needs_redraw.store(true, Ordering::Relaxed);
-        }
-        presentation.mark_redraw_pending();
+        self.mark_redraw_for(presentation);
         // The flags alone are inert while the event loop is parked: nothing
         // converts them into a frame until SOMETHING pokes the platform: an
         // input-driven redraw request (a drag's scroll write) would leave the
@@ -163,6 +158,30 @@ impl UiRuntime {
         // durable and the next ingress or completed command-drain boundary
         // retries the unacknowledged wake generation.
         self.sender_prototype.wake_owner();
+    }
+
+    /// The flags of [`Self::request_redraw_for`] without its wake: the runner's frame gate reads
+    /// the redraw flag, and the presentation's segment runs.
+    fn mark_redraw_for(&self, presentation: &PresentationState) {
+        // A presentation that cannot be seen asks for no frame: its mark waits for it to be seen
+        // (`set_presentation_hidden`) or for the frame it owes a kept surface (ADR-0357).
+        if !presentation.clock().is_hidden() {
+            self.needs_redraw.store(true, Ordering::Relaxed);
+        }
+        presentation.mark_redraw_pending();
+    }
+
+    /// The frame a platform asks for after it discarded what `presentation`'s window showed
+    /// ([`FrameRequest::content_lost`](flui_platform::FrameRequest::content_lost)) draws the
+    /// whole window, though nothing in the tree changed: the presentation owes its window the
+    /// held scene with full damage (`PresentationState::lose_content`), which a frame that paints
+    /// nothing publishes, and the frame's gate opens. Nothing is painted or recorded again: the
+    /// raster side replays the retained scene over the whole surface. It asks for no wake, since
+    /// the platform's request is the frame. A presentation that cannot be seen asks for no frame,
+    /// as a redraw does not; the debt waits for its first frame seen.
+    pub(super) fn redraw_lost_content(&self, presentation: &PresentationState) {
+        presentation.lose_content();
+        self.mark_redraw_for(presentation);
     }
 
     /// A frame the development agent asks of `presentation` for itself: a held act's next
@@ -328,11 +347,10 @@ impl UiRuntime {
 
     /// `Self::mark_needs_full_repaint_for`, addressed to
     /// `self.presentations.primary()`. Its callers are `flui-app`'s raster host
-    /// (every native window), its desktop frame driver when the system discarded
-    /// a window's pixels (an X11 exposure) and the web runner's device
-    /// recovery. They run BEFORE `render_frame`, driven by the raster side's
-    /// state, with no per-pump `producer` of their own to resolve which
-    /// presentation owns the lost device or pixels.
+    /// (every native window) and the web runner's device recovery. They run
+    /// BEFORE `render_frame`, driven by the raster executor's device health,
+    /// with no per-pump `producer` of their own to resolve which presentation
+    /// owns the lost device.
     ///
     /// The primary is the right address because a UI runtime has content in its
     /// primary presentation only: `flui-app` admits content in a secondary
@@ -561,10 +579,14 @@ impl UiRuntime {
         self.presentations.primary().haptics().handle()
     }
 
-    /// The native resize batch updates render scale before publishing size,
-    /// scale and appearance together. Keep this partial operation internal so
+    /// Store presentation `id`'s device pixel ratio in its pipeline owner,
+    /// whose store its pipeline cell and its animation registry read
+    /// (ADR-0415 §3), and re-project its input regions. The native resize
+    /// batch calls it in the step that resizes the surface, before publishing
+    /// size, scale and appearance together, so a resize that panics leaves the
+    /// old ratio. `false` when no such presentation is hosted. Internal so
     /// external hosts cannot leave the inherited ratio behind the renderer.
-    pub(crate) fn set_pipeline_device_pixel_ratio_for(
+    pub(crate) fn set_presentation_device_pixel_ratio(
         &self,
         id: PresentationId,
         device_pixel_ratio: flui_foundation::geometry::DevicePixelRatio,
@@ -572,10 +594,7 @@ impl UiRuntime {
         let Some(presentation) = self.presentations.get(id) else {
             return false;
         };
-        presentation
-            .renderer()
-            .root_pipeline_owner()
-            .with_mut(|owner| owner.set_device_pixel_ratio(device_pixel_ratio));
+        presentation.set_device_pixel_ratio(device_pixel_ratio);
         // The logical regions are unchanged, but their device pixels are not; a scale
         // change need not composite a frame, so the backend re-projects them now
         // (ADR-0217 §5).
@@ -601,10 +620,11 @@ impl UiRuntime {
     }
 
     /// Whether a presentation's tree waits for a frame: a pending build, a
-    /// dirty render node, a completion the next frame takes, or a texture
+    /// dirty render node, a completion the next frame takes, a texture
     /// update the held version owes a publication for (ADR-0304 §8), which a
     /// frame fed while the previous one rendered leaves after the redraw mark
-    /// was cleared. A presentation waiting out a dropped frame's backoff, one
+    /// was cleared, or a window that lost what it showed and was given no
+    /// frame since. A presentation waiting out a dropped frame's backoff, one
     /// whose sink holds as many frames as it may, one whose device rebuild
     /// was given up and one that cannot be seen have none: the backoff's
     /// deadline is [due work](Self::has_pending_due_work), the frame an unseen
@@ -621,7 +641,8 @@ impl UiRuntime {
                 && !presentation.device_abandoned()
                 && (presentation.has_pending_work_snapshot()
                     || presentation.has_eligible_completion()
-                    || presentation.owes_texture_frame())
+                    || presentation.owes_texture_frame()
+                    || presentation.owes_lost_content())
         })
     }
 

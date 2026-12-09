@@ -11,8 +11,8 @@ Citations below name symbols, not line numbers.
 
 | Layer | FLUI | Notes |
 |---|---|---|
-| `Layer` and its container behaviour | [`src/layer/mod.rs`](src/layer/mod.rs) `enum Layer` | Closed enum, 15 variants; no `Box<dyn Layer>` (decision 1). |
-| `PictureLayer` | [`src/layer/picture.rs`](src/layer/picture.rs) | `Arc<DisplayList>`; the leaf the paint walk emits. |
+| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 15 variants; no `Box<dyn Layer>` (decision 1). |
+| `PictureLayer` | [`src/layer/picture.rs`](src/layer/picture.rs) | `Arc<DisplayList>`; the leaf of hand-authored `LayerTree` scenes (`SceneBuilder`, `Scene::new`, hot-reload scene plugins, and `testing` oracles; production paint writes `Chunk`s into `BoundaryContent`). |
 | `Effect` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
 | `OffsetLayer` (and the `offset` field on `ImageFilterLayer`, `TransformLayer`, `OpacityLayer`) | `offset.rs`, and an `offset` field on `image_filter.rs`, `opacity.rs`, `leader.rs` | Translation is a per-variant field; the shared query is `Layer::local_translation` (decision 3). |
 | `ClipRectLayer`, `ClipRRectLayer`, `ClipSuperellipseLayer`, `ClipPathLayer` | `clip_rect.rs`, `clip_rrect.rs`, `clip_superellipse.rs`, `clip_path.rs` | `Clip::None` is accepted by all four and lowered as "no clip" by the engine. |
@@ -20,7 +20,7 @@ Citations below name symbols, not line numbers.
 | `LayerLink`, `LeaderLayer`, `FollowerLayer`, `LeaderClip` | [`src/link.rs`](src/link.rs) `LayerLink`; `SceneVersion::follower_transform` resolves a follower (`src/scene/geometry.rs`), and `resolve_follower_transform` over a hand-built tree (`src/tree/follower.rs`, feature `testing`) is its oracle; `leader.rs`; `follower.rs` | The leader index lives on the tree, not on the link (decision 2); the anchor math lives on the follower layer (decision 4). |
 | `AnnotatedRegionLayer` | `annotated_region.rs` | Carries an `AnnotationValue`; written by `RenderAnnotatedRegion`, read by `SceneVersion::find_annotation`, whose oracle over a hand-built tree is `LayerTree::find_annotations` (`src/tree/annotations.rs`, feature `testing`); see [Producers](#producers). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
-| `Scene` | [`src/scene/mod.rs`](src/scene/mod.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
+| `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
 | Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
 | Retained layers across frames | the retained scene (decision 9) | A clean repaint boundary keeps its `BoundaryContent` in the next version and costs no operation; the engine walks the version in place and skips each boundary and each chunk a partial frame's damage cannot reach (`SceneVersion::subtree_cull`). Cross-frame damage is the footprint of the patch (decision 9), not a comparison of frames. |
 | Composition callbacks | none | They would fire after a scene-add step this architecture does not have. |
@@ -147,25 +147,25 @@ ADR-0304 §5), merged as `Region::insert` merges, and the engine redraws it rect
 presentation that knows when a frame was composited, samples its numbers from the frame clock,
 records the readout through the UI runtime's `TextContext` and publishes it as one chunk under a
 clip at a scene node of its own (`performance_overlay_matrix`), so the engine replays shaped labels
-and shapes nothing (ADR-0092).
+and shapes nothing (ADR-0416 §4).
 
 ### 8. The stamp differ is the damage oracle — [ADR-0304 §4](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
 
-Production damage is the footprint of a scene patch (decision 9). `LayerDiffer`, `BoundaryStamp`
-and `ContentToken` stay behind the `testing` feature as the independent answer the footprint is
-checked against: a frame's damage must cover what the differ finds between two layer trees. A
-stamped layer carries a `BoundaryStamp`: a `RenderId`, which pairs the layer with the previous
-tree's (every tree's `LayerId`s are fresh), and a `ContentToken`, kept while the content is the
-same and minted otherwise. `LayerDiffer::diff` walks the
-frozen tree once with an explicit stack, recording per stamp its token, its placement (the
+Production damage is the footprint of a scene patch (decision 9). `LayerDiffer`, `StampedTree`,
+`BoundaryStamp` and `ContentToken` stay behind the `testing` feature as the independent answer the
+footprint is checked against: a frame's damage must cover what the differ finds between two stamped
+trees. A stamped node in `StampedTree` carries a `BoundaryStamp` in the side table: a `RenderId`,
+which pairs the layer with the previous tree's (every tree's `LayerId`s are fresh), and a
+`ContentToken`, kept while the content is the same and minted otherwise. `LayerDiffer::diff` walks
+the frozen tree once with an explicit stack, recording per stamp its token, its placement (the
 accumulated transform and the effect layers above it, compared with `Layer::same_effect`) and its
 own region in surface pixels (its subtree minus nested boundaries' subtrees, from each picture's
 `DisplayList::damage_extent` and each shader mask's whole bounds, mapped with its isotropic shadow spread scaled by the transform's
 largest stretch, and clipped; content under an image filter or a perspective transform takes the
 clip). A changed token or placement damages the old and new regions, as does a kept boundary whose
 paint order changed relative to the other kept ones (those outside a longest increasing run of
-their previous order), an added or removed boundary its one region; textures (a texture layer, or a picture's texture draws through
-`DisplayList::volatile_extent`), platform views, canvases, overlays and anything under a follower
+their previous order), an added or removed boundary its one region; external texture draws (through
+`DisplayList::volatile_extent`) and anything under a follower
 are damaged every frame; a shader mask or backdrop filter's bounds are not clipped by the clips
 above it (the engine composites the offscreen unscissored), and an opacity layer whose blend
 changes pixels under a transparent source damages the whole surface. The damage then closes

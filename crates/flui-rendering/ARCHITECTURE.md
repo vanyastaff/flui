@@ -15,8 +15,8 @@ residency; offsets expose no unused implicit-scrolling policy flag
 
 | Area | FLUI module | Notes |
 |---|---|---|
-| Render object storage and state | [`src/storage/entry.rs`](src/storage/entry.rs), [`src/storage/state/mod.rs`](src/storage/state/mod.rs), [`src/storage/flags.rs`](src/storage/flags.rs), [`src/traits/render_object.rs`](src/traits/render_object.rs) | The render-object base is split: trait surface in `traits/render_object.rs`, owned storage in `storage/entry.rs`, mutable per-frame state in `storage/state.rs`, atomic flags in `storage/flags.rs`. Parent linkage is in [`src/storage/links.rs`](src/storage/links.rs). |
-| Pipeline | [`src/pipeline/owner/mod.rs`](src/pipeline/owner/mod.rs) | `PipelineOwner` holds the root node and dirty lists. Single-threaded phase serialisation: `run_layout` / `run_compositing` / `run_paint` / `run_semantics`, each a method of the matching `FramePass<Phase>` only, a pass that borrows the owner for one phase (ADR-0399). `PipelineOwner::is_laying_out` / `is_painting` are a debug-build cross-check; the type system is the load-bearing enforcement. |
+| Render object storage and state | [`src/storage/entry.rs`](src/storage/entry.rs), [`src/storage/state.rs`](src/storage/state.rs), [`src/storage/flags.rs`](src/storage/flags.rs), [`src/traits/render_object.rs`](src/traits/render_object.rs) | The render-object base is split: trait surface in `traits/render_object.rs`, owned storage in `storage/entry.rs`, mutable per-frame state in `storage/state.rs`, `Cell<RenderFlags>` flags in `storage/flags.rs`. Parent linkage is in [`src/storage/links.rs`](src/storage/links.rs). |
+| Pipeline | [`src/pipeline/owner.rs`](src/pipeline/owner.rs) | `PipelineOwner` holds the root node and dirty lists. Single-threaded phase serialisation: `run_layout` / `run_compositing` / `run_paint` / `run_semantics`, each a method of the matching `FramePass<Phase>` only, a pass that borrows the owner for one phase (ADR-0399). `PipelineOwner::is_laying_out` / `is_painting` are a debug-build cross-check; the type system is the load-bearing enforcement. |
 | Box protocol | [`src/protocol/box_protocol.rs`](src/protocol/box_protocol.rs), [`src/parent_data/box_parent_data.rs`](src/parent_data/box_parent_data.rs) | `BoxConstraints`, `BoxParentData`, `Size`-based geometry. |
 | Sliver protocol | [`src/protocol/sliver_protocol.rs`](src/protocol/sliver_protocol.rs), [`src/parent_data/sliver_parent_data.rs`](src/parent_data/sliver_parent_data.rs) | Sliver protocol for scrollable layout. |
 | Child storage | [`src/storage/links.rs`](src/storage/links.rs) | Single-child + variable-children storage; the parent stores `Vec<RenderId>`. |
@@ -170,6 +170,20 @@ render nodes. Document editing remains independent. The runtime's public
 `parked_text_preparation_does_not_publish_partial_ime_geometry` exercises a real
 focused editable, later sibling failure, deferred edit and replacement layout
 ([ADR-0183](../../docs/adr/ADR-0183-explicit-numeric-text-sizing.md)).
+
+### A presentation's ratio has one store
+
+`PipelineOwner`, its `PipelineCell` and the presentation's vsync driver share one
+`Rc<Cell<DevicePixelRatio>>`. `PipelineCell::device_pixel_ratio` reads it without
+borrowing the owner, so a reader inside a frame sees the presentation's ratio;
+`PipelineOwner::set_device_pixel_ratio` writes it and republishes semantics, and
+the runtime hands the store to the driver through the doc-hidden
+`PipelineCell::shared_device_pixel_ratio`, so a spring resting on a length reads
+every write. An owner replaced through `PipelineCell::with_mut` takes the cell's
+store at its current value, as it takes the cell's leader watches.
+`a_replaced_owner_keeps_the_cells_ratio` holds the cell, the replacement, its
+semantics and the shared store together
+([ADR-0415](../../docs/adr/ADR-0415-motion-rests-within-half-a-device-pixel.md)).
 
 ### Scroll notification failure cannot starve render invalidation
 
@@ -875,14 +889,13 @@ this.
 
 | Producer | Why not now | Trigger | Shape when reopened |
 |---|---|---|---|
-| `RenderBackdropFilter` filter/blend (`enabled` → `PAINT`) | no widget → no caller | the `BackdropFilter` widget (driver: a `FlexibleSpaceBar` blur) | `backdrop_filter:` field at a fixed position (alpha does not commute — position decided at the field) |
+| `RenderBackdropFilter` filter/blend (`enabled` -> `PAINT`) | `BackdropFilter` pushes its layer through `with_backdrop_filter` on repaint | animated backdrop-filter property updates without boundary re-record | `backdrop_filter:` field at a fixed position (alpha does not commute, position decided at the field) |
 | `RenderShaderMask` | no widget; its shader is lane-resolved like a path clipper | the `ShaderMask` widget | `shader_mask:` field with a walk-resolved target, as `PathTarget` |
 | `ImageFiltered` | no render object | its port (driver: a stretching overscroll indicator) | a field; `enabled` → `PAINT` |
 | `RenderPhysicalModel`/`RenderPhysicalShape` | shadow + fill are display-list content, and a descriptor clip wraps own draws | `Material` implicit elevation/shape animation (`_MaterialInterior`) | seal a drawing scope-owner's own draw runs into a picture of their own and re-record only that picture on a property change; measure the layered shape first; needs an ADR |
 | `RenderFlow` per-child transforms | variable fragment | an animated `Flow` delegate in the catalog | re-record the flow's own fragment (a per-node picture re-record, not a layer patch); the `paint_effects` clip stays the prefix outside it |
 | `RenderFittedBox` | NOT nesting (the fixed order is exactly its clip-outside-transform) but its translation fast path (`paint_child_at`, a `Some ↔ None` transform transition) and its overflow-gated layout-derived clip | a per-frame fit animation in the catalog | a per-node fragment re-record for the child offset; the overflow clip stays structural |
-| Overflow-gated clips (the `OverflowClip` keepers [flui-objects lists](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits), whose clip is the record's answer and `clip_behavior`, and the box viewports, on `has_visual_overflow && clip_behavior != Clip::None`; rect = own size — enumerate with the `rg` command in trade-off 1 above) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
-| `ClipSuperellipse` | no render object, widget, or variant (its layer debug-asserts against `Clip::None`, unlike rect/rrect/path, which only skip the push) | its port | a `PaintClip` variant; note the per-layer `Clip::None` difference |
+| Overflow-gated clips (the `OverflowClip` keepers [flui-objects lists](../flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits), whose clip is the record's answer and `clip_behavior`, and the box viewports, on `has_visual_overflow && clip_behavior != Clip::None`; rect = own size) | no patchable property | none; re-check the enumeration when one gains a property | n/a |
 | `blend` on `PaintOpacity` | zero producers | the first advanced-blend producer | additive field on the `#[non_exhaustive]` struct |
 
 The market survey behind this shape (`AGENTS.md`, "Design stance": other frameworks are a checklist of edge cases) covered
@@ -1268,7 +1281,7 @@ differently by hand.
 
 **Rule:** the frame path is synchronous: no lock on per-node render state touched in `perform_layout` / `paint` (`AGENTS.md`, "Design stance"), so no `RwLock<Box<dyn RenderObject<P>>>`.
 
-**Choice:** `RenderEntry<P>::render_object` is a plain `Box<dyn RenderObject<P>>` (see [`src/storage/entry.rs`](src/storage/entry.rs)). Mutable access goes through `&mut self`, which only the owner obtains, from the `RenderTree` it holds; code outside the crate edits a node through the owner's operations (`PipelineOwner::update_render_object`, `update_parent_data`), which apply the impact the edit reports. Re-entrant access from a parent to a child during layout goes through the `SubtreeArena` disjoint-borrow substrate (the underlying `unsafe` is local and disjoint-keys-invariant, see [Thread safety](#thread-safety)). Debug-build re-entrancy checks live in `PipelineOwner::is_laying_out` / `is_painting` (see [`src/pipeline/owner/mod.rs`](src/pipeline/owner/mod.rs)).
+**Choice:** `RenderEntry<P>::render_object` is a plain `Box<dyn RenderObject<P>>` (see [`src/storage/entry.rs`](src/storage/entry.rs)). Mutable access goes through `&mut self`, which only the owner obtains, from the `RenderTree` it holds; code outside the crate edits a node through the owner's operations (`PipelineOwner::update_render_object`, `update_parent_data`), which apply the impact the edit reports. Re-entrant access from a parent to a child during layout goes through the `SubtreeArena` disjoint-borrow substrate (the underlying `unsafe` is local and disjoint-keys-invariant, see [Thread safety](#thread-safety)). Debug-build re-entrancy checks live in `PipelineOwner::is_laying_out` / `is_painting` (see [`src/pipeline/owner.rs`](src/pipeline/owner.rs)).
 
 **Alternatives considered:**
 - `OnceCell<Box<dyn>>` — rejected. `OnceCell::get()` returns `&T`; the trait still has `&mut self` methods that need mutation, so the lock would have to come back under another name.
@@ -1445,7 +1458,7 @@ the glyphs. The walk keeps its own stack.
 The structural shape of individual components in this crate is designed for Rust and informed by several Rust-side references:
 
 - `slab::Slab` storage pattern with `+1/-1` ID offset — internal precedent in [`src/storage/tree.rs`](src/storage/tree.rs); the offset rationale lives in [`docs/architecture.md`](../../docs/architecture.md).
-- Dirty and boundary flags in a `RenderFlagsCell` (`Cell<RenderFlags>`) and the offset in an `OffsetCell` (`Cell<Offset>`, two `f64` components; the tree is `!Send + !Sync`); geometry and constraints in the protocol's `LayoutRecord`, mutated via `&mut RenderState`: inline for a box, behind one allocation made on first write for a sliver, so a render-slab slot is sized by the box entry, pinned by `render_node_slot_stays_within_its_budget`) — documented in [`src/storage/state/mod.rs`](src/storage/state/mod.rs) module docstring.
+- Dirty and boundary flags in a `RenderFlagsCell` (`Cell<RenderFlags>`) and the offset in an `OffsetCell` (`Cell<Offset>`, two `f64` components; the tree is `!Send + !Sync`); geometry and constraints in the protocol's `LayoutRecord`, mutated via `&mut RenderState`: inline for a box, behind one allocation made on first write for a sliver, so a render-slab slot is sized by the box entry, pinned by `render_node_slot_stays_within_its_budget`), documented in the module documentation of [`src/storage/state.rs`](src/storage/state.rs).
 - Reference codebases (GPUI, Iced, Makepad, Vello, Skia) are cited where the structural pattern fits Rust idioms better than the alternative.
 
 ---
@@ -1603,10 +1616,9 @@ Semantics geometry ignores the area.
 
 **Known limits.** Distance is measured to the candidate's bounding rect in its own local
 space: it is not comparable across differently scaled subtrees, and it ignores a child's
-shape (a circle is measured to its box). The pointer kind is not known at hit-test time,
-so `min_target` is the scope's single profile, not per kind. A `HitSlop` reads its
-default `min_target` from the scope's provider on every hit test, so a live host update
-applies with no rebuild. Covered by the `hit_slop::` rows of the widgets'
+shape (a circle is measured to its box). A `HitSlop` reads its
+default `min_target` from the scope's provider on every hit test for the asking pointer kind,
+so a live host update applies with no rebuild. Covered by the `hit_slop::` rows of the widgets'
 `pointer_and_gesture_recognition` table and `harness_hit_slop_extends_the_child_hit_area`.
 
 ### Input regions follow what paint draws, mapped once per reporter
@@ -1691,7 +1703,7 @@ has no numeric getter or equality relation and uses no new identity registry.
 
 **Rule.** A `PipelineOwner` holds the UI runtime's `TextContextHandle`
 (`Rc<RefCell<flui_painting::TextContext>>`), a constructor argument: `PipelineOwner::new` and
-`new_with_capacity` take it, and there is no `Default` (ADR-0092 §10 step 3). A pipeline with no
+`new_with_capacity` take it, and there is no `Default` (ADR-0416 §3). A pipeline with no
 UI runtime behind it (a hot-reload plugin image, a test) passes `TextContextHandle::standalone`, a
 context over a collection of its own. The layout walk passes the
 cell to every box node it lays out or measures — leaves through `layout_leaf_only`, parents
@@ -1738,7 +1750,7 @@ walk's `catch_unwind` turns it into `Poisoned`. Locked by
 `a_layout_that_panics_while_holding_the_text_context_releases_it`,
 `intrinsic_and_dry_queries_measure_through_the_pipelines_context`
 (`tests/text_context.rs`), `a_frame_that_unwinds_leaves_the_pipeline_its_owner`
-(`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and the `compile_fail` doctests on `PipelineOwner::new`.
+(`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and `tests/compile_fail/context_free_pipeline.rs` and `default_pipeline.rs` on `PipelineOwner::new`.
 
 ### A font collection change re-lays out what measured text, found by its loans, not by an opt-in mixin
 
@@ -1876,11 +1888,13 @@ control, checking published extents and the cached items' committed geometry.
 | `layout_roots` | the scheduler's `layout_drained_total` | dirty layout entries drained, including ones skipped as already clean |
 | `layout_mark_steps` | `DirtyTracker::commit_needs_layout`, per node it marks | nodes the layout-invalidation walks marked; a walk stops where an earlier one settled the path, so N sibling marks cost N + depth (`sibling_layout_marks_share_one_ancestor_walk`, `tests/layout_dirty_root.rs`) |
 | `nodes_laid_out` | `SubtreeArena`'s box and sliver record sites, drained in `layout_dirty_root` | nodes past the clean-child short-circuit; a cache hit and an intrinsic query do not count |
+| `nodes_acquired` | `SubtreeArena`'s walk entry sites | render nodes the layout walks entered, including nodes served from a cache |
 | `nodes_painted` | `FragmentComposer`, next to `paint_raw` | nodes whose `paint_raw` ran; a boundary kept as it is is not a paint |
-| `layers_produced` | `FragmentComposer::seal_picture`, `push_layer`, and `refresh_boundary`'s patched effects | layers created fresh this pass, including a layer a composited-layer update patches into a kept boundary's content |
+| `layers_produced` | `FragmentComposer::seal_picture`, `push_layer`, and `refresh_boundary`'s patched effects | scene entries created fresh this pass, including effects a composited-layer update patches into a republished content |
 | `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept, for the render objects that owed no paint and for those whose paint recorded the same commands again, and entries a composited-layer update shares unchanged with the content it replaces |
+| `scene_ops` | `SceneWriter` buffered patch operations | publishes, placements and retirements buffered by paint (ADR-0304 §3) |
 | `semantics_nodes_updated` | `run_semantics`, from `SemanticsOwner::flush`'s return | nodes in the delivered accessibility update; 0 when the diff is empty |
-| `frames_produced` | `run_frame` | frames that committed a layer tree |
+| `frames_produced` | `run_frame` | frames whose paint pass committed its scene work |
 
 The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but the damage, depth, mount, creation, hit-test and shaping ones moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.
@@ -1894,7 +1908,7 @@ increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_t
 | Site | Primitive | Category | Notes |
 |---|---|---|---|
 | `RenderEntry<P>::render_object` (`src/storage/entry.rs`) | plain `Box<dyn RenderObject<P>>` | Owned by value | Mutable access via `&mut self` from `&mut RenderTree`. |
-| `RenderState<P>::flags` (`src/storage/state/mod.rs`) | `RenderFlagsCell` (`Cell<RenderFlags>`) | `Cell` (single-threaded tree) | Dirty flags and boundary bits, `WAS_REPAINT_BOUNDARY` among them. |
+| `RenderState<P>::flags` (`src/storage/state.rs`) | `RenderFlagsCell` (`Cell<RenderFlags>`) | `Cell` (single-threaded tree) | Dirty flags and boundary bits, `WAS_REPAINT_BOUNDARY` among them. |
 | `RenderState<P>` layout generations and `placed_by` (`src/storage/state/offset.rs`) | `Cell<u64>`, `Cell<Option<RenderId>>` | `Cell` (single-threaded tree) | Whether the parent placed the node in its current pass. |
 | `RenderState<P>::layout` (`src/storage/state/layout_record.rs`) | `P::LayoutRecord`: `BoxLayoutRecord` (inline `Size` and `BoxConstraints` with two presence bits) or `SliverLayoutRecord` (`Option<Box<_>>`, allocated on first write) | Mutable via `&mut self` | Set and cleared via `&mut RenderState` during layout; no lock required. |
 | `RenderState<P>::offset` (`src/storage/state/offset.rs`) | `OffsetCell` | `Cell` (single-threaded tree) | Paint position. |
@@ -1902,7 +1916,7 @@ increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_t
 | `RenderInvalidationHandle` (`src/pipeline/handle.rs`) | `DirtySender` plus `RenderId` and `AttachmentEpoch` | Cross-thread dirty marks | The one part of the pipeline that leaves the owner thread: it marks one render object dirty for the attachment interval it was minted in. `Send + Sync`, pinned by `assert_impl_all!` in `handle.rs`. |
 | `RenderTree::nodes` (`src/storage/tree.rs`) | `NodeSlab` | `!Sync`: its nodes hold `Cell`s | No `unsafe impl`. |
 | Viewport listener list (`OffsetListeners`, `src/view/viewport_offset.rs`, held by `ScrollPosition`) | `Notifier` on the owner thread | Listener registry | Off layout/paint hot path. A fixed offset never notifies, so `FixedViewportOffset` has no list. |
-| `PipelineOwner::frame_arena` (`src/pipeline/owner/mod.rs`) | `flui_foundation::arena::FrameArena` (`Cell` bump cursor) | Owner-thread scratch | ADR-0328. The semantics pass resets it as it begins and takes its fragment lists, conflict marks and reading-order scratch from it, and the nodes it builds (their child lists, the rebuilt root, the graft list) from `PipelineOwner::built_arena`, a second `FrameArena` reset with it, so a built list never sits above scratch the walk frees after it; each list borrows the arena, so none outlives the reset. `!Send`, like the owner. |
+| `PipelineOwner::frame_arena` (`src/pipeline/owner.rs`) | `flui_foundation::arena::FrameArena` (`Cell` bump cursor) | Owner-thread scratch | ADR-0328. The semantics pass resets it as it begins and takes its fragment lists, conflict marks and reading-order scratch from it, and the nodes it builds (their child lists, the rebuilt root, the graft list) from `PipelineOwner::built_arena`, a second `FrameArena` reset with it, so a built list never sits above scratch the walk frees after it; each list borrows the arena, so none outlives the reset. `!Send`, like the owner. |
 | `PipelineOwner::text` (`src/pipeline/text_context.rs`) | `Rc<RefCell<TextContext>>` | Owner-thread shared infrastructure | The UI runtime's text context, shared by its presentations' pipelines. Borrowed once per measurement, never across a child's layout; `!Send`, like the owner. See "Layout and paint contexts lend the UI runtime's text context". |
 
 The layout walk reaches a node only through an `EnteredNode` (`src/storage/node_slab.rs`), which holds the slot's in-flight bit while it lives and wraps the one pointer into the slot; `src/pipeline/owner/subtree_arena.rs` has no `unsafe`. The entry and the walk types holding it are `!Send + !Sync` by the language default, with no manual impl, pinned by `static_assertions::assert_not_impl_any!` on `EnteredNode`, `SubtreeArena` and `LayoutFrame`; confinement to the constructing thread is structural, with no runtime thread check.

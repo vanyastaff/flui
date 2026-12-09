@@ -8,7 +8,7 @@
 //! A probe that has not answered within its budget is killed and reported
 //! as a timeout, so one misbehaving tool can never freeze the command.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::io::{self, Read};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, mpsc};
@@ -141,7 +141,7 @@ pub(crate) fn probe_stdout(command: &mut Command, timeout: Duration) -> Option<S
 
 /// A pipe being drained on its own thread, readable up to a deadline.
 struct PipeReader {
-    buffer: Arc<Mutex<Vec<u8>>>,
+    buffer: Arc<CrossThreadMutex<Vec<u8>>>,
     done: mpsc::Receiver<()>,
 }
 
@@ -158,7 +158,7 @@ impl PipeReader {
 }
 
 fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> PipeReader {
-    let buffer = Arc::new(Mutex::new(Vec::new()));
+    let buffer = Arc::new(CrossThreadMutex::new(Vec::new()));
     let (tx, done) = mpsc::channel();
     let sink = Arc::clone(&buffer);
     thread::spawn(move || {

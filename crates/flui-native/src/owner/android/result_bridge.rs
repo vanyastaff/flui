@@ -27,16 +27,18 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use android_activity::AndroidApp;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::capability::{
     ActivityBridge, CapabilityId, CompletionSource, DataRefused, IntentFrame, JniFrame,
     MAX_POSTED_WORK, MainThreadRefused, PostedWork, RequestKey, ResultIntent, ResultMint,
     ResultRefused, ResultRequest, ResultToken,
 };
-use jni::objects::{JObject, JString};
+use jni::objects::{JCharSequence, JObject, JString};
 use jni::refs::Global;
 use jni::{Env, JValue, JavaVM, jni_sig, jni_str};
-use parking_lot::Mutex;
 use web_time::Instant;
+
+use crate::android_sdk::android::content::Intent;
 
 use super::activity::with_activity;
 use super::activity_results::{
@@ -88,7 +90,7 @@ struct Reports {
 
 /// The Java main thread's side of [`Reports`].
 struct HandOffs {
-    reports: Mutex<Reports>,
+    reports: CrossThreadMutex<Reports>,
     signal: Weak<OwnerSignal>,
 }
 
@@ -133,7 +135,7 @@ impl ResultBridge {
             app: app.clone(),
             router: RefCell::new(ResultRouter::new(epoch)),
             hand_offs: Arc::new(HandOffs {
-                reports: Mutex::new(Reports::default()),
+                reports: CrossThreadMutex::new(Reports::default()),
                 signal,
             }),
             posted: RefCell::new(PostedQueue::new(MAX_POSTED_WORK, HAND_OFF_LIMIT)),
@@ -348,8 +350,7 @@ impl ActivityBridge for ResultBridge {
             env.with_local_frame(
                 16,
                 |env| -> jni::errors::Result<Option<Global<JObject<'static>>>> {
-                    let empty =
-                        env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
+                    let empty = JObject::from(Intent::new(env)?);
                     let (Some(activity_frame), Some(raw)) =
                         (frame(env, activity), NonNull::new(empty.as_raw().cast()))
                     else {
@@ -596,9 +597,7 @@ fn key_part<'local>(
     if part.is_null() {
         return Ok(None);
     }
-    let length = env
-        .call_method(&part, jni_str!("length"), jni_sig!("()I"), &[])?
-        .i()?;
+    let length = AsRef::<JCharSequence<'_>>::as_ref(&part).length(env)?;
     if usize::try_from(length).is_ok_and(|length| length <= MAX_RESULT_KEY_LEN) {
         Ok(Some(part.try_to_string(env)?))
     } else {

@@ -40,8 +40,6 @@
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "android")]
-use std::sync::atomic::{AtomicBool, Ordering};
-
 #[cfg(target_os = "android")]
 use flui_platform::CursorGrab;
 
@@ -262,17 +260,11 @@ impl<W: Copy + Eq> CaptureOwner<W> {
 }
 
 /// A window's copy of whether the owner's `held` is its own, which its
-/// snapshot reads on the owner thread.
-///
-/// Written and read on the owner thread alone. It is atomic only because the
-/// loop keeps its window as an `ActivityWindow`, which is `Send + Sync`: the
-/// bound is the debt `docs/gaps.md` names under ADR-0327 §1 ("Accepted ADR
-/// sections not built yet"), and owner-thread state is a `Cell` by ADR-0323
-/// §1 once it goes.
+/// snapshot reads on the owner thread, where alone it is written and read.
 #[cfg(target_os = "android")]
 #[derive(Debug, Default)]
 pub(crate) struct CaptureMirror {
-    held: AtomicBool,
+    held: std::cell::Cell<bool>,
 }
 
 #[cfg(target_os = "android")]
@@ -281,13 +273,13 @@ impl CaptureMirror {
     /// grab changes, so the window publishes.
     #[must_use = "a changed grab is published"]
     pub(crate) fn report(&self, held: bool) -> bool {
-        self.held.swap(held, Ordering::AcqRel) != held
+        self.held.replace(held) != held
     }
 
     /// The grab the window's snapshot publishes (kept only while it has the
     /// focus, by `WindowState::successor`).
     pub(crate) fn grab(&self) -> CursorGrab {
-        if self.held.load(Ordering::Acquire) {
+        if self.held.get() {
             CursorGrab::Locked
         } else {
             CursorGrab::None

@@ -909,6 +909,9 @@ impl FrameClock {
     /// pump does submit, so an event is never attributed to a frame that
     /// never reached the screen).
     ///
+    /// `raster` is what the raster side counted for the frame when its sink
+    /// reported it, carried as [`FrameSnapshot::raster`].
+    ///
     /// # Panics
     ///
     /// Panics if no frame has ever been produced by THIS clock
@@ -924,9 +927,18 @@ impl FrameClock {
         epoch: FrameEpoch,
         times: FrameTimes,
         present_outcome: PresentOutcome,
+        raster: Option<flui_foundation::RasterCounters>,
     ) -> FrameSnapshot {
         let input_epochs = self.pending_input_epochs.borrow_mut().drain(cut);
-        self.record_frame_with_epochs(cut, address, epoch, times, present_outcome, input_epochs)
+        self.record_frame_with_epochs(
+            cut,
+            address,
+            epoch,
+            times,
+            present_outcome,
+            input_epochs,
+            raster,
+        )
     }
 
     /// Like [`Self::record_frame`], but for a submit attempt that FAILED on
@@ -955,9 +967,18 @@ impl FrameClock {
         epoch: FrameEpoch,
         times: FrameTimes,
         present_outcome: PresentOutcome,
+        raster: Option<flui_foundation::RasterCounters>,
     ) -> FrameSnapshot {
         let input_epochs = self.pending_input_epochs.borrow().peek(cut);
-        self.record_frame_with_epochs(cut, address, epoch, times, present_outcome, input_epochs)
+        self.record_frame_with_epochs(
+            cut,
+            address,
+            epoch,
+            times,
+            present_outcome,
+            input_epochs,
+            raster,
+        )
     }
 
     /// Shared core of [`Self::record_frame`]/[`Self::record_frame_retaining_epochs`]:
@@ -971,6 +992,10 @@ impl FrameClock {
     /// Panics if no frame has ever been produced by THIS clock
     /// (`produced_count() == 0`) — see the public callers' own docs for why
     /// that precondition always holds by the time either is reached.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal shared constructor over already-resolved frame telemetry fields"
+    )]
     fn record_frame_with_epochs(
         &self,
         cut: FrameTelemetryCut,
@@ -979,6 +1004,7 @@ impl FrameClock {
         times: FrameTimes,
         present_outcome: PresentOutcome,
         input_epochs: InputEpochs,
+        raster: Option<flui_foundation::RasterCounters>,
     ) -> FrameSnapshot {
         let frame_id = FrameId::from_count(cut.produced).expect(
             "BUG: record_frame(_retaining_epochs) called before this clock's poll() ever \
@@ -997,9 +1023,18 @@ impl FrameClock {
             input_epochs,
             phases: times.phases,
             gpu_time: None,
+            shown_at: None,
+            raster,
         };
         self.history.borrow_mut().record(&mut snapshot);
         snapshot
+    }
+
+    /// The most recently recorded [`FrameSnapshot`], read in `O(1)` without
+    /// allocating; `None` before any frame is recorded on this clock.
+    #[must_use]
+    pub fn latest_frame(&self) -> Option<FrameSnapshot> {
+        self.history.borrow().latest()
     }
 
     /// Every retained [`FrameSnapshot`] recorded after the one `since` names
@@ -1035,6 +1070,19 @@ impl FrameClock {
     /// come after its time. No allocation.
     pub fn record_gpu_time(&self, epoch: FrameEpoch, gpu: Duration) -> Option<FrameSnapshot> {
         self.history.borrow_mut().record_gpu_time(epoch, gpu)
+    }
+
+    /// Record that the platform showed the frame stamped `epoch` at `at`, on
+    /// this clock (ADR-0347), on its [`FrameSnapshot`] in the history ring,
+    /// and return the snapshot as it now stands. The report arrives with a
+    /// later frame's request, so a consumer that already pulled the snapshot
+    /// sees the time only through this return or a later pull.
+    ///
+    /// `None` as [`Self::record_gpu_time`] answers it: the frame keeps its
+    /// first time, an unstamped frame takes none, and a time for a frame not
+    /// recorded yet is held for it. No allocation.
+    pub fn record_shown(&self, epoch: FrameEpoch, at: Instant) -> Option<FrameSnapshot> {
+        self.history.borrow_mut().record_shown(epoch, at)
     }
 }
 

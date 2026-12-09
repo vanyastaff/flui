@@ -73,14 +73,17 @@ this one path (ADR-0151 §9).
   (`PlatformHaptics` and the second haptic tier, which the facade and
   `flui-sdk` re-export only under `unstable-input`, ADR-0210 §9, while
   `HapticFeedback` is at the root), `assets`, `capability`, `executor`,
-  `http`, `launch` and `sandbox`. The UTF-16 offset types live in
+  `file` (`read_bounded`, the one reader of local files for content), `http`, `launch` and
+  `sandbox`. The UTF-16 offset types live in
   `text::store::utf16` beside the conversions that take them. The areas
   import in one direction (`lib.rs` names the edges): `window` names `input`,
   `text`, `transfer`, `haptics`, `display` and `preferences`, `input` names
   `text` and `transfer`, and `haptics` names `input`; `transfer::drag` takes
   `PressId` from `flui-foundation`, which defines it, so `transfer` names no
-  other area. `window` and `capability` still name each other, an entry of
-  `docs/gaps.md`. The menu model's area lands with its first implementation
+  other area. `capability` names `window` (a `WindowRef` holds its window)
+  and `window` names nothing of `capability`, which
+  `the_window_area_names_nothing_of_the_capability_area` holds. The menu
+  model's area lands with its first implementation
   and its consumer (ADR-0151 §2's table). `testing` exists only under
   the `testing` feature and in this crate's own unit tests: the doubles of its contracts, among them the
   one window double, `MockWindow` (no crate
@@ -104,8 +107,8 @@ this one path (ADR-0151 §9).
   accessibility bridge speaks AccessKit, so `flui-native`'s
   `HostWindow: PlatformWindow` carries it host-side: `open_window` returns an
   `Rc<dyn HostWindow>`, and the runner reads the bridge once before handing
-  the UI runtime an `Rc<dyn PlatformWindow>`. A `compile_fail` doctest on the
-  trait, paired with a twin that compiles, pins that the method is gone.
+  the UI runtime an `Rc<dyn PlatformWindow>`. `tests/compile_fail/a_window_supplies_no_accessibility_bridge.rs`
+  pins that the method is gone (E0407).
 - **A window fact has one source: the `WindowState` snapshot (ADR-0254 §1).**
   `PlatformWindow` has no getter and no per-fact callback beside `state()`
   and the handler's `state_changed`; its capabilities are a field of the
@@ -122,13 +125,13 @@ this one path (ADR-0151 §9).
   (`focus_implies_activation_and_a_hidden_window_has_neither`).
   Showing, activating and closing are `WindowCommand`s (`Show`, `Activate`,
   `Close`, the last admitted by `WindowCapabilities::closes`), with no method
-  twin. A `compile_fail` doctest on the trait pins that a getter does not
+  twin. `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that a getter does not
   compile.
 - **Every implementation says what it does.** No method of `PlatformWindow`
   has a default body: a backend that defers its reveal and forgot
   `reveal_after_first_frame` would never show its window, and one that forgot
-  `window_at` or `gesture_geometry` would report an absence it never chose. A
-  `compile_fail` doctest on `reveal_after_first_frame` pins it.
+  `window_at` or `gesture_geometry` would report an absence it never chose.
+  `tests/compile_fail/a_window_says_how_it_reveals.rs` pins it (E0046).
 - **The window system's refusal has one shape.** A command
   (`ApplyError::Platform`), a cursor (`CursorError::Platform`) and a
   preference query (`PreferenceQueryError::Platform`) the window system
@@ -363,6 +366,18 @@ this one path (ADR-0151 §9).
   which number the next, and `DxgiShown`, in the platform's own units), and
   the host rebases it; a presenter that reads nothing passes
   `SwapChainStatistics::None`.
+- **A frame request says when the platform discarded what the window
+  showed.** `FrameRequest::content_lost` is set by a host whose server keeps
+  no copy of a window's pixels: the X11 host sets it on the frame an `Expose`
+  asks for, which a window's map after its first frame raises too. The UI
+  runtime then publishes its retained scene in that frame with full damage
+  though nothing in the tree changed (`UiRuntime::note_frame_request`), and
+  every later publication too until a frame submitted since is shown: the
+  raster side draws the whole window from what it retained and presents it,
+  with no layer painted or recorded again. Damage counted from the last
+  frame shown would draw nothing where the tree did not change, and leave
+  the exposed part showing what lay there before. A host whose compositor
+  keeps the window's last frame never sets it.
 
 ## Mapping decisions
 
@@ -573,7 +588,7 @@ through a window's trait object, with no completion to settle. `testing::Scripte
 `Send + Sync` client whose futures run off the owner thread (ADR-0280); a URL nobody scripted
 fails with `HttpError::Connect` naming it and, once `report_to` attaches the client to a
 scenario's `FailureReport` (the headless host's own client is attached), is that scenario's
-`Unexpected` failure too. `flui_testing::storage::MemoryStorage` is a store behind the
+`Unexpected` failure too. `flui_platform::testing::MemoryStorage` is a store behind the
 `Send + Sync` storage contract: it keeps what was written and answers reads from it, so there
 is no request it could find unexpected.
 **Tests:** `deny_then_allow_then_revoke_at_three_seconds`,

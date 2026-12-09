@@ -55,12 +55,12 @@ use flui_runtime::owner_turn::{CloseRequestRouter, QuitRequest, SessionEnd};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::FrameOutcome;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_scheduler::{ClockSource, PostFrameHandle};
 use flui_semantics::platform::PlatformAccessibility;
 use flui_view::__runtime::{FlushHost, FlushWrite, OwnerNotify};
 use flui_view::CloseReason;
-use parking_lot::Mutex;
 
 use crate::text_store_host::RecordingTextStoreHost;
 
@@ -146,8 +146,8 @@ pub struct HeadlessHost {
     flush: Option<FlushHost>,
     /// The registry's writes waiting for the next pump to run them, as a
     /// runner's IO pool runs them.
-    // `Arc<Mutex>`: the writer closure `FlushHost::new` takes is `Send + Sync`.
-    flush_writes: Arc<Mutex<Vec<FlushWrite>>>,
+    // `Arc<CrossThreadMutex>`: the writer closure `FlushHost::new` takes is `Send + Sync`.
+    flush_writes: Arc<CrossThreadMutex<Vec<FlushWrite>>>,
     /// The closes the windows' widgets asked for, which the next turn
     /// carries out.
     close_asks: CloseAsks,
@@ -350,7 +350,7 @@ impl HeadlessHost {
             .next()
             .expect("BUG: a fresh mint issues the primary window's id");
         let window = Rc::new(window);
-        let accessibility = Arc::new(HeadlessAccessibility::default());
+        let accessibility = Rc::new(HeadlessAccessibility::default());
         let scripted = scripted.unwrap_or_else(|| {
             ScriptedBuiltIns::on(
                 Scenario::new()
@@ -360,7 +360,7 @@ impl HeadlessHost {
         });
         let clock = scripted.clock.driver.clock().clone();
         // A collection of its own: the ui_runtime owns a `TextContext` over it
-        // (ADR-0092 §3), exactly as a hosted ui_runtime does. Deliberately
+        // (ADR-0416 §3), exactly as a hosted ui_runtime does. Deliberately
         // bundled-only, unlike the app's host-fed one
         // (`FontCollection::with_host_fonts`), so text measures the same on
         // every host a test runs on.
@@ -369,7 +369,7 @@ impl HeadlessHost {
         // runtime's demand for a next frame is observable here.
         let needs_redraw = Arc::new(AtomicBool::new(false));
         let wake_flag = Arc::clone(&needs_redraw);
-        let flush_writes = Arc::new(Mutex::new(Vec::new()));
+        let flush_writes = Arc::new(CrossThreadMutex::new(Vec::new()));
         let flush = storage.as_ref().map(|_| {
             let queued = Arc::clone(&flush_writes);
             FlushHost::new(
@@ -412,7 +412,7 @@ impl HeadlessHost {
         let ui_runtime = UiRuntime::try_new(
             PresentationWindow::new(
                 Rc::clone(&window) as Rc<dyn PlatformWindow>,
-                Some(Arc::clone(&accessibility) as Arc<dyn PlatformAccessibility>),
+                Some(Rc::clone(&accessibility) as Rc<dyn PlatformAccessibility>),
             )
             .with_text_store_host(
                 text_store_host
@@ -862,6 +862,14 @@ impl HeadlessHost {
         &self.sink
     }
 
+    /// Makes the sink report `counters` for the next frame it presents, as a
+    /// sink over a raster backend reports what its inline frame cost
+    /// ([`FrameSink::take_raster_counters`](flui_runtime::sink::FrameSink::take_raster_counters)).
+    /// A frame left unshown keeps them for the next one presented.
+    pub fn report_raster_counters(&mut self, counters: flui_foundation::RasterCounters) {
+        self.sink.next_raster = Some(counters);
+    }
+
     /// The window the UI runtime presents into.
     #[must_use]
     pub fn window(&self) -> &HeadlessWindow {
@@ -930,7 +938,7 @@ type CloseAsks = Rc<std::cell::RefCell<Vec<PresentationId>>>;
 struct HostWindow {
     id: PresentationId,
     window: Rc<HeadlessWindow>,
-    accessibility: Arc<HeadlessAccessibility>,
+    accessibility: Rc<HeadlessAccessibility>,
     text_store_host: Option<Rc<RecordingTextStoreHost>>,
 }
 
@@ -1087,7 +1095,7 @@ mod tests {
             focus: NodeId(1),
         });
 
-        let published = bridge.published.lock();
+        let published = bridge.published.borrow();
         let mut ids: Vec<_> = published
             .as_ref()
             .expect("a tree was published")

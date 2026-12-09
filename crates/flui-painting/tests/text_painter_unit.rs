@@ -1,5 +1,5 @@
 //! TextPainter unit tests extracted from
-//! `crates/flui-painting/src/text_painter/mod.rs` during the text-painter
+//! `crates/flui-painting/src/text_painter.rs` during the text-painter
 //! module split.
 
 use std::sync::Arc;
@@ -999,4 +999,48 @@ pub(crate) mod parley_measurement {
             "after registration the cached fallback width is re-measured, got {after}"
         );
     }
+}
+
+/// A painter holds room for one layout: an invalidation keeps the dropped
+/// layout's buffers in the same slot, so a render object, which holds a
+/// painter for every paragraph of a tree, pays for one layout per paragraph.
+#[test]
+fn a_painter_holds_room_for_one_layout() {
+    let size = std::mem::size_of::<TextPainter>();
+    assert!(size <= 1024, "a TextPainter takes {size} bytes");
+}
+
+/// A painter whose text changes reshapes into the buffers of the layout it
+/// dropped: its relayout allocates less than its first layout of text of the
+/// same shape, each in a context that holds no buffers of its own.
+#[test]
+fn a_relayout_reshapes_into_the_layout_it_dropped() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let fonts = FontCollection::new();
+    let lay_out = |painter: &mut TextPainter| {
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, 400.0)
+            .expect("valid fixture lays out");
+    };
+    // The first shaping on a collection loads its fonts; neither measured
+    // layout pays for that.
+    let mut warm = TextPainter::new()
+        .with_text(TextSpan::new("warm"))
+        .with_text_direction(TextDirection::Ltr);
+    lay_out(&mut warm);
+
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::new("aaaa bbbb cccc"))
+        .with_text_direction(TextDirection::Ltr);
+    let (first, ()) = HeapCounts::during(|| lay_out(&mut painter));
+    painter.set_text(Some(TextSpan::new("dddd eeee ffff").into()));
+    painter.mark_needs_layout();
+    let (relayout, ()) = HeapCounts::during(|| lay_out(&mut painter));
+    assert!(
+        relayout.allocations < first.allocations,
+        "the relayout allocates {} times, the first layout {}",
+        relayout.allocations,
+        first.allocations
+    );
 }

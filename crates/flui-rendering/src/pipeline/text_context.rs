@@ -1,4 +1,4 @@
-//! The UI runtime's text context, lent to layout and paint (ADR-0092 §10 step 3).
+//! The UI runtime's text context, lent to layout and paint (ADR-0416 §3).
 //!
 //! A UI runtime owns one [`TextContext`] over the app's font collection and every
 //! presentation's [`PipelineOwner`](super::PipelineOwner) holds a
@@ -220,11 +220,7 @@ impl<'a> TextLender<'a> {
 /// A separately constructed context can share this source; its text acquisition
 /// refuses an overlap with [`crate::RenderError::TextContextBusy`].
 ///
-/// ```compile_fail
-/// fn hold(source: flui_rendering::TextSource<'_>) {
-///     let _loan = source.cell().borrow_mut();
-/// }
-/// ```
+/// `tests/compile_fail/text_source_lends_no_cell.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// A driver can forward the opaque source without opening a loan:
 ///

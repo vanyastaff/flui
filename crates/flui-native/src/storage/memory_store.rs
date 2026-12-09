@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     CopiedAside, StorageError, StorageName, Stored, StoredVersion, Unsupported, UnsupportedReason,
     WriteMode,
 };
-use parking_lot::Mutex;
 
 /// Named byte values in memory, with the comparisons and copies of a
 /// [`FileStore`](super::FileStore): a [`WriteMode::IfUnchanged`] write is
@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 /// runs on it. Each call answers at once.
 #[derive(Clone, Default)]
 pub(crate) struct MemoryStore {
-    values: Arc<Mutex<Values>>,
+    values: Arc<CrossThreadMutex<Values>>,
 }
 
 #[derive(Default)]

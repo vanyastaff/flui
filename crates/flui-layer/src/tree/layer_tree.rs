@@ -1,8 +1,10 @@
-//! The per-frame compositor tree: an append-only arena of [`LayerNode`]s.
+//! The compositor tree: an append-only arena of [`LayerNode`]s.
 //!
-//! A `LayerTree` is built once per frame, pre-order, by the paint walk
-//! (`flui-rendering`'s fragment composer), frozen into a [`Scene`], and walked
-//! by the GPU backend. It is born with its root and nothing is ever removed or
+//! A `LayerTree` is built pre-order for hand-authored scenes (`SceneBuilder`,
+//! `HeadlessRenderer`, hot-reload scene plugins, and `testing` oracles;
+//! production frames write patches into [`SceneOwner`](crate::SceneOwner)
+//! directly) and converted into a [`Scene`] via [`Scene::new`](crate::Scene::new). It is born
+//! with its root and nothing is ever removed or
 //! re-parented: the only way to add a node is [`LayerTree::push_child`], which
 //! mints the child's id in the same call that links it. A fresh id has no descendants, so a cycle or a
 //! double-parented node cannot be expressed through the public API, and no
@@ -16,9 +18,8 @@ use rustc_hash::FxHashMap;
 
 use flui_foundation::{LayerId, RenderId};
 
-use super::stamp::BoundaryStamp;
 #[cfg(any(test, feature = "testing"))]
-use super::stamp::ContentToken;
+use super::stamp::{ContentToken, StampedNode};
 use crate::{LayerLink, layer::Layer};
 
 /// A [`Layer`] plus its position in the tree.
@@ -31,18 +32,6 @@ pub struct LayerNode {
     /// picture), when the tree was flattened from a scene version that
     /// records it; `None` on the layers a node's placement adds.
     render: Option<RenderId>,
-    /// The repaint boundary a hand-built test tree stamps on a layer, and the
-    /// version of the content it painted: the input of the tree differ the
-    /// damage readback suites still compare against.
-    ///
-    /// Present in every build, `None` outside tests: a field that existed only
-    /// under `testing` would give this type two layouts, and a hot-reload host
-    /// drops trees its plugin built with the other one.
-    #[cfg_attr(
-        not(any(test, feature = "testing")),
-        expect(dead_code, reason = "read only by the testing damage oracle")
-    )]
-    boundary: Option<BoundaryStamp>,
 }
 
 impl LayerNode {
@@ -53,26 +42,26 @@ impl LayerNode {
             children: Vec::new(),
             layer,
             render: None,
-            boundary: None,
         }
     }
 
     /// Links this node to the render object that pushed or painted its
-    /// layer — see [`Self::render_id`].
+    /// layer; see [`Self::render_id`].
     #[must_use]
     pub fn with_render(mut self, render_id: RenderId) -> Self {
         self.render = Some(render_id);
         self
     }
 
-    /// Stamps this node with the repaint boundary that produced it and the
-    /// version of the content it painted — see [`Self::boundary`].
+    /// Pairs this node with the repaint boundary that produced it and the
+    /// version of the content it painted, for insertion into a
+    /// [`StampedTree`](crate::StampedTree).
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
-    pub fn with_boundary(mut self, render_id: RenderId, content: ContentToken) -> Self {
+    pub fn with_boundary(mut self, render_id: RenderId, content: ContentToken) -> StampedNode {
+        use super::stamp::BoundaryStamp;
         self.render = Some(render_id);
-        self.boundary = Some(BoundaryStamp::new(render_id, content));
-        self
+        StampedNode::new(self, Some(BoundaryStamp::new(render_id, content)))
     }
 
     /// The parent's id; `None` only for the root.
@@ -91,14 +80,6 @@ impl LayerNode {
     #[inline]
     pub fn layer(&self) -> &Layer {
         &self.layer
-    }
-
-    /// The boundary stamp of a hand-built test tree; `None` on a layer no
-    /// test stamped.
-    #[cfg(any(test, feature = "testing"))]
-    #[inline]
-    pub fn boundary(&self) -> Option<&BoundaryStamp> {
-        self.boundary.as_ref()
     }
 
     /// The render object that pushed or painted this layer, `None` on a
@@ -190,6 +171,7 @@ impl LayerTree {
 
     /// The root's id.
     #[inline]
+    #[must_use]
     pub fn root(&self) -> LayerId {
         ROOT
     }
@@ -236,6 +218,7 @@ impl LayerTree {
 
     /// The node behind `id`.
     #[inline]
+    #[must_use]
     pub fn get(&self, id: LayerId) -> Option<&LayerNode> {
         self.nodes.get(slot(id))
     }
@@ -260,6 +243,7 @@ impl LayerTree {
 
     /// The `LeaderLayer` registered for `link` in this frame, if any.
     #[inline]
+    #[must_use]
     pub fn leader(&self, link: LayerLink) -> Option<LayerId> {
         self.leaders.get(&link).copied()
     }
@@ -272,6 +256,7 @@ impl LayerTree {
 
     /// Whether `id` names a node of this tree.
     #[inline]
+    #[must_use]
     pub fn contains(&self, id: LayerId) -> bool {
         slot(id) < self.nodes.len()
     }
@@ -282,6 +267,7 @@ impl LayerTree {
         clippy::len_without_is_empty,
         reason = "a tree is born with its root and only grows; an `is_empty` would be `false` by construction"
     )]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -435,24 +421,20 @@ mod tests {
     }
 
     fn boundary_stamp_survives_insertion() {
+        use super::super::stamp::{BoundaryStamp, StampedTree};
         let render_id = RenderId::new(7);
         let content = ContentToken::mint();
         let mut tree =
-            LayerTree::new(LayerNode::new(offset()).with_boundary(render_id, content.clone()));
+            StampedTree::new(LayerNode::new(offset()).with_boundary(render_id, content.clone()));
         let root = tree.root();
         let leaf = tree.push_child(root, offset());
         assert_eq!(
             tree.get(root).and_then(LayerNode::render_id),
             Some(render_id)
         );
-        assert_eq!(
-            tree.get(root)
-                .and_then(LayerNode::boundary)
-                .map(BoundaryStamp::content),
-            Some(&content)
-        );
+        assert_eq!(tree.stamp(root).map(BoundaryStamp::content), Some(&content));
         assert_eq!(tree.get(leaf).and_then(LayerNode::render_id), None);
-        assert!(tree.get(leaf).and_then(LayerNode::boundary).is_none());
+        assert!(tree.stamp(leaf).is_none());
     }
 
     #[test]

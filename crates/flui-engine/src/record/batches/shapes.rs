@@ -14,7 +14,7 @@ use super::{
 
 // Preserve local extents before f32 packing, including reflected geometry.
 fn affine_rect_instance(
-    segment: &DrawSegment,
+    segment: &mut DrawSegment,
     state: &GpuStateStack,
     bounds: Rect<f64>,
     color: flui_painting::styling::Color,
@@ -186,19 +186,17 @@ impl DrawBatcher {
                     instance = instance.aliased();
                 }
                 let clip_id = Self::intern_state_clip(segment, draw_order, state);
-                let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
+                let _ = segment
+                    .rect_batch
+                    .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
                 segment.record_run(
                     DrawRun::Rect(
                         segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
                     ),
                     state.clip_chain_ref(),
                 );
-                // Scissor is the active damage/clip region, matching the
-                // axis-aligned path. The shape is bounded by its own quad and
-                // SDF; a per-shape AABB scissor is unnecessary and (because
-                // the quad is expanded by a ~1.5px AA fringe) would clip the
-                // outer fringe at the shape's extreme corners.
                 DrawSegment::push_scissor_region(
+                    &mut segment.budget,
                     &mut segment.rect_scissors,
                     state.current_scissor(),
                 );
@@ -556,12 +554,18 @@ impl DrawBatcher {
             instance = instance.aliased();
         }
         let clip_id = Self::intern_state_clip(segment, draw_order, state);
-        let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
+        let _ = segment
+            .rect_batch
+            .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
         segment.record_run(
             DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
             state.clip_chain_ref(),
         );
-        DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
+        DrawSegment::push_scissor_region(
+            &mut segment.budget,
+            &mut segment.rect_scissors,
+            state.current_scissor(),
+        );
     }
 
     /// Record a filled or stroked rounded superellipse (`n = 4` squircle).
@@ -738,7 +742,9 @@ impl DrawBatcher {
                     )
                 };
                 let clip_id = Self::intern_state_clip(segment, draw_order, state);
-                let _ = segment.circle_batch.add(instance.with_clip_id(clip_id));
+                let _ = segment
+                    .circle_batch
+                    .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
                 segment.record_run(
                     DrawRun::Circle(
                         segment.circle_batch.len().saturating_sub(1)..segment.circle_batch.len(),
@@ -746,6 +752,7 @@ impl DrawBatcher {
                     state.clip_chain_ref(),
                 );
                 DrawSegment::push_scissor_region(
+                    &mut segment.budget,
                     &mut segment.circle_scissors,
                     state.current_scissor(),
                 );
@@ -913,14 +920,20 @@ impl DrawBatcher {
                 [tx, ty],
             )
             .with_clip_id(clip_id);
-            let _ = segment.circle_batch.add(instance);
+            let _ = segment
+                .circle_batch
+                .add_budgeted(&mut segment.budget, instance);
             segment.record_run(
                 DrawRun::Circle(
                     segment.circle_batch.len().saturating_sub(1)..segment.circle_batch.len(),
                 ),
                 state.clip_chain_ref(),
             );
-            DrawSegment::push_scissor_region(&mut segment.circle_scissors, state.current_scissor());
+            DrawSegment::push_scissor_region(
+                &mut segment.budget,
+                &mut segment.circle_scissors,
+                state.current_scissor(),
+            );
         } else if paint.style == PaintStyle::Fill {
             // Non-SrcOver fill: tile-safe and advanced modes → SSAA (AA'd);
             // coverage-destructive modes → tessellated (aliased, correct).
@@ -1148,7 +1161,9 @@ impl DrawBatcher {
                     color,
                     [tx, ty],
                 );
-                let _ = segment.arc_batch.add(instance);
+                let _ = segment
+                    .arc_batch
+                    .add_budgeted(&mut segment.budget, instance);
                 segment.record_run(
                     DrawRun::Arc(
                         segment.arc_batch.len().saturating_sub(1)..segment.arc_batch.len(),
@@ -1156,6 +1171,7 @@ impl DrawBatcher {
                     state.clip_chain_ref(),
                 );
                 DrawSegment::push_scissor_region(
+                    &mut segment.budget,
                     &mut segment.arc_scissors,
                     state.current_scissor(),
                 );

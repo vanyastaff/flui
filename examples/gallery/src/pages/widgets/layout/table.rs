@@ -82,40 +82,34 @@ const VERTICAL_ALIGNMENTS: [(&str, TableCellVerticalAlignment); 5] = [
 ];
 
 /// A column width as code writes it, built when its case is.
-type Width = fn() -> TableColumnWidth;
+type Width = fn() -> TrackSize;
 
 /// Each kind of column width, alone.
 const WIDTHS: [(&str, Width); 4] = [
-    ("TableColumnWidth::Flex(1.0)", || {
-        TableColumnWidth::Flex(1.0)
-    }),
-    ("TableColumnWidth::Fixed(72.0)", || {
-        TableColumnWidth::Fixed(72.0)
-    }),
-    ("TableColumnWidth::Fraction(0.25)", || {
-        TableColumnWidth::Fraction(0.25)
-    }),
-    ("TableColumnWidth::Intrinsic { flex: None }", || {
-        TableColumnWidth::Intrinsic { flex: None }
+    ("TrackSize::Flex(1.0)", || TrackSize::Flex(1.0)),
+    ("TrackSize::Fixed(72.0)", || TrackSize::Fixed(72.0)),
+    ("TrackSize::Fraction(0.25)", || TrackSize::Fraction(0.25)),
+    ("TrackSize::Intrinsic { flex: None }", || {
+        TrackSize::Intrinsic { flex: None }
     }),
 ];
 
 /// The widths that combine two others, and an intrinsic width that also shares what is left.
 const COMBINED_WIDTHS: [(&str, Width); 3] = [
     ("Max(Fixed(72.0), Intrinsic { flex: None })", || {
-        TableColumnWidth::Max(
-            Box::new(TableColumnWidth::Fixed(72.0)),
-            Box::new(TableColumnWidth::Intrinsic { flex: None }),
+        TrackSize::Max(
+            Box::new(TrackSize::Fixed(72.0)),
+            Box::new(TrackSize::Intrinsic { flex: None }),
         )
     }),
     ("Min(Fixed(40.0), Intrinsic { flex: None })", || {
-        TableColumnWidth::Min(
-            Box::new(TableColumnWidth::Fixed(40.0)),
-            Box::new(TableColumnWidth::Intrinsic { flex: None }),
+        TrackSize::Min(
+            Box::new(TrackSize::Fixed(40.0)),
+            Box::new(TrackSize::Intrinsic { flex: None }),
         )
     }),
-    ("Intrinsic { flex: Some(1.0) }", || {
-        TableColumnWidth::Intrinsic { flex: Some(1.0) }
+    ("Intrinsic { flex: Some(1.0) }", || TrackSize::Intrinsic {
+        flex: Some(1.0),
     }),
 ];
 
@@ -174,8 +168,8 @@ pub(super) const PAGE: Page = Page {
                 in_area(
                     Table::new(rows())
                         .column_widths([
-                            (0, TableColumnWidth::Fixed(40.0)),
-                            (2, TableColumnWidth::Fraction(0.25)),
+                            (0, TrackSize::Fixed(40.0)),
+                            (2, TrackSize::Fraction(0.25)),
                         ])
                         .border(grid()),
                 )

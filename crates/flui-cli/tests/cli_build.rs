@@ -489,3 +489,429 @@ fn a_desktop_release_build_compiles_the_facade_with_its_ceiling() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Finished `release` profile"), "{stderr}");
 }
+
+/// A project that declares an associated domain, with `table` as its
+/// `[signing.apple]` and a stand-in profile at `signing/notes.mobileprovision`.
+fn signing_project(table: &str) -> TempDir {
+    let project = TempDir::new().expect("project dir");
+    let root = project.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n\
+         [package.metadata.flui.declares]\nschema = 3\n\
+         associated-domains = [\"notes.example.com\"]\n",
+    )
+    .expect("write Cargo.toml");
+    std::fs::create_dir_all(root.join("src")).expect("src");
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+    std::fs::write(
+        root.join("flui.toml"),
+        format!(
+            "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\n\
+             [signing.apple]\n{table}"
+        ),
+    )
+    .expect("write flui.toml");
+    std::fs::create_dir_all(root.join("signing")).expect("signing dir");
+    std::fs::write(
+        root.join("signing/notes.mobileprovision"),
+        b"a CMS envelope",
+    )
+    .expect("write the profile");
+    project
+}
+
+const CERTIFICATE: &str = "identity = \"Apple Development: Jane Doe (ABCDE12345)\"\n";
+
+/// Each signing `flui.toml` cannot be built with is refused before anything
+/// compiles, naming what to change: no `target` directory is made. A macOS
+/// bundle is staged, and so its signing resolved, only on a Mac, so off one
+/// its refusal is the dry run's.
+#[test]
+fn an_apple_signing_refusal_is_made_before_the_compile() {
+    let macos: &[&str] = if cfg!(target_os = "macos") {
+        &["build", "macos"]
+    } else {
+        &["build", "macos", "--dry-run"]
+    };
+    let mut cases: Vec<(&[&str], String, &str)> = vec![
+        (
+            &["build", "ios"],
+            format!("{CERTIFICATE}team = \"ABCDE12345\"\n"),
+            "names an identity but no `ios_profile`",
+        ),
+        (
+            &["build", "ios"],
+            "identity = \"-\"\n".to_owned(),
+            "an iOS device runs no ad hoc signed application",
+        ),
+        (
+            &["build", "ios"],
+            format!(
+                "{CERTIFICATE}team = \"ABCDE12345\"\nios_profile = \"signing/gone.mobileprovision\"\n"
+            ),
+            "which does not exist",
+        ),
+        (
+            &["build", "ios"],
+            "identity = \"Apple Distribution: Acme Inc (ABCDE12345)\"\nteam = \"ZZZZZ99999\"\n\
+             ios_profile = \"signing/notes.mobileprovision\"\n"
+                .to_owned(),
+            "is a certificate of team ABCDE12345",
+        ),
+        (
+            &["build", "ios"],
+            "identity = \"--deep\"\n".to_owned(),
+            "[signing.apple] identity `--deep` is not a signing identity",
+        ),
+        (
+            macos,
+            CERTIFICATE.to_owned(),
+            "declares the associated domains notes.example.com",
+        ),
+    ];
+    if !cfg!(target_os = "macos") {
+        cases.push((
+            &["build", "ios"],
+            format!(
+                "{CERTIFICATE}team = \"ABCDE12345\"\nios_profile = \"signing/notes.mobileprovision\"\n"
+            ),
+            "which only macOS has",
+        ));
+    }
+    let mut failures = Vec::new();
+    for (args, table, expected) in cases {
+        let project = signing_project(&table);
+        let output = flui()
+            .current_dir(project.path())
+            .env("CARGO_NET_OFFLINE", "true")
+            .args(args)
+            .output()
+            .expect("run flui build");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.success()
+            || !stderr.contains(expected)
+            || project.path().join("target").exists()
+        {
+            failures.push(format!("{args:?} with {table:?}: {stderr}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Off a Mac `flui build macos` stages no bundle, so it resolves no signing
+/// plan and refuses nothing of `[signing.apple]`: it says the executable it
+/// copies is not signed, before cargo runs.
+#[test]
+fn a_mac_build_off_a_mac_signs_nothing_and_says_so() {
+    if cfg!(target_os = "macos") {
+        // A Mac stages and signs the bundle; the refusal of this table there
+        // is a case of `an_apple_signing_refusal_is_made_before_the_compile`.
+        return;
+    }
+    let project = signing_project(CERTIFICATE);
+    let output = flui()
+        .current_dir(project.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["build", "macos"])
+        .output()
+        .expect("run flui build macos");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("this host copies the bare executable, which is not signed"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("declares the associated domains"),
+        "no signing plan is resolved: {stderr}"
+    );
+
+    // With `--json` no plan event is emitted either. This host compiles no
+    // macOS executable, so `build.done` carries no artifact here; the
+    // `binary` artifact reported `unsigned` is held by
+    // `an_unbundled_mac_build_says_it_signs_nothing`.
+    let json = flui()
+        .current_dir(project.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["build", "macos", "--json"])
+        .output()
+        .expect("run flui build macos --json");
+    let events = ndjson_events(&json.stdout);
+    let names: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event["event"].as_str())
+        .collect();
+    assert_eq!(names.first(), Some(&"build.start"), "{events:?}");
+    assert!(!names.contains(&"build.plan"), "{events:?}");
+}
+
+/// `flui build ios --dry-run` prints how the bundle would be signed: the
+/// profile read and its bytes decoded, where nested code is looked for,
+/// those bytes written into the bundle,
+/// `codesign` with the entitlements file and the verification, and the
+/// entitlements with the declared domain; it compiles nothing and writes
+/// nothing of its own. With `--json` it is the `build.plan` event between
+/// `build.start` and a `build.done` that says `dry_run`. A dry run is
+/// refused for a platform that signs no bundle.
+#[test]
+fn a_dry_run_prints_the_signing_plan_and_builds_nothing() {
+    let project = signing_project(&format!(
+        "{CERTIFICATE}team = \"ABCDE12345\"\nios_profile = \"signing/notes.mobileprovision\"\n"
+    ));
+    let root = project.path();
+    // On a Mac the dry run decodes the profile with `security cms -D`, which
+    // refuses the test's profile: no test can sign one. The decoded
+    // profile's plan is held by the plan tests of `apple_signing`, with
+    // the decoder answered.
+    if !cfg!(target_os = "macos") {
+        let output = flui()
+            .current_dir(root)
+            .env("CARGO_NET_OFFLINE", "true")
+            .args(["build", "ios", "--dry-run"])
+            .output()
+            .expect("run flui build ios --dry-run");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let profile = root.join("signing/notes.mobileprovision");
+        for expected in [
+            "Signing: signed with the application's certificate".to_owned(),
+            format!("read {}, refused past 1048576 bytes", profile.display()),
+            "security cms -D -i <a temporary file holding the bytes read>".to_owned(),
+            "Frameworks/*.framework, Frameworks/*.dylib: codesign --force --sign 'Apple \
+             Development: Jane Doe (ABCDE12345)' <item>"
+                .to_owned(),
+            format!("write the bytes read from {} to ", profile.display()),
+            "notes.app/embedded.mobileprovision".to_owned(),
+            "codesign --force --sign 'Apple Development: Jane Doe (ABCDE12345)' --entitlements \
+             notes.entitlements"
+                .to_owned(),
+            "codesign --verify --deep --strict --verbose=2".to_owned(),
+            "notes.entitlements, written in the scratch directory:\n<?xml".to_owned(),
+            "<string>applinks:notes.example.com</string>".to_owned(),
+            "<string>ABCDE12345.com.example.notes</string>".to_owned(),
+            "This host has no `codesign`".to_owned(),
+        ] {
+            assert!(stdout.contains(&expected), "{expected}\n{stdout}");
+        }
+        assert!(!root.join("target").exists(), "a dry run compiles nothing");
+        assert!(
+            !root.join(".cargo").exists(),
+            "a dry run leaves the cargo configuration as it is"
+        );
+    }
+
+    let unsigned = signing_project("team = \"ABCDE12345\"\n");
+    let json = flui()
+        .current_dir(unsigned.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["build", "macos", "--dry-run", "--json", "--output", "dist"])
+        .output()
+        .expect("run flui build macos --dry-run --json");
+    let events = ndjson_events(&json.stdout);
+    let names: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event["event"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["build.start", "build.plan", "build.done"],
+        "{events:?}"
+    );
+    let bundle = unsigned
+        .path()
+        .canonicalize()
+        .expect("the project")
+        .join("dist/notes.app");
+    assert_eq!(
+        events[1],
+        serde_json::json!({
+            "event": "build.plan",
+            "signing": "unsigned",
+            "bundle": bundle.display().to_string(),
+            "entitlements_file": null,
+            "entitlements": null,
+            "before_compile": [],
+            "nested_code": [],
+            "after_staging": [],
+            "notes": [
+                "No [signing.apple] identity in flui.toml: the bundle is not signed; the links \
+                 of its associated domains (notes.example.com) do not open it until it is \
+                 signed with a certificate and a profile that allows them"
+            ],
+        })
+    );
+    assert_eq!(events[2]["ok"], true, "{}", events[2]);
+    assert_eq!(events[2]["dry_run"], true, "{}", events[2]);
+    assert_eq!(
+        events[2]["artifacts"],
+        serde_json::json!([]),
+        "{}",
+        events[2]
+    );
+    assert!(!unsigned.path().join("target").exists());
+    assert!(!unsigned.path().join("dist").exists());
+
+    let refused = flui()
+        .current_dir(unsigned.path())
+        .args(["build", "android", "--dry-run"])
+        .output()
+        .expect("run flui build android --dry-run");
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("--dry-run shows how an iOS or macOS bundle is signed"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}
+
+/// `--msix` is refused, naming the flag, for a platform other than Windows,
+/// and a Windows package outside a FLUI project is refused before anything
+/// compiles: its identity comes from flui.toml.
+#[test]
+fn msix_is_refused_where_no_package_can_be_made() {
+    flui()
+        .args(["build", "linux", "--msix"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("--msix is a Windows-only option"));
+
+    let tmp = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        tmp.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("a manifest");
+    flui()
+        .current_dir(tmp.path())
+        .args(["build", "windows", "--msix"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "--msix packages the application flui.toml describes",
+        ));
+}
+
+/// The package's project is the `flui.toml` of the directory the build runs
+/// in, whose cargo configuration and assets the build reads: a member crate
+/// under a directory that holds `flui.toml` is refused, before anything
+/// compiles, rather than packaged with the identity above it.
+#[test]
+fn msix_reads_the_project_of_the_build_directory() {
+    let workspace = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        workspace.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    let member = workspace.path().join("member");
+    std::fs::create_dir_all(&member).expect("the member");
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("a manifest");
+    flui()
+        .current_dir(&member)
+        .args(["build", "windows", "--msix"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(format!(
+            "{} holds no flui.toml",
+            member.display()
+        )));
+}
+
+/// A refusal of the package's identity reaches the user, in the text the
+/// build prints for every MSIX refusal, before the application compiles:
+/// no `build_rust` phase starts and no `target` directory is made.
+#[test]
+fn an_msix_identity_refusal_comes_before_the_compile() {
+    let project = TempDir::new().expect("empty temp dir");
+    let long_id = "com.example.an_application_name_longer_than_a_package_takes";
+    std::fs::write(
+        project.path().join("flui.toml"),
+        format!("[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"{long_id}\"\n"),
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    std::fs::create_dir_all(project.path().join("src")).expect("the sources");
+    std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n").expect("a main");
+    let output = flui()
+        .current_dir(project.path())
+        .args(["--json", "build", "windows", "--msix"])
+        .output()
+        .expect("flui build windows --msix");
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        format!("{stdout}{stderr}").contains(&format!(
+            "MSIX: flui.toml: [app] id `{long_id}` names no MSIX package"
+        )),
+        "{stdout}\n{stderr}"
+    );
+    assert!(!stdout.contains("build_rust"), "{stdout}");
+    assert!(!project.path().join("target").exists());
+}
+
+/// A project that names no `[signing.windows] publisher` is told, before
+/// the application compiles, that its package is a test package and how it
+/// installs.
+#[cfg(unix)]
+#[test]
+fn an_msix_test_package_is_announced_before_the_compile() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        project.path().join("flui.toml"),
+        "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+    )
+    .expect("a flui.toml");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    )
+    .expect("a manifest");
+    std::fs::create_dir_all(project.path().join("src")).expect("the sources");
+    std::fs::write(project.path().join("src").join("main.rs"), "fn main() {}\n").expect("a main");
+    // A packager on PATH, so the plan is made; the compile that follows
+    // is not this test's concern.
+    let bin = TempDir::new().expect("empty temp dir");
+    let makemsix = bin.path().join("makemsix");
+    std::fs::write(&makemsix, "#!/bin/sh\nexit 0\n").expect("a packager");
+    std::fs::set_permissions(&makemsix, std::fs::Permissions::from_mode(0o755))
+        .expect("an executable packager");
+    let path = std::env::join_paths(std::iter::once(bin.path().to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a PATH");
+    let output = flui()
+        .current_dir(project.path())
+        .env("PATH", path)
+        .args(["build", "windows", "--msix"])
+        .output()
+        .expect("flui build windows --msix");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let announced = stderr
+        .find("the MSIX package is a test package")
+        .unwrap_or_else(|| panic!("no test-package notice: {stderr}"));
+    assert!(
+        stderr.contains("Add-AppxPackage -AllowUnsigned"),
+        "{stderr}"
+    );
+    // The notice precedes the first word of the compile.
+    if let Some(compiling) = stderr.find("Building for target") {
+        assert!(announced < compiling, "{stderr}");
+    }
+}

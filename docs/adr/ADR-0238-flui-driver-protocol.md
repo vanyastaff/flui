@@ -22,7 +22,10 @@
   form of a wire name (`group.verb`) and of a tool name (`group_verb`), §9's tier name `session`
   and the names its core set spells (the set and its bound of 13 stand), and the method names
   §10 and the Consequences spell only: a name is `group.member`, its group a subject or an
-  instrument of a closed table, and the tier is `control`.
+  instrument of a closed table, and the tier is `control`; and
+  [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  for §5 and §9 only: a lease in the window's runtime holds what a client's call leaves, and
+  resending and tool hints follow each method's `leaves` (ADR-0421 §12).
 - **Settles:** the still-Proposed items of [ADR-0095](ADR-0095-agent-protocol-schema-crate.md)
   §1 (finder criteria, handle kinds, `effect` as a schema type, event shapes), §3 (`flui mcp` and
   the handle table across windows) and §5 (one finder shared by tests and agents). §4's projection
@@ -123,7 +126,8 @@ API, a CLI and MCP.
      the action's starting revision). The full outline and none are options.
 10. **Checks beyond correctness are methods too.**
     - `perf.start`/`stop`/`expect`: frame times, dropped and janky frames against the refresh
-      period, input-to-present latency from the journal, per-target budgets. A target without a
+      period, input-to-present latency from the routing of an input to the platform's showing of
+      its frame (ADR-0347), per-target budgets. A target without a
       budget is cannot-verify.
     - `audit.a11y` and `audit.alternatives`: names, focus order, target size, gesture
       alternatives. The rules live in `flui-semantics` and `flui-testing` shares them.

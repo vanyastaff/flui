@@ -33,29 +33,36 @@ disallowed-methods = [
     # ARCHITECTURE.md). This helper keeps each global the compositor announces in a list
     # that only grows with them.
     { path = "wayland_client::globals::registry_queue_init", reason = "it keeps every global the compositor announces: read the registry through a `Dispatch<WlRegistry, ()>` that binds a global as it is announced and keeps none" },
-    # ADR-0408: state two threads share is locked with `parking_lot`, whose locks do not poison.
+    # No lock poisons (ADR-0408): state two threads share is a `flui_foundation::sync::CrossThreadMutex`
+    # (ADR-0418), and a crate not yet moved to it locks with `parking_lot`.
     # Listing the calls that take a std guard refuses a std lock in production code; test code is
     # exempt at its crate root (ADR-0303 §5), where a reader holds the rule.
-    { path = "std::sync::Mutex::lock", reason = "ADR-0408: lock with parking_lot::Mutex, which does not poison" },
-    { path = "std::sync::Mutex::try_lock", reason = "ADR-0408: lock with parking_lot::Mutex, which does not poison" },
-    { path = "std::sync::RwLock::read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
-    { path = "std::sync::RwLock::write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
-    { path = "std::sync::RwLock::try_read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
-    { path = "std::sync::RwLock::try_write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison" },
-    { path = "std::sync::Condvar::wait", reason = "ADR-0408: wait with parking_lot::Condvar on a parking_lot guard" },
+    { path = "std::sync::Mutex::lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::Mutex::try_lock", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
+    { path = "std::sync::RwLock::read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::RwLock::write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::RwLock::try_read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::RwLock::try_write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
+    { path = "std::sync::Condvar::wait", reason = "ADR-0418: wait with flui_foundation::sync::CrossThreadCondvar on a CrossThreadMutexGuard" },
     # flui-engine tallies the GPU work of each frame (`frame::encoder::GpuWork`): a render pass
     # begins and a texture copy is encoded through `FrameEncoder`, so neither escapes the count.
     { path = "wgpu::CommandEncoder::begin_render_pass", reason = "begin it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
     { path = "wgpu::CommandEncoder::copy_texture_to_texture", reason = "encode it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },
+    # flui-engine creates a render pipeline through `PipelineDevice::create_render_pipeline`
+    # (ADR-0420 §1), which creates it through the driver's pipeline cache and counts a build a
+    # frame asked for, so no site escapes the cache or `RasterCounters::pipeline_builds`.
+    { path = "wgpu::Device::create_render_pipeline", reason = "ADR-0420: create it through flui-engine's PipelineDevice::create_render_pipeline, which uses the driver's pipeline cache and counts a frame's builds" },
+    { path = "wgpu::Device::create_compute_pipeline", reason = "ADR-0420: the engine creates no compute pipeline; the first one comes with a method of flui-engine's PipelineDevice that creates it through the driver's pipeline cache and counts a frame's builds" },
+    { path = "wgpu::Device::create_mesh_pipeline", reason = "ADR-0420: the engine creates no mesh-shader pipeline; one is a render pipeline too, and its first comes with a method of flui-engine's PipelineDevice that creates it through the driver's pipeline cache and counts a frame's builds" },
+    { path = "wgpu::RenderPass::set_scissor_rect", reason = "a pass takes its scissor as flui-engine's TexelRect through CountedPass::set_scissor: the texels of its own attachment, which RootRect::in_attachment alone derives from a recorded scissor" },
 ]
 
 # A hash table on an owner or frame path hashes with `rustc_hash` (FxHashMap/FxHashSet); a
 # per-frame set over tree ids is a `SlotSet`/`SlotIndex`. std's SipHash with a random seed
 # costs time on every lookup and buys protection from keys an attacker picks, which ids and
-# fingerprints are not. The crates that hold this rule opt in with
-# `#![warn(clippy::disallowed_types)]` at their root; the workspace default is `allow`
-# (docs/gaps.md lists the crates still on SipHash). A table whose keys come from outside the
-# process keeps SipHash under `#[expect(clippy::disallowed_types, reason = "…")]`.
+# fingerprints are not. The workspace sets the lint to `warn` (Cargo.toml `[workspace.lints]`), so
+# every crate holds it; a table whose keys come from outside the process keeps SipHash under
+# `#[expect(clippy::disallowed_types, reason = "…")]`.
 disallowed-types = [
     { path = "std::collections::HashMap", reason = "hash ids with rustc_hash::FxHashMap; per-frame sets over tree ids are flui_foundation::SlotSet" },
     { path = "std::collections::HashSet", reason = "hash ids with rustc_hash::FxHashSet; per-frame sets over tree ids are flui_foundation::SlotSet" },

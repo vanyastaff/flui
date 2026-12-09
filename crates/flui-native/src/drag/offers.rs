@@ -33,7 +33,7 @@ struct OfferSlot {
 
 /// Slab of live offers, each the representations it announced, with
 /// generation-checked lookup. One per platform instance, private inside its
-/// one `DragTransport`, behind the source's own state lock.
+/// one `DragTransport`, in the state its host keeps for its drags.
 ///
 /// This is the **single minting authority** for [`DataTransferId`]s
 /// (ADR-0312 §2): a generational check is only a defense within one table,
@@ -110,13 +110,13 @@ impl OfferTable {
 // URI lists
 // ============================================================================
 
-#[cfg(any(windows, target_os = "android", test))]
+#[cfg(any(windows, target_os = "android", test, feature = "testing"))]
 pub(crate) use uri_list::{PathStyle, TransferUri};
 
 /// The entries of a `text/uri-list` and the `file:` URIs of local paths
 /// (RFC 2483, RFC 8089), as the hosts that read paths or URIs write and read
 /// them.
-#[cfg(any(windows, target_os = "android", test))]
+#[cfg(any(windows, target_os = "android", test, feature = "testing"))]
 mod uri_list {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -133,10 +133,10 @@ mod uri_list {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum PathStyle {
         /// Win32 paths (`CF_HDROP`).
-        #[cfg(any(windows, test))]
+        #[cfg(any(windows, test, feature = "testing"))]
         Windows,
         /// POSIX paths (Android).
-        #[cfg(any(not(windows), test))]
+        #[cfg(any(target_os = "android", test))]
         Posix,
     }
 
@@ -214,7 +214,7 @@ mod uri_list {
     }
 
     /// Whether `text` starts with a drive (`C:`), alone or before a separator.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, test, feature = "testing"))]
     fn starts_with_drive(text: &str) -> bool {
         match text.as_bytes() {
             [letter, b':'] => letter.is_ascii_alphabetic(),
@@ -241,7 +241,7 @@ mod uri_list {
     fn file_uri(path: &Path, style: PathStyle) -> Option<String> {
         let text = path.to_str()?;
         let (prefix, rest) = match style {
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, test, feature = "testing"))]
             PathStyle::Windows => {
                 if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
                     ("file://", unc)
@@ -257,14 +257,14 @@ mod uri_list {
                     return None;
                 }
             }
-            #[cfg(any(not(windows), test))]
+            #[cfg(any(target_os = "android", test))]
             PathStyle::Posix => (text.starts_with('/').then_some("file://")?, text),
         };
         let mut uri = String::with_capacity(prefix.len() + rest.len());
         uri.push_str(prefix);
         for byte in rest.bytes() {
             match byte {
-                #[cfg(any(windows, test))]
+                #[cfg(any(windows, test, feature = "testing"))]
                 b'\\' if matches!(style, PathStyle::Windows) => uri.push('/'),
                 b'A'..=b'Z'
                 | b'a'..=b'z'
@@ -307,12 +307,12 @@ mod uri_list {
         let decoded = String::from_utf8(percent_decoded(path)?).ok()?;
         let remote = !host.is_empty() && !host.eq_ignore_ascii_case("localhost");
         match style {
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, test, feature = "testing"))]
             PathStyle::Windows if remote => {
                 let host = String::from_utf8(percent_decoded(host)?).ok()?;
                 Some(format!(r"\\{host}{}", decoded.replace('/', "\\")).into())
             }
-            #[cfg(any(windows, test))]
+            #[cfg(any(windows, test, feature = "testing"))]
             PathStyle::Windows => {
                 let local = decoded.strip_prefix('/')?;
                 Some(if starts_with_drive(local) {
@@ -321,9 +321,9 @@ mod uri_list {
                     decoded.replace('/', "\\").into()
                 })
             }
-            #[cfg(any(not(windows), test))]
+            #[cfg(any(target_os = "android", test))]
             PathStyle::Posix if remote => None,
-            #[cfg(any(not(windows), test))]
+            #[cfg(any(target_os = "android", test))]
             PathStyle::Posix => decoded.starts_with('/').then(|| decoded.into()),
         }
     }
@@ -445,5 +445,7 @@ mod tests;
 
 #[cfg(any(x11_host, wayland_host))]
 mod kind;
+#[cfg(all(any(x11_host, wayland_host), feature = "testing"))]
+pub(crate) use kind::source_bytes_make_their_measured_length;
 #[cfg(any(x11_host, wayland_host))]
 pub(crate) use kind::{Kind, bytes_of, names_of, representations, too_large};

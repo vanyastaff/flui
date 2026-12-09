@@ -8,7 +8,7 @@
 //! a device pixel ratio of one, input commands are acknowledged, and a [`BrowserScript`] may
 //! answer any command otherwise. Every command is recorded in a [`BrowserLog`].
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -59,7 +59,7 @@ pub type BrowserScript = Box<dyn FnMut(&str, &Value) -> BrowserReply + Send>;
 /// The commands a [`ScriptedBrowser`] received, read from the test's side.
 #[derive(Debug, Clone, Default)]
 pub struct BrowserLog {
-    commands: Arc<Mutex<Vec<(String, Value)>>>,
+    commands: Arc<CrossThreadMutex<Vec<(String, Value)>>>,
 }
 
 impl BrowserLog {

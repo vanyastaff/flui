@@ -20,6 +20,9 @@
   reader confirms it.
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
   for the `xtask send-positions` gate only (Confirmation): the rule stands and its reader confirms it.
+  [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §4's kernel (one device pixel added for a paragraph
+  and for each moving translation on a chain) and its stored bound under a scale below 1, and §9's
+  bits of `RasterKey` only.
 - **Amends:** [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) §1 and §6 (a chunk's IR outlives the
   frame under a recording key; replay determinism becomes load-bearing and gains its test);
   [ADR-0276](ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)
@@ -44,8 +47,7 @@
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
-  through recorded its background again; a window whose pixels the system discarded forgets the
-  raster base.
+  through recorded its background again.
 
 ## Context and problem statement
 
@@ -467,8 +469,7 @@ survivor (`executor/sender.rs`). The executor reads no `base`: the owner planned
 
 The raster side holds, per presentation, the version whose image it last committed and the
 `SurfaceKey` that image is on (`RasterBase`). A publication for another key, a surface recreated at
-the same size included, is `Full(SurfaceChanged)`, and a lost device, lost GPU resources or window
-pixels the system discarded (an X11 exposure, `PlatformWindow::take_lost_contents`) forget
+the same size included, is `Full(SurfaceChanged)`, and a lost device or lost GPU resources forget
 both, since the image went with them. It accepts a
 publication's damage when that version and the base share a lineage and `base.seq <= held.seq`,
 because damage from an older base covers every change since a newer one; otherwise the frame is
@@ -708,7 +709,7 @@ a frame whose numbers hold still damages nothing.
 | `seq` exhausted | `IdMint` refuses with `IdExhausted` (it never wraps), `apply` returns `VersionsExhausted`, and the refused-patch path renews the lineage, so `seq` starts over where no old version can equal a new one; a renewal with sequence left runs it on. |
 | Owner retirement | Published versions stay valid on the raster side until the presentation's slot detaches; a new owner has a new lineage, so its first publication is `Full(FirstFrame)` and no recording of the old lineage is replayed for it. |
 | A hot reload (`DevReloadHook`) | Code changed under the recordings and content versions, so the reload calls `renew(Rebuilt)` on every presentation's scene owner: the next frame is `Full(Resync(Rebuilt))` and no recording made by the old code is replayed. |
-| A raster-side panic, a device loss or window pixels the system discarded | The raster side holds no version for that presentation and drops its recordings; the next frame is `Full(Resync(RasterReset))`. The owner's `acked` does not move, so nothing it owes is dropped. ADR-0305 says where the panic is contained. |
+| A raster-side panic or device loss | The raster side holds no version for that presentation and drops its recordings; the next frame is `Full(Resync(RasterReset))`. The owner's `acked` does not move, so nothing it owes is dropped. ADR-0305 says where the panic is contained. |
 | A base mismatch | `Full(Resync(BaseMismatch))`. |
 | A lost or coalesced completion | `acked` lags; the log folds and the damage over-reports; nothing is lost, and a completion older than `acked` is ignored. |
 | Arithmetic | Depth is checked (`DepthOverflow`); a region's area is bounded by the surface; a generation that would overflow retires its slot. |
@@ -779,10 +780,7 @@ consecutive versions. The patch damage must cover the diff damage.
   chunks of §2: `a_repaint_keeps_the_chunks_of_the_render_objects_that_owe_no_paint`,
   `a_render_object_above_a_change_keeps_the_chunk_it_records_again` and
   `a_render_object_no_mark_walked_through_keeps_its_chunk_unread` (`boundary_contents.rs`), and
-  `flui-painting`'s `a_list_draws_as_another_that_holds_the_same_values` (`recording.rs`); a
-  window whose pixels were discarded: `flui-native`'s `an_exposed_window_reports_its_pixels_lost`
-  and `flui-app`'s `a_window_that_lost_its_pixels_draws_in_full` and
-  `a_desktop_window_that_lost_its_pixels_draws_in_full`.
+  `flui-painting`'s `a_list_draws_as_another_that_holds_the_same_values` (`recording.rs`).
 - Texture damage: `flui-layer`'s `a_texture_frame_damages_the_footprint_of_its_users` (the
   `scene_patch_damage` table: a texture draw and a texture layer under a backdrop, closed over
   what the backdrop reads, a sibling and an unattached user left out), and `flui-app`'s

@@ -4,8 +4,8 @@
 //!
 //! Every test below uses `Image::from_image`, whose provider has no cache key
 //! and resolves inline in `build`.
-//! `tests/image_background.rs` covers `Image::memory`/`file`, which decode on
-//! the background lanes, and `tests/image_async.rs` the `AssetImage` loads.
+//! `tests/image_background.rs` covers the decodes on the background lanes, and
+//! `tests/image_async.rs` the keyed images that load through the runtime's cache.
 
 use crate::common::{lay_out, loose, size};
 use flui_painting::paint::Image as PixelImage;

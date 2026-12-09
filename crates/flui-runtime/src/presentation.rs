@@ -8,9 +8,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Weak};
 
 use flui_animation::__runtime::{VsyncDriver, VsyncRetirement};
 use flui_animation::{FrameTick, MotionClock};
@@ -46,9 +46,11 @@ use crate::ui_runtime::text_preparation::TextPreparation;
 mod accessibility;
 mod assembly;
 mod close;
+mod embedded_surfaces;
 mod frame_demand;
 mod frame_failure;
 mod input;
+mod lost_content;
 mod motion;
 mod segment;
 
@@ -157,7 +159,7 @@ pub(crate) struct RuntimeCapabilities<'a> {
     /// [`FrameClock`] read the same source as the UI runtime's frame clock.
     pub(crate) clock: &'a ClockSource,
     /// The UI runtime's text context, installed on the presentation's pipeline so
-    /// its layout measures text through the UI runtime (ADR-0092 §10 step 3).
+    /// its layout measures text through the UI runtime (ADR-0416 §3).
     pub(crate) text: flui_rendering::TextContextHandle,
     /// The UI runtime's drag sessions, which this presentation's widgets reach
     /// through `LifecycleContext::drag_and_drop`.
@@ -206,7 +208,7 @@ pub enum PointerResamplingError {
 /// a `PresentationWindow` is not `Send`.
 pub struct PresentationWindow {
     window: Rc<dyn PlatformWindow>,
-    accessibility: Option<Arc<dyn PlatformAccessibility>>,
+    accessibility: Option<Rc<dyn PlatformAccessibility>>,
     text_store_host: Option<Rc<dyn TextStoreHost>>,
     pointer_resampling: PointerResampling,
     gesture_profiles: flui_interaction::gesture::GestureProfiles,
@@ -232,7 +234,7 @@ impl PresentationWindow {
     /// Pairs `window` with the bridge its backend exposes, if any.
     pub fn new(
         window: Rc<dyn PlatformWindow>,
-        accessibility: Option<Arc<dyn PlatformAccessibility>>,
+        accessibility: Option<Rc<dyn PlatformAccessibility>>,
     ) -> Self {
         Self {
             window,
@@ -352,7 +354,7 @@ impl From<&Rc<dyn PlatformWindow>> for PresentationWindow {
 /// `PresentationState::new_for_test` path), just with a test window.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn test_platform_window(
-    platform_text_input: Option<Arc<dyn PlatformTextInput>>,
+    platform_text_input: Option<Rc<dyn PlatformTextInput>>,
 ) -> Rc<dyn PlatformWindow> {
     use flui_platform::testing::MockWindow;
     let window = MockWindow::new().focused(true);
@@ -495,6 +497,12 @@ pub struct PresentationState {
     /// presentation must not keep it alive past the window.
     accessibility: Option<Weak<dyn PlatformAccessibility>>,
     gestures: GestureBinding,
+    /// The root of the subtree each embedded surface of this window shows; a
+    /// surface's positions are that root's local coordinates (ADR-0207 §5).
+    /// Owner thread only.
+    embedded_roots: RefCell<
+        rustc_hash::FxHashMap<flui_interaction::ids::EmbeddedSurfaceId, flui_foundation::RenderId>,
+    >,
     /// The frame queue, outcome mailbox and observer of this presentation's
     /// haptics (ADR-0210), on the gesture clock.
     haptics: flui_interaction::haptics::HapticsHost,
@@ -627,6 +635,9 @@ pub struct PresentationState {
     /// owed instant came, serves the frame it owes and no attempt has taken
     /// it yet (ADR-0389).
     owed_frame_served: Cell<bool>,
+    /// Whether the window lost what it showed and which frame repairs it
+    /// ([`LostContent`](lost_content::LostContent)).
+    lost_content: Cell<lost_content::LostContent>,
     /// What the window system does with the window's last frame while it
     /// keeps the window off the screen, as the host named it.
     occluded_surface: flui_platform::OccludedSurface,
@@ -1196,5 +1207,33 @@ mod tests {
         presentation.close();
         presentation.close();
         assert_eq!(presentation.lifecycle(), PresentationLifecycle::Closed);
+    }
+
+    /// A presentation assembled around a pipeline already at a ratio reads it
+    /// from its registry, and its media query starts at it (ADR-0415 §3).
+    #[test]
+    fn a_presentation_reads_the_ratio_of_the_pipeline_it_is_given() {
+        use flui_foundation::geometry::DevicePixelRatio;
+
+        let three = DevicePixelRatio::try_new(3.0).expect("a ratio in range");
+        let pipeline = PipelineCell::new(PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ));
+        pipeline.with_mut(|owner| owner.set_device_pixel_ratio(three));
+        let presentation = PresentationState::new_for_test(
+            PresentationId::new_gen(0, flui_foundation::generation::Generation::FIRST),
+            pipeline.clone(),
+            None,
+        );
+        assert_eq!(presentation.vsync().device_pixel_ratio(), three);
+        assert_eq!(presentation.media_query.snapshot().device_pixel_ratio, 3.0);
+
+        let two = DevicePixelRatio::try_new(2.0).expect("a ratio in range");
+        pipeline.with_mut(|owner| owner.set_device_pixel_ratio(two));
+        assert_eq!(
+            presentation.vsync().device_pixel_ratio(),
+            two,
+            "a write to the owner reaches the registry"
+        );
     }
 }

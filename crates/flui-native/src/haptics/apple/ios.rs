@@ -406,8 +406,8 @@ impl std::fmt::Debug for IOSHaptics {
 /// Each UIKit window gets an actuator bound to its view, whose Core Haptics
 /// engine starts on first use and lives as long as the window.
 impl crate::host::Haptics<crate::owner::apple::ios::ViewRef> for IOSHaptics {
-    fn for_window(window: &crate::owner::apple::ios::ViewRef) -> Arc<dyn PlatformHaptics> {
-        Arc::new(Self::new(window.view.clone(), window.marker))
+    fn for_window(window: &crate::owner::apple::ios::ViewRef) -> std::rc::Rc<dyn PlatformHaptics> {
+        std::rc::Rc::new(Self::new(window.view.clone(), window.marker))
     }
 }
 

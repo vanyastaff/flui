@@ -63,7 +63,9 @@ have them:
 - `GlobalShortcuts` delivers a stream through `ShortcutFeed`, the one cross-thread queue here: at
   most `ShortcutFeed::MAX_QUEUED` presses and releases (past it the oldest goes, counted by
   `ShortcutBinding::dropped`), one whole binding (a newer `Bound` or `Changed` takes the place of
-  the one queued) and the end, which is answered again after it.
+  the one queued) and the end, which is answered again after it; at most
+  `ShortcutFeed::MAX_WAITING` calls of `ShortcutBinding::next` wait (past it the oldest ends
+  `ProviderDropped`), and an event passes over a waiting call whose completion was dropped.
 - `TaskbarEntry` is the application's: the handles of one UI runtime share one state, a change
   that changes nothing is not sent, and the backend is always handed the whole state.
 - A provider that hands a pick over without a path (the browser, iOS, Android) reads it itself, by the
@@ -499,9 +501,14 @@ the launcher and the share sheet (`FluiDocuments`) and the message box (`FluiCal
 library reads `FluiCallback.PROTOCOL` before it binds anything, and an APK without the classes,
 with another protocol, or whose manifest declares no `FluiDocuments`, refuses those three with
 `NotDeclared`; the file dialogs, the user's folders and the system information call Android's
-classes alone and work without them. No compiler checks the names and signatures the JNI calls
-spell: they were read against the platform's `android.jar` (typed bindings are the direction,
-[`docs/gaps.md`](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
+classes alone and work without them. The calls into Android's own classes go through the typed
+bindings of `android_sdk/` (generated from `android.jar` by `tools/android-sdk-bindings.sh` from
+`android_sdk/members.txt`, ADR-0377 §5; the crate has a set of its own because it does not depend
+on `flui-native`), so a misspelt SDK method or descriptor does not compile. Spelled by hand, with
+no compiler to check them: the names and signatures of the crate's own classes (`FluiCallback`,
+`FluiDocuments`), and the SDK exception classes `is_a` tests for and the listener interfaces
+`Java::proxy` implements, which `is_instance_of` and `find_class` take by name
+([`docs/gaps.md`](../../docs/gaps.md#jni-calls-are-hand-written-signature-strings)).
 
 Threads:
 

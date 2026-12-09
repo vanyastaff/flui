@@ -115,10 +115,10 @@ enum SamplingAdmission {
 /// last owner of all of this, and the class declares these ivars as
 /// `ContainedIvars`, which destroys them inside the panic boundary.
 pub struct FluiViewIvars {
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     /// The window's text input, which keeps the text size captured from the
     /// view's traits; set once, as the window is made after its view.
-    text: std::cell::OnceCell<Arc<dyn TextInput>>,
+    text: std::cell::OnceCell<Rc<dyn TextInput>>,
     /// The window's accessibility bridge, which its UIKit container methods
     /// forward to once the bridge has filled it (ADR-0255 decision 12).
     accessibility: crate::owner::accessibility_slot::AccessibilitySlot,
@@ -139,12 +139,15 @@ pub struct FluiViewIvars {
     /// app's background transitions. `RefCell` because the view's methods
     /// reach it through a shared `&self`.
     display_link: RefCell<Option<Retained<CADisplayLink>>>,
-    /// The frames the window owes: the link runs only while one is asked for
-    /// (`owner::frame_demand`), and its requester asks from any thread.
+    /// The frames the window owes: the link runs while one is asked for and pauses on a tick that
+    /// finds none (`owner::frame_demand`, ADR-0426), and its requester asks from any thread.
     frame_demand: Arc<crate::owner::frame_demand::FrameDemand>,
     /// Whether the app's lifecycle holds the link paused (background, or no
     /// published attachment): a request then waits for the resume.
     tick_held: std::cell::Cell<bool>,
+    /// Whether [`FluiView::with_input_frame`] is running: an input UIKit delivers inside
+    /// another leaves the frame to the outer call, so the two never run one each.
+    input_dispatching: std::cell::Cell<bool>,
     /// The rate the window last asked for; the link asks for it whenever it
     /// starts, changes screens or the hint changes.
     frame_rate_hint: std::cell::Cell<flui_platform::FrameRateHint>,
@@ -275,10 +278,12 @@ define_class!(
                 if self.window().is_none() { return; }
                 let stamp = self.ivars().gesture_stamp.get();
                 let events = self.ivars().input.borrow_mut().hover(recognizer, self, stamp);
-                for event in events {
-                    if self.window().is_none() { break; }
-                    self.delivery().dispatch_input(event);
-                }
+                self.with_input_frame(|| {
+                    for event in events {
+                        if self.window().is_none() { break; }
+                        self.delivery().dispatch_input(event);
+                    }
+                });
             });
         }
 
@@ -342,7 +347,7 @@ define_class!(
         fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Down, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Down, event));
             });
         }
 
@@ -350,7 +355,7 @@ define_class!(
         fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesMoved:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Move, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Move, event));
             });
         }
 
@@ -358,7 +363,7 @@ define_class!(
         fn touches_ended(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Up, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Up, event));
             });
         }
 
@@ -366,7 +371,7 @@ define_class!(
         fn touches_cancelled(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesCancelled:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Cancel, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Cancel, event));
             });
         }
 
@@ -462,8 +467,10 @@ define_class!(
         }
 
         /// The `CADisplayLink` target: a tick delivers the frame the window
-        /// was asked for, and a tick after which none is asked for pauses the
-        /// link until the next request resumes it.
+        /// was asked for, and a tick that finds none asked for pauses the link
+        /// until the next request resumes it. A paused link therefore means a
+        /// whole refresh passed with no frame, which is when the frame an input
+        /// asks for runs at once (ADR-0426, [`Self::with_input_frame`]).
         #[unsafe(method(onDisplayLink:))]
         fn on_display_link(&self, link: &CADisplayLink) {
             os_entry("onDisplayLink:", (), AfterPanic::Answer(|()| ()), || {
@@ -472,8 +479,7 @@ define_class!(
                     .is_some_and(|active| std::ptr::eq::<CADisplayLink>(&raw const **active, link));
                 if current && !link.isPaused() {
                     self.observe_link_cadence(link);
-                    let demand = &self.ivars().frame_demand;
-                    if demand.take() {
+                    if self.ivars().frame_demand.take() {
                         let (age, until_present) = super::link_timing::tick(
                             objc2_quartz_core::CACurrentMediaTime(),
                             link.timestamp(),
@@ -481,8 +487,7 @@ define_class!(
                         );
                         self.delivery()
                             .dispatch_frame(crate::frame_request_timed(age, until_present));
-                    }
-                    if !demand.pending() {
+                    } else {
                         link.setPaused(true);
                     }
                 }
@@ -542,7 +547,7 @@ impl FluiView {
     )]
     fn new(
         mtm: MainThreadMarker,
-        delivery: Arc<WindowDelivery>,
+        delivery: Rc<WindowDelivery>,
         touches: Box<dyn ViewTouches>,
         metrics: Rc<RefCell<WindowMetrics>>,
         dark: Rc<Cell<bool>>,
@@ -565,6 +570,7 @@ impl FluiView {
             display_link: RefCell::new(None),
             frame_demand: Arc::default(),
             tick_held: std::cell::Cell::new(true),
+            input_dispatching: std::cell::Cell::new(false),
             frame_rate_hint: std::cell::Cell::new(flui_platform::FrameRateHint::Default),
             displays: display.displays,
             screen: display.screen,
@@ -764,9 +770,11 @@ impl FluiView {
             return;
         }
         let events = self.ivars().input.borrow_mut().locked_motion(delta);
-        for event in events {
-            self.delivery().dispatch_input(event);
-        }
+        self.with_input_frame(|| {
+            for event in events {
+                self.delivery().dispatch_input(event);
+            }
+        });
     }
 
     /// The view's traits changed, or it moved to another window: what the
@@ -801,7 +809,7 @@ impl FluiView {
             .ivars()
             .text
             .get()
-            .map(Arc::clone)
+            .map(Rc::clone)
             .ok_or(crate::TextSizingCaptureError::Unavailable)?;
         let captured = text.capture_sizing()?;
         let attached = self
@@ -930,6 +938,52 @@ impl FluiView {
         }
     }
 
+    /// Runs `dispatch`, which hands input to the window, then the frame that input asked for at
+    /// once when the link was paused before it: a tick found no frame asked for, so a whole
+    /// refresh passed with none and this frame aims at a refresh no other frame holds (ADR-0426).
+    /// Otherwise the frame waits for the link's next tick. Input UIKit delivers inside `dispatch`
+    /// runs its own `dispatch` only, so one input frame runs per outermost input. The frame is
+    /// requested with the reading, since the link reported no vsync for it, and the link runs on,
+    /// so its next tick serves a frame this one asked for or pauses it again.
+    fn with_input_frame<R>(&self, dispatch: impl FnOnce() -> R) -> R {
+        let flag = &self.ivars().input_dispatching;
+        let outer = !flag.replace(true);
+        let idle = outer
+            && !self.ivars().tick_held.get()
+            && !self.ivars().frame_demand.pending()
+            && self
+                .ivars()
+                .display_link
+                .borrow()
+                .as_ref()
+                .is_some_and(|link| link.isPaused());
+        let dispatched = {
+            // Cleared on every exit of the outer call, a panic in `dispatch` included.
+            let _outer = outer.then(|| std::mem::DropGuard::new(flag, |flag| flag.set(false)));
+            dispatch()
+        };
+        if idle
+            && !self.ivars().tick_held.get()
+            && self.window().is_some()
+            && self.ivars().frame_demand.take()
+        {
+            let link = self.ivars().display_link.borrow().clone();
+            if let Some(link) = link {
+                link.setPaused(false);
+            }
+            self.delivery().dispatch_frame(crate::frame_request_now());
+        }
+        dispatched
+    }
+
+    /// The window's input asks for a frame (a handler took the input): the same demand a redraw
+    /// request marks, served by [`Self::with_input_frame`] or the link's next tick.
+    fn request_input_frame(&self) {
+        if self.ivars().frame_demand.request() {
+            self.run_link_if_wanted();
+        }
+    }
+
     /// Hold or release the tick — driven by the app's background/foreground
     /// transitions so a suspended app does no work. A release owes a frame
     /// (the surface may be new), so the link runs until it is drawn.
@@ -941,13 +995,18 @@ impl FluiView {
         self.run_link_if_wanted();
     }
 
-    /// Run the link while a frame is asked for and the lifecycle does not hold
-    /// it; pause it otherwise.
+    /// Pause the link while the lifecycle holds it, and run it while a frame is asked for.
+    /// Otherwise it stays as it is: only a tick that finds no frame asked for pauses it, so a
+    /// paused link means a whole refresh passed with no frame (ADR-0426), and a resume that
+    /// arrives after the frame it asked for already ran leaves the running link alone.
     fn run_link_if_wanted(&self) {
         let link = self.ivars().display_link.borrow().clone();
         if let Some(link) = link {
-            let held = self.ivars().tick_held.get();
-            link.setPaused(held || !self.ivars().frame_demand.pending());
+            if self.ivars().tick_held.get() {
+                link.setPaused(true);
+            } else if self.ivars().frame_demand.pending() {
+                link.setPaused(false);
+            }
         }
     }
 
@@ -971,7 +1030,7 @@ impl FluiView {
         }
     }
 
-    fn delivery(&self) -> &Arc<WindowDelivery> {
+    fn delivery(&self) -> &Rc<WindowDelivery> {
         &self.ivars().delivery
     }
 
@@ -987,9 +1046,9 @@ impl FluiView {
         }
     }
 
-    /// Convert a UIKit touch batch and dispatch each event, then request a
-    /// frame — the same "input dirties the presentation" step Android's
-    /// motion-event path takes.
+    /// Convert a UIKit touch batch and dispatch each event, then ask for a
+    /// frame where a handler took the input, as Android's motion path does;
+    /// the caller runs it through [`Self::with_input_frame`].
     fn dispatch_touches(
         &self,
         touches: &NSSet<UITouch>,
@@ -1020,7 +1079,7 @@ impl FluiView {
             }
         }
         if any {
-            self.delivery().dispatch_request_frame();
+            self.request_input_frame();
         }
     }
 
@@ -1042,16 +1101,18 @@ impl FluiView {
             (location.x, location.y),
             stamp,
         );
-        let mut any = false;
-        for event in events {
-            if self.window().is_none() {
-                break;
+        self.with_input_frame(|| {
+            let mut any = false;
+            for event in events {
+                if self.window().is_none() {
+                    break;
+                }
+                any |= self.delivery().dispatch_input(event).default_prevented;
             }
-            any |= self.delivery().dispatch_input(event).default_prevented;
-        }
-        if any {
-            self.delivery().dispatch_request_frame();
-        }
+            if any {
+                self.request_input_frame();
+            }
+        });
     }
 
     /// Commit one coherent native snapshot, then emit changed fields without
@@ -1337,7 +1398,7 @@ pub struct IOSWindow {
     status_bar: Arc<status_bar::StatusBar>,
     /// How any thread asks the window for a frame.
     redraw: Arc<IOSRedraw>,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     /// Whether the window closed for good, set by its close and by its
     /// [`Drop`] before the view is released, and what its scene lets it run;
     /// shared with its surface targets.
@@ -1383,6 +1444,7 @@ impl IOSWindow {
         mtm: MainThreadMarker,
         id: WindowId,
         signal: std::sync::Weak<crate::owner::signal::OwnerSignal>,
+        turn: &Rc<crate::owner::signal::OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
         positions: &WindowPositions<ViewRef>,
@@ -1390,7 +1452,7 @@ impl IOSWindow {
         locks: &Rc<PointerLocks>,
     ) -> Self {
         let screen = Rc::new(Cell::new(ScreenIdentity::default()));
-        let delivery = Arc::new(
+        let delivery = Rc::new(
             WindowDelivery::counting_frames(
                 handler.handler,
                 crate::input::availability::ios(),
@@ -1400,7 +1462,7 @@ impl IOSWindow {
         );
         // What another thread raises for the window waits for an owner turn.
         if let Some(signal) = signal.upgrade() {
-            delivery.resume_through_signal(&signal);
+            delivery.resume_through_signal(&signal, turn);
         }
         let metrics = Rc::new(RefCell::new(WindowMetrics {
             size: Size::new(0.0, 0.0),
@@ -1424,7 +1486,7 @@ impl IOSWindow {
         );
         let view = FluiView::new(
             mtm,
-            Arc::clone(&delivery),
+            Rc::clone(&delivery),
             touches,
             Rc::clone(&metrics),
             Rc::clone(&dark),
@@ -1444,23 +1506,23 @@ impl IOSWindow {
                 id,
                 objc2::rc::Weak::from_retained(&view),
                 Arc::downgrade(&status_bar),
-                Arc::downgrade(&delivery),
+                Rc::downgrade(&delivery),
             );
         }
         let this = ViewRef {
             view: Retained::into_super(view.clone()),
             marker: mtm,
             signal,
-            chrome: Arc::new(IOSSystemChrome(Arc::clone(&status_bar))),
+            chrome: Rc::new(IOSSystemChrome(Arc::clone(&status_bar))),
             accessibility: view.ivars().accessibility.clone(),
-            delivery: Arc::downgrade(&delivery),
+            delivery: Rc::downgrade(&delivery),
         };
         let facets = positions.for_window(&this);
         let redraw = Arc::new(IOSRedraw {
             demand: view.frame_demand(),
             view: Arc::new(NativeOwner::new(objc2::rc::Weak::from_retained(&view), mtm)),
         });
-        let _ = view.ivars().text.set(Arc::clone(&facets.text));
+        let _ = view.ivars().text.set(Rc::clone(&facets.text));
         Self {
             facets,
             native: NativeOwner::new(
@@ -2071,6 +2133,7 @@ impl SceneWindows for IOSWindows {
         marker: MainThreadMarker,
         id: WindowId,
         signal: std::sync::Weak<OwnerSignal>,
+        turn: &Rc<crate::owner::signal::OwnerTurnSlot>,
         displays: Arc<dyn HostDisplays>,
         touches: Box<dyn ViewTouches>,
         handler: SceneDelivery,
@@ -2079,6 +2142,7 @@ impl SceneWindows for IOSWindows {
             marker,
             id,
             signal,
+            turn,
             displays,
             touches,
             &self.positions,
@@ -2100,7 +2164,7 @@ impl host::Window<IOSLoop> for IOSWindow {
 
     fn open(
         _: &IOSLoop,
-        _: &Arc<IOSWindows>,
+        _: &Rc<IOSWindows>,
         _options: WindowOptions,
         _handler: Rc<dyn flui_platform::WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
@@ -2149,8 +2213,8 @@ impl crate::host_window::HostWindow for IOSWindow {
         flui_platform::OccludedSurface::Discarded
     }
 
-    fn accessibility(&self) -> Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>> {
-        Some(Arc::clone(&self.facets.accessibility) as _)
+    fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
+        Some(Rc::clone(&self.facets.accessibility) as _)
     }
 
     fn capture_text_sizing(
@@ -2223,7 +2287,8 @@ impl PlatformWindow for IOSWindow {
     ///
     /// The request marks the window's frame demand and resumes the link if it
     /// paused on a still screen; the frame comes on the link's next tick, at
-    /// the display's cadence. The window's `IOSRedraw` is the same request
+    /// the display's cadence, or at once when input asked for it on an idle link
+    /// (ADR-0426). The window's `IOSRedraw` is the same request
     /// from any thread.
     fn request_redraw(&self) {
         self.redraw.request_redraw();
@@ -2255,11 +2320,11 @@ impl PlatformWindow for IOSWindow {
         })
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-        Some(Arc::clone(&self.facets.haptics))
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+        Some(Rc::clone(&self.facets.haptics))
     }
 
-    fn text_input(&self) -> Option<Arc<dyn flui_platform::PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         self.facets
             .text
             .window_text_input()
@@ -2340,13 +2405,13 @@ impl PlatformWindow for IOSWindow {
         Ok(())
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-        Some(Arc::clone(&self.facets.chrome))
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+        Some(Rc::clone(&self.facets.chrome))
     }
 
     /// UIKit starts no OS drag session from this window yet; its input
     /// capabilities say so.
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         None
     }
 
@@ -2429,7 +2494,8 @@ impl Drop for IOSWindow {
 /// A demand signal, like `IOSWindow`'s `request_redraw`: it marks the window's
 /// frame demand, and the first request since the link paused resumes the link
 /// on the main thread, inline there or through the main queue from any other.
-/// The frame itself comes on the link's next tick. It holds the view weakly,
+/// The frame itself comes on the link's next tick, or at once after the input
+/// that asked for it on an idle link (ADR-0426). It holds the view weakly,
 /// so a request after the window is gone reaches nothing.
 struct IOSRedraw {
     demand: Arc<crate::owner::frame_demand::FrameDemand>,
@@ -2736,288 +2802,4 @@ impl<H: Host<Loop = IOSLoop>> HostPlatform<H> {
     }
 }
 
-pub(crate) mod status_bar {
-    //! The status-bar style a window's content asks for.
-    //!
-    //! UIKit asks the window's root view controller for its
-    //! `preferredStatusBarStyle` (view-controller-based appearance, the
-    //! Info.plist default). The root controller is a [`FluiViewController`] that
-    //! answers from a shared atomic; [`IOSSystemChrome`] stores a new style from
-    //! any thread and asks UIKit, on the main thread, to read it again.
-
-    use std::cell::{Cell, RefCell};
-    use std::rc::Weak;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering},
-    };
-
-    use dispatch2::DispatchQueue;
-    use flui_platform::WindowId;
-
-    use super::PointerLocks;
-    use objc2::rc::Retained;
-    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_foundation::NSObjectProtocol;
-    use objc2_ui_kit::{UIRectEdge, UIStatusBarStyle, UIViewController};
-
-    use flui_platform::{PlatformSystemChrome, SystemUiOverlayStyle};
-
-    use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
-
-    use crate::owner::apple::ios::NativeOwner;
-
-    /// No style delivered yet: UIKit's own default stands.
-    const UNSET: u8 = 0;
-    const LIGHT_ICONS: u8 = 1;
-    const DARK_ICONS: u8 = 2;
-
-    fn encode(style: SystemUiOverlayStyle) -> u8 {
-        match style {
-            SystemUiOverlayStyle::Dark => DARK_ICONS,
-            _ => LIGHT_ICONS,
-        }
-    }
-
-    fn status_bar_style(code: u8) -> UIStatusBarStyle {
-        match code {
-            LIGHT_ICONS => UIStatusBarStyle::LightContent,
-            // `DarkContent` arrived in iOS 13, the floor.
-            DARK_ICONS => UIStatusBarStyle::DarkContent,
-            // The unset state: what a plain `UIViewController` reports, so an
-            // unannotated window keeps the system's style.
-            _ => UIStatusBarStyle::Default,
-        }
-    }
-
-    /// The root view controller's ivars: the status-bar style it reports and the
-    /// screen edges whose system gestures the application's exclusion regions
-    /// reach.
-    pub struct FluiViewControllerIvars {
-        style: Arc<AtomicU8>,
-        deferred_edges: Cell<UIRectEdge>,
-        /// The lock owner the controller answers `prefersPointerLocked` from,
-        /// and its window; `None` on a device that locks no pointer.
-        pointer_lock: Option<PreferredLock>,
-    }
-
-    /// Where a root controller reads whether it prefers the pointer locked:
-    /// the process's lock owner, reached weakly, and the controller's window.
-    #[derive(Clone)]
-    pub(super) struct PreferredLock {
-        pub(super) locks: Weak<PointerLocks>,
-        pub(super) window: WindowId,
-    }
-
-    define_class!(
-        // SAFETY:
-        // - `UIViewController` has no subclassing requirements beyond those the
-        //   superclass already satisfies.
-        // - The class does not implement `Drop`; its ivars are an `Arc`, a
-        //   `Cell` of a plain value and a `Weak`, destroyed inside the panic
-        //   boundary like every class's (`ContainedIvars`).
-        //
-        /// The root view controller, reporting the status-bar style the content
-        /// asked for and answering `preferredScreenEdgesDeferringSystemGestures`
-        /// from its ivars and `prefersPointerLocked` from the process's lock
-        /// owner. One class serves all
-        /// three: UIKit asks the root controller for each, and an Objective-C
-        /// class name registers once per process.
-        #[unsafe(super(UIViewController))]
-        #[thread_kind = MainThreadOnly]
-        #[name = "FluiViewController"]
-        #[ivars = ContainedIvars<FluiViewControllerIvars>]
-        pub(super) struct FluiViewController;
-
-        // A panic answers what a plain `UIViewController` would: the default
-        // style, and no deferred edges.
-        impl FluiViewController {
-            #[unsafe(method(preferredStatusBarStyle))]
-            fn preferred_status_bar_style(&self) -> UIStatusBarStyle {
-                os_entry(
-                    "preferredStatusBarStyle",
-                    (), AfterPanic::Answer(|()| UIStatusBarStyle::Default),
-                    || status_bar_style(self.ivars().style.load(Ordering::Acquire)),
-                )
-            }
-
-            #[unsafe(method(preferredScreenEdgesDeferringSystemGestures))]
-            fn preferred_screen_edges_deferring_system_gestures(&self) -> UIRectEdge {
-                os_entry(
-                    "preferredScreenEdgesDeferringSystemGestures",
-                    (), AfterPanic::Answer(|()| UIRectEdge::empty()),
-                    || self.ivars().deferred_edges.get(),
-                )
-            }
-
-            // A panic answers no lock, which holds nobody's pointer.
-            #[unsafe(method(prefersPointerLocked))]
-            fn prefers_pointer_locked(&self) -> bool {
-                os_entry(
-                    "prefersPointerLocked",
-                    (), AfterPanic::Answer(|()| false),
-                    || {
-                        self.ivars().pointer_lock.as_ref().is_some_and(|lock| {
-                            lock.locks
-                                .upgrade()
-                                .is_some_and(|locks| locks.prefers(lock.window))
-                        })
-                    },
-                )
-            }
-        }
-
-        // SAFETY: NSObjectProtocol has no additional requirements.
-        unsafe impl NSObjectProtocol for FluiViewController {}
-    );
-
-    impl FluiViewController {
-        fn new(
-            mtm: MainThreadMarker,
-            style: Arc<AtomicU8>,
-            deferred_edges: UIRectEdge,
-            pointer_lock: Option<PreferredLock>,
-        ) -> Retained<Self> {
-            let this =
-                mtm.alloc::<Self>()
-                    .set_ivars(ContainedIvars::new(FluiViewControllerIvars {
-                        style,
-                        deferred_edges: Cell::new(deferred_edges),
-                        pointer_lock,
-                    }));
-            // SAFETY: `init` reaches UIViewController's designated initializer
-            // with no nib; the receiver is the allocation whose ivars were set
-            // above, which is the `define_class!` idiom.
-            unsafe { msg_send![super(this), init] }
-        }
-
-        /// Defers `edges` from now on, and asks UIKit to read them again.
-        pub(super) fn defer_edges(&self, edges: UIRectEdge) {
-            if self.ivars().deferred_edges.replace(edges) != edges {
-                self.setNeedsUpdateOfScreenEdgesDeferringSystemGestures();
-            }
-        }
-
-        /// Ask UIKit to read `prefersPointerLocked` again (iPadOS 14); below
-        /// 14 UIKit has no lock to ask for, and nothing is sent.
-        fn refresh_pointer_lock(&self) {
-            if self.respondsToSelector(sel!(setNeedsUpdateOfPrefersPointerLocked)) {
-                self.setNeedsUpdateOfPrefersPointerLocked();
-            }
-        }
-    }
-
-    /// A window's requested status-bar style, the screen edges it defers, and
-    /// the controller reporting both.
-    pub(super) struct StatusBar {
-        style: Arc<AtomicU8>,
-        controller: NativeOwner<RefCell<Option<Retained<FluiViewController>>>>,
-        /// What each controller attached reads its lock preference from.
-        pointer_lock: NativeOwner<Option<PreferredLock>>,
-    }
-
-    impl StatusBar {
-        pub(super) fn new(mtm: MainThreadMarker, pointer_lock: Option<PreferredLock>) -> Arc<Self> {
-            Arc::new(Self {
-                style: Arc::new(AtomicU8::new(UNSET)),
-                controller: NativeOwner::new(RefCell::new(None), mtm),
-                pointer_lock: NativeOwner::new(pointer_lock, mtm),
-            })
-        }
-
-        /// Defer `edges` from now on, on the main thread `mtm` proves, where
-        /// the window that asks lives: the attached controller hears it at
-        /// once, and the window hands the next one it attaches the same edges.
-        pub(super) fn defer_edges(&self, mtm: MainThreadMarker, edges: UIRectEdge) {
-            let controller = self.controller.get(mtm).borrow().clone();
-            if let Some(controller) = controller {
-                controller.defer_edges(edges);
-            }
-        }
-
-        /// A root view controller reporting this window's style and deferring
-        /// `deferred_edges`; it replaces the previous attachment's controller as
-        /// the one to refresh.
-        pub(super) fn attach_controller(
-            &self,
-            mtm: MainThreadMarker,
-            deferred_edges: UIRectEdge,
-        ) -> Retained<FluiViewController> {
-            let controller = FluiViewController::new(
-                mtm,
-                Arc::clone(&self.style),
-                deferred_edges,
-                self.pointer_lock.get(mtm).clone(),
-            );
-            *self.controller.get(mtm).borrow_mut() = Some(controller.clone());
-            controller
-        }
-
-        /// The lock owner changed whether the window prefers the lock, or the
-        /// system let go of a lock the window still asks for: the attached
-        /// controller asks UIKit to read the preference again, on the main
-        /// thread `mtm` proves. A window not in a scene has no controller to
-        /// tell; the next one reads the owner when UIKit asks.
-        pub(super) fn refresh_pointer_lock(&self, mtm: MainThreadMarker) {
-            // Cloned out first: no borrow is held while UIKit is messaged.
-            let controller = self.controller.get(mtm).borrow().clone();
-            if let Some(controller) = controller {
-                controller.refresh_pointer_lock();
-            }
-        }
-
-        /// Forget the detached controller.
-        pub(super) fn detach_controller(&self, mtm: MainThreadMarker) {
-            let retired = self.controller.get(mtm).borrow_mut().take();
-            drop(retired);
-        }
-
-        fn refresh(&self, mtm: MainThreadMarker) {
-            let controller = self.controller.get(mtm).borrow().clone();
-            if let Some(controller) = controller {
-                controller.setNeedsStatusBarAppearanceUpdate();
-            }
-        }
-    }
-
-    /// `PlatformSystemChrome` for one iOS window.
-    pub struct IOSSystemChrome(pub(super) Arc<StatusBar>);
-
-    impl std::fmt::Debug for IOSSystemChrome {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("IOSSystemChrome").finish_non_exhaustive()
-        }
-    }
-
-    /// UIKit asks a window's root controller for its status bar, so the
-    /// chrome is the window's own: the position hands out what the window
-    /// keeps.
-    impl crate::host::Chrome<crate::owner::apple::ios::ViewRef> for IOSSystemChrome {
-        fn for_window(window: &crate::owner::apple::ios::ViewRef) -> Arc<dyn PlatformSystemChrome> {
-            Arc::clone(&window.chrome)
-        }
-    }
-
-    impl PlatformSystemChrome for IOSSystemChrome {
-        fn set_overlay_style(&self, style: SystemUiOverlayStyle) {
-            self.0.style.store(encode(style), Ordering::Release);
-            if let Some(mtm) = MainThreadMarker::new() {
-                self.0.refresh(mtm);
-                return;
-            }
-            let status_bar = Arc::clone(&self.0);
-            DispatchQueue::main().exec_async(move || {
-                os_entry(
-                    "the status bar's refresh",
-                    (),
-                    AfterPanic::Answer(|()| ()),
-                    move || {
-                        let mtm = MainThreadMarker::new()
-                            .expect("BUG: the main queue runs on the main thread");
-                        status_bar.refresh(mtm);
-                    },
-                );
-            });
-        }
-    }
-}
+pub(crate) mod status_bar;

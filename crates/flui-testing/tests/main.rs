@@ -274,6 +274,8 @@ mod frame_capture;
 mod gesture_alternatives;
 #[path = "headless_host.rs"]
 mod headless_host;
+#[path = "input_latency.rs"]
+mod input_latency;
 #[path = "inspect.rs"]
 mod inspect;
 #[expect(
@@ -284,8 +286,6 @@ mod inspect;
 mod lifecycle_panic_containment;
 #[path = "log_capture.rs"]
 mod log_capture;
-#[path = "memory_storage.rs"]
-mod memory_storage;
 #[path = "motion_gate.rs"]
 mod motion_gate;
 #[path = "mount_bootstrap.rs"]

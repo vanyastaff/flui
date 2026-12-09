@@ -1,4 +1,4 @@
-//! Shaping a paragraph on a UI runtime's [`TextContext`] (ADR-0092 §1).
+//! Shaping a paragraph on a UI runtime's [`TextContext`] (ADR-0416 §1).
 //!
 //! One ranged builder per paragraph: the defaults first, then each span's
 //! style over its byte range. The result answers the paragraph's metrics,
@@ -25,7 +25,7 @@ use parley::style::{
     FontFamily, FontFamilyName, FontFeatures, FontStyle as ParleyFontStyle, FontVariations,
     FontWeight, GenericFamily, LineHeight, OverflowWrap, StyleProperty,
 };
-use parley::{Alignment, AlignmentOptions, FontData, Layout};
+use parley::{Alignment, AlignmentOptions, BaseDirection, FontData, Layout};
 
 use crate::text_layout::font_resolve::{Family, resolve_family_name};
 use crate::text_layout::{TextContext, TextLayoutError, TextLayoutResult, paint_color};
@@ -52,8 +52,8 @@ pub struct ParagraphSpec<'a> {
     /// The line height in logical pixels; `None` is `1.2 ×` each run's own
     /// font size, so a larger span grows its line box.
     pub line_height: Option<f32>,
-    /// Resolves Start/End alignment. It does not override Parley's inferred
-    /// bidi base direction (mapping decision 12).
+    /// The paragraph's bidi base direction, and the side Start/End alignment
+    /// resolves to (mapping decision 12).
     pub direction: TextDirection,
     /// The lines the paragraph keeps; `None` or `Some(0)` keeps every line.
     /// Lines past it are dropped, and the metrics report `truncated`.
@@ -108,7 +108,7 @@ const _: () = {
 
 /// What a span was shaped with, for [`ShapedParagraph::describe_spans`].
 #[derive(Clone, Debug)]
-pub(super) struct SpanInfo {
+pub(super) struct ShapedSpan {
     len: usize,
     /// The family it was shaped in, held as [`ShapedFamily`]'s two parts so that the
     /// generic sits in the padding beside `italic`.
@@ -125,7 +125,7 @@ pub(super) struct SpanInfo {
     paint_run: Option<usize>,
 }
 
-impl SpanInfo {
+impl ShapedSpan {
     /// What [`ShapedParagraph::describe_spans`] prints for this span, with
     /// `color` where its run paints in another colour than the paragraph
     /// command's.
@@ -392,10 +392,10 @@ impl ParagraphLayout {
                     x = right;
                     let start = cluster.text_range().start;
                     let value = (start < trailing)
-                        .then(|| sources.info_at(start))
+                        .then(|| sources.shaped_span_at(start))
                         .flatten()
-                        .and_then(|info| {
-                            let span = self.shaping.spans.get(info)?;
+                        .and_then(|shaped| {
+                            let span = self.shaping.spans.get(shaped)?;
                             decorate(ClusterSite {
                                 span: span.source,
                                 text_byte: (start < self.kept_text).then_some(start),
@@ -679,7 +679,7 @@ struct SpanSourceMap {
 }
 
 impl SpanSourceMap {
-    fn of(spans: &[SpanInfo]) -> Self {
+    fn of(spans: &[ShapedSpan]) -> Self {
         let mut end = 0_usize;
         let ends = spans
             .iter()
@@ -694,12 +694,12 @@ impl SpanSourceMap {
 
     /// The paragraph span byte `byte` of the shaped text belongs to.
     fn at(&self, byte: usize) -> Option<usize> {
-        self.sources.get(self.info_at(byte)?).copied()
+        self.sources.get(self.shaped_span_at(byte)?).copied()
     }
 
     /// The shaped span byte `byte` of the shaped text belongs to, by its
     /// index in the layout's spans.
-    fn info_at(&self, byte: usize) -> Option<usize> {
+    fn shaped_span_at(&self, byte: usize) -> Option<usize> {
         let index = self.ends.partition_point(|&end| end <= byte);
         (index < self.ends.len()).then_some(index)
     }
@@ -839,7 +839,7 @@ fn align_allocated_lines(layout: &mut Layout<SpanBrush>, spec: &ParagraphSpec<'_
     // A left-aligned line of an LTR paragraph sits at its indent whatever width it is
     // aligned in (Parley's `alignment::align`), and the breaking that shaped it aligned it
     // to `Start`, which is `Left` there: breaking again would move nothing. The base
-    // direction is the layout's own, from its first strong character.
+    // direction is the spec's, which `shape_spans` sets.
     if alignment == Alignment::Left && !layout.is_rtl() {
         return;
     }
@@ -1031,7 +1031,7 @@ impl SpanSources {
 struct Shaped {
     layout: Layout<SpanBrush>,
     text: String,
-    spans: Vec<SpanInfo>,
+    spans: Vec<ShapedSpan>,
     run_colors: Vec<Option<Color>>,
 }
 
@@ -1387,7 +1387,7 @@ impl TextContext {
             );
         }
         let defaults_end = style_scratch.len();
-        let default_info = span_info(
+        let default_span = shaped_span(
             0,
             default_family_name,
             paragraph.default_style,
@@ -1395,7 +1395,7 @@ impl TextContext {
             paragraph.font_weight_adjustment,
         );
         let mut start = 0;
-        let mut infos = Vec::with_capacity(spans.len());
+        let mut shaped_spans = Vec::with_capacity(spans.len());
         // At most one run per span, so boxing the runs reallocates nothing.
         let mut run_colors: Vec<Option<Color>> = Vec::with_capacity(spans.len());
         for (index, (span, style)) in spans.iter().enumerate() {
@@ -1421,10 +1421,10 @@ impl TextContext {
             if let Some(run) = paint_run.filter(|&run| run > 0) {
                 style_scratch.push(StyleProperty::Brush(SpanBrush(run)));
             }
-            let info = match style {
+            let shaped = match style {
                 Some(style) => {
                     let name = ShapedFamily::of(collection, Some(style));
-                    span_info(
+                    shaped_span(
                         span.len(),
                         name,
                         Some(style),
@@ -1432,15 +1432,15 @@ impl TextContext {
                         paragraph.font_weight_adjustment,
                     )
                 }
-                None => SpanInfo {
+                None => ShapedSpan {
                     len: span.len(),
-                    ..default_info.clone()
+                    ..default_span.clone()
                 },
             };
-            infos.push(SpanInfo {
+            shaped_spans.push(ShapedSpan {
                 source: sources.source(index),
                 paint_run,
-                ..info
+                ..shaped
             });
             span_scratch.push((range, style_scratch.len()));
         }
@@ -1457,6 +1457,13 @@ impl TextContext {
         let mut builder = self
             .layout_ctx
             .ranged_builder(&mut self.font_ctx, &breaks, 1.0, false);
+        // The explicit direction is the paragraph's bidi base direction, as
+        // SkParagraph's `TextDirection` is: Latin-first text under `Rtl` is
+        // ordered as a right-to-left paragraph (mapping decision 12).
+        builder.set_base_direction(match paragraph.direction {
+            TextDirection::Ltr => BaseDirection::Ltr,
+            TextDirection::Rtl => BaseDirection::Rtl,
+        });
         // Flutter sizes a line by its runs alone; Parley starts every line with
         // the root span's box (CSS's strut, CSS 2 §10.8), so a root font no span
         // uses would make every line taller. The root therefore takes the first
@@ -1536,7 +1543,7 @@ impl TextContext {
         Ok(Shaped {
             layout,
             text,
-            spans: infos,
+            spans: shaped_spans,
             run_colors,
         })
     }
@@ -1582,18 +1589,18 @@ fn sliced_spans(
 
 /// What a span of `len` bytes styled `style` in `family` was shaped with;
 /// its source and paint run are the caller's to set.
-fn span_info(
+fn shaped_span(
     len: usize,
     family: ShapedFamily,
     style: Option<&TextStyle>,
     default: Option<&TextStyle>,
     adjustment: i32,
-) -> SpanInfo {
+) -> ShapedSpan {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a style's f64 size narrows to the f32 it is shaped at"
     )]
-    SpanInfo {
+    ShapedSpan {
         len,
         family_name: family.name,
         generic_family: family.generic,
@@ -1907,14 +1914,13 @@ mod tests {
             .offset
     }
 
-    /// `Rtl` pushes a line to the right edge and nothing more: Parley 0.11
-    /// resolves the base direction from the first strong character, so a
-    /// Latin-first paragraph stays LTR under `Rtl` and a Hebrew-first one is
-    /// RTL under `Ltr`. SkParagraph would order the first as an RTL
-    /// paragraph; this pins the divergence until the base direction can be
-    /// set (ADR-0092 §10 step 5).
+    /// The explicit direction is the paragraph's bidi base direction, as
+    /// SkParagraph's is: a Latin-first paragraph under `Rtl` is a
+    /// right-to-left paragraph whose lines start at the right edge, and a
+    /// Hebrew-first one under `Ltr` stays left-to-right (`ARCHITECTURE.md`,
+    /// mapping decision 12).
     #[test]
-    fn rtl_aligns_lines_right_without_setting_the_base_direction() {
+    fn the_direction_sets_the_base_direction_and_the_line_start() {
         let ltr = shaped("abc 123 !", TextDirection::Ltr);
         let rtl = shaped("abc 123 !", TextDirection::Rtl);
 
@@ -1929,15 +1935,19 @@ mod tests {
             first_line_offset(&rtl)
         );
         assert!(
-            !rtl.shaping.layout.is_rtl(),
-            "Latin-first text keeps an LTR base direction under Rtl"
+            !ltr.shaping.layout.is_rtl(),
+            "Latin-first text under Ltr is a left-to-right paragraph"
         );
         assert!(
-            shaped("\u{05E9}\u{05DC}\u{05D5}\u{05DD} abc", TextDirection::Ltr)
+            rtl.shaping.layout.is_rtl(),
+            "Latin-first text under Rtl is a right-to-left paragraph"
+        );
+        assert!(
+            !shaped("\u{05E9}\u{05DC}\u{05D5}\u{05DD} abc", TextDirection::Ltr)
                 .shaping
                 .layout
                 .is_rtl(),
-            "Hebrew-first text takes an RTL base direction under Ltr"
+            "Hebrew-first text under Ltr is a left-to-right paragraph"
         );
     }
 

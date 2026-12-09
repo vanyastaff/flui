@@ -386,13 +386,13 @@ mod drops {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_foundation::{DataTransferId, IdMint, geometry::Point, panic::FirstPanic};
     use flui_platform::DragDropEvent;
     use flui_platform::transfer::data::{
         DataTransferOffer, DropFeedback, RepresentationDescriptor, RepresentationIndex,
         TransferActions, TransferCompleter, TransferError, TransferLimits, TransferRequest,
     };
-    use parking_lot::Mutex;
 
     use super::clip::{ClipSource, ViewRead, delivered, incoming_allowed, offered};
     use crate::drag::offers::OfferTable;
@@ -1033,7 +1033,7 @@ mod drops {
     /// a subscriber's) is held while the watch goes on, so no later deadline
     /// is missed, and raised once it has ended.
     pub(super) fn watch(
-        drops: &Mutex<Drops>,
+        drops: &CrossThreadMutex<Drops>,
         now: impl Fn() -> Instant,
         sleep: impl Fn(Instant),
         mut run: impl FnMut(After),
@@ -1057,7 +1057,7 @@ mod drops {
     /// owner thread nor the watch. It ends when the queue is empty, which
     /// clears its flag under the lock; a panic in `cancel` is held while the
     /// rest are unblocked and raised once it has ended.
-    pub(super) fn cancel_all(drops: &Mutex<Drops>, mut cancel: impl FnMut(NonZeroU64)) {
+    pub(super) fn cancel_all(drops: &CrossThreadMutex<Drops>, mut cancel: impl FnMut(NonZeroU64)) {
         let mut failure = FirstPanic::new();
         loop {
             let next = drops.lock().next_cancel();
@@ -1094,7 +1094,7 @@ mod drops {
     /// ([`Drops::uncancel`]). A waker's panic is raised once everything is
     /// done.
     pub(super) fn settle(
-        drops: &Mutex<Drops>,
+        drops: &CrossThreadMutex<Drops>,
         mut after: After,
         now: impl Fn() -> Instant,
         mut spawn: impl FnMut(Spawn) -> std::io::Result<()>,
@@ -1149,13 +1149,20 @@ mod drops {
 
 #[cfg(target_os = "android")]
 use std::{
+    cell::RefCell,
     num::NonZeroU64,
+    rc::Rc,
     sync::{Arc, Weak},
     time::Instant,
 };
 
 #[cfg(target_os = "android")]
-use flui_foundation::{DataTransferId, panic::FirstPanic};
+use flui_foundation::sync::CrossThreadMutex;
+#[cfg(target_os = "android")]
+use flui_foundation::{
+    DataTransferId,
+    panic::{FirstPanic, catch},
+};
 #[cfg(target_os = "android")]
 use flui_platform::{
     Unsupported, UnsupportedReason,
@@ -1172,14 +1179,11 @@ use jni::{
     Env, JValue, jni_sig, jni_str,
     objects::{JByteArray, JLongArray, JObject, JObjectArray, JString},
 };
-#[cfg(target_os = "android")]
-use parking_lot::Mutex;
 
 #[cfg(target_os = "android")]
 use crate::{
     owner::android::java_view::{ActivityDragSource, JavaView, ViewEvent, ViewTransfer},
     owner::panic_boundary::contain_owner_callback,
-    owner::slot::OwnerSlot,
     version::gate::Since,
     version::gate::android::{AndroidApi, DragSource},
 };
@@ -1242,7 +1246,7 @@ impl<'env> TypeNames for JavaTypeNames<'_, 'env, '_> {
 pub struct AndroidTransfer {
     view: Weak<JavaView>,
     /// Shared with the threads that read URIs' bytes.
-    drops: Arc<Mutex<Drops>>,
+    drops: Arc<CrossThreadMutex<Drops>>,
 }
 
 #[cfg(target_os = "android")]
@@ -1313,8 +1317,8 @@ impl ViewTransfer for AndroidTransfer {
         self.drops.lock().take_local_drop()
     }
 
-    fn drag_source(&self, view: Arc<JavaView>, api: AndroidApi) -> Arc<dyn ActivityDragSource> {
-        Arc::new(AndroidDragSource::new(view, api))
+    fn drag_source(&self, view: Arc<JavaView>, api: AndroidApi) -> Rc<dyn ActivityDragSource> {
+        Rc::new(AndroidDragSource::new(view, api))
     }
 }
 
@@ -1388,13 +1392,17 @@ impl DragTransport for AndroidTransfer {
 /// Do what a change of `drops` left, with them unlocked ([`drops::settle`]),
 /// on the real clock and real threads.
 #[cfg(target_os = "android")]
-fn run(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>, after: After) {
+fn run(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>, after: After) {
     drops::settle(drops, after, Instant::now, |job| spawn(drops, view, job));
 }
 
 /// Start the thread `job` names.
 #[cfg(target_os = "android")]
-fn spawn(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>, job: Spawn) -> std::io::Result<()> {
+fn spawn(
+    drops: &Arc<CrossThreadMutex<Drops>>,
+    view: &Weak<JavaView>,
+    job: Spawn,
+) -> std::io::Result<()> {
     let (drops, view) = (Arc::clone(drops), Weak::clone(view));
     let thread = std::thread::Builder::new();
     match job {
@@ -1413,7 +1421,7 @@ fn spawn(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>, job: Spawn) -> std::i
 
 /// The watch over the running reads ([`drops::watch`]), on the real clock.
 #[cfg(target_os = "android")]
-fn watch(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>) {
+fn watch(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>) {
     drops::watch(
         drops,
         Instant::now,
@@ -1451,7 +1459,7 @@ fn cancel_read(view: &Weak<JavaView>, ticket: NonZeroU64) {
 /// unless its offer retired or its deadline passed first; then hand its place
 /// on.
 #[cfg(target_os = "android")]
-fn read_on_thread(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>, read: UriRead) {
+fn read_on_thread(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>, read: UriRead) {
     let mut failure = FirstPanic::new();
     let wanted = drops.lock().begin_read(read.ticket);
     let result = if wanted {
@@ -1615,7 +1623,7 @@ pub(crate) struct AndroidDragSource {
     view: Arc<JavaView>,
     /// `View.startDragAndDrop`, which the device has from API 24.
     start_drag: Option<Since<DragSource>>,
-    running: OwnerSlot<Running>,
+    running: RefCell<Option<Running>>,
 }
 
 #[cfg(target_os = "android")]
@@ -1631,8 +1639,16 @@ impl AndroidDragSource {
         Self {
             view,
             start_drag: api.since::<DragSource>(),
-            running: OwnerSlot::new(),
+            running: RefCell::new(None),
         }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for AndroidDragSource {
+    fn drop(&mut self) {
+        let running = self.running.get_mut().take();
+        contain_owner_callback(|| drop(running));
     }
 }
 
@@ -1641,7 +1657,7 @@ impl ActivityDragSource for AndroidDragSource {
     /// The system drag ended: `result` is whether a target took it. Owner
     /// thread.
     fn finish(&self, result: bool) {
-        let Some(Running { allowed, on_end }) = self.running.take() else {
+        let Some(Running { allowed, on_end }) = self.running.borrow_mut().take() else {
             return;
         };
         let local = self.view.transfer().take_local_drop();
@@ -1652,7 +1668,7 @@ impl ActivityDragSource for AndroidDragSource {
 
     /// The window closed: a running drag ends cancelled. Owner thread.
     fn retire(&self) {
-        if let Some(Running { on_end, .. }) = self.running.take() {
+        if let Some(Running { on_end, .. }) = self.running.borrow_mut().take() {
             self.view.transfer().set_own(None);
             contain_owner_callback(|| on_end(flui_platform::transfer::drag::OsDragEnd::Cancelled));
         }
@@ -1665,19 +1681,14 @@ fn serve(
     provider: &mut flui_platform::transfer::drag::OsDragProvider,
     index: RepresentationIndex,
 ) -> Option<TransferPayload> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a drag provider's panic fails the transfer instead of crossing the JNI"
-    )]
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider(index).ok())).unwrap_or_else(
-        |payload| {
-            flui_foundation::panic::discard_payload(payload);
-            contain_owner_callback(|| {
-                tracing::error!(target: "flui_native::android", "a drag's provider panicked");
-            });
-            None
-        },
-    )
+    catch(|| provider(index).ok()).unwrap_or_else(|failure| {
+        // Discarded, contained, before the diagnostic (ADR-0281).
+        drop(failure);
+        contain_owner_callback(|| {
+            tracing::error!(target: "flui_native::android", "a drag's provider panicked");
+        });
+        None
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -1719,7 +1730,7 @@ impl PlatformDragSource for AndroidDragSource {
         // ready yet, or one running a drag, may later.
         let refused = if self.start_drag.is_none() {
             Some(UnsupportedReason::NotOnThisDevice)
-        } else if !self.view.is_ready() || self.running.is_occupied() != Some(false) {
+        } else if !self.view.is_ready() || self.running.borrow().is_some() {
             Some(UnsupportedReason::Unavailable)
         } else {
             None
@@ -1742,12 +1753,11 @@ impl PlatformDragSource for AndroidDragSource {
             .collect();
         contain_owner_callback(|| drop(provider));
         let parts = clip_parts(terms.representations(), &payloads);
-        if let Err(Running { on_end, .. }) =
-            self.running.replace(Running { allowed, on_end }).map(drop)
-        {
+        if self.running.borrow().is_some() {
             contain_owner_callback(|| drop(on_end));
             return Err(Unsupported::new(UnsupportedReason::Unavailable).into());
         }
+        *self.running.borrow_mut() = Some(Running { allowed, on_end });
         self.view.transfer().set_own(Some(allowed));
         let session = match key.representation().format {
             flui_platform::transfer::data::TransferFormat::Custom { mime } => {

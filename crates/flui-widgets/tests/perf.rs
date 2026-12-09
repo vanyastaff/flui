@@ -21,13 +21,13 @@
 //! checks that over the list scrolls, the frames that build and drop the most;
 //! the other scenarios rely on the same code paths but are not repeated.
 //!
-//! CI's `perf-gates` job runs the target again in release with
+//! `perf.yml`'s `perf-gates` job, run on request, runs the target again in release with
 //! `FLUI_PERF_INSTRUCTIONS=callgrind`, and each window's instructions are held
 //! to the `instructions` line of its file (ADR-0396 §3). A `perf_scaling_`
 //! scenario runs the same change on a small and a large tree and holds both
-//! with `Baselines::hold_scaling`, which asserts that the two cost the same:
-//! equal allocations, and instructions within a tolerance when they are
-//! counted. A frame whose cost grows with nodes it does not touch fails there,
+//! with `Baselines::hold_scaling`, which asserts that the two did and cost the
+//! same: equal work counters, equal allocations, and instructions within a
+//! tolerance when they are counted. A frame whose cost grows with nodes it does not touch fails there,
 //! though no counter of its work moves.
 //!
 //! The plateau tests at the end hold the heap level instead of a frame's cost: an
@@ -71,9 +71,9 @@ use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, MouseRegion, RawButton, RepaintBoundary, ScrollController,
-    ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList, Text, Texture,
-    Viewport,
+    ColoredBox, Column, Expanded, GeometryObserver, MouseRegion, RawButton, RepaintBoundary,
+    ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList,
+    Text, Texture, Viewport,
 };
 
 #[path = "perf/baseline.rs"]
@@ -517,22 +517,23 @@ impl StatelessView for ButtonColumn {
     }
 }
 
-/// Mounts [`ButtonColumn`] on a headless host, settles it, and returns the
-/// cost of [`SCALING_FRAMES`] label changes, each to one of two strings in
-/// turn. With `warm`, the label first toggles between them for as many
+/// Mounts [`ButtonColumn`] in a scenario tester, settles it, and returns what
+/// [`SCALING_FRAMES`] label changes, each to one of two strings in turn, did
+/// and cost. With `warm`, the label first toggles between them for as many
 /// frames, so the text context has kept both laid out and the measured
 /// changes share those layouts; without, the measured changes include each
 /// string's first and second layout.
-fn label_change_cost(buttons: usize, warm: bool) -> Cost {
+fn label_change_cost(buttons: usize, warm: bool) -> (FrameReport, Cost) {
     let label = SharedSignal::new(String::from("label 0"));
-    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
-    host.attach(&ButtonColumn {
-        label: label.clone(),
-        buttons,
-    })
-    .expect("a fresh host takes a root");
+    let mut t = Tester::mount_unobserved(
+        ButtonColumn {
+            label: label.clone(),
+            buttons,
+        },
+        TestWindow::default(),
+    );
     for _ in 0..3 {
-        let _ = host.pump(FRAME);
+        t.pump();
     }
     let texts: Vec<String> = (0..SCALING_FRAMES)
         .map(|frame| format!("label {}", frame % 2 + 1))
@@ -540,31 +541,37 @@ fn label_change_cost(buttons: usize, warm: bool) -> Cost {
     if warm {
         for text in &texts {
             label.set(text.clone());
-            let _ = host.pump(FRAME);
+            t.pump();
         }
     }
-    let ((), cost) = measure(|| {
+    let measured = t.measure(|t| {
         for text in texts {
             label.set(text);
-            let _ = host.pump(FRAME);
+            t.pump();
         }
     });
-    cost
+    t.finish();
+    let work = measured
+        .report()
+        .expect("the tester's window has a host at both ends")
+        .clone();
+    (work, measured.cost())
 }
 
-/// A label change costs the same over 500 rows as over 5 000: equal heap
-/// counts, and equal instructions within a tolerance when `perf-gates`
-/// counts them (`Baselines::hold_scaling`). A frame that clears a table the
-/// mount grew, or walks the tree to collect something only a few nodes
-/// report, fails the second while every counter of its work stays put.
+/// A label change does and costs the same over 500 rows as over 5 000: equal
+/// work counters, equal heap counts, and equal instructions within a
+/// tolerance when `perf.yml`'s `perf-gates` counts them (`Baselines::hold_scaling`). A
+/// frame that clears a table the mount grew, or walks the tree to collect
+/// something only a few nodes report, fails the last while every counter of
+/// its work stays put.
 #[test]
 fn perf_scaling_a_label_change_costs_the_same_on_any_tree_size() {
     let [small_rows, large_rows] = SCALING_ROWS;
-    let small = label_change_cost(small_rows, false);
-    let large = label_change_cost(large_rows, false);
+    let (small_work, small) = label_change_cost(small_rows, false);
+    let (large_work, large) = label_change_cost(large_rows, false);
     let _baseline = baseline::baselines().hold_scaling(
-        ("label_change_small", &small),
-        ("label_change_large", &large),
+        ("label_change_small", &small_work.counters(), &small),
+        ("label_change_large", &large_work.counters(), &large),
     );
 }
 
@@ -576,8 +583,9 @@ fn perf_scaling_a_label_change_costs_the_same_on_any_tree_size() {
 #[test]
 fn perf_a_label_toggling_between_kept_strings_shares_their_layouts() {
     let [buttons, _] = SCALING_ROWS;
-    let cost = label_change_cost(buttons, true);
-    let _baseline = baseline::baselines().hold_measured("label_change_kept", &[], &cost);
+    let (work, cost) = label_change_cost(buttons, true);
+    let _baseline =
+        baseline::baselines().hold_measured("label_change_kept", &work.counters(), &cost);
 }
 
 /// The buttons [`RebuiltButtons`] rebuilds on each frame of its scenario.
@@ -1751,8 +1759,8 @@ fn hover_row(t: &mut Tester<Headless<Unobserved>>, row: usize) {
 /// Mounts a hover list of `rows` rows, puts the mouse over its second and
 /// third rows, and returns the cost of [`HOVER_MOVES`] moves, each to the next
 /// row, with how many rows those moves rebuilt and how many rows the frame
-/// after them paints hovered.
-fn hover_cost(rows: usize) -> (u64, usize, Cost) {
+/// after them paints hovered, and the window's report of their work.
+fn hover_cost(rows: usize) -> (u64, usize, FrameReport, Cost) {
     let (position, _writer) = ScrollPosition::with_writer(0.0);
     let mut t = Tester::mount_unobserved(HoverList { rows, position }, TestWindow::default());
     for row in [1, 2] {
@@ -1775,7 +1783,11 @@ fn hover_cost(rows: usize) -> (u64, usize, Cost) {
         )
         .count();
     t.finish();
-    (rebuilt, shown_hovered, measured.cost())
+    let work = measured
+        .report()
+        .expect("the tester's window has a host at both ends")
+        .clone();
+    (rebuilt, shown_hovered, work, measured.cost())
 }
 
 /// The mouse moves down a lazy list one row at a time: each move rebuilds the
@@ -1789,11 +1801,11 @@ fn hover_cost(rows: usize) -> (u64, usize, Cost) {
 #[test]
 fn perf_scaling_hovering_down_a_list_rebuilds_the_two_rows_it_crosses() {
     let [short, long] = HOVER_ROWS;
-    let (short_rebuilt, short_shown, short_cost) = hover_cost(short);
-    let (long_rebuilt, long_shown, long_cost) = hover_cost(long);
+    let (short_rebuilt, short_shown, short_work, short_cost) = hover_cost(short);
+    let (long_rebuilt, long_shown, long_work, long_cost) = hover_cost(long);
     let _baseline = baseline::baselines().hold_scaling(
-        ("hover_300_rows", &short_cost),
-        ("hover_3000_rows", &long_cost),
+        ("hover_300_rows", &short_work.counters(), &short_cost),
+        ("hover_3000_rows", &long_work.counters(), &long_cost),
     );
     let moves = u64::try_from(HOVER_MOVES).expect("BUG: a handful of moves fits u64");
     assert_eq!(
@@ -1890,11 +1902,13 @@ impl ViewState<LoadingSlot> for LoadingSlotState {
 
 /// A spinner over `rows` labelled rows in one eager column, none of them
 /// under a boundary of its own: the screen an application shows while one
-/// part of it loads.
+/// part of it loads. With `heard`, each row is under a `GeometryObserver`
+/// that counts its reports there.
 #[derive(Clone, StatelessView)]
 struct SpinnerScreen {
     loading: SharedSignal<bool>,
     rows: usize,
+    heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
 }
 
 impl StatelessView for SpinnerScreen {
@@ -1902,12 +1916,21 @@ impl StatelessView for SpinnerScreen {
         let rows: Vec<BoxedView> = (0..self.rows)
             .map(|row| {
                 let shade = (row % 200) as u8;
-                SizedBox::new(WIDTH, ROW_HEIGHT)
-                    .child(
-                        ColoredBox::new(Color::rgb(shade, 80, 120))
-                            .child(Text::new(format!("row {row}"))),
-                    )
-                    .boxed()
+                let label = SizedBox::new(WIDTH, ROW_HEIGHT).child(
+                    ColoredBox::new(Color::rgb(shade, 80, 120))
+                        .child(Text::new(format!("row {row}"))),
+                );
+                match &self.heard {
+                    Some(heard) => {
+                        let heard = std::rc::Rc::clone(heard);
+                        GeometryObserver::new(
+                            move |_ctx, _geometry| heard.set(heard.get() + 1),
+                            label,
+                        )
+                        .boxed()
+                    }
+                    None => label.boxed(),
+                }
             })
             .collect();
         Column::new(vec![
@@ -1922,19 +1945,26 @@ impl StatelessView for SpinnerScreen {
 
 /// What [`SPINNER_FRAMES`] frames of the spinner over `rows` rows did, summed,
 /// and the cost of their window. The frames before the window let the mount's
-/// work and the first ticks' buffers settle.
-fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
+/// work and the first ticks' buffers settle. With `heard`, every observer has
+/// reported once before the window and none reports inside it.
+fn spinner_cost(
+    rows: usize,
+    heard: Option<std::rc::Rc<std::cell::Cell<usize>>>,
+) -> (FrameReport, Cost) {
     let loading = SharedSignal::new(true);
     let mut t = Tester::mount_unobserved(
         SpinnerScreen {
             loading: loading.clone(),
             rows,
+            heard: heard.clone(),
         },
         TestWindow::default(),
     );
     for _ in 0..3 {
         t.pump();
     }
+    let reports = || heard.as_ref().map(|heard| heard.get());
+    let before = reports();
     let mut total = FrameReport::default();
     let measured = t.measure(|t| {
         for _ in 0..SPINNER_FRAMES {
@@ -1942,6 +1972,13 @@ fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
             total += t.frame().report();
         }
     });
+    if let Some(before) = before {
+        assert_eq!(
+            (before, reports()),
+            (rows, Some(rows)),
+            "each of {rows} observers reported once before the window, and none in it"
+        );
+    }
     // The load ends, so the end's settle finds nothing repeating.
     loading.set(false);
     t.finish();
@@ -1957,28 +1994,13 @@ fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
 #[test]
 fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
     let [small_rows, large_rows] = SPINNER_ROWS;
-    let (small, small_cost) = spinner_cost(small_rows);
-    let (large, large_cost) = spinner_cost(large_rows);
+    let (small, small_cost) = spinner_cost(small_rows, None);
+    let (large, large_cost) = spinner_cost(large_rows, None);
     let _baseline = baseline::baselines().hold_scaling(
-        ("spinner_over_100_rows", &small_cost),
-        ("spinner_over_1000_rows", &large_cost),
+        ("spinner_over_100_rows", &small.counters(), &small_cost),
+        ("spinner_over_1000_rows", &large.counters(), &large_cost),
     );
 
-    for name in [
-        "elements_rebuilt",
-        "nodes_laid_out",
-        "nodes_painted",
-        "scene_ops",
-        "scene_nodes_visited",
-        "damage_rects",
-        "damage_full",
-    ] {
-        assert_eq!(
-            counter(&small, name),
-            counter(&large, name),
-            "{name}: {small:#?} over {small_rows} rows, {large:#?} over {large_rows}"
-        );
-    }
     assert_eq!(counter(&large, "elements_rebuilt"), 0, "{large:#?}");
     assert_eq!(counter(&large, "nodes_laid_out"), 0, "{large:#?}");
     assert_eq!(counter(&large, "damage_full"), 0, "{large:#?}");
@@ -1998,6 +2020,63 @@ fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
         large_cost.heap(),
         HeapCounts::default(),
         "a steady spinner frame allocates nothing"
+    );
+}
+
+/// Observed rows below the spinner in [`SpinnerScreen`]: a few hundred
+/// observers, and a third of that.
+const OBSERVED_ROWS: [usize; 2] = [100, 300];
+
+/// A spinner turning over rows that each sit under a `GeometryObserver`
+/// builds, lays out, paints and patches what it does over plain rows: no row
+/// moves, so no observer reports. The observers reported once each, after the
+/// first frame, and never in the measured frames.
+///
+/// Each observer's leader is a layer of the content the spinner's tick
+/// patches, so the patch copies and indexes every leader and the damage pass
+/// and the overlay-style walk visit each: a steady frame's heap use grows with
+/// the observers, and past 256 layer elements the patched content is no
+/// longer recycled. Each count is held in its file, and the entry "A
+/// composited-layer update copies every observer's leader in its boundary" of
+/// `docs/gaps.md` records it. Once that patch costs nothing per leader, both
+/// windows are held by `hold_scaling` with an empty heap.
+#[test]
+fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
+    let [small_rows, large_rows] = OBSERVED_ROWS;
+    let small_heard = std::rc::Rc::new(std::cell::Cell::new(0));
+    let large_heard = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (small, small_cost) = spinner_cost(small_rows, Some(std::rc::Rc::clone(&small_heard)));
+    let (large, large_cost) = spinner_cost(large_rows, Some(std::rc::Rc::clone(&large_heard)));
+    let (plain, plain_cost) = spinner_cost(small_rows, None);
+    let baselines = baseline::baselines();
+    let _small_held = baselines.hold_measured("spinner_over_100_observed_rows", &[], &small_cost);
+    let _large_held = baselines.hold_measured("spinner_over_300_observed_rows", &[], &large_cost);
+
+    assert_eq!(
+        (small_heard.get(), large_heard.get()),
+        (small_rows, large_rows),
+        "each observer reported its first frame alone"
+    );
+    for name in [
+        "elements_rebuilt",
+        "nodes_laid_out",
+        "nodes_painted",
+        "scene_ops",
+        "scene_nodes_visited",
+        "damage_rects",
+        "damage_full",
+    ] {
+        assert_eq!(
+            (counter(&small, name), counter(&large, name)),
+            (counter(&plain, name), counter(&plain, name)),
+            "{name}: {small:#?} over {small_rows} observed rows, {large:#?} over \
+             {large_rows}, {plain:#?} over {small_rows} plain rows"
+        );
+    }
+    assert_eq!(
+        plain_cost.heap(),
+        HeapCounts::default(),
+        "premise: a steady spinner frame over plain rows allocates nothing"
     );
 }
 

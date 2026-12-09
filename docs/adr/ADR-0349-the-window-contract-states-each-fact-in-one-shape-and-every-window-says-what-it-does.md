@@ -111,7 +111,7 @@ reveals at open says so in its body.
 
 ### Confirmation
 
-- The compiler: a `compile_fail` doctest on `PlatformWindow::reveal_after_first_frame` (a window
+- The compiler: `flui-platform`'s `tests/compile_fail/a_window_says_how_it_reveals.rs` (a window
   without it does not compile).
 - `flui-platform`'s `focus_implies_activation_and_a_hidden_window_has_neither` (the rule of
   `reported` and the hidden window's standing) and `each_window_fact_advances_the_revision`.

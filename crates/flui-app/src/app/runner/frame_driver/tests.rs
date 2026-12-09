@@ -1,6 +1,7 @@
 //! Private driver fault matrix. Scene assertions use the product pump/sink;
 //! the seam injects native prelude and capture destruction failures without GPU.
 
+use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
 use flui_testing::window_commands::AdmitAndApply as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -407,12 +408,10 @@ struct ReentrantCapture(Arc<AtomicUsize>);
 fn after_bootstrap(
     scenario: impl FnOnce(Rc<flui_native::OwnerPlatform>) -> Result<(), flui_native::BootstrapError>,
 ) {
-    use flui_native::Platform;
-
     let kept = Rc::new(std::cell::RefCell::new(None));
     let keep = Rc::clone(&kept);
     Box::new(flui_native::testing::HeadlessPlatform::new())
-        .run(crate::app::runner::app_handler(move |owner| {
+        .run_raising(crate::app::runner::app_handler(move |owner| {
             keep.replace(Some(owner));
             Ok(())
         }))
@@ -1074,14 +1073,6 @@ fn installed_frame_driver_contract() {
                 a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame
                     as fn(),
             ),
-            #[cfg(all(
-                feature = "testing",
-                not(any(target_os = "android", target_os = "ios"))
-            ))]
-            (
-                "a_desktop_window_that_lost_its_pixels_draws_in_full",
-                a_desktop_window_that_lost_its_pixels_draws_in_full as fn(),
-            ),
             #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
             (
                 "agent_notification_follows_live_native_initialization",
@@ -1470,121 +1461,6 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     );
 }
 
-/// A desktop window whose pixels the window system discarded draws its next
-/// frame in full, though its tree changed nothing: the driver reads the
-/// window's report at its turn, forgets the version the raster host showed
-/// and repaints, once for each report, and keeps a report a busy host could
-/// not serve for the next turn. Fails if `DesktopFrameDriver::turn` does not read
-/// `take_lost_contents`, reads it and does not repaint, keeps repainting after
-/// it served the report, or drops the report while the host is busy.
-#[cfg(all(
-    feature = "testing",
-    not(any(target_os = "android", target_os = "ios"))
-))]
-fn a_desktop_window_that_lost_its_pixels_draws_in_full() {
-    use flui_engine::testing::ScriptedSlots;
-    use flui_layer::DamageRegion;
-    use flui_platform::testing::MockWindow;
-
-    use super::super::{
-        desktop::{DesktopFrameDriver, DesktopWakeDeadlines},
-        first_reveal::FirstReveal,
-        frame_pacing::FallbackWake,
-        raster_host::{RasterFactory, RasterSlot, SharedRasterHost, tests::attach_a_window},
-    };
-    use crate::app::hot_reload::CodeReload;
-
-    const SIZE: (u32, u32) = (20, 30);
-    let _clear = OwnerHostClearGuard::arm();
-    let slots = ScriptedSlots::new();
-    let shared = SharedRasterHost::new(
-        RasterFactory::Scripted(slots.clone()),
-        flui_engine::RasterPlacement::Inline,
-    );
-    let _previous = LoopRasterHost::swap_in(&shared);
-    let held = shared.clone();
-    let runtime = UiRuntime::for_test();
-    runtime
-        .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
-        .expect("the root attaches");
-    let mock = Rc::new(MockWindow::over(
-        crate::app::window_test_support::headless_test_window(),
-    ));
-    let window: Rc<dyn flui_platform::PlatformWindow> = mock.clone();
-    let reload =
-        CodeReload::from_config(&crate::app::AppConfig::new()).register_ui_runtime(&runtime);
-    let mut installation =
-        super::super::owner_dispatch::prepare_ui_runtime_alongside(runtime, Rc::clone(&window));
-    let dispatcher = installation.dispatcher();
-    attach_a_window(&shared, dispatcher.address, 1);
-    let frame = installation
-        .frame_driver(FrameDriver::Desktop(DesktopFrameDriver {
-            deadlines: Rc::new(DesktopWakeDeadlines {
-                fallback: Rc::new(FallbackWake::new()),
-                first_reveal: Rc::new(FirstReveal::new()),
-            }),
-            raster: RasterSlot {
-                host: shared,
-                address: dispatcher.address,
-                size: SIZE,
-                device: flui_engine::device::DeviceHealth::Healthy,
-                renderer_dead: false,
-            },
-            scene_plugin: reload.scene_plugin(),
-            code_reload: reload,
-            reveal_window: Rc::downgrade(&window),
-            device_retry: None,
-            lost_contents: false,
-        }))
-        .expect("the desktop driver");
-    installation
-        .submit()
-        .outcome()
-        .expect("settled")
-        .expect("installed");
-    let renders = || {
-        slots
-            .renders()
-            .into_iter()
-            .map(|(_, damage)| damage)
-            .collect::<Vec<DamageRegion>>()
-    };
-    let wake = || {
-        let _outcome =
-            dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
-    };
-    wake();
-    let first = renders();
-    wake();
-    let idle = renders();
-    mock.lose_contents();
-    wake();
-    let after = renders();
-    wake();
-    let served = renders();
-    // A report read while the raster host is turning stays owed until a turn
-    // finds the host free.
-    mock.lose_contents();
-    held.try_with(|_| wake())
-        .expect("the host is free between turns");
-    let busy = renders();
-    wake();
-    let repaired = renders();
-
-    close_this_window(dispatcher);
-    teardown_platform_ui_runtime();
-
-    assert_eq!(first.len(), 1, "the first frame renders: {first:?}");
-    assert_eq!(idle, first, "an idle wake renders nothing");
-    assert_eq!(after.len(), 2, "the lost pixels are drawn again: {after:?}");
-    assert!(matches!(after[1], DamageRegion::Full(_)), "{after:?}");
-    assert_eq!(served, after, "a report is served once: {served:?}");
-    assert!(
-        repaired.len() > busy.len() && matches!(repaired.last(), Some(DamageRegion::Full(_))),
-        "a report the busy host could not serve is served at the next turn: {busy:?} {repaired:?}"
-    );
-}
-
 /// A desktop window whose development reload hook draws a scene shows that
 /// scene, lent to its slot, and runs no widget frame; a hook that draws
 /// nothing leaves the window its widget frame (ADR-0391). Either way the
@@ -1632,7 +1508,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
     /// for.
     struct SceneHook {
         answer: Answer,
-        asked: Arc<parking_lot::Mutex<Vec<(f64, f64)>>>,
+        asked: Arc<flui_foundation::sync::CrossThreadMutex<Vec<(f64, f64)>>>,
         /// The reassembles reported to the hook, and whether its first poll delivered its version.
         reassembled: Arc<std::sync::atomic::AtomicUsize>,
         loaded: bool,
@@ -1804,7 +1680,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
             .expect("the root attaches");
         let window = crate::app::window_test_support::headless_test_window();
-        let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let asked = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let reassembled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reload = CodeReload::from_config(&crate::app::AppConfig::new().dev_reload(SceneHook {
             answer,
@@ -1835,7 +1711,6 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 code_reload: reload,
                 reveal_window: Rc::downgrade(&window),
                 device_retry: None,
-                lost_contents: false,
             }))
             .expect("the desktop driver");
         installation

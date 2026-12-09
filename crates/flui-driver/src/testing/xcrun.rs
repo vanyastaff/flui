@@ -1,7 +1,7 @@
 //! A Simulator scripted for the iOS Simulator lane: [`ScriptedXcrun`]; and the host side's test
 //! hooks, [`host_xcrun_with`] and [`simulator_lock_in`].
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -64,10 +64,10 @@ struct Script {
 /// script and one log, so a test keeps one while the lane owns another.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptedXcrun {
-    script: Arc<Mutex<Script>>,
+    script: Arc<CrossThreadMutex<Script>>,
 }
 
-fn lock(script: &Mutex<Script>) -> parking_lot::MutexGuard<'_, Script> {
+fn lock(script: &CrossThreadMutex<Script>) -> CrossThreadMutexGuard<'_, Script> {
     script.lock()
 }
 

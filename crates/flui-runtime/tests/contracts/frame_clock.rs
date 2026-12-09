@@ -10,7 +10,6 @@ use flui_runtime::pump::{FrameClockSource, SampledClock};
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::prelude::*;
-use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -236,22 +235,22 @@ struct LateFontDiagnostic {
 #[derive(Clone, StatefulView)]
 struct ChangingProbeText {
     size: Arc<std::sync::atomic::AtomicU64>,
-    rebuild: Arc<Mutex<Option<flui_view::RebuildHandle>>>,
+    rebuild: Rc<RefCell<Option<flui_view::RebuildHandle>>>,
 }
 
-struct ChangingProbeTextState(Arc<Mutex<Option<flui_view::RebuildHandle>>>);
+struct ChangingProbeTextState(Rc<RefCell<Option<flui_view::RebuildHandle>>>);
 
 impl StatefulView for ChangingProbeText {
     type State = ChangingProbeTextState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        ChangingProbeTextState(Arc::clone(&self.rebuild))
+        ChangingProbeTextState(Rc::clone(&self.rebuild))
     }
 }
 
 impl ViewState<ChangingProbeText> for ChangingProbeTextState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        *self.0.lock() = Some(ctx.rebuild_handle());
+        *self.0.borrow_mut() = Some(ctx.rebuild_handle());
     }
 
     fn build(&self, view: &ChangingProbeText, _: &dyn BuildContext) -> impl IntoView {
@@ -346,7 +345,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
     let sibling_mounted = Rc::new(RefCell::new(None));
     let sibling_builds = Rc::new(RefCell::new(Vec::new()));
     let size = Arc::new(AtomicU64::new(20.0_f64.to_bits()));
-    let rebuild = Arc::new(Mutex::new(None));
+    let rebuild = Rc::new(RefCell::new(None));
     runtime
         .attach_root_widget_to(
             sibling_id,
@@ -359,7 +358,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
                 flui_widgets::Center::new()
                     .child(ChangingProbeText {
                         size: Arc::clone(&size),
-                        rebuild: Arc::clone(&rebuild),
+                        rebuild: Rc::clone(&rebuild),
                     })
                     .boxed(),
             ]),
@@ -390,18 +389,18 @@ fn late_font_diagnostic_case(change_on_report: bool) {
             .schedule(move |_| observed.set(observed.get() + 1))
             .expect("completion admitted before font diagnostic");
     }
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     let registered = fonts;
     let register_once = AtomicBool::new(true);
     let authored_size = Arc::clone(&size);
     let rebuild = rebuild
-        .lock()
+        .borrow_mut()
         .as_ref()
         .expect("mounted probe owns rebuild capability")
         .clone();
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported.lock().push(record_failure(report));
+        reported.borrow_mut().push(record_failure(report));
         if report.address.presentation_id == primary_id
             && matches!(report.kind, FrameFailureKind::SamplingPanic { .. })
             && register_once.swap(false, Ordering::SeqCst)
@@ -458,7 +457,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
         presentation_id,
     };
     assert_eq!(
-        reports.lock().as_slice(),
+        reports.borrow_mut().as_slice(),
         &[
             RecordedFailure {
                 address: address(primary_id),
@@ -492,7 +491,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
     assert_eq!(sibling_builds.borrow().last().copied(), Some(0.5));
     assert_eq!(primary_completed.get(), 1);
     assert_eq!(sibling_completed.get(), 1);
-    assert_eq!(reports.lock().len(), 2);
+    assert_eq!(reports.borrow_mut().len(), 2);
 }
 
 struct BackgroundDeadline {
@@ -558,10 +557,10 @@ fn background_deadline_case(unknown: bool) {
     )
     .expect("background runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported.lock().push(record_failure(report));
+        reported.borrow_mut().push(record_failure(report));
     })));
     let primary_mounted = Rc::new(RefCell::new(None));
     let primary_builds = Rc::new(RefCell::new(Vec::new()));
@@ -697,7 +696,7 @@ fn background_deadline_case(unknown: bool) {
     } else {
         Vec::new()
     };
-    assert_eq!(reports.lock().as_slice(), expected);
+    assert_eq!(reports.borrow_mut().as_slice(), expected);
 
     runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Resumed);
     let _ = runtime.pump(&mut clock, &mut Sink);
@@ -708,7 +707,7 @@ fn background_deadline_case(unknown: bool) {
     assert_eq!(primary_completed.get(), 1);
     assert_eq!(sibling_completed.get(), 1);
     assert_eq!(unknown_effects.get(), usize::from(unknown));
-    assert_eq!(reports.lock().as_slice(), expected);
+    assert_eq!(reports.borrow_mut().as_slice(), expected);
 }
 
 fn delivery_case(delivery: Delivery) {
@@ -725,10 +724,10 @@ fn delivery_case(delivery: Delivery) {
     )
     .expect("runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported.lock().push(record_failure(report));
+        reported.borrow_mut().push(record_failure(report));
     })));
     let armed = Rc::new(Cell::new(true));
     let deadline_armed = Rc::clone(&armed);
@@ -868,7 +867,7 @@ fn delivery_case(delivery: Delivery) {
         );
     }
     {
-        let reports = reports.lock();
+        let reports = reports.borrow_mut();
         if delivery == Delivery::Healthy {
             assert!(reports.is_empty());
         } else {
@@ -1061,10 +1060,10 @@ fn source_failure_case(failure: SourceFailure) {
     )
     .expect("runtime");
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let reported = Arc::clone(&reports);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let reported = Rc::clone(&reports);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
-        reported.lock().push(record_failure(report));
+        reported.borrow_mut().push(record_failure(report));
     })));
     let primary_mounted = Rc::new(RefCell::new(None));
     let primary_builds = Rc::new(RefCell::new(Vec::new()));
@@ -1160,7 +1159,7 @@ fn source_failure_case(failure: SourceFailure) {
         "source failure does not invent completion"
     );
     {
-        let reports = reports.lock();
+        let reports = reports.borrow_mut();
         assert_eq!(
             reports.as_slice(),
             &[RecordedFailure {
@@ -1214,13 +1213,13 @@ fn source_failure_case(failure: SourceFailure) {
         "accepted completion survives rejection"
     );
     assert_eq!(sibling_completed.get(), 1, "old completion is not replayed");
-    assert_eq!(reports.lock().len(), 1);
+    assert_eq!(reports.borrow_mut().len(), 1);
     if failure == SourceFailure::Curve {
         let _next_run = run_source(source, SourceFailure::Curve);
         let _ = runtime.pump(&mut clock, &mut Sink);
         clock.advance(Duration::from_millis(250));
         let _ = runtime.pump(&mut clock, &mut Sink);
-        let reports = reports.lock();
+        let reports = reports.borrow_mut();
         assert_eq!(reports.len(), 2, "a new rejected attempt has a new report");
         assert_eq!(
             reports[1].consecutive_failures, 1,
@@ -1314,6 +1313,11 @@ fn one_pump_shares_its_selected_time_across_parent_and_child() {
 }
 
 fn manual_frame_runtime(host: &ManualClock) -> UiRuntime {
+    manual_frame_runtime_of(host, &flui_widgets::SizedBox::square(10.0))
+}
+
+/// A runtime on `host`'s manual clock showing `root`.
+fn manual_frame_runtime_of<V: View + Clone + 'static>(host: &ManualClock, root: &V) -> UiRuntime {
     let runtime = UiRuntime::try_new(
         crate::owner_publication::window(),
         1.0,
@@ -1325,9 +1329,7 @@ fn manual_frame_runtime(host: &ManualClock) -> UiRuntime {
         ),
     )
     .expect("manual-clock runtime");
-    runtime
-        .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
-        .expect("mounted root");
+    runtime.attach_root_widget(root).expect("mounted root");
     runtime
 }
 
@@ -1382,4 +1384,113 @@ fn a_delivered_vsync_is_the_frames_time_held_between_the_last_frame_and_the_wake
     // A pump with no delivered frame samples the host's reading, as before.
     let _ = runtime.pump(&mut SampledClock(at(500)), &mut Sink);
     assert!((controller.value() - 0.5).abs() < 1e-9);
+}
+
+/// A raster side that keeps the image it showed: each frame is drawn with the damage
+/// `RasterBase` gives its publication on one surface, as the raster host draws it, and answered
+/// with the next scripted verdict, `Presented` once the script is spent.
+#[derive(Default)]
+struct RetainedScreen {
+    base: flui_layer::RasterBase,
+    verdicts: std::collections::VecDeque<SubmitVerdict>,
+    drawn: Vec<flui_layer::DamageRegion>,
+}
+
+impl RetainedScreen {
+    const SURFACE: flui_layer::SurfaceKey = flui_layer::SurfaceKey {
+        size: (800, 600),
+        generation: flui_foundation::SurfaceGeneration::ZERO,
+    };
+}
+
+impl FrameSink for RetainedScreen {
+    fn surface_size(&mut self) -> (u32, u32) {
+        Self::SURFACE.size
+    }
+
+    fn submit(
+        &mut self,
+        _epoch: flui_foundation::FrameEpoch,
+        publication: flui_layer::ScenePublication,
+    ) -> SubmitVerdict {
+        self.drawn
+            .push(self.base.damage_for(&publication, Self::SURFACE));
+        let verdict = self
+            .verdicts
+            .pop_front()
+            .unwrap_or(SubmitVerdict::Presented);
+        if matches!(verdict, SubmitVerdict::Presented | SubmitVerdict::NoPresent) {
+            self.base.shown(publication.scene.id(), Self::SURFACE);
+        }
+        verdict
+    }
+}
+
+/// A frame the platform asks for after it discarded what the window showed (an X11 `Expose`)
+/// draws the whole window from the retained scene though nothing in the tree changed, with every
+/// child under a nested boundary, whose content the root's own region does not hold; a plain
+/// request of a settled tree draws nothing. A frame that is not shown leaves its retry drawing
+/// the whole window too, and the first frame shown ends it.
+#[test]
+fn a_frame_request_whose_content_was_lost_draws_the_whole_window_again() {
+    use flui_layer::{DamageRegion, FullReason, ResyncReason};
+
+    let host = ManualClock::new();
+    let mut runtime = manual_frame_runtime_of(
+        &host,
+        &flui_widgets::RepaintBoundary::new().child(flui_widgets::ColoredBox::new(
+            flui_painting::styling::Color::rgb(40, 80, 120),
+        )),
+    );
+    let mut screen = RetainedScreen::default();
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert_eq!(screen.drawn.len(), 1, "the first frame draws the tree");
+
+    let id = runtime.presentation_id();
+    let request =
+        |host: &ManualClock| flui_platform::FrameRequest::new(crate::event_at(host, host.now()));
+    runtime.note_frame_request(id, request(&host));
+    assert!(
+        !runtime.needs_redraw(),
+        "a plain request of a settled tree asks for no redraw"
+    );
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert_eq!(screen.drawn.len(), 1, "a settled tree draws nothing");
+
+    let lost = DamageRegion::Full(FullReason::Resync(ResyncReason::RasterReset));
+    runtime.note_frame_request(id, request(&host).content_lost());
+    assert!(
+        runtime.needs_redraw(),
+        "the lost content opens the runner's frame gate"
+    );
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert_eq!(
+        screen.drawn[1..],
+        [lost],
+        "the frame draws the whole window though nothing changed"
+    );
+
+    screen.verdicts.push_back(SubmitVerdict::NotShown);
+    runtime.note_frame_request(id, request(&host).content_lost());
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    for _ in 0..4 {
+        if screen.drawn.len() == 4 {
+            break;
+        }
+        host.advance(Duration::from_millis(17));
+        let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    }
+    assert_eq!(
+        screen.drawn[2..],
+        [lost, lost],
+        "the retry of a frame that was not shown draws the whole window too"
+    );
+
+    runtime.note_frame_request(id, request(&host));
+    let _ = runtime.pump(&mut SampledClock(host.now()), &mut screen);
+    assert_eq!(
+        screen.drawn.len(),
+        4,
+        "the frame shown ended the debt: a plain request draws nothing"
+    );
 }
