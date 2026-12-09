@@ -6,5 +6,5 @@
   version and missed the recording cache; a change to one cell of a grid without boundaries of
   its own now redraws only that cell. A render object that changes what it paints without
   marking itself (`mark_needs_paint`) now keeps its old recording even when its boundary repaints
-  for another reason, which used to hide the missing mark
+  for another reason and no mark walked through it, which used to hide the missing mark
   ([ADR-0304](/docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)).

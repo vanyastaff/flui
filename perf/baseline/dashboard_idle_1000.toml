@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [dashboard_idle_1000]
-allocated_bytes = 43456
+allocated_bytes = 48416
 allocations = 19
 builds_run = 0
 damage_full = 0

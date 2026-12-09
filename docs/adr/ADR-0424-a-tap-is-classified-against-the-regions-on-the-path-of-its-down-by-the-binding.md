@@ -1,17 +1,18 @@
 # ADR-0424: A tap is classified against the regions on the path of its down, by the binding
 
-- **Status:** Proposed (2026-12-08)
+- **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-08
+- **Supersedes:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) §2 rule 4 only (who admits a hold); [ADR-0020](ADR-0020-transition-modal-route-seam.md) §6 only for a route dismissed outside (the sentence that every `ModalRoute` builds `Stack[barrier, page]`)
 - **Related:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) (§2 rule 4,
-  who admits a hold, is the section the change that accepts this record supersedes; §1's
+  who admits a hold, is superseded by this record; §1's
   ownership table gains one row, stated in §4 here; rule 5 and the other rows stand) and
   [ADR-0251](ADR-0251-touchpad-pan-enters-the-gesture-arena.md), which already amends that
-  table ("Open at acceptance");
+  table (see "Open questions");
   [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) (a contact, its sequence, an
   embedded surface);
   [ADR-0020](ADR-0020-transition-modal-route-seam.md) (§6, the entry of a modal route: kept
   for the modal form of §5; the sentence that every `ModalRoute` builds `Stack[barrier, page]`
-  is the one the change that accepts this record supersedes, for the second form);
+  is superseded for the second form by §5);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (Escape pops
   a dismissible route: kept, and "dismissible" covers both forms of §5);
   [ADR-0226](ADR-0226-semantics-reading-order-and-sibling-barriers.md) (what a route hides
@@ -102,8 +103,8 @@ class of an action), `flui-sdk`, `flui-testing` and `flui-widgets` (`TapRegion`,
 `TapRegionScope`, the popup route's two forms, the field's overlays). Liveness (§3) needs two
 read-only predicates of `flui-rendering` that are not public today. That crate takes only
 accepted work while ADR-0304 and ADR-0305 have sections not built (`AGENTS.md`, "Build what is
-accepted before designing further"), so the change that builds liveness needs the owner's
-leave for them ("Open at acceptance"). The pipeline gains no behaviour.
+leave for them, which the owner granted on 2026-12-09 ("Open questions"). The pipeline gains no
+behaviour.
 
 The question: who decides that a tap is inside or outside a region, from what, for which
 origins and in which phases; what a region that consumes an outside tap does to the contact;
@@ -599,7 +600,7 @@ impl<T> PopupRoute<T> {
   joins its opener's group and no group around it. A field inside a popover that is dismissed
   outside is the case: a tap on the field's toolbar is inside the field and outside the
   popover, and closes the popover. This record builds no such popover and leaves the rule
-  open ("Open at acceptance").
+  open ("Open questions").
 
 ### §6. An accessibility activation passes one door
 
@@ -1006,17 +1007,17 @@ pointerdown target" is set at `pointerdown` and compared at `pointerup`; "topmos
 popover" counts a click on a popover's invoker as a click on the popover; no event is kept
 from what is under the popover.
 
-### Open at acceptance
+### Open questions
 
-The record is merged `Proposed`. Each of these needs the owner's answer, or a design this
-record does not hold, before the section it touches is built:
+Each of these needs a design this record does not hold before the section it touches is
+built. The owner's leave for the first was granted at acceptance.
 
-1. **Two predicates in `flui-rendering`.** §3 needs `PipelineOwner::shows(id)`, the private
-   `is_shown_box` made public, and `PipelineOwner::painted_before(a, b)`, a new read of
-   `last_child_paint_orders`. Both only read the records of the last frame. The crate takes
-   no public addition while ADR-0304 and ADR-0305 have sections not built, unless the owner
-   grants one. Without them liveness cannot be built: the public reads gate on
-   `needs_layout`.
+1. **Two predicates in `flui-rendering`: granted.** §3 needs `PipelineOwner::shows(id)`, the
+   private `is_shown_box` made public, and `PipelineOwner::painted_before(a, b)`, a new read
+   of `last_child_paint_orders`. Both only read the records of the last frame. The owner
+   granted the pair on 2026-12-09 as an exception for the task that builds §1 to §5, while
+   ADR-0304 and ADR-0305 have sections not built. Without them liveness cannot be built: the
+   public reads gate on `needs_layout`.
 2. **A scope beside what it does not cover.** `painted_before` is true for a region in a
    pane drawn before a nested navigator's pane, although a dialog of that navigator does not
    cover it; with the panes in the other order it is false. Whether a scope hides only what
@@ -1032,10 +1033,10 @@ record does not hold, before the section it touches is built:
    is not decided; no platform's value is fixed here.
 5. **The ownership table as one record.** §4 states a row of the table ADR-0208 §1 calls
    normative, ADR-0251 amends that table already, and §4 reads ADR-0208 §3's "one contact has
-   one hold" more narrowly than its words. Acceptance either supersedes ADR-0208 §2 rule 4
-   alone and leaves the table spread over three records, or writes the one record that
-   states the whole table and supersedes the chain, as the ADR policy asks of a topic with
-   several partial supersessions.
+   one hold" more narrowly than its words. This record supersedes ADR-0208 §2 rule 4 alone, so
+   the table stays spread over three records. Whether one record states the whole table and
+   supersedes the chain, as the ADR policy asks of a topic with several partial
+   supersessions, is open.
 6. **Two stacked routes dismissed outside.** Members are told newest registration first
    (§2), so the upper route pops before the lower is told. That the lower is on top by then,
    and pops on the same tap, rests on a pop that leaves the history at once;

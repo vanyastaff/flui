@@ -578,11 +578,13 @@ fn subscriber_retirement_after_failed_close() {
     drop(dispatcher);
     let guard = Rc::new(RefCell::new(Some(guard)));
     let controller = AnimationController::builder(Duration::from_millis(100)).build();
+    // The run starts before the listener joins: its start notifies value
+    // listeners (ADR-0425 §2), and the failure under test is the tick's.
+    let run = controller.forward().expect("real run");
     let _listening = controller.listen(Rc::new(move || {
         drop(guard.borrow_mut().take());
         panic!("real listener failure");
     }));
-    let run = controller.forward().expect("real run");
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         controller.tick_at(Duration::from_millis(100));
     }));
@@ -791,12 +793,14 @@ impl AdmitFromSpan {
                 };
                 let owner = AnimationController::builder(Duration::from_millis(100))
                     .build_on(Some(&destination));
-                let listening = owner.controller().listen(listener);
-                OBSERVED_LISTENING.with(|slot| slot.borrow_mut().push(listening));
                 let run = owner
                     .controller()
                     .forward()
                     .expect("subscriber-admitted run");
+                // The listener joins after the start, whose notification
+                // (ADR-0425 §2) is not the registry's next tick.
+                let listening = owner.controller().listen(listener);
+                OBSERVED_LISTENING.with(|slot| slot.borrow_mut().push(listening));
                 ADMITTED.with(|slot| slot.borrow_mut().push((owner, run)));
             }
         }

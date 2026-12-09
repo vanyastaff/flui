@@ -147,8 +147,8 @@ bullets and ADR-0306 has none, so the four crates are frozen.
 
 Ungated: R1–R5, R7–R9, R18, R20–R24, the geometry observer of R19 and the first half of
 R10. Gated in part: R11, R12 (two read-only predicates of `flui-rendering` that its liveness
-reads; [design.md](design.md), "Decisions for the owner", 21), R13–R17, R25, R26, the
-visibility observer of R19 (two fields on the
+reads; the owner granted them to RC15 as an exception,
+[design.md](design.md), "Decisions for the owner", 21), R13–R17, R25, R26, the visibility observer of R19 (two fields on the
 leader watch) and the second half of R10. R6 waits on one defect fix in `flui-rendering`
 (`Virtualizer::splice`, which ADR-0003 decided and the code lacked; RC42); the freeze admits a defect
 fix, and the owner confirms that reading ([design.md](design.md), "Decisions for the owner",

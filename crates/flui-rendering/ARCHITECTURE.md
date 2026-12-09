@@ -944,13 +944,19 @@ on that cost, not on geometry.
 `RotatedBox(1)` / `RotatedBox(3)` at the cross start, and asserts the dry
 answer by value at all four quadrants.
 
-### A repainted boundary keeps the chunks of the render objects that owe no paint
+### A repainted boundary keeps the chunks that owe no paint or draw the same
 
 **Rule (ADR-0304 §2):** a repaint reruns every `paint` in the boundary, but a
 chunk keeps the `Arc<Chunk>`, and so the `ContentVersion`, that the boundary
 published before at the same owner and ordinal when the paint that sealed it
-is clean; otherwise `seal_picture` mints a new version
-(`pipeline/owner/paint/kept_chunks.rs`). A paint is clean when:
+is clean, or when the run it sealed draws as that chunk does
+(`DisplayList::draws_as`); otherwise `seal_picture` mints a new version
+(`pipeline/owner/paint/kept_chunks.rs`). The comparison is what keeps the
+chunk of an ancestor a descendant's mark walked through: each carries
+`NEEDS_PAINT`, so none is clean, and without it a change at any depth would
+damage every background above it
+(`a_render_object_above_a_change_keeps_the_chunk_it_records_again`). A paint
+is clean, and keeps its chunks unread, when:
 
 - its render object owes no paint work: no `NEEDS_PAINT`,
   `NEEDS_COMPOSITED_LAYER_UPDATE`, `PAINT_CHANGED` or `LAID_OUT_SINCE_PAINT`.
@@ -994,8 +1000,10 @@ under the same owner, ordinal and version, so the scene's damage pairs it with
 itself and the engine's recording cache replays it.
 
 **A missing mark is visible.** A render object that changes what it paints
-without marking itself keeps its old recording even when its boundary
-repaints for another reason.
+without marking itself owes no paint, so its paint is clean and keeps its old
+recording unread even when its boundary repaints for another reason: the
+comparison runs only for a paint that is not clean
+(`a_render_object_no_mark_walked_through_keeps_its_chunk_unread`).
 
 **Nothing is stored for it.** The lookup reads the previous content's entries:
 a forward scan from a cursor and, after the first miss, an index of that
@@ -1006,6 +1014,8 @@ costs one pass over it.
 `a_chunk_that_moved_in_its_boundary_is_a_new_recording`,
 `a_chunk_its_parent_paints_elsewhere_is_a_new_recording`,
 `a_chunk_that_read_its_paint_anchor_is_a_new_recording`,
+`a_render_object_above_a_change_keeps_the_chunk_it_records_again`,
+`a_render_object_no_mark_walked_through_keeps_its_chunk_unread`,
 `the_pass_after_a_failed_one_keeps_no_chunk`,
 `a_chunk_holds_one_paint_of_its_render_object` and
 `a_render_object_painted_twice_owes_paint_on_both_paints`
@@ -1881,12 +1891,12 @@ control, checking published extents and the cached items' committed geometry.
 | `nodes_acquired` | `SubtreeArena`'s walk entry sites | render nodes the layout walks entered, including nodes served from a cache |
 | `nodes_painted` | `FragmentComposer`, next to `paint_raw` | nodes whose `paint_raw` ran; a boundary kept as it is is not a paint |
 | `layers_produced` | `FragmentComposer::seal_picture`, `push_layer`, and `refresh_boundary`'s patched effects | scene entries created fresh this pass, including effects a composited-layer update patches into a republished content |
-| `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept for the render objects that owed no paint, and entries a composited-layer update shares unchanged with the content it replaces |
+| `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept, for the render objects that owed no paint and for those whose paint recorded the same commands again, and entries a composited-layer update shares unchanged with the content it replaces |
 | `scene_ops` | `SceneWriter` buffered patch operations | publishes, placements and retirements buffered by paint (ADR-0304 §3) |
 | `semantics_nodes_updated` | `run_semantics`, from `SemanticsOwner::flush`'s return | nodes in the delivered accessibility update; 0 when the diff is empty |
 | `frames_produced` | `run_frame` | frames whose paint pass committed its scene work |
 
-The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but `layers_reused` moves on a full frame (not that each of a counter's
+The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but the damage, depth, mount, creation, hit-test and shaping ones moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.
 
 `PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds two totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`). `PipelineCounters` does not carry them.

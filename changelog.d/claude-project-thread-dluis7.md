@@ -6,6 +6,8 @@
   canvas transform outright or read where the canvas is (`set_transform`, `transform_matrix`,
   `bounds`).
 - **`flui-view`**: `#[view(always_rebuild)]` on a derived view declines the comparison below.
+- **`flui-painting`**: `DisplayList::draws_as` answers whether two lists draw the same, command by
+  command, with the scratch `CommandValues` it compares through.
 
 ### Changed
 
@@ -14,6 +16,10 @@
   scrolled 3 000-row column repaints the rows in view. Under a transform that is a render
   object's effect nothing is left out, and neither is a child whose paint sets or reads the
   canvas transform.
+- **`flui-rendering`**: a render object above a change in its repaint boundary keeps its recording
+  when it records the same commands again (ADR-0304 §2), so the change damages what changed and
+  not every background above it. A hover in a window without repaint boundaries no longer
+  redraws the window.
 - **`flui-view`**: a view that derives `StatelessView` or `StatefulView` and is `PartialEq` is
   not built again when its parent offers an equal view (ADR-0412). A view whose `PartialEq`
   does not see everything its `build` reads (a field it ignores, a shared `Rc<RefCell<_>>` or

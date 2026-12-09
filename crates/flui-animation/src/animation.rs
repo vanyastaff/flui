@@ -97,6 +97,13 @@ where
     /// animation may report [`AnimationStatus::Forward`] without owning a run.
     /// Owners report run ownership, combinators forward their source's answer,
     /// and fixed values return `false`.
+    ///
+    /// While the source lives, a change of this answer notifies the
+    /// animation's [`Listenable`](flui_foundation::Listenable), as a change of
+    /// `value()` does, so a reader that reads both on each notification never
+    /// keeps a stale answer. Disposal ends the answer and calls no listener
+    /// (ADR-0177, ADR-0425 §2). An implementation that owns runs of its own
+    /// keeps this rule.
     fn is_animating(&self) -> bool;
 }
 

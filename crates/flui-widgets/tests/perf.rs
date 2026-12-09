@@ -218,15 +218,15 @@ fn counter(report: &FrameReport, name: &str) -> u64 {
         .expect("a known counter name")
 }
 
-/// A full reassemble — every element rebuilt and every render object
-/// re-laid-out and repainted, with semantics on — touches every phase, so
-/// every counter moves but these: the retained-layer one, the full-damage
-/// one, which only a frame with no base on screen moves, the depth one,
-/// which only a reparented boundary moves, the mount and creation ones, since
-/// a reassemble keeps every element and render object, the hit-test one, since
-/// it delivers no input, and the shaping one, since every paragraph is laid
-/// out again from the shape cache. Removing any other increment site fails
-/// here.
+/// A full reassemble (every element rebuilt and every render object laid
+/// out and repainted, with semantics on) touches every phase, so every
+/// counter moves but these: the damage ones, since the repaint records what
+/// was on screen and its chunks are kept (the full one moves only on a frame
+/// with no base on screen), the depth one, which only a reparented boundary
+/// moves, the mount and creation ones, since a reassemble keeps every element
+/// and render object, the hit-test one, since it delivers no input, and the
+/// shaping one, since every paragraph is laid out again from the shape cache.
+/// Removing any other increment site fails here.
 #[test]
 fn perf_counters_are_live_on_a_full_reassemble() {
     let mut app = mount();
@@ -238,7 +238,7 @@ fn perf_counters_are_live_on_a_full_reassemble() {
     for (name, value) in report.counters() {
         if matches!(
             name,
-            "layers_reused"
+            "damage_rects"
                 | "damage_full"
                 | "scene_depth_updates"
                 | "elements_mounted"
@@ -1137,6 +1137,14 @@ fn perf_a_not_shown_retry_republishes_the_held_version() {
     );
     laid.enable_semantics();
     // The lazy band lands a frame after the mount's paint.
+    for _ in 0..3 {
+        laid.pump_for(FRAME);
+    }
+    // A shown change first: the scene owner reclaims the chunk it replaced
+    // only when the version that held it retires, two frames on, and its first
+    // reclaim grows the buffer it collects chunks in, which the retry would
+    // otherwise count.
+    label.set(String::from("shown"));
     for _ in 0..3 {
         laid.pump_for(FRAME);
     }
@@ -2231,4 +2239,99 @@ fn perf_a_varied_extent_list_asks_every_extent_in_one_layout() {
         rows_built <= window_rows,
         "the frame builds only its window: {rows_built} rows"
     );
+}
+
+/// Rows in a column over a background, with no repaint boundary below the
+/// window's root: one row's shade follows a signal, as a hover shades a row.
+#[derive(Clone, StatelessView)]
+struct UnboundedRows {
+    shaded: SharedSignal<bool>,
+}
+
+/// The row of [`UnboundedRows`] whose shade follows the signal.
+#[derive(Clone, StatefulView)]
+struct ShadedRow {
+    shaded: SharedSignal<bool>,
+}
+
+struct ShadedRowState {
+    shaded: SharedSignal<bool>,
+}
+
+impl StatefulView for ShadedRow {
+    type State = ShadedRowState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        ShadedRowState {
+            shaded: self.shaded.clone(),
+        }
+    }
+}
+
+impl ViewState<ShadedRow> for ShadedRowState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.shaded.bind(ctx);
+    }
+    fn build(&self, _view: &ShadedRow, ctx: &dyn BuildContext) -> impl IntoView {
+        let shade = if self.shaded.get(ctx) {
+            HOVERED
+        } else {
+            RESTING
+        };
+        SizedBox::new(WIDTH, ROW_HEIGHT).child(ColoredBox::new(shade))
+    }
+}
+
+/// Rows of [`UnboundedRows`].
+const UNBOUNDED_ROWS: usize = 20;
+
+impl StatelessView for UnboundedRows {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows: Vec<BoxedView> = (0..UNBOUNDED_ROWS)
+            .map(|row| {
+                if row == UNBOUNDED_ROWS / 2 {
+                    ShadedRow {
+                        shaded: self.shaded.clone(),
+                    }
+                    .boxed()
+                } else {
+                    SizedBox::new(WIDTH, ROW_HEIGHT)
+                        .child(ColoredBox::new(RESTING))
+                        .boxed()
+                }
+            })
+            .collect();
+        ColoredBox::new(Color::rgb(250, 250, 250)).child(Column::new(rows))
+    }
+}
+
+/// A change of one row in a window with no repaint boundary below its root
+/// records that row again and keeps every other chunk, the background its
+/// mark walked through included, so the frame damages the row and not the
+/// window (ADR-0304 §2).
+#[test]
+fn perf_a_change_in_a_window_without_boundaries_damages_only_its_row() {
+    let shaded = SharedSignal::new(false);
+    let mut t = Tester::mount_unobserved(
+        UnboundedRows {
+            shaded: shaded.clone(),
+        },
+        TestWindow::default(),
+    );
+    t.pump();
+    shaded.set(true);
+    t.pump();
+    let report = t.frame().report().clone();
+    t.finish();
+    assert_eq!(counter(&report, "frames_produced"), 1, "{report:#?}");
+    assert_eq!(
+        counter(&report, "layers_produced"),
+        1,
+        "only the shaded row records again: {report:#?}"
+    );
+    assert!(
+        counter(&report, "layers_reused") >= UNBOUNDED_ROWS as u64,
+        "every other row and the background keep their chunks: {report:#?}"
+    );
+    assert_eq!(counter(&report, "damage_full"), 0, "{report:#?}");
+    assert_eq!(counter(&report, "damage_rects"), 1, "{report:#?}");
 }

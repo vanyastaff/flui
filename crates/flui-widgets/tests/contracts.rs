@@ -1483,6 +1483,7 @@ fn animation_and_visibility() {
             ("dismissible::dismissible_slides_without_rebuilding_per_frame", crate::dismissible::dismissible_slides_without_rebuilding_per_frame as fn()),
             ("dismissible::dismissal_updates_follow_owner_lifetime", crate::dismissible::dismissal_updates_follow_owner_lifetime as fn()),
             ("dismissible::a_dismissible_collapses_its_laid_out_size", crate::dismissible::a_dismissible_collapses_its_laid_out_size as fn()),
+            ("dismissible::a_resize_is_reported_for_each_advance_of_the_collapse", crate::dismissible::a_resize_is_reported_for_each_advance_of_the_collapse as fn()),
             ("dismissible::resize_delivery_keeps_accepted_ticks_before_completion", crate::dismissible::resize_delivery_keeps_accepted_ticks_before_completion as fn()),
             ("dismissible::a_dismissible_goes_out_only_where_its_direction_and_threshold_allow", crate::dismissible::a_dismissible_goes_out_only_where_its_direction_and_threshold_allow),
             ("dismissible::a_direction_contains_the_sides_it_allows", crate::dismissible::a_direction_contains_the_sides_it_allows),

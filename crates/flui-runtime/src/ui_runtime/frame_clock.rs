@@ -264,6 +264,14 @@ impl UiRuntime {
     /// `Idle`). Marking the root render object dirty is what gives the
     /// pipeline actual work to redo.
     ///
+    /// The work is a paint and a publication, not a redraw of every pixel: a
+    /// chunk whose paint records the same commands keeps its version (ADR-0304
+    /// §2), so the publication's damage can be `Unchanged`. The full redraw is
+    /// the raster side's: a slot whose frame failed, panicked or went unshown
+    /// owes a full one until it presents (`ExecutorSlot::owe_full` in
+    /// `flui-engine`), and `RasterBase::damage_for` draws in full on a changed
+    /// surface or a base the slot does not show.
+    ///
     /// [`PipelineOwner::mark_needs_paint`](flui_rendering::pipeline::PipelineOwner::mark_needs_paint), deliberately NOT `mark_needs_
     /// layout`: layout has not changed across either caller's failure —
     /// a device loss invalidates only the renderer's backing store, and a

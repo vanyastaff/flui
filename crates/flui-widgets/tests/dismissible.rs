@@ -1068,8 +1068,10 @@ pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
 
         // The row came to rest out in the release frame and starts its 300ms
         // collapse after it, so the collapse is anchored at the next tick.
-        // Accept two non-final samples and then completion without letting a
-        // build consume the intervening notifications.
+        // Accept the anchor sample, one sample that moves the extent and then
+        // completion without letting a build consume the intervening
+        // notifications. The anchor leaves the extent where it was, so only
+        // the moving sample is a resize.
         let mut clock = MotionClock::new();
         for millis in [170, 220, 470] {
             driver.tick_all(&clock.frame(Duration::from_millis(millis)));
@@ -1105,7 +1107,7 @@ pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
             Vec::new()
         } else {
             let generation = generation.get();
-            ["resize", "resize", "dismissed"]
+            ["resize", "dismissed"]
                 .map(|event| (generation, event))
                 .to_vec()
         };
@@ -1337,4 +1339,48 @@ pub(crate) fn a_direction_contains_the_sides_it_allows() {
             assert_eq!(direction.contains(side), expected, "{direction:?} {side:?}");
         }
     }
+}
+
+/// `on_resize` is reported for each frame that advances the collapse, and not for the
+/// notifications that leave its progress where it was: the collapse's run starting notifies its
+/// value listeners at progress 0 (ADR-0425 §2), and so does its anchor sample.
+pub(crate) fn a_resize_is_reported_for_each_advance_of_the_collapse() {
+    let color = Color::rgb(131, 43, 71);
+    let resized = Rc::new(Cell::new(0_usize));
+    let card = Dismissible::new(
+        crate::common::dismiss_alternatives(),
+        flui_widgets::SizedBox::new(150.0, 100.0).child(ColoredBox::new(CARD)),
+    )
+    .background(ColoredBox::new(color))
+    .on_resize({
+        let resized = Rc::clone(&resized);
+        move |_| resized.set(resized.get() + 1)
+    });
+    let mut t = Tester::mount(Constrain::loose(Size::new(2400.0, 100.0)).child(card));
+    // The fling leaves the row at rest out, so the next frame starts the collapse and samples
+    // it at progress 0; every later frame that still paints the row advanced it.
+    t.perform(&fling_out());
+    let mut per_frame = Vec::new();
+    loop {
+        let before = resized.get();
+        t.pump();
+        if painted(&mut t, color).is_none() {
+            break;
+        }
+        per_frame.push(resized.get() - before);
+        assert!(per_frame.len() < 120, "the collapse ended");
+    }
+    let (starting, advancing) = per_frame
+        .split_first()
+        .expect("the collapse painted a frame");
+    assert!(!advancing.is_empty(), "the collapse advanced over frames");
+    assert_eq!(
+        *starting, 0,
+        "the frame that starts the collapse reported a resize"
+    );
+    assert!(
+        advancing.iter().all(|&calls| calls == 1),
+        "each frame that advances the collapse reports one resize: {advancing:?}"
+    );
+    t.finish();
 }

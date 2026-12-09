@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use kurbo::{Affine, ParamCurve, ParamCurveArclen, PathEl, Shape};
 
-use crate::display_list::fingerprint::Fingerprint;
+use crate::display_list::fingerprint::{Fingerprint, Sink};
 use crate::paint::PathFillType;
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Rect};
 
@@ -481,7 +481,33 @@ impl Path {
     /// compares it: its curves (built here when unbuilt), the shape it still
     /// is, which the engine draws by (an analytic shadow, a rounded fill), its
     /// fill type and its finiteness.
-    pub(crate) fn fingerprint(&self, fp: &mut Fingerprint) {
+    ///
+    /// A comparison ([`Sink::COMPARES`]) reads a path that is still the shape
+    /// it was constructed as by that shape and the offset it was moved by,
+    /// which are all its curves are built from, and builds none. A shape whose
+    /// move built its curves is compared as the shape at its new place; one
+    /// that defers its move ([`ShapeHint::may_defer`]) as its shape and offset,
+    /// which reads apart from the same shape constructed at its new place.
+    /// Such a path reads apart from one that holds the same curves element by
+    /// element.
+    pub(crate) fn fingerprint<S: Sink>(&self, fp: &mut Fingerprint<S>) {
+        if S::COMPARES {
+            let constructed = self.hint != ShapeHint::None;
+            fp.bool(constructed);
+            if constructed {
+                fp.tag(&self.hint);
+                match self.hint {
+                    ShapeHint::None => {}
+                    ShapeHint::Rect(rect) | ShapeHint::Oval(rect) => fp.rect(&rect),
+                    ShapeHint::RRect(rrect) => fp.rrect(&rrect),
+                    ShapeHint::RSuperellipse(rse) => fp.rsuperellipse(&rse),
+                }
+                fp.offset(self.offset);
+                fp.tag(&self.fill_type);
+                fp.bool(self.finite);
+                return;
+            }
+        }
         let elements = self.geometry().elements();
         fp.len(elements.len());
         for element in elements {
