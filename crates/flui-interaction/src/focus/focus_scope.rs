@@ -784,6 +784,7 @@ impl FocusNode {
 
     /// Change this node's focus eligibility.
     pub fn set_can_request_focus(&self, can_request_focus: bool) {
+        let allowed = self.allows_descendant_focus();
         if self.can_request_focus.replace(can_request_focus) == can_request_focus {
             return;
         }
@@ -793,7 +794,7 @@ impl FocusNode {
         {
             manager.unfocus();
         }
-        self.notify_listeners();
+        self.notify_eligibility_change(allowed != self.allows_descendant_focus());
         if can_request_focus {
             if self.is_scope() {
                 for child in self.children() {
@@ -828,6 +829,7 @@ impl FocusNode {
 
     /// Change descendant focus eligibility.
     pub fn set_descendants_are_focusable(&self, focusable: bool) {
+        let allowed = self.allows_descendant_focus();
         if self.descendants_are_focusable.replace(focusable) == focusable {
             return;
         }
@@ -837,7 +839,7 @@ impl FocusNode {
         {
             manager.unfocus();
         }
-        self.notify_listeners();
+        self.notify_eligibility_change(allowed != self.allows_descendant_focus());
         if focusable {
             for child in self.children() {
                 Self::fulfill_pending_first_focus_subtree(&child);
@@ -1071,6 +1073,8 @@ impl FocusNode {
     }
 
     /// Subscribe to focus or focusability changes until the subscription is dropped.
+    /// A change of [`can_request_focus`](Self::can_request_focus) that an ancestor's flag
+    /// makes is delivered too.
     pub fn subscribe(&self, listener: impl Fn() + 'static) -> flui_foundation::Subscription {
         self.listen(listener)
     }
@@ -1087,6 +1091,46 @@ impl FocusNode {
         }
         let mut round = flui_foundation::panic::PanicRecovery::new();
         self.notify_listeners_in_round(&mut round.scope());
+        round.finish();
+    }
+
+    /// Deliver the listeners of this node after one of its eligibility flags
+    /// changed, and, when `descendants` is set (whether this node lets its
+    /// descendants take focus flipped), the listeners of every descendant
+    /// whose [`can_request_focus`](Self::can_request_focus) flipped with it:
+    /// each one with its own flag set and no ancestor below this node closed
+    /// to descendant focus. A listener (a `Focus` widget's rebuild) reads the
+    /// effective eligibility, which an ancestor's flag changes without the
+    /// descendant's own state changing. One round delivers them all, so a
+    /// listener that panics does not cost the ones after it their call.
+    fn notify_eligibility_change(&self, descendants: bool) {
+        if self.is_closed() {
+            self.notify_listeners();
+            return;
+        }
+        let mut round = flui_foundation::panic::PanicRecovery::new();
+        {
+            let mut recovery = round.scope();
+            self.notify_listeners_in_round(&mut recovery);
+            if descendants
+                && self
+                    .ancestors()
+                    .all(|ancestor| ancestor.allows_descendant_focus())
+            {
+                let mut stack = self.children();
+                stack.reverse();
+                while let Some(node) = stack.pop() {
+                    if node.own_can_request_focus() {
+                        node.notify_listeners_in_round(&mut recovery);
+                    }
+                    if node.allows_descendant_focus() {
+                        let mut children = node.children();
+                        children.reverse();
+                        stack.extend(children);
+                    }
+                }
+            }
+        }
         round.finish();
     }
 

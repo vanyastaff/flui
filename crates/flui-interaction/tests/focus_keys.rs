@@ -132,6 +132,10 @@ fn focus_transition_contracts() {
             "a superseded inner first focus leaves the scope's restoration",
             superseded_inner_first_focus_leaves_the_scope_restoration,
         ),
+        (
+            "a descendant hears an ancestor bar and reopen its focus",
+            descendants_hear_an_ancestor_bar_and_reopen_their_focus,
+        ),
     ]);
 }
 
@@ -192,6 +196,74 @@ fn superseded_inner_first_focus_leaves_the_scope_restoration() {
     assert!(route.set_first_focus());
     assert!(opener.has_primary_focus());
     assert!(!pending.field.has_primary_focus());
+}
+
+/// A node's listeners (a `Focus` widget's rebuild, which publishes whether
+/// the node can take focus) hear every change of its
+/// [`FocusNode::can_request_focus`], also one an ancestor's flag makes: a
+/// route covered by a popup bars its descendants, and each node under it that
+/// could take focus hears that it no longer can, then that it can again. A
+/// node whose own flag is off, or that sits under another barred node, keeps
+/// its answer and hears nothing.
+fn descendants_hear_an_ancestor_bar_and_reopen_their_focus() {
+    let manager = FocusManager::new();
+    let gate = FocusNode::with_debug_label("gate");
+    let scope = FocusScopeNode::with_debug_label("scope");
+    let field = FocusNode::with_debug_label("field");
+    let off = FocusNode::with_debug_label("off");
+    let barrier = FocusNode::with_debug_label("barrier");
+    let behind = FocusNode::with_debug_label("behind");
+    let _attachments = [
+        manager.root_scope().attach_node(&gate).expect("gate"),
+        gate.attach_node(scope.as_focus_node()).expect("scope"),
+        scope.attach_node(&field).expect("field"),
+        gate.attach_node(&off).expect("off"),
+        gate.attach_node(&barrier).expect("barrier"),
+        barrier.attach_node(&behind).expect("behind"),
+    ];
+    off.set_can_request_focus(false);
+    barrier.set_descendants_are_focusable(false);
+
+    let heard: Rc<RefCell<Vec<(&'static str, bool)>>> = Rc::default();
+    let listening: Vec<_> = [
+        ("scope", scope.as_focus_node()),
+        ("field", &field),
+        ("off", &off),
+        ("barrier", &barrier),
+        ("behind", &behind),
+    ]
+    .into_iter()
+    .map(|(name, node)| {
+        let log = Rc::clone(&heard);
+        let reader = Rc::downgrade(node);
+        node.subscribe(move || {
+            let node = reader.upgrade().expect("a node delivering is alive");
+            log.borrow_mut().push((name, node.can_request_focus()));
+        })
+    })
+    .collect();
+
+    gate.set_descendants_are_focusable(false);
+    assert_eq!(
+        *heard.borrow(),
+        [("scope", false), ("field", false), ("barrier", false)],
+        "barring the gate"
+    );
+    heard.borrow_mut().clear();
+    gate.set_descendants_are_focusable(true);
+    assert_eq!(
+        *heard.borrow(),
+        [("scope", true), ("field", true), ("barrier", true)],
+        "reopening the gate"
+    );
+    heard.borrow_mut().clear();
+    scope.as_focus_node().set_can_request_focus(false);
+    assert_eq!(
+        *heard.borrow(),
+        [("scope", false), ("field", false)],
+        "a scope that cannot take focus bars its descendants"
+    );
+    drop(listening);
 }
 
 /// A listener that requests focus during a notification has its request
