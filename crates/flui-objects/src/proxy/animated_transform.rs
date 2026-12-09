@@ -305,7 +305,7 @@ impl Source {
             let handle = handle.clone();
             RenderSubscription::subscribe_callback(
                 || Some(proxy.clone()),
-                Rc::new(move || {
+                move || {
                     if let Some(proxy) = weak.upgrade() {
                         // The ticket precedes the read: see `SampleCell`.
                         let generation = cell.ticket();
@@ -315,7 +315,7 @@ impl Source {
                         drop(proxy);
                         commit(&cell, kind, generation, value, &handle);
                     }
-                }),
+                },
                 failure,
             )
         }

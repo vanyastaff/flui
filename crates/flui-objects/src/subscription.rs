@@ -43,10 +43,11 @@ impl RenderSubscription {
         })
     }
 
-    /// Subscribes `callback` to the listenable `resolve` returns.
+    /// Subscribes `callback` to the listenable `resolve` returns, in the
+    /// one allocation of its gated relay.
     pub(crate) fn subscribe_callback(
         resolve: impl FnOnce() -> Option<Rc<dyn Listenable>>,
-        callback: ListenerCallback,
+        callback: impl Fn() + 'static,
         failure: &mut FirstPanic,
     ) -> Option<Self> {
         Self::subscribe_gated(resolve, failure, move |admitted| {

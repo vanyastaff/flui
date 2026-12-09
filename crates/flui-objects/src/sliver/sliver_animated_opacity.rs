@@ -191,9 +191,9 @@ impl RenderSliver for RenderSliverAnimatedOpacity {
         let mark_handle = handle.clone();
         self.listener_id = RenderSubscription::subscribe_callback(
             || Some(Rc::new(self.animation.clone())),
-            Rc::new(move || {
+            move || {
                 Self::recompute_alpha(&animation, &alpha, &mark_handle);
-            }),
+            },
             &mut failure,
         );
         failure.resume();
