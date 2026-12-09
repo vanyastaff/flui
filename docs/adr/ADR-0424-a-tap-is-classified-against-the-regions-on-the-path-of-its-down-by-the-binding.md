@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-08
-- **Supersedes:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) §2 rule 4 only (who admits a hold)
+- **Supersedes:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) §2 rule 4 only (who admits a hold); [ADR-0020](ADR-0020-transition-modal-route-seam.md) §6 only for a route dismissed outside (the sentence that every `ModalRoute` builds `Stack[barrier, page]`)
 - **Related:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) (§2 rule 4,
   who admits a hold, is superseded by this record; §1's
   ownership table gains one row, stated in §4 here; rule 5 and the other rows stand) and
@@ -12,7 +12,7 @@
   embedded surface);
   [ADR-0020](ADR-0020-transition-modal-route-seam.md) (§6, the entry of a modal route: kept
   for the modal form of §5; the sentence that every `ModalRoute` builds `Stack[barrier, page]`
-  is replaced for the second form by §5, and ADR-0020 is not edited yet);
+  is superseded for the second form by §5);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (Escape pops
   a dismissible route: kept, and "dismissible" covers both forms of §5);
   [ADR-0226](ADR-0226-semantics-reading-order-and-sibling-barriers.md) (what a route hides

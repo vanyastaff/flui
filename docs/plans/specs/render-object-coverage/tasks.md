@@ -611,8 +611,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   [design.md](design.md); the other five points of its "Open questions" stay open. ADR-0424
   carries `Supersedes:` and ADR-0208 `Superseded-by:` for §2 rule 4 only, and keeps its text.
   `docs/gaps.md` has one bullet per unbuilt section of the ADR, the ownership row among them;
-  RC15 and RC32 remove them. ADR-0020 gets `Superseded-by:` for the one sentence of its §6
-  that gives every `ModalRoute` a barrier, and ADR-0330 §2's "the barrier" is rewritten as the
+  RC15 and RC32 remove them. ADR-0424 also supersedes, and ADR-0020 names it for, the one sentence of its §6
+  that gives every `ModalRoute` a barrier. ADR-0330 §2's "the barrier" is rewritten as the
   route's pointer dismissal, in the change that builds the route's second form (RC15).
 - **Owns:** one new file in `docs/adr/`; the header line of
   `docs/adr/ADR-0208-gesture-ownership-table-and-composition.md`; its bullets in
@@ -701,7 +701,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   overlay entries in `crates/flui-widgets/src/text/editable_text/handles.rs`,
   `text/selection_area/handles.rs` and `text/selection_menu/toolbar.rs`; the re-export lines
   of `crates/flui-sdk/src/lib.rs` and its surface test; the new row in
-  `crates/flui-testing/src/ownership.rs`; the perf scenarios in `flui-widgets`; the header line of `docs/adr/ADR-0020-transition-modal-route-seam.md` and the sentence of ADR-0330 §2 named under RC14. The records
+  `crates/flui-testing/src/ownership.rs`; the perf scenarios in `flui-widgets`; the sentence of ADR-0330 §2 named under RC14. The records
   the task makes untrue, each rewritten in it: the section "`ContextMenuArea` shows its menu
   as a popup route" of `crates/flui-widgets/ARCHITECTURE.md` (a barrier-dismissible route, a
   tap outside that hits the barrier, the dismiss node as the barrier's); the section "Tap
