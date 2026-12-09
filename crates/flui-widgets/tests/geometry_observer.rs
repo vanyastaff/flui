@@ -325,6 +325,46 @@ fn an_observer_that_changes_nothing_requests_no_frame() {
     );
 }
 
+/// A square of `side` under an observer whose callback grows it by 20 up to
+/// 60, writing the side through the context the callback is handed.
+#[derive(Clone, StatefulView)]
+struct Grows {
+    side: SharedSignal<f64>,
+    reports: Reports,
+}
+
+struct GrowsState {
+    side: Signal<f64>,
+}
+
+impl StatefulView for Grows {
+    type State = GrowsState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        GrowsState {
+            side: self.side.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<Grows> for GrowsState {
+    fn build(&self, view: &Grows, ctx: &dyn BuildContext) -> impl IntoView {
+        let side = self.side;
+        let reports = Rc::clone(&view.reports);
+        let width = side.get(ctx);
+        GeometryObserver::new(
+            move |ctx: &mut EventContext<'_>, geometry: ObservedGeometry| {
+                reports.borrow_mut().push(geometry);
+                if geometry.size.width < 60.0 {
+                    side.set(ctx, geometry.size.width + 20.0)
+                        .expect("written after the frame");
+                }
+            },
+            SizedBox::new(width, width),
+        )
+    }
+}
+
 /// A callback that grows its own child by 20 up to 60: a shrink to 20 is
 /// heard, then 40 and 60, each in a frame of its own one frame after the
 /// size it read, and the window settles once the callback stops writing.
@@ -332,20 +372,10 @@ fn an_observer_that_changes_nothing_requests_no_frame() {
 fn an_observer_callback_that_resizes_its_subtree_settles() {
     let reports = Reports::default();
     let side = SharedSignal::new(60.0);
-    let grows = {
-        let reports = Rc::clone(&reports);
-        let side = side.clone();
-        move |_ctx: &mut EventContext<'_>, geometry: ObservedGeometry| {
-            reports.borrow_mut().push(geometry);
-            if geometry.size.width < 60.0 {
-                side.set(geometry.size.width + 20.0);
-            }
-        }
-    };
-    let mut t = Tester::mount(at_ten(GeometryObserver::new(
-        grows,
-        Square { side: side.clone() },
-    )));
+    let mut t = Tester::mount(at_ten(Grows {
+        side: side.clone(),
+        reports: Rc::clone(&reports),
+    }));
     let widths = |reports: &Reports| -> Vec<f64> {
         reports
             .borrow()

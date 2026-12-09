@@ -12,9 +12,9 @@
 //! // in the view and its state:
 //! //   create_state(&self, ctx)  { ShownState { shown: self.shown.bind(ctx) } }
 //! //   build(&self, _, ctx)      { if self.shown.get(ctx) { .. } }
-//! let mut app = lay_out(view(shown.clone()), tight(100.0, 100.0));
+//! let mut t = Tester::mount(view(shown.clone()));
 //! shown.set(false);
-//! app.pump();
+//! t.pump();
 //! ```
 
 use std::cell::RefCell;
@@ -29,7 +29,8 @@ struct Bound<T: 'static> {
 }
 
 struct Shared<T: 'static> {
-    /// The value before a view has bound it: what `bind` seeds the signal with.
+    /// What `bind` seeds a signal with when no live signal holds the value:
+    /// the first value, then the one the test last wrote.
     initial: RefCell<T>,
     bound: RefCell<Option<Bound<T>>>,
 }
@@ -68,9 +69,13 @@ impl<T: Clone + 'static> SharedSignal<T> {
     }
 
     /// Create the signal in the calling element's graph and hand it to the
-    /// state. Call from `create_state`, so the state is born holding it; a
-    /// later `bind` (a remount) replaces the signal the test writes and seeds
-    /// it with the value last set before the first bind.
+    /// state. Call from `create_state`, so the state is born holding it.
+    ///
+    /// A handle has one reading view at a time. A later `bind`, as on a
+    /// remount, creates a new signal seeded with the value the test last
+    /// wrote (a value an event callback wrote into the earlier signal is not
+    /// carried over); from then on the test's writes reach the new signal
+    /// alone.
     #[must_use = "the state holds the signal it reads"]
     pub fn bind(&self, ctx: &dyn LifecycleContext) -> Signal<T> {
         let signal = ctx.signal(self.shared.initial.borrow().clone());
@@ -99,16 +104,20 @@ impl<T: Clone + 'static> SharedSignal<T> {
         self.peek(T::clone)
     }
 
-    /// Change the value from the test, outside any frame. Before a view binds
-    /// it, this changes the seed; after, it writes the signal and schedules
+    /// it, this changes the seed; after, it writes the signal, schedules the
+    /// readers and keeps the value as the seed of a later `bind`.
     /// the readers.
     pub fn update<R>(&self, mut f: impl FnMut(&mut T) -> R) -> R {
         let bound = self.shared.bound.borrow();
         match bound.as_ref() {
-            Some(bound) => bound
-                .writer
-                .write(|ctx| bound.signal.update(ctx, &mut f))
-                .expect("the bound signal is alive while its view is mounted"),
+            Some(bound) => {
+                let out = bound
+                    .writer
+                    .write(|ctx| bound.signal.update(ctx, &mut f))
+                    .expect("the bound signal is alive while its view is mounted");
+                self.keep_seed(bound);
+                out
+            }
             None => f(&mut self.shared.initial.borrow_mut()),
         }
     }
@@ -129,10 +138,12 @@ impl<T: Clone + 'static> SharedSignal<T> {
     {
         let bound = self.shared.bound.borrow();
         if let Some(bound) = bound.as_ref() {
-            return bound
+            let changed = bound
                 .writer
                 .write(|ctx| bound.signal.set_if_changed(ctx, value))
                 .expect("the bound signal is alive while its view is mounted");
+            self.keep_seed(bound);
+            return changed;
         }
         let mut initial = self.shared.initial.borrow_mut();
         let changed = *initial != value;
@@ -140,5 +151,13 @@ impl<T: Clone + 'static> SharedSignal<T> {
             *initial = value;
         }
         changed
+    }
+
+    /// Keep the seed of a later `bind` at the value the test last wrote: the
+    /// earlier element is gone by the time a remount binds.
+    fn keep_seed(&self, bound: &Bound<T>) {
+        if let Ok(value) = bound.writer.write(|ctx| bound.signal.peek(ctx, T::clone)) {
+            *self.shared.initial.borrow_mut() = value;
+        }
     }
 }
