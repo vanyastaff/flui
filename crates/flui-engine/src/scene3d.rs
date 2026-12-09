@@ -267,7 +267,10 @@ impl GpuReplay {
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let dim = (sub.width.max(1), sub.height.max(1));
-        let prev_origin = std::mem::take(&mut self.attachment_origin);
+        let prev_origin = std::mem::replace(
+            &mut self.attachment_origin,
+            crate::pixel_space::AttachmentOrigin::ROOT,
+        );
         let prev_size = std::mem::replace(&mut self.uniform_size, dim);
         let prev_bg = self.viewport_bind_group.clone();
 

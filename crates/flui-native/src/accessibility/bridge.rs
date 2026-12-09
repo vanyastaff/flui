@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use accesskit::{ActionHandler, ActivationHandler};
 use accesskit::{ActionRequest, TreeUpdate};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::owner::panic_boundary::{AfterPanic, os_entry};
@@ -148,7 +148,7 @@ pub(crate) struct BridgeShared {
     /// the whole interface. The composition root re-publishes a full tree on
     /// every activation, so this retained answer is at worst one full
     /// publish behind and is corrected within a frame.
-    latest: Mutex<Option<TreeUpdate>>,
+    latest: CrossThreadMutex<Option<TreeUpdate>>,
     /// The threads running the adapter's activation ([`Activation`]), each
     /// with how deep it is in it. The adapter holds its own state across that
     /// call (a `RefCell` borrow under UIA and NSAccessibility, a mutex under
@@ -156,16 +156,16 @@ pub(crate) struct BridgeShared {
     /// thread counts only its own entry, so activations of one bridge on two
     /// threads, ending in either order, leave each other's marks alone.
     #[cfg(not(target_arch = "wasm32"))]
-    activations: Mutex<smallvec::SmallVec<[(std::thread::ThreadId, u32); 1]>>,
-    activation_listener: Mutex<Option<AccessibilityActivationListener>>,
-    action_listener: Mutex<Option<AccessibilityActionListener>>,
+    activations: CrossThreadMutex<smallvec::SmallVec<[(std::thread::ThreadId, u32); 1]>>,
+    activation_listener: CrossThreadMutex<Option<AccessibilityActivationListener>>,
+    action_listener: CrossThreadMutex<Option<AccessibilityActionListener>>,
 }
 
 /// Marks an activation running on the current thread until it drops, panic
 /// included.
 #[cfg(not(target_arch = "wasm32"))]
 struct Activating<'a> {
-    activations: &'a Mutex<smallvec::SmallVec<[(std::thread::ThreadId, u32); 1]>>,
+    activations: &'a CrossThreadMutex<smallvec::SmallVec<[(std::thread::ThreadId, u32); 1]>>,
     thread: std::thread::ThreadId,
 }
 
@@ -429,7 +429,7 @@ mod activation_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use accesskit::{ActivationHandler, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
 
     use super::{Activation, BridgeShared};
 
@@ -462,7 +462,7 @@ mod activation_tests {
     fn a_tree_published_from_inside_the_activation_is_its_answer() {
         let shared = Arc::new(BridgeShared::new());
         let _ = shared.publish(tree("stale"));
-        let passed_on = Arc::new(Mutex::new(Vec::new()));
+        let passed_on = Arc::new(CrossThreadMutex::new(Vec::new()));
         let inside = Arc::clone(&shared);
         let log = Arc::clone(&passed_on);
         shared.set_activation_listener(Arc::new(move |active| {
@@ -501,7 +501,7 @@ mod activation_tests {
     #[test]
     fn a_deactivation_reaches_a_root_that_half_took_the_activation() {
         let shared = Arc::new(BridgeShared::new());
-        let building = Arc::new(Mutex::new(false));
+        let building = Arc::new(CrossThreadMutex::new(false));
         let root = Arc::clone(&building);
         shared.set_activation_listener(Arc::new(move |active| {
             *root.lock() = active;
@@ -572,8 +572,8 @@ mod activation_tests {
         let shared = Arc::new(BridgeShared::new());
         let both_inside = Arc::new(Barrier::new(2));
         let (first_ended, first_has_ended) = mpsc::channel::<()>();
-        let first_has_ended = Mutex::new(first_has_ended);
-        let reached_adapter = Arc::new(Mutex::new(Vec::new()));
+        let first_has_ended = CrossThreadMutex::new(first_has_ended);
+        let reached_adapter = Arc::new(CrossThreadMutex::new(Vec::new()));
         let (inside, log) = (Arc::clone(&shared), Arc::clone(&reached_adapter));
         shared.set_activation_listener(Arc::new(move |active| {
             if !active {

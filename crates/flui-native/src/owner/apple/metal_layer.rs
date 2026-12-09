@@ -122,7 +122,7 @@ mod layer {
         /// The frame slot of the newest drawable `nextDrawable` handed out
         /// and no present has claimed yet: the next present of the window
         /// presents that drawable, so it writes its frame there.
-        armed: parking_lot::Mutex<Option<Arc<OnceLock<FrameStamp>>>>,
+        armed: flui_foundation::sync::CrossThreadMutex<Option<Arc<OnceLock<FrameStamp>>>>,
     }
 
     /// The presented handler holds the feedback on a Metal thread.

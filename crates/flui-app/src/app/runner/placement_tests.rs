@@ -384,7 +384,7 @@ struct PostedStore {
 
 /// A write's answer and the waker of whoever waits for it.
 type WriteSlot = Arc<
-    parking_lot::Mutex<(
+    flui_foundation::sync::CrossThreadMutex<(
         Option<Result<flui_platform::StoredVersion, flui_platform::StorageError>>,
         Option<std::task::Waker>,
     )>,

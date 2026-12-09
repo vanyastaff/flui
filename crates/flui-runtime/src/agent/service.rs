@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::events::{Event, ReloadEvent};
 use flui_protocol::session::AppDescription;
 use flui_view::dev_agent::AgentWindow;
-use parking_lot::Mutex;
 use web_time::Instant;
 
 use super::process_events::ProcessEvents;
@@ -142,7 +142,7 @@ pub(super) struct Shared {
     pub(super) records_native: bool,
     /// Taken by the conversation admitted as the driver, and given back when it ends. Locked
     /// only to read or swap the state, never across user code.
-    driver: Mutex<Seat>,
+    driver: CrossThreadMutex<Seat>,
     stopped: AtomicBool,
     /// Conversations accepted and not yet dropped.
     live: AtomicUsize,
@@ -220,7 +220,7 @@ impl Service {
                 app,
                 on_driver_gone,
                 records_native,
-                driver: Mutex::new(Seat::Free),
+                driver: CrossThreadMutex::new(Seat::Free),
                 stopped: AtomicBool::new(false),
                 live: AtomicUsize::new(0),
                 next_conversation: AtomicU64::new(0),

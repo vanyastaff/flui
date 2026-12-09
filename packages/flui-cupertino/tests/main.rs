@@ -36,6 +36,9 @@ mod page_control;
 #[path = "page_scaffold.rs"]
 mod page_scaffold;
 
+#[path = "refresh_indicator.rs"]
+mod refresh_indicator;
+
 #[path = "route.rs"]
 mod route;
 
@@ -45,8 +48,9 @@ mod tab_scaffold;
 #[path = "theme.rs"]
 mod theme;
 
-/// `CupertinoActivityIndicator`: tick alphas on virtual time, semantics and
-/// the controller's release.
+/// `CupertinoActivityIndicator`: tick alphas on virtual time, semantics, the
+/// refresh indicator `CupertinoApp` builds from it
+/// and the controller's release.
 #[test]
 fn cupertino_activity_indicator_ticks_step() {
     common::run_cases(&[
@@ -69,6 +73,10 @@ fn cupertino_activity_indicator_ticks_step() {
         (
             "activity_indicator::inactive loading stays visible and resumes",
             activity_indicator::inactive_loading_stays_visible_and_resumes,
+        ),
+        (
+            "refresh_indicator::a cupertino app refresh shows the activity indicator",
+            refresh_indicator::a_cupertino_app_refresh_shows_the_activity_indicator,
         ),
         (
             "activity_indicator::radius and color size and tint the ticks",

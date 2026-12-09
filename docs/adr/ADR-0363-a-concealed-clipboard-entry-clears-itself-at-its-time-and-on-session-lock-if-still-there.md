@@ -126,7 +126,7 @@ entry before the system is asked, with no borrow held across the call.
 | X11 | the selection's ownership time and the owned content | `SetSelectionOwner(None, CLIPBOARD, time)`, which the server ignores once another client took the selection later: one step of the server | logind | the selection ends with the clipboard's connection |
 | Wayland | the source the seat's selection was set with, and the write it answers | the source is destroyed; the compositor serves requests in order, so a selection set first has already cancelled it, and one set after takes the cleared selection | logind | the selection ends with the connection |
 | Web | none | no conditional form: `Unavailable`, `ExpiredClear::Unsupported` | none | the entry stays |
-| Headless | the in-memory clipboard's revision | one step under its lock | what the test reports | cleared if still there |
+| Headless | the in-memory clipboard's revision | one step under one borrow of its state | what the test reports | cleared if still there |
 
 A clipboard manager that copied the entry while it was offered keeps its copy everywhere: the
 concealment marker is what keeps one out (ADR-0152 §6), and the compositor's own clipboard

@@ -292,6 +292,17 @@ impl ScenePlugin {
 /// }
 /// ```
 ///
+/// Dropping the scene before the unload compiles:
+///
+/// ```
+/// fn frame(plugin: flui_hot_reload::ScenePlugin) {
+///     // SAFETY: nothing here clones a payload out of the scene.
+///     let scene = unsafe { plugin.build_scene(64.0, 64.0) };
+///     drop(scene);
+///     plugin.unload();
+/// }
+/// ```
+///
 /// A driver's poll, which may unload the image, waits for the scene too:
 ///
 /// ```compile_fail,E0502

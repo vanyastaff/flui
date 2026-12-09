@@ -15,6 +15,7 @@
 //! source opacity. The synthetic-op GPU test (`synthetic_op_tests`) is the
 //! authoritative gate for the WGSL: it checks full and fractional coverage.
 
+use crate::pixel_space::AttachmentOrigin;
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
@@ -199,9 +200,9 @@ pub(crate) fn flush_advanced_layer(
     device: &wgpu::Device,
     encoder: &mut crate::frame::encoder::FrameEncoder,
     mask_binding: Option<&wgpu::BindGroup>,
-    attachment_origin: (i64, i64),
+    attachment_origin: AttachmentOrigin,
 ) {
-    let (x, y) = (attachment_origin.0 as f64, attachment_origin.1 as f64);
+    let (x, y) = (attachment_origin.x as f64, attachment_origin.y as f64);
     op.device_bounds = Rect::from_ltrb(
         op.device_bounds.left() - x,
         op.device_bounds.top() - y,
@@ -780,7 +781,7 @@ mod synthetic_op_tests {
                     &device,
                     &mut encoder,
                     Some(mask_binding),
-                    (0, 0),
+                    crate::pixel_space::AttachmentOrigin::ROOT,
                 );
 
                 queue.submit(std::iter::once(encoder.finish()));

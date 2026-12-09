@@ -9,8 +9,8 @@
     reason = "native Win32 calls against the real window system"
 )]
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_testing::window_commands::AdmitAndApply as _;
-use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -65,7 +65,7 @@ fn hosted(
                 drop(host);
                 quit.request_quit().expect("the loop takes a quit");
             }
-        }))?;
+        }));
         let host = Hosted {
             owner,
             receiver: receiver_of_this_thread(),
@@ -407,7 +407,7 @@ fn the_block_is_held_while_the_host_saves_for_an_ending_session() {
     use std::sync::atomic::{AtomicIsize, Ordering};
 
     let receiver = Arc::new(AtomicIsize::new(0));
-    let held_at_ending = Arc::new(Mutex::new(None));
+    let held_at_ending = Arc::new(CrossThreadMutex::new(None));
     let (seen_receiver, seen_held) = (Arc::clone(&receiver), Arc::clone(&held_at_ending));
     hosted(
         move |phase| {

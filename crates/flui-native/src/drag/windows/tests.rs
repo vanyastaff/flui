@@ -64,13 +64,14 @@ use windows_core::HRESULT;
 use super::OleTransfer;
 use crate::WindowsPlatform;
 use crate::drag::offers::{PathStyle, TransferUri};
+use crate::host_window::HostWindow;
 use crate::hosts::windows::Windows;
 use crate::owner::windows::com_state::ComState;
 use crate::owner::windows::control::OwnerPost;
 use crate::owner::windows::{HostDrag, WindowsLoop};
+use crate::platform::Platform as _;
 use crate::window::windows::WindowsWindow;
 use crate::window::windows::proc::with_window_context;
-use crate::{host_window::HostWindow, platform::Platform as _};
 use flui_platform::{WindowExtent, WindowOptions};
 
 /// A window extent of this size.
@@ -739,7 +740,7 @@ fn a_window_that_outlives_its_platform_revokes_its_drop_target_inside_com() {
 /// representation is fetched from the source's data object.
 fn a_drag_over_a_window_is_offered_answered_and_fetched() {
     let platform = WindowsPlatform::try_new().expect("platform");
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(
         &platform,
         "flui drop target",
@@ -809,7 +810,7 @@ fn a_drag_over_a_window_is_offered_answered_and_fetched() {
 /// scale.
 fn a_drop_target_follows_its_window_to_a_new_scale() {
     let platform = WindowsPlatform::try_new().expect("platform");
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(
         &platform,
         "flui rescaled target",
@@ -855,7 +856,7 @@ fn a_drop_target_follows_its_window_to_a_new_scale() {
 /// than 100% once the window moves to one.
 fn a_window_hands_its_drop_target_and_text_services_its_one_scale() {
     let platform = WindowsPlatform::try_new().expect("platform");
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(
         &platform,
         "flui one scale",
@@ -906,7 +907,7 @@ fn a_window_hands_its_drop_target_and_text_services_its_one_scale() {
 /// leaves it instead of dropping.
 fn a_refused_drag_leaves_instead_of_dropping() {
     let platform = WindowsPlatform::try_new().expect("platform");
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(
         &platform,
         "flui refusing target",
@@ -931,7 +932,7 @@ fn a_refused_drag_leaves_instead_of_dropping() {
 /// that inner fetch, and the outer fetch still gets its payload.
 fn a_fetch_from_inside_the_provider_is_refused_not_reentered() {
     let platform = WindowsPlatform::try_new().expect("platform");
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(
         &platform,
         "flui reentrant target",
@@ -998,7 +999,7 @@ fn a_fetch_from_inside_the_provider_is_refused_not_reentered() {
 /// A window its own drag callback closes is left, and OLE is answered "none".
 fn a_window_closed_by_its_drag_callback_is_left() {
     let platform = WindowsPlatform::try_new().expect("platform");
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let closing: Rc<RefCell<Option<Rc<dyn HostWindow>>>> = Rc::default();
     let closer = Rc::clone(&closing);
     let mut answer = answering(&transfer, Some(TransferActions::COPY));
@@ -1261,20 +1262,15 @@ fn work_from_another_thread_reaches_a_resting_drag_loop() {
     // The platform is not run: its owner takes turns once started, as a run
     // starts it.
     let _ = platform.owner().owner_control.signal.start();
-    platform
-        .owner()
-        .owner_control
-        .signal
-        .register_in(
-            &platform
-                .owner()
-                .owner_control
-                .shares("the owner's turns")
-                .expect("the owner's state")
-                .turn,
-            Box::new(move || turned.set(turned.get() + 1)),
-        )
-        .expect("the owner takes a turn callback");
+    platform.owner().owner_control.signal.register_in(
+        &platform
+            .owner()
+            .owner_control
+            .shares("the owner's turns")
+            .expect("the owner's state")
+            .turn,
+        Box::new(move || turned.set(turned.get() + 1)),
+    );
     let redraw = second.host.redraw_requester();
     let signal = Arc::clone(&platform.owner().owner_control.signal);
     let release = Arc::new(AtomicBool::new(false));
@@ -1353,7 +1349,7 @@ fn a_com_entry_asks_a_running_modal_loop_again() {
 
     let transport = OleTransfer::new();
     let platform = platform_over(&transport);
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(&platform, "flui drop target", answering(&transfer, None));
     let pacing = owner_pacing(&platform);
     pacing.enter(|| None);
@@ -1427,7 +1423,7 @@ fn a_drag_into_a_window_of_this_process_drops_through_the_loop() {
     }
     let transport = OleTransfer::new();
     let platform = platform_over(&transport);
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(
         &platform,
         "flui drop target",
@@ -1546,7 +1542,7 @@ fn serving_through(
 fn a_provider_whose_capture_panics_on_drop_is_contained() {
     let transport = OleTransfer::new();
     let platform = platform_over(&transport);
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(
         &platform,
         "flui drop target",
@@ -1805,7 +1801,7 @@ fn a_drag_source_reads_only_its_own_windows_contacts() {
 /// afterwards releases the drag's data object, with the provider it holds.
 fn a_drop_concluded_after_its_window_closed_releases_the_data_object() {
     let platform = WindowsPlatform::try_new().expect("platform");
-    let transfer = platform.data_transfer();
+    let transfer = crate::testing::data_transfer(&platform);
     let target = open(
         &platform,
         "flui closing drop target",

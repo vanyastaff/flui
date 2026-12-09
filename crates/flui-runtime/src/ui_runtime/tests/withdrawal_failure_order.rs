@@ -67,7 +67,7 @@ enum LaterFailure {
 
 struct PanicsAtSubmit {
     failure: LaterFailure,
-    submit: parking_lot::Mutex<Option<u64>>,
+    submit: flui_foundation::sync::CrossThreadMutex<Option<u64>>,
     next: std::sync::atomic::AtomicU64,
 }
 
@@ -185,7 +185,7 @@ fn frame_failing_twice(later: LaterFailure) -> String {
     source.0.store(true, Ordering::SeqCst);
     let subscriber = PanicsAtSubmit {
         failure: later,
-        submit: parking_lot::Mutex::new(None),
+        submit: flui_foundation::sync::CrossThreadMutex::new(None),
         next: std::sync::atomic::AtomicU64::new(0),
     };
     let outcome = with_subscriber(subscriber, || {

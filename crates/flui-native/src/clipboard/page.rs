@@ -11,18 +11,18 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use flui_platform::{ClipboardError, ClipboardRead, ClipboardWritten};
-use parking_lot::Mutex;
 
 use crate::host::owned_text;
 
 /// The page's own clipboard. Shared by the clipboard and the tasks that wait
-/// for the browser's promises; the page has one thread.
+/// for the browser's promises, on the page's one thread.
 #[derive(Default)]
 pub(crate) struct PageClipboard {
-    state: Mutex<State>,
+    state: RefCell<State>,
 }
 
 #[derive(Default)]
@@ -43,7 +43,7 @@ pub(crate) struct PageWrite {
 impl PageClipboard {
     /// Begin a write of `text`; its number orders it among the others.
     pub(crate) fn begin(&self, text: Arc<str>) -> PageWrite {
-        let mut state = self.state.lock();
+        let mut state = self.state.borrow_mut();
         state.begun = state.begun.saturating_add(1);
         PageWrite {
             number: state.begun,
@@ -57,7 +57,7 @@ impl PageClipboard {
     /// Returns `written`, the write's answer.
     pub(crate) fn settle(&self, write: PageWrite, written: ClipboardWritten) -> ClipboardWritten {
         if matches!(written, Ok(()) | Err(ClipboardError::ApplicationOnly)) {
-            let mut state = self.state.lock();
+            let mut state = self.state.borrow_mut();
             let newer_kept = state
                 .text
                 .as_ref()
@@ -74,11 +74,11 @@ impl PageClipboard {
     /// What a read the browser did not answer gives: the text the page
     /// holds, or `error` when it holds none.
     pub(crate) fn refused_read(&self, error: ClipboardError) -> ClipboardRead {
-        // The lock is let go before the read is admitted: a refusal logs, and
+        // The borrow ends before the read is admitted: a refusal logs, and
         // a subscriber is user code.
         let held = self
             .state
-            .lock()
+            .borrow()
             .text
             .as_ref()
             .map(|(_, text)| Arc::clone(text));

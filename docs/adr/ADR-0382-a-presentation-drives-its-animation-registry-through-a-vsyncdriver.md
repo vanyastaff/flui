@@ -81,9 +81,11 @@ impl Vsync {
 
 ### Confirmation
 
-The doctest on `VsyncDriver` fails to compile when a `Vsync` handle calls `tick_all`
-(`compile_fail,E0624`). The `compile_fail,E0603` doctests on `flui_sdk::animation` and
-`flui::animation` show the seam does not resolve through either. `flui-runtime`'s presentation
+`flui-animation`'s `tests/compile_fail/a_vsync_handle_has_no_tick.rs` fails to compile when a
+`Vsync` handle calls `tick_all` (E0624), and `flui-sdk`'s
+`tests/ui/sdk_animation_runtime_is_private.rs` and the facade's
+`tests/ui/thread_boundary/facade_animation_runtime_is_private.rs` (E0603) show the seam does not
+resolve through `flui_sdk::animation` or `flui::animation`. `flui-runtime`'s presentation
 holds a `VsyncDriver` and ticks through `vsync_driver()`; its frame-path and close suites
 (`frame_pipeline_and_vsync`, `tests/contracts/owner_close.rs`) keep their assertions.
 

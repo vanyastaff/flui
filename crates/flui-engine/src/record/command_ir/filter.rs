@@ -1,5 +1,6 @@
 //! Layer-filter and image-filter Command IR types and support-bounds math.
 
+use crate::pixel_space::AttachmentOrigin;
 use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
@@ -287,7 +288,7 @@ pub(crate) enum ImageFilterPass {
 /// spanning the empty gap between input and output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FilterFrame {
-    pub(crate) origin: (i64, i64),
+    pub(crate) origin: AttachmentOrigin,
     pub(crate) dim: (u32, u32),
 }
 
@@ -330,7 +331,7 @@ pub(crate) struct FilterOp {
     pub(crate) output_support: Rect<f64>,
     /// Signed, integer root-space origin of the initial input attachment pixel `(0, 0)`.
     /// Even coordinates preserve root-space 2x2 derivative quads.
-    pub(crate) fb_origin: (i64, i64),
+    pub(crate) fb_origin: AttachmentOrigin,
     /// Exact initial input attachment dimensions, bounded and admitted before texture acquisition.
     pub(crate) fb_dim: (u32, u32),
 }

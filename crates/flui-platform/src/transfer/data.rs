@@ -21,7 +21,7 @@
 //!
 //! Each platform instance mints [`DataTransferId`]s in one table inside its
 //! one [`DragTransport`], so every id the app can observe is redeemable
-//! at `Platform::data_transfer()` and a stale id fails the generation check
+//! at `OwnerPlatform::data_transfer()` and a stale id fails the generation check
 //! instead of aliasing a later offer. The table is the host's.
 
 use std::sync::Arc;
@@ -444,10 +444,7 @@ impl TransferRequest {
     /// [`DragTransport::request`]. The two are made together, so no
     /// other party can claim the delivery first:
     ///
-    /// ```compile_fail
-    /// let (_slot, handle) = flui_foundation::claim_slot(std::sync::Arc::new(|| {}));
-    /// let _ = flui_platform::transfer::data::TransferRequest::pending(handle);
-    /// ```
+    /// `tests/compile_fail/transfer_request_is_made_with_its_completer.rs` pins the diagnostic (`tests/compile_fail.rs`).
     #[must_use = "dropping the pair immediately resolves it as cancelled"]
     pub fn pending() -> (Self, TransferCompleter) {
         // A transfer's producer is consumed by completion; unlike a window
@@ -548,11 +545,7 @@ impl TransferCompleter {
 /// The clipboard is not on this trait: a widget reads and writes it through
 /// `ClipboardHandle`, with no offer to poll (ADR-0312 §6).
 ///
-/// ```compile_fail,E0599
-/// fn poll(transport: &dyn flui_platform::transfer::data::DragTransport) {
-///     let _ = transport.clipboard_offer();
-/// }
-/// ```
+/// `tests/compile_fail/drag_transport_has_no_clipboard.rs` pins the diagnostic (`tests/compile_fail.rs`).
 pub trait DragTransport {
     /// Stage 3: request one representation of a live offer. Returns
     /// immediately; delivery completes through the returned future. A

@@ -82,24 +82,13 @@ pub(crate) mod sealed {
 /// another provider; sealing keeps the typed selector the only way a field
 /// dependency is recorded (ADR-0074 §5.5).
 ///
-/// ```compile_fail,E0277
-/// struct Mine;
-/// impl flui_view::BuildContext for Mine {}
-/// ```
+/// `tests/ui/build_context_is_sealed.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 ///
 /// Nor can application code call the untyped field-recording method: it takes
 /// a token only `flui-view` can construct, so an empty or foreign
 /// [`FieldSet`](crate::view::FieldSet) cannot be registered.
 ///
-/// ```compile_fail,E0603
-/// use std::any::TypeId;
-/// use flui_view::{BuildContext, FieldSet};
-///
-/// fn sneak(ctx: &dyn BuildContext) {
-///     let token = flui_view::context::build_context::sealed::CrateToken::new();
-///     ctx.depend_on_inherited_fields(token, TypeId::of::<u8>(), FieldSet::NONE, &mut |_| {});
-/// }
-/// ```
+/// `tests/ui/depend_on_inherited_fields_needs_token.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 pub trait BuildContext: sealed::Sealed + flui_foundation::read_scope::ReadScope {
     // ========================================================================
     // Identity & State
@@ -346,13 +335,7 @@ pub trait BuildContext: sealed::Sealed + flui_foundation::read_scope::ReadScope 
 /// comment (ADR-0078). Acquire the handle in a hook, keep it in the state, and
 /// fire it from a callback:
 ///
-/// ```compile_fail,E0599
-/// use flui_view::{BuildContext, LifecycleContext};
-///
-/// fn build_body(ctx: &dyn BuildContext) {
-///     let _ = ctx.rebuild_handle();
-/// }
-/// ```
+/// `tests/ui/build_context_has_no_rebuild_handle.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 ///
 /// The same acquisition is available from a lifecycle context:
 ///
@@ -397,13 +380,7 @@ pub trait LifecycleContext: BuildContext {
     /// `build` receives a [`BuildContext`], which has no such method, so a
     /// signal write in `build` has no writer to name:
     ///
-    /// ```compile_fail,E0599
-    /// use flui_view::{BuildContext, LifecycleContext};
-    ///
-    /// fn build_body(ctx: &dyn BuildContext) {
-    ///     let _ = ctx.writer_source();
-    /// }
-    /// ```
+    /// `tests/ui/build_context_has_no_writer_source.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
     ///
     /// The same acquisition is available from a lifecycle context:
     ///
@@ -417,23 +394,13 @@ pub trait LifecycleContext: BuildContext {
     ///
     /// A build context hands out no graph to make one from:
     ///
-    /// ```compile_fail,E0599
-    /// use flui_view::BuildContext;
-    ///
-    /// fn build_body(ctx: &dyn BuildContext) {
-    ///     let _ = ctx.reactive();
-    /// }
-    /// ```
+    /// `tests/ui/build_context_lends_no_graph.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
     ///
     /// Nor can one be made from a graph: `trybuild_ui::ui_tests` pins the
     /// private-constructor diagnostic alongside a valid lifecycle-context
     /// caller.
     ///
-    /// ```compile_fail,E0624
-    /// use flui_view::{Reactive, WriterSource};
-    ///
-    /// let _ = WriterSource::new(Reactive::new());
-    /// ```
+    /// `tests/ui/writer_source_minting_is_private.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
     ///
     /// A widget that invokes a user callback synchronously inside its own
     /// `build` can still open a write there; the run-time guard refuses it
@@ -679,13 +646,7 @@ pub trait LifecycleContext: BuildContext {
     /// queued for the owner's next turn, and `build` receives a
     /// [`BuildContext`], which has no such method:
     ///
-    /// ```compile_fail,E0599
-    /// use flui_view::{BuildContext, LifecycleContext};
-    ///
-    /// fn build_body(ctx: &dyn BuildContext) {
-    ///     let _ = ctx.window();
-    /// }
-    /// ```
+    /// `tests/ui/build_context_has_no_window.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
     ///
     /// The same acquisition is available from a lifecycle context:
     ///
@@ -757,19 +718,7 @@ pub trait LifecycleContext: BuildContext {
 /// A blanket extension of [`LifecycleContext`], so it exists only where a
 /// lifecycle hook runs. A build context has no such method:
 ///
-/// ```compile_fail,E0599
-/// use flui_view::{BuildContext, LifecycleContextExt};
-///
-/// enum Probe {}
-/// impl flui_platform::capability::Capability for Probe {
-///     type Handle = ();
-///     const NAME: &'static str = "probe";
-/// }
-///
-/// fn build_body(ctx: &dyn BuildContext) {
-///     let _ = ctx.capability::<Probe>();
-/// }
-/// ```
+/// `tests/ui/build_context_reaches_no_capability.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 pub trait LifecycleContextExt: LifecycleContext {
     /// The handle of capability `C`, made by this UI runtime's provider for
     /// this widget's presentation.
@@ -854,29 +803,7 @@ pub trait BuildContextExt: BuildContext {
     ///
     /// and the same code with a selector of another data type does not:
     ///
-    /// ```compile_fail,E0308
-    /// use flui_view::{BoxedView, BuildContext, BuildContextExt, FieldMask, InheritedView, View};
-    ///
-    /// #[derive(Clone, PartialEq)]
-    /// struct SizeData { size: u32 }
-    /// impl SizeData { const FIELD_SIZE: FieldMask<SizeData> = FieldMask::bit(0); }
-    /// #[derive(Clone, PartialEq)]
-    /// struct ThemeData { color: u32 }
-    /// impl ThemeData { const FIELD_COLOR: FieldMask<ThemeData> = FieldMask::bit(0); }
-    ///
-    /// #[derive(Clone)]
-    /// struct SizeProvider { data: SizeData, child: BoxedView }
-    /// impl InheritedView for SizeProvider {
-    ///     type Data = SizeData;
-    ///     fn data(&self) -> &SizeData { &self.data }
-    ///     fn child(&self) -> &BoxedView { &self.child }
-    ///     fn update_should_notify(&self, old: &Self) -> bool { self.data != old.data }
-    /// }
-    ///
-    /// fn read(ctx: &dyn BuildContext) -> Option<u32> {
-    ///     ctx.depend_on_field::<SizeProvider, _>(ThemeData::FIELD_COLOR, |p| p.data.size)
-    /// }
-    /// ```
+    /// `tests/ui/depend_on_field_takes_its_own_providers_mask.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
     fn depend_on_field<T: crate::InheritedView, R>(
         &self,
         mask: crate::view::FieldMask<T::Data>,

@@ -231,8 +231,8 @@ impl GpuReplay {
         snapshots: &mut BackdropSnapshots,
     ) -> Result<()> {
         let (root_x, root_y) = (
-            self.attachment_origin.0 as f64,
-            self.attachment_origin.1 as f64,
+            self.attachment_origin.x as f64,
+            self.attachment_origin.y as f64,
         );
         let viewport = Rect::from_xywh(
             root_x,
@@ -261,8 +261,8 @@ impl GpuReplay {
             };
             output = cropped;
         }
-        if let Some((x, y, width, height)) = op.scissor {
-            let writes = Rect::from_xywh(x as f64, y as f64, f64::from(width), f64::from(height));
+        if let Some(scissor) = op.scissor {
+            let writes = scissor.bounds();
             let Some(cropped) = output.intersect(&writes).filter(|rect| !rect.is_empty()) else {
                 return Ok(());
             };
@@ -581,10 +581,8 @@ impl GpuReplay {
                     tile_mode,
                     &source,
                     read_bounds,
-                    (
-                        i64::from(left) + self.attachment_origin.0,
-                        i64::from(top) + self.attachment_origin.1,
-                    ),
+                    self.attachment_origin
+                        .offset(i64::from(left), i64::from(top)),
                     dimensions,
                     surface_format,
                     &pipelines.blur,

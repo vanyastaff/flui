@@ -6,7 +6,6 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::thread::ThreadId;
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
@@ -172,6 +171,9 @@ struct Sources {
 
 /// The Wayland host's loop: the connection to the compositor and what the
 /// owner thread keeps for the positions of its table.
+///
+/// Neither `Send` nor `Sync` (its `Rc` fields): the loop and every borrow of
+/// it stay on the thread that made it, which owns its windows and runs it.
 pub struct WaylandLoop {
     connection: Connection,
     /// The event queue: owner-only, so a dispatch re-entered from a
@@ -184,9 +186,6 @@ pub struct WaylandLoop {
     turn: Rc<OwnerTurnSlot>,
     app: Rc<AppDelivery>,
     windows: Rc<WindowTable>,
-    /// The thread that made the platform, which owns its windows and
-    /// runs its loop.
-    owner_thread: ThreadId,
     displays: Arc<dyn WaylandDisplays>,
     input: Rc<dyn WaylandInput>,
     clipboard: Rc<dyn WaylandClipboard>,
@@ -323,6 +322,7 @@ impl WaylandLoop {
         // selection reaches only a device that exists when the keyboard
         // enters.
         devices.seats(&input.seats());
+        input.drag_sessions(devices.starts_drags());
         clipboard.seats(&input.seats());
         let waker = Arc::new(
             LoopWaker::try_new().map_err(|error| init("the loop's wake descriptor", &error))?,
@@ -387,7 +387,6 @@ impl WaylandLoop {
             windows: Rc::new(WindowTable::new(launch_token(std::env::var_os(
                 LAUNCH_TOKEN_VARIABLE,
             )))),
-            owner_thread: std::thread::current().id(),
             displays: H::displays(socket),
             input,
             clipboard,
@@ -412,18 +411,10 @@ impl WaylandLoop {
     /// reports to.
     ///
     /// # Errors
-    /// [`OpenWindowError::Unavailable`] off the thread that owns the
-    /// platform, [`OpenWindowError::OwnerGone`] once the loop has ended,
+    /// [`OpenWindowError::OwnerGone`] once the loop has ended,
     /// [`OpenWindowError::Backend`] when the window identities are used
     /// up.
     pub(crate) fn seed(&self) -> Result<WindowSeed, OpenWindowError> {
-        if std::thread::current().id() != self.owner_thread {
-            return Err(OpenWindowError::Unavailable {
-                message: "a Wayland window opens on the thread that owns its platform, \
-                          which its handler lives on"
-                    .to_owned(),
-            });
-        }
         if !self.signal.accepting() {
             return Err(OpenWindowError::OwnerGone { rejected: None });
         }
@@ -873,13 +864,6 @@ impl host::Loop for WaylandLoop {
         platform: Rc<dyn Platform>,
         handler: Rc<dyn AppHandler>,
     ) -> Result<(), PlatformError> {
-        if std::thread::current().id() != self.owner_thread {
-            return Err(PlatformError::EventLoop {
-                message: "a Wayland platform runs on the thread that made it, which owns its \
-                          windows"
-                    .to_owned(),
-            });
-        }
         if self.ran.replace(true) {
             return Err(PlatformError::EventLoop {
                 message: "a Wayland platform runs once".to_owned(),
@@ -1009,9 +993,9 @@ impl host::Input<WaylandLoop> for WaylandLoop {
 /// runs, read on the owner thread only.
 impl host::Preferences<WaylandLoop> for WaylandLoop {
     fn sample(owner: &WaylandLoop) -> Result<flui_platform::SystemPreferences, PlatformError> {
-        if std::thread::current().id() != owner.owner_thread || !owner.signal.accepting() {
+        if !owner.signal.accepting() {
             return Err(PlatformError::Preferences {
-                message: "the system's preferences require the live Wayland loop's owner".into(),
+                message: "the system's preferences require the live Wayland loop".into(),
             });
         }
         owner
@@ -1137,8 +1121,7 @@ mod tests {
         ));
     }
 
-    /// The last input recorded is the one an activation token names,
-    /// on the owner thread only: another thread reads none.
+    /// The last input recorded is the one an activation token names.
     #[test]
     fn the_last_input_is_the_one_recorded_last() {
         let (ours, _theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
@@ -1157,10 +1140,6 @@ mod tests {
         last.record(input(7));
         last.record(input(42));
         assert_eq!(last.latest().map(|input| input.serial), Some(42));
-        let off_owner = std::thread::spawn(move || last.latest().map(|input| input.serial))
-            .join()
-            .expect("the other thread");
-        assert_eq!(off_owner, None, "off the owner thread");
     }
 
     /// A grab is the first press a seat's pointer holds, kept until its

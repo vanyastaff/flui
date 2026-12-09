@@ -2,7 +2,7 @@
 
 use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::{Offset, Size};
-use flui_objects::{RenderTable, TableColumnWidth};
+use flui_objects::{RenderTable, TrackSize};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::ViewExt;
@@ -23,7 +23,7 @@ pub(crate) fn table_mounts_render_table_and_lays_out_a_grid_row_major() {
                     SizedBox::new(1.0, 15.0).boxed(),
                 ]),
             ])
-            .column_widths([(0, TableColumnWidth::Fixed(30.0))]),
+            .column_widths([(0, TrackSize::Fixed(30.0))]),
         ),
     );
 
@@ -66,7 +66,7 @@ pub(crate) fn table_defaults_reach_the_render_table() {
                 TableCell::new(TableCellVerticalAlignment::Middle, SizedBox::new(1.0, 10.0))
                     .boxed(),
             ])])
-            .default_column_width(TableColumnWidth::Fixed(30.0))
+            .default_column_width(TrackSize::Fixed(30.0))
             .default_vertical_alignment(TableCellVerticalAlignment::Bottom),
         ),
     );

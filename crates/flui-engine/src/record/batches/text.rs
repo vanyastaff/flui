@@ -324,9 +324,5 @@ pub(crate) fn outside_scissor(
     w: i64,
     h: i64,
 ) -> bool {
-    let Some((sx, sy, sw, sh)) = scissor else {
-        return false;
-    };
-    let (sr, sb) = (sx + i64::from(sw), sy + i64::from(sh));
-    x + w <= sx || y + h <= sy || x >= sr || y >= sb
+    scissor.is_some_and(|scissor| scissor.misses(x, y, w, h))
 }

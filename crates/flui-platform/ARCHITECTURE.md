@@ -107,8 +107,8 @@ this one path (ADR-0151 §9).
   accessibility bridge speaks AccessKit, so `flui-native`'s
   `HostWindow: PlatformWindow` carries it host-side: `open_window` returns an
   `Rc<dyn HostWindow>`, and the runner reads the bridge once before handing
-  the UI runtime an `Rc<dyn PlatformWindow>`. A `compile_fail` doctest on the
-  trait, paired with a twin that compiles, pins that the method is gone.
+  the UI runtime an `Rc<dyn PlatformWindow>`. `tests/compile_fail/a_window_supplies_no_accessibility_bridge.rs`
+  pins that the method is gone (E0407).
 - **A window fact has one source: the `WindowState` snapshot (ADR-0254 §1).**
   `PlatformWindow` has no getter and no per-fact callback beside `state()`
   and the handler's `state_changed`; its capabilities are a field of the
@@ -130,8 +130,8 @@ this one path (ADR-0151 §9).
 - **Every implementation says what it does.** No method of `PlatformWindow`
   has a default body: a backend that defers its reveal and forgot
   `reveal_after_first_frame` would never show its window, and one that forgot
-  `window_at` or `gesture_geometry` would report an absence it never chose. A
-  `compile_fail` doctest on `reveal_after_first_frame` pins it.
+  `window_at` or `gesture_geometry` would report an absence it never chose.
+  `tests/compile_fail/a_window_says_how_it_reveals.rs` pins it (E0046).
 - **The window system's refusal has one shape.** A command
   (`ApplyError::Platform`), a cursor (`CursorError::Platform`) and a
   preference query (`PreferenceQueryError::Platform`) the window system

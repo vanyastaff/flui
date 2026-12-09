@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use accesskit::TreeUpdate;
 use flui_foundation::geometry::Bounds;
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use crate::accessibility::bridge::{Action, Activation, BridgeShared, Deactivation};
 use crate::host::ScreenBounds;
@@ -104,7 +104,7 @@ pub struct UnixAccessibility {
     shared: Arc<BridgeShared>,
     /// The adapter needs `&mut` to publish, and its AT-SPI D-Bus backend
     /// stays synchronized behind a lock (`docs/gaps.md`, ADR-0327 §1).
-    adapter: Mutex<Box<dyn AtSpiAdapter>>,
+    adapter: CrossThreadMutex<Box<dyn AtSpiAdapter>>,
 }
 
 impl UnixAccessibility {
@@ -131,7 +131,7 @@ impl UnixAccessibility {
         let adapter = adapter(&shared);
         Self {
             shared,
-            adapter: Mutex::new(adapter),
+            adapter: CrossThreadMutex::new(adapter),
         }
     }
 }
@@ -284,7 +284,7 @@ mod tests {
     }
 
     /// An adapter that records what it is told.
-    struct ToldLog(Arc<Mutex<Told>>);
+    struct ToldLog(Arc<CrossThreadMutex<Told>>);
 
     impl AtSpiAdapter for ToldLog {
         fn publish(&mut self, _: TreeUpdate) {}
@@ -305,7 +305,7 @@ mod tests {
         use crate::host::WindowAccessibility as _;
         use flui_foundation::geometry::{Point, Size};
 
-        let told = Arc::new(Mutex::new(Told::default()));
+        let told = Arc::new(CrossThreadMutex::new(Told::default()));
         let log = Arc::clone(&told);
         let bridge = UnixAccessibility::over(move |_| Box::new(ToldLog(log)));
         let bounds = |x, y, width, height| Bounds::new(Point::new(x, y), Size::new(width, height));
@@ -345,7 +345,7 @@ mod tests {
     fn the_bridge_tells_the_adapter_the_windows_focus() {
         use crate::host::WindowAccessibility as _;
 
-        let told = Arc::new(Mutex::new(Told::default()));
+        let told = Arc::new(CrossThreadMutex::new(Told::default()));
         let log = Arc::clone(&told);
         let bridge = UnixAccessibility::over(move |_| Box::new(ToldLog(log)));
         bridge.focus_changed(true);

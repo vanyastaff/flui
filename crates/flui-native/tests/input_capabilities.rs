@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::Point;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{
     HeadlessHostWindow, HeadlessInputDevices, HeadlessOwnerTurns, HeadlessPlatform,
 };
@@ -22,7 +23,6 @@ use flui_platform::input::pointer::{
 use flui_platform::{DispatchEventResult, PlatformInput};
 use flui_platform::{EventTime, ImeEvent};
 use flui_testing::window_handler::RecordingWindowHandler;
-use parking_lot::Mutex;
 
 const PEN: PointerKind = PointerKind::Pen { tool: PenTool::Tip };
 
@@ -264,8 +264,8 @@ fn a_native_event_during_a_callback_is_queued_not_dropped() {
     let session = session(HeadlessPlatform::new());
     let handler = RecordingWindowHandler::new();
     let window = session.open(&handler);
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let nested = Arc::new(Mutex::new(None));
+    let log = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let nested = Arc::new(CrossThreadMutex::new(None));
     let (sink, answer) = (Arc::clone(&log), Arc::clone(&nested));
     let reentry = Rc::downgrade(&window);
     handler.react_to_input(move |input| {
@@ -302,8 +302,8 @@ fn a_reentrant_event_needing_an_answer_is_unhandled_and_delivered_once() {
         let session = session(HeadlessPlatform::new());
         let handler = RecordingWindowHandler::new();
         let window = session.open(&handler);
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let answers = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(CrossThreadMutex::new(Vec::new()));
+        let answers = Arc::new(CrossThreadMutex::new(Vec::new()));
         let (sink, answered) = (Arc::clone(&log), Arc::clone(&answers));
         let reentry = Rc::downgrade(&window);
         handler.react_to_input(move |input| {
