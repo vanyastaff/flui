@@ -98,7 +98,7 @@ impl TimedFrame {
     }
 
     /// The live tick currently armed, if any.
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     pub(crate) fn live(&self) -> Option<ArmedTick> {
         self.live
     }
