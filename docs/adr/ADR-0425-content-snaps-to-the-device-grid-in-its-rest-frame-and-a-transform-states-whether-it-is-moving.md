@@ -6,11 +6,14 @@
   edges and covering bounds, where to snap and the width rule; this record gives them a Rust
   shape and changes the clauses "What changes in accepted records" quotes);
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (§4's
-  kernel and §9's recording key, each changed in one clause);
+  kernel and stored bound and §9's recording key, each changed in one clause);
   [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) (§3's edge at a
   content's root, changed by §8);
   [ADR-0193](ADR-0193-directional-phase-names.md) (`is_animating()` is run ownership; §2 makes
   its change a notification);
+  [ADR-0177](ADR-0177-controller-ordered-delivery.md) and
+  [ADR-0178](ADR-0178-notification-first-failure-custody.md) (a disposed owner is silent; §2
+  keeps that);
   [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md)
   (§2: the engine narrows once, after composing);
   [ADR-0415](ADR-0415-motion-rests-within-half-a-device-pixel.md) (§3: the presentation's one
@@ -26,7 +29,7 @@
 
 ## Context and problem statement
 
-ADR-0098 §6 is accepted and not built. Paths and lines are at `3d1e3fd`.
+ADR-0098 §6 is accepted and not built. Paths and lines are at `8803f09`.
 
 | Fact | Evidence |
 |---|---|
@@ -35,13 +38,18 @@ ADR-0098 §6 is accepted and not built. Paths and lines are at `3d1e3fd`.
 | A fill's corners are composed in `f64`, a clip's in `f32` | `state_stack.rs:373-376`, `:530-576` |
 | Whether an edge snaps is asked of the matrix, at three sites | `is_translate_scale`, `state_stack.rs:485`; read at `shapes.rs:137`, `:455` and `state_stack.rs:592` |
 | A command's transform is installed and taken back by overwriting the matrix, outside the save stack | `crates/flui-engine/src/layers/dispatcher.rs:152-208`; `state_stack.rs:334-336` |
-| A paragraph's row is `round(baseline × scale)` plus the floor of its top; its columns are quarter-pixel bins | `crates/flui-painting/src/display_list/paragraph.rs:359-394` |
+| An undashed solid line is an oriented quad with a width rule of its own, not a tessellation | `crates/flui-engine/src/record/batches/paths.rs:46-51`, `:555`, `:693` |
+| A paragraph's row is `round(baseline × scale)` plus the floor of its top; its columns are quarter-pixel bins; `placed_glyphs` is public and a host calls it | `crates/flui-painting/src/display_list/paragraph.rs:359-394`; `crates/flui-native/src/window/linux/wayland/client_frame.rs:1586` |
 | Two fills that meet at 7.75 device pixels leave `[221, 0, 34]` in the shared row, `[215, 0, 40]` under hard clips and `[165, 0, 90]` under antialiased ones, where `[255, 0, 0]` is asked | `adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset`, `tests/sliver_clip_readback.rs:212`, ignored at `:238`; `docs/gaps.md`, "Adjacent slivers at a fractional scroll offset leave a seam" |
 | Nothing below `flui-objects` says a transform is moving: a transform layer is a matrix, and so is the link the scene maps a footprint through | `crates/flui-layer/src/layer/transform.rs:46-58`; `crates/flui-layer/src/scene/geometry.rs:39`, `:689`; `crates/flui-rendering/src/traits/paint_effects.rs:104`; `crates/flui-rendering/src/context/paint.rs:109` |
 | The slide, scale and rotation transitions and the anchored drag share one render object, which reports its matrix as a layer a tick patches in place, a pure translation included, and holds the animation that drives it | `crates/flui-objects/src/proxy/animated_transform.rs:13-27`, `:77-108`, `:569-577`; `crates/flui-widgets/src/transitions/transform_view.rs:31-41`; `crates/flui-widgets/src/scroll/anchored_drag.rs:1249` |
-| `RenderTransform` splices a pure translation as a child offset and reports no layer for it; three functions each decide that fork | `crates/flui-objects/src/layout/transform.rs:186`, `:441-443`, `:465-470` |
-| An animation answers whether a run or a gesture holds it, and that answer can change with no notification: a stopped controller notifies its status alone, a disposed source nothing, and the anchored drag only its position's activity listeners | `Animation::is_animating`, `crates/flui-animation/src/animation.rs:94-100`; `crates/flui-animation/src/controller/commands.rs:243-261`; `crates/flui-animation/src/controller.rs:985-1003`; `crates/flui-animation/src/switch.rs:498-505`; `anchored_drag.rs:934-964`; `crates/flui-rendering/src/view/scroll_position.rs:429-439`, `:935-948` |
-| Every combinator relays its parent's value notifications, and what rebuilds per tick listens to a `Listenable` | `link_parent`, `animation.rs:277-291`; `crates/flui-animation/src/proxy.rs:133-176`; `crates/flui-widgets/src/transitions/animated_builder.rs:30-46` |
+| `RenderTransform` splices a pure translation as a child offset and reports no layer for it. Three of its functions decide that fork, `RenderContainer` decides it in three more over the same predicate, and `RenderFittedBox` in its paint | `crates/flui-objects/src/layout/transform.rs:186`, `:441-443`, `:465-470`, `:541`; `layout/container.rs:287-289`, `:435-439`, `:706-712`; `layout/fitted_box.rs:543` |
+| An animation answers whether a run or a gesture holds it, and that answer can change with no notification: a stopped controller notifies its status alone, and the anchored drag only its position's activity listeners | `Animation::is_animating`, `crates/flui-animation/src/animation.rs:94-100`; `crates/flui-animation/src/controller/commands.rs:243-261`; `anchored_drag.rs:934-964`; `crates/flui-rendering/src/view/scroll_position.rs:429-439`, `:935-948` |
+| Disposal ends the answer too, is silent by decision, and is reached from destructors, one of which delivers while the thread unwinds | ADR-0177 ("A removed listener or disposed owner is silent"); `crates/flui-animation/src/controller.rs:985-1003`, `:1391-1393`; `switch.rs:446-474`, `:498-505`; `animated_value.rs:855-875`; `driven.rs:193-197`; `vsync/retirement.rs:146-158` |
+| A status is a direction, not a run: a write by `set_value` ends the run and can leave a directional status, and equal adjacent statuses are silent | `controller.rs:974`, `:1220-1229`, `:1313-1331` |
+| A gesture that moves a panel by writing its controller therefore holds no run while the finger is down | `packages/flui-material/src/drawer.rs:679`; `crates/flui-widgets/src/navigator/back_gesture.rs:125` |
+| Every combinator relays its parent's value notifications, and what rebuilds per tick listens to one `Listenable`; a view with two sources relays them into a notifier of its own | `link_parent`, `animation.rs:277-291`; `crates/flui-animation/src/proxy.rs:133-176`; `crates/flui-widgets/src/transitions/animated_builder.rs:30-46`; `crates/flui-widgets/src/navigator/modal_route.rs:253-260`; `crates/flui-widgets/src/animated/animated_container.rs:154-186` |
+| The viewer rebuilds on its controller's listenable alone; a release at zero speed and the end of a fling write no matrix | `crates/flui-widgets/src/scroll/interactive_viewer/state.rs:199-201`, `:309`; `interactive_viewer/fling.rs:102-114`, `:321-327`, `:337-344`, `:390-393` |
 | Scrolling is layout: a viewport lays its slivers out from `ViewportLayout::pixels()` | `crates/flui-objects/src/sliver/viewport/viewport.rs:525`, `:547`; `crates/flui-rendering/src/view/viewport_offset.rs:122-124` |
 | A chunk's recording is keyed by the fraction of its device translation, whose bits change when a fraction that is not dyadic crosses a power of two | `crates/flui-engine/src/record/cache/key.rs:44-60`; ADR-0304 §9 |
 | `snap_device` is the extent rule of every host; `resolve_stroke_width` has no caller, and layout has no access to the ratio | `crates/flui-foundation/src/geometry/snap.rs:205-228`, `:237`; `rg -n device_pixel_ratio crates/flui-rendering/src/context` finds only `paint.rs` |
@@ -55,10 +63,11 @@ does the engine learn that a transform is moving and that it has stopped?
 
 ## Decision drivers
 
-- A settled edge parallel to an axis lies on a pixel boundary: no blur, and two fills that share
-  an edge share it after snapping.
+- A settled edge parallel to an axis lies on a pixel boundary: no blur, and two things placed
+  at one coordinate (two fills, a fill and a clip, a border's inner edge and the child inset by
+  it) share it after snapping.
 - A box keeps its device size while it moves.
-- A source that does not say it moves degrades to sharp content, and a source that said so
+- A source that does not say it moves degrades to sharp content, and a live source that said so
   cannot leave it said after its run: no content stays unsnapped at rest.
 - One rule for the pixels a frame draws and the damage it reports (ADR-0304 §4).
 - The frame path is synchronous: no history kept per node, no frame scheduled only to notice that
@@ -67,6 +76,10 @@ does the engine learn that a transform is moving and that it has stopped?
   transform cannot be built or handed across a crate without stating its motion, and the grid
   cannot be changed apart from the matrix it belongs to.
 - An application author who uses the framework's transitions writes nothing.
+- Each step lands as one change, and a case a step leaves drawn worse than `main` until a
+  later one is named with the change that ends it.
+- Motion advances evenly at any speed. The chosen option gives this up for a slow translation
+  at a low ratio; "Consequences" says what that costs and what restores it.
 
 ## Considered options
 
@@ -104,39 +117,53 @@ relays the combinators already hold.
 ### Targets
 
 Each row is held by a test or an assertion, built by the change the last column names ("What
-each change builds"). *new* marks a test that does not exist at `3d1e3fd`. The harnesses:
+each change builds"). *new* marks a test that does not exist at `8803f09`. The harnesses:
 
-- **IR**: a test inside `flui-engine` (`crates/flui-engine/src/tests/`) that records a scene and
-  reads rectangle instances, scissors and clip links from the recorded commands; no adapter.
-- **engine readback**: the same directory with `HeadlessRenderer`, beside `damage_readback.rs`
-  and `version_readback.rs`, in CI's readback filter with them.
-- **facade readback**: `tests/` with `flui_rendering::testing::SceneHost` and
-  `flui_engine::HeadlessRenderer` (`tests/sliver_clip_readback.rs:20-31`), a row of a table
-  under `#[ignore = "needs a GPU adapter"]` that CI's readback filter runs.
+- **batcher**, *new*: a test module beside the batcher
+  (`crates/flui-engine/src/record/batches/`) that drives `GpuStateStack` and
+  `DrawBatcher::draw_*` on a `DrawSegment` with no device, as the test at
+  `record/batches.rs:622` does, and reads `DrawSegment::rect_batch`
+  (`record/command_ir.rs:273`), `GpuStateStack::current_scissor` (`state_stack.rs:434`) and
+  `ClipChain::rects`, an accessor under `#[cfg(test)]` that it adds. It reaches every carrier
+  that takes no texture and no atlas. A scene cannot come this way: `LayerDispatcher::new`
+  takes a `FramePainter` (`layers/dispatcher.rs:79`), which takes a device.
+- **engine readback**: `crates/flui-engine/src/tests/` with `HeadlessRenderer`, in a module
+  named `*_readback`, which CI's GPU job runs on lavapipe with the crate's library tests
+  (`.github/workflows/ci.yml:859`) and `.config/nextest.toml:216` groups by that suffix. It
+  holds the rows that need a layer, a command's transform, a texture or the atlas.
+- **facade readback**: `tests/` with `SceneHost` and `HeadlessRenderer`
+  (`tests/sliver_clip_readback.rs:20-31`). New rows join the table
+  `sliver_clip_readback::sliver_clip_readbacks` or the module
+  `composited_layer_update_readback`, which the filters name already (`ci.yml:862`, `:873`;
+  `nightly-platforms.yml:227`; `nextest.toml:216`).
 - **harness row**: `crates/flui-objects/tests/render_object_harness.rs` on
   `flui_rendering::testing::RenderTester`, read through `RenderReads` and `FrameRun::draw_list()`.
 - **scene**: `crates/flui-layer/tests/scene_damage.rs`.
 - **contract**: a module of `crates/flui-animation/tests/contracts/`.
 - **scenario**: `flui_testing::scenario::Tester` in `crates/flui-widgets/tests/`.
 - **heap**: `flui_foundation::testing::heap::CountingAllocator` as the target's
-  `#[global_allocator]`, in `crates/flui-engine/tests/warm_frame_allocations.rs`.
+  `#[global_allocator]`, in `crates/flui-engine/tests/warm_frame_allocations.rs`, which needs
+  an adapter.
 
 | Target | Bar | Held by | Change |
 |---|---|---|---|
-| Two fills or clips that share an edge off the grid | the shared row reads `[255, 0, 0]` within 2 on lavapipe in every row of the table (boxes, decorated slivers, hard clips, antialiased clips, rectangles and rounded rectangles) | `adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset`, facade readback; its table `sliver_clip_seam_readbacks` keeps only `needs a GPU adapter` as its reason to be ignored and joins the readback filters | first |
-| Every row of §4's table | each device edge is whole at three fractional origins, at an origin 1/1024 below a half, at 40 000.25 device pixels, and at ratios 1, 1.25, 1.5 and 2; a scissor and the clip link beside it hold one rectangle | `every_axis_aligned_pipeline_lands_on_pixel_edges`, IR, *new* | first |
-| One edge reached by two expressions | `scale × (a + b)` and `scale × a + scale × b` on either side of a half land on one boundary | `two_expressions_of_one_edge_fit_alike`, a unit test beside `fit` in `flui-engine`, *new* | first |
-| A paragraph and a box at one coordinate | the paragraph's top row and the box's top edge are one device row at the same origins and ratios | `a_paragraph_top_and_a_rect_edge_share_a_row`, IR, *new* | first |
-| A border of one logical pixel | each side covers one device row or column at ratios 1.25 and 1.5, at three fractional origins | `a_one_logical_pixel_border_is_one_device_pixel`, IR, *new* | first |
-| A fill thinner than a device pixel under a scale of 0.5 | it keeps its coverage at four phases; it neither vanishes nor grows to a pixel | `a_fill_thinner_than_a_device_pixel_keeps_its_coverage`, engine readback, *new* | first |
-| Boxes under a moving translation at ratios 1, 1.25 and 1.5 | every rectangle instance has the same device width and height at 16 offsets a third of a pixel apart | `a_moving_translation_keeps_every_device_size`, IR, *new*; `a_slide_keeps_every_device_size_between_frames`, facade readback over `RenderAnimatedTransform` and a controller ticked by hand, *new* | first |
-| The same offsets, once the chunks are admitted | `chunks_recorded` is 0 in every later frame, across 4096 device pixels of travel | `a_moving_translation_replays_its_recordings`, engine readback, *new* | first |
-| A frame that repaints one boundary under a moving translation | its pixels equal a full frame's | `a_damaged_frame_under_a_moving_scope_matches_a_full_one`, engine readback with `mismatches` (`damage_readback.rs:842`), *new* | first |
-| The flip of a statement | a patch that changes only the motion is one damage, of the scope's footprint with its kernel | `a_motion_flip_damages_the_scope_once`, scene, *new* | first |
-| A run's end reaches every reader | for each source and each operation that starts or ends a run, the answer a value listener read at its last notification equals `is_animating()` after the call | `no_change_of_run_ownership_is_silent`, contract, *new*; `a_released_drag_tells_its_listeners_it_rests`, scenario, *new* | first |
-| The cost of the statement | a frame under a moving scope allocates what the same frame allocates at rest and runs the same passes; `size_of::<TransformLayer>() <= size_of::<Matrix4>() + 8` and `size_of::<Ctm>() <= size_of::<glam::DMat4>() + 56`, asserted in `const` | `a_frame_under_a_moving_scope_allocates_what_it_does_at_rest`, heap, *new*; the two `const` assertions; `a_steady_state_frame_allocates_nothing` (`crates/flui-animation/tests/tick_allocation.rs`) and the `slide_transition_tick` perf scenario (`crates/flui-widgets/tests/perf.rs`) keep their counts | first |
-| Recording cost per command | the first-frame and update rows of the `raster_share` bench (`crates/flui-app`) within 2% of `main` | a run of the bench on the branch and on `main`, dated in the change | first |
-| A list scrolled at a fractional speed at a ratio of 1.25 | each row keeps its device height over 16 frames, and the last row meets the viewport's end | `scrolled_rows_keep_their_device_heights`, facade readback, *new* | scroll |
+| A run's end reaches every reader | for each source and each operation that starts or ends a run on a live source, the answer a value listener read at its last notification equals `is_animating()` after the call; a disposal calls no listener | `no_change_of_run_ownership_is_silent`, contract, *new*; `a_released_drag_tells_its_listeners_it_rests`, scenario, *new* | animation |
+| A statement rebuilt per tick ends with its run | the lift, the shared-axis page, `AnimatedContainer` and the viewer (a release at zero speed and the end of a fling) each report an `at_rest` transform in the frame after the run or gesture ends | `a_rebuilt_transform_comes_to_rest_with_its_run`, scenario, *new* | statement |
+| The statement moves no pixel by itself | a moving translation carried as a layer reads as the same translation spliced as an offset | `the_transform_update_path_and_a_repaint_produce_the_same_pixels` (`tests/composited_layer_update_readback.rs:222`), with a translation row | statement |
+| Two fills or clips that share an edge off the grid | the shared row reads `[255, 0, 0]` within 2 on lavapipe in every row of the table (boxes, decorated slivers, hard clips, antialiased clips, rectangles and rounded rectangles) | `adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset`, facade readback; its row moves into `sliver_clip_readbacks` and the table `sliver_clip_seam_readbacks` goes | grid |
+| Every row of §4's table | each device edge is whole at three fractional origins, at an origin 1/1024 below a half, at 40 000.25 device pixels, and at ratios 1, 1.25, 1.5 and 2; a scissor and the clip link beside it hold one rectangle; under a rotation a hard clip's scissor covers its bounding box | `every_axis_aligned_pipeline_lands_on_pixel_edges`, batcher, *new*; the image, tile, nine-slice and texture rows in `every_image_pipeline_lands_on_pixel_edges`, engine readback, *new* | grid |
+| One edge reached by two expressions | `scale × (a + b)` and `scale × a + scale × b` on either side of a half land on one boundary | `two_expressions_of_one_edge_fit_alike`, a unit test beside `fit` in `flui-engine`, *new* | grid |
+| A paragraph and a box at one coordinate | the top the engine hands `placed_glyphs` and the box's fitted top edge are one device row at the same origins and ratios, an origin within the reach below a half among them | `a_paragraph_top_and_a_rect_edge_share_a_row`, a unit test beside the function that splits a `Ctm` (§3), *new* | grid |
+| A ring and a box inset by the ring's width | the ring's inner edge and the box's edge are one boundary on every side at ratios 1.25, 1.5 and 1.75 and three fractional origins, and every side of a ring with a width covers at least one device pixel | `a_ring_and_an_inset_box_share_their_edge`, batcher, *new* | grid |
+| A fill thinner than a device pixel under a scale of 0.5 | it keeps its coverage at four phases; it neither vanishes nor grows to a pixel | `a_fill_thinner_than_a_device_pixel_keeps_its_coverage`, engine readback, *new* | grid |
+| Boxes under a moving translation at ratios 1, 1.25 and 1.5 | every rectangle instance has the same device width and height at 16 offsets a third of a pixel apart | `a_moving_translation_keeps_every_device_size`, batcher, *new*; `a_slide_keeps_every_device_size_between_frames`, facade readback in `composited_layer_update_readback` over `RenderAnimatedTransform` and a controller ticked by hand, *new* | grid |
+| The same offsets, once the chunks are admitted | `chunks_recorded` is 0 in every later frame, across 4096 device pixels of travel | `a_moving_translation_replays_its_recordings`, engine readback, *new* | grid |
+| A frame that repaints one boundary under a moving translation | its pixels equal a full frame's | `a_damaged_frame_under_a_moving_scope_matches_a_full_one`, engine readback with `mismatches` (`damage_readback.rs:842`), *new* | grid |
+| The flip of a statement | a patch that changes only the motion is one damage, of the scope's footprint with its kernel | `a_motion_flip_damages_the_scope_once`, scene, *new* | grid |
+| The cost of the statement | a frame under a moving scope allocates what the same frame allocates at rest, and its `RasterCounters::render_passes` (`crates/flui-foundation/src/raster_counters.rs:18`) equal the frame's at rest; `size_of::<TransformLayer>() <= size_of::<Matrix4>() + 8` and `size_of::<Ctm>() <= size_of::<glam::DMat4>() + 56`, asserted in `const` | `a_frame_under_a_moving_scope_allocates_what_it_does_at_rest`, heap, *new*; `a_moving_scope_adds_no_pass`, engine readback, *new*; the two `const` assertions; `a_steady_state_frame_allocates_nothing` (`crates/flui-animation/tests/tick_allocation.rs`) and the `slide_transition_tick` perf scenario (`crates/flui-widgets/tests/perf.rs`) keep their counts | statement (the layer's size, the two kept counts), grid |
+| Recording cost per command | the first-frame and update rows of the `raster_share` bench (`crates/flui-app`) within 2% of `main` | a run by hand on a machine with an adapter and a display server, on the branch and on `main`, dated in the change; no job holds it | grid |
+| A list scrolled at a fractional speed at a ratio of 1.25 | each row keeps its device height over 16 frames, and the last row meets the viewport's end | `scrolled_rows_keep_their_device_heights`, facade readback in `sliver_clip_readbacks`, *new* | scroll |
+| A border of one logical pixel | each side covers one device row or column at ratios 1.25 and 1.5, at three fractional origins, and a child inset by `ResolvedBorder::insets` meets it | `a_one_logical_pixel_border_is_one_device_pixel`, batcher over `paint_border`, *new* | widths |
 | A clip's shared pixel under an ancestor scale of 0.5 | the cull keeps the node, a placement damages the pixel, and a boundary's paint keeps the child | `an_ancestor_scale_below_1_keeps_the_pixel_a_content_clip_shares`, scene (replaces the test that pins the miss), and `harness_a_boundary_under_a_scaled_ancestor_keeps_the_child_its_clip_edge_shares`, harness row, *new* | §8 |
 
 ### §1 The rounding rule, and a reach at the tie for content
@@ -151,15 +178,11 @@ A content edge is reached by two expressions, and for it a coordinate within `TI
 a half counts as the half:
 
 ```rust
-// flui-engine, crate-private, beside `Grid` (§3): the only code that reads the reach
+// flui-engine, crate-private, in the module of `Ctm` (§3): the only code that reads the reach
 /// How far below a half a content edge still rounds up: 1/512 of a device pixel.
 const TIE_REACH: f64 = 1.0 / 512.0;
 /// A device coordinate on its boundary: the nearest; from `TIE_REACH` below a half upward, the next one.
 fn fit(x: f64) -> f64;   // x - floor(x) >= 0.5 - TIE_REACH
-
-// flui_foundation::geometry
-/// A device width as whole pixels: 1 for a width in (0, 1], the floor above; 1 for zero.
-pub fn resolve_device_stroke_width(width: DeviceCoord) -> DeviceCoord;
 ```
 
 Two fills share an edge only if both snap the same number, and the two are computed along
@@ -178,22 +201,30 @@ the step of an `f32` at 16 384 pixels, so a coordinate that took one `f32` opera
 (a font metric scaled in `f32`, `paragraph.rs:369`) still agrees with its `f64` twin below that
 magnitude.
 
+Only the engine fits. `flui-painting` is below it and keeps no copy of the reach: the engine
+fits a paragraph's top and hands `placed_glyphs` whole pixels (§4), so that function, its
+other callers and `placed_glyphs_move_with_whole_pixels` are unchanged.
+
 All grid arithmetic is `f64` over the stack's `DMat4`. `device_aabb` (`state_stack.rs:530`),
-which narrows to `f32` before a scissor is decided, and the two functions over it (`:497`,
-`:574`) go with their callers. `snap_device_edges` and `snap_device_point` lose their last
-callers (`shapes.rs:149`, `:491`; `state_stack.rs:593`) and are deleted. `resolve_stroke_width`
-calls `resolve_device_stroke_width`, so there is one width rule.
+which narrows to `f32` before a scissor is decided, becomes the `f64` body of `fit_cover` (§4),
+and the two functions over it (`:497`, `:574`) go. `snap_device_edges` and `snap_device_point`
+lose their last callers (`shapes.rs:149`, `:491`; `state_stack.rs:593`) and are deleted.
+`cover_device` loses its caller in the engine (`state_stack.rs:595`) and stays for
+`device_rect_covering` (`snap.rs:185`).
 
 The grid is the root target's. An offscreen target at a whole-pixel origin with one texel per
 pixel has the same grid. A target at another density (a supersampled tile, a filter's reduced
 input) snaps to the root's boundaries mapped into it, never to its own texels: content snapped
 against the node of its own cache wobbles against the rest (the first defect bug 2004666
-records).
+records). A surface with no place on the root target, the 2D list a 3D scene samples as a
+texture (`record_isolated_2d_surface`, `painter.rs:941`, on a stack of its own, `:999-1004`),
+has its own texels as its grid: the scene's projection resamples it, and no root boundary maps
+into it.
 
-### §2 A transform states its motion, and a run cannot end unheard
+### §2 A transform states its motion, and a live source's run cannot end unheard
 
 ```rust
-// flui-layer
+// flui-layer; flui-rendering re-exports `Motion`
 /// Whether a transform is part of the frame its content snaps in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[expect(clippy::exhaustive_enums, reason = "ADR-0425 §2: the engine handles both and a third state would be a third snapping rule")]
@@ -210,6 +241,8 @@ impl TransformLayer {
     pub const fn at_rest(transform: Matrix4) -> Self;
     pub const fn moving(transform: Matrix4) -> Self;
     pub const fn motion(&self) -> Motion;
+    /// The inverse, with this layer's motion; `None` when the matrix is singular.
+    pub fn try_inverse(&self) -> Option<TransformLayer>;
 }
 
 // flui-rendering
@@ -224,11 +257,15 @@ impl PaintContext<'_, A> { pub fn with_transform(&mut self, transform: PaintTran
 pub enum FragmentOp { /* … */ PushTransform(PaintTransform), /* … */ }
 ```
 
+`Motion` and `PaintTransform` are exported at `flui::rendering`, beside `PaintEffects`
+(`src/rendering.rs:49-52`), and at `flui_sdk::rendering` (`crates/flui-sdk/src/lib.rs:367`), so
+an application and an official package can state `Transform::motion`.
+
 `TransformLayer::new` is removed, not deprecated, and no seam that carries a transform scope
 takes a bare matrix: `LayerStateStack::push_transform`
 (`crates/flui-engine/src/layers/state_stack.rs:79`) and `LayerBuilder::push_transform`
 (`crates/flui-layer/src/compositor/builder.rs:109`) take a `&TransformLayer` and a
-`TransformLayer`, and the scene's link holds the motion (§3). Each of the 60 sites that build a
+`TransformLayer`, and the scene's link holds the motion (§3). Every site that builds a
 transform layer, tests, benches and `packages/flui-hot-reload/examples/scene_render/effects.rs`
 included, fails to compile until it states the motion; none can reach the engine through a
 wrapper that fills one in. `identity`, `translation`, `rotation` and `scale` stay and are at
@@ -240,9 +277,12 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 
 | Driver | Carrier | Statement |
 |---|---|---|
-| `SlideTransition`, `ScaleTransition`, `RotationTransition` and what is built from them: `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `Animate`'s effects (`motion/animate.rs:520-528`), symbol effects (`icon/symbol_effect.rs:732-737`), the parallax page transition (`navigator/parallax_transition.rs:217-221`), Material's fade-forwards, zoom and fade-through pages and its drawer (`packages/flui-material/src/page_transitions.rs:266-302`, `:379`; `drawer.rs:953`); the anchored drag (`scroll/anchored_drag.rs:1249`) | `RenderAnimatedTransform` | `moving` while its source's `is_animating()` is true, `at_rest` otherwise, read with the value |
-| Material's shared-axis page (`page_transitions.rs:335-347`), the reorderable lift (`crates/flui-widgets/src/reorderable/session.rs:684-700`), `InteractiveViewer` (`scroll/interactive_viewer/state.rs:474`) | a `Transform` rebuilt per tick | `Transform::motion(Motion::when(…))`, from the route's two animations, the lift animation, and a held gesture or the viewer's fling (`interactive_viewer/fling.rs:390`) |
-| any other `Transform`, `Container`'s transform, `RotatedBox`, `FittedBox`, the caret's offset (`crates/flui-objects/src/text/paragraph.rs:268`, `editable.rs:429`), `RenderFlow` and any other caller of `PaintContext::with_transform` | `RenderTransform` or a transform scope | `at_rest` |
+| `SlideTransition`, `ScaleTransition`, `RotationTransition` and what is built from them: `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `Animate`'s effects (`motion/animate.rs:520-528`), symbol effects (`icon/symbol_effect.rs:732-737`), the parallax page transition (`navigator/parallax_transition.rs:217-221`), Material's fade-forwards, zoom and fade-through pages and the settling run of its drawer (`packages/flui-material/src/page_transitions.rs:266-302`, `:379`; `drawer.rs:953`); the anchored drag (`scroll/anchored_drag.rs:1249`) | `RenderAnimatedTransform` | `moving` while its source's `is_animating()` is true, `at_rest` otherwise, read with the value |
+| Material's shared-axis page (`page_transitions.rs:335-347`), the reorderable lift (`crates/flui-widgets/src/reorderable/session.rs:684-700`) | a `Transform` rebuilt per tick | `Transform::motion(Motion::when(…))` from the animations the builder listens to: the route's two, the lift's |
+| `AnimatedContainer` (`animated/animated_container.rs:285-289`) | a `Container` rebuilt per tick | `Container::transform_motion(Motion::when(progress.is_animating()))` |
+| `InteractiveViewer` (`scroll/interactive_viewer/state.rs:474`) | a `Transform` rebuilt per change | `Transform::motion`, from a held gesture or a live fling: state of the viewer's own, so it builds on a notifier of its own (below) |
+| A gesture that writes a controller with `set_value`: the drawer's drag (`drawer.rs:679`), the back swipe (`back_gesture.rs:125`) | `RenderAnimatedTransform` | `at_rest` on every frame of the drag, because the write ends the run (`controller.rs:974`); the run that settles the panel after the release is `moving`. The gesture's owner stating the hold is a later change |
+| any other `Transform`, a `Container`'s transform with no statement, `RotatedBox`, `FittedBox`, the caret's offset (`crates/flui-objects/src/text/paragraph.rs:268`, `editable.rs:429`), `RenderFlow` and any other caller of `PaintContext::with_transform` | `RenderTransform`, `RenderContainer` or a transform scope | `at_rest` |
 | the flexible space bar's title (`packages/flui-material/src/flexible_space_bar.rs:277`) | a `Transform` rebuilt as its bar collapses | `at_rest`: its scale follows a scroll offset, which is layout (§6) |
 | the frame's ratio layer (`crates/flui-rendering/src/pipeline/owner/paint.rs:402-412`), a follower's resolved transform, a placement | a layer | `at_rest` |
 | a hero's flight (a `Positioned`, `navigator/hero_flight.rs:14`), `AnimatedPositioned`, `AnimatedAlign`, `RenderFractionalTranslation`, `paint_child_at`, a canvas transform inside a painter | layout or a child offset: no scope | none: part of the rest frame |
@@ -253,78 +293,115 @@ reads the value, in `attach` and in its one listener, under the same ticket, and
 (`Versioned`, `animated_transform.rs:132`) is the pair. Its commit compares the pair
 (`:356-361` compares the value alone today): a change of the motion alone on a layered sample
 is a composited-layer update, as a change of the matrix is, and on the identity it marks
-nothing, since there is no layer. Paint, `paint_effects` and hit testing read the cached pair:
-no `is_animating()` of an application's animation runs inside a walk, and a panic in one is
+nothing, since there is no layer. A value that is not finite keeps the last finite value, as
+today (`:342-344`), and still takes the motion read with it, so a run that ends on such a value
+comes to rest. Paint, `paint_effects` and hit testing read the cached pair: no
+`is_animating()` of an application's animation runs inside a walk, and a panic in one is
 contained where a panic in `value()` is. A paused run is still a run, so its transform stays
 `moving`.
 
-**One owner of the layer-or-offset fork.** `RenderTransform` gains the motion and one function
-answers whether it carries its matrix as a layer:
+**One owner of the layer-or-offset fork.** One function answers whether a matrix is carried as
+a layer, and every render object that splits on a translation asks it:
 
 ```rust
-// flui-objects
+// flui-objects, layout/transform.rs, in place of `matrix_owns_transform_layer` (:541)
+/// Whether a matrix that paints is carried as a layer: while moving, every matrix but the
+/// identity, a pure translation included; at rest, every matrix that is not a pure translation.
+pub(crate) fn transform_owns_layer(matrix: &Matrix4, motion: Motion) -> bool;
+
 impl RenderTransform {
     /// States whether a run or a gesture is changing the matrix; `AtRest` when never called.
     pub fn set_motion(&mut self, motion: Motion) -> RenderUpdateImpact;
-    /// A layer for every matrix that paints and is not the identity while moving, a pure
-    /// translation included; at rest, for every matrix that is not a pure translation.
-    fn owns_effect_layer(&self) -> bool;
+}
+impl RenderContainer {
+    /// The same statement for the container's transform.
+    pub fn set_transform_motion(&mut self, motion: Motion) -> RenderUpdateImpact;
 }
 // flui-widgets
 impl Transform { pub fn motion(self, motion: Motion) -> Self; }
+impl Container { pub fn transform_motion(self, motion: Motion) -> Self; }
 ```
 
-`paint` and `paint_effects` ask `owns_effect_layer` where each tests `as_translation` itself
-today (`transform.rs:441-443`, `:465-470`), and `set_transform` and `set_motion` compare its
-answer before and after: a layer on both sides is a composited-layer update, a crossing is a
-paint. A moving translation therefore reaches the engine as a `moving` layer, and a rebuilt
-`Transform` that says it moves is patched per tick where today each tick repaints its subtree.
-This narrows a rule of `crates/flui-objects/ARCHITECTURE.md:598-601` ("`RenderTransform` paints
-a pure translation as a plain child offset, with no layer, so a static `Transform.translate`
-costs nothing") to a translation at rest.
+`RenderTransform`'s `paint`, `paint_effects` and `owns_effect_layer` (`transform.rs:441-443`,
+`:465-470`, `:186`), `RenderContainer`'s `owns_effect_layer`, `paint_translation` and
+`paint_effects` (`container.rs:287-289`, `:435-439`, `:706-712`) and `RenderFittedBox`'s paint
+(`fitted_box.rs:543`, always at rest) call it where each tests `as_translation` itself today.
+Each setter of the matrix or the motion compares its answer before and after: a layer on both
+sides is a composited-layer update, a crossing is a paint. A moving translation therefore
+reaches the engine as a `moving` layer, and a rebuilt `Transform` or `Container` that says it
+moves is patched per tick where today each tick repaints its subtree. This narrows to a
+translation at rest the rule of `crates/flui-objects/ARCHITECTURE.md:598-601` and of
+`crates/flui-rendering/ARCHITECTURE.md:713-720` ("A pure translation keeps the no-layer fast
+path").
 
-**No change of run ownership is silent.** The cached motion is a copy of the source's answer,
-so the source refreshes it on every operation that changes the answer:
+**No change of run ownership on a live source is silent.** The cached motion is a copy of the
+source's answer, so the source refreshes it on every operation that changes the answer:
 
 ```rust
 // flui_animation
 pub trait Animation<T>: Listenable + fmt::Debug {
-    /// Whether the source owns an active run, including a paused run. A change of this answer
-    /// notifies the animation's `Listenable`, as a change of `value()` does.
+    /// Whether the source owns an active run, including a paused run. While the source lives,
+    /// a change of this answer notifies the animation's `Listenable`, as a change of `value()`
+    /// does. Disposal ends the answer and calls no listener (ADR-0177).
     fn is_animating(&self) -> bool;
     // …
 }
 ```
 
-Three owners of the answer change; every other animation relays its parent's value
+Two owners of the answer change; every other animation relays its parent's value
 notifications already (`link_parent`, `animation.rs:277-291`; `ProxyAnimation::set_parent`
 notifies on every swap, `proxy.rs:133-176`; an `AnimationSwitch` notifies after a hop,
 `switch.rs:370`):
 
-- `AnimationController` compares `run.is_some()` with the answer it last delivered where every
-  transition is committed (`enqueue_delivery`, `controller/delivery.rs:45`, beside the status
-  comparison of `controller.rs:1220-1229`); a difference makes the transition's value
-  notification due whatever the value did. `stop()` (`commands.rs:259`) and a settle at the
-  call that displaced a run reach no value listener today.
-- A disposal that takes a run (`prepare_dispose`, `controller.rs:985`; `dispose_switch`,
-  `switch.rs:446`) calls each value listener it withdrew once, after the source is disposed and
-  before the listener is retired. A listener that calls back gets `AnimationError::Disposed`;
-  queued deliveries stay dropped.
+- `AnimationController` keeps the answer it last notified beside `last_committed_status`
+  (`controller.rs:1220-1229`). `enqueue_delivery` (`controller/delivery.rs:45`), which every
+  path that commits a transition calls under the state borrow (`controller.rs:464`, `:1003`,
+  `:1145`; `controller/motion.rs:186`, `:259`), compares `run.is_some()` with it on a live
+  controller and returns that a value notification is owed. Its callers raise their
+  `ValueChange` to `Notify` (`controller.rs:1136`; `ValuePublication`, `motion.rs:38`) and
+  `publish_delivery` (`delivery.rs:88`) notifies. `stop()` (`commands.rs:259`) and a settle at
+  the call that displaced a run reach no value listener today.
 - The drag's `DragOffset` (`anchored_drag.rs:918-964`) answers `listen` from a notifier of its
   own, which relays the position's pixels and its activity
   (`ScrollPosition::add_activity_listener`, `scroll_position.rs:756`), so a release with no
   later pixel write reaches its listeners.
 
 A value listener re-reads what it listens to, so a notification that changed no value costs it
-one read of an equal value; a run adds at most two. A view that rebuilds per tick and states
-`Transform::motion` gets its last rebuild from the same notification, with nothing to
-subscribe to. An application's `Animation` that owns runs of its own keeps this rule or leaves
-its readers with the last answer it notified.
+one read of an equal value; a run adds at most two. A listener that calls the application on
+every notification compares first: `Dismissible`'s resize listener
+(`crates/flui-widgets/src/swipe/dismissible.rs:722-736`) reports `on_resize` for a changed
+extent only, from the change that brings the rule. An application's `Animation` that owns runs
+of its own keeps this rule or leaves its readers with the last answer it notified.
+
+**Disposal stays silent.** A source disposed mid-run answers `false` and calls no listener:
+ADR-0177 and ADR-0178 stand. Calling the withdrawn value listeners once more was weighed and
+declined. Disposal is reached from the destructors of `AnimatedValue`, `DrivenController` and
+`VsyncRetirement`, the last while the thread unwinds, where an application's listener runs
+against a tree that is being torn down and its panic aborts (ADR-0281); calling only from an
+explicit `dispose()` leaves those paths silent and gives one operation two rules. A statement
+ends at disposal with its reader. A reader's cached motion lives as long as its subscription:
+`RenderAnimatedTransform::detach` drops both, and `attach` and a change of source read the
+pair anew. The framework's owners dispose a source in the unmount that detaches its readers (a
+`State` with the transitions below it, a route with its page, an implicit animation with its
+transition), which `a_source_disposed_mid_run_leaves_no_moving_layer` (scenario, *new*) holds.
+A reader an application leaves mounted over a source it disposed keeps its whole last sample,
+matrix and motion: a frozen `moving` translation is sharp, in whole pixels, within half a pixel
+of its place, and a frozen moving scale is antialiased, as `main` draws every scale.
+
+**A statement rebuilt per tick is built on the channel its predicate changes on.** When the
+predicate of a `Transform::motion` reads an `Animation`, the builder listens to that animation
+and the rule above delivers the run's end with nothing to subscribe to. When it reads state of
+the view's own, the view owns a notifier, fires it wherever that state changes, and builds on
+it. The viewer is the case in the repository: neither a release at zero speed nor the end of a
+fling writes the controller it builds on. Its state gains a `ChangeNotifier` that relays the
+controller's listenable, as `AnimatedContainer` and a modal route relay theirs, and that the
+core fires at a gesture's start and end, at a fling's start and in `FocalRun::finish`
+(`fling.rs:333`).
 
 ### §3 The engine holds the grid in one value with the transform
 
 ```rust
-// flui-engine, crate-private
+// flui-engine, crate-private, a module of its own (`record/ctm.rs`) with private fields
 /// Scale and offset of a transform that is a translation plus a positive axis-aligned scale.
 struct ScaleOffset { scale: [f64; 2], offset: [f64; 2] }
 
@@ -342,13 +419,20 @@ enum Grid {
 
 /// The transform a draw uses and where the device grid lies under it.
 #[derive(Clone, Copy)]
-struct Ctm { draw: glam::DMat4, grid: Grid }
+pub(crate) struct Ctm { draw: glam::DMat4, grid: Grid }
+impl Ctm {
+    pub(crate) const IDENTITY: Self;
+    /// Post-multiplies a matrix with its motion and derives the grid by the table below.
+    pub(crate) fn concat(&mut self, matrix: &glam::DMat4, motion: Motion);
+}
 ```
 
-`GpuStateStack` holds one `Ctm` where it holds a matrix (`state_stack.rs:35`), and nothing
-writes one half of it: `translate`, which is at rest, and `concat`, which takes a matrix with
-its motion, derive both; a save keeps
-the `Ctm` (`SavedState`, `:71`), and a command's transform, which is installed outside the save
+`GpuStateStack` holds one `Ctm` where it holds a matrix (`state_stack.rs:35`), and `Ctm`'s
+fields are private to its module, so nothing in the stack's file writes one half of it. Every
+writer goes through `Ctm::concat` or replaces the whole value: `translate` (`:305`) and the
+test-only `rotate` and `scale` (`:315`, `:340`) concatenate at rest, `concat` (`:326`) takes
+the motion with the matrix, `reset` (`:216`) installs `Ctm::IDENTITY`, a save keeps the `Ctm`
+(`SavedState`, `:69-72`), and a command's transform, which is installed outside the save
 stack, keeps and restores the `Ctm` it replaced (`CommandTransform::parent`,
 `dispatcher.rs:58`). `restore_transform(&Matrix4)` (`:334`) has no replacement that takes a
 matrix.
@@ -361,14 +445,15 @@ matrix.
 | moving, any other finite matrix | `Carried(rest)` | `Carried(r)` | `Off` |
 
 A moving translation therefore reaches the target in whole device pixels, and those pixels are
-never summed into the rest frame's offset: one function splits a `Ctm` into whole pixels and a
-fraction for the recording key, the replay's pixel origin and a paragraph's placement
-(`text.rs:97-98` splits the matrix today), and under `Direct` the fraction is
-`rest.offset`'s alone, the same bits in every frame of the motion. Each box keeps its size,
-shared edges stay shared, a hard clip moves as a scissor, glyphs keep their rows and bins, and
-the chunk recordings replay through the whole-pixel splice ADR-0304 §9 already has. The source
-cannot do this rounding: only after composing is the device scale known, an ancestor's zoom and
-the ratio included (ADR-0306, drivers).
+never summed into the rest frame's offset. One function of `Ctm` splits it into whole pixels
+and a fraction, for the recording key, the replay's pixel origin, a paragraph's placement
+(`text.rs:97-98` splits the matrix today) and `fit_edges`: under `Direct` a local coordinate
+`x` lands on `carry + whole(rest.offset) + fit(rest.scale × x + fraction(rest.offset))`, so
+the number that is fitted has the same bits in every frame of the motion and for every caller.
+Each box keeps its size, shared edges stay shared, a hard clip moves as a scissor, glyphs keep
+their rows and bins, and the chunk recordings replay through the whole-pixel splice ADR-0304 §9
+already has. The source cannot do this rounding: only after composing is the device scale
+known, an ancestor's zoom and the ratio included (ADR-0306, drivers).
 
 A moving matrix that scales or rotates carries content that was fitted in the rest frame: at
 the identity the frame equals the settled one, so a scale or rotation that starts or ends there
@@ -416,74 +501,110 @@ the key.
 
 ```rust
 // flui-engine, crate-private
-/// A rectangle after the grid. `local` is the rectangle in local space whose image under the
-/// drawing transform is the fitted one; `device` is that image under `Direct`.
-struct Fitted { local: Rect<f64>, device: Option<Rect<f64>> }
+/// A rectangle on the grid, which only a `Direct` grid yields. `device` is its image, on
+/// pixel boundaries; `local` is the rectangle the drawing transform maps onto `device`.
+struct Fitted { local: Rect<f64>, device: Rect<f64> }
+
+/// Why a carrier draws geometry that did not go through the grid.
+enum NotSnapped {
+    /// The grid is not `Direct`, or the rectangle is not finite.
+    Grid,
+    /// An axis is thinner than one device pixel.
+    Thin,
+    /// A curve, an oblique line or a path: no edge parallel to an axis.
+    Shape,
+}
 
 impl GpuStateStack {
     /// Content: each edge to its boundary.
-    fn fit_edges(&self, rect: Rect<f64>) -> Fitted;
-    /// A ring or a stroke: the outer edges as content, each inner edge the outer one moved
-    /// inward by that side's width resolved in device pixels. `None` when `inner` is not
-    /// inside `outer` on every side.
-    fn fit_band(&self, outer: Rect<f64>, inner: Rect<f64>) -> Option<(Fitted, Fitted)>;
-    /// A bound: floor of the minimum, ceiling of the maximum.
-    fn fit_cover(&self, rect: Rect<f64>) -> Fitted;
+    fn fit_edges(&self, rect: Rect<f64>) -> Result<Fitted, NotSnapped>;
+    /// A ring or a stroke's ink: every edge of both rectangles as content, so the inner edge
+    /// lands where a fill at that coordinate lands. A side that has a width and whose two
+    /// edges land on one boundary takes one device pixel inward. `Err(Shape)` when `inner` is
+    /// not inside `outer` on every side.
+    fn fit_ring(&self, outer: Rect<f64>, inner: Rect<f64>) -> Result<(Fitted, Fitted), NotSnapped>;
+    /// A bound, under every grid: the `f64` bounding box of the rectangle's corners under the
+    /// drawing transform, floor of the minimum and ceiling of the maximum.
+    fn fit_cover(&self, rect: Rect<f64>) -> Rect<DeviceCoord>;
 }
 ```
 
-`Fitted` has no other constructor, and each draw fits its rectangle once, before it chooses a
-route: every carrier of a rectangle below takes the `Fitted`, so no route is left to remember
-the grid. The type holds that a rectangle went through the function;
+The table is exhaustive by construction. `Fitted` has no other constructor, and a constructor
+that carries a rectangle takes one of two things. The ones that bake a rectangle parallel to
+the axes take a `&Fitted`: `RectInstance::rect` and `rounded_rect_corners`
+(`record/instancing.rs:92`, `:133`) and the four-vertex route. The ones that draw between
+pixels take the geometry with the `NotSnapped` that sent the draw there:
+`with_affine_transform` (`instancing.rs:159`) and the tessellator's entries. One that serves
+both (`ImageQuad::try_new`, `batches/images.rs:83`; `ValidatedClip::rect`,
+`record/clip_geometry.rs:204`) takes the `Result`. A new carrier states one or the other, each
+draw decides once, before it chooses a route, and `rg 'NotSnapped::'` lists every route that
+draws between pixels. The `Carried` change adds `NotSnapped::Carried(Rect<f64>)`, the rectangle
+fitted in the rest frame, for the affine routes.
+
 `every_axis_aligned_pipeline_lands_on_pixel_edges` holds what comes out. `fit_edges` is four
-multiply-adds and four floors, reads no history and allocates nothing. Under `Off`, and for a
-non-finite rectangle, it returns its input, which the pipeline refuses or antialiases as today.
-`is_translate_scale` (`state_stack.rs:485`) is deleted: its three readers ask whether
-`Fitted::device` is there, so under a moving scale, whose matrix is a translation plus a
-positive scale and whose grid is not `Direct`, nothing snaps in the moving frame. Three rules
-hold on every row:
+multiply-adds and four floors, reads no history and allocates nothing. `is_translate_scale`
+(`state_stack.rs:485`) is deleted: its three readers ask `fit_edges`, so under a moving scale,
+whose matrix is a translation plus a positive scale and whose grid is not `Direct`, nothing
+snaps in the moving frame. Three rules hold on every row:
 
 - **An axis thinner than one device pixel is not snapped.** Its two edges could round to one
   boundary and the fill would vanish at some phases and show at others. It keeps its coverage.
-  A band is the exception: its width is at least a pixel by `resolve_device_stroke_width`.
+  A ring's side is the exception: its outer edge is shared with the box under it and has to
+  fit, so a thin side is one device pixel at every phase.
 - **`Paint::anti_alias` no longer decides snapping.** It selects the aliased instance flag as
   before. A snapped edge has coverage 0 or 1 with either setting.
 - **A clip is one rectangle.** The clip link stores `Fitted::local`, so the mask the chain
   evaluates and the scissor beside it cut at the same edge.
 
-| Pipeline | Carrier at `3d1e3fd` | What goes through the function | Not snapped |
+| Pipeline | Carrier at `8803f09` | What goes through the function | Not snapped |
 |---|---|---|---|
 | Rectangle fill | an instance (`shapes.rs:136-203`); for a blend other than `SrcOver`, four vertices to the supersampled tile or the tessellated batch (`:204-264`) | `fit_edges`; the instance and the vertices take its corners | |
 | Rounded rectangle and rounded superellipse fill | an instance (`:300`, `:455-509`) | `fit_edges` on the bounds; radii as recorded, clamped to the fitted size | the corner curves |
-| Ring of two concentric shapes (`DrawOp::DRRect`, how a uniform border is painted) | the tessellator (`draw_drrect`, `:991`) | `fit_band` on the two shapes' bounds; the tessellator takes the fitted shapes | corner curves; a ring whose inner shape leaves its outer one |
-| Stroke of a rectangle, a rounded rectangle or a line parallel to an axis | the tessellator (`:266-290`) | `fit_band` on the stroke's ink, so the outer edge snaps and the width is whole: a centred stroke of odd width has its centre line on a half pixel and one of even width on a boundary | the shape of a join; a stroke of any other path; width 0 stays one device pixel under any transform |
+| Ring of two concentric shapes (`DrawOp::DRRect`, how a uniform border is painted) | the tessellator (`draw_drrect`, `:991`) | `fit_ring` on the two shapes' bounds; the tessellator takes the fitted shapes | corner curves; a ring whose inner shape leaves its outer one |
+| Stroke of a rectangle or a rounded rectangle | the tessellator (`:266-290`) | `fit_ring` on the outer and inner bounds of the ink | the shape of a join; a stroke of any other path |
+| Line | undashed, solid and `SrcOver`: an oriented quad (`try_draw_sdf_line`, `paths.rs:46-51`, `:555`, built by `with_affine_transform` at `:693`); any other: the tessellator | parallel to an axis, with butt or square caps: the ink rectangle through `fit_edges`, drawn as a rectangle instance in the solid case. A hairline (width 0) is the one device row or column that holds its centre line | an oblique line; round caps |
 | Gradient or other shader fill | the fill's carrier | `fit_edges` on the geometry; shader coordinates keep the unfitted local mapping, so stops do not move when the box snaps | |
-| Image, image region, texture | a quad | `fit_edges` on the destination; the source maps onto the fitted destination, so an image at one texel per pixel is sampled at texel centres | |
-| Nine-slice | quads | `fit_edges` on the destination; each interior edge is its outer edge moved by the slice size rounded to whole pixels | |
-| Hard rectangle clip | a scissor (`state_stack.rs:590-604`) and a clip link (`transform_clip.rs:140-163`) | `fit_edges` for both | |
-| Antialiased rectangle clip | a clip link | `fit_edges`; under `Direct` it is a scissor too, since its coverage is 0 or 1 | under `Carried`, antialiased |
-| Rounded and superellipse clip | the analytic clip and a clip link | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it | corner curves |
-| Path clip bounds, damage, layer, blur, backdrop and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover` | |
+| Image, image region, texture | a quad (`ImageQuad`, `images.rs:76-83`) | `fit_edges` on the destination; the source maps onto the fitted destination, so an image at one texel per pixel is sampled at texel centres | |
+| Repeated image | one quad for each tile (`images.rs:344-368`) | `fit_edges` on the destination and on each tile, so two tiles share the edge between them | |
+| Nine-slice | quads | `fit_edges` on the destination and on each slice, so two slices share the edge between them | |
+| Hard rectangle clip | a scissor (`state_stack.rs:590-604`) and a clip link (`transform_clip.rs:140-163`) | `fit_edges` for both; off `Direct`, `fit_cover` for the scissor, as `cover_device` does at `:594-596`, and the link as recorded | |
+| Antialiased rectangle clip | a clip link | `fit_edges`; under `Direct` it is a scissor too, since its coverage is 0 or 1 | off `Direct`, antialiased |
+| Rounded and superellipse clip | the analytic clip and a clip link | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
+| Path clip bounds, layer, blur, backdrop and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
-| Text | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct`; under any other grid the affine placement a rotation takes today (`text.rs:82-131`) | the paragraph's top on the cross axis through `fit`, in `f64`, before anything narrows; then `round(baseline × scale)` per run. The floor of the top (`paragraph.rs:372`) becomes that fit, and the two terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins |
-| Oval, circle, arc, path, points, vertices, atlas | their instances and tessellations; `is_axis_aligned` (`state_stack.rs:381`) keeps choosing a circle's route (`shapes.rs:704`) | | all of it |
+| Inset shadow | an instance clipped to the box's silhouette (`draw_inset_shadow`, `paths.rs:455`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape |
+| Text and its shadow (`painter/draw.rs:300`) | glyph quads placed by `placed_glyphs` (`paragraph.rs:359`) under `Direct` with one scale on both axes; under any other grid, and under `Direct` with two scales, the affine placement (`text.rs:82-131`, `:305`) | the engine fits the paragraph's top, `whole + fit(scale × y + fraction)` in `f64`, and passes it as the whole part of the cross axis with a zero offset; `placed_glyphs` adds `round(baseline × scale)` per run and keeps its floor, of zero. The terms stay apart, so a recording and its replay at another whole pixel place glyphs from the same bits | the main axis, which keeps its quarter-pixel bins; all of it under the affine placement |
+| Oval, circle, arc, path, points, vertices, atlas, a 3D scene | their instances and tessellations; `is_axis_aligned` (`state_stack.rs:381`) keeps choosing a circle's route (`shapes.rs:704`) | | all of it |
 
 Decision 17 of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds cover") becomes
 "content edges fit, bounds cover", with this table.
 
-### §5 A width is whole device pixels where it is drawn, and where layout reads it
+### §5 A width is made whole where it is authored, and the engine fits edges
 
-- **In the engine.** `fit_band` resolves each side's device width with
-  `resolve_device_stroke_width`, under whatever scale is above. A border of one logical pixel is
-  one device pixel at 1.25 and at 1.5, and a non-zero width never disappears.
-- **In painting.** `flui-painting` resolves before it paints, so the four-rectangle path of a
-  border with unequal sides (`box_decoration_paint.rs:757-795`) draws whole bands too:
+The engine has no width rule. It fits a ring's outer and inner edges as edges (§4), so the
+inner edge of a border and the edge of a child inset by the border's width are one boundary at
+every ratio and under every scale. A device width floored in the engine from
+`scale × (inner - outer)` was weighed and declined. At ratios 1.5 and 1.75 a border of one
+logical pixel floors to one device pixel while the child's edge fits two pixels in, which
+leaves a row covered by neither: `main` draws no such row, and Firefox shipped it and fixed it
+([bug 2074176](https://bugzilla.mozilla.org/show_bug.cgi?id=2074176), a regression of bug
+2004666's change). A difference of two edges also floors unequally on two sides, since
+`W - (W - w)` is not `w` in its last bit. Fitted as edges, the sides of a border whose width
+is not whole in device pixels can differ by one pixel, each sharp. Whole and equal sides come
+from the width:
+
+- **In painting.** `flui-painting` resolves a border's widths before it paints, each from the
+  one expression `ratio × width`, and places the inner edge at the outer edge moved by the
+  resolved width, for a ring and for the four rectangles of a border with unequal sides
+  (`box_decoration_paint.rs:757-795`) alike. A whole number of device pixels moves a fit by
+  itself, so under the ratio layer the engine's two fitted edges are that many pixels apart on
+  every side:
 
   ```rust
   // flui_foundation::geometry
   /// A width that is a whole number of device pixels at the ratio it was resolved for, in logical pixels.
   pub struct StrokeWidth(f64);
-  /// `width` resolved at `ratio` by `resolve_device_stroke_width`.
+  /// `width` at `ratio`: one device pixel for a width in (0, 1] and for zero, the floor above.
   pub fn resolve_stroke_width(width: f64, ratio: DevicePixelRatio) -> StrokeWidth;
 
   // flui_painting::styling
@@ -506,12 +627,16 @@ Decision 17 of `crates/flui-engine/ARCHITECTURE.md` ("hard edges snap, bounds co
   for layout when the ratio changes, which drops the node's cached dry layouts and intrinsics
   with it. The flag is set by a read in any of the four contexts and is never cleared while the
   node lives, so a result cached from a read cannot outlive its invalidation; a node that stops
-  reading the ratio is laid out once more than it needs at the next change of ratio. Layout has
-  no other way to read the ratio.
+  reading the ratio is laid out once more than it needs at the next change of ratio. A node
+  does not carry a layout to a presentation at another ratio: a global key's element is
+  unmounted before another owner mounts it
+  (`crates/flui-view/src/owner/global_key_scope.rs:202-204`). Layout has no other way to read
+  the ratio.
 - No render object folds a border's width into layout today (`container.rs:61-66`). The first
   that does (a border inset for `Container`, the extent of `Divider`) uses this route.
-- Under a scale above the ratio layer the engine resolves the scaled width again, so a band is
-  whole there too, and its inner edge can differ from a layout inset by under one device pixel.
+- Under a scale above the ratio layer a resolved width is no longer whole in device pixels, and
+  the sides of a band can differ by one pixel there. No strip opens: both edges still fit as
+  edges.
 
 ### §6 A viewport lays out at a whole device pixel of its scroll offset
 
@@ -533,21 +658,33 @@ alone (`viewport.rs:525`, `:547`, `:552`; `shrink_wrapping.rs:316`, `:341`, `:34
 snap is the viewport's and not each implementor's: `ViewportOffset` and `ViewportLayout` keep
 their signatures, and `FixedViewportLayout`, `ScrollPosition` and an application's offset
 change nothing. The function answers
-`ratio.from_device_px(snap_device(ratio.to_device_px(p)))`; when `p` lies within the extents
-last applied to the proposal and the snapped value does not, it answers the extent, so the end
-of the content is the one position laid out off the grid and the last row meets the viewport's
-end with no strip past it. Corrections apply to the exact position, and
+`ratio.from_device_px(snap_device(ratio.to_device_px(p)))`; when `p` lies within the scroll
+extents and the snapped value does not, it answers the extent, so the end of the content is the
+one position laid out off the grid and the last row meets the viewport's end with no strip past
+it. `ViewportLayout` has no getter for the extents (`viewport_offset.rs:122-131`), and none is
+added: they are the viewport's own, the scroll extents `ViewportCore::layout` holds from its
+last attempt (`viewport.rs:349-350`), adjusted as they are applied at `:587-591`. Before a
+walk's first attempt they are the last layout's, so content that grew is laid out at the old
+end in that attempt and on the grid in the next. Corrections apply to the exact position, and
 `ViewportOffset::pixels()`, the metrics and the physics keep it. The viewport reads the ratio
-from its layout context (§5), so it is laid out again when the ratio changes. Slivers then move
-by whole device pixels, every row keeps its device size, and a chunk that is not repainted
-replays its recording. WebRender snaps scroll offsets to device pixels in the same place in its
-pipeline, before they enter a transform (`snap_offset` and `set_scroll_offsets`,
-`spatial_node.rs:231-276`). Under a scale above the ratio layer the step is not whole and rows
-can differ by a pixel while they scroll.
+from its layout context (§5), so it is laid out again when the ratio changes. Slivers then
+move by whole device pixels, every row keeps its device size, and a chunk that is not
+repainted replays its recording. Under a scale above the ratio layer the step is not whole and
+rows can differ by a pixel while they scroll.
+
+The other place is a transform: layout keeps the exact offset and the viewport's content
+translation snaps. WebRender snaps there, in its spatial tree, before the offset enters a
+transform (`snap_offset` and `set_scroll_offsets`, `spatial_node.rs:231-276`), and Firefox has
+an open bug that asks whether its alignment in layout is still needed beside it
+([bug 1774315](https://bugzilla.mozilla.org/show_bug.cgi?id=1774315)). That place does not
+exist here: a viewport has no content translation, since each sliver is laid out from the
+offset and painted where layout put it, and layout is the one reader of the offset on the
+frame path. A viewport that gains a retained scroll translation moves the snap onto it.
 
 ### §7 When motion starts and ends
 
-Each line follows `commit` (`animated_transform.rs:335-384`) and `RenderTransform`'s setters.
+Each line follows `commit` (`animated_transform.rs:335-384`) and the setters of
+`RenderTransform` and `RenderContainer`.
 
 - **Start on the identity.** The sample leaves the identity, which adds the layer: the
   enclosing boundary paints once (`:365-366`), and the layer it gains is `moving`. No edge
@@ -557,20 +694,25 @@ Each line follows `commit` (`animated_transform.rs:335-384`) and `RenderTransfor
   end.
 - **End off the identity.** The run's last notification carries `at_rest` (§2). One changed
   effect, one damage, and the chunks under the layer are recorded under the settled key.
-  Under `RenderAnimatedTransform` no render object paints; a `RenderTransform` whose
-  translation comes to rest gives its layer up, which is a paint of its boundary.
+  Under `RenderAnimatedTransform` no render object paints; a `RenderTransform` or
+  `RenderContainer` whose translation comes to rest gives its layer up, which is a paint of its
+  boundary.
 - **End on the identity.** The layer disappears (`:13-27`), which is a paint of the enclosing
   boundary, as a run that crosses the identity midway pays twice today.
 - **How far an edge moves at an end.** Not at all on the identity: the last moving frames and
   the settled frame snap alike. Otherwise each edge of a translation lands on the boundary
   nearest its true position, at most one device pixel from where the last moving frame drew it;
   the scope's origin moves by at most half. Until `Carried` is built, a scale or rotation is
-  unsnapped while it moves and its edges move by up to half a pixel when it starts and when it
-  ends.
-- **State.** The motion has one owner at each level: the sample of the render object, the
-  layer value in the scene, the link a footprint maps through, the `Ctm` on the engine's stack.
-  Each is rebuilt from the one above it in the frame that reads it, and nothing is kept from a
-  previous frame.
+  unsnapped while it moves: when it starts and when it ends an edge moves by up to half a
+  pixel and a paragraph's row by up to one, as its glyphs change between the row placement and
+  the affine one.
+- **State.** The motion has one owner at each level: the source's answer, the sample of the
+  render object, the layer value in the scene, the link a footprint maps through, the `Ctm` on
+  the engine's stack. Three of them outlive a frame, and each is refreshed by the level above
+  it: the sample by the source's notification, `RenderTransform`'s motion by the rebuild that
+  states it, the layer by the mark the sample's commit sends. A scope's stored kernel grows by
+  maximum and `Publish` recomputes it. The link and the `Ctm` are built in the frame that reads
+  them.
 
 ### §8 A clip under a scale below 1
 
@@ -610,8 +752,9 @@ can keep a pixel that unsnapped ink (a glyph, a curve) outside the clip partly c
 ### What changes in accepted records
 
 This record is `Proposed` and supersedes nothing; the `Supersedes` and `Superseded-by` pairs
-that name the clauses below are written when it is accepted. Every clause of the four records
-that is not quoted here stands.
+that name the clauses below are written when it is accepted. Every clause of these records
+that is not quoted here stands. ADR-0177 and ADR-0178 are not changed: a disposal calls no
+listener (§2).
 
 Changed:
 
@@ -623,57 +766,76 @@ Changed:
 | ADR-0098 §6 | "A layer whose transform is animating composites at its fractional offset and is not re-snapped each frame." | It is not re-snapped each frame, which is the rest frame. A translation is carried in whole device pixels: the clause describes a compositor that holds the layer as a texture, and this engine draws a layer's content into its parent's target, where a fractional offset puts every pair of abutting fills under the scope at the blend measured above on every frame of the motion, with every glyph resampled |
 | ADR-0098 §6 | "Text snaps each run's baseline origin once, on the cross axis only" | Two roundings: the paragraph's top fits as an edge and each run's baseline is whole rows below it, so a box and a paragraph at one coordinate share a row and a paragraph moved by whole pixels keeps its glyph keys (§4) |
 | ADR-0098 §6 | "Layout snaps one thing: border and stroke widths" | Two: a viewport also reads its scroll offset on the device grid (§6) |
+| ADR-0098 §6 | "At paint, the inner edge is the snapped outer edge minus the resolved width." | Painting places the inner edge at the outer edge moved by the resolved width and the engine fits both edges. Under the ratio layer that is the clause's boundary, since a whole number of pixels moves a fit by itself; under a further scale each edge fits where it lies (§5) |
 | ADR-0098 §5 | "`pub fn snap_device_edges(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord>;`" | Deleted with `snap_device_point`: content edges go through the engine's grid, and nothing else snapped a device rectangle (§1) |
 | ADR-0304 §4 | "Its kernel is how far, in device pixels, the filters in the subtree spread past those bounds once mapped" | Also one device pixel for a content that holds a paragraph, and one for each moving translation on the chain a scope is mapped through, added where the chain is walked (§3) |
+| ADR-0304 §4 | "A stored bound takes the chain above its node at a scale of 1 or more" | A stored bound is kept for both cases, and a chain that scales below 1 reads the one that keeps such a clip whole (§8) |
 | ADR-0304 §9 | "`RasterKey` is the canonical bits (ADR-0098 §4) of the linear part of the chunk's device transform and of the fractional part of its translation; the integer part is applied at replay" | Under `Direct` the bits are the rest frame's, with the grid's variant; the carried whole pixels are applied at replay with the integer part (§3) |
 | ADR-0411 §3 | "at a content's root it is a device pixel at the pipeline's pixel ratio" and "A scale the scene applies above the content is the one case the walk cannot see" | At a content's root it is the edge of the boundary's slot, from the factors the boundaries above it keep (§8) |
+| ADR-0411, Consequences | "Bad, because a scale below 1 that the scene applies above the content […] is not known to a paint." | Removed: the paint knows it through the kept factors (§8) |
 
 Made exact:
 
 | Record | Clause | How |
 |---|---|---|
 | ADR-0098 §6 | "Scroll offsets snap as translations." | A scroll offset is a layout input and no translation holds it, so it snaps where the viewport reads it (§6) |
-| ADR-0098 §6 | "Border and stroke widths are resolved to whole device pixels during layout" | For a width layout reads. A width that is only painted is resolved at paint by the same function, and the engine resolves every band again in device pixels (§5) |
+| ADR-0098 §6 | "Border and stroke widths are resolved to whole device pixels during layout" | For a width layout reads. A width that is only painted is resolved at paint by the same function (§5) |
 | ADR-0098 §6 | "A ratio change invalidates layout" | It lays out the nodes that read the ratio (§5) |
-| ADR-0193 | "Consumers inspect the value for position, `is_animating()` for ownership of a run (including a paused run)" | A change of that answer notifies the animation's `Listenable` (§2) |
+| ADR-0098 §6 | "Every pipeline goes through these functions: solid, gradient, image, clip and blur." | The functions are the engine's three, and §4's table is the list of pipelines |
+| ADR-0193 | "Consumers inspect the value for position, `is_animating()` for ownership of a run (including a paused run)" | On a live source a change of that answer notifies the animation's `Listenable` (§2) |
+| ADR-0415 §3 | "`PipelineOwner::set_device_pixel_ratio` stores the ratio and republishes semantics at it" | It also marks for layout the nodes that read the ratio in a layout context (§5) |
 
 ### What each change builds
 
-**The first change** builds the core: §1; §2 with the animation rule, the sample, the fork's
-owner and the drivers' statements; §3 without `Grid::Carried`, with the link's motion and the
-key; §4; the engine's half of §5; §7. Its tests are the rows of "Targets" marked *first* and
-the first list of "Confirmation". It moves every readback that sampled an antialiased
-axis-aligned edge and each test of `flui-animation` that counts value notifications across a
-`stop()` or the start of a run, and states for each why the old expectation was the defect.
-Until `Carried` exists a moving matrix that is not a translation makes the grid `Off`. The
-animation rule of §2 names nothing of the engine and may merge ahead of the rest as a change of
-`flui-animation` and the drag's adapter alone.
+Three changes build the core, in this order, and each lands alone. The first two move no
+pixel. What the third draws worse than `main` until a later change is the "Until then" column
+below. Each change's tests are the rows of "Targets" with its name and its list in
+"Confirmation".
 
-It rewrites, in the same change, the records that state what it replaces:
-`crates/flui-engine/ARCHITECTURE.md:1190-1194` and `:1393-1401` (decision 17 and the open
-item); `docs/gaps.md:1060-1065` (the seam's entry closes);
-`crates/flui-native/platform-parity.toml:490-494` and `docs/platform-parity.md` from it;
-the comment and the readback filter of `.github/workflows/ci.yml:846-852` and the filter of
-`nightly-platforms.yml`; `crates/flui-painting/ARCHITECTURE.md:254-258` (how whole pixels reach
-`placed_glyphs`); `crates/flui-objects/ARCHITECTURE.md:596-617` (the translation rule §2
-narrows); `crates/flui-foundation/ARCHITECTURE.md:124-127` and
-`crates/flui-foundation/README.md:152-156` (the functions that round);
-`crates/flui-animation/docs/ARCHITECTURE.md:140-146` and `:199-202` (when value listeners are
-notified); the module comment of `tests/sliver_clip_readback.rs`. The change that accepts this
-record replaces the bullet of `docs/gaps.md:753` with one for each part below.
+- **The animation change** builds §2's rule in `flui-animation` and its two adapters: the
+  controller's comparison, the drag's notifier, the gate in `Dismissible`. It names nothing of
+  the engine. It moves each test of `flui-animation` that counts value notifications across a
+  `stop()` or the start of a run, and states for each why the old count was the defect. It
+  rewrites `crates/flui-animation/docs/ARCHITECTURE.md:140-146` and `:199-202` (when value
+  listeners are notified).
+- **The statement change** builds the rest of §2: `Motion`, `TransformLayer`,
+  `PaintTransform` and their exports, the sample, `transform_owns_layer` and its callers,
+  every driver's statement, the viewer's notifier. The engine reads a layer's matrix and not
+  yet its motion, so no pixel moves; a moving translation of `RenderTransform` and
+  `RenderContainer` becomes a layer. It rewrites `crates/flui-objects/ARCHITECTURE.md:596-617`
+  and `crates/flui-rendering/ARCHITECTURE.md:713-720` (the translation rule §2 narrows).
+- **The grid change** builds §1, §3 without `Grid::Carried` (with the link's motion, its pixel
+  and the key), §4 and the pixels of §7. Until `Carried` exists a moving matrix that is not a
+  translation makes the grid `Off`. It moves every readback that sampled an antialiased
+  axis-aligned edge and states for each why the old expectation was the defect. It rewrites
+  `crates/flui-engine/ARCHITECTURE.md:1169-1194` (decision 17, which names
+  `is_translate_scale` at `:1176`) and `:1393-1401` (the open item); `docs/gaps.md:1059-1065`
+  (the seam's entry closes) and `:752` (it names `snap_device_edges` as existing);
+  `crates/flui-objects/ARCHITECTURE.md:1210-1212` (it links the entry that closes);
+  `crates/flui-native/platform-parity.toml:490-494` and `docs/platform-parity.md` from it, with
+  a new row for the run "Consequences" owes; the comment of `.github/workflows/ci.yml:846-852`;
+  `crates/flui-painting/ARCHITECTURE.md:254-258` (what the engine hands `placed_glyphs`); the
+  module comment of `crates/flui-foundation/src/geometry/snap.rs:1-19` (content edges go
+  through the engine's `fit`); `changelog.d/engine-render-graph.md:3` (it announces
+  `snap_device_edges`, which no release carried); the module comment of
+  `tests/sliver_clip_readback.rs`. `changelog.d/claude-github-issue-1352-ff8d6e.md:15` names
+  only functions that stay.
 
-Left to changes of their own, each a bullet of `docs/gaps.md` once this record is accepted, in
-this order:
+The change that accepts this record replaces the bullet of `docs/gaps.md:753` with one bullet
+for each of those three and for each row below, titled by the row's bold name. The rows are
+changes of their own, in this order. The first two need nothing of the grid change and may
+land before it; one that does never shows its "Until then".
 
 | Part | Why it waits | Until then |
 |---|---|---|
-| §6 with the layout contexts' `device_pixel_ratio()` and its flag (§5) | It touches layout alone and the seam closes without it; the first change is already every carrier of §4 and every link of the scene | At a fractional ratio a row whose device height is not whole can differ by one device pixel between two frames of a fling or an animated scroll; at a whole ratio no size changes |
-| `Grid::Carried` (§3) with its kernel and key | It needs glyph quads carried by an affine from their rest placement, and changes only the first and last frame of a scale or rotation | A moving scale or rotation is drawn unsnapped |
-| `ResolvedBorder` in painting and the first layout readers of a width (§5) | No layout reads a width today, and the engine's band already makes a uniform border whole | A border with unequal sides is painted from its authored widths |
-| §8 | It touches stored bounds and the paint walk only, and no pixel of the first change depends on it | The miss `an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares` pins |
-| Layout-driven moves (`AnimatedPositioned`, `AnimatedAlign`, a hero's flight) placing their child on the device grid, as §6 does for scrolling; a `RenderFlow` delegate stating the motion of a child's matrix | Each is a change of one widget | A box they move can differ by a pixel between frames at a fractional ratio |
-| A follower composed from the carried offsets of its leader's chain | The resolver works below the common ancestor and does not know the device scale above it (`follower.rs:93-178`) | Under a moving leader a follower sits within one device pixel of it and re-snaps each frame |
-| A moving scope that is already a texture (a group opacity, a filter) composited at its fractional offset with linear sampling | It restores sub-pixel motion where it costs no pass; it needs the offscreen path to accept a fractional origin and a readback that tells the two apart | It moves in whole pixels like any other scope |
+| **ADR-0425 §2, held gestures**: the owner of a gesture that writes a controller states the hold, through an `Animation` over the controller that answers `is_animating()` while the gesture is down, as the anchored drag's `DragOffset` does: the drawer's drag and the back swipe, which knows its gesture already (`back_gesture.rs:112`) | `set_value` ends the run, so no source answers for the finger, and each owner is a change of one widget | Each frame of such a drag is at rest. At a fractional ratio a box under the panel can change its device size by one pixel between frames, where `main` draws it antialiased, and every chunk under it is recorded again, as on `main`. The run that settles the panel is `moving` |
+| **ADR-0425 §6, scroll**: §6 with the layout contexts' `device_pixel_ratio()` and its flag (§5) | It touches layout alone and the seam closes without it | At a fractional ratio a row whose device height is not whole can differ by one device pixel between two frames of a fling or an animated scroll; at a whole ratio no size changes |
+| **ADR-0425 §3, `Carried`**: `Grid::Carried` with its kernel, its key and `NotSnapped::Carried` | It needs glyph quads carried by an affine from their rest placement, and changes only the first and last frame of a scale or rotation | A moving scale or rotation is drawn unsnapped, its text through the affine placement; §7 says how far an edge and a row move at its ends |
+| **ADR-0425 §5, widths**: `StrokeWidth`, `ResolvedBorder` in painting and the first layout readers of a width | No layout reads a width today, and a width made whole in the engine alone opens a strip against an authored inset (§5) | A border's sides can differ by one device pixel at a fractional ratio: a logical pixel is one device pixel on one side and two on the opposite one at 1.5, where `main` draws 1.5 blurred on each. Every edge is sharp and meets a child inset by the authored width |
+| **ADR-0425 §8, a scale below 1**: §8; it closes `docs/gaps.md:793-800` and rewrites ADR-0304 §4 and ADR-0411 as "Changed" lists | It touches stored bounds and the paint walk only, and no pixel of the grid change depends on it | The miss `an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_shares` pins |
+| **ADR-0425, layout-driven moves**: `AnimatedPositioned`, `AnimatedAlign` and a hero's flight place their child on the device grid, as §6 does for scrolling; a `RenderFlow` delegate states the motion of a child's matrix | Each is a change of one widget | A box they move can differ by a pixel between frames at a fractional ratio |
+| **ADR-0425, followers**: a follower composed from the carried offsets of its leader's chain | The resolver works below the common ancestor and does not know the device scale above it (`follower.rs:93-178`) | Under a moving leader a follower sits within one device pixel of it and re-snaps each frame |
+| **ADR-0425, texture scopes**: a moving scope that is already a texture (a group opacity, a filter) composited at its fractional offset with linear sampling | It restores sub-pixel motion where it costs no pass; it needs the offscreen path to accept a fractional origin and a readback that tells the two apart | It moves in whole pixels like any other scope |
 
 ### Consequences
 
@@ -681,97 +843,120 @@ this order:
 - Good, because a slide and a drag keep every box's size and replay their recordings; on
   `main` each fractional step records every chunk under the scope again.
 - Good, because forgetting the statement costs at most one device pixel of size between two
-  frames, and a statement cannot outlast its run: the run's end is a notification of the
-  channel the statement was read on.
-- Good, because a rebuilt `Transform` that states its motion is patched per tick where it is
-  repainted today.
-- Good, because no node keeps history and no frame is scheduled to detect rest.
+  frames, and a statement cannot outlast the run of a live source: the run's end is a
+  notification of the channel the statement was read on.
+- Good, because a rebuilt `Transform` or `Container` that states its motion is patched per
+  tick where it is repainted today.
+- Good, because no node keeps history, no frame is scheduled to detect rest, disposal runs no
+  listener, and the engine has one rule for an edge and none for a width.
 - Bad, because a directly drawn translation moves in steps of one device pixel: at a ratio of 1
-  a motion slower than one pixel a frame advances unevenly. Flutter's raster cache has the same
-  property for the layers it holds as textures (`RasterCacheUtil::GetIntegralTransCTM`).
+  a motion slower than one pixel a frame advances unevenly, most visibly over the last frames
+  of an ease-out, while a layout-driven move beside it does not step. Firefox has the
+  complaint open ([bug 739176](https://bugzilla.mozilla.org/show_bug.cgi?id=739176)), and
+  Flutter's raster cache has the property for the layers it holds as textures
+  (`RasterCacheUtil::GetIntegralTransCTM`). No test tells an even step from an uneven one, so
+  the grid change adds the row `moving-translations-step-in-whole-pixels` to
+  `crates/flui-native/platform-parity.toml`: a run owed on a display at a ratio of 1, of the
+  drawer, a page slide and a slow `SlideTransition`.
 - Bad, because the end of a translation off the identity can move an edge by one device pixel,
-  and motion that is no transform scope (a child painted at an offset, a layout-driven move) is
-  not seen at all.
+  motion that is no transform scope (a child painted at an offset, a layout-driven move) is not
+  seen at all, and a scroll or such a move under a scale above the ratio layer re-snaps each
+  frame.
+- Bad, because a finger that drags a panel through `set_value` is not a run: until their owners
+  state the hold, the drawer's drag and the back swipe fit anew on every frame, and at a
+  fractional ratio a box under the panel can change size by a pixel where `main` draws it
+  antialiased.
+- Bad, because until `ResolvedBorder` the sides of a border can differ by one device pixel at
+  a fractional ratio.
 - Bad, because every transform site and every caller of `PaintEffects::with_transform` breaks
   (allowed before 1.0).
 - Bad, because a value listener of an animation is called when a run starts or ends with the
-  value unchanged, and a listener withdrawn by a disposal that took a run is called once more.
+  value unchanged, and one that calls an application's callback has to compare first.
+- Bad, because a reader an application leaves mounted over a disposed source keeps its last
+  sample, and a view whose statement reads state of its own has to own a notifier for it: the
+  scenario's table holds the views of the repository only.
 - Bad, because a painter can no longer place a settled axis-aligned edge between two pixels.
-- Bad, because a scroll or a layout-driven move under a scale above the ratio layer is not on
-  the grid and re-snaps each frame.
 - Neutral, because hit testing uses the true matrix and paint a whole-pixel one, under half a
   pixel apart.
 
 ### Confirmation
 
-The first change:
+The rows of "Targets" confirm the change their last column names. Beside them:
+
+The animation change:
+
+- The table of `no_change_of_run_ownership_is_silent` has a row for each source that owns
+  runs and each operation of `controller/commands.rs` that starts or ends one, and a row in
+  which a disposal mid-run calls no listener.
+- `a_resize_is_reported_for_a_changed_extent_only` (scenario, *new*): `Dismissible`'s
+  `on_resize` across the start and the end of its resize run.
+
+The statement change:
 
 - The compiler: `TransformLayer::new`, a bare-matrix `with_transform` and a bare-matrix
-  `push_transform` do not exist; `Fitted` has no constructor outside `GpuStateStack`'s three
-  functions and the carriers take it; `GpuStateStack` has no function that sets the matrix
-  apart from the grid; `is_translate_scale`, `snap_device_edges` and `snap_device_point` are
-  gone.
-- `const` assertions: the two sizes of the cost row, and `FragmentOp`'s existing bound
+  `push_transform` do not exist.
+- `const` assertions: the layer's size, and `FragmentOp`'s existing bound
   (`crates/flui-rendering/src/context/paint.rs:118-121`) with `PaintTransform` in place of
   `Matrix4`.
-- The rows of "Targets" marked *first*, by name.
-- `a_grid_follows_the_rest_frame` (unit test beside `Grid` in `flui-engine`, *new*): one row
-  per cell of §3's table that has no `Carried` in it, and a command transform installed and
-  taken back under a moving translation leaves the `Ctm` it found.
+- `harness_animated_transform_states_its_motion` (harness row, *new*): moving while a
+  controller runs, at rest after it completes, after `stop()`, after `set_value`, after a
+  parent swap to a source at rest and after a run that ends on a value that is not finite; a
+  disposal mid-run leaves the sample and marks nothing, and the next `attach` reads `at_rest`;
+  a flip of the motion alone marks a composited-layer update and no paint; an end on the
+  identity marks paint. `harness_animated_transform_tick_dirty_marking` keeps passing.
+- `harness_a_moving_translation_owns_a_layer` (harness row, *new*): for `RenderTransform` and
+  `RenderContainer`, `paint`, `paint_effects` and the setters agree for a translation at rest
+  and moving, and the motion's setter alone marks a paint at the crossing.
+- `a_rebuilt_transform_comes_to_rest_with_its_run` reads each node's `paint_effects` through
+  `Tester::frame` (the shared-axis page in `packages/flui-material/tests/`), and
+  `a_source_disposed_mid_run_leaves_no_moving_layer` holds §2's three owners.
+
+The grid change:
+
+- The compiler: `Fitted` has no constructor outside `GpuStateStack`'s two functions, and the
+  constructors of §4 take it or a `NotSnapped`; `Ctm`'s fields are private to its module, so
+  `GpuStateStack` has no way to set the matrix apart from the grid; `is_translate_scale`,
+  `snap_device_edges` and `snap_device_point` are gone.
+- `a_grid_follows_the_rest_frame` (unit test beside `Ctm`, *new*): one row per cell of §3's
+  table that has no `Carried` in it, and a save and a restore around a moving translation.
+  `a_command_transform_under_a_moving_translation_leaves_the_grid_it_found` (engine readback,
+  *new*) holds the command's transform, which only the dispatcher installs.
 - `an_offscreen_target_snaps_to_the_root_grid` (engine readback, *new*): content under a group
   opacity at a fractional origin reads as the same content drawn directly.
 - `a_moving_link_adds_a_pixel_to_every_footprint_below_it` (scene, *new*): a content inside the
   layer's boundary, a placed child and a slotted child boundary.
-- `harness_animated_transform_states_its_motion` (harness row, *new*): moving while a
-  controller runs, at rest after it completes, after `stop()`, after `set_value`, after a
-  parent swap to a source at rest and after a disposal mid-run; a flip of the motion alone
-  marks a composited-layer update and no paint; an end on the identity marks paint.
-  `harness_animated_transform_tick_dirty_marking` keeps passing.
-- `harness_transform_owns_a_layer_for_a_moving_translation` (harness row, *new*): `paint`,
-  `paint_effects` and both setters agree for a translation at rest and moving, and
-  `set_motion` alone marks a paint at the crossing.
-- `a_rebuilt_transform_comes_to_rest_with_its_run` (scenario, *new*; the lift and the viewer in
-  `crates/flui-widgets/tests/`, the shared-axis page in `packages/flui-material/tests/`): each
-  reports an `at_rest` transform in the frame after its run or gesture ends, read from the
-  node's `paint_effects` through `Tester::frame`.
-- `placed_glyphs_move_with_whole_pixels` (`crates/flui-painting/tests/parley_oracle.rs`) keeps
-  passing, with a row where the top's fraction is within the reach below a half and the row is
-  the next one.
-- `a_surface_side_is_snapped_to_whole_device_pixels` and
+- `placed_glyphs_move_with_whole_pixels` (`crates/flui-painting/tests/parley_oracle.rs:685`),
+  `a_surface_side_is_snapped_to_whole_device_pixels` and
   `a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside`
   (`crates/flui-engine/src/record/state_stack.rs`) keep passing unchanged.
 
-The scroll change:
+The later changes:
 
-- `harness_a_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row, *new*): both
-  viewports, a position at the content's end, and an offset type of the harness whose
-  `pixels()` does not snap.
-- `harness_a_ratio_change_lays_out_the_nodes_that_read_it` (harness row, *new*): a read in layout, in
-  dry layout and in an intrinsic, each followed by a change of ratio.
-- `scrolled_rows_keep_their_device_heights`, as "Targets" has it.
-
-The `Carried` change adds the rows of `a_grid_follows_the_rest_frame` and of
-`a_moving_link_adds_a_pixel_to_every_footprint_below_it` for a moving scale and rotation, and
-`a_scale_that_ends_on_the_identity_moves_no_edge` (facade readback, *new*). The border change:
-an authored `Border` has no `paint`, by the compiler, and
-`a_border_with_unequal_sides_paints_whole_bands` (IR, *new*). The §8 change: its row of
-"Targets", and `harness_a_boundary_three_levels_down_reads_the_edge_of_its_slot` (harness row, *new*).
+- Scroll: `harness_a_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` (harness row,
+  *new*: both viewports, a position at the content's end, content that grew at the old end,
+  and an offset type of the harness whose `pixels()` does not snap) and
+  `harness_a_ratio_change_lays_out_the_nodes_that_read_it` (harness row, *new*: a read in
+  layout, in dry layout and in an intrinsic, each followed by a change of ratio).
+- `Carried`: the rows of `a_grid_follows_the_rest_frame` and of
+  `a_moving_link_adds_a_pixel_to_every_footprint_below_it` for a moving scale and rotation,
+  and `a_scale_that_ends_on_the_identity_moves_no_edge` (facade readback in
+  `composited_layer_update_readback`, *new*).
+- Widths: an authored `Border` has no `paint`, by the compiler, and
+  `a_border_with_unequal_sides_paints_whole_bands` (batcher, *new*).
+- §8: `harness_a_boundary_three_levels_down_reads_the_edge_of_its_slot` (harness row, *new*).
+- Held gestures: `a_dragged_panel_is_moving_while_the_finger_is_down` (scenario, *new*), for
+  the drawer and the back swipe.
 
 ## Pros and cons of the options
 
 ### 1. Stated motion, rest frame, whole-pixel carriage (chosen)
 
-- Good, because all three kinds of frame are sharp and keep sizes, and the damage rule is
-  unchanged but for a one-pixel kernel.
-- Good, because the fraction of a moving chunk's translation is the rest frame's, so its
-  recording replays.
+- Good, because all three kinds of frame are sharp and keep sizes, the damage rule is
+  unchanged but for a one-pixel kernel, and a moving chunk's recording replays.
 - Good, because the statement comes from `Animation::is_animating()`, which the transitions and
   the drag already answer.
-- Bad, because slow motion at a low ratio advances in visible steps.
-- Bad, because the end of a translation off the identity can move an edge by one device pixel.
-- Bad, because motion inside a chunk (a child painted at an offset) and layout-driven motion
-  are not scopes and are not seen.
-- Bad, because an author who animates by rebuilding has to know `Transform::motion`.
+- Bad, for the steps, the pixel at an end and the motion it does not see, as "Consequences"
+  has them, and because an author who animates by rebuilding has to know `Transform::motion`.
 
 ### 2. Stated motion, fractional offset drawn directly
 
@@ -779,8 +964,9 @@ The option closest to the chosen one, and ADR-0098 §6's wording.
 
 - Good, because motion is continuous at any speed.
 - Bad, because abutting fills under the scope blend with what is behind them on every frame of
-  the motion: the blend measured above, which Flutter records at rest as
-  [flutter#166822](https://github.com/flutter/flutter/issues/166822).
+  the motion: the blend measured above. Flutter records a gap between two decorated slivers
+  while they scroll ([flutter#166822](https://github.com/flutter/flutter/issues/166822)),
+  where antialiasing of the shared edge is the suspected cause.
 - Bad, because a hard clip inside the scope cannot be a scissor at a fractional offset, and
   glyphs need a sampled quad or a vertical subpixel bin: three new raster paths.
 - Bad, because the fraction changes each frame and every chunk under the scope is recorded
@@ -795,7 +981,7 @@ it ahead of the animation.
 - Bad, because each moving scope costs a target the size of its content and a pass, on every
   frame the content changes, against the target of no pass added.
 - Bad, because the texture is rastered at one position and scale: Chromium records blurred
-  content under a fractional static translation such as `translate(-50%, -50%)` of an odd size
+  content in a layer drawn at a fractional translation
   ([change 2175553002, bug 521364](https://codereview.chromium.org/2175553002)), and content
   that settles has to be rastered again at its rest position, a step option 1 has too.
 - Neutral, because the last row of "What each change builds" takes the part of it that is free.
@@ -830,7 +1016,7 @@ it ahead of the animation.
 
 - Good, because one channel tells a reader to read again, and a reader of the value is already
   on it: the render object needs one subscription and one ticket for the pair.
-- Good, because every combinator in the repository relays that channel today, so three sources
+- Good, because every combinator in the repository relays that channel today, so two sources
   change and no relay is added: no allocation, no third channel on each proxy.
 - Good, because a view that rebuilds per tick listens to a `Listenable` (`AnimatedBuilder`,
   the route's relay at `crates/flui-widgets/src/navigator/modal_route.rs:253-260`) and gets the
@@ -839,6 +1025,8 @@ it ahead of the animation.
   contract test's table holds the sources of the repository only.
 - Bad, because a value listener is called for a change it may not read, at most twice a run,
   and the tests that count notifications across a start or a `stop()` move by one.
+- Bad, because disposal is outside it: a disposed source is silent (ADR-0177), and a reader
+  that outlives its source keeps its last sample (§2).
 
 ### 8. A channel of its own on `Animation`
 
@@ -856,20 +1044,25 @@ it ahead of the animation.
 - Bad, because a view that rebuilds per tick listens to one `Listenable`: each author who states
   `Transform::motion` would have to merge a second one or leave the statement stale, which is
   the defect moved from the framework to its users.
+- Bad, because the channel that exists, the status, cannot stand in for it: a status names a
+  direction (ADR-0193), a write by `set_value` leaves a directional status with no run
+  (`controller.rs:1313-1331`), and a run that starts in the status the last one left commits
+  an equal status, which is silent (`:1220-1229`).
 
 ### 9. `Moving` for as long as the source is attached
 
-`TransformTree::UpdateSnapping` skips a node whose `to_screen_is_potentially_animated` is set
-(`cc/trees/property_tree.cc`), a flag the animation system holds for as long as an animation is
-attached.
+`TransformTree::UpdateSnapping` snaps the screen translation of a node that asks for it and
+whose transform to the screen is a scale or a translation, and skips one whose
+`to_screen_is_potentially_animated` is set (`cc/trees/property_tree.cc`), a flag the animation
+system holds for as long as an animation is attached. Chromium then draws that node from a
+texture at its fractional offset; in this engine the flag would select §3's `Moving`.
 
 - Good, because no flip has to be delivered: nothing can be stale.
 - Good, because the end of a run moves no edge.
 - Bad, because a settled scale under a transition (a pressed card at 0.97, a chip at 1.1) is
-  never snapped: Chromium composites such content from a texture, and this engine would draw it
-  blurred for as long as the widget is mounted.
-- Bad, because a settled translation keeps its whole-pixel carriage for good, so an edge it
-  shares with content outside the scope can stand a pixel open or overlapped (option 6's
+  never snapped: this engine would draw it blurred for as long as the widget is mounted.
+- Bad, because a settled translation would keep §3's whole-pixel carriage for good, so an edge
+  it shares with content outside the scope can stand a pixel open or overlapped (option 6's
   defect, for every sheet and drawer at rest).
 
 ## More information
@@ -878,7 +1071,8 @@ What the other engines do, with what this record takes:
 
 - **WebRender** snaps a primitive through a snapping transform that takes an animated property
   binding as the identity (`calculate_snapping_transform`, `spatial_tree.rs:1224-1265`; the
-  assumption and its open question at `:1253-1255`), which is §3's rest frame.
+  assumption and its open question at `:1253-1255`), which is §3's rest frame. §5 and §6 weigh
+  its border and scroll snapping.
 - **Chromium** rounds the screen translation of a node unless the node or an ancestor may
   animate (`TransformTree::UpdateSnapping`, `cc/trees/property_tree.cc`): a statement from the
   animation system, weighed as option 9.
@@ -887,15 +1081,20 @@ What the other engines do, with what this record takes:
   and snaps a cached layer's translation to whole pixels (`RasterCacheUtil::GetIntegralTransCTM`,
   `flow/raster_cache_util.h`). Its uneven borders at fractional ratios are
   [flutter#151065](https://github.com/flutter/flutter/issues/151065) and
-  [#90926](https://github.com/flutter/flutter/issues/90926), which §5 answers.
+  [#90926](https://github.com/flutter/flutter/issues/90926). The first proposes layout in
+  physical pixels, which ADR-0098 declines; §5 makes the width whole and leaves the rest of
+  layout logical.
 - **GPUI** turned off rounding in its layout engine because it broke pixel-exact images at a
   ratio that is not a power of two (`zed-industries/zed@f738fbd4f8754ae83c720a5b3cb81e8dc3315ee5`,
-  [zed#31836](https://git.secluded.site/zed/commit/f738fbd4f8754ae83c720a5b3cb81e8dc3315ee5)):
-  layout stays unrounded here and the engine snaps after composing.
+  [zed#31836](https://git.secluded.site/zed/commit/f738fbd4f8754ae83c720a5b3cb81e8dc3315ee5)).
+  Positions and sizes stay unrounded in layout here too; layout reads two things on the device
+  grid, a width (§5) and a viewport's scroll offset (§6). ADR-0098 §6's "Firefox and GPUI do
+  the same", about widths, is not a premise of this record.
 
 Revisit the whole-pixel carriage when the last row of "What each change builds" is measured, or
-when an application reports stepped motion at a ratio of 1 that a texture cannot take.
-Revisit the rest frame of a moving matrix when `Animation` exposes the value a run will rest
-at. Revisit `TIE_REACH` if a host reports a ratio whose device coordinates fall within 1/512
-below a half by arithmetic and not by rounding error. Revisit option 8 if a value listener is
-measured doing work on the notifications option 7 adds.
+when the owed run or an application reports stepped motion at a ratio of 1 that a texture
+cannot take. Revisit the rest frame of a moving matrix when `Animation` exposes the value a run
+will rest at. Revisit `TIE_REACH` if a host reports a ratio whose device coordinates fall
+within 1/512 below a half by arithmetic and not by rounding error. Revisit option 8 if a value
+listener is measured doing work on the notifications option 7 adds. Revisit silent disposal if
+a framework owner is found that disposes a source under a reader it leaves mounted.
