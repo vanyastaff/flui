@@ -1505,8 +1505,9 @@ bounded by the width. `harness_overflow_bar_intrinsic_heights_decide_by_intrinsi
 the case where the two part (a line of words that breaks narrower than its maximum intrinsic
 width: layout 20, intrinsics 40). The spread alignments' gaps are qualified rather than clamped:
 a clamp of the free width at zero changed no row past the tolerance. A baseline-aligned parent
-above a bar that is a relayout boundary keeps the old baseline when the bar's moves at an
-unchanged size, a pipeline gap recorded in `docs/gaps.md` ("A baseline that moves below a
+above a bar that is a relayout boundary lays out again when the bar's baseline moves at an
+unchanged size, since the parent's read is a layout dependency (ADR-0427,
+`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
 relayout boundary leaves its reader where it was").
 
 cargo-gamma was not available, so mutations were applied by hand, one at a time, and the rows
@@ -1896,10 +1897,9 @@ in, since the pipeline lays out every degraded node above a recovered relayout r
 A pass whose probe fails commits the last alternative while the walk keeps the object needing
 layout, so hit testing and semantics reach the last alternative before paint does
 ([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
-Under tight constraints the object is a relayout boundary of one size whatever it shows, so a
-new choice that moves the baseline does not reach a baseline-aligned parent: the
-[gaps](../../../gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)
-entry for that names it beside `RenderOverflowBar`.
+Under tight constraints the object is a relayout boundary of one size whatever it shows; a new
+choice that moves the baseline still lays out a baseline-aligned parent that read it, since the
+read is a layout dependency (ADR-0427).
 
 The pipeline accepts a mounted child that a layout skips, so no frozen crate changed. A dirty
 child marks its parent, which skips it again, and keeps its flag; `flush_layout` drops a queued

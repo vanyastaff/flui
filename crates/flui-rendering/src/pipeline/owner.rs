@@ -4,6 +4,7 @@
 //! phase-specific impls. Calling `run_paint` on `<Idle>` is a compile error:
 //! `tests/compile_fail/paint_from_idle.rs` pins the diagnostic.
 
+mod baseline_reads;
 mod subtree_arena;
 
 mod actions;
@@ -189,6 +190,11 @@ pub struct PipelineOwner {
     /// counters and poison flags per node, owned here (not per-node) so a
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
+
+    /// The baselines parents' layouts read across a relayout boundary, which
+    /// a relayout root's walk compares to mark the reader of a moved line
+    /// (ADR-0427 §2). See [`baseline_reads::BaselineReads`].
+    baseline_reads: baseline_reads::BaselineReads,
 
     /// Child-list buffers every layout walk checks out per node and gives
     /// back, so a settled frame lays out without allocating them.

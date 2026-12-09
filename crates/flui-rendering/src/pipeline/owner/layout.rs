@@ -674,6 +674,7 @@ impl PipelineOwner {
         let pending_retain_bands = arena.take_pending_retain_bands();
         let layout_failures = arena.take_layout_failures();
         let layout_successes = arena.take_layout_successes();
+        let baseline_reads = arena.take_baseline_reads();
         let laid_out = arena.take_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
@@ -699,6 +700,10 @@ impl PipelineOwner {
         // on the element side.  The render side never disposes a child
         // itself, which is what avoids an ABA double-remove.
         self.pending_retain_bands.extend(pending_retain_bands);
+
+        // The lines this walk's layouts read across a relayout boundary,
+        // compared after a later walk below them (ADR-0427 §2).
+        self.baseline_reads.record(baseline_reads);
 
         // A node with a failure record that laid out in this walk recovered.
         let recovered = was_failing || !layout_successes.is_empty();
@@ -748,6 +753,15 @@ impl PipelineOwner {
         // wake for a caller outside a flush.
         if recovered && !walk_degraded && matches!(walked, Ok(Ok(_))) {
             *queued |= self.mark_degraded_parent_for_layout(id);
+        }
+
+        // A parent that read a line of this root, or of a forwarding box above
+        // it, is cut off from the root's relayout by the boundary at the root.
+        // A line that moved marks that parent, like a degraded parent above.
+        // A walk that unwound left the root's own frame unfinished, and the
+        // root still needs layout: the walk that lays it out compares again.
+        if walked.is_ok() {
+            *queued |= self.mark_readers_of_moved_lines(id);
         }
 
         // Needs-paint is marked per object that laid out, applied once per
@@ -800,27 +814,80 @@ impl PipelineOwner {
 
     /// Marks the layout of `root`'s parent when the geometry that parent last
     /// committed came from a degraded pass, and returns whether the mark
+    /// queued a new relayout root ([`Self::mark_parent_for_layout`]).
+    fn mark_degraded_parent_for_layout(&mut self, root: RenderId) -> bool {
+        if !self
+            .render_tree
+            .parent(root)
+            .and_then(|parent| self.render_tree.get(parent))
+            .is_some_and(crate::storage::RenderNode::geometry_degraded)
+        {
+            return false;
+        }
+        self.mark_parent_for_layout(root)
+    }
+
+    /// Marks the layout of `root`'s parent, and returns whether the mark
     /// queued a new relayout root.
     ///
     /// The mark is the invalidation walk [`Self::mark_needs_layout`] runs,
     /// without its wake: it clears the layout caches on its path, lifts the
     /// poison of each node it visits, whose input (a child's geometry)
     /// changed, and queues the relayout boundary at or above the parent.
-    fn mark_degraded_parent_for_layout(&mut self, root: RenderId) -> bool {
+    fn mark_parent_for_layout(&mut self, root: RenderId) -> bool {
         let Some(parent) = self.render_tree.parent(root) else {
             return false;
         };
-        if !self
-            .render_tree
-            .get(parent)
-            .is_some_and(crate::storage::RenderNode::geometry_degraded)
-        {
-            return false;
-        }
         self.scheduler
             .commit_needs_layout(&mut self.render_tree, parent, &mut |visited| {
                 self.layout_poison.unpoison(visited);
             })
+    }
+
+    /// Marks the parent of each box on `root`'s forwarding chain whose line a
+    /// parent's layout read and that `root`'s walk moved, and returns whether
+    /// a mark queued a new relayout root.
+    ///
+    /// The chain is `root` and the boxes above it that forward their only
+    /// child's baseline: a parent that asked one of them read through to
+    /// `root`. A box with no recorded read costs one lookup. The current line
+    /// is read as the parent reads it; a read that panics is a refusal, and
+    /// its panic is discarded here, since the reader's own read meets it and
+    /// records it (ADR-0281 §2).
+    fn mark_readers_of_moved_lines(&mut self, root: RenderId) -> bool {
+        use super::baseline_reads::ReadLine;
+        use super::subtree_arena::distance_to_actual_baseline;
+
+        let mut moved = Vec::new();
+        let mut asked = Some(root);
+        // Each hop climbs one level, so the tree's depth bounds the climb.
+        while let Some(id) = asked {
+            if self.baseline_reads.is_recorded(id) {
+                let lease = self.render_tree.lease();
+                let line_now = |baseline| {
+                    flui_foundation::panic::catch(|| {
+                        ReadLine::of(&distance_to_actual_baseline(&lease, id, baseline).line)
+                    })
+                    .unwrap_or(ReadLine::Refused)
+                };
+                if self.baseline_reads.take_if_moved(id, line_now) {
+                    moved.push(id);
+                }
+            }
+            asked = self.render_tree.parent(id).filter(|&parent| {
+                self.render_tree.get(parent).is_some_and(|node| {
+                    node.children() == [id]
+                        && node.as_box().is_some_and(|entry| {
+                            entry.render_object().forwards_baseline_to_only_child()
+                        })
+                })
+            });
+        }
+        let mut queued = false;
+        for id in moved {
+            queued |= self.mark_parent_for_layout(id);
+        }
+        queued
     }
 }
 

@@ -105,7 +105,13 @@ row `nonfinite_reading_order_is_refused_before_publication` pin these contracts.
 The driver adds each forwarded child's vertical layout offset and bounds the
 walk by its arena's node count. A wrapper need not mirror child baselines or
 truncate valid nesting at a fixed depth. Paint effects do not alter layout
-baselines. [ADR-0234](../../docs/adr/ADR-0234-layout-baseline-composition.md)
+baselines. A layout's read that crosses a relayout boundary records, in the
+owner's `BaselineReads`, the box asked and the line it answered. After a
+relayout root's walk the pipeline reads the line again for each recorded box on
+the root's forwarding chain and marks the parent of each box whose line moved,
+so the boundary stops a mark only from readers whose line held
+(`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
+[ADR-0427](../../docs/adr/ADR-0427-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
 records the contract and its distinction from multi-child baseline selection.
 The objects harness rows
 `harness_single_child_layouts_preserve_live_and_dry_baselines` and

@@ -332,8 +332,9 @@ Flutter's `_RenderOverflowBar`, on purpose:
   dry baseline takes, in a column, the first child from the top that has one, which differs
   when a baseline lies outside its child's box, and, in a row, offsets a child shorter than an
   earlier one by the whole difference instead of the half its layout centres it by. A bar that
-  is a relayout boundary and moves its baseline at an unchanged size does not reach a parent
-  that read the old one ([gaps](../../docs/gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)).
+  is a relayout boundary and moves its baseline at an unchanged size lays out the parent that
+  read the old one, since that read is a layout dependency
+  ([ADR-0427](../../docs/adr/ADR-0427-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)).
 
 The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
 tolerance, the clamp and a single child
@@ -437,7 +438,7 @@ Wrap selects the highest positioned child baseline, sharing
 `visit_offsets` between committed positioning and dry-baseline queries;
 Theater considers only onstage children and clears its recorded lines when
 none remain. LayoutBuilder's live forwarding does not enable speculative dry
-layout. [ADR-0234](../../docs/adr/ADR-0234-layout-baseline-composition.md) records
+layout. [ADR-0427](../../docs/adr/ADR-0427-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md) records
 the shared contract and FLUI's explicit authored-line policy for Baseline.
 `harness_wrap_reports_its_highest_positioned_baseline`,
 `harness_theater_baselines_follow_only_onstage_children` and

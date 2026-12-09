@@ -1,0 +1,192 @@
+//! A parent that reads a child's baseline in its layout depends on that baseline as it depends
+//! on the child's size: a child that moves its baseline at an unchanged size lays its reader out
+//! again, a relayout boundary between them included (ADR-0427).
+
+use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::{Leaf, RenderId, Single};
+use flui_objects::RenderConstrainedBox;
+use flui_rendering::{
+    constraints::BoxConstraints,
+    context::{BoxHitTestContext, BoxLayoutContext},
+    parent_data::BoxParentData,
+    storage::RenderNode,
+    testing::{FrameRun, Probe, RenderTester, box_node},
+    traits::{RenderBox, TextBaseline},
+};
+
+/// The side of the child and of the box that holds it.
+const SIDE: f64 = 40.0;
+
+/// Where the aligner puts its child's alphabetic baseline, from its own top.
+const LINE: f64 = 50.0;
+
+/// A box of `SIDE` that places its only child, laid out tight at `SIDE`, so that the child's
+/// alphabetic baseline lies at `LINE`.
+#[derive(Debug)]
+struct BaselineAligner;
+
+impl flui_foundation::inspect::Inspect for BaselineAligner {
+    fn kind(&self) -> &'static str {
+        "BaselineAligner"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for BaselineAligner {
+    type Arity = Single;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        ctx.layout_child(0, BoxConstraints::tight(Size::new(SIDE, SIDE)))?;
+        let baseline = ctx
+            .child_distance_to_actual_baseline(0, TextBaseline::Alphabetic)?
+            .unwrap_or(SIDE);
+        ctx.position_child(0, Offset::new(0.0, LINE - baseline));
+        Ok(ctx.constraints().constrain(Size::new(SIDE, LINE + SIDE)))
+    }
+
+    fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
+        false
+    }
+}
+
+/// A leaf that fills its constraints and reports its alphabetic baseline at `baseline`.
+#[derive(Debug)]
+struct MovableBaseline {
+    baseline: f64,
+}
+
+impl flui_foundation::inspect::Inspect for MovableBaseline {
+    fn kind(&self) -> &'static str {
+        "MovableBaseline"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl RenderBox for MovableBaseline {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().biggest())
+    }
+
+    fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Leaf, BoxParentData>) -> bool {
+        false
+    }
+
+    fn compute_distance_to_actual_baseline(
+        &self,
+        baseline: TextBaseline,
+    ) -> flui_rendering::RenderResult<Option<f64>> {
+        Ok((baseline == TextBaseline::Alphabetic).then_some(self.baseline))
+    }
+}
+
+fn node(run: &FrameRun, id: RenderId) -> &RenderNode {
+    run.owner()
+        .render_tree()
+        .get(id)
+        .expect("render id must be live")
+}
+
+/// The aligner reads the leaf's baseline directly, and through a tight `RenderConstrainedBox`
+/// that forwards the leaf's baseline as its own. In both trees the leaf is a relayout boundary,
+/// and so is the forwarding box, so a mark of the leaf stops below the aligner unless the read
+/// recorded it. The leaf moves its baseline at the same size: the aligner lays out again and
+/// puts the new baseline on its line.
+pub(crate) fn a_baseline_moved_below_a_relayout_boundary_moves_its_reader() {
+    for forwarded in [false, true] {
+        let leaf = box_node(MovableBaseline { baseline: 30.0 }).label("leaf");
+        let child = if forwarded {
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                SIDE, SIDE,
+            ))))
+            .label("proxy")
+            .child(leaf)
+        } else {
+            leaf
+        };
+        let mut run = RenderTester::mount(box_node(BaselineAligner).label("aligner").child(child))
+            .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+            .run_frame();
+        let (aligner, leaf) = (run.id("aligner"), run.id("leaf"));
+        let placed = run.owner().render_tree().children(aligner)[0];
+        assert!(
+            node(&run, leaf).is_relayout_boundary(),
+            "the leaf is a relayout boundary (forwarded: {forwarded})"
+        );
+        assert!(
+            node(&run, placed).is_relayout_boundary(),
+            "the aligner's child is a relayout boundary (forwarded: {forwarded})"
+        );
+        assert_eq!(
+            node(&run, placed).offset(),
+            Offset::new(0.0, LINE - 30.0),
+            "the first frame puts the baseline on the line (forwarded: {forwarded})"
+        );
+
+        let before = run.owner().counters();
+        run.update::<MovableBaseline>(leaf, |leaf| leaf.baseline = 12.0);
+        run.pump();
+        assert_eq!(
+            node(&run, leaf).offset(),
+            if forwarded {
+                Offset::ZERO
+            } else {
+                Offset::new(0.0, LINE - 12.0)
+            },
+            "the leaf keeps its place in the forwarding box (forwarded: {forwarded})"
+        );
+        assert_eq!(
+            node(&run, placed).offset(),
+            Offset::new(0.0, LINE - 12.0),
+            "the aligner puts the moved baseline on its line (forwarded: {forwarded})"
+        );
+        assert_eq!(
+            run.owner().counters().since(before).nodes_laid_out,
+            2,
+            "the leaf and the aligner laid out, and nothing between them (forwarded: {forwarded})"
+        );
+
+        // The aligner's relayout read the baseline again and recorded what it saw, so a
+        // second move reaches it as the first did.
+        let before = run.owner().counters();
+        run.update::<MovableBaseline>(leaf, |leaf| leaf.baseline = 20.0);
+        run.pump();
+        assert_eq!(
+            node(&run, placed).offset(),
+            Offset::new(0.0, LINE - 20.0),
+            "the aligner read the baseline again after its relayout (forwarded: {forwarded})"
+        );
+        assert_eq!(
+            run.owner().counters().since(before).nodes_laid_out,
+            2,
+            "the second move laid out the leaf and the aligner (forwarded: {forwarded})"
+        );
+
+        // A relayout of the leaf that leaves its line where the aligner read it lays out the
+        // leaf alone.
+        let before = run.owner().counters();
+        run.update::<MovableBaseline>(leaf, |leaf| leaf.baseline = 20.0);
+        run.pump();
+        assert_eq!(
+            node(&run, placed).offset(),
+            Offset::new(0.0, LINE - 20.0),
+            "the line held (forwarded: {forwarded})"
+        );
+        assert_eq!(
+            run.owner().counters().since(before).nodes_laid_out,
+            1,
+            "a line that held leaves the aligner alone (forwarded: {forwarded})"
+        );
+    }
+}

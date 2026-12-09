@@ -146,7 +146,7 @@ impl PipelineOwner {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
         let lease = self.render_tree.lease();
-        super::subtree_arena::distance_to_actual_baseline(&lease, id, baseline)
+        super::subtree_arena::distance_to_actual_baseline(&lease, id, baseline).line
     }
 
     /// Run `query` over the subtree at `id` on a lease of the tree. A walk that memoizes

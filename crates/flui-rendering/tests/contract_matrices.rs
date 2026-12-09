@@ -181,6 +181,7 @@ fn layout_protocol_matrix() {
         ("intrinsics_cache::a_reassemble_forgets_a_memoized_intrinsic", crate::intrinsics_cache::a_reassemble_forgets_a_memoized_intrinsic),
         ("intrinsics_cache::a_panicking_reassemble_hook_leaves_every_node_reassembled", crate::intrinsics_cache::a_panicking_reassemble_hook_leaves_every_node_reassembled),
         ("intrinsics_cache::a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics", crate::intrinsics_cache::a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_panics),
+        ("baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader", crate::baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader),
         ("render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions", crate::render_viewport::viewport_lays_out_forward_slivers_and_applies_content_dimensions),
         ("render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix", crate::render_viewport::viewport_positions_first_sliver_for_axis_and_growth_matrix),
         ("render_viewport::a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout", crate::render_viewport::a_position_seeded_past_content_that_fits_is_clamped_by_its_first_layout),

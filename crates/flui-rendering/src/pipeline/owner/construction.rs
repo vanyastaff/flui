@@ -56,6 +56,7 @@ impl PipelineOwner {
             notifier,
             scheduler,
             layout_poison: super::poison::LayoutPoison::default(),
+            baseline_reads: super::baseline_reads::BaselineReads::default(),
             layout_buffers: super::subtree_arena::LayoutBuffers::default(),
             root_constraints: None,
             semantics_root_vacated: false,
