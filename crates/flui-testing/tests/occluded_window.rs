@@ -99,24 +99,20 @@ struct Content {
 }
 
 struct ContentState {
-    number: SharedSignal<u32>,
+    number: Signal<u32>,
 }
 
 impl StatefulView for Content {
     type State = ContentState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ContentState {
-            number: self.number.clone(),
+            number: self.number.bind(ctx),
         }
     }
 }
 
 impl ViewState<Content> for ContentState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.number.bind(ctx);
-    }
-
     fn build(&self, view: &Content, ctx: &dyn BuildContext) -> impl IntoView {
         PaintedNumber {
             number: self.number.get(ctx),
@@ -436,24 +432,20 @@ struct SizedNumber {
 }
 
 struct SizedNumberState {
-    number: SharedSignal<u32>,
+    number: Signal<u32>,
 }
 
 impl StatefulView for SizedNumber {
     type State = SizedNumberState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         SizedNumberState {
-            number: self.number.clone(),
+            number: self.number.bind(ctx),
         }
     }
 }
 
 impl ViewState<SizedNumber> for SizedNumberState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.number.bind(ctx);
-    }
-
     fn build(&self, _view: &SizedNumber, ctx: &dyn BuildContext) -> impl IntoView {
         let number = self.number.get(ctx);
         flui_widgets::Text::new(number.to_string()).style(

@@ -3,14 +3,15 @@
 //! A test builds its views around a model it also drives from outside:
 //! the test sets an input, pumps, and asserts what the view rebuilt from. The
 //! model is a `Signal` (ADR-0074); a signal belongs to an element's graph, so
-//! the reading view creates it in `init_state` and the test reaches it through
+//! the reading view's `create_state` creates it with [`SharedSignal::bind`],
+//! the state is born holding the `Signal`, and the test reaches it through
 //! the writer source the view took there.
 //!
 //! ```rust,ignore
 //! let shown = SharedSignal::new(true);
-//! // in the view's state:
-//! //   init_state(&mut self, ctx)  { self.shown.bind(ctx); }
-//! //   build(&self, _, ctx)        { if self.shown.get(ctx) { .. } }
+//! // in the view and its state:
+//! //   create_state(&self, ctx)  { ShownState { shown: self.shown.bind(ctx) } }
+//! //   build(&self, _, ctx)      { if self.shown.get(ctx) { .. } }
 //! let mut app = lay_out(view(shown.clone()), tight(100.0, 100.0));
 //! shown.set(false);
 //! app.pump();
@@ -19,8 +20,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_view::LifecycleContext;
 use flui_view::prelude::*;
-use flui_view::{BuildContext, EventContext, LifecycleContext, SignalError};
 
 struct Bound<T: 'static> {
     signal: Signal<T>,
@@ -66,41 +67,18 @@ impl<T: Clone + 'static> SharedSignal<T> {
         }
     }
 
-    /// Create the signal in the calling element's graph. Call from
-    /// `init_state`; a later `bind` (a remount) replaces the signal and seeds
+    /// Create the signal in the calling element's graph and hand it to the
+    /// state. Call from `create_state`, so the state is born holding it; a
+    /// later `bind` (a remount) replaces the signal the test writes and seeds
     /// it with the value last set before the first bind.
-    pub fn bind(&self, ctx: &dyn LifecycleContext) {
+    #[must_use = "the state holds the signal it reads"]
+    pub fn bind(&self, ctx: &dyn LifecycleContext) -> Signal<T> {
         let signal = ctx.signal(self.shared.initial.borrow().clone());
         *self.shared.bound.borrow_mut() = Some(Bound {
             signal,
             writer: ctx.writer_source(),
         });
-    }
-
-    /// The signal, for a view that passes it to its children.
-    ///
-    /// # Panics
-    ///
-    /// Before a view has bound it.
-    #[must_use]
-    pub fn signal(&self) -> Signal<T> {
-        self.shared
-            .bound
-            .borrow()
-            .as_ref()
-            .expect("the reading view bound the signal in init_state")
-            .signal
-    }
-
-    /// Read in `build`: the element depends on the value.
-    pub fn with<R>(&self, ctx: &dyn BuildContext, f: impl FnMut(&T) -> R) -> R {
-        self.signal().with(ctx, f)
-    }
-
-    /// The value, read in `build`.
-    #[must_use]
-    pub fn get(&self, ctx: &dyn BuildContext) -> T {
-        self.with(ctx, T::clone)
+        signal
     }
 
     /// Read outside any frame, without depending on the value.
@@ -162,38 +140,5 @@ impl<T: Clone + 'static> SharedSignal<T> {
             *initial = value;
         }
         changed
-    }
-
-    /// Change the value from an event callback that holds the caller's `ctx`.
-    ///
-    /// # Errors
-    ///
-    /// The signal's error when it cannot be written.
-    ///
-    /// # Panics
-    ///
-    /// Before a view has bound it.
-    pub fn update_in<R>(
-        &self,
-        ctx: &mut EventContext<'_>,
-        f: impl FnMut(&mut T) -> R,
-    ) -> Result<R, SignalError> {
-        self.signal().update(ctx, f)
-    }
-
-    /// [`update_in`](Self::update_in) with a new value.
-    ///
-    /// # Errors
-    ///
-    /// The signal's error when it cannot be written.
-    ///
-    /// # Panics
-    ///
-    /// Before a view has bound it.
-    pub fn set_in(&self, ctx: &mut EventContext<'_>, value: T) -> Result<(), SignalError> {
-        let mut value = Some(value);
-        self.update_in(ctx, |current| {
-            *current = value.take().expect("BUG: the closure runs once");
-        })
     }
 }

@@ -29,9 +29,9 @@ use flui_widgets::{
     Actions, Alternative, CallbackAction, ColoredBox, Column, CompanionGap, CompanionLink,
     CompanionRegistration, CompanionSpec, ControlPlacement, ControlSpec, Directionality,
     DismissDirection, Dismissible, Expanded, GestureAlternatives, GestureAlternativesError,
-    GestureCommand, Intent, MenuRequest, MenuSpec, PageController, PageIntent, PageView, RawButton,
-    Row, Semantics, SingleActivator, SizedBox, SwipeAction, SwipeActions, SwipeAlternative,
-    SwipeEdge, Text, ViewportFraction,
+    GestureCommand, Intent, MenuPresenter, MenuRequest, MenuSpec, PageController, PageIntent,
+    PageView, RawButton, Row, Semantics, SingleActivator, SizedBox, SwipeAction, SwipeActions,
+    SwipeAlternative, SwipeEdge, Text, ViewportFraction,
 };
 
 use crate::common::{lay_out, tight};
@@ -72,35 +72,31 @@ struct Inbox {
 }
 
 struct InboxState {
-    mailbox: SharedSignal<Mailbox>,
-    menu: SharedSignal<Option<MenuRequest>>,
+    mailbox: Signal<Mailbox>,
+    menu: Signal<Option<MenuRequest>>,
 }
 
 impl StatefulView for Inbox {
     type State = InboxState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         InboxState {
-            mailbox: self.mailbox.clone(),
-            menu: self.menu.clone(),
+            mailbox: self.mailbox.bind(ctx),
+            menu: self.menu.bind(ctx),
         }
     }
 }
 
 impl ViewState<Inbox> for InboxState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.mailbox.bind(ctx);
-        self.menu.bind(ctx);
-    }
-
     fn build(&self, view: &Inbox, ctx: &dyn BuildContext) -> impl IntoView {
-        let mut children: Vec<BoxedView> = view
+        let presenter = present_into(self.menu);
+        let mut children: Vec<BoxedView> = self
             .mailbox
             .with(ctx, |mailbox| mailbox.inbox.clone())
             .into_iter()
             .map(|name| {
                 Dismissible::new(
-                    row_alternatives(view.rows, name, &view.menu),
+                    row_alternatives(view.rows, name, &presenter),
                     SizedBox::new(300.0, 50.0)
                         .child(ColoredBox::new(Color::rgb(10, 20, 30)).child(Text::new(name))),
                 )
@@ -108,10 +104,10 @@ impl ViewState<Inbox> for InboxState {
                 .boxed()
             })
             .collect();
-        if let Some(request) = view.menu.get(ctx) {
-            children.extend(menu_buttons(&request, &view.menu));
+        if let Some(request) = self.menu.get(ctx) {
+            children.extend(menu_buttons(&request, self.menu));
         }
-        mailbox_actions(&view.mailbox, Column::new(children).boxed())
+        mailbox_actions(self.mailbox, Column::new(children).boxed())
     }
 }
 
@@ -129,10 +125,24 @@ impl std::fmt::Debug for InboxState {
     }
 }
 
+/// What a row's menu does when it opens: in a mounted inbox, it fills the
+/// inbox's menu slot.
+fn present_into(menu: Signal<Option<MenuRequest>>) -> MenuPresenter {
+    Rc::new(move |ctx, request| {
+        menu.set(ctx, Some(request))
+            .expect("the inbox menu slot is alive while its row is mounted");
+    })
+}
+
+/// The presenter of a row built only to read its commands, never mounted.
+fn unmounted_presenter() -> MenuPresenter {
+    Rc::new(|_ctx, _request| {})
+}
+
 fn row_alternatives(
     rows: Rows,
     name: &'static str,
-    menu: &SharedSignal<Option<MenuRequest>>,
+    presenter: &MenuPresenter,
 ) -> GestureAlternatives {
     let delete = GestureCommand::new(format!("Delete {name}"), Delete(name))
         .key(SingleActivator::named(NamedKey::F2));
@@ -142,16 +152,11 @@ fn row_alternatives(
             SizedBox::new(16.0, 16.0).child(Text::new("x")),
         )),
         Rows::Menu => {
-            let menu = menu.clone();
+            let presenter = Rc::clone(presenter);
             Alternative::ContextMenu(
-                MenuSpec::new(delete, move |ctx, request| {
-                    menu.set_in(ctx, Some(request))
-                        .expect("the inbox menu slot is alive while its row is mounted");
-                })
-                .item(GestureCommand::new(
-                    format!("Archive {name}"),
-                    Archive(name),
-                )),
+                MenuSpec::new(delete, move |ctx, request| presenter(ctx, request)).item(
+                    GestureCommand::new(format!("Archive {name}"), Archive(name)),
+                ),
             )
         }
     };
@@ -168,7 +173,7 @@ fn inbox(rows: Rows) -> AlternativesSubject<Mailbox> {
         archived: Vec::new(),
     });
     let menu = SharedSignal::new(None);
-    let alternatives = row_alternatives(rows, "Alice", &menu);
+    let alternatives = row_alternatives(rows, "Alice", &unmounted_presenter());
     let reading = mailbox.clone();
     AlternativesSubject::new(
         Inbox {
@@ -296,38 +301,34 @@ struct SwipeInbox {
 }
 
 struct SwipeInboxState {
-    mailbox: SharedSignal<Mailbox>,
-    menu: SharedSignal<Option<MenuRequest>>,
+    mailbox: Signal<Mailbox>,
+    menu: Signal<Option<MenuRequest>>,
 }
 
 impl StatefulView for SwipeInbox {
     type State = SwipeInboxState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         SwipeInboxState {
-            mailbox: self.mailbox.clone(),
-            menu: self.menu.clone(),
+            mailbox: self.mailbox.bind(ctx),
+            menu: self.menu.bind(ctx),
         }
     }
 }
 
 impl ViewState<SwipeInbox> for SwipeInboxState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.mailbox.bind(ctx);
-        self.menu.bind(ctx);
-    }
-
     fn build(&self, view: &SwipeInbox, ctx: &dyn BuildContext) -> impl IntoView {
-        let mut children: Vec<BoxedView> = view
+        let presenter = present_into(self.menu);
+        let mut children: Vec<BoxedView> = self
             .mailbox
             .with(ctx, |mailbox| mailbox.inbox.clone())
             .into_iter()
-            .map(|name| swipe_row(view.rows, name, &view.menu).boxed())
+            .map(|name| swipe_row(view.rows, name, &presenter).boxed())
             .collect();
-        if let Some(request) = view.menu.get(ctx) {
-            children.extend(menu_buttons(&request, &view.menu));
+        if let Some(request) = self.menu.get(ctx) {
+            children.extend(menu_buttons(&request, self.menu));
         }
-        mailbox_actions(&view.mailbox, Column::new(children).boxed())
+        mailbox_actions(self.mailbox, Column::new(children).boxed())
     }
 }
 
@@ -346,19 +347,19 @@ impl std::fmt::Debug for SwipeInboxState {
 }
 
 /// The buttons a presented menu shows for `request`'s items.
-fn menu_buttons(request: &MenuRequest, menu: &SharedSignal<Option<MenuRequest>>) -> Vec<BoxedView> {
+fn menu_buttons(request: &MenuRequest, menu: Signal<Option<MenuRequest>>) -> Vec<BoxedView> {
     request
         .items()
         .iter()
         .map(|item| {
-            let (item, menu) = (item.clone(), menu.clone());
+            let item = item.clone();
             RawButton::new(
                 Semantics::new()
                     .label(item.label())
                     .child(SizedBox::new(120.0, 30.0)),
             )
             .on_pressed(move |ctx| {
-                menu.set_in(ctx, None)
+                menu.set(ctx, None)
                     .expect("the inbox menu slot is alive while its button is mounted");
                 let _ = item.perform(ctx);
             })
@@ -368,19 +369,18 @@ fn menu_buttons(request: &MenuRequest, menu: &SharedSignal<Option<MenuRequest>>)
 }
 
 /// `child` under the mailbox's Delete and Archive actions.
-fn mailbox_actions(mailbox: &SharedSignal<Mailbox>, child: BoxedView) -> BoxedView {
-    let (delete, archive) = (mailbox.clone(), mailbox.clone());
+fn mailbox_actions(mailbox: Signal<Mailbox>, child: BoxedView) -> BoxedView {
     Actions::new(child)
         .action(CallbackAction::new(move |ctx, intent: &Delete| {
-            delete
-                .update_in(ctx, |mailbox| {
+            mailbox
+                .update(ctx, |mailbox| {
                     mailbox.inbox.retain(|name| *name != intent.0);
                 })
                 .expect("the mailbox is alive while its actions are mounted");
         }))
         .action(CallbackAction::new(move |ctx, intent: &Archive| {
-            archive
-                .update_in(ctx, |mailbox| {
+            mailbox
+                .update(ctx, |mailbox| {
                     mailbox.inbox.retain(|name| *name != intent.0);
                     mailbox.archived.push(intent.0);
                 })
@@ -389,21 +389,11 @@ fn mailbox_actions(mailbox: &SharedSignal<Mailbox>, child: BoxedView) -> BoxedVi
         .boxed()
 }
 
-fn swipe_row(
-    rows: SwipeRows,
-    name: &'static str,
-    menu: &SharedSignal<Option<MenuRequest>>,
-) -> SwipeActions {
+fn swipe_row(rows: SwipeRows, name: &'static str, presenter: &MenuPresenter) -> SwipeActions {
     let alternative = match rows {
         SwipeRows::Controls => SwipeAlternative::VisibleControls(ControlPlacement::Trailing),
         SwipeRows::PlainMenu => SwipeAlternative::ContextMenu,
-        SwipeRows::PresentedMenu => {
-            let menu = menu.clone();
-            SwipeAlternative::PresentedMenu(std::rc::Rc::new(move |ctx, request| {
-                menu.set_in(ctx, Some(request))
-                    .expect("the inbox menu slot is alive while its row is mounted");
-            }))
-        }
+        SwipeRows::PresentedMenu => SwipeAlternative::PresentedMenu(Rc::clone(presenter)),
     };
     SwipeActions::try_new(
         SizedBox::new(300.0, 50.0)
@@ -436,7 +426,9 @@ fn swipe_inbox(rows: SwipeRows) -> AlternativesSubject<Mailbox> {
         archived: Vec::new(),
     });
     let menu = SharedSignal::new(None);
-    let alternatives = swipe_row(rows, "Alice", &menu).alternatives().clone();
+    let alternatives = swipe_row(rows, "Alice", &unmounted_presenter())
+        .alternatives()
+        .clone();
     let reading = mailbox.clone();
     let inbox = SwipeInbox {
         rows,
@@ -1107,28 +1099,18 @@ pub(crate) fn reserved_keys_are_not_bound() {
 
 /// Alice's row alone, with `alternatives`, under the mailbox's actions.
 fn single_row(mailbox: SharedSignal<Mailbox>, alternatives: GestureAlternatives) -> impl View {
-    let delete = mailbox.clone();
     MailboxRoot {
         mailbox,
-        child: Actions::new(
-            Dismissible::new(
-                alternatives,
-                SizedBox::new(300.0, 50.0).child(ColoredBox::new(Color::rgb(10, 20, 30))),
-            )
-            .boxed(),
+        child: Dismissible::new(
+            alternatives,
+            SizedBox::new(300.0, 50.0).child(ColoredBox::new(Color::rgb(10, 20, 30))),
         )
-        .action(CallbackAction::new(move |ctx, intent: &Delete| {
-            delete
-                .update_in(ctx, |mailbox| {
-                    mailbox.inbox.retain(|name| *name != intent.0);
-                })
-                .expect("the mailbox is alive while its actions are mounted");
-        }))
         .boxed(),
     }
 }
 
-/// Rebuilds `child` when `mailbox` changes, so a deleted row goes away.
+/// Shows `child` under the mailbox's Delete action and rebuilds when
+/// `mailbox` changes, so a deleted row goes away.
 #[derive(Clone, StatefulView)]
 struct MailboxRoot {
     mailbox: SharedSignal<Mailbox>,
@@ -1136,29 +1118,34 @@ struct MailboxRoot {
 }
 
 struct MailboxRootState {
-    mailbox: SharedSignal<Mailbox>,
+    mailbox: Signal<Mailbox>,
 }
 
 impl StatefulView for MailboxRoot {
     type State = MailboxRootState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         MailboxRootState {
-            mailbox: self.mailbox.clone(),
+            mailbox: self.mailbox.bind(ctx),
         }
     }
 }
 
 impl ViewState<MailboxRoot> for MailboxRootState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.mailbox.bind(ctx);
-    }
-
     fn build(&self, view: &MailboxRoot, ctx: &dyn BuildContext) -> impl IntoView {
-        if view.mailbox.with(ctx, |mailbox| mailbox.inbox.is_empty()) {
+        if self.mailbox.with(ctx, |mailbox| mailbox.inbox.is_empty()) {
             SizedBox::shrink().boxed()
         } else {
-            view.child.clone()
+            let mailbox = self.mailbox;
+            Actions::new(view.child.clone())
+                .action(CallbackAction::new(move |ctx, intent: &Delete| {
+                    mailbox
+                        .update(ctx, |mailbox| {
+                            mailbox.inbox.retain(|name| *name != intent.0);
+                        })
+                        .expect("the mailbox is alive while its actions are mounted");
+                }))
+                .boxed()
         }
     }
 }

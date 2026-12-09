@@ -469,24 +469,20 @@ struct Shown {
 }
 
 struct ShownState {
-    number: SharedSignal<u32>,
+    number: Signal<u32>,
 }
 
 impl StatefulView for Shown {
     type State = ShownState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ShownState {
-            number: self.number.clone(),
+            number: self.number.bind(ctx),
         }
     }
 }
 
 impl ViewState<Shown> for ShownState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.number.bind(ctx);
-    }
-
     fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(self.number.get(ctx).to_string())
     }
@@ -559,24 +555,20 @@ struct Wrapped {
 }
 
 struct WrappedState {
-    width: SharedSignal<u32>,
+    width: Signal<u32>,
 }
 
 impl StatefulView for Wrapped {
     type State = WrappedState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         WrappedState {
-            width: self.width.clone(),
+            width: self.width.bind(ctx),
         }
     }
 }
 
 impl ViewState<Wrapped> for WrappedState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.width.bind(ctx);
-    }
-
     fn build(&self, _view: &Wrapped, ctx: &dyn BuildContext) -> impl IntoView {
         Center::new().child(
             SizedBox::new(f64::from(self.width.get(ctx)), 200.0).child(Text::new(

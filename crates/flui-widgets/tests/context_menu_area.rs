@@ -1243,26 +1243,22 @@ struct Shown {
 }
 
 struct ShownState {
-    shown: SharedSignal<bool>,
+    shown: Signal<bool>,
 }
 
 impl StatefulView for Shown {
     type State = ShownState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ShownState {
-            shown: self.shown.clone(),
+            shown: self.shown.bind(ctx),
         }
     }
 }
 
 impl ViewState<Shown> for ShownState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.shown.bind(ctx);
-    }
-
     fn build(&self, view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
-        if view.shown.get(ctx) {
+        if self.shown.get(ctx) {
             view.child.clone()
         } else {
             SizedBox::shrink().boxed()

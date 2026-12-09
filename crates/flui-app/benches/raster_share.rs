@@ -531,22 +531,19 @@ mod grid {
     }
 
     struct ChangingState {
-        color: SharedSignal<Color>,
+        color: Signal<Color>,
     }
 
     impl StatefulView for Changing {
         type State = ChangingState;
-        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
             ChangingState {
-                color: self.color.clone(),
+                color: self.color.bind(ctx),
             }
         }
     }
 
     impl ViewState<Changing> for ChangingState {
-        fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-            self.color.bind(ctx);
-        }
         fn build(&self, view: &Changing, ctx: &dyn BuildContext) -> impl IntoView {
             ColoredBox::new(self.color.get(ctx)).child(Center::new().child(view.label.clone()))
         }

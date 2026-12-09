@@ -100,22 +100,19 @@ struct Label {
 }
 
 struct LabelState {
-    text: SharedSignal<String>,
+    text: Signal<String>,
 }
 
 impl StatefulView for Label {
     type State = LabelState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         LabelState {
-            text: self.text.clone(),
+            text: self.text.bind(ctx),
         }
     }
 }
 
 impl ViewState<Label> for LabelState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.text.bind(ctx);
-    }
     fn build(&self, _view: &Label, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(self.text.get(ctx))
     }
@@ -599,16 +596,16 @@ struct RebuiltButtons {
 }
 
 struct RebuiltButtonsState {
-    generation: SharedSignal<u32>,
+    generation: Signal<u32>,
     /// One controller per button, kept across rebuilds.
     controllers: Vec<flui_widgets::WidgetStatesController>,
 }
 
 impl StatefulView for RebuiltButtons {
     type State = RebuiltButtonsState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         RebuiltButtonsState {
-            generation: self.generation.clone(),
+            generation: self.generation.bind(ctx),
             controllers: (0..REBUILT_BUTTONS)
                 .map(|_| flui_widgets::WidgetStatesController::default())
                 .collect(),
@@ -617,9 +614,6 @@ impl StatefulView for RebuiltButtons {
 }
 
 impl ViewState<RebuiltButtons> for RebuiltButtonsState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.generation.bind(ctx);
-    }
     fn build(&self, _view: &RebuiltButtons, ctx: &dyn BuildContext) -> impl IntoView {
         let _generation = self.generation.get(ctx);
         let rows: Vec<_> = self
@@ -741,22 +735,19 @@ struct FilteredRows {
 }
 
 struct FilteredRowsState {
-    edited: SharedSignal<bool>,
+    edited: Signal<bool>,
 }
 
 impl StatefulView for FilteredRows {
     type State = FilteredRowsState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         FilteredRowsState {
-            edited: self.edited.clone(),
+            edited: self.edited.bind(ctx),
         }
     }
 }
 
 impl ViewState<FilteredRows> for FilteredRowsState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.edited.bind(ctx);
-    }
     fn build(&self, view: &FilteredRows, ctx: &dyn BuildContext) -> impl IntoView {
         let edited = self.edited.get(ctx);
         let mut ids: Vec<u32> = (0..FILTER_ROWS).collect();
@@ -948,22 +939,19 @@ struct Caret {
 }
 
 struct CaretState {
-    shown: SharedSignal<bool>,
+    shown: Signal<bool>,
 }
 
 impl StatefulView for Caret {
     type State = CaretState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         CaretState {
-            shown: self.shown.clone(),
+            shown: self.shown.bind(ctx),
         }
     }
 }
 
 impl ViewState<Caret> for CaretState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.shown.bind(ctx);
-    }
     fn build(&self, _view: &Caret, ctx: &dyn BuildContext) -> impl IntoView {
         let color = if self.shown.get(ctx) {
             Color::rgb(0, 0, 0)
@@ -1577,22 +1565,19 @@ struct Fade {
 }
 
 struct FadeState {
-    shown: SharedSignal<bool>,
+    shown: Signal<bool>,
 }
 
 impl StatefulView for Fade {
     type State = FadeState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         FadeState {
-            shown: self.shown.clone(),
+            shown: self.shown.bind(ctx),
         }
     }
 }
 
 impl ViewState<Fade> for FadeState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.shown.bind(ctx);
-    }
     fn build(&self, _view: &Fade, ctx: &dyn BuildContext) -> impl IntoView {
         let opacity = if self.shown.get(ctx) { 1.0 } else { 0.0 };
         flui_widgets::AnimatedOpacity::new(opacity).child(
@@ -1875,22 +1860,19 @@ struct LoadingSlot {
 }
 
 struct LoadingSlotState {
-    loading: SharedSignal<bool>,
+    loading: Signal<bool>,
 }
 
 impl StatefulView for LoadingSlot {
     type State = LoadingSlotState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         LoadingSlotState {
-            loading: self.loading.clone(),
+            loading: self.loading.bind(ctx),
         }
     }
 }
 
 impl ViewState<LoadingSlot> for LoadingSlotState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.loading.bind(ctx);
-    }
     fn build(&self, _view: &LoadingSlot, ctx: &dyn BuildContext) -> impl IntoView {
         if self.loading.get(ctx) {
             Spinner.boxed()
@@ -2255,22 +2237,19 @@ struct ShadedRow {
 }
 
 struct ShadedRowState {
-    shaded: SharedSignal<bool>,
+    shaded: Signal<bool>,
 }
 
 impl StatefulView for ShadedRow {
     type State = ShadedRowState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ShadedRowState {
-            shaded: self.shaded.clone(),
+            shaded: self.shaded.bind(ctx),
         }
     }
 }
 
 impl ViewState<ShadedRow> for ShadedRowState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.shaded.bind(ctx);
-    }
     fn build(&self, _view: &ShadedRow, ctx: &dyn BuildContext) -> impl IntoView {
         let shade = if self.shaded.get(ctx) {
             HOVERED

@@ -50,20 +50,23 @@ struct Square {
     side: SharedSignal<f64>,
 }
 
-struct SquareState;
+struct SquareState {
+    side: Signal<f64>,
+}
 
 impl StatefulView for Square {
     type State = SquareState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        self.side.bind(ctx);
-        SquareState
+        SquareState {
+            side: self.side.bind(ctx),
+        }
     }
 }
 
 impl ViewState<Square> for SquareState {
-    fn build(&self, view: &Square, ctx: &dyn BuildContext) -> impl IntoView {
-        let side = view.side.get(ctx);
+    fn build(&self, _view: &Square, ctx: &dyn BuildContext) -> impl IntoView {
+        let side = self.side.get(ctx);
         SizedBox::new(side, side)
     }
 }
@@ -253,29 +256,30 @@ struct Heard {
     heard: Option<SharedSignal<u32>>,
 }
 
-struct HeardState;
+struct HeardState {
+    heard: Option<Signal<u32>>,
+}
 
 impl StatefulView for Heard {
     type State = HeardState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        if let Some(heard) = &self.heard {
-            heard.bind(ctx);
+        HeardState {
+            heard: self.heard.as_ref().map(|heard| heard.bind(ctx)),
         }
-        HeardState
     }
 }
 
 impl ViewState<Heard> for HeardState {
     fn build(&self, view: &Heard, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = view.heard.as_ref().map_or(0, |heard| heard.get(ctx));
-        let heard = view.heard.clone();
+        let count = self.heard.map_or(0, |heard| heard.get(ctx));
+        let heard = self.heard;
         at_ten(Column::new((
             GeometryObserver::new(
                 move |ctx, _geometry| {
-                    if let Some(heard) = &heard {
+                    if let Some(heard) = heard {
                         heard
-                            .update_in(ctx, |count| *count += 1)
+                            .update(ctx, |count| *count += 1)
                             .expect("written after the frame");
                     }
                 },
@@ -331,11 +335,10 @@ fn an_observer_callback_that_resizes_its_subtree_settles() {
     let grows = {
         let reports = Rc::clone(&reports);
         let side = side.clone();
-        move |ctx: &mut EventContext<'_>, geometry: ObservedGeometry| {
+        move |_ctx: &mut EventContext<'_>, geometry: ObservedGeometry| {
             reports.borrow_mut().push(geometry);
             if geometry.size.width < 60.0 {
-                side.set_in(ctx, geometry.size.width + 20.0)
-                    .expect("written after the frame");
+                side.set(geometry.size.width + 20.0);
             }
         }
     };
