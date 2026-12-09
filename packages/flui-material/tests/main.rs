@@ -155,6 +155,9 @@ mod tab_bar_view;
 #[path = "tabs.rs"]
 mod tabs;
 
+#[path = "selection_toolbar.rs"]
+mod selection_toolbar;
+
 #[path = "selection_handles.rs"]
 mod selection_handles;
 
@@ -555,6 +558,10 @@ fn text_input_contracts() {
         (
             "selection_handles::a caret shows a material drop pointing up",
             selection_handles::a_caret_shows_a_material_drop_pointing_up,
+        ),
+        (
+            "selection_toolbar::the toolbar is a card in the android menu colours",
+            selection_toolbar::the_toolbar_is_a_card_in_the_android_menu_colours,
         ),
         (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",

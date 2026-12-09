@@ -27,6 +27,7 @@ use crate::page_transitions::dialog_transition;
 use crate::progress_indicator::{CircularProgressIndicator, LoadingIndicator};
 use crate::scaffold_messenger::ScaffoldMessenger;
 use crate::selection_handles::MaterialHandles;
+use crate::selection_toolbar::MaterialSelectionMenu;
 use crate::theme::AnimatedTheme;
 use crate::theme_data::MaterialStyle;
 use crate::theme_data::ThemeData;
@@ -174,7 +175,8 @@ fn resolve_theme(
 ///    [`ThemeMode`] × ambient platform brightness and contrast preference.
 /// 2. [`DefaultSelectionControls`], so the selection areas and text fields
 ///    below show Material's touch handles: drops in the theme's primary
-///    colour, each with its square corner on the end it moves.
+///    colour, each with its square corner on the end it moves, and Material's
+///    toolbar over a touch selection: a card with round ends, 44 px tall.
 /// 3. [`PageTransitions`]: the page transition
 ///    [`ThemeData::page_transitions_theme`] names for the tree's [`PlatformConvention`],
 ///    and the dialog fade for popups, which routes given no transitions of
@@ -426,8 +428,10 @@ impl StatelessView for MaterialApp {
                 routes,
             );
             // Every selection below takes Material's drops, in the primary
-            // colour of the theme this builder publishes.
-            let routes = DefaultSelectionControls::new(routes).handles(MaterialHandles);
+            // colour of the theme this builder publishes, and its toolbar.
+            let routes = DefaultSelectionControls::new(routes)
+                .handles(MaterialHandles)
+                .menu(MaterialSelectionMenu);
             AnimatedTheme::new(resolved, routes).boxed()
         };
 
