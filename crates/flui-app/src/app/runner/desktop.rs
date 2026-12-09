@@ -729,11 +729,21 @@ impl DesktopFrameDriver {
         // The frame: `UiRuntime::pump` at `now` through the window's slot,
         // after the application's rebuild request, a changed display colour
         // profile (HDR switched, a move to another monitor, ADR-0256 §6) and
-        // a turn of the executor (`RasterSlot::pump`).
-        let presented = self.raster.pump(ui_runtime, now, display_color);
-        if !seen {
+        // a turn of the executor (`RasterSlot::pump`). A window that cannot
+        // be seen, as the runtime or its window says now (an observation can
+        // still wait in the owner's queue), is hidden again after its owed
+        // frame, even when the frame unwinds.
+        let mut caught = FirstPanic::new();
+        let presented = caught.contain(|| self.raster.pump(ui_runtime, now, display_color));
+        let window_seen = self
+            .reveal_window
+            .upgrade()
+            .is_none_or(|window| window.state().is_seen());
+        if !seen || !window_seen {
             self.raster.show(false);
         }
+        caught.resume();
+        let presented = presented.expect("BUG: the frame ran when no panic resumed");
 
         // Frame-pacing fallback (ADR-0353). A frame that reached `present()`
         // needs no bound: the present blocked at vsync or the compositor is

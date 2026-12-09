@@ -105,7 +105,7 @@ pub struct AndroidWindow {
     pointer_capture: Arc<CaptureMirror>,
     /// Registers an API 33+ `OnBackInvokedCallback` only while `handles_back`
     /// holds, and routes invoked Back events to the owner thread.
-    system_navigation: Rc<crate::window::back_invoked::android::AndroidSystemNavigation>,
+    system_navigation: Rc<back_invoked::AndroidSystemNavigation>,
 }
 
 impl std::fmt::Debug for AndroidWindow {
@@ -158,11 +158,8 @@ impl AndroidWindow {
                 pointer_grab: flui_platform::CursorGrab::None,
             },
         )));
-        let system_navigation = crate::window::back_invoked::android::AndroidSystemNavigation::new(
-            app.clone(),
-            api,
-            owner_signal.clone(),
-        );
+        let system_navigation =
+            back_invoked::AndroidSystemNavigation::new(app.clone(), api, owner_signal.clone());
         Self {
             id,
             facets: positions.for_window(window),
@@ -504,8 +501,12 @@ impl ActivityWindow for AndroidWindow {
         )
     }
 
+    fn set_activity_attached(&self, attached: bool) {
+        self.system_navigation.set_activity_attached(attached);
+    }
+
     fn deliver_system_back(&self) {
-        self.system_navigation.deliver_pending();
+        self.system_navigation.deliver_pending(&self.delivery);
     }
 }
 
@@ -1210,6 +1211,9 @@ impl flui_platform::SurfaceTarget for AndroidSurface {
         let _first = self.retirement.keep_past_close();
     }
 }
+
+#[path = "android/back_invoked.rs"]
+mod back_invoked;
 
 mod insets {
     //! Capture the system bars, cutout, keyboard and system gesture regions on

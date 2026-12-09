@@ -50,6 +50,7 @@ use crate::owner::web::{
     HostSlots, PointerCustody,
 };
 
+mod history;
 mod root;
 
 use crate::window::keyboard::page::{
@@ -86,7 +87,7 @@ pub struct WebWindow {
     /// value: an image the presentation sends again is not encoded again.
     cursor_image: RefCell<Option<(CursorImage, String)>>,
     /// Single-entry browser history and `popstate` bridge for system Back.
-    system_navigation: Rc<crate::window::web_history::web::WebSystemNavigation>,
+    system_navigation: Rc<history::WebSystemNavigation>,
 }
 
 /// What the layout, focus and visibility observers need to republish the
@@ -570,6 +571,8 @@ impl WebWindow {
 
         let state = Arc::new(Mutex::new(state));
         let initial = sample_state(&canvas, &slots, &state, displays.current_display(), false);
+        let delivery = Rc::new(delivery);
+        let system_navigation = history::WebSystemNavigation::new(&delivery);
         Ok(Self {
             id,
             registration: RefCell::new(Some(Registration::new(&canvas, claim))),
@@ -580,12 +583,12 @@ impl WebWindow {
             root: RefCell::new(Some(root)),
             slots,
             state,
-            delivery: Rc::new(delivery),
+            delivery,
             displays,
             redraw: std::cell::OnceCell::new(),
             snapshot: Arc::new(WindowStateCell::open(initial)),
             cursor_image: RefCell::new(None),
-            system_navigation: crate::window::web_history::web::WebSystemNavigation::new(),
+            system_navigation,
         })
     }
 

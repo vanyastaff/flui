@@ -3,11 +3,11 @@
 //! through its Back handler, and retreats off the sentinel when the app returns
 //! to the root route (`handles_back == false`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_native::WindowOpen;
-use flui_platform::{SystemNavigationState, WindowOptions};
+use flui_platform::{PlatformSystemNavigation, SystemNavigationState, WindowOptions};
 use flui_testing::window_handler::RecordingWindowHandler;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_test::wasm_bindgen_test;
@@ -134,7 +134,30 @@ async fn web_window_single_entry_history_intercepts_back_and_releases_at_root() 
     let running = Running::start();
     settle().await;
 
+    // The handler answers each system Back as the runtime does: with the state
+    // the pop left, sent again even when unchanged.
     let handler = RecordingWindowHandler::new();
+    let nav_slot: Rc<RefCell<Option<Rc<dyn PlatformSystemNavigation>>>> = Rc::default();
+    let backs = Rc::new(Cell::new(0usize));
+    {
+        let nav_slot = Rc::clone(&nav_slot);
+        let counted = Rc::clone(&backs);
+        handler.react_to_back_request(move || {
+            let count = counted.get() + 1;
+            counted.set(count);
+            let nav = nav_slot.borrow().clone().expect("navigation facet");
+            if count == 1 {
+                // Popped from `/note/2` to `/note/1`: still handles Back.
+                nav.set_state(&SystemNavigationState::new(
+                    true,
+                    Some("/note/1".to_owned()),
+                ));
+            } else {
+                // Popped from `/note/1` to `/`: back at root.
+                nav.set_state(&SystemNavigationState::new(false, Some("/".to_owned())));
+            }
+        });
+    }
     let window = {
         let owner = running.owner.borrow();
         match owner
@@ -151,23 +174,7 @@ async fn web_window_single_entry_history_intercepts_back_and_releases_at_root() 
     let system_nav = window
         .system_navigation()
         .expect("WebWindow exposes system_navigation");
-    let backs = Rc::new(Cell::new(0usize));
-    let nav_for_back = Rc::clone(&system_nav);
-    let counted = Rc::clone(&backs);
-    system_nav.set_back_handler(Some(Rc::new(move || {
-        let count = counted.get() + 1;
-        counted.set(count);
-        if count == 1 {
-            // Popped from `/note/2` to `/note/1`: still handles Back.
-            nav_for_back.set_state(&SystemNavigationState::new(
-                true,
-                Some("/note/1".to_owned()),
-            ));
-        } else {
-            // Popped from `/note/1` to `/`: back at root.
-            nav_for_back.set_state(&SystemNavigationState::new(false, Some("/".to_owned())));
-        }
-    })));
+    *nav_slot.borrow_mut() = Some(Rc::clone(&system_nav));
 
     // Initial root `/`: no sentinel pushed (`length` stays 2: `/external` + `/`).
     system_nav.set_state(&SystemNavigationState::new(false, Some("/".to_owned())));

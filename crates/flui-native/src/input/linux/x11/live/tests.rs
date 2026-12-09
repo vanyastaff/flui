@@ -44,6 +44,8 @@ impl WindowHandler for ResetsTheCursor {
     fn closed(&self) {}
 
     fn surface_changed(&self, _change: SurfaceChange) {}
+
+    fn back_requested(&self) {}
 }
 
 impl Drop for ResetsTheCursor {
@@ -283,6 +285,8 @@ impl WindowHandler for KeysHeard {
     fn closed(&self) {}
 
     fn surface_changed(&self, _change: SurfaceChange) {}
+
+    fn back_requested(&self) {}
 }
 
 /// A key an input method forwards reaches its window as the key it made,

@@ -51,7 +51,7 @@ in every snapshot, and option 3 is the tracker read above.
 
 1. **`WindowCapabilities::reports_occlusion`** (a `WindowCapability` with its absence reason) says
    whether a covering by other windows reaches `occluded`. AppKit reports it (`occlusionState`).
-   Win32 reports it from an off-owner covering worker (see 2 below). X11 reports it while no
+   Win32 builds it from the desktop z-order off the owner thread (`Emulated`, see 2 below). X11 reports it while no
    compositing manager owns `_NET_WM_CM_S<n>`, read with the window manager's support and again
    whenever the selection's owner changes (a manager announcing it, and XFixes selection events for
    a manager that takes it, gives it up or goes with its window or client, which announce nothing);
@@ -66,10 +66,13 @@ in every snapshot, and option 3 is the tracker read above.
    in Per-Monitor V2 DPI awareness with out-of-context WinEvent hooks, 16 ms coalescing and a 250 ms
    covered-only fallback timer so an uncovering made with `SetWindowPos(..., SWP_NOACTIVATE)` is
    still observed. It subtracts opaque `DWMWA_EXTENDED_FRAME_BOUNDS` rectangles above each tracked
-   client rect, excludes tool windows, layered/non-opaque windows, per-pixel DirectComposition
-   (`WS_EX_NOREDIRECTIONBITMAP`) windows, cloaked, minimized, moving and complex-region windows,
-   keeps any window with an active press, pointer capture, cursor grab, modal size-move loop or
-   outgoing OLE drag seen until that interaction ends, and posts changes to the owner thread. DWM
+   window's frame bounds, excludes tool windows, layered/non-opaque windows, per-pixel DirectComposition
+   (`WS_EX_NOREDIRECTIONBITMAP`) windows, cloaked, minimized and moving windows and windows with a
+   window region (whose box is in their own DPI's coordinates), keeps any window with an active
+   press, pointer capture, cursor grab, modal size-move loop or outgoing OLE drag seen until that
+   interaction ends (a 100 ms timer settles it however the interaction ends), and posts changes to
+   the owner thread. The result is an approximation (a pass stops splitting past 128 uncovered
+   rectangles, which leaves the window seen), so the capability is `Emulated`. DWM
    retains the window's swapchain content (`OccludedSurface::Kept`), and `WindowsWindow` serves
    `request_frame_at` through a dedicated `OCCLUDED_FRAME_TIMER`.
 3. **`flui_platform::Backoff`** is the one schedule a surface that shows nothing backs off on: a

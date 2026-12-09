@@ -913,37 +913,11 @@ fn deliver_owner_turn(turn: OwnerTurn) -> Result<flui_runtime::owner::Delivery, 
         .map_err(DispatchError::from)?;
     let result = match turn {
         OwnerTurn::Runtime(dispatcher, operation) => {
-            let unsees_runtime = matches!(
-                &operation,
-                RuntimeOperation::Lifecycle(
-                    flui_scheduler::AppLifecycleState::Paused
-                        | flui_scheduler::AppLifecycleState::Hidden
-                        | flui_scheduler::AppLifecycleState::Detached
-                )
-            );
             let target = host
                 .logical()
                 .runtime_dispatcher(dispatcher.id)
                 .map_err(DispatchError::from)?;
-            let mut first = FirstPanic::new();
-            let mut delivered = None;
-            first.contain(|| {
-                delivered = Some(target.deliver(operation, host.effects()));
-            });
-            if unsees_runtime {
-                first.contain(|| {
-                    let raster = APP_RUNTIME.with(|slot| {
-                        slot.try_borrow()
-                            .ok()
-                            .map(|state| state.raster_host.clone())
-                    });
-                    if let Some(raster) = raster {
-                        raster.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
-                    }
-                });
-            }
-            first.resume();
-            delivered.expect("BUG: runtime delivery ran when no panic resumed")
+            target.deliver(operation, host.effects())
         }
         OwnerTurn::Presentation(dispatcher, task) => {
             let target = host

@@ -219,15 +219,16 @@ mod tests {
             );
         }
         // What the touchpad answers still reaches the input: the hit test,
-        // and three timers in all, the window's modal deadline, the covered
-        // window's timed frame and the touchpad's pump.
+        // and four timers in all, the window's modal deadline, the covered
+        // window's timed frame, the covering an interaction holds back and the
+        // touchpad's pump.
         assert_eq!(answering(DM_POINTERHITTEST, 0), 1);
         let timers = (0..=0xFFFF_usize)
             .filter(|&timer| answering(WM_TIMER, timer) == 1)
             .count();
         assert_eq!(
-            timers, 3,
-            "the modal deadline timer, the occluded timed frame and the touchpad's"
+            timers, 4,
+            "the modal deadline timer, the occluded timed frame, the deferred covering and the touchpad's"
         );
     }
 }

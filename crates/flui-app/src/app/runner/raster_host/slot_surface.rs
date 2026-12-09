@@ -58,10 +58,11 @@ impl RasterHost {
     /// Tell the executor whether `address`'s window can be seen: a slot
     /// that cannot is not drawn, and draws in full when it shows again.
     ///
-    /// When the change hides a slot and leaves no shown slot on the host, the
-    /// host also trims GPU caches at `Moderate` pressure and turns the executor
-    /// so spare render targets and scratch pools release immediately rather
-    /// than waiting for an OS memory-pressure notice while frames are off.
+    /// A hide turns the executor at once, so the hidden configuration reaches
+    /// the GPU context now and not at a frame that a window nobody sees never
+    /// asks for: when it leaves no shown slot, the context releases its
+    /// transient pools and keeps its warm caches for the uncover
+    /// (`GpuContext::set_visibility`, ADR-0305).
     pub(crate) fn set_visibility(
         &mut self,
         address: PresentationAddress,
@@ -105,17 +106,6 @@ impl RasterHost {
             return;
         }
         if !visibility.is_shown() {
-            let none_shown = placed
-                .slots
-                .values()
-                .all(|attached| !attached.visibility.is_shown());
-            if none_shown
-                && let Err(error) = placed.sender.send(RasterCommand::Trim(
-                    flui_foundation::memory::MemoryPressureLevel::Moderate,
-                ))
-            {
-                tracing::warn!(%error, "raster host: an unseen-window trim was refused");
-            }
             let _turned = caught.contain(|| placed.executor.turn());
         }
     }

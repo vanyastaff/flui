@@ -231,8 +231,13 @@ pub(crate) trait ActivityWindow: crate::host_window::HostWindow {
     fn take_deliverable_redraw_request(&self) -> bool;
 
     /// Delivers any pending `OnBackInvokedCallback` invocations on the owner
-    /// thread.
+    /// thread, through the window's FIFO.
     fn deliver_system_back(&self);
+
+    /// The Activity gained (`true`, `InitWindow`) or lost (`false`,
+    /// `TerminateWindow`) its native window: the Back callback is registered
+    /// only while one is attached.
+    fn set_activity_attached(&self, attached: bool);
 }
 
 /// The Android host's loop, over `android-activity`: the state every
@@ -1054,6 +1059,7 @@ impl host::Loop for AndroidLoop {
 
                             let window = self.window.borrow().clone();
                             if let Some(w) = window {
+                                w.set_activity_attached(true);
                                 w.invalidate_text_sizing();
                                 // The new native window may have a size the
                                 // old one never had (rotated while in the
@@ -1086,6 +1092,7 @@ impl host::Loop for AndroidLoop {
                             // outlives it does too.
                             let window = self.window.borrow().clone();
                             if let Some(w) = window {
+                                w.set_activity_attached(false);
                                 w.invalidate_text_sizing();
                                 w.delivery().dispatch_surface_change(flui_platform::SurfaceChange::Release);
                             }
@@ -1193,14 +1200,18 @@ impl host::Loop for AndroidLoop {
                 continue;
             }
             let window = self.window.borrow().clone();
-            if let Some(window) = window {
-                self.java_view.set_scale(window.scale());
-                window.deliver_system_back();
+            if let Some(ref w) = window {
+                self.java_view.set_scale(w.scale());
             }
             self.deliver_view_events();
             self.deliver_host_entries();
             let gate = self.activity.standing().gate();
             self.process_input_events(gate.input);
+            if gate.input
+                && let Some(ref w) = window
+            {
+                w.deliver_system_back();
+            }
             let running = gate.frames;
 
             // Consume the redraw only after polling confirms this turn can

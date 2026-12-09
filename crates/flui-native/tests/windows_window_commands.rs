@@ -4087,8 +4087,8 @@ fn win32_covering_tracks_opaque_windows_and_uncovers_on_topmost_raise() {
     settle();
     assert_eq!(
         target.state().capabilities.reports_occlusion(),
-        WindowCapability::Native,
-        "Win32 advertises native desktop covering observation"
+        WindowCapability::Emulated,
+        "Win32 builds desktop covering from the z-order"
     );
     assert!(
         target.state().is_seen() && !target.state().occluded,

@@ -110,17 +110,11 @@ impl std::fmt::Debug for HeadlessWindow {
 #[derive(Default)]
 struct HeadlessSystemNavigation {
     state: RefCell<flui_platform::SystemNavigationState>,
-    back_handler: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl flui_platform::PlatformSystemNavigation for HeadlessSystemNavigation {
     fn set_state(&self, state: &flui_platform::SystemNavigationState) {
         *self.state.borrow_mut() = state.clone();
-    }
-
-    fn set_back_handler(&self, handler: Option<Rc<dyn Fn()>>) {
-        let old = std::mem::replace(&mut *self.back_handler.borrow_mut(), handler);
-        drop(old);
     }
 }
 

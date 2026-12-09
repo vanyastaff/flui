@@ -204,8 +204,8 @@ mod win32 {
         DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_SYSTEMBACKDROP_TYPE, DwmGetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
-        COMPLEXREGION, CreateRectRgn, DeleteObject, ERROR, GetRgnBox, GetWindowRgn, HGDIOBJ, HRGN,
-        NULLREGION, SIMPLEREGION,
+        COMPLEXREGION, CreateRectRgn, DeleteObject, GetWindowRgn, HGDIOBJ, HRGN, NULLREGION,
+        SIMPLEREGION,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -242,6 +242,11 @@ mod win32 {
 
     /// Per-window timer serving `PlatformWindow::request_frame_at` (ADR-0389).
     const OCCLUDED_FRAME_TIMER: usize = 0x4F46;
+    /// Per-window timer that settles a covering an active interaction holds
+    /// back, whichever way the interaction ends (a release, a capture loss, a
+    /// removed device, a handler that unwound).
+    const DEFERRED_COVERING_TIMER: usize = 0x4F47;
+    const DEFERRED_COVERING_MS: u32 = 100;
 
     const WORKER_CLASS_NAME: PCWSTR = w!("FluiOcclusionWorkerClass");
     const WORKER_EVALUATE_NOW: u32 = WM_APP + 1;
@@ -254,10 +259,32 @@ mod win32 {
 
     static WORKER_CLASS: OnceLock<Result<(), String>> = OnceLock::new();
 
-    thread_local! {
-        /// The message-only window of this occlusion worker thread, read only by
-        /// this worker thread's out-of-context `WinEventProc`.
-        static THIS_WORKER_HWND: Cell<isize> = const { Cell::new(0) };
+    /// The message-only window of the occlusion worker running on the calling
+    /// thread, found by its class and thread: an out-of-context `WinEventProc`
+    /// carries no context of its own.
+    fn this_threads_worker() -> Option<HWND> {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+
+        // SAFETY: reads this thread's id.
+        let thread = unsafe { GetCurrentThreadId() };
+        let mut after: Option<HWND> = None;
+        loop {
+            // SAFETY: enumerates message-only windows of `WORKER_CLASS_NAME`;
+            // `after` is a handle the previous call returned.
+            let found = unsafe {
+                FindWindowExW(Some(HWND_MESSAGE), after, WORKER_CLASS_NAME, PCWSTR::null())
+            }
+            .ok()?;
+            if found.is_invalid() {
+                return None;
+            }
+            // SAFETY: reads the creating thread of a live handle.
+            if unsafe { GetWindowThreadProcessId(found, None) } == thread {
+                return Some(found);
+            }
+            after = Some(found);
+        }
     }
 
     #[derive(Clone)]
@@ -323,9 +350,11 @@ mod win32 {
         }
 
         fn remove_window(&self, identity: WindowIdentity, hwnd: HWND) {
-            // SAFETY: kills this window's timed-frame timer if armed; fails
-            // harmlessly when none is armed or `hwnd` is already destroyed.
+            // SAFETY: kills this window's timers if armed; fails harmlessly when
+            // none is armed or `hwnd` is already destroyed.
             let _ = unsafe { KillTimer(Some(hwnd), OCCLUDED_FRAME_TIMER) };
+            // SAFETY: as above.
+            let _ = unsafe { KillTimer(Some(hwnd), DEFERRED_COVERING_TIMER) };
             {
                 let mut targets = self.targets.lock();
                 targets.retain(|target| target.identity != identity);
@@ -392,7 +421,9 @@ mod win32 {
         }
 
         fn answers(&self, msg: u32, wparam: WPARAM) -> bool {
-            msg == COVERING_CHANGED || (msg == WM_TIMER && wparam.0 == OCCLUDED_FRAME_TIMER)
+            msg == COVERING_CHANGED
+                || (msg == WM_TIMER
+                    && (wparam.0 == OCCLUDED_FRAME_TIMER || wparam.0 == DEFERRED_COVERING_TIMER))
         }
 
         unsafe fn message(
@@ -424,6 +455,12 @@ mod win32 {
                     });
                     Some(LRESULT(0))
                 }
+                WM_TIMER if wparam.0 == DEFERRED_COVERING_TIMER => {
+                    let _ = with_window_context(hwnd, "deferred covering timer", |ctx| {
+                        ctx.settle_deferred_covering(hwnd);
+                    });
+                    Some(LRESULT(0))
+                }
                 _ => None,
             }
         }
@@ -437,6 +474,28 @@ mod win32 {
         fallback_armed: bool,
         probe_region: HRGN,
         hooks: Vec<HWINEVENTHOOK>,
+    }
+
+    /// What the worker's window holds in `GWLP_USERDATA`: its state behind a
+    /// `RefCell`, reached only as `&WorkerCell`. A WinEvent that `user32`
+    /// delivers while a pass runs (any syscall on this thread may pump one)
+    /// finds the state borrowed and asks for one more pass instead.
+    struct WorkerCell {
+        state: RefCell<WorkerState>,
+        reentered: Cell<bool>,
+    }
+
+    impl WorkerCell {
+        fn with(&self, run: impl FnOnce(&mut WorkerState)) {
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                self.reentered.set(true);
+                return;
+            };
+            run(&mut state);
+            while self.reentered.take() {
+                state.evaluate_now();
+            }
+        }
     }
 
     impl WorkerState {
@@ -778,9 +837,11 @@ mod win32 {
                 ]
     }
 
-    /// Physical-pixel visible bounds of `hwnd`, intersected with its simple
-    /// window region when one is set, and whether it carries a complex or empty
-    /// custom window region.
+    /// Physical-pixel visible bounds of `hwnd`, and whether it carries a custom
+    /// window region. A region's box is in the coordinates of the window's own
+    /// DPI awareness, which a per-monitor worker cannot convert for another
+    /// process, so a window with a region is not taken as an occluder at all:
+    /// a window left seen is the safe error.
     fn window_visible_bounds(hwnd: HWND, probe_region: HRGN) -> (PixelRect, bool) {
         let mut raw_window = RECT::default();
         // SAFETY: `raw_window` is a stack `RECT`.
@@ -798,31 +859,15 @@ mod win32 {
             )
         };
         let base = if frame.is_ok() { extended } else { raw_window };
-        let mut rect = PixelRect::new(base.left, base.top, base.right, base.bottom);
+        let rect = PixelRect::new(base.left, base.top, base.right, base.bottom);
 
-        if !probe_region.is_invalid() {
+        let has_region = !probe_region.is_invalid() && {
             // SAFETY: `probe_region` is a valid GDI `HRGN` owned exclusively by
             // this worker thread.
             let kind = unsafe { GetWindowRgn(hwnd, probe_region) };
-            if kind == COMPLEXREGION || kind == NULLREGION {
-                return (PixelRect::default(), true);
-            }
-            if kind == SIMPLEREGION {
-                let mut rgn_box = RECT::default();
-                // SAFETY: `rgn_box` is a stack `RECT`.
-                let box_kind = unsafe { GetRgnBox(probe_region, &raw mut rgn_box) };
-                if box_kind != windows::Win32::Graphics::Gdi::GDI_REGION_TYPE(ERROR) {
-                    let clipped = PixelRect::new(
-                        raw_window.left.saturating_add(rgn_box.left),
-                        raw_window.top.saturating_add(rgn_box.top),
-                        raw_window.left.saturating_add(rgn_box.right),
-                        raw_window.top.saturating_add(rgn_box.bottom),
-                    );
-                    rect = rect.intersection(clipped).unwrap_or_default();
-                }
-            }
-        }
-        (rect, false)
+            kind == COMPLEXREGION || kind == NULLREGION || kind == SIMPLEREGION
+        };
+        (rect, has_region)
     }
 
     fn ensure_worker_class() -> Result<(), String> {
@@ -922,49 +967,58 @@ mod win32 {
             }
         }
 
-        let mut state = WorkerState {
-            worker_hwnd,
-            targets,
-            moving: FxHashSet::default(),
-            coalesce_armed: false,
-            fallback_armed: false,
-            probe_region,
-            hooks,
+        let cell = WorkerCell {
+            state: RefCell::new(WorkerState {
+                worker_hwnd,
+                targets,
+                moving: FxHashSet::default(),
+                coalesce_armed: false,
+                fallback_armed: false,
+                probe_region,
+                hooks,
+            }),
+            reentered: Cell::new(false),
         };
 
-        // SAFETY: `state` lives on this stack frame until after `DestroyWindow`
-        // below, and `GWLP_USERDATA` is cleared before `state` drops.
+        // SAFETY: `cell` lives on this stack frame until after `DestroyWindow`
+        // below; `GWLP_USERDATA` is cleared before the state is torn down and
+        // before `cell` drops, and it is only ever read as `&WorkerCell`.
         unsafe {
-            SetWindowLongPtrW(worker_hwnd, GWLP_USERDATA, (&raw mut state) as isize);
+            SetWindowLongPtrW(worker_hwnd, GWLP_USERDATA, (&raw const cell) as isize);
         }
-        THIS_WORKER_HWND.with(|slot| slot.set(worker_hwnd.0 as isize));
 
-        if ready.send(Some(worker_hwnd.0 as isize)).is_err() {
-            state.teardown();
-            THIS_WORKER_HWND.with(|slot| slot.set(0));
-            // SAFETY: clears user data and destroys this thread's message window.
+        if ready.send(Some(worker_hwnd.0 as isize)).is_ok() {
+            let mut msg = MSG::default();
+            // SAFETY: standard Win32 message loop for this worker thread alone.
             unsafe {
-                SetWindowLongPtrW(worker_hwnd, GWLP_USERDATA, 0);
-                let _ = DestroyWindow(worker_hwnd);
-            }
-            return;
-        }
-
-        let mut msg = MSG::default();
-        // SAFETY: standard Win32 message loop for this worker thread alone.
-        unsafe {
-            while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
-                DispatchMessageW(&raw const msg);
+                while GetMessageW(&raw mut msg, None, 0, 0).0 > 0 {
+                    DispatchMessageW(&raw const msg);
+                }
             }
         }
 
-        state.teardown();
-        THIS_WORKER_HWND.with(|slot| slot.set(0));
-        // SAFETY: clears user data and destroys `worker_hwnd` before `state` drops.
+        // SAFETY: clears the user data first, so no callback reaches the state
+        // while it is torn down.
         unsafe {
             SetWindowLongPtrW(worker_hwnd, GWLP_USERDATA, 0);
+        }
+        cell.state.borrow_mut().teardown();
+        // SAFETY: destroys this thread's message window before `cell` drops.
+        unsafe {
             let _ = DestroyWindow(worker_hwnd);
         }
+    }
+
+    /// The worker cell `hwnd` holds, while it holds one.
+    ///
+    /// # Safety
+    ///
+    /// `hwnd` is the calling thread's worker window.
+    unsafe fn worker_cell<'a>(hwnd: HWND) -> Option<&'a WorkerCell> {
+        // SAFETY: `GWLP_USERDATA` of the worker window is either 0 or points to
+        // `run_worker_thread`'s stack `WorkerCell` on this thread, which outlives
+        // every message the window dispatches; only shared references are made.
+        unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WorkerCell).as_ref() }
     }
 
     unsafe extern "system" fn worker_wnd_proc(
@@ -978,45 +1032,49 @@ mod win32 {
             (msg, hwnd),
             AfterPanic::Abort,
             || {
-                // SAFETY: `GWLP_USERDATA` points to `run_worker_thread`'s stack
-                // `WorkerState` on this thread (no re-entrant mutable borrow is
-                // created because `evaluate_now`, `teardown` and `KillTimer`
-                // dispatch no synchronous message back to `worker_wnd_proc`),
-                // or is null during creation and teardown.
-                let state = unsafe {
-                    (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WorkerState).as_mut()
-                };
-                let Some(state) = state else {
-                    // SAFETY: forwards unhandled message to Win32 default procedure.
+                // SAFETY: the class's windows are created on the worker thread.
+                let Some(cell) = (unsafe { worker_cell(hwnd) }) else {
+                    // SAFETY: forwards an unhandled message to the default procedure.
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 };
                 match msg {
                     WORKER_EVALUATE_NOW => {
-                        state.evaluate_now();
+                        cell.with(WorkerState::evaluate_now);
                         LRESULT(0)
                     }
                     WORKER_SHUTDOWN => {
-                        state.teardown();
-                        // SAFETY: posts `WM_QUIT` to exit this worker thread's loop.
+                        // SAFETY: posts `WM_QUIT` to this thread's own queue.
                         unsafe { PostQuitMessage(0) };
                         LRESULT(0)
                     }
                     WM_TIMER if wparam.0 == WORKER_COALESCE_TIMER => {
-                        state.coalesce_armed = false;
-                        // SAFETY: single-shot coalesce timer; disarmed once fired.
-                        let _ = unsafe { KillTimer(Some(hwnd), WORKER_COALESCE_TIMER) };
-                        state.evaluate_now();
+                        cell.with(|state| {
+                            state.coalesce_armed = false;
+                            // SAFETY: the timer is this thread's worker window's.
+                            let _ = unsafe { KillTimer(Some(hwnd), WORKER_COALESCE_TIMER) };
+                            state.evaluate_now();
+                        });
                         LRESULT(0)
                     }
                     WM_TIMER if wparam.0 == WORKER_FALLBACK_TIMER => {
-                        state.evaluate_now();
+                        cell.with(WorkerState::evaluate_now);
                         LRESULT(0)
                     }
-                    // SAFETY: forwards any other message to Win32 default procedure.
+                    // SAFETY: forwards any other message to the default procedure.
                     _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
                 }
             },
         )
+    }
+
+    /// Whether `hwnd` is a top-level window, the only kind that covers another.
+    fn is_top_level(hwnd: HWND) -> bool {
+        if hwnd.is_invalid() {
+            return false;
+        }
+        // SAFETY: a read-only style query; a stale handle answers 0.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 };
+        style & WS_CHILD.0 == 0
     }
 
     unsafe extern "system" fn win_event_proc(
@@ -1036,53 +1094,40 @@ mod win32 {
                 if id_child != CHILDID_SELF as i32 {
                     return;
                 }
-                let raw_worker = THIS_WORKER_HWND.with(Cell::get);
-                if raw_worker == 0 {
-                    return;
-                }
-                let worker_hwnd = HWND(raw_worker as *mut _);
-                // SAFETY: `worker_hwnd` belongs to this worker thread, its
-                // `GWLP_USERDATA` holds `WorkerState` while `THIS_WORKER_HWND != 0`,
-                // and `WINEVENT_OUTOFCONTEXT` delivers only from the worker's
-                // message pump between `worker_wnd_proc` calls.
-                let state = unsafe {
-                    (GetWindowLongPtrW(worker_hwnd, GWLP_USERDATA) as *mut WorkerState).as_mut()
-                };
-                let Some(state) = state else {
-                    return;
-                };
-
-                match event {
-                    EVENT_SYSTEM_FOREGROUND => state.evaluate_now(),
-                    EVENT_SYSTEM_MOVESIZESTART => state.note_move_size(hwnd, true),
-                    EVENT_SYSTEM_MOVESIZEEND => state.note_move_size(hwnd, false),
+                // Each window event concerns a window object; a cursor or caret
+                // moving says nothing of the z-order.
+                let window_object = id_object == OBJID_WINDOW.0;
+                let step: fn(&mut WorkerState, HWND) = match event {
+                    EVENT_SYSTEM_FOREGROUND => |state, _| state.evaluate_now(),
+                    EVENT_SYSTEM_MOVESIZESTART if window_object && is_top_level(hwnd) => {
+                        |state, hwnd| state.note_move_size(hwnd, true)
+                    }
+                    EVENT_SYSTEM_MOVESIZEEND if window_object => {
+                        |state, hwnd| state.note_move_size(hwnd, false)
+                    }
                     e if (EVENT_SYSTEM_MOVESIZEEND + 1..=EVENT_SYSTEM_MINIMIZEEND).contains(&e) => {
-                        state.evaluate_now();
+                        |state, _| state.evaluate_now()
                     }
-                    EVENT_OBJECT_REORDER => {
-                        state.schedule_coalesced();
-                    }
+                    EVENT_OBJECT_REORDER => |state, _| state.schedule_coalesced(),
+                    EVENT_OBJECT_DESTROY if window_object => |state, _| state.schedule_coalesced(),
                     EVENT_OBJECT_CREATE
-                    | EVENT_OBJECT_DESTROY
                     | EVENT_OBJECT_SHOW
                     | EVENT_OBJECT_HIDE
                     | EVENT_OBJECT_LOCATIONCHANGE
                     | EVENT_OBJECT_CLOAKED
-                    | EVENT_OBJECT_UNCLOAKED => {
-                        if id_object != OBJID_WINDOW.0 {
-                            return;
-                        }
-                        if event != EVENT_OBJECT_DESTROY && !hwnd.is_invalid() {
-                            // Ignore child control churn inside foreign windows.
-                            // SAFETY: read-only style bit check on `hwnd`.
-                            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 };
-                            if style & WS_CHILD.0 != 0 {
-                                return;
-                            }
-                        }
-                        state.schedule_coalesced();
+                    | EVENT_OBJECT_UNCLOAKED
+                        if window_object && is_top_level(hwnd) =>
+                    {
+                        |state, _| state.schedule_coalesced()
                     }
-                    _ => {}
+                    _ => return,
+                };
+                let Some(worker) = this_threads_worker() else {
+                    return;
+                };
+                // SAFETY: `worker` is this thread's worker window.
+                if let Some(cell) = unsafe { worker_cell(worker) } {
+                    cell.with(|state| step(state, hwnd));
                 }
             },
         );
@@ -1124,7 +1169,7 @@ mod win32 {
         }
 
         /// Adopt the latest covering boolean sampled by the off-owner worker.
-        pub(crate) fn apply_sampled_covering(&self, _hwnd: HWND) {
+        pub(crate) fn apply_sampled_covering(&self, hwnd: HWND) {
             let covered = self.visibility.covered_flag.load(Ordering::Acquire);
             let occlusion = self.visibility.occlusion.get();
             if occlusion.covered != covered {
@@ -1136,33 +1181,52 @@ mod win32 {
                     });
                 self.settle_visibility();
             }
+            self.watch_deferred_covering(hwnd);
         }
 
-        /// Re-publish visibility after an interaction ends while desktop
-        /// covering was already recorded.
-        pub(crate) fn settle_deferred_covering(&self, _hwnd: HWND) {
+        /// Re-publish visibility once an interaction that held a recorded
+        /// covering back may have ended. Called at the ends the input sees
+        /// and by [`DEFERRED_COVERING_TIMER`] for every other end.
+        pub(crate) fn settle_deferred_covering(&self, hwnd: HWND) {
             if self.visibility.occlusion.get().covered {
                 self.settle_visibility();
+            }
+            self.watch_deferred_covering(hwnd);
+        }
+
+        /// Keep [`DEFERRED_COVERING_TIMER`] armed while a covering is held
+        /// back by an interaction, and only then.
+        fn watch_deferred_covering(&self, hwnd: HWND) {
+            if self.visibility.occlusion.get().covered && self.holds_active_interaction(hwnd) {
+                // SAFETY: sets or replaces a timer on `hwnd`, which this owner
+                // thread created and still holds the context of.
+                let _ = unsafe {
+                    SetTimer(
+                        Some(hwnd),
+                        DEFERRED_COVERING_TIMER,
+                        DEFERRED_COVERING_MS,
+                        None,
+                    )
+                };
+            } else {
+                // SAFETY: as above; killing an unarmed timer fails harmlessly.
+                let _ = unsafe { KillTimer(Some(hwnd), DEFERRED_COVERING_TIMER) };
             }
         }
 
         /// Arm or withdraw the window's timed frame request (ADR-0389).
         pub(crate) fn request_frame_at(&self, hwnd: HWND, at: Option<flui_platform::EventTime>) {
-            use windows::Win32::UI::WindowsAndMessaging::{USER_TIMER_MAXIMUM, USER_TIMER_MINIMUM};
-
             let armed = self
                 .timed_frame
                 .borrow_mut()
                 .request(at, flui_platform::EventTime::now());
             if let Some((_, delay)) = armed {
-                let millis = delay.as_millis().clamp(
-                    u128::from(USER_TIMER_MINIMUM),
-                    u128::from(USER_TIMER_MAXIMUM),
-                ) as u32;
-                // SAFETY: sets or replaces `OCCLUDED_FRAME_TIMER` on `hwnd` on its owning thread.
-                let _ = unsafe { SetTimer(Some(hwnd), OCCLUDED_FRAME_TIMER, millis, None) };
+                // SAFETY: sets or replaces a timer on `hwnd`, which this owner
+                // thread created.
+                let _ =
+                    unsafe { SetTimer(Some(hwnd), OCCLUDED_FRAME_TIMER, timer_ms(delay), None) };
             } else if at.is_none() {
-                // SAFETY: disarms `OCCLUDED_FRAME_TIMER` on `hwnd` when withdrawn.
+                // SAFETY: as above; killing an unarmed timer fails harmlessly.
                 let _ = unsafe { KillTimer(Some(hwnd), OCCLUDED_FRAME_TIMER) };
             }
         }
@@ -1170,7 +1234,6 @@ mod win32 {
         /// Serve `OCCLUDED_FRAME_TIMER` when its live generation's instant has come.
         pub(crate) fn fire_timed_frame(&self, hwnd: HWND) {
             use crate::owner::timed_frame::TimedTick;
-            use windows::Win32::UI::WindowsAndMessaging::{USER_TIMER_MAXIMUM, USER_TIMER_MINIMUM};
 
             let now = flui_platform::EventTime::now();
             let outcome = {
@@ -1181,24 +1244,32 @@ mod win32 {
             };
             match outcome {
                 TimedTick::Serve => {
-                    // SAFETY: single-shot timed frame served; disarm before running user code.
+                    // SAFETY: a timer on this owner thread's `hwnd`; disarmed
+                    // before the frame request runs user code.
                     let _ = unsafe { KillTimer(Some(hwnd), OCCLUDED_FRAME_TIMER) };
                     self.request_frame();
                 }
                 TimedTick::Wait(rest) => {
-                    let millis = rest.as_millis().clamp(
-                        u128::from(USER_TIMER_MINIMUM),
-                        u128::from(USER_TIMER_MAXIMUM),
-                    ) as u32;
-                    // SAFETY: timer fired early; re-arm for the remaining wait.
-                    let _ = unsafe { SetTimer(Some(hwnd), OCCLUDED_FRAME_TIMER, millis, None) };
+                    // SAFETY: as above; the timer fired early and waits the rest.
+                    let _ =
+                        unsafe { SetTimer(Some(hwnd), OCCLUDED_FRAME_TIMER, timer_ms(rest), None) };
                 }
                 TimedTick::Stale => {
-                    // SAFETY: superseded or withdrawn timer; disarm.
+                    // SAFETY: as above; a superseded or withdrawn request.
                     let _ = unsafe { KillTimer(Some(hwnd), OCCLUDED_FRAME_TIMER) };
                 }
             }
         }
+    }
+
+    /// A wait as `SetTimer` milliseconds, rounded up so the timer never fires
+    /// before the instant it serves, within the range `SetTimer` accepts.
+    fn timer_ms(wait: std::time::Duration) -> u32 {
+        use windows::Win32::UI::WindowsAndMessaging::{USER_TIMER_MAXIMUM, USER_TIMER_MINIMUM};
+        let millis = wait.as_micros().div_ceil(1000);
+        u32::try_from(millis)
+            .unwrap_or(USER_TIMER_MAXIMUM)
+            .clamp(USER_TIMER_MINIMUM, USER_TIMER_MAXIMUM)
     }
 }
 

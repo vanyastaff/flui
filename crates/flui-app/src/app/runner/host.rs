@@ -1692,9 +1692,10 @@ pub(super) fn install_platform_quit_hook() {
 /// Routes the platform's wake-deadline question, asked once per idle
 /// iteration, to this thread's runtimes: `AppRuntime::next_wake` folds every
 /// live runtime and presentation's deadlines. Installed once with the desktop
-/// owner platform; a window install never replaces it, and closing a window
-/// withdraws only its contribution. Android and iOS route their own drivers;
-/// The route re-enters `APP_RUNTIME` only when the platform asks
+/// or web owner platform (the web loop serves it with page timers while its
+/// animation frames stand still); a window install never replaces it, and
+/// closing a window withdraws only its contribution. Android and iOS route
+/// their own drivers. The route re-enters `APP_RUNTIME` only when the platform asks
 /// (its idle wait), never synchronously from this function, and only
 /// reads it (`AppRuntime::next_wake` takes `&self`).
 #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]

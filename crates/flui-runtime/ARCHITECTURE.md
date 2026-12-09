@@ -831,7 +831,7 @@ A covered window owes its surface a frame where that frame would be shown on unc
 (`occluded_frame::Sight::owes`): the window may be covered (shown, unminimized, running,
 occluded, on a host whose `reports_occlusion` is available), its host keeps a covered window's
 last frame (`OccludedSurface::Kept`, which the host names through `PresentationWindow`: AppKit
-alone; X11 without a compositing manager keeps no image, a suspended Wayland toplevel's frames
+and Win32; X11 without a compositing manager keeps no image, a suspended Wayland toplevel's frames
 are held), and its session shows windows (`occluded_frame::Session`: the lock and the machine's
 sleep are two flags, set and cleared by `SessionLocked`/`SessionUnlocked` and `Sleep`/`Wake`, so
 a lock that outlasts a sleep still counts). The frame is the window's own (ADR-0389): its instant,

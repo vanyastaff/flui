@@ -204,6 +204,7 @@ enum Delivery {
     /// answers `Close` when asked.
     CloseRequest(Option<DeferredClose>),
     Surface(SurfaceChange),
+    BackRequested,
     /// A deferred [`WindowDelivery::clear`]: queued instead of run inline
     /// when the window's FIFO is already draining (a close issued from inside
     /// one of its handler's methods), so every delivery queued ahead of it,
@@ -880,6 +881,10 @@ impl WindowDelivery {
                 handler.surface_changed(change);
             })
             .or_resume(()),
+            Delivery::BackRequested => call(&self.handler(), |handler| {
+                handler.back_requested();
+            })
+            .or_resume(()),
             Delivery::Clear(_) | Delivery::Diagnostic(_) => {
                 unreachable!("BUG: a clear or a diagnostic was delivered above")
             }
@@ -1068,6 +1073,12 @@ impl WindowDelivery {
     /// drop its surface before returning, not schedule the drop.
     pub(crate) fn dispatch_surface_change(&self, change: SurfaceChange) {
         self.drain(Delivery::Surface(change));
+    }
+
+    /// Deliver a system Back request from the platform shell in the window's
+    /// causal FIFO (ADR-0254 §4).
+    pub(crate) fn dispatch_back_requested(&self) {
+        self.drain(Delivery::BackRequested);
     }
 }
 

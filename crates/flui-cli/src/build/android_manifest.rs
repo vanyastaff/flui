@@ -452,10 +452,9 @@ mod tests {
     /// The base names `FluiActivity` and the APK's code (ADR-0255 decision
     /// 6): `hasCode`, one running Activity for a new intent, predictive back
     /// on, and every configuration change the host follows in place. The back
-    /// flag is what the host does: it registers no back callback (flui-native's
-    /// `no_java_class_takes_the_back_from_the_system`), so every back is the
-    /// system's, with its back-to-home animation, and the comment above it
-    /// says so.
+    /// flag's comment says what the host does: it registers an
+    /// `OnBackInvokedCallback` only while the route tree handles Back, so the
+    /// root route keeps the system's back-to-home animation.
     #[test]
     fn the_base_names_flui_activity_with_the_code_it_needs() {
         let manifest = render(&FACTS, &Declarations::default());

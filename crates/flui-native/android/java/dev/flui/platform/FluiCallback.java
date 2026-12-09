@@ -74,12 +74,13 @@ public final class FluiCallback implements InvocationHandler {
 
     private static void track(FluiCallback callback, long handle) {
         synchronized (PENDING) {
-            PENDING.add(new Release(callback, handle));
             if (releaser == null || !releaser.isAlive()) {
-                releaser = new Thread(new Releaser(), "flui-platform-callback-release");
-                releaser.setDaemon(true);
-                releaser.start();
+                Thread next = new Thread(new Releaser(), "flui-platform-callback-release");
+                next.setDaemon(true);
+                next.start();
+                releaser = next;
             }
+            PENDING.add(new Release(callback, handle));
         }
     }
 

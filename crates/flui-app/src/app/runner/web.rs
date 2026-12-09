@@ -323,8 +323,10 @@ impl WebFrameDriver {
             other @ (WakeAction::Render | WakeAction::PumpBackground | WakeAction::Skip) => other,
         };
         match action {
-            WakeAction::Skip => return,
-            WakeAction::PumpBackground => {
+            // A turn with no frame to run still serves the owner's due
+            // deadlines (timers, input and drag deadlines), so a wake deadline
+            // the page timer asked a frame for is not asked for again unserved.
+            WakeAction::Skip | WakeAction::PumpBackground => {
                 // Frames disabled: service owner commands, async tasks, and
                 // input deadlines without a visual frame. See
                 // `UiRuntime::pump_background` for the latch-first order.
@@ -357,6 +359,9 @@ impl WebFrameDriver {
         let newly_attached = attached && !self.attached;
         self.attached = attached;
         if !attached {
+            // No canvas slot yet: the frame waits for the context, and the
+            // owner's due work runs without it.
+            ui_runtime.pump_background();
             return;
         }
         if newly_attached {
@@ -374,10 +379,12 @@ impl WebFrameDriver {
             .and_then(|display| display.color);
         let now = web_time::Instant::now();
         self.raster.show(true);
-        let _presented = self.raster.pump(ui_runtime, now, display);
+        let mut caught = flui_foundation::panic::FirstPanic::new();
+        let _presented = caught.contain(|| self.raster.pump(ui_runtime, now, display));
         if !self.window.state().is_seen() {
             self.raster.show(false);
         }
+        caught.resume();
         // A device lost during the frame is bootstrapped again now rather
         // than at the next wake: the web's executor cannot rebuild it in
         // place (ADR-0305 §8).

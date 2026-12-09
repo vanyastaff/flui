@@ -285,6 +285,10 @@ impl UiRuntime {
         presentation: &PresentationState,
         mut dispatch: FirstPanic,
     ) {
+        // An input can pop or push a route (a key bound to `BackIntent`, a
+        // tapped back button): the platform hears the stack before the next
+        // system Back can reach it, frames on or off.
+        dispatch.contain(|| presentation.sync_system_navigation());
         // The redraw wake runs contained so the dispatch failure is kept.
         dispatch.contain(|| {
             self.request_redraw_for(presentation);

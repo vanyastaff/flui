@@ -133,6 +133,16 @@ pub trait WindowHandler {
     /// calls it, which costs nothing; a host that releases must also ask for a
     /// rebuild, or the window stays blank.
     fn surface_changed(&self, change: SurfaceChange);
+
+    /// The platform shell invoked system Back while the window reported
+    /// `handles_back == true` through
+    /// [`PlatformSystemNavigation::set_state`](crate::PlatformSystemNavigation::set_state)
+    /// (Android's `OnBackInvokedCallback` on API 33+ or the browser's
+    /// `popstate` listener, ADR-0255, ADR-0330 §5).
+    ///
+    /// Delivered in the window's causal FIFO alongside input and state changes
+    /// (ADR-0254 §4).
+    fn back_requested(&self);
 }
 
 #[cfg(test)]

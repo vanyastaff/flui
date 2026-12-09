@@ -203,9 +203,10 @@ pub(crate) const fn window_capabilities(
     capabilities.observes_position = Availability::Native;
     capabilities.observes_minimized = Availability::Native;
     capabilities.places_at_open = Availability::Native;
-    // Off-owner desktop z-order covering (`OcclusionWatch`, ADR-0357 §2),
-    // alongside DWM cloaks and locked or disconnected sessions.
-    capabilities.reports_occlusion = Native;
+    // Built from the desktop z-order by an off-owner worker
+    // (`OcclusionWatch`, ADR-0357 §2): Win32 makes no covering report of its
+    // own, so the capability is emulated.
+    capabilities.reports_occlusion = Emulated;
     capabilities.material = Native;
     // `ClipCursor` to the client area, or to one pixel of it with the mouse's
     // raw input (`cursor`).
@@ -1532,9 +1533,13 @@ impl PlatformWindow for WindowsWindow {
     }
 
     /// Arm or withdraw the window's timed frame request (`TimedFrame`, ADR-0389).
+    /// A handle the OS reused for another window is not this window's.
     fn request_frame_at(&self, at: Option<flui_platform::EventTime>) {
+        let identity = self.identity;
         let _ = super::proc::with_window_context(self.hwnd, "request_frame_at", |ctx| {
-            ctx.request_frame_at(self.hwnd, at);
+            if ctx.identity == identity {
+                ctx.request_frame_at(self.hwnd, at);
+            }
         });
     }
 

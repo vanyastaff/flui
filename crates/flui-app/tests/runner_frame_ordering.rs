@@ -170,15 +170,18 @@ fn every_runner_frame_site_drives_the_ui_runtime_pump() {
     );
 }
 
-/// Every background wake — each `WakeAction::PumpBackground` arm (desktop,
-/// Android, iOS, web) and the runtime owner turn used by iOS — must service background work
+/// Every background wake (each `WakeAction::PumpBackground` arm on desktop,
+/// Android, iOS, and web, the web wake that has no canvas slot yet, and the
+/// runtime owner turn used by iOS) must service background work
 /// through `UiRuntime::pump_background`, which clears the `frame_scheduled`
 /// latch before polling; this pins that every arm reaches it. An arm that
 /// skips it stops async tasks and due input work from progressing while frames
-/// are disabled. Runtime contract tests cover those effects.
+/// are disabled, and on the web leaves a due wake deadline unserved, which the
+/// page timer would ask a frame for again. Runtime contract tests cover those
+/// effects.
 ///
 /// Red-check: delete the `ui_runtime.pump_background();` call from the desktop
-/// `PumpBackground` arm and this fails (found 4, not 5).
+/// `PumpBackground` arm and this fails (found 5, not 6).
 fn every_background_wake_calls_pump_background() {
     let code_lines: Vec<&str> = RUNNER_SOURCES
         .iter()
@@ -190,9 +193,10 @@ fn every_background_wake_calls_pump_background() {
         .filter(|l| l.contains("pump_background("))
         .count();
     assert_eq!(
-        background_sites, 5,
-        "expected exactly five PRODUCTION `pump_background()` call sites (the `PumpBackground` arms \
-         of desktop, Android, iOS and web, and iOS's owner turn); found {background_sites}"
+        background_sites, 6,
+        "expected exactly six PRODUCTION `pump_background()` call sites (the background arms \
+         of desktop, Android, iOS and web, the web wake without a canvas slot, and iOS's owner \
+         turn); found {background_sites}"
     );
 }
 

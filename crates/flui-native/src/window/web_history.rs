@@ -1,463 +1,286 @@
-//! Browser single-entry history state machine and `popstate` bridge for Web
-//! system Back navigation (ADR-0330 §5).
+//! Browser single-entry history state machine for Web system Back navigation
+//! (ADR-0330 §5). The DOM half is `window::web::history`.
 //!
 //! While the presentation's active route tree reports `handles_back == true`,
-//! the window maintains at most one sentinel entry above its base entry in
-//! `window.history`. Clicking browser Back pops that sentinel onto the base
-//! entry, delivering `popstate`: the window invokes its system-Back handler,
-//! and if `handles_back` still holds after the pop (for example, popping from a
-//! third page to a second, or a `PopScope(can_pop: false)` vetoing the pop),
-//! re-arms the single sentinel entry. When programmatic navigation returns to
-//! the root route (`handles_back == false`) while the sentinel is still on top,
-//! the window retreats past the sentinel via `history.back()` with a
-//! self-triggered `popstate` guard so the next browser Back leaves the page to
-//! external site history in a single click.
+//! the window keeps at most one sentinel entry above its base entry in
+//! `window.history`. Browser Back pops that sentinel onto the base entry and
+//! delivers `popstate`: the window asks its handler for a system Back
+//! (`WindowHandler::back_requested`), and the runtime answers with the state
+//! the pop left (`set_state`), even when it did not change, which re-arms the
+//! sentinel while `handles_back` still holds (a third page popped to a second,
+//! or a `PopScope(can_pop: false)` that refused the pop). When programmatic
+//! navigation returns to the root route (`handles_back == false`) while the
+//! sentinel is on top, the window retreats past it with `history.back()` and
+//! ignores its own `popstate`, so the next browser Back leaves the page in one
+//! click.
 
-#[forbid(unsafe_code)]
-pub(crate) mod state {
-    /// Tag carried in `PopStateEvent.state` (`{ "__flui_entry": "base" | "sentinel" }`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum HistoryEntryKind {
-        /// FLUI's base page entry underneath the sentinel.
-        Base,
-        /// FLUI's single Back-interception sentinel entry.
-        Sentinel,
-        /// An entry not written by FLUI.
-        External,
-    }
+#![forbid(unsafe_code)]
 
-    /// One mutation to apply to `window.history`.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(crate) enum HistoryCommand {
-        /// `history.replaceState({ "__flui_entry": "base" }, "", url)`.
-        ReplaceBase { url: Option<String> },
-        /// `history.pushState({ "__flui_entry": "sentinel" }, "", url)`.
-        PushSentinel { url: Option<String> },
-        /// `history.replaceState({ "__flui_entry": "sentinel" }, "", url)`.
-        ReplaceSentinel { url: Option<String> },
-        /// `history.back()` to retreat off an unneeded sentinel entry.
-        Back,
-    }
-
-    /// What a `popstate` event requires the window to do.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(crate) enum PopStateOutcome {
-        /// Self-triggered or unguarded navigation: apply these history fixups
-        /// and do not invoke the presentation's Back handler.
-        Commands(Vec<HistoryCommand>),
-        /// User-triggered browser Back while `handles_back` held: run the
-        /// presentation's Back handler, then call
-        /// [`SingleEntryHistory::finish_popstate`].
-        InvokeBackHandler,
-    }
-
-    /// Pure single-entry browser history state machine.
-    #[derive(Debug, Default, Clone, PartialEq, Eq)]
-    pub(crate) struct SingleEntryHistory {
-        wanted_handles_back: bool,
-        current_location: Option<String>,
-        base_tagged: bool,
-        armed: bool,
-        retreating: bool,
-        handling_popstate: bool,
-        retired: bool,
-    }
-
-    impl SingleEntryHistory {
-        /// Create an unarmed history tracker at the page's initial entry.
-        #[must_use]
-        pub(crate) fn new() -> Self {
-            Self::default()
-        }
-
-        /// Update the route tree's reported `handles_back` and `location`,
-        /// returning the `window.history` commands to execute now.
-        pub(crate) fn set_state(
-            &mut self,
-            handles_back: bool,
-            location: Option<&str>,
-        ) -> Vec<HistoryCommand> {
-            if self.retired {
-                return Vec::new();
-            }
-            let next_location = location.map(str::to_owned);
-            let location_changed = self.current_location != next_location;
-            self.wanted_handles_back = handles_back;
-            if next_location.is_some() {
-                self.current_location = next_location;
-            }
-
-            if self.retreating {
-                // Wait for the in-flight `history.back()` `popstate` to land on
-                // the base entry; `on_popstate` reconciles `wanted_handles_back`
-                // and `current_location` once it arrives.
-                return Vec::new();
-            }
-
-            let mut commands = Vec::new();
-            match (self.armed, handles_back) {
-                (false, false) => {
-                    if !self.base_tagged || location_changed {
-                        self.base_tagged = true;
-                        commands.push(HistoryCommand::ReplaceBase {
-                            url: self.current_location.clone(),
-                        });
-                    }
-                }
-                (false, true) => {
-                    if !self.base_tagged || self.handling_popstate {
-                        self.base_tagged = true;
-                        commands.push(HistoryCommand::ReplaceBase {
-                            url: if self.handling_popstate {
-                                self.current_location.clone()
-                            } else {
-                                None
-                            },
-                        });
-                    }
-                    self.armed = true;
-                    commands.push(HistoryCommand::PushSentinel {
-                        url: self.current_location.clone(),
-                    });
-                }
-                (true, true) => {
-                    if location_changed {
-                        commands.push(HistoryCommand::ReplaceSentinel {
-                            url: self.current_location.clone(),
-                        });
-                    }
-                }
-                (true, false) => {
-                    self.armed = false;
-                    if self.handling_popstate {
-                        self.base_tagged = true;
-                        commands.push(HistoryCommand::ReplaceBase {
-                            url: self.current_location.clone(),
-                        });
-                    } else {
-                        self.retreating = true;
-                        commands.push(HistoryCommand::Back);
-                    }
-                }
-            }
-            commands
-        }
-
-        /// Handle a browser `popstate` event whose `event.state` carried `kind`.
-        pub(crate) fn on_popstate(&mut self, kind: HistoryEntryKind) -> PopStateOutcome {
-            if self.retired {
-                return PopStateOutcome::Commands(Vec::new());
-            }
-            if self.retreating {
-                self.retreating = false;
-                let mut commands = Vec::new();
-                self.base_tagged = true;
-                commands.push(HistoryCommand::ReplaceBase {
-                    url: self.current_location.clone(),
-                });
-                if self.wanted_handles_back {
-                    self.armed = true;
-                    commands.push(HistoryCommand::PushSentinel {
-                        url: self.current_location.clone(),
-                    });
-                }
-                return PopStateOutcome::Commands(commands);
-            }
-
-            if kind == HistoryEntryKind::Sentinel {
-                // Browser Forward moved onto a sentinel entry.
-                if self.wanted_handles_back {
-                    self.armed = true;
-                    return PopStateOutcome::Commands(vec![HistoryCommand::ReplaceSentinel {
-                        url: self.current_location.clone(),
-                    }]);
-                }
-                self.armed = false;
-                self.retreating = true;
-                return PopStateOutcome::Commands(vec![HistoryCommand::Back]);
-            }
-
-            if self.armed {
-                self.armed = false;
-                if self.wanted_handles_back {
-                    self.handling_popstate = true;
-                    return PopStateOutcome::InvokeBackHandler;
-                }
-            }
-
-            PopStateOutcome::Commands(Vec::new())
-        }
-
-        /// Complete a [`PopStateOutcome::InvokeBackHandler`] turn after the
-        /// presentation's Back handler returned. Re-arms the sentinel when
-        /// `handles_back` remained `true` (including when a `PopScope` vetoed
-        /// the pop without changing the reported state).
-        pub(crate) fn finish_popstate(&mut self) -> Vec<HistoryCommand> {
-            self.handling_popstate = false;
-            if self.retired {
-                return Vec::new();
-            }
-            if self.wanted_handles_back && !self.armed && !self.retreating {
-                self.base_tagged = true;
-                self.armed = true;
-                return vec![
-                    HistoryCommand::ReplaceBase {
-                        url: self.current_location.clone(),
-                    },
-                    HistoryCommand::PushSentinel {
-                        url: self.current_location.clone(),
-                    },
-                ];
-            }
-            Vec::new()
-        }
-
-        /// Stop mutating browser history after the window closes.
-        pub(crate) fn retire(&mut self) {
-            self.retired = true;
-            self.handling_popstate = false;
-        }
-    }
+/// Tag carried in `PopStateEvent.state` (`{ "__flui_entry": "base" | "sentinel" }`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryEntryKind {
+    /// FLUI's base page entry underneath the sentinel.
+    Base,
+    /// FLUI's single Back-interception sentinel entry.
+    Sentinel,
+    /// An entry not written by FLUI.
+    External,
 }
 
-#[cfg(target_arch = "wasm32")]
-#[expect(
-    unsafe_code,
-    reason = "`wasm-bindgen` JS interop reads and writes `window.history` state objects"
-)]
-pub(crate) mod web {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+/// One mutation to apply to `window.history`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HistoryCommand {
+    /// `history.replaceState({ "__flui_entry": "base" }, "", url)`.
+    ReplaceBase { url: Option<String> },
+    /// `history.pushState({ "__flui_entry": "sentinel" }, "", url)`.
+    PushSentinel { url: Option<String> },
+    /// `history.replaceState({ "__flui_entry": "sentinel" }, "", url)`.
+    ReplaceSentinel { url: Option<String> },
+    /// `history.back()` to retreat off an unneeded sentinel entry.
+    Back,
+}
 
-    use flui_platform::{PlatformSystemNavigation, SystemNavigationState};
-    use wasm_bindgen::{JsCast, JsValue};
+/// What a `popstate` event requires the window to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PopStateOutcome {
+    /// Self-triggered or unguarded navigation: apply these history fixups and
+    /// ask for no system Back.
+    Commands(Vec<HistoryCommand>),
+    /// User-triggered browser Back while `handles_back` held: ask the window's
+    /// handler for a system Back. The next [`SingleEntryHistory::set_state`]
+    /// completes the turn.
+    RequestBack,
+}
 
-    use super::state::{HistoryCommand, HistoryEntryKind, PopStateOutcome, SingleEntryHistory};
+/// Pure single-entry browser history state machine.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct SingleEntryHistory {
+    wanted_handles_back: bool,
+    current_location: Option<String>,
+    base_tagged: bool,
+    armed: bool,
+    retreating: bool,
+    /// A user popstate asked for a system Back and the runtime has not answered
+    /// yet with `set_state`: the sentinel the browser popped is pushed again
+    /// then, if Back is still handled.
+    awaiting_answer: bool,
+    retired: bool,
+}
 
-    const ENTRY_KEY: &str = "__flui_entry";
-    const ENTRY_BASE: &str = "base";
-    const ENTRY_SENTINEL: &str = "sentinel";
-
-    /// Owner-local system-navigation facet for `WebWindow`.
-    #[derive(Default)]
-    pub(crate) struct WebSystemNavigation {
-        history: RefCell<SingleEntryHistory>,
-        back_handler: RefCell<Option<Rc<dyn Fn()>>>,
+impl SingleEntryHistory {
+    /// Create an unarmed history tracker at the page's initial entry.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::default()
     }
 
-    impl WebSystemNavigation {
-        pub(crate) fn new() -> Rc<Self> {
-            Rc::new(Self {
-                history: RefCell::new(SingleEntryHistory::new()),
-                back_handler: RefCell::new(None),
-            })
+    /// Update the route tree's reported `handles_back` and `location`,
+    /// returning the `window.history` commands to execute now.
+    pub(crate) fn set_state(
+        &mut self,
+        handles_back: bool,
+        location: Option<&str>,
+    ) -> Vec<HistoryCommand> {
+        if self.retired {
+            return Vec::new();
+        }
+        let next_location = location.map(str::to_owned);
+        let location_changed = self.current_location != next_location;
+        self.wanted_handles_back = handles_back;
+        self.current_location = next_location;
+
+        if self.retreating {
+            // The in-flight `history.back()` lands on the base entry; its
+            // `popstate` reconciles `wanted_handles_back` and `current_location`.
+            return Vec::new();
         }
 
-        /// Handle a `window` `popstate` event.
-        pub(crate) fn handle_popstate(&self, event: &web_sys::Event) {
-            let kind = entry_kind_of(event);
-            let outcome = self.history.borrow_mut().on_popstate(kind);
-            match outcome {
-                PopStateOutcome::Commands(commands) => apply_commands(&commands),
-                PopStateOutcome::InvokeBackHandler => {
-                    let handler = self.back_handler.borrow().clone();
-                    if let Some(handler) = handler {
-                        handler();
-                    }
-                    let follow_up = self.history.borrow_mut().finish_popstate();
-                    apply_commands(&follow_up);
+        let mut commands = Vec::new();
+        if std::mem::take(&mut self.awaiting_answer) {
+            // The browser popped the sentinel: the base entry is current.
+            self.base_tagged = true;
+            commands.push(HistoryCommand::ReplaceBase {
+                url: self.current_location.clone(),
+            });
+            if handles_back {
+                self.armed = true;
+                commands.push(HistoryCommand::PushSentinel {
+                    url: self.current_location.clone(),
+                });
+            }
+            return commands;
+        }
+
+        match (self.armed, handles_back) {
+            (false, false) => {
+                if !self.base_tagged || location_changed {
+                    self.base_tagged = true;
+                    commands.push(HistoryCommand::ReplaceBase {
+                        url: self.current_location.clone(),
+                    });
                 }
+            }
+            (false, true) => {
+                if !self.base_tagged {
+                    self.base_tagged = true;
+                    commands.push(HistoryCommand::ReplaceBase { url: None });
+                }
+                self.armed = true;
+                commands.push(HistoryCommand::PushSentinel {
+                    url: self.current_location.clone(),
+                });
+            }
+            (true, true) => {
+                if location_changed {
+                    commands.push(HistoryCommand::ReplaceSentinel {
+                        url: self.current_location.clone(),
+                    });
+                }
+            }
+            (true, false) => {
+                self.armed = false;
+                self.retreating = true;
+                commands.push(HistoryCommand::Back);
+            }
+        }
+        commands
+    }
+
+    /// Handle a browser `popstate` event whose `event.state` carried `kind`.
+    pub(crate) fn on_popstate(&mut self, kind: HistoryEntryKind) -> PopStateOutcome {
+        if self.retired {
+            return PopStateOutcome::Commands(Vec::new());
+        }
+        if self.retreating {
+            self.retreating = false;
+            let mut commands = Vec::new();
+            self.base_tagged = true;
+            commands.push(HistoryCommand::ReplaceBase {
+                url: self.current_location.clone(),
+            });
+            if self.wanted_handles_back {
+                self.armed = true;
+                commands.push(HistoryCommand::PushSentinel {
+                    url: self.current_location.clone(),
+                });
+            }
+            return PopStateOutcome::Commands(commands);
+        }
+
+        if kind == HistoryEntryKind::Sentinel {
+            // Browser Forward moved onto a sentinel entry.
+            if self.wanted_handles_back {
+                self.armed = true;
+                return PopStateOutcome::Commands(vec![HistoryCommand::ReplaceSentinel {
+                    url: self.current_location.clone(),
+                }]);
+            }
+            self.armed = false;
+            self.retreating = true;
+            return PopStateOutcome::Commands(vec![HistoryCommand::Back]);
+        }
+
+        if self.armed {
+            self.armed = false;
+            if self.wanted_handles_back {
+                self.awaiting_answer = true;
+                return PopStateOutcome::RequestBack;
             }
         }
 
-        /// Release the back handler and stop writing browser history on close.
-        pub(crate) fn retire(&self) {
-            self.history.borrow_mut().retire();
-            let old = self.back_handler.borrow_mut().take();
-            drop(old);
-        }
+        PopStateOutcome::Commands(Vec::new())
     }
 
-    impl PlatformSystemNavigation for WebSystemNavigation {
-        fn set_state(&self, state: &SystemNavigationState) {
-            let commands = self
-                .history
-                .borrow_mut()
-                .set_state(state.handles_back, state.location.as_deref());
-            apply_commands(&commands);
-        }
-
-        fn set_back_handler(&self, handler: Option<Rc<dyn Fn()>>) {
-            let old = std::mem::replace(&mut *self.back_handler.borrow_mut(), handler);
-            drop(old);
-        }
-    }
-
-    fn entry_kind_of(event: &web_sys::Event) -> HistoryEntryKind {
-        let state = event
-            .dyn_ref::<web_sys::PopStateEvent>()
-            .map(web_sys::PopStateEvent::state)
-            .or_else(|| js_sys::Reflect::get(event, &JsValue::from_str("state")).ok());
-        let Some(state) = state.filter(|val| val.is_object()) else {
-            return HistoryEntryKind::External;
-        };
-        let tag = js_sys::Reflect::get(&state, &JsValue::from_str(ENTRY_KEY))
-            .ok()
-            .and_then(|val| val.as_string());
-        match tag.as_deref() {
-            Some(ENTRY_BASE) => HistoryEntryKind::Base,
-            Some(ENTRY_SENTINEL) => HistoryEntryKind::Sentinel,
-            _ => HistoryEntryKind::External,
-        }
-    }
-
-    fn state_object(tag: &str) -> JsValue {
-        let obj = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str(ENTRY_KEY), &JsValue::from_str(tag));
-        obj.into()
-    }
-
-    fn browser_history() -> Option<web_sys::History> {
-        let window = web_sys::window()?;
-        let prop = js_sys::Reflect::get(&window, &JsValue::from_str("history")).ok()?;
-        if prop.is_null() || prop.is_undefined() {
-            return None;
-        }
-        window.history().ok()
-    }
-
-    fn apply_commands(commands: &[HistoryCommand]) {
-        if commands.is_empty() {
-            return;
-        }
-        let Some(history) = browser_history() else {
-            return;
-        };
-        for command in commands {
-            match command {
-                HistoryCommand::ReplaceBase { url } => {
-                    let state = state_object(ENTRY_BASE);
-                    if history
-                        .replace_state_with_url(&state, "", url.as_deref())
-                        .is_err()
-                    {
-                        let _ = history.replace_state(&state, "");
-                    }
-                }
-                HistoryCommand::PushSentinel { url } => {
-                    let state = state_object(ENTRY_SENTINEL);
-                    if history
-                        .push_state_with_url(&state, "", url.as_deref())
-                        .is_err()
-                    {
-                        let _ = history.push_state(&state, "");
-                    }
-                }
-                HistoryCommand::ReplaceSentinel { url } => {
-                    let state = state_object(ENTRY_SENTINEL);
-                    if history
-                        .replace_state_with_url(&state, "", url.as_deref())
-                        .is_err()
-                    {
-                        let _ = history.replace_state(&state, "");
-                    }
-                }
-                HistoryCommand::Back => {
-                    let _ = history.back();
-                }
-            }
-        }
+    /// Stop mutating browser history after the window closes.
+    pub(crate) fn retire(&mut self) {
+        self.retired = true;
+        self.awaiting_answer = false;
     }
 }
 
 #[cfg(test)]
-#[forbid(unsafe_code)]
 mod tests {
-    use super::state::{HistoryCommand, HistoryEntryKind, PopStateOutcome, SingleEntryHistory};
+    use super::{HistoryCommand, HistoryEntryKind, PopStateOutcome, SingleEntryHistory};
+
+    fn base(url: &str) -> HistoryCommand {
+        HistoryCommand::ReplaceBase {
+            url: Some(url.to_owned()),
+        }
+    }
+
+    fn sentinel(url: &str) -> HistoryCommand {
+        HistoryCommand::PushSentinel {
+            url: Some(url.to_owned()),
+        }
+    }
 
     #[test]
     fn single_entry_history_guards_popstate_and_releases_at_root() {
         let mut history = SingleEntryHistory::new();
 
         // Initial root page `/` replaces the base entry without pushing a sentinel.
-        assert_eq!(
-            history.set_state(false, Some("/")),
-            vec![HistoryCommand::ReplaceBase {
-                url: Some("/".to_owned()),
-            }]
-        );
+        assert_eq!(history.set_state(false, Some("/")), vec![base("/")]);
 
         // Navigating to `/note/1` pushes exactly one sentinel entry.
         assert_eq!(
             history.set_state(true, Some("/note/1")),
-            vec![HistoryCommand::PushSentinel {
-                url: Some("/note/1".to_owned()),
-            }]
+            vec![sentinel("/note/1")]
         );
-
-        // Navigating deeper to `/note/2` replaces the existing sentinel in place.
+        // Deeper navigation replaces it instead of pushing a second.
         assert_eq!(
             history.set_state(true, Some("/note/2")),
             vec![HistoryCommand::ReplaceSentinel {
-                url: Some("/note/2".to_owned()),
+                url: Some("/note/2".to_owned())
             }]
         );
 
-        // Browser Back from `/note/2` pops the sentinel onto Base and invokes
-        // the Back handler; popping to `/note/1` keeps `handles_back = true`
-        // and re-arms the sentinel.
+        // Browser Back pops the sentinel and asks for a system Back; the
+        // runtime's answer (popped to `/note/1`, still handling Back) re-arms.
         assert_eq!(
             history.on_popstate(HistoryEntryKind::Base),
-            PopStateOutcome::InvokeBackHandler
+            PopStateOutcome::RequestBack
         );
         assert_eq!(
             history.set_state(true, Some("/note/1")),
-            vec![
-                HistoryCommand::ReplaceBase {
-                    url: Some("/note/1".to_owned()),
-                },
-                HistoryCommand::PushSentinel {
-                    url: Some("/note/1".to_owned()),
-                },
-            ]
+            vec![base("/note/1"), sentinel("/note/1")]
         );
-        assert_eq!(history.finish_popstate(), Vec::<HistoryCommand>::new());
 
-        // A `PopScope(can_pop: false)` veto leaves state unchanged during
-        // `InvokeBackHandler`; `finish_popstate` still re-arms the sentinel.
+        // A `PopScope(can_pop: false)` refusal answers with the same state,
+        // which the runtime sends again: the sentinel is armed again.
         assert_eq!(
             history.on_popstate(HistoryEntryKind::Base),
-            PopStateOutcome::InvokeBackHandler
+            PopStateOutcome::RequestBack
         );
         assert_eq!(
-            history.finish_popstate(),
-            vec![
-                HistoryCommand::ReplaceBase {
-                    url: Some("/note/1".to_owned()),
-                },
-                HistoryCommand::PushSentinel {
-                    url: Some("/note/1".to_owned()),
-                },
-            ]
+            history.set_state(true, Some("/note/1")),
+            vec![base("/note/1"), sentinel("/note/1")]
         );
 
-        // Programmatic pop back to root (`/`, `handles_back = false`) retreats
-        // off the sentinel with `history.back()`, and ignores its own `popstate`.
+        // Programmatic pop back to root retreats off the sentinel with
+        // `history.back()`, and ignores its own `popstate`.
         assert_eq!(
             history.set_state(false, Some("/")),
             vec![HistoryCommand::Back]
         );
         assert_eq!(
             history.on_popstate(HistoryEntryKind::Base),
-            PopStateOutcome::Commands(vec![HistoryCommand::ReplaceBase {
-                url: Some("/".to_owned()),
-            }])
+            PopStateOutcome::Commands(vec![base("/")])
         );
 
-        // Subsequent external `popstate` at root does not invoke FLUI's Back handler.
+        // A later external `popstate` at root asks for no system Back.
         assert_eq!(
             history.on_popstate(HistoryEntryKind::External),
             PopStateOutcome::Commands(Vec::new())
+        );
+
+        // Browser Forward onto a stale sentinel while at root retreats again.
+        assert_eq!(
+            history.on_popstate(HistoryEntryKind::Sentinel),
+            PopStateOutcome::Commands(vec![HistoryCommand::Back])
+        );
+        assert_eq!(
+            history.on_popstate(HistoryEntryKind::Base),
+            PopStateOutcome::Commands(vec![base("/")])
         );
 
         // Once retired, neither `set_state` nor `popstate` mutates history.
@@ -469,6 +292,26 @@ mod tests {
         assert_eq!(
             history.on_popstate(HistoryEntryKind::Base),
             PopStateOutcome::Commands(Vec::new())
+        );
+    }
+
+    /// A Router that unmounts reports no location: the stale path is not
+    /// written back into the history afterwards.
+    #[test]
+    fn a_removed_location_is_not_written_again() {
+        let mut history = SingleEntryHistory::new();
+        assert_eq!(
+            history.set_state(false, Some("/note/1")),
+            vec![base("/note/1")]
+        );
+        assert_eq!(
+            history.set_state(false, None),
+            vec![HistoryCommand::ReplaceBase { url: None }]
+        );
+        assert_eq!(history.set_state(false, None), Vec::<HistoryCommand>::new());
+        assert_eq!(
+            history.set_state(true, None),
+            vec![HistoryCommand::PushSentinel { url: None }]
         );
     }
 }

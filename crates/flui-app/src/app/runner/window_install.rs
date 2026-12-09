@@ -315,15 +315,12 @@ impl WindowInstall {
 
         let window = Rc::clone(self.window.native());
         let dispatcher = self.dispatcher();
-        if let Some(system_nav) = window.system_navigation() {
-            let back_dispatcher = dispatcher;
-            system_nav.set_back_handler(Some(Rc::new(move || {
-                let _ = dispatch_platform_ui_runtime(
-                    back_dispatcher,
-                    RuntimeTask::Event(RuntimeEvent::SystemBack),
-                );
-            })));
-        }
+        WindowRoutes::of(&*window).route_back_requested(move || {
+            let _ = dispatch_platform_ui_runtime(
+                dispatcher,
+                RuntimeTask::Event(RuntimeEvent::SystemBack),
+            );
+        });
         // Bound to this host's owner now, so a late change after a replacement
         // wakes the retired owner only (a cheap defence; nothing pins it).
         let proxy = super::host::with_owner_platform(flui_native::OwnerPlatform::proxy);

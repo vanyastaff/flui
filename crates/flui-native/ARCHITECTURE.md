@@ -906,8 +906,8 @@ trait depends on `flui-platform` instead.
   bit, a Wayland toplevel unconfigured, on no output or
   `suspended`, an Activity stopped, a scene in the background, a hidden
   document. Whether a covering by other windows is among them is the
-  capabilities' `reports_occlusion` (ADR-0357): native on AppKit and Win32
-  (tracked off the owner thread in `window/windows/occlusion.rs` over Per-Monitor
+  capabilities' `reports_occlusion` (ADR-0357): native on AppKit, emulated on Win32
+  (built off the owner thread in `window/windows/occlusion.rs` over Per-Monitor
   V2 physical pixels, keeping active interactions seen and posting covering
   changes to the owner); on X11 while no compositing manager owns `_NET_WM_CM_S<n>`
   (the server reads a redirected window unobscured), each change of its owner
