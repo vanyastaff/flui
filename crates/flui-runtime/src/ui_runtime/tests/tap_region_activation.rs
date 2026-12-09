@@ -163,7 +163,7 @@ fn a_press_on_an_embedded_view_is_inside_the_region_around_it() {
         .presentations
         .get(id)
         .expect("installed")
-        .pipeline
+        .pipeline()
         .with(|owner| {
             let semantics = owner
                 .semantics_owner()
