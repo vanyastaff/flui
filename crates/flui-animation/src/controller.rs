@@ -55,15 +55,15 @@ const FLING_TOLERANCE: Tolerance = Tolerance {
     speed: SpeedLimit::Derived,
 };
 
-/// Whether transition delivery must notify value listeners,
-/// alongside status listeners and any pending [`RunDelivery`]. Most
+/// Whether transition delivery must notify value listeners for a change of
+/// `value`, alongside status listeners and any pending [`RunDelivery`]. Most
 /// run-starting calls change `status` but not `value` at the call itself
-/// (the value only moves once ticks arrive) — but `repeat` snaps
-/// `value` to the repeat range's lower endpoint and `drive_simulation`
-/// snaps it to `simulation.x(0.0)`, and both still pass `Unchanged`: the run
-/// start sets the value directly, without notifying listeners — the jump
-/// is real but reported on the run's first tick, not synchronously at the
-/// call. A settle or a tick always changes both.
+/// (the value only moves once ticks arrive). `repeat` snaps `value` to the
+/// repeat range's lower endpoint and `drive_simulation` snaps it to
+/// `simulation.x(0.0)`, and both still pass `Unchanged`: a start from rest
+/// is heard through the change of run ownership at the end of the drain
+/// (ADR-0425 §2), and a start that displaces a run reports the jump on the
+/// run's first tick. A settle or a tick always changes both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ValueChange {
     /// `value` did not change at this call; only status (and delivery) fire.
@@ -284,6 +284,14 @@ struct AnimationControllerInner {
 
     pending_delivery: VecDeque<ControllerDelivery>,
     delivering: bool,
+    /// Run ownership as value listeners last heard it: every value
+    /// notification records the answer it carries (ADR-0425 §2).
+    heard_animating: bool,
+    /// Run ownership changed since the last value notification, so a value
+    /// listener may hold a stale `is_animating()`. Every exit of the drain
+    /// notifies while it is set, so no delivery round ends with it set on a
+    /// live controller.
+    ownership_unheard: bool,
     #[cfg(feature = "diagnostics")]
     diagnostics: diagnostics::ControllerDiagnostics,
     frame_routes: Vec<crate::VsyncRegistration>,
@@ -503,6 +511,8 @@ impl AnimationController {
             pending_delivery: VecDeque::new(),
             frame_routes: Vec::new(),
             delivering: false,
+            heard_animating: false,
+            ownership_unheard: false,
             #[cfg(feature = "diagnostics")]
             diagnostics: diagnostics::ControllerDiagnostics::new(&origin),
             direction: AnimationDirection::Forward,
