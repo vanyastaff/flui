@@ -267,6 +267,24 @@ fn buttons_named(t: &mut Tester, label: &str) -> usize {
     t.find_all(&find::button(label).all()).len()
 }
 
+/// How the toolbar drew `text`: whether under a mirroring flip, and the
+/// spans that reached the shaper (family, weight, size).
+fn drawn_shape(t: &mut Tester, text: &str) -> Option<(bool, Vec<String>)> {
+    let commands = t.frame().draw_commands(&find::role(Role::Toolbar)).ok()?;
+    commands.iter().find_map(|command| match &command.op {
+        DrawOp::Paragraph {
+            paragraph, offset, ..
+        } if paragraph.text() == text => {
+            let (a, _) = command.transform.transform_point(offset.dx, offset.dy);
+            let (b, _) = command
+                .transform
+                .transform_point(offset.dx + paragraph.size().width, offset.dy);
+            Some((b < a, paragraph.describe_spans()))
+        }
+        _ => None,
+    })
+}
+
 /// Whether the icon `glyph` stands in the middle of the button `label`, in
 /// `color`.
 fn icon_centred_in(t: &mut Tester, glyph: &str, label: &str, color: Color) -> bool {
@@ -319,6 +337,12 @@ pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
             "{direction:?}: the more button draws more_vert in its middle in on-surface-variant"
         );
 
+        let (mirrored, spans) =
+            drawn_shape(&mut t, "\u{E5D4}").expect("the more button draws more_vert");
+        assert!(
+            !mirrored && spans.iter().all(|span| span.contains("Material Icons")),
+            "{direction:?}: more_vert comes from Material Icons, never mirrored: {spans:?}"
+        );
         t.tap(&find::button("More"));
         settle(&mut t);
         assert_eq!(
@@ -329,6 +353,14 @@ pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
         assert!(
             icon_centred_in(&mut t, "\u{E5C4}", "Back", on_surface_variant),
             "{direction:?}: the back button draws arrow_back in its middle in on-surface-variant"
+        );
+        let (mirrored, spans) =
+            drawn_shape(&mut t, "\u{E5C4}").expect("the back button draws arrow_back");
+        assert!(
+            mirrored == (direction == TextDirection::Rtl)
+                && spans.iter().all(|span| span.contains("Material Icons")),
+            "{direction:?}: arrow_back comes from Material Icons, mirrored right to left: \
+             mirrored {mirrored}, {spans:?}"
         );
         let row = t.rect(&find::button("Go"));
         let (left, right, _) = drawn_text(&mut t, "Go").expect("the column shows the label Go");
