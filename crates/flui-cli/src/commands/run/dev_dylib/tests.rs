@@ -263,6 +263,18 @@ fn the_image_exports_its_entry_and_imports_what_the_dylib_holds() {
         builds.image(&plan, &built, &units, &units.join("record.json"))
     })
     .expect("the image builds");
+    // The tool's builds write under a target directory of their own, for the host triple: the
+    // author's `cargo build` and `cargo build --target <host>` find nothing of theirs to reuse or
+    // replace.
+    let target = fixture.app().join("target");
+    let host = rust_host_triple(&fixture.app()).expect("the host");
+    for authors in [target.join("debug"), target.join(&host)] {
+        assert!(
+            !authors.exists(),
+            "the dylib and the image leave the author's `{}` alone",
+            authors.display()
+        );
+    }
     let bytes = std::fs::read(&image).expect("read the image");
     let file = object::File::parse(&*bytes).expect("the image is an object file");
     assert!(

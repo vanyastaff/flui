@@ -88,4 +88,74 @@ fn main() -> Result<(), LaunchError> {
 }
 ```
 
+## What a reload keeps
+
+`flui run` applies an edit of function bodies by reassembling: every `State` is kept and `build`
+runs with the new code. An edit that changes a layout, such as a field of a `State`, restarts the
+application in its window: the application drops every `State` and the `#[flui::main]` function
+runs again. Two kinds of code meet that restart.
+
+An entry that sets process-global state sets it again. Every dependency lives in a development
+library that stays loaded for the whole run, so a global the first run set in a dependency is still
+set: a second `tracing_subscriber::fmt().init()` panics, the restart fails, and `flui run` starts
+a new process for that edit and for each later one that restarts. FLUI installs a log subscriber
+itself, filtered by `RUST_LOG`, when the process has none. A resource the application needs once,
+such as a bound port, belongs to a `State`, which the retired application drops before the entry
+runs again:
+
+```rust,no_run
+use std::net::TcpListener;
+
+use flui::prelude::*;
+
+#[derive(Clone, StatefulView)]
+struct NotesApp;
+
+struct NotesState {
+    /// Dropped with the application, so the entry a restart runs binds the port again.
+    sync: Option<TcpListener>,
+}
+
+impl StatefulView for NotesApp {
+    type State = NotesState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> NotesState {
+        NotesState { sync: TcpListener::bind("127.0.0.1:7878").ok() }
+    }
+}
+
+impl ViewState<NotesApp> for NotesState {
+    fn build(&self, _view: &NotesApp, _ctx: &dyn BuildContext) -> impl IntoView {
+        Text::new(if self.sync.is_some() { "Sync on" } else { "Sync off" })
+    }
+}
+
+#[flui::main]
+pub fn run() -> Result<(), LaunchError> {
+    run_app(NotesApp)
+}
+```
+
+The body of an `async fn`, an `async` block or an `async` closure is part of a layout, since its
+future holds what lives across each `.await`: an edit of it restarts and keeps no `State`. An
+ordinary function the future calls reassembles as any other body does:
+
+```rust
+/// An edit here reassembles.
+fn summary(notes: &[String]) -> String {
+    format!("{} notes", notes.len())
+}
+
+/// An edit here restarts: `notes` lives across the `.await`.
+async fn load(source: impl Future<Output = Vec<String>>) -> String {
+    let notes = source.await;
+    summary(&notes)
+}
+```
+
+A future that is already running keeps the code it started with until a restart. For one started
+in `create_state`, `init_state` or the entry, `flui run` names the changed bodies it calls and
+offers the restart. What else a reload cannot carry is in
+[hot reload](https://github.com/vanyastaff/flui/blob/main/docs/hot-reload.md#what-a-reload-cannot-keep).
+
 Next, [Laying out a screen](layout.md) gives the window something to arrange.
