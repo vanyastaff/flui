@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use flui_cupertino::{CupertinoApp, CupertinoThemeData};
+use flui_cupertino::{CupertinoApp, CupertinoColors, CupertinoThemeData};
 use flui_objects::{RenderEditable, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::foundation::TextDirection;
@@ -44,6 +44,8 @@ fn select_a_word(
 ) -> Selected {
     let mut theme = CupertinoThemeData::default();
     theme.brightness = Some(brightness);
+    // A primary that is not systemBlue, the handles' own colour.
+    theme.primary_color = Some(CupertinoColors::SYSTEM_RED.into());
     let mut t = Tester::mount_in(
         CupertinoApp::new(Directionality::new(
             direction,
@@ -223,13 +225,13 @@ pub fn a_caret_box_takes_the_touch_over_the_line() {
     let controller = TextEditingController::with_text("alpha beta gamma");
     let field = EditableText::new(controller.clone(), FocusNode::with_debug_label("field"))
         .caret_handle(CaretHandle::on_tap());
-    let mut t =
-        Tester::mount_in(
-            CupertinoApp::new(Center::new().child(
-                SizedBox::new(300.0, 40.0).child(Semantics::new().label("Field").child(field)),
-            )),
-            TestWindow::new(WindowSpec::new(400, 300).platform(TargetPlatform::iOS)),
-        );
+    let mut t = Tester::mount_in(
+        CupertinoApp::new(
+            Center::new()
+                .child(SizedBox::width(300.0).child(Semantics::new().label("Field").child(field))),
+        ),
+        TestWindow::new(WindowSpec::new(400, 300).platform(TargetPlatform::iOS)),
+    );
     let line = t
         .frame()
         .only::<RenderEditable>()
@@ -247,9 +249,36 @@ pub fn a_caret_box_takes_the_touch_over_the_line() {
     }
     let placed = controller.caret_byte_offset();
     assert!(placed > 0, "the tap places the caret past the start");
-    // The caret's box is invisible: it covers the line under the caret and
-    // a little below it, so a drag that starts on the line, where the caret
-    // stands, moves the caret, as on iOS.
+    // The caret's box is invisible and centred on the bottom of the line's
+    // knob-free handle: it spans the caret's line and 5.25 px beyond it
+    // above and below, so a drag that starts just above the line or just
+    // under it moves the caret, as on iOS.
+    let commands = t
+        .frame()
+        .draw_commands(&find::root())
+        .expect("the app paints");
+    assert!(
+        commands.rects_of(SYSTEM_BLUE_LIGHT).is_empty()
+            && commands.count(|op| matches!(op, DrawOp::RRect { .. })) == 0,
+        "a caret's handle draws nothing: {:?}",
+        commands.rects()
+    );
+    let caret = commands
+        .rects()
+        .into_iter()
+        .map(|(rect, _)| rect)
+        .find(|rect| rect.width() <= 3.0 && rect.height() > 8.0)
+        .expect("the field draws its caret");
+    let above = LogicalPoint::new(caret.left(), caret.top() - 3.0);
+    drag(&mut t, above, LogicalPoint::new(line.left() + 1.0, above.y));
+    assert_eq!(
+        (
+            controller.caret_byte_offset(),
+            controller.selection().is_empty()
+        ),
+        (0, true),
+        "a drag from just above the caret, placed at {placed}, moves it to the start"
+    );
     let caret = t
         .frame()
         .draw_commands(&find::root())
@@ -259,14 +288,28 @@ pub fn a_caret_box_takes_the_touch_over_the_line() {
         .map(|(rect, _)| rect)
         .find(|rect| rect.width() <= 3.0 && rect.height() > 8.0)
         .expect("the field draws its caret");
-    let grip = LogicalPoint::new(caret.left(), caret.center().y);
-    let at_the_start = LogicalPoint::new(line.left() + 1.0, grip.y);
+    let under = LogicalPoint::new(caret.left(), caret.bottom() + 3.0);
+    drag(
+        &mut t,
+        under,
+        LogicalPoint::new(line.right() - 1.0, under.y),
+    );
+    assert_eq!(
+        controller.caret_byte_offset(),
+        "alpha beta gamma".len(),
+        "a drag from just under the caret moves it to the end"
+    );
+    t.finish();
+}
+
+/// A touch drag from `from` to `to`, and the frames it asks for.
+fn drag(t: &mut Tester, from: LogicalPoint, to: LogicalPoint) {
     t.perform(
         &Gesture::new()
             .pointer(
-                Pointer::touch(grip)
+                Pointer::touch(from)
                     .down()
-                    .move_to(at_the_start, Duration::from_millis(192))
+                    .move_to(to, Duration::from_millis(192))
                     .up(),
             )
             .build(),
@@ -274,13 +317,4 @@ pub fn a_caret_box_takes_the_touch_over_the_line() {
     for _ in 0..4 {
         t.pump_for(Duration::from_millis(16));
     }
-    assert_eq!(
-        (
-            controller.caret_byte_offset(),
-            controller.selection().is_empty()
-        ),
-        (0, true),
-        "a drag from the caret, placed at {placed}, moves it to the start of the line"
-    );
-    t.finish();
 }

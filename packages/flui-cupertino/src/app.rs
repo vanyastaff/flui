@@ -97,10 +97,13 @@ const FOCUS_WIDTH: f64 = 3.5;
 /// selection below shows Flutter's Cupertino touch handles through
 /// `DefaultSelectionControls`: a stem the height of the line with a knob
 /// above it at the left end and below it at the right, in
-/// `CupertinoColors::SYSTEM_BLUE`, and an invisible box under a caret.
+/// `CupertinoColors::SYSTEM_BLUE`, and an invisible box over a caret's line,
+/// reaching 5.25 px above and below it, that a drag of the caret starts on.
 ///
 /// # Not implemented
 ///
+/// - `CupertinoThemeData.selectionHandleColor`: the touch handles are always
+///   `CupertinoColors::SYSTEM_BLUE`, Flutter's default for it.
 /// - No [`CupertinoUserInterfaceLevel`](crate::CupertinoUserInterfaceLevel)
 ///   is installed: without one a subtree is at the base level, the level
 ///   Flutter's app installs.

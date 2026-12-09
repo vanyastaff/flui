@@ -6,9 +6,10 @@
 //! size, the build and the anchors): the knob of radius 6 overlaps the stem
 //! by 1.5 px, the right handle is the left one turned half a turn, and a
 //! caret gets an invisible box of the same size, which takes the touch that
-//! drags it. The colour is `CupertinoThemeData.selectionHandleColor`, whose
-//! default is `CupertinoColors.systemBlue` (`theme.dart:22-35`), not the
-//! primary colour.
+//! drags it. Flutter's colour is `CupertinoThemeData.selectionHandleColor`,
+//! whose default is `CupertinoColors.systemBlue` (`theme.dart:22-35`), not
+//! the primary colour. FLUI's `CupertinoThemeData` has no such field, so the
+//! handles are always systemBlue.
 
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::Alignment;
@@ -33,8 +34,9 @@ const STEM_WIDTH: f64 = 2.0;
 
 /// The handles [`CupertinoApp`](crate::CupertinoApp) gives the selection
 /// areas and text fields beneath it: stems and knobs in
-/// [`CupertinoColors::SYSTEM_BLUE`], resolved for the brightness they are
-/// built under.
+/// [`CupertinoColors::SYSTEM_BLUE`], resolved for the app's brightness.
+/// Handles are built in the navigator's overlay, above the pages, so a
+/// `CupertinoTheme` a page wraps its content in does not change them.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CupertinoHandles;
 
