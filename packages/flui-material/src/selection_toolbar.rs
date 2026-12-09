@@ -39,7 +39,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, BoxedWidgetsLocalizations, ConstrainedBox, DefaultTextStyle, Directionality,
     ExcludeSemantics, GestureDetector, Icon, IconData, MenuItem, Padding, PlainSelectionMenu,
-    SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems,
+    SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -159,9 +159,14 @@ fn toolbar_button(
 }
 
 impl SelectionMenu for MaterialSelectionMenu {
-    fn toolbar(&self, items: &[MenuItem], ctx: &dyn BuildContext) -> BoxedView {
+    fn toolbar(
+        &self,
+        items: &[MenuItem],
+        placement: &ToolbarPlacementWatch,
+        ctx: &dyn BuildContext,
+    ) -> BoxedView {
         if PlatformConvention::of(ctx) != TargetPlatform::Android {
-            return PlainSelectionMenu.toolbar(items, ctx);
+            return PlainSelectionMenu.toolbar(items, placement, ctx);
         }
         let scheme =
             Theme::maybe_of(ctx).map_or_else(ColorScheme::light, |theme| theme.color_scheme);
