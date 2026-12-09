@@ -8,7 +8,7 @@ use flui_painting::{paint::Path, styling::Color};
 use super::{
     super::{
         command_ir::{DrawItem, DrawSegment},
-        state_stack::GpuStateStack,
+        state_stack::{GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, ShaderGeometry,
@@ -593,6 +593,22 @@ impl DrawBatcher {
             return true;
         }
 
+        let route = match Self::axis_parallel_ink(p1, p2, paint) {
+            Some(ink) => match state.fit_edges(ink) {
+                Ok(fitted) => {
+                    let mut instance =
+                        crate::record::instancing::RectInstance::rect(&fitted, paint.color);
+                    if !paint.anti_alias {
+                        instance = instance.aliased();
+                    }
+                    Self::push_line_instance(segment, draw_order, state, instance);
+                    return true;
+                }
+                Err(route) => route,
+            },
+            None => NotSnapped::Shape,
+        };
+
         let (w_f32, h_f32, corner_r, linear, trans) = if paint.stroke_width <= 0.0 {
             // ADR-0098 §6: a hairline is 1 device pixel wide in device space, and any
             // Round/Square cap extends 0.5 device pixels along the device stroke axis so
@@ -696,10 +712,58 @@ impl DrawBatcher {
             [corner_r; 4],
             linear,
             trans,
+            route,
         );
         if !paint.anti_alias {
             instance = instance.aliased();
         }
+        Self::push_line_instance(segment, draw_order, state, instance);
+        true
+    }
+
+    /// The ink of a line parallel to an axis with a width and butt or square
+    /// caps, the rectangle it covers in local space; `None` for an oblique
+    /// line, a hairline or round caps, whose ink has no rectangle to fit
+    /// (ADR-0425 §4).
+    fn axis_parallel_ink(p1: Point<f64>, p2: Point<f64>, paint: &Paint) -> Option<Rect<f64>> {
+        let width = paint.stroke_width;
+        if width.is_nan()
+            || width <= 0.0
+            || paint.stroke_cap == flui_painting::paint::StrokeCap::Round
+        {
+            return None;
+        }
+        let half = width * 0.5;
+        let ext = match paint.stroke_cap {
+            flui_painting::paint::StrokeCap::Square => half,
+            _ => 0.0,
+        };
+        if p1.y == p2.y {
+            Some(Rect::from_ltrb(
+                p1.x.min(p2.x) - ext,
+                p1.y - half,
+                p1.x.max(p2.x) + ext,
+                p1.y + half,
+            ))
+        } else if p1.x == p2.x {
+            Some(Rect::from_ltrb(
+                p1.x - half,
+                p1.y.min(p2.y) - ext,
+                p1.x + half,
+                p1.y.max(p2.y) + ext,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Appends a line's instance to the rect batch under the state's clip.
+    fn push_line_instance(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        instance: crate::record::instancing::RectInstance,
+    ) {
         let clip_id = Self::intern_state_clip(segment, draw_order, state);
         let _ = segment
             .rect_batch
@@ -715,7 +779,6 @@ impl DrawBatcher {
             &mut segment.rect_scissors,
             state.current_scissor(),
         );
-        true
     }
 
     /// Record a filled or stroked path, using the per-frame tessellation cache

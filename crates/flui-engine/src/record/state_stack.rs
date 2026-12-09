@@ -13,6 +13,11 @@
 use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
 
 use crate::pixel_space::RootRect;
+use crate::record::ctm::Ctm;
+
+mod fit;
+
+pub(crate) use fit::{Fitted, NotSnapped};
 
 /// GPU draw state and complete snapshots for nested save/restore scopes.
 ///
@@ -27,12 +32,13 @@ pub(crate) struct GpuStateStack {
     clip_pool: crate::record::clip_chain::ClipLinkPool,
     clip_groups: Vec<SavedState>,
 
-    /// Current accumulated transform (CTM). Identity at frame start.
+    /// Current accumulated transform and the device grid under it
+    /// (ADR-0425 §3). Identity at frame start.
     ///
     /// Composed in `f64`, the precision the display list records offsets in,
     /// and narrowed to `f32` only when read: a large ancestor offset and its
     /// child's nearly cancelling one keep their residual.
-    current_transform: glam::DMat4,
+    ctm: Ctm,
 
     /// Current active scissor rectangle in physical pixels `(x, y, w, h)`.
     /// `None` means no axis-aligned scissor clip is active.
@@ -68,7 +74,7 @@ enum ActiveSdfClip {
 #[derive(Debug, Clone)]
 struct SavedState {
     clip_chain: crate::record::clip_chain::ClipChain,
-    transform: glam::DMat4,
+    transform: Ctm,
     scissor: crate::record::command_ir::ScissorRect,
     sdf_clip: ActiveSdfClip,
 }
@@ -113,7 +119,7 @@ impl GpuStateStack {
         let parent = std::mem::take(&mut self.current_clip_chain);
         self.clip_groups.push(SavedState {
             clip_chain: parent.clone(),
-            transform: self.current_transform,
+            transform: self.ctm,
             scissor: self.current_scissor,
             sdf_clip: self.sdf_clip,
         });
@@ -163,7 +169,7 @@ impl GpuStateStack {
         budget: &mut crate::record::budget::RecordingBudget,
     ) -> Result<(), crate::record::command_ir::RecordError> {
         self.clip_opened = true;
-        let affine = crate::record::clip_geometry::ValidatedAffine::try_new(self.current_transform)
+        let affine = crate::record::clip_geometry::ValidatedAffine::try_new(*self.ctm.draw())
             .map_err(crate::record::command_ir::RecordError::Geometry)?;
         self.current_clip_chain = self.current_clip_chain.append_pooled(
             shape,
@@ -198,7 +204,7 @@ impl GpuStateStack {
             current_clip_chain: crate::record::clip_chain::ClipChain::default(),
             clip_pool: crate::record::clip_chain::ClipLinkPool::default(),
             clip_groups: Vec::new(),
-            current_transform: glam::DMat4::IDENTITY,
+            ctm: Ctm::IDENTITY,
             current_scissor: None,
             sdf_clip: ActiveSdfClip::None,
             clip_opened: false,
@@ -220,7 +226,7 @@ impl GpuStateStack {
         self.sdf_clip = ActiveSdfClip::None;
         // Identity is the construction-time value. Reset to the same initial
         // value so no cross-frame CTM leak can occur.
-        self.current_transform = glam::DMat4::IDENTITY;
+        self.ctm = Ctm::IDENTITY;
         self.saved.clear();
     }
 
@@ -269,7 +275,7 @@ impl GpuStateStack {
 
         self.saved.push(SavedState {
             clip_chain: self.current_clip_chain.clone(),
-            transform: self.current_transform,
+            transform: self.ctm,
             scissor: self.current_scissor,
             sdf_clip: self.sdf_clip,
         });
@@ -289,7 +295,7 @@ impl GpuStateStack {
         };
 
         self.current_clip_chain = saved.clip_chain;
-        self.current_transform = saved.transform;
+        self.ctm = saved.transform;
         self.current_scissor = saved.scissor;
         self.sdf_clip = saved.sdf_clip;
 
@@ -301,77 +307,100 @@ impl GpuStateStack {
     // Transform mutators
     // =========================================================================
 
-    /// Post-multiply the CTM by a translation.
+    /// Post-multiply the CTM by a translation at rest.
     pub(crate) fn translate(&mut self, offset: Offset<f64>) {
         #[cfg(debug_assertions)]
         tracing::trace!("GpuStateStack::translate: offset={:?}", offset);
 
-        self.current_transform *=
-            glam::DMat4::from_translation(glam::dvec3(offset.dx, offset.dy, 0.0));
+        self.ctm.concat(
+            &glam::DMat4::from_translation(glam::dvec3(offset.dx, offset.dy, 0.0)),
+            flui_layer::Motion::AtRest,
+        );
     }
 
-    /// Post-multiply the CTM by a Z-axis rotation.
+    /// Post-multiply the CTM by a Z-axis rotation at rest.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn rotate(&mut self, angle_radians: f32) {
         #[cfg(debug_assertions)]
         tracing::trace!("GpuStateStack::rotate: angle={}", angle_radians);
 
-        self.current_transform *= glam::DMat4::from_rotation_z(f64::from(angle_radians));
+        self.ctm.concat(
+            &glam::DMat4::from_rotation_z(f64::from(angle_radians)),
+            flui_layer::Motion::AtRest,
+        );
     }
 
-    /// Post-multiply the CTM by an arbitrary matrix — the whole matrix, so a
-    /// skew or a perspective row survives. `Matrix4` and `glam::DMat4` are
-    /// both column-major `[f64; 16]`; the conversion is a reinterpretation of
-    /// the sixteen values, the inverse of [`Self::current_transform_matrix`].
-    pub(crate) fn concat(&mut self, matrix: &flui_foundation::geometry::Matrix4) {
+    /// Post-multiply the CTM by an arbitrary matrix with the motion its
+    /// driver states (ADR-0425 §3): the whole matrix, so a skew or a
+    /// perspective row survives. `Matrix4` and `glam::DMat4` are both
+    /// column-major `[f64; 16]`; the conversion is a reinterpretation of the
+    /// sixteen values, the inverse of [`Self::current_transform_matrix`].
+    pub(crate) fn concat(
+        &mut self,
+        matrix: &flui_foundation::geometry::Matrix4,
+        motion: flui_layer::Motion,
+    ) {
         #[cfg(debug_assertions)]
-        tracing::trace!("GpuStateStack::concat: matrix={:?}", matrix);
+        tracing::trace!(?motion, "GpuStateStack::concat: matrix={:?}", matrix);
 
-        self.current_transform *= glam::DMat4::from_cols_array(&matrix.m);
+        self.ctm
+            .concat(&glam::DMat4::from_cols_array(&matrix.m), motion);
     }
 
-    /// Restore a command override without undoing clip mutations made under it.
-    pub(crate) fn restore_transform(&mut self, matrix: &geometry::Matrix4) {
-        self.current_transform = glam::DMat4::from_cols_array(&matrix.m);
+    /// The transform and grid in force, which [`Self::set_ctm`] reinstalls.
+    #[inline]
+    pub(crate) const fn ctm(&self) -> Ctm {
+        self.ctm
     }
 
-    /// Post-multiply the CTM by a uniform scale.
+    /// Reinstall a transform and grid [`Self::ctm`] read, without undoing
+    /// clip mutations made since: how a command's transform, installed
+    /// outside the save stack, gives back the one it replaced.
+    pub(crate) fn set_ctm(&mut self, ctm: Ctm) {
+        self.ctm = ctm;
+    }
+
+    /// Post-multiply the CTM by a scale at rest.
     #[cfg(test)]
     pub(crate) fn scale(&mut self, sx: f32, sy: f32) {
         #[cfg(debug_assertions)]
         tracing::trace!("GpuStateStack::scale: sx={}, sy={}", sx, sy);
 
-        self.current_transform *=
-            glam::DMat4::from_scale(glam::dvec3(f64::from(sx), f64::from(sy), 1.0));
+        self.ctm.concat(
+            &glam::DMat4::from_scale(glam::dvec3(f64::from(sx), f64::from(sy), 1.0)),
+            flui_layer::Motion::AtRest,
+        );
     }
 
     // =========================================================================
     // Transform reads (Copy — no borrow conflict with mutable draw state)
     // =========================================================================
 
-    /// The current accumulated transform as a `glam::Mat4`.
+    /// The matrix a draw is mapped by as a `glam::Mat4`.
     ///
     /// Returns by **copy** so callers can read the transform then mutate other
     /// painter fields (e.g. `current_segment`) without a borrow conflict.
     #[inline]
     pub(crate) fn current_transform(&self) -> glam::Mat4 {
-        self.current_transform.as_mat4()
+        self.ctm.draw().as_mat4()
     }
 
-    /// The accumulated CTM as a [`flui_foundation::geometry::Matrix4`] (column-major).
+    /// The matrix a draw is mapped by as a
+    /// [`flui_foundation::geometry::Matrix4`] (column-major).
     ///
     /// Both `glam::DMat4` and `flui_foundation::geometry::Matrix4` are column-major
     /// `[f64; 16]`, so the conversion is a direct reinterpret of the 16 values, at full
     /// precision. Transform baking and HiDPI device sizing depend on that layout.
     pub(crate) fn current_transform_matrix(&self) -> flui_foundation::geometry::Matrix4 {
         flui_foundation::geometry::Matrix4 {
-            m: self.current_transform.to_cols_array(),
+            m: self.ctm.draw().to_cols_array(),
         }
     }
 
-    /// Apply the CTM to a local-space point and return the screen-space result.
+    /// Apply the drawing matrix to a local-space point and return the
+    /// screen-space result.
     pub(crate) fn apply_transform(&self, point: Point<f64>) -> Point<f64> {
-        let p = self.current_transform * glam::dvec4(point.x, point.y, 0.0, 1.0);
+        let p = *self.ctm.draw() * glam::dvec4(point.x, point.y, 0.0, 1.0);
         Point::new(p.x, p.y)
     }
 
@@ -444,18 +473,78 @@ impl GpuStateStack {
     /// Membership keeps signed coordinates outside the viewport. Replay
     /// intersects it with the actual attachment, including filter input halos.
     ///
-    /// A hard edge (ADR-0098 §6): under a translation plus a positive
-    /// axis-aligned scale each device edge snaps to the nearest pixel boundary,
-    /// so a pixel is kept exactly when its centre is inside the clip — Skia's
-    /// non-antialiased clip. A clip ending at column 10.75 keeps column 10
-    /// (centre 10.5) and one starting at 0.75 drops column 0 (centre 0.5).
-    /// Under rotation, skew or a reflection the device bounding box is covered
-    /// instead, since no pixel grid lines up with the clip's edges. A clip with
-    /// nothing behind it that must keep every partly covered pixel uses
-    /// [`Self::clip_rect_enclosing`].
+    /// The clip rectangle goes through [`Self::fit_edges`]: on a
+    /// `Direct` grid the scissor is its fitted device rectangle, so a pixel
+    /// is kept exactly when its centre is inside the clip, and the clip link
+    /// beside it holds [`Fitted::local`], one rectangle for both (ADR-0425
+    /// §4). A clip ending at column 10.75 keeps column 10 and one starting at
+    /// 0.75 drops column 0. Off the grid, or for a clip thinner than a
+    /// device pixel, the device bounding box is covered instead
+    /// ([`Self::fit_cover`]), and the link's coverage decides the rest. A
+    /// clip with nothing behind it that must keep every partly covered pixel
+    /// uses [`Self::clip_rect_enclosing`].
     pub(crate) fn clip_rect(&mut self, rect: Rect<f64>, surface_size: (u32, u32)) {
-        let scissor = self.scissor_of(rect, surface_size);
+        let device = match self.fit_edges(rect) {
+            Ok(fitted) => fitted.device(),
+            Err(_) => Self::raw(self.fit_cover(rect)),
+        };
+        let scissor = Self::recorded_scissor(device);
         self.commit_scissor(rect, scissor, surface_size);
+    }
+
+    /// A rectangle clip of content (ADR-0425 §4): its link, and for an
+    /// intersection its scissor, cut at one rectangle. On a `Direct` grid the
+    /// link holds [`Fitted::local`] and the scissor its device rectangle, an
+    /// anti-aliased clip's included, since its coverage there is 0 or 1. Off
+    /// the grid, or thinner than a device pixel, the link holds `rect` and the
+    /// scissor covers its device bounding box ([`Self::clip_rect`]).
+    pub(crate) fn clip_content_rect(
+        &mut self,
+        rect: Rect<f64>,
+        op: crate::record::clip_chain::ClipOp,
+        hard: bool,
+        budget: &mut crate::record::budget::RecordingBudget,
+        surface_size: (u32, u32),
+    ) -> Result<(), crate::record::command_ir::RecordError> {
+        let link = self.fit_edges(rect).map_or(rect, |fitted| fitted.local());
+        let shape = crate::record::clip_geometry::ValidatedClip::rect(link)
+            .map_err(crate::record::command_ir::RecordError::Geometry)?;
+        self.append_clip(shape, op, hard, budget)?;
+        if op == crate::record::clip_chain::ClipOp::Intersect {
+            self.clip_rect(rect, surface_size);
+        }
+        Ok(())
+    }
+
+    /// `rrect` with its bounds on the grid and its radii as recorded, the
+    /// shape a rounded clip's link, SDF and scissor hold (ADR-0425 §4); as it
+    /// is off the grid or thinner than a device pixel.
+    pub(crate) fn fit_rrect_bounds(&self, rrect: RRect) -> RRect {
+        match self.fit_edges(rrect.rect) {
+            Ok(fitted) => RRect {
+                rect: fitted.local(),
+                ..rrect
+            },
+            Err(_) => rrect,
+        }
+    }
+
+    /// `rse` with its bounds on the grid and its radii as recorded, as
+    /// [`Self::fit_rrect_bounds`] does for a rounded rectangle.
+    pub(crate) fn fit_rsuperellipse_bounds(
+        &self,
+        rse: flui_foundation::geometry::RSuperellipse,
+    ) -> flui_foundation::geometry::RSuperellipse {
+        match self.fit_edges(rse.outer_rect()) {
+            Ok(fitted) => flui_foundation::geometry::RSuperellipse::from_rect_and_corners(
+                fitted.local(),
+                rse.tl_radius(),
+                rse.tr_radius(),
+                rse.br_radius(),
+                rse.bl_radius(),
+            ),
+            Err(_) => rse,
+        }
     }
 
     /// Set an axis-aligned scissor clip rounded OUTWARD to the pixel grid.
@@ -468,40 +557,13 @@ impl GpuStateStack {
     /// the path genuinely keeps.
     ///
     /// The growth happens HERE, after the transform, and cannot be done by the
-    /// caller: the scissor is derived from the transformed corners, so a clip
-    /// rect the caller has already grown to whole pixels is re-fractioned by
-    /// any translation with a fractional part — which is every node at a
-    /// non-integer offset, and every node at all under a fractional device
-    /// pixel ratio. Growing before the transform is not merely insufficient,
-    /// it is inert.
+    /// caller: the scissor is derived from the transformed corners
+    /// ([`Self::fit_cover`]), so a clip rect the caller has already grown to
+    /// whole pixels is re-fractioned by any translation with a fractional
+    /// part.
     pub(crate) fn clip_rect_enclosing(&mut self, rect: Rect<f64>, surface_size: (u32, u32)) {
-        let scissor = Self::recorded_scissor(geometry::cover(self.device_bounds(rect)));
+        let scissor = Self::recorded_scissor(Self::raw(self.fit_cover(rect)));
         self.commit_scissor(rect, scissor, surface_size);
-    }
-
-    /// `true` when the transform is a translation plus a positive axis-aligned
-    /// scale: the only transforms under which device edges can be snapped
-    /// (ADR-0098 §6). A rotation, skew, reflection or perspective term fails it.
-    pub(crate) fn is_translate_scale(&self) -> bool {
-        let m = self.current_transform();
-        m.x_axis.y.abs() < 1e-6
-            && m.y_axis.x.abs() < 1e-6
-            && m.x_axis.x > 0.0
-            && m.y_axis.y > 0.0
-            && m.x_axis.w == 0.0
-            && m.y_axis.w == 0.0
-            && m.w_axis.w == 1.0
-    }
-
-    /// The clip rect's device bounding box as a [`Rect`].
-    fn device_bounds(&self, rect: Rect<f64>) -> Rect<f64> {
-        let (min_x, min_y, max_x, max_y) = self.device_aabb(rect);
-        Rect::from_ltrb(
-            f64::from(min_x),
-            f64::from(min_y),
-            f64::from(max_x),
-            f64::from(max_y),
-        )
     }
 
     /// Preserve signed device coordinates; replay clips against its attachment.
@@ -522,84 +584,14 @@ impl GpuStateStack {
         )
     }
 
-    /// The clip rect's axis-aligned bounding box in device space, unrounded.
-    ///
-    /// The identity case is exact; otherwise the four corners are transformed
-    /// and their AABB taken, which is conservative for a rotation — the box
-    /// around a rotated box is larger than the box.
-    fn device_aabb(&self, rect: Rect<f64>) -> (f32, f32, f32, f32) {
-        let transform = self.current_transform();
-        if transform == glam::Mat4::IDENTITY {
-            return (
-                (rect.left() as f32),
-                (rect.top() as f32),
-                (rect.right() as f32),
-                (rect.bottom() as f32),
-            );
-        }
-        let corners = [
-            transform.transform_point3(glam::Vec3::new(rect.left() as f32, rect.top() as f32, 0.0)),
-            transform.transform_point3(glam::Vec3::new(
-                rect.right() as f32,
-                rect.top() as f32,
-                0.0,
-            )),
-            transform.transform_point3(glam::Vec3::new(
-                rect.right() as f32,
-                rect.bottom() as f32,
-                0.0,
-            )),
-            transform.transform_point3(glam::Vec3::new(
-                rect.left() as f32,
-                rect.bottom() as f32,
-                0.0,
-            )),
-        ];
-        (
-            corners.iter().map(|c| c.x).fold(f32::INFINITY, f32::min),
-            corners.iter().map(|c| c.y).fold(f32::INFINITY, f32::min),
-            corners
-                .iter()
-                .map(|c| c.x)
-                .fold(f32::NEG_INFINITY, f32::max),
-            corners
-                .iter()
-                .map(|c| c.y)
-                .fold(f32::NEG_INFINITY, f32::max),
+    /// A covering bound as the raw device rectangle a scissor is recorded from.
+    fn raw(rect: Rect<geometry::DeviceCoord>) -> Rect<f64> {
+        Rect::from_ltrb(
+            rect.left().get(),
+            rect.top().get(),
+            rect.right().get(),
+            rect.bottom().get(),
         )
-    }
-
-    /// Device-space axis-aligned bounding box typed in [`geometry::DeviceCoord`].
-    #[must_use]
-    pub(crate) fn device_bounds_typed(&self, rect: Rect<f64>) -> Rect<geometry::DeviceCoord> {
-        let raw = self.device_bounds(rect);
-        Rect::from_min_max(
-            Point::new(
-                geometry::DeviceCoord::from_raw(raw.left()),
-                geometry::DeviceCoord::from_raw(raw.top()),
-            ),
-            Point::new(
-                geometry::DeviceCoord::from_raw(raw.right()),
-                geometry::DeviceCoord::from_raw(raw.bottom()),
-            ),
-        )
-    }
-
-    /// The hard-edge scissor of [`Self::clip_rect`]: edges snapped under a
-    /// translation plus a positive scale, the bounding box covered otherwise.
-    fn scissor_of(&self, rect: Rect<f64>, _surface_size: (u32, u32)) -> RootRect {
-        let device = self.device_bounds_typed(rect);
-        let aligned = if self.is_translate_scale() {
-            geometry::snap_device_edges(device)
-        } else {
-            geometry::cover_device(device)
-        };
-        Self::recorded_scissor(Rect::from_ltrb(
-            aligned.left().get(),
-            aligned.top().get(),
-            aligned.right().get(),
-            aligned.bottom().get(),
-        ))
     }
 
     /// Intersect membership without clipping a foreground filter's input halo.

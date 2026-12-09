@@ -977,8 +977,10 @@ fn nested_exact_clip_geometry_and_coverage() {
         "outer rounded corner survives inner clip"
     );
     assert_eq!(sample(&nested, 32, 32), [0, 0, 255, 255]);
-    for repetitions in [1, 2] {
-        let frame = capture(&|canvas| {
+    // The bounds fit to the grid (ADR-0425 §4) and the corner keeps its coverage: pixel
+    // (10, 10) lies a fifth of a pixel inside the arc of the corner at (16, 16).
+    let [once, twice] = [1, 2].map(|repetitions| {
+        capture(&|canvas| {
             for _ in 0..repetitions {
                 canvas.clip_rrect_with(
                     RRect::from_rect_circular(Rect::from_xywh(8.25, 8.0, 48.0, 48.0), 8.0),
@@ -986,13 +988,18 @@ fn nested_exact_clip_geometry_and_coverage() {
                     Clip::AntiAlias,
                 );
             }
-        });
-        for (actual, expected) in sample(&frame, 8, 32).into_iter().zip([64_u8, 64, 255, 255]) {
-            assert!(
-                actual.abs_diff(expected) <= 1,
-                "AA repetition {repetitions} preserves 48/64 coverage"
-            );
-        }
+        })
+    });
+    let corner = sample(&once, 10, 10);
+    assert!(
+        (8..=247).contains(&corner[0]),
+        "precondition: the corner pixel is covered in part: {corner:?}"
+    );
+    for (actual, expected) in sample(&twice, 10, 10).into_iter().zip(corner) {
+        assert!(
+            actual.abs_diff(expected) <= 1,
+            "an AA repetition preserves the corner's coverage"
+        );
     }
     let excluded = capture(&|canvas| {
         for operation in [ClipOp::Intersect, ClipOp::Difference] {
@@ -1003,7 +1010,7 @@ fn nested_exact_clip_geometry_and_coverage() {
             );
         }
     });
-    for point in [(8, 32), (32, 32)] {
+    for point in [(10, 10), (32, 32)] {
         assert_eq!(
             sample(&excluded, point.0, point.1),
             [255, 255, 255, 255],
@@ -1023,9 +1030,10 @@ fn nested_exact_clip_geometry_and_coverage() {
         "elliptical rx32 ry8 differs from radius32"
     );
     assert_eq!(sample(&elliptical, 1, 1), [255, 255, 255, 255]);
+    // Thinner than a device pixel, the clip keeps its coverage (ADR-0425 §4).
     let subpixel = capture(&|canvas| {
         canvas.clip_rect_with(
-            Rect::from_xywh(8.25, 0.0, 48.0, 64.0),
+            Rect::from_xywh(8.25, 0.0, 0.75, 64.0),
             ClipOp::Intersect,
             Clip::AntiAlias,
         );
@@ -1166,9 +1174,11 @@ fn grouped_clip_prefix_and_destructive_coverage() {
             ),
         ] {
             let tree = canvas_clip_tree(|c| {
+                // Thinner than a device pixel, the clip keeps its coverage (ADR-0425 §4):
+                // pixel 8 is three quarters inside it.
                 full_surface(c, Color::RED);
                 c.clip_rect_with(
-                    Rect::from_xywh(8.25, 0.0, 48.0, 64.0),
+                    Rect::from_xywh(8.25, 0.0, 0.75, 64.0),
                     ClipOp::Intersect,
                     Clip::AntiAlias,
                 );
@@ -1203,8 +1213,9 @@ fn grouped_clip_prefix_and_destructive_coverage() {
         }
     }
     let tree = canvas_clip_tree(|c| {
+        // Thinner than a device pixel, the clip keeps its coverage (ADR-0425 §4).
         c.clip_rect_with(
-            Rect::from_xywh(8.25, 0.0, 48.0, 64.0),
+            Rect::from_xywh(8.25, 0.0, 0.75, 64.0),
             ClipOp::Intersect,
             Clip::AntiAlias,
         );

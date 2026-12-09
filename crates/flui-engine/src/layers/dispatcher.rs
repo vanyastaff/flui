@@ -56,7 +56,9 @@ struct CommandTransform {
     /// `restore_state`, which flush the installed transform, and so does the
     /// scene walk at every node it enters and leaves.
     source: *const Matrix4,
-    parent: Matrix4,
+    /// The transform and grid the command replaced, which a flush reinstalls
+    /// whole: the grid is not derived from the matrix alone (ADR-0425 §3).
+    parent: crate::record::ctm::Ctm,
 }
 
 /// What one `push_clip_*` did to the painter, and therefore what the matching
@@ -169,7 +171,7 @@ impl<'frame> LayerDispatcher<'frame> {
         }
 
         self.flush_active_transform();
-        let parent = self.painter.current_transform_matrix();
+        let parent = self.painter.ctm();
         self.painter.transform(transform);
         self.active_transform = Some(CommandTransform {
             matrix: *transform,
@@ -204,7 +206,7 @@ impl<'frame> LayerDispatcher<'frame> {
     /// Return to the ambient layer CTM without restoring captured clips.
     pub(crate) fn flush_active_transform(&mut self) {
         if let Some(active) = self.active_transform.take() {
-            self.painter.restore_transform(&active.parent);
+            self.painter.set_ctm(active.parent);
         }
     }
 }
@@ -853,7 +855,7 @@ impl LayerStateStack for LayerDispatcher<'_> {
     fn push_transform(&mut self, transform: &TransformLayer) {
         self.flush_active_transform();
         self.painter.save();
-        self.painter.transform(transform.transform());
+        self.painter.transform_layer(transform);
     }
 
     fn pop_transform(&mut self) {

@@ -6,8 +6,11 @@ use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
 
 use super::{
     super::{
-        command_ir::DrawItem, command_ir::DrawRun, command_ir::DrawSegment,
-        state_stack::GpuStateStack, vertex::Vertex,
+        command_ir::DrawItem,
+        command_ir::DrawRun,
+        command_ir::DrawSegment,
+        state_stack::{GpuStateStack, NotSnapped},
+        vertex::Vertex,
     },
     DrawBatcher, ShaderGeometry,
 };
@@ -19,6 +22,7 @@ fn affine_rect_instance(
     bounds: Rect<f64>,
     color: flui_painting::styling::Color,
     radii: [f32; 4],
+    route: NotSnapped,
 ) -> Option<crate::record::instancing::RectInstance> {
     let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
     let admitted = crate::record::clip_geometry::ValidatedAffine::try_new(matrix)
@@ -76,8 +80,33 @@ fn affine_rect_instance(
             radii,
             [lx0, ly0, lx1, ly1],
             [ox, oy],
+            route,
         ),
     )
+}
+
+/// The four device corners of a fitted rectangle, clockwise from the top
+/// left: the four-vertex route's rectangle on the grid (ADR-0425 §4).
+fn fitted_corners(fitted: &crate::record::state_stack::Fitted) -> [Point<f64>; 4] {
+    let device = fitted.device();
+    [
+        Point::new(device.left(), device.top()),
+        Point::new(device.right(), device.top()),
+        Point::new(device.right(), device.bottom()),
+        Point::new(device.left(), device.bottom()),
+    ]
+}
+
+/// The four device corners of `rect` under the drawing transform, clockwise
+/// from the top left: the four-vertex route between pixels, for `route`.
+fn affine_corners(state: &GpuStateStack, rect: Rect<f64>, route: NotSnapped) -> [Point<f64>; 4] {
+    let _ = route;
+    [
+        state.apply_transform(Point::new(rect.left(), rect.top())),
+        state.apply_transform(Point::new(rect.right(), rect.top())),
+        state.apply_transform(Point::new(rect.right(), rect.bottom())),
+        state.apply_transform(Point::new(rect.left(), rect.bottom())),
+    ]
 }
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -134,53 +163,28 @@ impl DrawBatcher {
             // through the tessellated path, whose pipeline is selected per
             // `PipelineKey::from_paint` (fixed-function Porter-Duff).
             if paint.blend_mode == BlendMode::SrcOver {
-                let mut instance = if state.is_translate_scale() {
-                    // Baked-AABB fast path: positive-scale SrcOver, baking the
-                    // transform into the bounds (scale+translate only) with
-                    // the identity affine. Output is byte-identical to the
-                    // pre-affine instanced path.
-                    let top_left = state.apply_transform(Point::new(rect.left(), rect.top()));
-                    let bottom_right =
-                        state.apply_transform(Point::new(rect.right(), rect.bottom()));
-                    let device_rect = if paint.anti_alias {
-                        Rect::from_ltrb(top_left.x, top_left.y, bottom_right.x, bottom_right.y)
-                    } else {
-                        let snapped =
-                            flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
-                                Point::new(
-                                    flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
-                                    flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
-                                ),
-                                Point::new(
-                                    flui_foundation::geometry::DeviceCoord::from_raw(
-                                        bottom_right.x,
-                                    ),
-                                    flui_foundation::geometry::DeviceCoord::from_raw(
-                                        bottom_right.y,
-                                    ),
-                                ),
-                            ));
-                        Rect::from_ltrb(
-                            snapped.left().get(),
-                            snapped.top().get(),
-                            snapped.right().get(),
-                            snapped.bottom().get(),
-                        )
-                    };
-                    crate::record::instancing::RectInstance::rect(device_rect, color)
-                } else {
-                    // Affine instanced path: rotated/skewed SrcOver rect.
-                    //
-                    // Pass the local-space bounds and the full 2x3 affine to
-                    // the GPU. The vertex shader applies `device = M*local + t`;
-                    // the fragment SDF evaluates in local space, so `fwidth(dist)`
-                    // gives ~1-device-px AA under any affine.
-                    let Some(instance) =
-                        affine_rect_instance(segment, state, rect, color, [0.0; 4])
-                    else {
+                // Every rectangle parallel to the axes goes through the grid
+                // (ADR-0425 §4): its fitted device rectangle is baked under the
+                // identity affine. Anti-aliasing selects the aliased flag only;
+                // a fitted edge has coverage 0 or 1 either way.
+                let mut instance = match state.fit_edges(rect) {
+                    Ok(fitted) => crate::record::instancing::RectInstance::rect(&fitted, color),
+                    Err(NotSnapped::Thin) if !(rect.width() > 0.0 && rect.height() > 0.0) => {
                         return;
-                    };
-                    instance
+                    }
+                    // Off the grid or thinner than a device pixel: the local
+                    // bounds and the full 2x3 affine go to the GPU. The vertex
+                    // shader applies `device = M*local + t`; the fragment SDF
+                    // evaluates in local space, so `fwidth(dist)` gives
+                    // ~1-device-px AA under any affine.
+                    Err(route) => {
+                        let Some(instance) =
+                            affine_rect_instance(segment, state, rect, color, [0.0; 4], route)
+                        else {
+                            return;
+                        };
+                        instance
+                    }
                 };
                 if !paint.anti_alias {
                     instance = instance.aliased();
@@ -206,10 +210,10 @@ impl DrawBatcher {
                 // Routing: tile-safe and advanced modes → SSAA tile (AA'd);
                 // coverage-destructive modes → tessellated (aliased, correct).
                 // See `variants::is_tile_safe_for_ssaa` for the mode table.
-                let tl = state.apply_transform(Point::new(rect.left(), rect.top()));
-                let tr = state.apply_transform(Point::new(rect.right(), rect.top()));
-                let br = state.apply_transform(Point::new(rect.right(), rect.bottom()));
-                let bl = state.apply_transform(Point::new(rect.left(), rect.bottom()));
+                let [tl, tr, br, bl] = match state.fit_edges(rect) {
+                    Ok(fitted) => fitted_corners(&fitted),
+                    Err(route) => affine_corners(state, rect, route),
+                };
                 let rgba = color.to_rgba_f32_array();
                 let vertices = [
                     Vertex {
@@ -451,101 +455,46 @@ impl DrawBatcher {
         if !(rect.width() > 0.0 && rect.height() > 0.0 && rect.is_finite()) {
             return;
         }
-        let matrix = state.current_transform_matrix().m;
-        let strict_2d_translation = state.is_translate_scale()
-            && matrix[0] == 1.0
-            && matrix[1] == 0.0
-            && matrix[2] == 0.0
-            && matrix[3] == 0.0
-            && matrix[4] == 0.0
-            && matrix[5] == 1.0
-            && matrix[6] == 0.0
-            && matrix[7] == 0.0
-            && matrix[8] == 0.0
-            && matrix[9] == 0.0
-            && matrix[10] == 1.0
-            && matrix[11] == 0.0
-            && matrix[12].is_finite()
-            && matrix[13].is_finite()
-            && matrix[14] == 0.0
-            && matrix[15] == 1.0;
-        let mut instance = if strict_2d_translation {
-            let top_left = state.apply_transform(Point::new(rect.left(), rect.top()));
-            if !top_left.x.is_finite()
-                || !top_left.y.is_finite()
-                || !(top_left.x + rect.width()).is_finite()
-                || !(top_left.y + rect.height()).is_finite()
-            {
-                segment
-                    .budget
-                    .record_error(crate::record::command_ir::RecordError::Geometry(
-                        crate::error::GeometryError::Unrepresentable {
-                            context: "shape rect translation",
-                        },
-                    ));
-                return;
-            }
-            let device_rect = if anti_alias {
-                Rect::from_xywh(top_left.x, top_left.y, rect.width(), rect.height())
-            } else {
-                let snapped = flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
-                    Point::new(
-                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
-                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
-                    ),
-                    Point::new(
-                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.x + rect.width()),
-                        flui_foundation::geometry::DeviceCoord::from_raw(
-                            top_left.y + rect.height(),
-                        ),
-                    ),
-                ));
-                Rect::from_ltrb(
-                    snapped.left().get(),
-                    snapped.top().get(),
-                    snapped.right().get(),
-                    snapped.bottom().get(),
+        let mut instance = match state.fit_edges(rect) {
+            // The bounds go through the grid (ADR-0425 §4); the radii keep
+            // their recorded values, clamped to the fitted size, and the corner
+            // curves stay anti-aliased.
+            Ok(fitted) => {
+                let device = fitted.device();
+                let packed = [
+                    device.left() as f32,
+                    device.top() as f32,
+                    device.right() as f32,
+                    device.bottom() as f32,
+                ];
+                if !(packed.into_iter().all(f32::is_finite) && radii.iter().all(|r| r.is_finite()))
+                {
+                    segment
+                        .budget
+                        .record_error(crate::record::command_ir::RecordError::Geometry(
+                            crate::error::GeometryError::Unrepresentable {
+                                context: "shape rect packing",
+                            },
+                        ));
+                    return;
+                }
+                let scale = state
+                    .ctm()
+                    .pixel_frame()
+                    .expect("BUG: a fitted rectangle is fitted on a Direct grid")
+                    .scale();
+                crate::record::instancing::RectInstance::rounded_rect_corners(
+                    &fitted, scale, color, radii,
                 )
-            };
-            if !(device_rect.width() > 0.0 && device_rect.height() > 0.0) {
-                return;
             }
-            let lx = device_rect.left() as f32;
-            let ly = device_rect.top() as f32;
-            let lw = device_rect.width() as f32;
-            let lh = device_rect.height() as f32;
-            if !(lx.is_finite()
-                && ly.is_finite()
-                && lw > 0.0
-                && lh > 0.0
-                && lw.is_finite()
-                && lh.is_finite()
-                && (lx + lw).is_finite()
-                && (ly + lh).is_finite()
-                && radii.iter().all(|r| r.is_finite()))
-            {
-                segment
-                    .budget
-                    .record_error(crate::record::command_ir::RecordError::Geometry(
-                        crate::error::GeometryError::Unrepresentable {
-                            context: "shape rect packing",
-                        },
-                    ));
-                return;
+            Err(route) => {
+                let Some(instance) =
+                    affine_rect_instance(segment, state, rect, color, radii, route)
+                else {
+                    return;
+                };
+                instance
             }
-            crate::record::instancing::RectInstance::rounded_rect_corners(
-                device_rect,
-                color,
-                radii[0],
-                radii[1],
-                radii[2],
-                radii[3],
-            )
-        } else {
-            let Some(instance) = affine_rect_instance(segment, state, rect, color, radii) else {
-                return;
-            };
-            instance
         };
         if superellipse {
             instance = instance.superellipse();
