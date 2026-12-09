@@ -464,6 +464,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
+    ("RenderToolbarPages", || {
+        box_node(RenderToolbarPages::new(ToolbarPagesReport::new()))
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+    }),
     ("RenderAbsorbPointer", || {
         box_node(RenderAbsorbPointer::new(true)).child(leaf())
     }),
@@ -756,6 +763,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
         "300",
     ),
     ("RenderToolbarItems", "row_len", "2"),
+    ("RenderToolbarPages", "page_count", "1"),
     ("RenderFirstThatFits", "shown", "1"),
     ("RenderGrid", "has_visual_overflow", "false"),
     ("RenderListener", "has_child", "true"),
