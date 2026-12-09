@@ -784,7 +784,10 @@ mod tests {
             .expect("a mounted window has a host");
         let counts = crate::scenario::residue::TreeCounts::of(host);
         assert!(
-            counts.elements > 0 && counts.render_objects > 0 && counts.semantics_nodes > 0,
+            counts.elements > 0
+                && counts.render_objects > 0
+                && counts.semantics_nodes > 0
+                && counts.scene_nodes > 0,
             "{counts:?}"
         );
     }

@@ -235,7 +235,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   `Connection::finish` with `EndChecks::default()` (settle, audit `Unnamed`,
   unmount the root, release the lease, run turns, the `DropLedger`, the list
   of causes left behind, the nodes left in the window's element, render and
-  semantics trees, the last unread while no frame runs) only when the report
+  semantics trees and the nodes its pipeline left in its retained scene, the
+  last two unread while no frame runs) only when the report
   is not poisoned and the thread
   is not unwinding, and `Drop` only when no returned error is alive: an error
   alive as the tester drops may be travelling to the caller through `?`, and

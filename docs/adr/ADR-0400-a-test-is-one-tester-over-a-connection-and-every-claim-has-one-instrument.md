@@ -557,8 +557,9 @@ the `TestError`s still alive. Every exit reads it:
   runtime; run drops; release the agent's lease, which queues the release of what it holds, and
   the doubles; run turns until §3's list holds nothing the release or the unmount queued; check
   the `DropLedger`; check that §3's list is empty (a timer, a ticker or background work left
-  behind) and that the window's element, render and semantics trees hold no node (the
-  semantics tree of a window that runs no frame, being hidden, is not read); close the
+  behind) and that no node is left in the window's element, render or semantics tree or in its
+  retained scene, its root and the debug overlays' nodes aside (a window that runs no frame,
+  being hidden, assembles no semantics and retires no scene, so neither is read); close the
   window and retire the runtime; raise one `TestReport`. A panic in a step
   from the unmount on is held (`FirstPanic`) while the release steps still run; the checks after
   it are skipped, what the earlier ones found is written to the test's output, and the held panic

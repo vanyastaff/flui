@@ -153,6 +153,7 @@ fn paint_matrix() {
         ("paint_reach::a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again", crate::paint_reach::a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again),
         ("paint_reach::a_clip_that_is_an_effect_leaves_no_child_out", crate::paint_reach::a_clip_that_is_an_effect_leaves_no_child_out),
         ("paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there", crate::paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there),
+        ("retained_boundary_layers::a_removed_root_takes_its_scene_with_it", crate::retained_boundary_layers::a_removed_root_takes_its_scene_with_it),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {

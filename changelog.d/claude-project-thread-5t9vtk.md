@@ -17,6 +17,9 @@
   longer pushes out one that does, what a call throws is released in the page, an abandon the
   browser refuses is tried again, and a client that stops as its line is refused is still
   written what the page sent before its connection broke.
+- **`flui-rendering`**: a root render object that leaves the tree takes its frame node and every
+  repaint boundary under it out of the retained scene at the next frame, so a window whose root
+  was removed no longer keeps showing it and its scene no longer keeps those nodes.
 
 ### Added
 
@@ -30,3 +33,9 @@
   (`ProcessFallback`: no outcome in time, settings a restart left, a failed restart, the agent's
   connection gone, an outcome the tool does not know). The terminal, the `run.reload` event of
   `--json` and `flui mcp`'s `flui_reload` carry it.
+- **`flui-testing`**: the end of a `scenario::Tester` test also counts the nodes the pipeline
+  left in the window's retained scene, so `left_behind` fails with `scene nodes N` when the
+  unmount leaves any.
+- **`flui-runtime`**: under the `testing` feature, `SceneTotals::pipeline_nodes` counts the
+  nodes the pipeline published in a presentation's scene, its root and the debug overlays' nodes
+  left out.

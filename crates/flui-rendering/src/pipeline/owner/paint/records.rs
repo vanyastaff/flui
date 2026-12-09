@@ -350,6 +350,56 @@ impl PipelineOwner {
             scratch.composer.reach.clear();
         }
     }
+
+    /// Whether no root render object in the tree is left to paint from.
+    pub(super) fn is_rootless(&self) -> bool {
+        self.root_id
+            .is_none_or(|root| self.render_tree.get(root).is_none())
+    }
+
+    /// Whether the owner holds a scene it would leave published with no root
+    /// to repaint it: a frame or boundary record, an orphan, or a staged patch.
+    pub(super) fn holds_a_scene(&self) -> bool {
+        self.scene_frame.is_some()
+            || !self.boundary_records.is_empty()
+            || !self.orphaned_nodes.is_empty()
+            || self.staged_scene.is_some()
+    }
+
+    /// Takes down the scene of a root that left the tree: drops every record
+    /// and stages a patch that retires every node of the owner's lineage
+    /// still in the scene `writer` patches. The caller has given up a patch
+    /// staged before (`discard_staged`). With the frame record gone,
+    /// [`Self::scene_frame_node`] is `None`, so the caller composes the root
+    /// without the frame and the patch passes the scene's slot checks.
+    pub(super) fn retire_scene_without_root(&mut self, writer: &mut SceneWriter<'_>) {
+        debug_assert!(
+            self.staged_scene.is_none(),
+            "BUG: a staged patch is discarded before the scene is retired"
+        );
+        self.forget_scene();
+        let current = writer.current();
+        let lineage = current.id().lineage();
+        let mut retired: Vec<SceneNodeId> = self
+            .abandoned_nodes
+            .iter()
+            .copied()
+            .filter(|&node| node.lineage() == lineage && current.node(node).is_some())
+            .collect();
+        let mut seen = rustc_hash::FxHashSet::default();
+        retired.retain(|&node| seen.insert(node));
+        if retired.is_empty() {
+            return;
+        }
+        let ops = u64::try_from(retired.len()).unwrap_or(u64::MAX);
+        for node in retired {
+            writer.push(flui_layer::SceneOp::Retire { node });
+        }
+        self.staged_scene = Some(StagedScene {
+            ops,
+            ..StagedScene::default()
+        });
+    }
 }
 
 impl PipelineOwner {

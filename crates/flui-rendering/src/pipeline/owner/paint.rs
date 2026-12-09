@@ -58,7 +58,9 @@ impl PipelineOwner {
     /// applies the patch and reports the version with
     /// [`scene_applied`](PipelineOwner::scene_applied); a patch never
     /// reported, a renewed lineage, a new pixel ratio or a pass with no root
-    /// to walk makes the next pass with a root repaint from it.
+    /// to walk makes the next pass with a root repaint from it. A pass with no
+    /// root stages the retirement of every node of the scene the owner still
+    /// holds, so a removed root takes its frame and boundaries with it.
     ///
     /// # Errors
     ///
@@ -94,16 +96,12 @@ impl PipelineOwner {
                     .scene_frame
                     .as_ref()
                     .is_none_or(|frame| frame.node.lineage() != writer.current().id().lineage()));
-        if !self.scheduler.has_paint_work() && !owed {
-            // A patch still staged here was built for a root that is gone
-            // (`owed` holds whenever a root and a staged patch coexist). It
-            // describes nothing this frame publishes, so a later report must
-            // not commit it; the records it was built against are forgotten
-            // with it, and the next root repaints from scratch.
-            if let Some(staged) = self.staged_scene.take() {
-                self.discard_staged(staged, writer);
-                self.forget_scene();
-            }
+        // A root that left the tree leaves its frame and boundaries published,
+        // and no later paint reaches them: this pass retires them.
+        let scene_without_root = self.is_rootless() && self.holds_a_scene();
+        // No patch is staged past this return: one staged with a root is
+        // `owed`, one staged without is `scene_without_root`.
+        if !self.scheduler.has_paint_work() && !owed && !scene_without_root {
             return Ok(());
         }
 
@@ -174,11 +172,12 @@ impl PipelineOwner {
         // A pass with no root to walk drops what is queued (the residue scan
         // below), so the records stop describing the tree: forgotten, they
         // make the next root's first pass repaint from scratch, with every
-        // change made while the root was gone.
-        let rootless = self
-            .root_id
-            .is_none_or(|root| self.render_tree.get(root).is_none());
-        if ratio_changed || unapplied || renewed || rootless {
+        // change made while the root was gone. The nodes they named are
+        // retired, so the window shows nothing of the root that left.
+        if self.is_rootless() {
+            self.retire_scene_without_root(writer);
+            self.retained_pixel_ratio = self.device_pixel_ratio();
+        } else if ratio_changed || unapplied || renewed {
             self.forget_scene();
             self.retained_pixel_ratio = self.device_pixel_ratio();
         }

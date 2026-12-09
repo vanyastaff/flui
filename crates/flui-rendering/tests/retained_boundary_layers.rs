@@ -663,11 +663,12 @@ enum OwedWithoutRoot {
     StaleRoot,
 }
 
-/// A frame with no root paints nothing, keeps nothing staged for a later
-/// report to commit, and leaves the records it could not bring up to date
-/// forgotten: when the root returns, its first frame repaints the tree with
-/// the change made while it was gone, and the scene holds the nodes a fresh
-/// owner's would.
+/// A frame with no root paints nothing of the tree: it forgets the records it
+/// could not bring up to date and stages the retirement of the frame and the
+/// boundaries they named, so the window shows nothing of the root that left.
+/// When the root returns, its first frame repaints the tree with the change
+/// made while it was gone, and the scene holds the nodes a fresh owner's
+/// would.
 pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
     use OwedWithoutRoot::{QueuedPaint, StaleRoot, UnappliedPatch};
     for owed in [UnappliedPatch, QueuedPaint, StaleRoot] {
@@ -716,10 +717,14 @@ pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
             // and hide it.
             let mut writer = scene.owner_mut().writer();
             let painted = owner.run_frame(&mut writer).expect("a frame with no root");
-            assert!(!painted, "{owed:?}: a frame with no root paints nothing");
             assert!(
-                !owner.scene_staged(),
-                "{owed:?}: nothing stays staged for a later report to commit"
+                painted,
+                "{owed:?}: a frame with no root stages the retirement of the scene it cannot paint"
+            );
+            assert_eq!(
+                owner.scene_frame_node(),
+                None,
+                "{owed:?}: no frame is left for the scene's root to slot"
             );
         }
 
@@ -745,6 +750,32 @@ pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
             "{owed:?}: the scene still holds nodes of the forgotten records"
         );
     }
+}
+
+/// Removing the root takes its frame and every boundary under it out of the
+/// scene at the next frame: the scene's root slots nothing, and no node of
+/// the removed tree stays published.
+pub(crate) fn a_removed_root_takes_its_scene_with_it() {
+    let (mut owner, _) = mount_nested_under_opacity();
+    let root = owner.root_id().expect("the tree has a root");
+    let mut scene = SceneHost::new();
+    scene.run_frame(&mut owner).expect("the first frame");
+    assert!(scene.version().len() > 2, "the tree publishes boundaries");
+
+    owner.remove_render_object(root);
+    scene
+        .run_frame(&mut owner)
+        .expect("the frame after the removal");
+    assert_eq!(owner.scene_frame_node(), None);
+    assert_eq!(
+        scene.version().len(),
+        1,
+        "only the scene's root is left, slotting nothing"
+    );
+    for _ in 0..3 {
+        scene.run_frame(&mut owner).expect("a later frame");
+    }
+    assert_eq!(scene.version().len(), 1, "later frames publish nothing new");
 }
 
 /// How many nodes the scene holds after a fresh owner's first frame.
