@@ -38,17 +38,21 @@ fn package(root: &Path, name: &str, version: &str, skills: &[&str]) {
     }
 }
 
-/// The application in `root/app`, depending on each package of `dependencies` by path.
+/// The application in `root/app`, depending on each package of `dependencies` by path. Its
+/// library names each one, so cargo's `unused_dependencies` lint, which clippy under
+/// `build.warnings = "deny"` turns into a failure, finds none unused.
 fn app(root: &Path, dependencies: &[&str]) {
     let mut manifest = String::from(
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n\n\
          [dependencies]\n",
     );
+    let mut library = String::new();
     for dependency in dependencies {
         writeln!(manifest, "{dependency} = {{ path = \"../{dependency}\" }}").expect("a String");
+        writeln!(library, "use {} as _;", dependency.replace('-', "_")).expect("a String");
     }
     write(&root.join("app/Cargo.toml"), &manifest);
-    write(&root.join("app/src/lib.rs"), "");
+    write(&root.join("app/src/lib.rs"), &library);
 }
 
 /// A FLUI package's skills are copied where the application's agent reads them, one not named
