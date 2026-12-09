@@ -15,9 +15,11 @@
 //!
 //! Items fill pages in reading order, each at its loose width or the room
 //! left on its page, whichever is less. A later page starts after the back
-//! button. An item keeps room at its end for the next button unless every
-//! item from it on fits there without one, in which case they all close the
-//! last page. An item that would pass the maximum width beside the room it
+//! button. An item keeps room at its end for the next button unless it is
+//! the last or every item from it on fits there without one, in which case
+//! they all close the last page. Widths are compared with a tolerance of a
+//! millionth of a logical pixel, so a toolbar given its maximum intrinsic width shows
+//! one page. An item that would pass the maximum width beside the room it
 //! keeps starts the next page, unless it is the first on its page. The page
 //! shown is the page asked for, or the last page when fewer pages hold the
 //! items. The back button shows on every page but the first, the next button
@@ -97,12 +99,6 @@ impl ToolbarPagesReport {
     pub fn page_count(&self) -> Option<usize> {
         self.record.get().map(|(_, count)| count)
     }
-
-    /// Whether `self` and `other` are one record.
-    #[must_use]
-    pub fn is_same(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.record, &other.record)
-    }
 }
 
 impl fmt::Debug for ToolbarPagesReport {
@@ -113,6 +109,11 @@ impl fmt::Debug for ToolbarPagesReport {
             .finish()
     }
 }
+
+/// How far, in logical pixels, a sum of widths may pass the room it is
+/// measured against and still count as fitting: the sums add the same
+/// widths in different orders, which can differ in their last bits.
+const FIT_TOLERANCE: f64 = 1e-6;
 
 /// The thin line between two buttons of a page.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -191,7 +192,7 @@ impl RenderToolbarPages {
     /// Builder: the line between two buttons.
     #[must_use]
     pub fn with_divider(mut self, divider: ToolbarDivider) -> Self {
-        self.divider = divider;
+        self.divider = Self::sanitized(divider);
         self
     }
 
@@ -213,12 +214,12 @@ impl RenderToolbarPages {
 
     /// Sets the line between two buttons.
     pub fn set_divider(&mut self, divider: ToolbarDivider) -> flui_rendering::RenderUpdateImpact {
+        let divider = Self::sanitized(divider);
         if self.divider == divider {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        let room = self.divider_width();
+        let room = self.divider.width != divider.width;
         self.divider = divider;
-        let room = room != self.divider_width();
         if room {
             flui_rendering::RenderUpdateImpact::LAYOUT
         } else {
@@ -238,15 +239,21 @@ impl RenderToolbarPages {
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
-    /// The divider's width, or no width when it is not a positive finite
-    /// number.
-    fn divider_width(&self) -> f64 {
-        let width = self.divider.width;
-        if width.is_finite() && width > 0.0 {
+    /// `divider` with a width that is not a positive finite number taken as
+    /// none, so two such dividers compare equal.
+    fn sanitized(divider: ToolbarDivider) -> ToolbarDivider {
+        let width = divider.width;
+        let width = if width.is_finite() && width > 0.0 {
             width
         } else {
             0.0
-        }
+        };
+        ToolbarDivider { width, ..divider }
+    }
+
+    /// The divider's width, which `sanitized` keeps finite and not negative.
+    fn divider_width(&self) -> f64 {
+        self.divider.width
     }
 
     /// The items, without the two buttons.
@@ -310,7 +317,7 @@ impl RenderToolbarPages {
         // The room item `item` keeps at its end when it starts at `x`: none
         // when it and every item after it fit there.
         let end_room = |item: usize, x: f64| {
-            if x + rest[item] <= max_width {
+            if item + 1 == items || x + rest[item] <= max_width + FIT_TOLERANCE {
                 0.0
             } else {
                 next_size.width + divider
@@ -325,7 +332,7 @@ impl RenderToolbarPages {
             let mut room = end_room(item, x);
             let mut size = layout(item + 1, row(max_width - start - room))?;
             let first_on_page = laid.last().is_none_or(|&(last, _, _)| last != page);
-            if !first_on_page && x + size.width + room > max_width {
+            if !first_on_page && x + size.width + room > max_width + FIT_TOLERANCE {
                 page += 1;
                 x = page_start;
                 room = end_room(item, x);

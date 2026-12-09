@@ -90,7 +90,8 @@ impl ToolbarPages {
     }
 
     /// Draws a line `width` logical pixels wide in `color` between each two
-    /// shown neighbours. A width that is not a positive number draws none.
+    /// shown neighbours. A width that is not a positive finite number draws
+    /// none.
     #[must_use]
     pub fn divider(mut self, color: Color, width: f64) -> Self {
         self.divider = ToolbarDivider { color, width };

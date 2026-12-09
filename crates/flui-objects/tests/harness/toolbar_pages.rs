@@ -180,9 +180,12 @@ pub(crate) fn harness_toolbar_pages_fill_each_page_and_step_between_them() {
     );
 }
 
-/// Items that fit without a next button keep no room for one: 40, 40 and 5 fill 87 on one page,
-/// and on a later page c and d close the toolbar at 11 + 40 + 1 + 47 = 99, where keeping room
-/// for the next button (99 + 13) would have put d on a third page.
+/// Items that fit without a next button keep no room for one. 40, 40 and 5 fill 87 on one
+/// page. On a later page c, d and e close the toolbar at 11 + 40 + 1 + 40 + 1 + 5 = 98, where
+/// d keeping room for the next button (52 + 40 + 13 = 105) would have put d and e on a third
+/// page. The last item keeps none either: 300 wide on the second page, it takes the 89 left
+/// after the back button. At its maximum intrinsic width a toolbar shows one page, whatever
+/// order its sums add fractional widths in.
 pub(crate) fn harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need() {
     let report = ToolbarPagesReport::new();
     let narrow = &[("a", 40.0), ("b", 40.0), ("c", 5.0)];
@@ -196,11 +199,54 @@ pub(crate) fn harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_
     let run = mount(
         &report,
         1,
-        &[("a", 40.0), ("b", 40.0), ("c", 40.0), ("d", 47.0)],
+        &[
+            ("a", 40.0),
+            ("b", 40.0),
+            ("c", 40.0),
+            ("d", 40.0),
+            ("e", 5.0),
+        ],
     );
     assert_eq!(report.page_count(), Some(2));
-    assert_eq!(run.offset(run.id("d")), Offset::new(52.0, 0.0));
-    assert_eq!(run.box_geometry(run.root()), Size::new(99.0, 30.0));
+    assert_eq!(run.offset(run.id("e")), Offset::new(93.0, 0.0));
+    assert_eq!(run.box_geometry(run.root()), Size::new(98.0, 30.0));
+
+    let report = ToolbarPagesReport::new();
+    let run = mount(&report, 1, &[("a", 40.0), ("wide", 300.0)]);
+    assert_eq!(report.page_count(), Some(2));
+    assert_eq!(run.box_geometry(run.id("wide")).width, 89.0);
+
+    let report = ToolbarPagesReport::new();
+    let fractional = box_node(RenderToolbarPages::new(report.clone()).with_divider(
+        ToolbarDivider {
+            color: LINE,
+            width: 2.0 / 3.0,
+        },
+    ))
+    .child(child("back", 10.0, 20.0))
+    .child(child("a", 68.042, 20.0))
+    .child(child("b", 37.421, 20.0))
+    .child(child("next", 12.0, 20.0));
+    let mut run = RenderTester::mount(fractional)
+        .with_constraints(BoxConstraints::new(0.0, 100.0, 0.0, 100.0))
+        .run_frame();
+    let widest = run.max_intrinsic_width(run.root(), 100.0);
+    let run = RenderTester::mount(
+        box_node(
+            RenderToolbarPages::new(report.clone()).with_divider(ToolbarDivider {
+                color: LINE,
+                width: 2.0 / 3.0,
+            }),
+        )
+        .child(child("back", 10.0, 20.0))
+        .child(child("a", 68.042, 20.0))
+        .child(child("b", 37.421, 20.0))
+        .child(child("next", 12.0, 20.0)),
+    )
+    .with_constraints(BoxConstraints::new(0.0, widest, 0.0, 100.0))
+    .run_frame();
+    assert_eq!(report.page_count(), Some(1), "one page at {widest}");
+    assert_eq!(run.box_geometry(run.root()).width, widest);
 }
 
 /// A room narrower than the next button and its divider: the first item stays on the first
