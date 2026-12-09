@@ -4601,3 +4601,95 @@ nothing. `tools/preflight.sh --no-mutants` (cargo-gamma is not installed): no ed
 expectation; the one removed name still named is `is_shown_box`, in ADR-0424's context table and
 "Decision" wording, design.md and this file, each of which records the private gate as it stood
 when the exception was granted. Typos, taplo and lychee are not installed in this session.
+
+### RC32
+
+Built, by ADR-0424 section:
+
+- §6: `SemanticsAction::is_activation` (`crates/flui-protocol/src/semantics.rs`), a match that
+  names every variant under `#[deny(clippy::wildcard_enum_match_arm)]`: `Click` and
+  `ShowContextMenu` are activations. `SemanticsActionInvocation::render_object`
+  (`crates/flui-semantics/src/owner.rs`): the render object that formed the node, the host of a
+  region node, `None` for an unbound node. `TapRegionRegistry::tell_activation`
+  (`crates/flui-interaction/src/pointer/tap_region.rs`) classifies the live regions once, mints a
+  contact and tells each region `Down`, `Up` and `Tap` from `TapOrigin::Semantics`, each callback
+  under one `FirstPanic` it returns. The door, `PresentationState::dispatch_semantics_action`
+  (`crates/flui-runtime/src/presentation/accessibility.rs`), runs the closing check, the resolve,
+  the regions told for the requested action (primary for a click, secondary for a context menu),
+  the closing check again (the invocation dropped under containment and
+  `PresentationClosed` answered), then the handler under the same `FirstPanic`, resumed after it.
+  Inside is the render ancestry in both directions: the regions on the target's ancestry, the
+  target included, and a region the target is an ancestor of; the scopes on the ancestry hide
+  what was drawn under them. `render_metadata` in `renderer_binding.rs` reads a box or sliver
+  node's hit metadata for that walk and for `enclosing_marks`. `SemanticsActionInvocation::invoke`
+  is a disallowed method in `clippy.toml`, with its one `#[expect]` in the door. The rustdoc of
+  `AgentError::HandlerPanicked` names a region's callback beside the handler.
+- §7: `UiRuntime::dispatch_semantics_action_for_test` (`ui_runtime/presentations.rs`, behind
+  `cfg(any(test, feature = "testing"))`) answers `PresentationClosed` for an id that is not
+  resident. `flui_testing::a11y::invoke_semantics_action` decodes and calls it;
+  `LaidOut::invoke_semantics_action` and `Harness::invoke_semantics_action` reach it through
+  their UI runtime, and `gesture_alternatives.rs` follows through them unchanged.
+- Records: the section "Tap regions" of `crates/flui-interaction/docs/ARCHITECTURE.md` gains the
+  activation; the sentence of `crates/flui-widgets/ARCHITECTURE.md` names the door. The
+  `docs/gaps.md` bullet of §6 is removed and the bullet of §7 now lists the cases left; the §5
+  bullet names `the_dismiss_node_of_a_route_dismissed_outside_pops_it_once`. Changelog fragment
+  `changelog.d/render-coverage-tap-activations.md`.
+
+Deviations:
+
+- **No hand site of the four `flui-widgets` files moved.** Each holds a resolved invocation
+  across something a single `Tester::semantics_action` call cannot place between the resolve and
+  the invoke: `catalog_disclosure.rs` (an Expand and a Collapse kept across the owner's update,
+  an Expand kept past an unmount), `catalog_slider.rs` (setters and increments kept across a
+  narrowed range, a disablement and an unmount), `scroll.rs` (a pending reveal invoked from a
+  scroll listener while another runs), `semantics.rs` (an invocation outside its UI runtime; its
+  other site only resolves). Two rows of `crates/flui-objects/tests/render_object_harness.rs`
+  invoke a region's click on a `RenderTester`, which has no door. Recorded in the §7 bullet of
+  `docs/gaps.md`, so the block's search finds those sites as well as `flui-semantics`.
+- `the_dismiss_node_of_a_route_dismissed_outside_pops_it_once` is not written: the route
+  dismissed outside is RC15's unbuilt part. Recorded in the §5 bullet.
+- `the_kit_door_tells_regions_as_the_runtime_door_does` compares the regions a kit tree hears
+  through both doors; its closing row is not written, since no callback in a kit tree reaches a
+  close carried out before the handler. `a_presentation_closed_by_a_region_callback_runs_no_handler`
+  holds that check at the runtime's door. Recorded in the §7 bullet.
+- The activation row of `a_press_on_an_embedded_view_is_inside_the_region_around_it` is a unit
+  test of `flui-runtime` (`src/ui_runtime/tests/tap_region_activation.rs`) under the same name,
+  beside the closing tests: it needs the runtime's embedding of a render object. The pointer row
+  stays in `flui-interaction`.
+- An action routed to another handler is classified by the action requested: an Expand that a
+  node answers with its click handler tells no region.
+- The rows of `platform-parity.toml` owed on devices are not added; the file is outside the
+  block's Owns list.
+- Workspace clippy was not run (the session's disk); a search for `resolve_semantics_action` and
+  `resolve_action` finds one production caller, the door, and test roots that allow
+  `disallowed_methods` (`flui-semantics`, `flui-objects`'s `render_object_harness`).
+
+Tests written:
+
+- `crates/flui-protocol/tests/activation_class.rs`: `every_semantics_action_has_a_tap_class`.
+- `crates/flui-interaction/tests/tap_regions.rs`: the activation row of
+  `two_contacts_outside_a_region_end_with_their_own_ids`.
+- `crates/flui-runtime/src/ui_runtime/tests/tap_region_activation.rs`:
+  `a_presentation_closed_by_a_region_callback_runs_no_handler`,
+  `a_region_callback_that_closes_nothing_lets_the_handler_run`,
+  `a_press_on_an_embedded_view_is_inside_the_region_around_it` (the activation row).
+- `crates/flui-widgets/tests/tap_region.rs`: `a_screen_reader_activation_is_classified_by_ancestry`
+  (a click and a context menu), `an_activation_of_a_merged_node_above_a_region_is_inside_it`,
+  `an_activation_of_a_link_in_a_paragraph_is_inside_the_region_around_it` (a region node's host),
+  `a_screen_reader_activation_is_classified_once`,
+  `a_region_that_acts_on_down_closes_on_an_activation`,
+  `an_activation_outside_a_consuming_region_still_runs_its_action`,
+  `a_panicking_region_callback_still_runs_the_handler`,
+  `an_action_that_is_no_activation_reaches_no_region_and_runs` (focus, set value, expand, scroll
+  into view), `the_kit_door_tells_regions_as_the_runtime_door_does`.
+
+Lines broken by hand, each then restored: the second closing check skipped fails
+`a_presentation_closed_by_a_region_callback_runs_no_handler`; the regions not told fails the
+three runtime tests and the widget tests of ancestry, merged node, once, acts on down, consuming
+region and panicking callback; the descendant direction of `is_inside` dropped
+fails `an_activation_of_a_merged_node_above_a_region_is_inside_it`; `is_activation` true for
+every action fails `every_semantics_action_has_a_tap_class` and
+`an_action_that_is_no_activation_reaches_no_region_and_runs`; the kit's door resolving and
+invoking by hand fails `the_kit_door_tells_regions_as_the_runtime_door_does`; the host of a region
+node left out of `render_object` fails
+`an_activation_of_a_link_in_a_paragraph_is_inside_the_region_around_it`.

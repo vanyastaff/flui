@@ -712,6 +712,43 @@ fn an_activation_of_a_merged_node_above_a_region_is_inside_it() {
     t.finish();
 }
 
+/// A link's node, which its paragraph authors for part of its text, is inside the region
+/// around the paragraph: the paragraph's render object stands for the link.
+///
+/// Fails if a node a render object authors for a part of itself names no render object, so
+/// that the door tells no region.
+#[test]
+fn an_activation_of_a_link_in_a_paragraph_is_inside_the_region_around_it() {
+    use flui_painting::typography::TextSpan;
+    use flui_protocol::locator::Locator;
+    use flui_protocol::wire::Role;
+    use flui_testing::scenario::Find;
+
+    let log = Log::default();
+    let opened = Rc::new(RefCell::new(Vec::<String>::new()));
+    let record = Rc::clone(&opened);
+    let paragraph = Text::rich(TextSpan::with_children(vec![
+        TextSpan::new("Read the "),
+        TextSpan::new("terms").with_link("app://terms"),
+    ]))
+    .on_link(move |_ctx, link| record.borrow_mut().push(link.to_string()));
+    let mut t = Tester::mount(Stack::new((
+        at(0.0, 0.0, logged("around", &log, paragraph)),
+        at(200.0, 200.0, logged("beside", &log, solid())),
+    )));
+
+    t.semantics_action(
+        &Find::from_locator(Locator::role(Role::Link).name("terms")),
+        ActionName::Invoke,
+    );
+    assert_eq!(*opened.borrow(), ["app://terms"]);
+    assert_eq!(
+        drain(&log),
+        activation_lines(("beside", "Outside"), ("around", "Inside"))
+    );
+    t.finish();
+}
+
 /// One activation of a `GestureDetector`'s tap is told once: one `Down`, one `Up` and one
 /// `Tap` per region, under one contact id, and the detector acts once.
 ///
