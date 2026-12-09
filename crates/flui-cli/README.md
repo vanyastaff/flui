@@ -96,6 +96,7 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. `flui build windows --msix` also makes an MSIX package. |
 | `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
 | `flui analyze` | Lints the workspace's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills` at the workspace root; a link to a directory is not followed, and a link target must stay inside its skill), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
+| `flui skills sync` | Copies the agent skills the app's FLUI dependencies ship (`skills/<skill>/SKILL.md` beside a package's manifest; a FLUI package is one named `flui` or `flui-…`, or one depending on `flui` or `flui-sdk`) into `.agents/skills`, as `<package>-<skill>` where the skill is not named after its package, and removes the copies of packages the app no longer depends on. A copy holds a `.flui-dependency` file naming its package and version; a directory without one is the app's own and is never replaced. `flui analyze` fails on a copy that differs from what the app resolves now. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
 | `flui clean` | Cargo artifacts and every platform's build output; `--platform <android\|ios\|web\|desktop>` cleans one platform's output instead, and `--deep` adds what platform build tools write in `platforms/`. A directory given to `flui build --output` is yours to clean. |
 | `flui add <capability>` | Link a capability crate (`flui add system`): enables its facade feature, prints the `.plugin(…)` line that registers it and what it declares for the manifests. |
@@ -661,7 +662,8 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
 | `build.plan` | `build ios --dry-run` and `build macos --dry-run`: the signing plan, between `build.start` and a `build.done` with `"dry_run": true` |
-| `test.start`, `test.done`, `analyze.skill`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
+| `test.start`, `test.done`, `analyze.skill`, `analyze.skill_not_copied`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
+| `skills.copied`, `skills.removed`, `skills.refused`, `skills.done` | `skills sync` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
 | `platform.added`, `platform.removed`, `platform.list` | `platform` |

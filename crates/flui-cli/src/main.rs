@@ -55,6 +55,7 @@ mod build;
 mod commands;
 mod config;
 mod declarations;
+mod dependency_skills;
 mod error;
 mod proc;
 mod runner;
@@ -382,6 +383,18 @@ enum Commands {
         skills: Option<Vec<std::path::PathBuf>>,
     },
 
+    /// Copy the agent skills the app's FLUI dependencies ship
+    ///
+    /// A FLUI package ships its skills under `skills/` beside its manifest.
+    /// `flui skills sync` copies each one the app resolves into
+    /// `.agents/skills`, where the app's agent reads them, and removes the
+    /// copies of packages the app no longer depends on. `flui analyze`
+    /// reports a copy that is out of date.
+    Skills {
+        #[command(subcommand)]
+        subcommand: SkillsSubcommand,
+    },
+
     /// Check FLUI environment setup
     ///
     /// Exits 3 when a required component is missing. Optional toolchains
@@ -524,6 +537,13 @@ enum PlatformSubcommand {
 
     /// List supported platforms
     List,
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillsSubcommand {
+    /// Copy the skills of the app's FLUI dependencies into `.agents/skills`
+    /// and remove the copies of packages it no longer depends on
+    Sync,
 }
 
 #[derive(Debug, Subcommand)]
@@ -977,6 +997,10 @@ fn main() {
             Some(dirs) => commands::analyze::Scope::Skills(dirs),
             None => commands::analyze::Scope::Project { fix, pedantic },
         }),
+
+        Commands::Skills { subcommand } => match subcommand {
+            SkillsSubcommand::Sync => commands::skills::sync(),
+        },
 
         Commands::Doctor {
             verbose: doctor_verbose,
