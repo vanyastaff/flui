@@ -339,6 +339,7 @@ pub use text::{
     SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy, SelectionPopup,
     SelectionStyle, SubmitCallback, Text, TextEditingController, ToolbarItems,
     ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
+    ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide,
 };
 pub use transitions::{
     AlignTransition, AlignTransitionState, AnimatedBuilder, AnimatedBuilderState,

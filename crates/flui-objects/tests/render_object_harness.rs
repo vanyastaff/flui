@@ -16446,6 +16446,30 @@ fn family_image_paint() {
                 "image_paint_properties_mark_paint_only_on_a_change",
                 image_paint::harness_image_paint_properties_mark_paint_only_on_a_change,
             ),
+            (
+                "image_lays_out_by_its_source_and_draws_its_pixels_over_it",
+                image_paint::harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it,
+            ),
+            (
+                "image_slices_a_reduced_decode_at_its_scaled_centre",
+                image_paint::harness_image_slices_a_reduced_decode_at_its_scaled_centre,
+            ),
+            (
+                "image_box_size_is_the_box_its_layout_takes",
+                image_paint::harness_image_box_size_is_the_box_its_layout_takes,
+            ),
+            (
+                "image_writes_its_folded_constraints_to_its_display_demand",
+                image_paint::harness_image_writes_its_folded_constraints_to_its_display_demand,
+            ),
+            (
+                "image_source_size_and_display_demand_mark_layout_only_on_a_change",
+                image_paint::harness_image_source_size_and_display_demand_mark_layout_only_on_a_change,
+            ),
+            (
+                "image_scales_a_slice_centre_only_for_a_reduced_finite_source",
+                image_paint::harness_image_scales_a_slice_centre_only_for_a_reduced_finite_source,
+            ),
         ],
     );
 }

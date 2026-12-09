@@ -157,6 +157,8 @@ mod hero_waypoint_tracks;
 mod hit_slop;
 #[path = "hot_reload_state.rs"]
 mod hot_reload_state;
+#[cfg(feature = "images")]
+mod image_display_size;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

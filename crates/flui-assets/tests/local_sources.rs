@@ -4,10 +4,8 @@
 
 use std::sync::Arc;
 
-use flui_assets::{
-    EncodedImage, ImageCache, ImageLoadErrorKind, ImageRequest, ImageSource, LoadServices,
-};
-use flui_painting::paint::DecodedImage;
+use flui_assets::{EncodedImage, ImageCache, ImageLoadErrorKind, ImageSource, LoadServices};
+use flui_painting::paint::{DecodedImage, ImageRequest};
 
 use crate::lanes::{ThreadLanes, block_on};
 

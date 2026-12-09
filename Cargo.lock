@@ -2768,6 +2768,7 @@ dependencies = [
  "flui-view",
  "flui-widgets",
  "futures-core",
+ "image",
  "proptest",
  "rustc-hash 2.1.3",
  "smallvec",
