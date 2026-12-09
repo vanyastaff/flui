@@ -408,7 +408,7 @@ impl PresentationScene {
         let mut ordinal = 0;
         if (overlay.device_pixel_ratio - 1.0).abs() >= f64::EPSILON {
             content.push_effect(
-                TransformLayer::new(flui_foundation::geometry::Matrix4::scaling(
+                TransformLayer::at_rest(flui_foundation::geometry::Matrix4::scaling(
                     overlay.device_pixel_ratio,
                     overlay.device_pixel_ratio,
                     1.0,

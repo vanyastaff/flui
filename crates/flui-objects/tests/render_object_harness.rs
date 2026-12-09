@@ -201,6 +201,8 @@ mod sticky_rows;
 mod tap_region;
 #[path = "harness/toolbar_pages.rs"]
 mod toolbar_pages;
+#[path = "harness/transform_motion.rs"]
+mod transform_motion;
 #[path = "harness/tree_sliver.rs"]
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
@@ -4836,6 +4838,9 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
     );
     controller.forward().expect("actual transform run");
     controller.tick_at(Duration::ZERO);
+    // The start of the run states a moving layer (ADR-0425 §2): serve that
+    // update before the completion's first wake is made to fail.
+    run.pump();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     run.owner_mut().set_on_need_visual_update(move || {
         assert!(
@@ -13821,6 +13826,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sticky_rows,
     tap_region,
     toolbar_pages,
+    transform_motion,
     tree_sliver,
     varied_extent,
     wrap_overflow
@@ -15854,6 +15860,14 @@ fn family_clips_and_effects() {
             (
                 "animated_transform_tick_dirty_marking",
                 harness_animated_transform_tick_dirty_marking,
+            ),
+            (
+                "animated_transform_states_its_motion",
+                transform_motion::harness_animated_transform_states_its_motion,
+            ),
+            (
+                "a_moving_translation_owns_a_layer",
+                transform_motion::harness_a_moving_translation_owns_a_layer,
             ),
             (
                 "animated_transform_translates_by_logical_pixels",

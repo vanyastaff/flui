@@ -8,6 +8,7 @@ use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::traits::Motion;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
 
 /// A convenience widget that composes common painting, positioning, and sizing
@@ -82,6 +83,7 @@ pub struct Container {
     constraints: Option<BoxConstraints>,
     margin: Option<EdgeInsets>,
     transform: Option<Matrix4>,
+    transform_motion: Motion,
     child: Child,
 }
 
@@ -160,6 +162,14 @@ impl Container {
         self
     }
 
+    /// States whether a run or a gesture is changing the [`transform`](Self::transform);
+    /// [`Motion::AtRest`] by default (ADR-0425 §2).
+    #[must_use]
+    pub const fn transform_motion(mut self, motion: Motion) -> Self {
+        self.transform_motion = motion;
+        self
+    }
+
     /// Set the child.
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
@@ -207,6 +217,7 @@ impl RenderView for Container {
         let _ = render_object.set_decoration(self.decoration.clone());
         let _ = render_object.set_additional_constraints(self.effective_constraints());
         let _ = render_object.set_transform(self.transform);
+        let _ = render_object.set_transform_motion(self.transform_motion);
         render_object
     }
 
@@ -223,6 +234,7 @@ impl RenderView for Container {
         impact |= render_object.set_decoration(self.decoration.clone());
         impact |= render_object.set_additional_constraints(self.effective_constraints());
         impact |= render_object.set_transform(self.transform);
+        impact |= render_object.set_transform_motion(self.transform_motion);
         impact
     }
 

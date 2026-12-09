@@ -47,14 +47,14 @@
 use std::cell::Cell;
 use std::marker::PhantomData;
 
-use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{FollowerLayer, LayerLink};
 use flui_painting::paint::{BlendMode, Clip, ImageFilter, Shader};
 use flui_painting::{Canvas, DisplayList};
 
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
-use crate::traits::{PaintClip, PaintOpacity};
+use crate::traits::{PaintClip, PaintOpacity, PaintTransform};
 
 // ============================================================================
 // Fragment ops
@@ -106,7 +106,7 @@ pub enum FragmentOp {
 
     /// Opens a transform-layer scope; balanced by a matching [`Self::Pop`].
     /// Inline for the same reason as [`Self::Push`].
-    PushTransform(Matrix4),
+    PushTransform(PaintTransform),
 
     /// Closes the innermost open scope.
     Pop,
@@ -117,7 +117,7 @@ pub enum FragmentOp {
 /// would grow every op of every paint: it fails the build here instead.
 const _: () = assert!(
     size_of::<FragmentScope>() <= size_of::<DisplayList>()
-        && size_of::<Matrix4>() <= size_of::<DisplayList>()
+        && size_of::<PaintTransform>() <= size_of::<DisplayList>()
 );
 
 /// An effect-layer scope operation recorded during paint.
@@ -429,7 +429,7 @@ impl FragmentRecorder {
         self.open_scopes += 1;
     }
 
-    fn push_transform_scope(&mut self, transform: Matrix4) {
+    fn push_transform_scope(&mut self, transform: PaintTransform) {
         self.seal();
         self.ops.push(FragmentOp::PushTransform(transform));
         self.open_scopes += 1;
@@ -761,8 +761,9 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// whole node, read once by the pipeline), this lets a single
     /// Variable-arity node give each child its own transform at paint
     /// time — the primitive a flow-style layout needs and no other FLUI
-    /// render object has required until now.
-    pub fn with_transform(&mut self, transform: Matrix4, f: impl FnOnce(&mut Self)) {
+    /// render object has required until now. The scope reaches the scene
+    /// as a transform layer with `transform`'s motion (ADR-0425 §2).
+    pub fn with_transform(&mut self, transform: PaintTransform, f: impl FnOnce(&mut Self)) {
         self.rec.push_transform_scope(transform);
         f(self);
         self.rec.pop_scope();

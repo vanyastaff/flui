@@ -4,11 +4,15 @@
 //! # One cached sample
 //!
 //! The node subscribes to its animation in `attach` and caches the last
-//! finite value it read (the *sample*) next to the size it was last laid out
-//! at. Paint, paint effects, hit-testing, `apply_paint_transform` and the
-//! semantics geometry derived from it all compute the matrix from that cache:
-//! no user `Animation::value()` runs inside a paint or hit-test walk. The
-//! animation is read only in `attach` and in the tick listener.
+//! finite value it read, with the motion read beside it (the *sample*), next
+//! to the size it was last laid out at. The motion is `Moving` while the
+//! animation's `is_animating()` answers true and `AtRest` otherwise, read
+//! under the value's ticket (ADR-0425 §2). Paint, paint effects, hit-testing,
+//! `apply_paint_transform` and the semantics geometry derived from it all
+//! compute from that cache: no user `Animation::value()` or `is_animating()`
+//! runs inside a paint or hit-test walk. The animation is read only in
+//! `attach` and in the tick listener, whose notification a change of
+//! `is_animating()` sends as a change of the value does.
 //!
 //! # Dirty-marking rule
 //!
@@ -18,14 +22,16 @@
 //! adds or removes the transform layer, so it marks paint; a tick that stays
 //! layered marks only a composited-layer update, which patches the existing
 //! `TransformLayer` in the enclosing repaint boundary's retained capture
-//! instead of repainting the subtree. Every committed change also marks
-//! semantics, because the child's semantics bounds move with the matrix.
+//! instead of repainting the subtree. Every committed change of the value also
+//! marks semantics, because the child's semantics bounds move with the matrix.
+//! A change of the motion alone is a composited-layer update on a layered
+//! sample, which restates the layer's motion, and marks nothing on any other.
 //!
-//! Unlike [`RenderTransform`](crate::RenderTransform), a pure translation is
-//! reported as a layer too: a node that moves every frame is cheaper to patch
+//! Unlike [`RenderTransform`](crate::RenderTransform) at rest, a pure translation is
+//! reported as a layer whatever the motion: a node that moves every frame is cheaper to patch
 //! than to repaint (the decision and its measurement are recorded in the
-//! crate's `ARCHITECTURE.md`, `## Mapping decisions`). At rest on the
-//! identity there is no layer.
+//! crate's `ARCHITECTURE.md`, `## Mapping decisions`). On the identity there
+//! is no layer.
 //!
 //! # Failure keeps the cache
 //!
@@ -35,7 +41,8 @@
 //! Render samples stay on the UI owner (ADR-0175). The cache also tracks the
 //! last acknowledged admission, so reentrant publication cannot acknowledge an
 //! older sample as newer work. A non-finite animation value is
-//! ignored (the last finite sample stays); a finite sample whose matrix
+//! ignored (the last finite value stays) while the motion read with it is
+//! taken, so a run that ends on such a value comes to rest; a finite sample whose matrix
 //! overflows is degenerate: nothing is painted or hit, and coordinate
 //! conversion falls back to the untransformed position rather than
 //! publishing non-finite geometry.
@@ -61,11 +68,11 @@ use flui_rendering::{
     context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
-    traits::{PaintEffects, RenderBox},
+    traits::{Motion, PaintEffects, RenderBox},
 };
 
 use crate::TranslationFraction;
-use crate::layout::matrix_collapses;
+use crate::layout::{matrix_collapses, paint_transform};
 use crate::subscription::RenderSubscription;
 
 /// The motion a [`RenderAnimatedTransform`] follows.
@@ -127,11 +134,22 @@ enum Class {
     Degenerate,
 }
 
-/// A sample tagged with the order its reading was taken in.
+/// A sample tagged with the order its reading was taken in: the value and
+/// the motion read under one ticket.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Versioned {
     generation: u64,
     value: (f64, f64),
+    motion: Motion,
+}
+
+impl Versioned {
+    /// Whether `other` carries the same value, bit for bit, and the same motion.
+    fn same_sample(&self, other: &Self) -> bool {
+        self.value.0.to_bits() == other.value.0.to_bits()
+            && self.value.1.to_bits() == other.value.1.to_bits()
+            && self.motion == other.motion
+    }
 }
 
 /// Publishes a newer reading without letting reentry restore an older one.
@@ -161,10 +179,11 @@ struct SampleCell {
 }
 
 impl SampleCell {
-    fn new(sample: (f64, f64)) -> Self {
+    fn new(sample: (f64, f64), motion: Motion) -> Self {
         let seed = Versioned {
             generation: 0,
             value: sample,
+            motion,
         };
         Self {
             tickets: Cell::new(0),
@@ -183,9 +202,14 @@ impl SampleCell {
         next
     }
 
-    /// The published sample, never a mix of two writes.
+    /// The published value, never a mix of two writes.
     fn sample(&self) -> (f64, f64) {
         self.published.get().value
+    }
+
+    /// The published value and motion, from one read.
+    fn reading(&self) -> Versioned {
+        self.published.get()
     }
 
     fn size(&self) -> Size {
@@ -264,6 +288,17 @@ fn offset_sample(value: &Offset<f64>) -> (f64, f64) {
     (value.dx, value.dy)
 }
 
+/// One reading of `proxy`: its value through `read`, then whether a run or a
+/// gesture holds it (ADR-0425 §2). A paused run is still a run, so it reads
+/// `Moving`.
+fn read_pair<T>(proxy: &ProxyAnimation<T>, read: fn(&T) -> (f64, f64)) -> ((f64, f64), Motion)
+where
+    T: Clone + std::fmt::Debug + 'static,
+{
+    let value = read(&proxy.value());
+    (value, Motion::when(proxy.is_animating()))
+}
+
 /// The node's animation, held behind an `Rc` the node alone owns so the tick
 /// listener can capture a `Weak` to it.
 #[derive(Debug)]
@@ -274,11 +309,12 @@ enum Source {
 }
 
 impl Source {
-    fn read(&self) -> (f64, f64) {
+    /// The value, then the motion: one reading of the pair.
+    fn read(&self) -> ((f64, f64), Motion) {
         match self {
-            Self::Fraction(proxy) => fraction_sample(&proxy.value()),
-            Self::Scalar(proxy) => scalar_sample(&proxy.value()),
-            Self::Pixels(proxy) => offset_sample(&proxy.value()),
+            Self::Fraction(proxy) => read_pair(proxy, fraction_sample),
+            Self::Scalar(proxy) => read_pair(proxy, scalar_sample),
+            Self::Pixels(proxy) => read_pair(proxy, offset_sample),
         }
     }
 
@@ -309,11 +345,11 @@ impl Source {
                     if let Some(proxy) = weak.upgrade() {
                         // The ticket precedes the read: see `SampleCell`.
                         let generation = cell.ticket();
-                        let value = read(&proxy.value());
+                        let (value, motion) = read_pair(&proxy, read);
                         // Release the proxy before marking: the marks never call
                         // back into it, but nothing here needs it any longer.
                         drop(proxy);
-                        commit(&cell, kind, generation, value, &handle);
+                        commit(&cell, kind, generation, (value, motion), &handle);
                     }
                 }),
                 failure,
@@ -327,22 +363,26 @@ impl Source {
     }
 }
 
-/// Applies a fresh animation reading: publishes it, then sends the marks the
-/// change from the last *delivered* sample owes, and records it as delivered
-/// only once every mark was sent. A reading whose `generation` is older than
-/// the published one is discarded unmarked: the newer commit owns delivery.
-/// Returns whether the change was delivered.
+/// Applies a fresh animation reading, the value and the motion read under
+/// `generation`: publishes it, then sends the marks the change from the last
+/// *delivered* sample owes, and records it as delivered only once every mark
+/// was sent. A reading whose `generation` is older than the published one is
+/// discarded unmarked: the newer commit owns delivery. A non-finite value
+/// keeps the published one and still takes the motion. Returns whether a
+/// change was delivered.
 fn commit(
     cell: &SampleCell,
     kind: Kind,
     generation: u64,
-    value: (f64, f64),
+    (value, motion): ((f64, f64), Motion),
     handle: &LocalRenderInvalidationHandle,
 ) -> bool {
-    let Some(value) = finite(value) else {
-        return false;
+    let value = finite(value).unwrap_or_else(|| cell.sample());
+    let entry = Versioned {
+        generation,
+        value,
+        motion,
     };
-    let entry = Versioned { generation, value };
     // Published first: a mark may run (or wake) the frame that reads it.
     let Some(replaced) = publish_newer(&cell.published, entry) else {
         return false;
@@ -351,27 +391,36 @@ fn commit(
     let old = delivered.value;
     // A replaced publication newer than the delivery record is in flight (or
     // its marks failed): a frame may already show it, so equality with the
-    // delivered value proves nothing and the class it painted is unknown.
+    // delivered sample proves nothing and the class it painted is unknown.
     let in_flight = replaced > delivered.generation;
-    if !in_flight && old.0.to_bits() == value.0.to_bits() && old.1.to_bits() == value.1.to_bits() {
-        // This generation owes no marks. Record its completed delivery so a
-        // later equal notification cannot mistake it for outstanding work.
-        let _ = publish_newer(&cell.delivered, entry);
-        return false;
-    }
+    let value_changed =
+        old.0.to_bits() != value.0.to_bits() || old.1.to_bits() != value.1.to_bits();
     let size = cell.size();
     let before = classify(kind, old, size);
     let after = classify(kind, value, size);
     let layer_impact = if in_flight || before != after {
         flui_rendering::RenderUpdateImpact::PAINT
-    } else if after == Class::Layered {
+    } else if after == Class::Layered && !delivered.same_sample(&entry) {
+        // A new matrix, or the same matrix with a new motion: either lands
+        // only on the layer.
         flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
     } else {
         flui_rendering::RenderUpdateImpact::NONE
     };
-    if let Err(error) =
-        handle.request_update(layer_impact | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY)
-    {
+    let impact = if in_flight || value_changed {
+        layer_impact | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+    } else {
+        layer_impact
+    };
+    if impact == flui_rendering::RenderUpdateImpact::NONE {
+        // This generation owes no marks: an equal sample, or a motion that
+        // changed where there is no layer to state it on. Record its
+        // completed delivery so a later equal notification cannot mistake it
+        // for outstanding work.
+        let _ = publish_newer(&cell.delivered, entry);
+        return false;
+    }
+    if let Err(error) = handle.request_update(impact) {
         tracing::warn!(
             %error,
             "RenderAnimatedTransform: the attachment ended before invalidation admission"
@@ -433,11 +482,12 @@ impl RenderAnimatedTransform {
                 (Source::Pixels(Rc::new(offset)), Kind::Translate, (0.0, 0.0))
             }
         };
-        let seed = finite(source.read()).unwrap_or(identity);
+        let (value, motion) = source.read();
+        let seed = finite(value).unwrap_or(identity);
         Self {
             source,
             kind,
-            cell: Rc::new(SampleCell::new(seed)),
+            cell: Rc::new(SampleCell::new(seed, motion)),
             transform_hit_tests: true,
             has_child: false,
             listener_id: None,
@@ -487,6 +537,7 @@ impl std::fmt::Debug for RenderAnimatedTransform {
         f.debug_struct("RenderAnimatedTransform")
             .field("kind", &self.kind)
             .field("sample", &self.cell.sample())
+            .field("motion", &self.cell.reading().motion)
             .field("transform_hit_tests", &self.transform_hit_tests)
             .field("has_child", &self.has_child)
             .finish_non_exhaustive()
@@ -570,8 +621,13 @@ impl RenderBox for RenderAnimatedTransform {
         if !self.has_child {
             return PaintEffects::NONE;
         }
-        match self.current(size) {
-            (Class::Layered, matrix) => PaintEffects::NONE.with_transform(matrix),
+        // One read of the cached pair: the matrix and the motion it states
+        // come from the same sample.
+        let reading = self.cell.reading();
+        match Self::class_and_matrix(self.kind, reading.value, size) {
+            (Class::Layered, matrix) => {
+                PaintEffects::NONE.with_transform(paint_transform(matrix, reading.motion))
+            }
             _ => PaintEffects::NONE,
         }
     }
@@ -671,8 +727,12 @@ mod tests {
         (owner, handle)
     }
 
+    fn at_rest(value: (f64, f64)) -> ((f64, f64), Motion) {
+        (value, Motion::AtRest)
+    }
+
     fn scale_cell() -> SampleCell {
-        let cell = SampleCell::new((1.0, 0.0));
+        let cell = SampleCell::new((1.0, 0.0), Motion::AtRest);
         cell.store_size(Size::new(40.0, 40.0));
         cell
     }
@@ -686,12 +746,24 @@ mod tests {
         drop(owner);
         let cell = scale_cell();
         assert!(
-            !commit(&cell, Kind::Scale, cell.ticket(), (0.5, 0.0), &dead),
+            !commit(
+                &cell,
+                Kind::Scale,
+                cell.ticket(),
+                at_rest((0.5, 0.0)),
+                &dead
+            ),
             "a failed send must report the change undelivered"
         );
         let (_owner, live) = owner_with_handle(|| {});
         assert!(
-            commit(&cell, Kind::Scale, cell.ticket(), (0.5, 0.0), &live),
+            commit(
+                &cell,
+                Kind::Scale,
+                cell.ticket(),
+                at_rest((0.5, 0.0)),
+                &live
+            ),
             "the next tick with the same value must retry the owed marks"
         );
     }
@@ -712,7 +784,7 @@ mod tests {
                 commits.iter().collect()
             };
             for &&(generation, value) in &order {
-                commit(&cell, Kind::Scale, generation, value, &handle);
+                commit(&cell, Kind::Scale, generation, at_rest(value), &handle);
             }
             assert_eq!(
                 cell.sample(),
@@ -723,7 +795,8 @@ mod tests {
                 cell.delivered.get(),
                 Versioned {
                     generation: newer,
-                    value: (0.25, 0.0)
+                    value: (0.25, 0.0),
+                    motion: Motion::AtRest,
                 },
                 "older finishes last = {older_finishes_last}: delivery must record the newer commit"
             );
@@ -735,12 +808,12 @@ mod tests {
             &cell,
             Kind::Scale,
             cell.ticket(),
-            (0.5, 0.0),
+            at_rest((0.5, 0.0)),
             &handle
         ));
         for value in [(0.25, 0.0), (1.0, 0.0)] {
             assert!(
-                !commit(&cell, Kind::Scale, cell.ticket(), value, &handle),
+                !commit(&cell, Kind::Scale, cell.ticket(), at_rest(value), &handle),
                 "exhaustion must permanently refuse newer readings"
             );
             assert_eq!(cell.sample(), (0.5, 0.0));
@@ -758,14 +831,21 @@ mod tests {
         let cell = scale_cell();
         let a = (0.5, 0.0);
         let b = (0.25, 0.0);
-        assert!(commit(&cell, Kind::Scale, cell.ticket(), a, &handle));
+        assert!(commit(
+            &cell,
+            Kind::Scale,
+            cell.ticket(),
+            at_rest(a),
+            &handle
+        ));
         let stalled = Versioned {
             generation: cell.ticket(),
             value: b,
+            motion: Motion::AtRest,
         };
         assert!(publish_newer(&cell.published, stalled).is_some());
         assert!(
-            commit(&cell, Kind::Scale, cell.ticket(), a, &handle),
+            commit(&cell, Kind::Scale, cell.ticket(), at_rest(a), &handle),
             "the restored value owes marks while B's delivery is in flight"
         );
         assert!(publish_newer(&cell.delivered, stalled).is_none());

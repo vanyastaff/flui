@@ -34,6 +34,7 @@ mod refresh_indicator;
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
+mod transform_motion;
 
 #[path = "absorb_pointer.rs"]
 mod absorb_pointer;

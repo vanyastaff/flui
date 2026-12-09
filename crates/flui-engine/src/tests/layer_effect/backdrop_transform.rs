@@ -30,7 +30,7 @@ fn scene(matrix: Matrix4, filter: ImageFilter) -> LayerTree {
 
 /// [`scene`], composited with `blend`.
 fn blended(matrix: Matrix4, filter: ImageFilter, blend: BlendMode) -> LayerTree {
-    let mut tree = LayerTree::new(Layer::from(TransformLayer::new(matrix)));
+    let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(matrix)));
     tree.push_child(tree.root(), stripes());
     tree.push_child(
         tree.root(),

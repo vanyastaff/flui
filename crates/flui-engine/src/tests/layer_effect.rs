@@ -167,7 +167,7 @@ fn followers_take_the_leaders_scale(renderer: &HeadlessRenderer) {
     let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));
     let scaled = tree.push_child(
         tree.root(),
-        Layer::from(TransformLayer::new(Matrix4::scaling(2.0, 2.0, 1.0))),
+        Layer::from(TransformLayer::at_rest(Matrix4::scaling(2.0, 2.0, 1.0))),
     );
     tree.push_child(
         scaled,
@@ -207,7 +207,7 @@ fn followers_under_a_scaled_parent_paint(renderer: &HeadlessRenderer) {
     );
     let scaled = tree.push_child(
         tree.root(),
-        Layer::from(TransformLayer::new(Matrix4::scaling(7.0, 7.0, 1.0))),
+        Layer::from(TransformLayer::at_rest(Matrix4::scaling(7.0, 7.0, 1.0))),
     );
     let follower = tree.push_child(
         scaled,
@@ -349,7 +349,7 @@ fn rotated_nonconstant_mask_shaders(renderer: &HeadlessRenderer) {
         },
     ] {
         let build = |matrix| {
-            let mut tree = LayerTree::new(Layer::from(TransformLayer::new(matrix)));
+            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(matrix)));
             let masked = tree.push_child(
                 tree.root(),
                 Layer::from(ShaderMaskLayer::new(
@@ -382,7 +382,7 @@ fn rotated_nonconstant_mask_shaders(renderer: &HeadlessRenderer) {
 fn fractional_dpr_clip_and_mask(renderer: &HeadlessRenderer) {
     for dpr in [1.0, 1.5, 2.0] {
         let matrix = Matrix4::scaling(dpr, dpr, 1.0) * Matrix4::translation(0.25, 0.5, 0.0);
-        let mut tree = LayerTree::new(Layer::from(TransformLayer::new(matrix)));
+        let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(matrix)));
         let clip = tree.push_child(
             tree.root(),
             Layer::from(flui_layer::ClipRectLayer::hard_edge(Rect::from_xywh(
@@ -486,7 +486,7 @@ fn nested_mask_failure_recovers(renderer: &HeadlessRenderer) {
 
 fn backdrop_dpr_and_offset_preserve_pixels(renderer: &HeadlessRenderer) {
     let build = |device_space: bool| {
-        let mut tree = LayerTree::new(Layer::from(TransformLayer::new(if device_space {
+        let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(if device_space {
             Matrix4::IDENTITY
         } else {
             Matrix4::scaling(2.0, 2.0, 1.0) * Matrix4::translation(3.0, 5.0, 0.0)
@@ -766,7 +766,7 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             expect_pixel(&actual, at, pixel(&expected, at.0, at.1));
         }
     }
-    let mut enormous = LayerTree::new(Layer::from(TransformLayer::new(Matrix4::scaling(
+    let mut enormous = LayerTree::new(Layer::from(TransformLayer::at_rest(Matrix4::scaling(
         1e40, 1e40, 1.0,
     ))));
     enormous.push_child(
@@ -872,7 +872,7 @@ fn arbitrary_affine_terminal_shader_matches_direct_paint(renderer: &HeadlessRend
             * Matrix4::rotation_z(std::f64::consts::FRAC_PI_4)
             * Matrix4::scaling(1.2, 0.8, 1.0)
             * Matrix4::translation(-24.0, -24.0, 0.0);
-        let mut direct = LayerTree::new(Layer::from(TransformLayer::new(matrix)));
+        let mut direct = LayerTree::new(Layer::from(TransformLayer::at_rest(matrix)));
         let mut canvas = Canvas::new();
         let mut paint = Paint::fill(Color::WHITE).with_anti_alias(false);
         paint.shader = Some(shader.clone());
@@ -881,7 +881,7 @@ fn arbitrary_affine_terminal_shader_matches_direct_paint(renderer: &HeadlessRend
             direct.root(),
             Layer::from(PictureLayer::new(canvas.finish())),
         );
-        let mut masked = LayerTree::new(Layer::from(TransformLayer::new(matrix)));
+        let mut masked = LayerTree::new(Layer::from(TransformLayer::at_rest(matrix)));
         masked.push_child(
             masked.root(),
             Layer::from(ShaderMaskLayer::new(
@@ -1019,7 +1019,7 @@ fn gradient_scale_and_large_origin_preserve_device_pixels(renderer: &HeadlessRen
         let rounded = |local: bool| {
             let extent = if local { 1000.0 } else { 10.0 };
             let radius = if local { 200.0 } else { 2.0 };
-            let mut tree = LayerTree::new(Layer::from(TransformLayer::new(if local {
+            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(if local {
                 Matrix4::scaling(0.01, 0.01, 1.0)
             } else {
                 Matrix4::IDENTITY
@@ -1050,9 +1050,9 @@ fn gradient_scale_and_large_origin_preserve_device_pixels(renderer: &HeadlessRen
         expect_pixel(&scaled, (5, 5), [0, 0, 255, 255]);
 
         let translated = |origin: f64| {
-            let mut tree = LayerTree::new(Layer::from(TransformLayer::new(Matrix4::translation(
-                -origin, 0.0, 0.0,
-            ))));
+            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(
+                Matrix4::translation(-origin, 0.0, 0.0),
+            )));
             let mut canvas = Canvas::new();
             let mut paint = Paint::fill(Color::WHITE).with_anti_alias(false);
             paint.shader = Some(shader(kind, origin, 32.0, false));

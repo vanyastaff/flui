@@ -4,6 +4,7 @@
 //! GPU target and effects are chosen later, at replay.
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_layer::TransformLayer;
 use flui_painting::{paint::BlendMode, paint::Paint, paint::PointMode};
 use flui_painting::{
     paint::{Image, Path},
@@ -849,10 +850,10 @@ impl LayerStateStack for LayerDispatcher<'_> {
         self.painter.translate(offset);
     }
 
-    fn push_transform(&mut self, transform: &Matrix4) {
+    fn push_transform(&mut self, transform: &TransformLayer) {
         self.flush_active_transform();
         self.painter.save();
-        self.painter.transform(transform);
+        self.painter.transform(transform.transform());
     }
 
     fn pop_transform(&mut self) {

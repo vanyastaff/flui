@@ -681,7 +681,7 @@ pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_device_kernel() {
     writer.push(publish(filtered, content.finish()));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(TransformLayer::new(
+        Effect::from(TransformLayer::at_rest(
             Matrix4::translation(-10.0, 100.0, 0.0) * Matrix4::scaling(0.01, 0.01, 1.0),
         )),
         RenderId::new(2),
@@ -768,7 +768,7 @@ pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
         0,
     );
     content.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(0.01, 0.01, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
         RenderId::new(1),
         1,
     );
@@ -819,7 +819,7 @@ pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
         0,
     );
     clipped.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(0.01, 0.01, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
         RenderId::new(1),
         1,
     );
@@ -1032,7 +1032,7 @@ pub(crate) fn nested_filter_kernels_add_along_the_chain() {
         writer.push(publish(filtered, content.finish()));
         let mut top = BoundaryContent::builder();
         top.push_effect(
-            Effect::from(TransformLayer::new(Matrix4::scaling(0.01, 0.01, 1.0))),
+            Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
             RenderId::new(2),
             0,
         );
@@ -1439,7 +1439,7 @@ fn effect(rng: &mut Rng) -> Effect {
         0 => Effect::from(OpacityLayer::new([0.3, 0.6, 1.0][rng.below(3)])),
         1 => {
             let scale = [0.5, 1.0, 2.0][rng.below(3)];
-            Effect::from(TransformLayer::new(
+            Effect::from(TransformLayer::at_rest(
                 Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
                     * Matrix4::scaling(scale, scale, 1.0),
             ))
@@ -1786,7 +1786,7 @@ fn bake(tree: &StampedTree, from: LayerId, baked: &mut StampedTree, to: LayerId)
         let node = tree.get(child).expect("a child of the tree");
         let layer = match node.layer() {
             Layer::Follower(_) => match resolve_follower_transform(tree, child) {
-                Some(transform) => Some(Layer::from(TransformLayer::new(transform))),
+                Some(transform) => Some(Layer::from(TransformLayer::at_rest(transform))),
                 None => continue,
             },
             _ => None,
@@ -2150,7 +2150,7 @@ fn content_clip_repaint(
         let mut content = BoundaryContent::builder();
         if let Some(transform) = transform {
             content.push_effect(
-                Effect::from(TransformLayer::new(transform)),
+                Effect::from(TransformLayer::at_rest(transform)),
                 RenderId::new(3),
                 0,
             );
@@ -2315,7 +2315,7 @@ pub(crate) fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
     writer.push(publish(follower, following.finish()));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(scale, scale, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
         RenderId::new(3),
         0,
     );
@@ -2368,7 +2368,7 @@ pub(crate) fn a_child_under_a_content_clip_grows_its_parent_by_the_pixel_it_shar
     writer.push(publish(child, content));
     let mut held = BoundaryContent::builder();
     held.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(0.5, 0.5, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0))),
         RenderId::new(3),
         0,
     );
@@ -2464,7 +2464,7 @@ pub(crate) fn a_moved_clip_in_a_nodes_own_content_damages_the_pixel_it_shared() 
             let mut top = BoundaryContent::builder();
             for (index, &scale) in ancestors.iter().enumerate() {
                 top.push_effect(
-                    Effect::from(TransformLayer::new(Matrix4::scaling(scale, scale, 1.0))),
+                    Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
                     RenderId::new(3 + index),
                     0,
                 );
@@ -2605,7 +2605,7 @@ pub(crate) fn an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_sha
     writer.push(publish(holder, content.finish()));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(0.5, 0.5, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0))),
         RenderId::new(3),
         0,
     );
@@ -2658,7 +2658,7 @@ fn long_content(rng: &mut Rng) -> SceneOwner {
         match rng.below(40) {
             0 if open < 3 => {
                 let layer = match rng.below(3) {
-                    0 => Effect::from(TransformLayer::new(
+                    0 => Effect::from(TransformLayer::at_rest(
                         Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
                             * Matrix4::rotation_z(rng.coord(100) / 100.0),
                     )),
@@ -2774,7 +2774,7 @@ pub(crate) fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
         let mut content = BoundaryContent::builder();
         if under_effect {
             content.push_effect(
-                Effect::from(TransformLayer::new(Matrix4::translation(
+                Effect::from(TransformLayer::at_rest(Matrix4::translation(
                     offset, offset, 0.0,
                 ))),
                 RenderId::new(1),

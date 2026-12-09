@@ -44,7 +44,7 @@ pub use offset::OffsetLayer;
 pub use opacity::OpacityLayer;
 pub use picture::PictureLayer;
 pub use shader_mask::ShaderMaskLayer;
-pub use transform::TransformLayer;
+pub use transform::{Motion, TransformLayer};
 
 /// One compositor primitive.
 ///

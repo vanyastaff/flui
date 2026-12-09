@@ -47,7 +47,7 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    traits::{RenderBox, TextBaseline},
+    traits::{PaintTransform, RenderBox, TextBaseline},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
@@ -265,9 +265,12 @@ impl RenderParagraph {
             };
             let caret = self.painter.offset_for_caret(position);
             let height = line_of(&lines, position).map_or(0.0, |line| line.height);
-            ctx.with_transform(Matrix4::translation(caret.dx, caret.dy, 0.0), |ctx| {
-                ctx.with_leader(link, Size::new(0.0, height), |_| {});
-            });
+            ctx.with_transform(
+                PaintTransform::at_rest(Matrix4::translation(caret.dx, caret.dy, 0.0)),
+                |ctx| {
+                    ctx.with_leader(link, Size::new(0.0, height), |_| {});
+                },
+            );
         }
     }
 

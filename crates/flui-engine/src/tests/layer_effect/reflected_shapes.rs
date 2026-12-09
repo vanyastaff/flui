@@ -11,7 +11,7 @@ fn shape_scene(matrix: Matrix4, bounds: Rect<f64>, radii: Option<[f64; 4]>) -> L
     } else {
         canvas.draw_rect(bounds, &paint.with_anti_alias(false));
     }
-    let mut tree = LayerTree::new(Layer::from(TransformLayer::new(matrix)));
+    let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(matrix)));
     tree.push_child(tree.root(), Layer::from(PictureLayer::new(canvas.finish())));
     tree
 }

@@ -7,6 +7,7 @@ use flui_foundation::ChangeNotifier;
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
+use flui_rendering::traits::Motion;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
 
@@ -285,7 +286,9 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             if let Some(progress) = &progress
                 && let Some(value) = transform.current(progress.value())
             {
-                container = container.transform(value);
+                container = container
+                    .transform(value)
+                    .transform_motion(Motion::when(progress.is_animating()));
             }
             container.child_slot(child.clone())
         })

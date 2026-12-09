@@ -1959,6 +1959,7 @@ fn nested_scroll_channel_anchored_drag() {
         "nested_scroll_channel_anchored_drag",
         &[
             ("anchored_drag::anchored_drag_stays_bounded_under_every_platform_convention", crate::anchored_drag::anchored_drag_stays_bounded_under_every_platform_convention as fn()),
+            ("anchored_drag::a_drag_released_on_its_anchor_comes_to_rest_with_no_write", crate::anchored_drag::a_drag_released_on_its_anchor_comes_to_rest_with_no_write),
             ("swipe_actions::swipe_actions_reveal_settle_and_perform_a_tapped_action", crate::swipe_actions::swipe_actions_reveal_settle_and_perform_a_tapped_action),
             ("swipe_actions::swipe_actions_full_swipe_performs_the_first_action_on_release", crate::swipe_actions::swipe_actions_full_swipe_performs_the_first_action_on_release),
             ("swipe_actions::swipe_actions_mirror_right_to_left", crate::swipe_actions::swipe_actions_mirror_right_to_left),
@@ -2326,6 +2327,24 @@ fn scrollbar() {
             (
                 "scrollbar::a_shown_thumb_without_a_scroll_view_fails_loudly",
                 crate::scrollbar::a_shown_thumb_without_a_scroll_view_fails_loudly,
+            ),
+        ],
+    );
+}
+
+/// The motion each driver's transform states (ADR-0425 §2).
+#[test]
+fn transform_motion() {
+    run_cases(
+        "transform_motion",
+        &[
+            (
+                "transform_motion::a_rebuilt_transform_comes_to_rest_with_its_run",
+                crate::transform_motion::a_rebuilt_transform_comes_to_rest_with_its_run as fn(),
+            ),
+            (
+                "transform_motion::a_source_disposed_mid_run_leaves_no_moving_layer",
+                crate::transform_motion::a_source_disposed_mid_run_leaves_no_moving_layer,
             ),
         ],
     );
