@@ -56,16 +56,14 @@ fn mounted(node: flui_rendering::testing::TreeNode) -> FrameRun {
 
 /// The motion of each `TransformLayer` the last frame built, in pre-order.
 fn layer_motions(run: &FrameRun) -> Vec<Motion> {
-    run.layer_tree()
-        .map(|tree| {
-            tree.iter()
-                .filter_map(|(_, node)| match node.layer() {
-                    Layer::Transform(layer) => Some(layer.motion()),
-                    _ => None,
-                })
-                .collect::<Vec<Motion>>()
-        })
-        .unwrap_or_default()
+    run.layer_tree().map_or_default(|tree| {
+        tree.iter()
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::Transform(layer) => Some(layer.motion()),
+                _ => None,
+            })
+            .collect::<Vec<Motion>>()
+    })
 }
 
 /// The motion `paint_effects` reports for the one `RenderAnimatedTransform`, `None` when it
