@@ -2,6 +2,7 @@
 //! as tabs in a tab list and their activation, and the hairline top border.
 
 use flui_cupertino::{CupertinoTabBar, CupertinoTabBarItem};
+use flui_sdk::geometry::DevicePixelRatio;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{Icon, IconData};
@@ -153,7 +154,14 @@ pub fn the_default_border_is_a_hairline_and_border_replaces_it() {
         if let Some(border) = border {
             bar = bar.border(border);
         }
-        let mut t = Tester::mount_unobserved(MediaQuery::new(media, bar), bar_window());
+        let mut t = Tester::mount_unobserved(
+            MediaQuery::new(media, bar),
+            TestWindow::new(
+                WindowSpec::new(400, 50)
+                    .scale(DevicePixelRatio::try_new(2.0).expect("a screen ratio")),
+            ),
+        );
+        // The window opens at ratio 2, so a command's transform maps to device pixels.
         let sides: Vec<_> = t
             .frame()
             .draw_list()
@@ -174,7 +182,7 @@ pub fn the_default_border_is_a_hairline_and_border_replaces_it() {
                 };
                 assert_eq!(*painted, color, "{name}: the border's colour");
                 assert!(
-                    (rect.height() - height).abs() < 1e-9 && rect.min.y.abs() < 1e-9,
+                    (rect.height() - height * 2.0).abs() < 1e-9 && rect.min.y.abs() < 1e-9,
                     "{name}: a {height}-point side along the top edge: {rect:?}"
                 );
             }
