@@ -759,8 +759,9 @@ impl PipelineOwner {
         render_node.set_was_repaint_boundary(is_repaint_boundary);
 
         // Read before the flags clear: a node that owes no paint work and is
-        // painted where it was may keep the recordings of the chunks it paints
-        // again (ADR-0304 §2). Layout marks paint on its dirty roots and
+        // painted where it was keeps the recordings of the chunks it paints
+        // again unread; any other keeps one only when its run draws as the
+        // previous one (ADR-0304 §2). Layout marks paint on its dirty roots and
         // boundaries alone, so a node that laid out owes paint too. Both flags
         // are taken here, on every node reached, so they speak of what
         // happened since this paint; either one may have moved the node's
@@ -773,8 +774,8 @@ impl PipelineOwner {
             || render_node.needs_composited_layer_update();
         // An update of the node's own effects can bring or take a transform,
         // which opens or closes the cull below it (ADR-0411 §2) and with that
-        // where a parent of several children cuts its runs: the chunks below
-        // are recorded again, as below a node that moved its children.
+        // where a parent of several children cuts its runs: the paints below
+        // are not clean, as below a node that moved its children.
         let may_have_moved_children =
             laid_out || paint_changed || render_node.needs_composited_layer_update();
 

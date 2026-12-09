@@ -3270,8 +3270,9 @@ Resize samples enter that same owner post-frame lane directly from the collapse
 controller listener. Build retains only completion debt; it cannot erase accepted
 resize samples when completion arrives before the next build. Weak listener routes
 avoid retaining the widget after disposal, and delivery resolves current callbacks.
-`resize_delivery_keeps_accepted_ticks_before_completion` admits two samples and
-completion without an intervening build, verifies their order with a healthy or
+`resize_delivery_keeps_accepted_ticks_before_completion` admits the anchor sample, one
+sample that advances the collapse (the only resize) and completion without an intervening
+build, verifies their order with a healthy or
 panicking resize callback, checks replacement and unmount before delivery, and
 checks that recovery does not repeat delivery.
 

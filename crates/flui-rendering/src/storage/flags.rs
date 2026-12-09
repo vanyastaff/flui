@@ -194,9 +194,10 @@ bitflags! {
         /// it lays out, not on every node, so a node inside a boundary can
         /// change what it paints with [`Self::NEEDS_PAINT`] clear. Set by the
         /// layout walk on every node it lays out rather than serves from its
-        /// cache, and taken by the paint walk on every node it reaches: a
-        /// node carrying it records its chunks again (ADR-0304 §2), and so
-        /// do its descendants, which it may have moved.
+        /// cache, and taken by the paint walk on every node it reaches: the
+        /// paint of a node carrying it, and of its descendants, which it may
+        /// have moved, is not clean, so it keeps a chunk only when its run
+        /// draws as the previous one (ADR-0304 §2).
         const LAID_OUT_SINCE_PAINT = 1 << 14;
 
         /// The node itself was marked for paint since its last paint.
@@ -204,8 +205,9 @@ bitflags! {
         /// [`Self::NEEDS_PAINT`] is also set on every ancestor a mark walks
         /// up through; this one only on the node the mark names, whose own
         /// paint changed and with it, perhaps, where it paints its children.
-        /// Taken by the paint walk on every node it reaches: the descendants
-        /// of a node carrying it record their chunks again (ADR-0304 §2).
+        /// Taken by the paint walk on every node it reaches: the paint of a
+        /// descendant of a node carrying it is not clean, so it keeps a chunk
+        /// only when its run draws as the previous one (ADR-0304 §2).
         const PAINT_CHANGED = 1 << 15;
     }
 }

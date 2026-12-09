@@ -760,6 +760,16 @@ impl ScrollPosition {
         self.inner.activity_notifier.listen(listener)
     }
 
+    /// [`add_activity_listener`](Self::add_activity_listener) for a relay that
+    /// delivers into the notifying round's recovery scope, as
+    /// [`Listenable::listen_with_recovery`] does for the pixel channel.
+    pub fn add_activity_listener_with_recovery(
+        &self,
+        relay: flui_foundation::ListenerObserver,
+    ) -> flui_foundation::Subscription {
+        self.inner.activity_notifier.listen_with_recovery(relay)
+    }
+
     /// Returns an `Rc<dyn Listenable>` sharing this position's notification channel.
     /// Each call retains the same channel identity without allocating a new notifier.
     #[must_use]

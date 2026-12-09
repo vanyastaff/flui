@@ -154,7 +154,7 @@ each change builds"). *new* marks a test that does not exist at `8803f09`. The h
 
 | Target | Bar | Held by | Change |
 |---|---|---|---|
-| A run's end reaches every reader | for each source and each operation that starts or ends a run on a live source, the answer a value listener read at its last notification equals `is_animating()` after the call; a disposal calls no listener | `no_change_of_run_ownership_is_silent`, contract, *new*; `a_released_drag_tells_its_listeners_it_rests`, scenario, *new* | animation |
+| A run's end reaches every reader | for each source and each operation that starts or ends a run on a live source, the answer a value listener read at its last notification equals `is_animating()` after the call; a disposal calls no listener | `no_change_of_run_ownership_is_silent`, contract, *new*; `a_released_drag_tells_its_listeners_it_rests`, unit test of the drag's private `DragOffset` directly and through a `ProxyAnimation`, *new*, and the drag's release through the widget with the statement change, scenario | animation |
 | A statement rebuilt per tick ends with its run | the lift, the shared-axis page, `AnimatedContainer` and the viewer (a release at zero speed and the end of a fling) each report an `at_rest` transform in the frame after the run or gesture ends | `a_rebuilt_transform_comes_to_rest_with_its_run`, scenario, *new* | statement |
 | The statement moves no pixel by itself | a moving translation carried as a layer reads as the same translation spliced as an offset | `the_transform_update_path_and_a_repaint_produce_the_same_pixels` (`tests/composited_layer_update_readback.rs:222`), with a translation row | statement |
 | Two fills or clips that share an edge off the grid | the shared row reads `[255, 0, 0]` within 2 on lavapipe in every row of the table (boxes, decorated slivers, hard clips, antialiased clips, rectangles and rounded rectangles) | `adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset`, facade readback; its row moves into `sliver_clip_readbacks` and the table `sliver_clip_seam_readbacks` goes | grid |
@@ -360,24 +360,25 @@ notifications already (`link_parent`, `animation.rs:277-291`; `ProxyAnimation::s
 notifies on every swap, `proxy.rs:133-176`; an `AnimationSwitch` notifies after a hop,
 `switch.rs:370`):
 
-- `AnimationController` keeps the answer it last notified beside `last_committed_status`
-  (`controller.rs:1220-1229`). `enqueue_delivery` (`controller/delivery.rs:45`), which every
-  path that commits a transition calls under the state borrow (`controller.rs:464`, `:1003`,
-  `:1145`; `controller/motion.rs:186`, `:259`), compares `run.is_some()` with it on a live
-  controller and returns that a value notification is owed. Its callers raise their
-  `ValueChange` to `Notify` (`controller.rs:1136`; `ValuePublication`, `motion.rs:38`) and
-  `publish_delivery` (`delivery.rs:88`) notifies. `stop()` (`commands.rs:259`) and a settle at
-  the call that displaced a run reach no value listener today.
-- The drag's `DragOffset` (`anchored_drag.rs:918-964`) answers `listen` from a notifier of its
-  own, which relays the position's pixels and its activity
-  (`ScrollPosition::add_activity_listener`, `scroll_position.rs:756`), so a release with no
-  later pixel write reaches its listeners.
+- `AnimationController` keeps the answer its value listeners last heard (`heard_animating`,
+  recorded by every value notification) and a mark that it changed since (`ownership_unheard`).
+  `enqueue_delivery` (`controller/delivery.rs`), which every path that commits a transition
+  calls under the state borrow, sets the mark when `run.is_some()` differs from the heard answer
+  on a live controller. `drain_delivery` notifies value listeners at each of its exits while the
+  mark is set, the yield to a pending settle included, with its latch still held, so a command a
+  listener runs appends to the same drain. A round therefore ends with every value listener
+  holding the live answer, a run that starts and ends inside one round costs one notification
+  at most, and `stop()` and a settle at the call that displaced a run reach value listeners.
+- The drag's `DragOffset` (`crates/flui-widgets/src/scroll/anchored_drag.rs`) answers `listen`
+  with one `Subscription::joined` over the position's pixel channel and its activity channel
+  (`ScrollPosition::add_activity_listener` and `add_activity_listener_with_recovery`), so a
+  release with no later pixel write reaches its listeners.
 
 A value listener re-reads what it listens to, so a notification that changed no value costs it
 one read of an equal value; a run adds at most two. A listener that calls the application on
 every notification compares first: `Dismissible`'s resize listener
-(`crates/flui-widgets/src/swipe/dismissible.rs:722-736`) reports `on_resize` for a changed
-extent only, from the change that brings the rule. An application's `Animation` that owns runs
+(`crates/flui-widgets/src/swipe/dismissible.rs`, `Collapse::start`) reports `on_resize` for a changed
+progress only, from the change that brings the rule. An application's `Animation` that owns runs
 of its own keeps this rule or leaves its readers with the last answer it notified.
 
 **Disposal stays silent.** A source disposed mid-run answers `false` and calls no listener:
@@ -895,7 +896,7 @@ The animation change:
 - The table of `no_change_of_run_ownership_is_silent` has a row for each source that owns
   runs and each operation of `controller/commands.rs` that starts or ends one, and a row in
   which a disposal mid-run calls no listener.
-- `a_resize_is_reported_for_a_changed_extent_only` (scenario, *new*): `Dismissible`'s
+- `a_resize_is_reported_for_each_advance_of_the_collapse` (scenario, *new*): `Dismissible`'s
   `on_resize` across the start and the end of its resize run.
 
 The statement change:

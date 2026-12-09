@@ -167,10 +167,15 @@ kept with it, so a later painter of the paragraph paints that
 `ShapedParagraph` instead of collecting its glyphs again; a painter that
 recolours its runs builds its own. A paragraph lays out into a shaping of its
 own and moves into an `Arc` only when it is kept, and a spec seen once is
-remembered by its hash alone, so a counter or the rows of a scrolled list
-allocate nothing for the cache. It holds at most 128 paragraphs and an
-estimate of 512 KiB of their buffers and paintings, least recently used out;
-a registration (the collection's generation) and `reclaim` drop it.
+remembered by its hash alone (16 384 hashes, the least recently seen
+forgotten first), so a counter or the rows of a scrolled list hold no
+paragraph for the cache. It holds at most 16 384 paragraphs and an estimate of
+32 MiB of their buffers and paintings, least recently used out, found by hash
+in constant time: the labels of a page of a few thousand rows, where Skia's
+128 entries hold a screen, so a page shown again shares every shaping of its
+last visit. A kept paragraph whose page is mounted is the `Arc` its painter
+holds, counted against the bound and held once. A registration (the
+collection's generation) and `reclaim` drop it.
 `shape_cache_contract` holds the key, the admission, the shared painting and
 both resets.
 
