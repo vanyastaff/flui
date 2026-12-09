@@ -6,28 +6,30 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_assets::{
-    ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageSource, LoadServices,
+    ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageRequest, ImageSource,
+    LoadServices,
 };
-use flui_painting::paint::{Image, ImageDecodeError};
+use flui_foundation::sync::CrossThreadMutex;
+use flui_painting::paint::{DecodedImage, ImageDecodeError};
 use flui_platform::executor::{Lane, SpawnError};
 use flui_platform::http::{
     Http, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, StatusCode,
 };
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 
-use crate::lanes::{QueuedLanes, ThreadLanes, block_on};
+use crate::lanes::{QueuedLanes, RefusingLanes, ThreadLanes, block_on};
 
 const PNG: &[u8] = include_bytes!("fixtures/tiny.png");
 const URL: &str = "https://example.test/image.png";
 
 /// The kind of a failed load's error, or a panic naming what it got.
-fn failure(answered: &Result<Image, ImageLoadError>) -> &ImageLoadErrorKind {
+fn failure(answered: &Result<DecodedImage, ImageLoadError>) -> &ImageLoadErrorKind {
     match answered {
         Err(error) => error.kind(),
         Ok(image) => panic!(
             "the load answered a {}x{} image instead of an error",
-            image.width(),
-            image.height()
+            image.pixels.width(),
+            image.pixels.height()
         ),
     }
 }
@@ -58,7 +60,7 @@ fn decode_error_then_recovery() {
         "a network source answers only its URL"
     );
     let registry = ImageCache::default();
-    let malformed = block_on(registry.load(&source, &services));
+    let malformed = block_on(registry.load(&source, &ImageRequest::full(), &services));
     assert!(
         matches!(
             failure(&malformed),
@@ -67,10 +69,12 @@ fn decode_error_then_recovery() {
         "a malformed image fails decoding, got {malformed:?}"
     );
     http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
-    let image = block_on(registry.load(&source, &services)).expect("the next load recovers");
-    assert_eq!((image.width(), image.height()), (4, 2));
+    let image = block_on(registry.load(&source, &ImageRequest::full(), &services))
+        .expect("the next load recovers");
+    assert_eq!((image.pixels.width(), image.pixels.height()), (4, 2));
     assert_eq!(http.requests_to(URL), 2, "the failure was not kept");
-    let _cached = block_on(registry.load(&source, &services)).expect("a cache hit");
+    let _cached =
+        block_on(registry.load(&source, &ImageRequest::full(), &services)).expect("a cache hit");
     assert_eq!(
         http.requests_to(URL),
         2,
@@ -90,10 +94,11 @@ fn no_lanes() {
     let registry = ImageCache::default();
     let image = block_on(registry.load(
         &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
         &LoadServices::new(),
     ))
     .expect("the image loads with no lanes and no runtime");
-    assert_eq!((image.width(), image.height()), (4, 2));
+    assert_eq!((image.pixels.width(), image.pixels.height()), (4, 2));
 }
 
 fn error_status() {
@@ -108,6 +113,7 @@ fn error_status() {
     let registry = ImageCache::default();
     let answered = block_on(registry.load(
         &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
         &LoadServices::new(),
     ));
     assert!(
@@ -125,6 +131,7 @@ fn failed_request() {
     let registry = ImageCache::default();
     let answered = block_on(registry.load(
         &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
         &LoadServices::new(),
     ));
     assert!(
@@ -168,8 +175,8 @@ fn a_client_that_panics() {
     let source = ImageSource::network(URL, &http);
     let lanes = QueuedLanes::new();
     let registry = ImageCache::default();
-    let lead = registry.load(&source, &lanes.services());
-    let joined = registry.load(&source, &lanes.services());
+    let lead = registry.load(&source, &ImageRequest::full(), &lanes.services());
+    let joined = registry.load(&source, &ImageRequest::full(), &lanes.services());
     lanes.run_until_idle();
     for answered in [block_on(lead), block_on(joined)] {
         assert!(
@@ -200,12 +207,14 @@ fn handed_over() {
     let registry = ImageCache::default();
     let first = registry.load(
         &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
         &retiring.services(),
     );
     retiring.run_until_idle();
     assert_eq!(http.requests_to(URL), 1, "the lead's request is in flight");
     let mut second = Box::pin(registry.load(
         &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
         &LoadServices::new(),
     ));
     let mut ctx = Context::from_waker(Waker::noop());
@@ -226,7 +235,7 @@ fn handed_over() {
         })
         .expect("the waiter takes the load over")
         .expect("the takeover fetches the image");
-    assert_eq!((image.width(), image.height()), (4, 2));
+    assert_eq!((image.pixels.width(), image.pixels.height()), (4, 2));
     assert_eq!(
         http.requests_to(URL),
         2,
@@ -245,8 +254,8 @@ fn an_image_request_lives_exactly_as_long_as_someone_waits_for_it() {
     let services = lanes.services();
     let source = ImageSource::network(URL, &http.handle());
     let registry = ImageCache::default();
-    let first = registry.load(&source, &services);
-    let second = registry.load(&source, &services);
+    let first = registry.load(&source, &ImageRequest::full(), &services);
+    let second = registry.load(&source, &ImageRequest::full(), &services);
     eventually(|| http.requests_to(URL) == 1, "the shared request goes out");
 
     drop(first);
@@ -468,6 +477,7 @@ fn one_cache_keeps_two_clients_images_of_one_url_apart() {
         let registry = ImageCache::default();
         let first_load = registry.load(
             &ImageSource::network(URL, &first.handle()),
+            &ImageRequest::full(),
             &lanes.services(),
         );
         if !in_flight {
@@ -475,27 +485,31 @@ fn one_cache_keeps_two_clients_images_of_one_url_apart() {
         }
         let second_load = registry.load(
             &ImageSource::network(URL, &second.handle()),
+            &ImageRequest::full(),
             &lanes.services(),
         );
         lanes.run_until_idle();
         let first_image = block_on(first_load).expect("the first client's image loads");
         let second_image = block_on(second_load).expect("the second client's image loads");
         assert_eq!(
-            (first_image.width(), first_image.height()),
+            (first_image.pixels.width(), first_image.pixels.height()),
             (4, 2),
             "in flight: {in_flight}"
         );
         assert_eq!(
-            (second_image.width(), second_image.height()),
+            (second_image.pixels.width(), second_image.pixels.height()),
             (5, 3),
             "in flight: {in_flight}"
         );
         assert_eq!(first.requests_to(URL), 1, "in flight: {in_flight}");
         assert_eq!(second.requests_to(URL), 1, "in flight: {in_flight}");
         let cached = registry
-            .get(&flui_assets::ImageSource::network(URL, &second.handle()))
+            .get(
+                &flui_assets::ImageSource::network(URL, &second.handle()),
+                &ImageRequest::full(),
+            )
             .expect("the second client's image is kept");
-        assert_eq!((cached.width(), cached.height()), (5, 3));
+        assert_eq!((cached.pixels.width(), cached.pixels.height()), (5, 3));
     }
 }
 
@@ -574,6 +588,10 @@ fn a_load_waiting_for_its_load_slot_holds_no_place_on_the_io_lane() {
             "a long queue is refused in turn",
             shutting_down_refuses_a_long_queue_in_turn,
         ),
+        (
+            "a refusal and a newer load of the source",
+            a_refusal_reaches_no_newer_load_of_the_source,
+        ),
     ]);
 }
 
@@ -591,6 +609,7 @@ fn held_loads(
             http.respond(nth_url(n), ScriptedResponse::ok(PNG.to_vec()));
             registry.load(
                 &ImageSource::network(nth_url(n), &http.handle()),
+                &ImageRequest::full(),
                 &lanes.services(),
             )
         })
@@ -649,6 +668,7 @@ fn no_room_leads_here() {
     );
     let mut joined = registry.load(
         &ImageSource::network(nth_url(LOAD_SLOTS), &http.handle()),
+        &ImageRequest::full(),
         &LoadServices::new(),
     );
     assert!(poll_once(&mut joined).is_pending());
@@ -664,6 +684,7 @@ fn no_room_leads_here() {
     let spare = QueuedLanes::new();
     let extra = registry.load(
         &ImageSource::network(nth_url(LOAD_SLOTS + 1), &http.handle()),
+        &ImageRequest::full(),
         &spare.services(),
     );
     assert_eq!(spare.pending_io(), 0, "every slot is held");
@@ -723,6 +744,7 @@ fn a_panicking_waker_leaves_the_rest_told() {
     );
     let mut panicking = registry.load(
         &ImageSource::network(nth_url(LOAD_SLOTS), &http.handle()),
+        &ImageRequest::full(),
         &LoadServices::new(),
     );
     let waker = panics_on_first_wake();
@@ -733,6 +755,7 @@ fn a_panicking_waker_leaves_the_rest_told() {
     );
     let mut last = registry.load(
         &ImageSource::network(nth_url(LOAD_SLOTS), &http.handle()),
+        &ImageRequest::full(),
         &LoadServices::new(),
     );
     assert!(poll_once(&mut last).is_pending());
@@ -765,10 +788,12 @@ fn a_panicking_waker_keeps_its_outcome() {
     http.respond(URL, ScriptedResponse::Fail(HttpError::Timeout));
     let lead = registry.load(
         &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
         &lanes.services(),
     );
     let mut panicking = registry.load(
         &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
         &lanes.services(),
     );
     let waker = panics_on_first_wake();
@@ -795,43 +820,116 @@ fn a_panicking_waker_keeps_its_outcome() {
 }
 
 /// The lead's lanes shut down while it waits for a slot: the lead answers
-/// `LanesRefused`, and a subscriber on other lanes takes the load over.
+/// `LanesRefused`, and a subscriber on other lanes takes the load over. A
+/// lead that left before the refusal took its waiter with it and is told
+/// nothing, and the subscriber still takes the load over.
+///
+/// Red-check: expect the lead's waiter to still be there when its lanes
+/// refuse (the refusal of a lead that left panics).
 fn shutting_down_refuses_the_lead() {
+    for lead_leaves in [false, true] {
+        let http = ScriptedHttp::new();
+        let busy = QueuedLanes::new();
+        let (registry, mut loads) = held_loads(&http, &busy, LOAD_SLOTS);
+        let retiring = QueuedLanes::new();
+        let other = QueuedLanes::new();
+        http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
+        let mut lead = registry.load(
+            &ImageSource::network(URL, &http.handle()),
+            &ImageRequest::full(),
+            &retiring.services(),
+        );
+        let mut joined = registry.load(
+            &ImageSource::network(URL, &http.handle()),
+            &ImageRequest::full(),
+            &other.services(),
+        );
+        assert!(poll_once(&mut lead).is_pending());
+        assert!(poll_once(&mut joined).is_pending());
+        let lead = if lead_leaves {
+            drop(lead);
+            None
+        } else {
+            Some(lead)
+        };
+        retiring.shut_down();
+
+        http.release(&nth_url(0));
+        busy.run_until_idle();
+        assert!(poll_once(&mut loads[0]).is_ready());
+        if let Some(mut lead) = lead {
+            assert!(
+                matches!(
+                    poll_once(&mut lead),
+                    std::task::Poll::Ready(Err(error))
+                        if matches!(error.kind(), ImageLoadErrorKind::LanesRefused(SpawnError::ShuttingDown))
+                ),
+                "the lead's lanes refused it"
+            );
+        }
+        assert!(poll_once(&mut joined).is_pending());
+        other.run_until_idle();
+        let std::task::Poll::Ready(image) = poll_once(&mut joined) else {
+            panic!("the joined subscriber took the load over, the lead left: {lead_leaves}");
+        };
+        image.expect("the takeover decodes");
+        assert_eq!(http.requests_to(URL), 1);
+    }
+}
+
+/// Lanes whose spawn drops every subscriber of the load it starts, and opens
+/// a newer load of the same source, before refusing it: the refusal reaches
+/// no subscriber of the newer load, which loads on its own lanes once the
+/// refused load's slot passes to it.
+///
+/// Red-check: refuse the lead of whichever load holds the source (the newer
+/// load answers `LanesRefused`).
+fn a_refusal_reaches_no_newer_load_of_the_source() {
     let http = ScriptedHttp::new();
     let busy = QueuedLanes::new();
     let (registry, mut loads) = held_loads(&http, &busy, LOAD_SLOTS);
-    let retiring = QueuedLanes::new();
+    let registry = Arc::new(registry);
     let other = QueuedLanes::new();
     http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
-    let mut lead = registry.load(
+    let first: Arc<CrossThreadMutex<Option<flui_assets::ImageLoad>>> = Arc::default();
+    let newer: Arc<CrossThreadMutex<Option<flui_assets::ImageLoad>>> = Arc::default();
+    let refusing = RefusingLanes::new({
+        let (registry, http, other) = (Arc::clone(&registry), http.clone(), Arc::clone(&other));
+        let (first, newer) = (Arc::clone(&first), Arc::clone(&newer));
+        move || {
+            let left = first.lock().take();
+            drop(left);
+            let load = registry.load(
+                &ImageSource::network(URL, &http.handle()),
+                &ImageRequest::full(),
+                &other.services(),
+            );
+            *newer.lock() = Some(load);
+        }
+    });
+    *first.lock() = Some(registry.load(
         &ImageSource::network(URL, &http.handle()),
-        &retiring.services(),
-    );
-    let mut joined = registry.load(
-        &ImageSource::network(URL, &http.handle()),
-        &other.services(),
-    );
-    assert!(poll_once(&mut lead).is_pending());
-    assert!(poll_once(&mut joined).is_pending());
-    retiring.shut_down();
+        &ImageRequest::full(),
+        &refusing.services(),
+    ));
 
     http.release(&nth_url(0));
     busy.run_until_idle();
     assert!(poll_once(&mut loads[0]).is_ready());
+    assert!(first.lock().is_none(), "the spawn dropped the first load");
+    let mut newer = newer
+        .lock()
+        .take()
+        .expect("the spawn opened the newer load");
     assert!(
-        matches!(
-            poll_once(&mut lead),
-            std::task::Poll::Ready(Err(error))
-                if matches!(error.kind(), ImageLoadErrorKind::LanesRefused(SpawnError::ShuttingDown))
-        ),
-        "the lead's lanes refused it"
+        poll_once(&mut newer).is_pending(),
+        "the newer load is not refused"
     );
-    assert!(poll_once(&mut joined).is_pending());
     other.run_until_idle();
-    let std::task::Poll::Ready(image) = poll_once(&mut joined) else {
-        panic!("the joined subscriber took the load over");
+    let std::task::Poll::Ready(image) = poll_once(&mut newer) else {
+        panic!("the newer load has not answered");
     };
-    image.expect("the takeover decodes");
+    image.expect("the newer load decodes");
     assert_eq!(http.requests_to(URL), 1);
 }
 
@@ -852,6 +950,7 @@ fn shutting_down_refuses_a_long_queue_in_turn() {
                 .map(|n| {
                     registry.load(
                         &ImageSource::network(nth_url(LOAD_SLOTS + n), &http.handle()),
+                        &ImageRequest::full(),
                         &retiring.services(),
                     )
                 })

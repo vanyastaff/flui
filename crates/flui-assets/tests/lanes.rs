@@ -313,3 +313,41 @@ impl Executor for QueuedLanes {
         }))
     }
 }
+
+/// Lanes shutting down that run the test's code inside the first IO spawn,
+/// before they refuse it: code an executor runs while a load starts on it.
+pub struct RefusingLanes {
+    on_spawn: CrossThreadMutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl RefusingLanes {
+    pub fn new(on_spawn: impl FnOnce() + Send + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            on_spawn: CrossThreadMutex::new(Some(Box::new(on_spawn))),
+        })
+    }
+
+    /// The lanes as a load's services take them.
+    pub fn services(self: &Arc<Self>) -> LoadServices {
+        LoadServices::new().lanes(Arc::clone(self) as Arc<dyn Executor>)
+    }
+}
+
+impl Executor for RefusingLanes {
+    fn spawn_compute(&self, _job: ComputeJob) -> Result<(), SpawnError> {
+        Err(SpawnError::ShuttingDown)
+    }
+
+    fn spawn_io(&self, _future: IoFuture) -> Result<(), SpawnError> {
+        // Taken under the lock and run after it: the hook may spawn again.
+        let on_spawn = self.on_spawn.lock().take();
+        if let Some(on_spawn) = on_spawn {
+            on_spawn();
+        }
+        Err(SpawnError::ShuttingDown)
+    }
+
+    fn room(&self, _lane: Lane) -> RoomFuture {
+        RoomFuture::ready(Err(SpawnError::ShuttingDown))
+    }
+}

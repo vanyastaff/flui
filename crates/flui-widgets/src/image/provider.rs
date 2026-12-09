@@ -173,9 +173,15 @@ impl ImageServices {
         cache: &flui_assets::ImageCache,
         source: &flui_assets::ImageSource,
     ) -> Resolving {
-        let load = cache.load(source, &self.load_services());
+        // A provider is given no layout size: it keeps the full source.
+        let load = cache.load(
+            source,
+            &flui_assets::ImageRequest::full(),
+            &self.load_services(),
+        );
         Box::pin(async move {
             load.await
+                .map(|decoded| decoded.pixels)
                 .map_err(|error| ImageProviderError::from_load_error(&error))
         })
     }

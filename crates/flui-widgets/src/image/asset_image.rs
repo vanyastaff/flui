@@ -4,7 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use flui_assets::ImageSource;
+use flui_assets::{ImageRequest, ImageSource};
 use flui_painting::paint::Image as PixelImage;
 use flui_platform::assets::{AssetKey, AssetKeyError};
 
@@ -116,7 +116,10 @@ impl ImageProvider for AssetImage {
     /// The cache's decoded image for this key; `None` without a cache, a
     /// bundle or a valid key.
     fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
-        services.image_cache()?.get(&self.source(services).ok()?)
+        services
+            .image_cache()?
+            .get(&self.source(services).ok()?, &ImageRequest::full())
+            .map(|decoded| decoded.pixels)
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {

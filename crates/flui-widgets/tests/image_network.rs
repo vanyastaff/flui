@@ -48,7 +48,10 @@ fn network_image_loads_with_the_hosts_http_client() {
     host.attach(&Image::network(URL)).expect("root attaches");
     let source = flui_assets::ImageSource::network(URL, &host.http().handle());
     let deadline = Instant::now() + DECODE_BUDGET;
-    while cache.get(&source).is_none() {
+    while cache
+        .get(&source, &flui_assets::ImageRequest::full())
+        .is_none()
+    {
         assert!(
             Instant::now() < deadline,
             "the network image did not decode within the {DECODE_BUDGET:?} budget"
@@ -56,7 +59,10 @@ fn network_image_loads_with_the_hosts_http_client() {
         let _ = host.pump(Duration::ZERO);
         std::thread::sleep(POLL_INTERVAL);
     }
-    let image = cache.get(&source).expect("the image is kept");
+    let image = cache
+        .get(&source, &flui_assets::ImageRequest::full())
+        .expect("the image is kept")
+        .pixels;
     assert_eq!((image.width(), image.height()), (5, 3));
     assert_eq!(host.http().requests_to(URL), 1);
 }
