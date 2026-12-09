@@ -1197,6 +1197,10 @@ fn shape_cache_contract() {
                 sc::a_paragraph_back_after_forty_others_is_kept,
             ),
             (
+                "a_page_of_labels_shown_again_is_not_shaped",
+                sc::a_page_of_labels_shown_again_is_not_shaped,
+            ),
+            (
                 "an_evicted_layout_is_built_into",
                 sc::an_evicted_layout_is_built_into,
             ),

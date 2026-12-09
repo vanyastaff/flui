@@ -5,7 +5,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::memory::MemoryPressureLevel;
 use flui_painting::parley_text::ParagraphSpec;
 use flui_painting::styling::Color;
-use flui_painting::testing::text_context_shapings;
+use flui_painting::testing::{bound_shape_cache, text_context_shapings};
 use flui_painting::typography::{FontWeight, TextAlign, TextSpan, TextStyle};
 
 use flui_painting::{FontCollection, TextContext, TextLayoutResult, TextPainter};
@@ -93,6 +93,7 @@ pub(crate) fn a_paragraph_laid_out_a_third_time_is_not_shaped() {
 /// more distinct ones than the context remembers is shaped every time.
 pub(crate) fn a_paragraph_seen_once_is_not_kept() {
     let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, 128, usize::MAX, 64);
     let spans = plain(TEXT);
     let paragraph = spec(&spans);
     let rows: Vec<_> = (0..100).map(|row| plain(&format!("Row {row}"))).collect();
@@ -303,6 +304,7 @@ pub(crate) fn a_paragraph_whose_painting_passes_the_entry_size_is_not_kept() {
 /// first, and the one used since stays.
 pub(crate) fn the_least_recently_used_paragraph_leaves_first() {
     let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, 128, usize::MAX, 64);
     let rows: Vec<_> = (0..130).map(|row| plain(&format!("Row {row}"))).collect();
     for row in &rows[..128] {
         keep(&mut context, &spec(row));
@@ -392,6 +394,7 @@ pub(crate) fn a_kept_ellipsized_paragraph_stays_truncated() {
 /// first of them leaves. Each is small enough to be kept on its own.
 pub(crate) fn the_bytes_bound_evicts_before_the_count() {
     let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, 128, 512 * 1024, 64);
     let paragraphs: Vec<_> = (0..64)
         .map(|index| plain(&format!("{index} {}", TEXT.repeat(8))))
         .collect();
@@ -471,11 +474,35 @@ pub(crate) fn a_paragraph_back_after_forty_others_is_kept() {
     );
 }
 
+/// A page of a thousand labels shown a second time keeps every label, and
+/// shown a third time shapes none: a page switch back to it shares the
+/// shapings of its last visit.
+pub(crate) fn a_page_of_labels_shown_again_is_not_shaped() {
+    let mut context = TextContext::new(&fonts());
+    let labels: Vec<_> = (0..1000)
+        .map(|row| plain(&format!("Order {row}")))
+        .collect();
+    for _ in 0..2 {
+        for label in &labels {
+            lay_out(&mut context, &spec(label));
+        }
+    }
+    let shaped: u64 = labels
+        .iter()
+        .map(|label| lay_out(&mut context, &spec(label)).1)
+        .sum();
+    assert_eq!(
+        shaped, 0,
+        "the page's labels were kept from its second visit"
+    );
+}
+
 /// A layout the cache drops, held by nothing else, is what the next
 /// paragraph shaped is built into: that shaping allocates less than the one
 /// after it, which finds no layout to build into.
 pub(crate) fn an_evicted_layout_is_built_into() {
     let mut context = TextContext::new(&fonts());
+    bound_shape_cache(&mut context, 128, usize::MAX, 64);
     let rows: Vec<_> = (0..129).map(|row| plain(&format!("Row {row}"))).collect();
     for row in &rows {
         keep(&mut context, &spec(row));
