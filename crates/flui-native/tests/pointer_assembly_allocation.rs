@@ -44,6 +44,7 @@ fn scale(phase: GesturePhase) -> ReadingAction {
         component: GestureComponent::Scale,
         phase,
         delta: GestureDelta::Scale(1.01),
+        with_next: false,
     })
 }
 

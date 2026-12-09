@@ -1193,12 +1193,7 @@ impl ContactRegistry {
                 if let Some((position, _)) = contact.last_position {
                     let focal_moved =
                         previous_position.is_some_and(|previous| previous != position);
-                    for phase in contact.gesture.apply(
-                        gesture.component,
-                        gesture.phase,
-                        gesture.delta,
-                        focal_moved,
-                    ) {
+                    for phase in contact.gesture.apply(gesture, focal_moved) {
                         output.push(PlatformInput::Pointer(PointerEvent::PanZoom(
                             PanZoomEvent::new(info, time, position, phase)
                                 .with_modifiers(modifiers),
