@@ -1155,6 +1155,12 @@ impl RetainedCapture {
     pub(crate) fn mark_full_repaint(&mut self) {
         self.frame.mark_full_repaint();
     }
+
+    /// The calls the capture's painter made into a lyon tessellator since it
+    /// was made.
+    pub(crate) const fn tessellator_calls(&self) -> u64 {
+        self.painter.batcher.tessellator.lyon_calls()
+    }
 }
 
 /// How long a capture waits for its readback before reporting the GPU stalled.

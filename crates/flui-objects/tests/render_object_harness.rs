@@ -3912,6 +3912,139 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
     assert_eq!(half.box_geometry(half.root()), Size::new(300.0, 0.0),);
 }
 
+/// A container whose decoration has a border, with a padding of 2, over a 20 by 10 child.
+fn bordered_container() -> TreeNode {
+    let border =
+        flui_painting::styling::Border::all(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid));
+    box_node(
+        RenderContainer::new()
+            .with_decoration(BoxDecoration::new().set_border(Some(border)))
+            .with_padding(EdgeInsets::all(2.0)),
+    )
+    .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("child"))
+}
+
+fn device_pixel_ratio(ratio: f64) -> flui_foundation::geometry::DevicePixelRatio {
+    flui_foundation::geometry::DevicePixelRatio::try_new(ratio).expect("a ratio in range")
+}
+
+/// A decoration border's widths are the container's padding, each resolved at the
+/// presentation's ratio (ADR-0425 §5): a border of one logical pixel insets the child by one
+/// logical pixel at a ratio of 1 and by one device pixel at 1.5, 1.75 and 2.0's two, in
+/// layout, in a dry layout and in the intrinsics alike, so the child meets the inner edge of
+/// the band the container paints.
+fn harness_container_insets_its_child_by_its_resolved_border() {
+    let mut run = RenderTester::mount(bordered_container())
+        .with_constraints(loose(200.0))
+        .run_frame();
+    assert_eq!(run.offset(run.id("child")), Offset::new(3.0, 3.0));
+    assert_eq!(run.box_geometry(run.root()), Size::new(26.0, 16.0));
+    for (ratio, device_width) in [(1.25, 1.0), (1.5, 1.0), (1.75, 1.0), (2.0, 2.0)] {
+        run.owner_mut()
+            .set_device_pixel_ratio(device_pixel_ratio(ratio));
+        run.pump();
+        let inset = 2.0 + device_width / ratio;
+        let child = run.offset(run.id("child"));
+        assert!(
+            (child.dx - inset).abs() < 1e-9 && (child.dy - inset).abs() < 1e-9,
+            "ratio {ratio}: the child sits at {child:?}, inside a band of {device_width} device pixels"
+        );
+        let size = run.box_geometry(run.root());
+        assert!(
+            (size.width - (20.0 + 2.0 * inset)).abs() < 1e-9
+                && (size.height - (10.0 + 2.0 * inset)).abs() < 1e-9,
+            "ratio {ratio}: the container is {size:?}"
+        );
+        let root = run.root();
+        let child_id = run.id("child");
+        let owner = run.owner_mut();
+        assert_eq!(
+            owner
+                .box_dry_layout(root, loose(200.0))
+                .expect("a dry layout"),
+            size,
+            "ratio {ratio}: the dry layout"
+        );
+        let child_width = owner
+            .box_intrinsic_dimension(
+                child_id,
+                flui_rendering::storage::IntrinsicDimension::MaxWidth,
+                f64::INFINITY,
+            )
+            .expect("the child's intrinsic width");
+        let width = owner
+            .box_intrinsic_dimension(
+                root,
+                flui_rendering::storage::IntrinsicDimension::MaxWidth,
+                f64::INFINITY,
+            )
+            .expect("the container's intrinsic width");
+        assert!(
+            (width - (child_width + 2.0 * inset)).abs() < 1e-9,
+            "ratio {ratio}: the intrinsic width {width} over a child of {child_width}"
+        );
+    }
+}
+
+/// A change of ratio lays out again the nodes that read it in layout, and the dry layouts and
+/// intrinsics cached from the read go with it; a node that did not read it stays clean
+/// (ADR-0425 §5).
+fn harness_a_ratio_change_lays_out_the_nodes_that_read_it() {
+    let mut run = RenderTester::mount(bordered_container())
+        .with_constraints(loose(200.0))
+        .run_frame();
+    let root = run.root();
+    let owner = run.owner_mut();
+    let dry_at_one = owner
+        .box_dry_layout(root, loose(200.0))
+        .expect("a dry layout");
+    let intrinsic_at_one = owner
+        .box_intrinsic_dimension(
+            root,
+            flui_rendering::storage::IntrinsicDimension::MinHeight,
+            200.0,
+        )
+        .expect("an intrinsic height");
+    owner.set_device_pixel_ratio(device_pixel_ratio(1.5));
+    assert!(
+        owner.has_dirty_nodes(),
+        "a container that resolved its border in layout is marked for layout"
+    );
+    assert_ne!(
+        owner
+            .box_dry_layout(root, loose(200.0))
+            .expect("a dry layout"),
+        dry_at_one,
+        "the dry layout cached at a ratio of 1 is dropped"
+    );
+    let intrinsic_at_one_and_a_half = owner
+        .box_intrinsic_dimension(
+            root,
+            flui_rendering::storage::IntrinsicDimension::MinHeight,
+            200.0,
+        )
+        .expect("an intrinsic height");
+    assert!(
+        (intrinsic_at_one_and_a_half - intrinsic_at_one).abs() > 0.1,
+        "the intrinsic cached at a ratio of 1 is dropped: {intrinsic_at_one} then \
+         {intrinsic_at_one_and_a_half}"
+    );
+
+    let mut plain = RenderTester::mount(
+        box_node(RenderContainer::new().with_padding(EdgeInsets::all(2.0)))
+            .child(box_node(RenderColoredBox::green(20.0, 10.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    plain
+        .owner_mut()
+        .set_device_pixel_ratio(device_pixel_ratio(1.5));
+    assert!(
+        !plain.owner().has_dirty_nodes(),
+        "a container with no border reads no ratio and stays clean"
+    );
+}
+
 /// A matrix change that keeps the container's `TransformLayer` patches it;
 /// one that makes or removes the layer (none, a translation painted as an
 /// offset, a matrix that collapses or is not finite) repaints. A childless
@@ -12579,7 +12712,7 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
                 DrawOp::Rect { .. },
                 DrawOp::Rect { .. },
                 DrawOp::Rect { .. },
-                DrawOp::Path { .. },
+                DrawOp::Line { .. },
                 DrawOp::DRRect { .. },
             ]
         ),
@@ -15753,6 +15886,14 @@ fn family_content_paint() {
             (
                 "container_childless_fills_bounded_and_collapses_unbounded",
                 harness_container_childless_fills_bounded_and_collapses_unbounded,
+            ),
+            (
+                "container_insets_its_child_by_its_resolved_border",
+                harness_container_insets_its_child_by_its_resolved_border,
+            ),
+            (
+                "a_ratio_change_lays_out_the_nodes_that_read_it",
+                harness_a_ratio_change_lays_out_the_nodes_that_read_it,
             ),
             (
                 "container_singular_transform_paints_and_hits_nothing",

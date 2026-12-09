@@ -1772,11 +1772,33 @@ walk's `catch_unwind` turns it into `Poisoned`. Locked by
 (`tests/text_context.rs`), `a_frame_that_unwinds_leaves_the_pipeline_its_owner`
 (`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and `tests/compile_fail/context_free_pipeline.rs` and `default_pipeline.rs` on `PipelineOwner::new`.
 
+### A change of ratio re-lays out what read the ratio in layout, found by its reads
+
+**Rule.** The layout contexts answer `device_pixel_ratio()`: `BoxLayoutContext`, its erased
+form (`ErasedBoxLayoutContext::device_pixel_ratio`, which every implementor answers),
+`BoxIntrinsicsContext`, `BoxDryLayoutContext` and `BoxDryBaselineContext` (ADR-0425 §5). The
+walk carries the ratio in the node's `TextSource`, minted from a `RatioLender` beside the text
+lender, and a read inserts the node into the pipeline's ratio `NodeRecord`.
+`PipelineOwner::set_device_pixel_ratio`, when the ratio changes, marks every live node in it for
+layout through `commit_needs_layout`, which clears the cached dry layouts and intrinsics of the
+node and of the ancestors that consumed them. A node stays recorded while it lives, so a result
+cached from a read cannot outlive its invalidation; the record forgets removed nodes once they
+outnumber the live tree. A node that stops reading is laid out once more than it needs at the
+next change. A context the walk did not build answers `DevicePixelRatio::ONE`. The sliver
+layout context carries no ratio yet: its first reader is the viewport of ADR-0425 §6, which
+brings it ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+
+**Why.** A width a render object resolves in layout (a border folded into an inset) and the band
+its paint draws have to be one number, and layout had no way to read the ratio. Recording reads
+the way text loans are recorded needs no opt-in from a render object and lays out only the nodes
+that read it. Locked by `harness_container_insets_its_child_by_its_resolved_border` and
+`harness_a_ratio_change_lays_out_the_nodes_that_read_it` (`crates/flui-objects/tests/`).
+
 ### A font collection change re-lays out what measured text, found by its loans, not by an opt-in mixin
 
 **Rule.** Every loan of the text context a walk makes records the node it was made for: the
 walk mints each node's `TextSource` from a crate-private `TextLender` (the context's cell and
-the pipeline's `TextMeasurers`, a set of `RenderId`s), and `lend` inserts the node before it
+the pipeline's text `NodeRecord`, a set of `RenderId`s), and `lend` inserts the node before it
 borrows. `PipelineOwner::apply_font_change` reads the collection's generation through a
 `try_borrow` of the context: while the context is lent (a drain run from inside a
 measurement) it does nothing and the change waits for the next drain, rather than panic. When

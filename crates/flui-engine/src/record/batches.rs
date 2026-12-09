@@ -48,6 +48,7 @@ use crate::{
     record::vertex::Vertex,
 };
 
+mod bands;
 mod gradients;
 pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;

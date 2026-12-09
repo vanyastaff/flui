@@ -210,7 +210,7 @@ coverage_shaders! {
 // the same `ClipRRect` would then round different primitives by different
 // amounts with nothing failing.
 //
-// Arcs also consume the final clip mask through the shared viewport group.
+// Arcs read the clip table like every other instanced shape (ADR-0427 §2).
 //
 // `concat!` takes the `wgsl_source!` calls directly rather than a named
 // `CLIP_SDF` const: it concatenates literals, which a macro call expands to
@@ -230,9 +230,18 @@ shader_texts! {
     );
     /// Strictly-opaque axis-aligned rectangle shader for Early-Z front-to-back pass.
     RECT_OPAQUE_Z = wgsl_source!("rect_opaque_z.wgsl");
-    /// Compact 52-byte axis-aligned rounded/translucent rectangle shader for Early-Z pass 2.
+    /// Compact 68-byte axis-aligned rounded box or band for early-Z pass 2
+    /// in a segment with no clip table.
     RECT_ROUNDED_Z = concat!(
         clip_unclipped_prelude!(),
+        wgsl_source!("include/texel_scissor.wgsl"),
+        wgsl_source!("rect_rounded_z.wgsl")
+    );
+    /// [`RECT_ROUNDED_Z`] reading the segment's clip table (ADR-0427 §3).
+    RECT_ROUNDED_Z_CLIPPED = concat!(
+        clip_prelude!(),
+        wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/texel_scissor.wgsl"),
         wgsl_source!("rect_rounded_z.wgsl")
     );
     /// Instanced circle rendering shader.
@@ -251,6 +260,7 @@ shader_texts! {
     /// Instanced arc rendering shader.
     ARC_INSTANCED = concat!(
         clip_prelude!(),
+        wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("arc_instanced.wgsl")
     );
     /// Analytical shadow shader with shared final clip coverage.
@@ -301,8 +311,20 @@ shader_texts! {
         clip_unclipped_prelude!(),
         wgsl_source!("glyph_instanced.wgsl")
     );
-    /// Ultra-compact 48-byte axis-aligned glyph shader for Early-Z pass.
-    GLYPH_COMPACT_Z = wgsl_source!("glyph_compact_z.wgsl");
+    /// Compact 60-byte axis-aligned glyph shader for early-Z pass 2 in a
+    /// segment with no clip table.
+    GLYPH_COMPACT_Z = concat!(
+        clip_unclipped_prelude!(),
+        wgsl_source!("include/texel_scissor.wgsl"),
+        wgsl_source!("glyph_compact_z.wgsl")
+    );
+    /// [`GLYPH_COMPACT_Z`] reading the segment's clip table (ADR-0427 §3).
+    GLYPH_COMPACT_Z_CLIPPED = concat!(
+        clip_prelude!(),
+        wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/texel_scissor.wgsl"),
+        wgsl_source!("glyph_compact_z.wgsl")
+    );
     /// Unclipped folded linear gradient shader for Early-Z pass.
     LINEAR_GRADIENT_UNCLIPPED = concat!(
         clip_unclipped_prelude!(),

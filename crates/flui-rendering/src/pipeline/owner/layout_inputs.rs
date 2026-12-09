@@ -208,8 +208,9 @@ impl PipelineOwner {
         self.device_pixel_ratio.get()
     }
 
-    /// Sets the device pixel ratio for subsequent paint passes, and
-    /// republishes semantics at it.
+    /// Sets the device pixel ratio for subsequent layout and paint passes, marks
+    /// for layout every node whose layout, dry layout or intrinsics read the
+    /// previous one (ADR-0425 §5), and republishes semantics at it.
     ///
     /// Writes the presentation's one store of its ratio (ADR-0415 §3): the
     /// [`PipelineCell`](super::PipelineCell) holding this owner and the
@@ -221,7 +222,24 @@ impl PipelineOwner {
     ///
     /// [`DevicePixelRatio`]: flui_foundation::geometry::DevicePixelRatio
     pub fn set_device_pixel_ratio(&mut self, ratio: flui_foundation::geometry::DevicePixelRatio) {
-        self.device_pixel_ratio.set(ratio);
+        let previous = self.device_pixel_ratio.replace(ratio);
+        if previous != ratio {
+            // A node that read the ratio in layout, dry layout or an
+            // intrinsic resolved a width from it (ADR-0425 §5): the layout
+            // mark lays it out again and clears the caches its ancestors
+            // filled from the read.
+            let render_tree = &self.render_tree;
+            self.ratio_readers
+                .prune(render_tree.len(), |id| render_tree.get(id).is_some());
+            for id in self.ratio_readers.nodes() {
+                if self.render_tree.get(id).is_some() {
+                    self.scheduler
+                        .commit_needs_layout(&mut self.render_tree, id, &mut |visited| {
+                            self.layout_poison.unpoison(visited);
+                        });
+                }
+            }
+        }
         let dpr = ratio.get();
         // Assistive technology reads bounds in physical pixels: the
         // semantics owner republishes its root under the new scale, and

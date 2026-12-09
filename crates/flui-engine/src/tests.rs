@@ -6,6 +6,7 @@ pub(crate) mod readback_dump;
 pub(crate) mod superellipse;
 pub(crate) mod support;
 
+mod card_batching;
 mod clip_layer_readback;
 mod coverage_blend_readback;
 mod damage_readback;
@@ -15,6 +16,7 @@ mod layer_blend;
 mod layer_effect;
 mod painter_reports;
 mod paragraph_readback;
+mod stroke_width_readback;
 mod version_readback;
 
 #[cfg(feature = "testing")]

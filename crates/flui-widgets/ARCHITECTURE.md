@@ -334,12 +334,17 @@ different kinds of gap, not one undifferentiated "not yet":
   to turn it off — adding the setter is one field plus one call-site change,
   not a structural gap.
 
-A `BoxDecoration` border's thickness is separately still not folded into the
-effective padding (`_paddingIncludingDecoration`) because
-`flui_painting::styling::BoxDecoration` exposes no border insets. `color`
+A `BoxDecoration` border's widths are folded into the padding
+(`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its layout
+context answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
+padding in layout, dry layout, its dry baseline and its intrinsics, so the child meets the inner
+edge of the band its paint draws at the same ratio, and a change of ratio lays it out again. A
+container whose decoration has no border reads no ratio
+(`harness_container_insets_its_child_by_its_resolved_border`,
+`harness_a_ratio_change_lays_out_the_nodes_that_read_it`). `color`
 and `decoration` are not mutually exclusive: FLUI accepts both and paints color
-over the decoration — the order the widget stack would have produced
-(`DecoratedBox` enclosing `ColoredBox`) — rather than panicking.
+over the decoration, the order the widget stack would have produced
+(`DecoratedBox` enclosing `ColoredBox`), rather than panicking.
 
 **Tests:** the geometry the collapsed stack owes is pinned against
 the stack itself by `harness_container_matches_the_widget_stack_it_collapses`

@@ -46,7 +46,8 @@ impl PipelineOwner {
             // building one: seed zero, and the first drain after the loan
             // applies whatever changed, with nothing recorded to lay out.
             fonts_seen: text.fonts_generation().unwrap_or(0),
-            text_measurers: crate::pipeline::TextMeasurers::default(),
+            text_measurers: crate::pipeline::NodeRecord::default(),
+            ratio_readers: crate::pipeline::NodeRecord::default(),
             text_sizing: flui_painting::TextSizing::default(),
             text,
             relocation_owner_seal: std::rc::Rc::new(super::relocation::RelocationOwnerSeal),

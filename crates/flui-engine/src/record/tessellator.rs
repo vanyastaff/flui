@@ -352,6 +352,11 @@ pub(crate) struct Tessellator {
     /// [`Self::set_max_scale`] immediately before each tessellation call;
     /// defaults to `1.0` (identity transform).
     max_scale: f32,
+
+    /// The calls into a lyon tessellator since the tessellator was made: one
+    /// per filled or stroked path and one per dash of a dashed stroke.
+    #[cfg(test)]
+    lyon_calls: u64,
 }
 
 impl Default for Tessellator {
@@ -363,11 +368,19 @@ impl Default for Tessellator {
             scratch_dash_intervals: Vec::new(),
             scratch_dash_paths: Vec::new(),
             max_scale: 1.0,
+            #[cfg(test)]
+            lyon_calls: 0,
         }
     }
 }
 
 impl Tessellator {
+    /// The calls into a lyon tessellator since the tessellator was made.
+    #[cfg(test)]
+    pub(crate) const fn lyon_calls(&self) -> u64 {
+        self.lyon_calls
+    }
+
     /// Create a new tessellator
     pub(crate) fn new() -> Self {
         Self::default()
@@ -433,6 +446,10 @@ impl Tessellator {
             .with_fill_rule(fill_rule)
             .with_tolerance(self.fill_tolerance());
 
+        #[cfg(test)]
+        {
+            self.lyon_calls += 1;
+        }
         self.fill_tessellator
             .tessellate(
                 events,
@@ -490,6 +507,10 @@ impl Tessellator {
             })
             .with_miter_limit(4.0);
 
+        #[cfg(test)]
+        {
+            self.lyon_calls += 1;
+        }
         self.stroke_tessellator
             .tessellate(
                 events,
@@ -1106,6 +1127,10 @@ impl Tessellator {
         self.geometry.indices.clear();
 
         for dash_path in &self.scratch_dash_paths {
+            #[cfg(test)]
+            {
+                self.lyon_calls += 1;
+            }
             self.stroke_tessellator
                 .tessellate_path(
                     dash_path,

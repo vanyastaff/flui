@@ -893,6 +893,7 @@ impl PipelineOwner {
             self.text.cell(),
             &self.text_measurers,
             &self.text_sizing,
+            crate::pipeline::RatioLender::new(self.device_pixel_ratio.get(), &self.ratio_readers),
         )
         .source(node_id);
         #[expect(

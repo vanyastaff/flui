@@ -473,6 +473,7 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
                 dec.paint(
                     c,
                     rect,
+                    flui_foundation::geometry::DevicePixelRatio::ONE,
                     flui_painting::styling::DecorationPaintOptions::default(),
                 );
             }),
@@ -495,6 +496,7 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
                 dec.paint(
                     c,
                     rect,
+                    flui_foundation::geometry::DevicePixelRatio::ONE,
                     flui_painting::styling::DecorationPaintOptions::default(),
                 );
             }),

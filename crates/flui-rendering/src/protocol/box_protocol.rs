@@ -719,6 +719,13 @@ pub trait ErasedBoxLayoutContext {
     /// return [`crate::error::RenderError::TextContextBusy`].
     fn text(&mut self) -> crate::error::RenderResult<TextContextMut<'_>>;
 
+    /// The presentation's device pixel ratio, for a width or an inset this
+    /// node resolves in layout (ADR-0425 §5). The read records the node, so
+    /// [`PipelineOwner::set_device_pixel_ratio`](crate::pipeline::PipelineOwner::set_device_pixel_ratio)
+    /// lays it out again when the ratio changes. A context the walk did not
+    /// build answers [`DevicePixelRatio::ONE`](flui_foundation::geometry::DevicePixelRatio::ONE).
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio;
+
     /// Number of children visible to this context.
     fn child_count(&self) -> usize;
 
@@ -887,6 +894,14 @@ impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutC
         match &mut self.storage {
             BoxLayoutContextStorage::Direct { text, .. } => lend_text(*text),
             BoxLayoutContextStorage::Proxy { erased, .. } => erased.text(),
+        }
+    }
+
+    #[inline]
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct { text, .. } => crate::pipeline::read_ratio(*text),
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.device_pixel_ratio(),
         }
     }
 
@@ -1263,6 +1278,10 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
 
     fn text(&mut self) -> crate::error::RenderResult<TextContextMut<'_>> {
         lend_text(self.text)
+    }
+
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        crate::pipeline::read_ratio(self.text)
     }
 
     fn descendant_layout_degraded(&self) -> bool {

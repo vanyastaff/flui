@@ -26,7 +26,12 @@ fn commands(decoration: &BoxDecoration) -> Vec<DrawOp> {
 
 fn commands_in(rect: Rect<f64>, decoration: &BoxDecoration) -> Vec<DrawOp> {
     let mut canvas = Canvas::new();
-    decoration.paint(&mut canvas, rect, DecorationPaintOptions::default());
+    decoration.paint(
+        &mut canvas,
+        rect,
+        flui_foundation::geometry::DevicePixelRatio::ONE,
+        DecorationPaintOptions::default(),
+    );
     canvas.finish().iter().map(|c| c.op.clone()).collect()
 }
 
@@ -52,7 +57,13 @@ pub(crate) fn hidden_uniform_circle_borders_do_not_paint() {
 pub(crate) fn hidden_table_borders_do_not_paint() {
     let hidden = BorderSide::new(Color::RED, 5.0, BorderStyle::None);
     let mut canvas = Canvas::new();
-    TableBorder::all(hidden).paint(&mut canvas, rect100(), &[25.0], &[50.0]);
+    TableBorder::all(hidden).paint(
+        &mut canvas,
+        rect100(),
+        &[25.0],
+        &[50.0],
+        flui_foundation::geometry::DevicePixelRatio::ONE,
+    );
     assert!(
         canvas.finish().is_empty(),
         "hidden interior and outer table borders"
@@ -645,7 +656,12 @@ pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
             },
         ]));
     let mut canvas = Canvas::new();
-    decoration.paint(&mut canvas, rect, DecorationPaintOptions::default());
+    decoration.paint(
+        &mut canvas,
+        rect,
+        flui_foundation::geometry::DevicePixelRatio::ONE,
+        DecorationPaintOptions::default(),
+    );
     let dl = canvas.finish();
     let cmds: Vec<_> = dl.iter().collect();
     assert_eq!(

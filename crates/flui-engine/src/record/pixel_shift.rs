@@ -149,6 +149,7 @@ impl Shift for RectInstance {
             transform_translate,
             clip_id: _,
             shape_flags: _,
+            stroke_width: _,
         } = &mut self;
         place(bounds, *transform, transform_translate, by);
         self
@@ -180,6 +181,8 @@ impl Shift for ArcInstance {
             color: _,
             transform: _,
             transform_translate,
+            clip_id: _,
+            padding: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -200,7 +203,7 @@ impl Shift for ShadowInstance {
             inner_size: _,
             shadow_offset: _,
             blur_and_spread: _,
-            flags_and_pad: _,
+            flags_and_depth: _,
             shadow_color: _,
         } = &mut self;
         by.apply(bounds);

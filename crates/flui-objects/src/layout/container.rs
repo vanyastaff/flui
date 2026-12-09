@@ -46,7 +46,7 @@
 //! conditional widget stack".
 
 use flui_foundation::Single;
-use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Matrix4, Offset, Point, Rect, Size};
 use flui_painting::Alignment;
 use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
@@ -85,8 +85,8 @@ pub struct RenderContainer {
     ///
     /// This is `Option`, not a plain `EdgeInsets` defaulting to zero,
     /// because the stack this collapses inserts a `Padding` level only
-    /// when `padding` (or a decoration's own padding, which FLUI's
-    /// `BoxDecoration` has no equivalent of) is set — an explicit
+    /// when `padding` or a decoration's own padding (its border's resolved
+    /// widths, folded in by layout) is set; an explicit
     /// zero inset still gets a (zero-inset) level, but an absent `padding`
     /// gets none at all.
     /// That absence is observable in hit-testing: a level, even a zero-inset
@@ -119,6 +119,9 @@ pub struct RenderContainer {
     /// Child baselines captured during layout, indexed by [`TextBaseline`]
     /// (0 = alphabetic, 1 = ideographic).
     child_baselines: [Option<f64>; 2],
+    /// The inset of the content from the decorated area that the last layout used: `padding`
+    /// plus the decoration border's resolved widths ([`Self::padding_at`]).
+    layout_padding: EdgeInsets,
 }
 
 impl RenderContainer {
@@ -137,11 +140,22 @@ impl RenderContainer {
         self.padding
     }
 
-    /// The padding actually used for layout math: zero when unset. Layout
-    /// geometry does not depend on whether `padding` was ever
-    /// set — only [`hit_test`](RenderBox::hit_test) does.
-    fn effective_padding(&self) -> EdgeInsets {
-        self.padding.unwrap_or_default()
+    /// The inset of the content from the decorated area: `padding`, zero when unset, plus the
+    /// decoration border's widths resolved at the ratio `ratio` answers (ADR-0425 §5), so the
+    /// child meets the inner edge of the band `paint` draws. `ratio` is asked only when the
+    /// decoration has a border, so a container without one is not laid out again when the
+    /// ratio changes. Layout geometry does not depend on whether `padding` was ever set; only
+    /// [`hit_test`](RenderBox::hit_test) does.
+    fn padding_at(&self, ratio: impl FnOnce() -> DevicePixelRatio) -> EdgeInsets {
+        let padding = self.padding.unwrap_or_default();
+        match self
+            .decoration
+            .as_ref()
+            .and_then(|decoration| decoration.border)
+        {
+            Some(border) => padding + border.resolve(ratio()).insets(),
+            None => padding,
+        }
     }
 
     /// Returns the outer margin.
@@ -429,8 +443,8 @@ impl RenderContainer {
         constraints: &BoxConstraints,
         inner_constraints: &BoxConstraints,
         content_size: Size,
+        padding: EdgeInsets,
     ) -> (Size, Size) {
-        let padding = self.effective_padding();
         let inner_size = inner_constraints.constrain(Size::new(
             content_size.width + padding.horizontal_total(),
             content_size.height + padding.vertical_total(),
@@ -444,8 +458,7 @@ impl RenderContainer {
 
     /// The child's offset from this box's origin, given the alignment's
     /// contribution inside the content area.
-    fn child_offset_for(&self, align_offset: Offset) -> Offset {
-        let padding = self.effective_padding();
+    fn child_offset_for(&self, align_offset: Offset, padding: EdgeInsets) -> Offset {
         Offset::new(
             self.margin.left + padding.left + align_offset.dx,
             self.margin.top + padding.top + align_offset.dy,
@@ -482,7 +495,7 @@ impl flui_foundation::inspect::Inspect for RenderContainer {
         // expects the field to disappear when unset. `has_padding` is not
         // exposed the way `hasConstraints`/`hasTransform` are; add it if a
         // consumer ever needs to tell "unset" from "explicitly zero".
-        out.field("padding", &self.effective_padding());
+        out.field("padding", &self.padding.unwrap_or_default());
         out.field("margin", &self.margin);
         out.field("color", &self.color);
         if let Some(decoration) = &self.decoration {
@@ -512,7 +525,8 @@ impl RenderBox for RenderContainer {
     ) -> flui_rendering::RenderResult<Size> {
         let constraints = *ctx.constraints();
         let inner_constraints = self.inner_constraints(&constraints);
-        let content_constraints = inner_constraints.deflate(self.effective_padding());
+        let padding = self.padding_at(|| ctx.device_pixel_ratio());
+        let content_constraints = inner_constraints.deflate(padding);
 
         self.has_child = ctx.child_count() > 0;
 
@@ -532,7 +546,7 @@ impl RenderBox for RenderContainer {
                 (Offset::ZERO, ctx.layout_child(0, content_constraints)?)
             };
 
-            self.child_offset = self.child_offset_for(align_offset);
+            self.child_offset = self.child_offset_for(align_offset, padding);
             ctx.position_child(0, self.child_offset);
             self.child_baselines = [
                 ctx.child_distance_to_actual_baseline(0, TextBaseline::Alphabetic)?,
@@ -546,7 +560,9 @@ impl RenderBox for RenderContainer {
         };
 
         self.content_size = content_size;
-        let (inner_size, outer_size) = self.inflate(&constraints, &inner_constraints, content_size);
+        let (inner_size, outer_size) =
+            self.inflate(&constraints, &inner_constraints, content_size, padding);
+        self.layout_padding = padding;
         self.inner_size = inner_size;
         Ok(outer_size)
     }
@@ -571,17 +587,17 @@ impl RenderBox for RenderContainer {
         // hit LayoutBuilder's unsupported-intrinsics path even though the
         // result is discarded (same short-circuit as RenderConstrainedBox).
         if self.additional_width_is_tight() {
-            return Ok(self.intrinsic_width(0.0));
+            return Ok(self.intrinsic_width(0.0, EdgeInsets::ZERO));
         }
+        let padding = self.padding_at(|| ctx.device_pixel_ratio());
         let content_height =
-            (height - self.margin.vertical_total() - self.effective_padding().vertical_total())
-                .max(0.0);
+            (height - self.margin.vertical_total() - padding.vertical_total()).max(0.0);
         let content = if ctx.child_count() == 0 {
             0.0
         } else {
             ctx.child_min_intrinsic_width(0, content_height)?
         };
-        Ok(self.intrinsic_width(content))
+        Ok(self.intrinsic_width(content, padding))
     }
 
     fn compute_max_intrinsic_width(
@@ -590,17 +606,17 @@ impl RenderBox for RenderContainer {
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         if self.additional_width_is_tight() {
-            return Ok(self.intrinsic_width(0.0));
+            return Ok(self.intrinsic_width(0.0, EdgeInsets::ZERO));
         }
+        let padding = self.padding_at(|| ctx.device_pixel_ratio());
         let content_height =
-            (height - self.margin.vertical_total() - self.effective_padding().vertical_total())
-                .max(0.0);
+            (height - self.margin.vertical_total() - padding.vertical_total()).max(0.0);
         let content = if ctx.child_count() == 0 {
             0.0
         } else {
             ctx.child_max_intrinsic_width(0, content_height)?
         };
-        Ok(self.intrinsic_width(content))
+        Ok(self.intrinsic_width(content, padding))
     }
 
     fn compute_min_intrinsic_height(
@@ -609,17 +625,17 @@ impl RenderBox for RenderContainer {
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         if self.additional_height_is_tight() {
-            return Ok(self.intrinsic_height(0.0));
+            return Ok(self.intrinsic_height(0.0, EdgeInsets::ZERO));
         }
+        let padding = self.padding_at(|| ctx.device_pixel_ratio());
         let content_width =
-            (width - self.margin.horizontal_total() - self.effective_padding().horizontal_total())
-                .max(0.0);
+            (width - self.margin.horizontal_total() - padding.horizontal_total()).max(0.0);
         let content = if ctx.child_count() == 0 {
             0.0
         } else {
             ctx.child_min_intrinsic_height(0, content_width)?
         };
-        Ok(self.intrinsic_height(content))
+        Ok(self.intrinsic_height(content, padding))
     }
 
     fn compute_max_intrinsic_height(
@@ -628,17 +644,17 @@ impl RenderBox for RenderContainer {
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         if self.additional_height_is_tight() {
-            return Ok(self.intrinsic_height(0.0));
+            return Ok(self.intrinsic_height(0.0, EdgeInsets::ZERO));
         }
+        let padding = self.padding_at(|| ctx.device_pixel_ratio());
         let content_width =
-            (width - self.margin.horizontal_total() - self.effective_padding().horizontal_total())
-                .max(0.0);
+            (width - self.margin.horizontal_total() - padding.horizontal_total()).max(0.0);
         let content = if ctx.child_count() == 0 {
             0.0
         } else {
             ctx.child_max_intrinsic_height(0, content_width)?
         };
-        Ok(self.intrinsic_height(content))
+        Ok(self.intrinsic_height(content, padding))
     }
 
     fn compute_dry_layout(
@@ -647,7 +663,8 @@ impl RenderBox for RenderContainer {
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> flui_rendering::RenderResult<Size> {
         let inner_constraints = self.inner_constraints(&constraints);
-        let content_constraints = inner_constraints.deflate(self.effective_padding());
+        let padding = self.padding_at(|| ctx.device_pixel_ratio());
+        let content_constraints = inner_constraints.deflate(padding);
 
         let content_size = if ctx.child_count() > 0 {
             match self.alignment {
@@ -662,7 +679,7 @@ impl RenderBox for RenderContainer {
         };
 
         Ok(self
-            .inflate(&constraints, &inner_constraints, content_size)
+            .inflate(&constraints, &inner_constraints, content_size, padding)
             .1)
     }
 
@@ -676,7 +693,8 @@ impl RenderBox for RenderContainer {
             return Ok(None);
         }
         let inner_constraints = self.inner_constraints(&constraints);
-        let content_constraints = inner_constraints.deflate(self.effective_padding());
+        let padding = self.padding_at(|| ctx.device_pixel_ratio());
+        let content_constraints = inner_constraints.deflate(padding);
 
         let (child_constraints, align_dy) = match self.alignment {
             Some(alignment) => {
@@ -692,7 +710,10 @@ impl RenderBox for RenderContainer {
         Ok(ctx
             .child_dry_baseline(0, child_constraints, baseline)?
             .map(|child_baseline| {
-                child_baseline + self.child_offset_for(Offset::new(0.0, align_dy)).dy
+                child_baseline
+                    + self
+                        .child_offset_for(Offset::new(0.0, align_dy), padding)
+                        .dy
             }))
     }
 
@@ -715,7 +736,8 @@ impl RenderBox for RenderContainer {
         );
 
         if let Some(decoration) = &self.decoration {
-            decoration.paint(ctx.canvas(), rect, DecorationPaintOptions::default());
+            let ratio = ctx.device_pixel_ratio();
+            decoration.paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
         }
         if let Some(color) = self.color {
             ctx.canvas().draw_rect(rect, &Paint::fill(color));
@@ -811,8 +833,8 @@ impl RenderBox for RenderContainer {
         // between — no level, no gate, same as `RenderContainer` must be
         // here. (`_paddingIncludingDecoration` is null, hence no `Padding`
         // level, precisely when `padding` is unset AND the decoration
-        // contributes no padding of its own — true unconditionally for
-        // FLUI's `BoxDecoration`, which has no border-inset equivalent.)
+        // contributes no padding of its own; a decoration with a border
+        // does, and then `decoration` is set, which gates below.)
         // Every level that DOES exist reports the SAME margin-offset
         // `inner_size` box and rejects a position outside it before
         // descending (`is_within_own_size`), so once any of them exists, a
@@ -836,7 +858,7 @@ impl RenderBox for RenderContainer {
                 || self.alignment.is_some();
             let inner_gate = !has_gated_level || inside_decoration;
             let content_gate = self.alignment.is_none() || {
-                let padding = self.effective_padding();
+                let padding = self.layout_padding;
                 let content_rect = Rect::from_origin_size(
                     Point::new(
                         self.margin.left + padding.left,
@@ -891,8 +913,8 @@ impl RenderContainer {
 
     /// Applies the additional constraints and the margin to a content-level
     /// intrinsic width, mirroring `RenderConstrainedBox`'s own intrinsics.
-    fn intrinsic_width(&self, content: f64) -> f64 {
-        let padded = content + self.effective_padding().horizontal_total();
+    fn intrinsic_width(&self, content: f64, padding: EdgeInsets) -> f64 {
+        let padded = content + padding.horizontal_total();
         let constrained = match self.additional_constraints {
             Some(additional) if additional.has_bounded_width() && additional.has_tight_width() => {
                 additional.min_width
@@ -906,8 +928,8 @@ impl RenderContainer {
     }
 
     /// Height counterpart of [`intrinsic_width`](Self::intrinsic_width).
-    fn intrinsic_height(&self, content: f64) -> f64 {
-        let padded = content + self.effective_padding().vertical_total();
+    fn intrinsic_height(&self, content: f64, padding: EdgeInsets) -> f64 {
+        let padded = content + padding.vertical_total();
         let constrained = match self.additional_constraints {
             Some(additional)
                 if additional.has_bounded_height() && additional.has_tight_height() =>

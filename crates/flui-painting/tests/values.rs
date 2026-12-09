@@ -266,6 +266,7 @@ pub(crate) fn gradient_geometry_checks_intermediate_and_output_overflow() {
     (BoxDecoration::lerp(&start, &end, 1e100)).paint(
         &mut canvas,
         Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         flui_painting::styling::DecorationPaintOptions::default(),
     );
     let list = canvas.finish();
@@ -532,6 +533,7 @@ pub(crate) fn radial_overshoot_refuses_coincident_nonzero_circles() {
             mixed.paint(
                 &mut canvas,
                 Rect::from_ltrb(0.0, 0.0, 100.0, 100.0),
+                flui_foundation::geometry::DevicePixelRatio::ONE,
                 flui_painting::styling::DecorationPaintOptions::default(),
             );
             let list = canvas.finish();
@@ -627,6 +629,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
     .paint(
         &mut canvas,
         Rect::from_xywh(0.0, 0.0, 1e-20, 1e-20),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         flui_painting::styling::DecorationPaintOptions::default(),
     );
     let list = canvas.finish();
@@ -656,6 +659,7 @@ pub(crate) fn gradient_packing_preserves_extrapolated_geometry() {
     (BoxDecoration::lerp(&endpoint, &endpoint, 0.5)).paint(
         &mut canvas,
         Rect::from_xywh(0.0, 0.0, 1e-30, 1e-30),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         flui_painting::styling::DecorationPaintOptions::default(),
     );
     let list = canvas.finish();
@@ -729,6 +733,7 @@ pub(crate) fn decoration_gradient_falls_back_after_bounds_scaling() {
         mixed.paint(
             &mut canvas,
             Rect::from_xywh(0.0, 0.0, 100.0, height),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             flui_painting::styling::DecorationPaintOptions::default(),
         );
         let list = canvas.finish();
@@ -760,6 +765,7 @@ pub(crate) fn decoration_gradient_falls_back_after_bounds_scaling() {
         decoration.paint(
             &mut canvas,
             Rect::from_xywh(0.0, 0.0, 100.0, 1e38),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             flui_painting::styling::DecorationPaintOptions::default(),
         );
         let list = canvas.finish();
@@ -822,6 +828,7 @@ pub(crate) fn decoration_gradient_centers_fall_back_after_bounds_scaling() {
         mixed.paint(
             &mut canvas,
             Rect::from_xywh(0.0, 0.0, 100.0, height),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             flui_painting::styling::DecorationPaintOptions::default(),
         );
         let list = canvas.finish();
@@ -865,6 +872,7 @@ pub(crate) fn decoration_silhouette_and_terminal_fallback() {
         mixed.paint(
             &mut canvas,
             Rect::from_xywh(0.0, 0.0, 2e38, if circle { 3e38 } else { 2e38 }),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             flui_painting::styling::DecorationPaintOptions::default(),
         );
         let list = canvas.finish();
@@ -901,6 +909,7 @@ fn decoration_interior_fallbacks() {
         decoration.paint(
             &mut canvas,
             Rect::from_xywh(0.0, 0.0, 100.0, height),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             flui_painting::styling::DecorationPaintOptions::default(),
         );
         let list = canvas.finish();
@@ -996,6 +1005,7 @@ pub(crate) fn decoration_endpoint_ramp_preserves_stop_limit() {
     mixed.paint(
         &mut canvas,
         Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         flui_painting::styling::DecorationPaintOptions::default(),
     );
     let list = canvas.finish();
@@ -1033,6 +1043,7 @@ pub(crate) fn decoration_linear_overshoot_resolves_in_small_box() {
     mixed.paint(
         &mut canvas,
         Rect::from_xywh(0.0, 0.0, 1e-20, 1e-20),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         flui_painting::styling::DecorationPaintOptions::default(),
     );
     let list = canvas.finish();
@@ -1823,6 +1834,7 @@ pub(crate) fn lerp_endpoints_keep_a_gradient_fallback_and_an_image_blend() {
     overshoot.paint(
         &mut canvas,
         Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         flui_painting::styling::DecorationPaintOptions::default(),
     );
     let images = canvas

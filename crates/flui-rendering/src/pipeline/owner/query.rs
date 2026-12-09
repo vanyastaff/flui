@@ -7,7 +7,7 @@
 use flui_foundation::RenderId;
 
 use crate::parent_data::ParentData;
-use crate::pipeline::TextLender;
+use crate::pipeline::{RatioLender, TextLender};
 use crate::storage::{EnterRefusal, RenderTree};
 
 use super::{
@@ -168,6 +168,8 @@ impl PipelineOwner {
             layout_poison,
             text_measurers,
             text_sizing,
+            device_pixel_ratio,
+            ratio_readers,
             ..
         } = self;
         if !render_tree.contains(id) {
@@ -176,7 +178,12 @@ impl PipelineOwner {
         let walk = QueryWalk::new(render_tree);
         let mut ctx = QueryPoisonContext::new(
             layout_poison,
-            TextLender::new(text.cell(), text_measurers, text_sizing),
+            TextLender::new(
+                text.cell(),
+                text_measurers,
+                text_sizing,
+                RatioLender::new(device_pixel_ratio.get(), ratio_readers),
+            ),
             memo,
         );
         let result = query(&walk, &mut ctx);

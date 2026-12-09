@@ -1193,7 +1193,11 @@ rectangle is for:
   (`RectInstance::rect`, `RectInstance::rounded_rect_corners`, the four-vertex
   route of a blended rectangle). A carrier that draws between pixels takes the
   `NotSnapped` that sent the draw there: off the grid, an axis thinner than a
-  device pixel, or a shape with no edge parallel to an axis. One that serves
+  device pixel, or a shape with no edge parallel to an axis. An axis counts as
+  thin when it is short of one device pixel by more than `THIN_SLACK` (2⁻²⁰): a
+  band authored at a resolved width (ADR-0425 §5) and placed by its far edge
+  (`y1 - w`) can come out a last bit under its pixel, and it fits; an axis that
+  fits to under one pixel is thin too. One that serves
   both takes the `Result` (`ImageQuad::try_new`, `Tessellator::tessellate_drrect`).
   `Paint::anti_alias` selects the aliased flag only; a fitted edge has coverage
   0 or 1 either way.

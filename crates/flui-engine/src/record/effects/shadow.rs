@@ -4,10 +4,10 @@ use bytemuck::{Pod, Zeroable};
 use flui_painting::styling::Color;
 use glam::Vec2;
 
-/// Bit 0 of `ShadowInstance::flags_and_pad[0]`: inner inset shadow (`DrawOp::InsetShadow`).
+/// Bit 0 of `ShadowInstance::flags_and_depth[0]`: inner inset shadow (`DrawOp::InsetShadow`).
 pub(crate) const SHADOW_FLAG_INSET: u32 = 1;
 
-/// Bit 1 of `ShadowInstance::flags_and_pad[0]`: `n = 4` rounded superellipse silhouette.
+/// Bit 1 of `ShadowInstance::flags_and_depth[0]`: `n = 4` rounded superellipse silhouette.
 pub(crate) const SHADOW_FLAG_SUPERELLIPSE: u32 = 2;
 
 /// A shadow's displacement, device-space Gaussian blur sigma, and colour.
@@ -75,8 +75,9 @@ pub(crate) struct ShadowInstance {
     pub shadow_offset: [f32; 2],
     /// `[device_blur_sigma, local_spread]`.
     pub blur_and_spread: [f32; 2],
-    /// `[flags, _pad]` (`SHADOW_FLAG_INSET | SHADOW_FLAG_SUPERELLIPSE`).
-    pub flags_and_pad: [u32; 2],
+    /// `[flags, depth]`: `SHADOW_FLAG_INSET | SHADOW_FLAG_SUPERELLIPSE`, then the
+    /// early-Z depth as `f32` bits, zero outside an early-Z pass (ADR-0427 §3).
+    pub flags_and_depth: [u32; 2],
     /// Shadow color in linear RGBA `[0, 1]`.
     pub shadow_color: [f32; 4],
 }
@@ -112,7 +113,7 @@ impl ShadowInstance {
             inner_size,
             shadow_offset: [params.offset().x, params.offset().y],
             blur_and_spread: [params.blur_sigma(), spread_local],
-            flags_and_pad: [flags, 0],
+            flags_and_depth: [flags, 0],
             shadow_color: params.color().to_rgba_f32_array(),
         }
     }

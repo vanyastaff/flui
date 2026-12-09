@@ -110,8 +110,9 @@ impl RenderDecoratedSliver {
     /// Paints the decoration over the rectangle the last layout kept, if it kept one.
     fn paint_decoration(&self, ctx: &mut PaintContext<'_, Single>) {
         if let Some(rect) = self.rect {
+            let ratio = ctx.device_pixel_ratio();
             self.decoration
-                .paint(ctx.canvas(), rect, DecorationPaintOptions::default());
+                .paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
         }
     }
 }

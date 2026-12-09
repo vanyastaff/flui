@@ -57,6 +57,12 @@ pub(crate) struct RectInstance {
 
     /// Packed shape and edge flags (`RECT_FLAG_ALIASED | RECT_FLAG_SUPERELLIPSE`).
     pub shape_flags: u32,
+
+    /// Width of the concentric band in the instance's local units: `0.0`
+    /// fills the shape, a positive `w` covers `-w <= d <= 0` of its rounded
+    /// box distance `d`, the ring between the shape and the shape deflated by
+    /// `w` (ADR-0427 §1).
+    pub stroke_width: f32,
 }
 
 /// Bit 0 of [`RectInstance::shape_flags`]: hard shape edge (`Paint::anti_alias == false`).
@@ -65,7 +71,7 @@ pub(crate) const RECT_FLAG_ALIASED: u32 = 1;
 /// Bit 1 of [`RectInstance::shape_flags`]: `n = 4` rounded-superellipse SDF (`RSuperellipse`).
 pub(crate) const RECT_FLAG_SUPERELLIPSE: u32 = 2;
 
-const _: () = assert!(std::mem::size_of::<RectInstance>() == 80);
+const _: () = assert!(std::mem::size_of::<RectInstance>() == 84);
 
 /// Whether a box and its four corner radii qualify for the direct circular-corner
 /// instanced SDF route (`sdRoundedBox` / `sdRoundedSuperellipse`).
@@ -106,6 +112,7 @@ impl RectInstance {
             transform_translate: [0.0; 2],
             clip_id: 0,
             shape_flags: 0,
+            stroke_width: 0.0,
         }
     }
 
@@ -128,6 +135,14 @@ impl RectInstance {
     #[must_use]
     pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
         self.clip_id = clip_id;
+        self
+    }
+
+    /// Draws the concentric band of `width` local units inside the shape
+    /// instead of filling it (ADR-0427 §1).
+    #[must_use]
+    pub(crate) const fn band(mut self, width: f32) -> Self {
+        self.stroke_width = width;
         self
     }
 
@@ -179,6 +194,7 @@ impl RectInstance {
             transform_translate,
             clip_id: 0,
             shape_flags: 0,
+            stroke_width: 0.0,
         }
     }
 
@@ -203,10 +219,11 @@ impl RectInstance {
             transform_translate: translation,
             clip_id: 0,
             shape_flags: 0,
+            stroke_width: 0.0,
         }
     }
 
-    /// Get wgpu vertex buffer layout for instance data (80 bytes).
+    /// Get wgpu vertex buffer layout for instance data (84 bytes).
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
@@ -217,6 +234,7 @@ impl RectInstance {
             6 => Float32x2,
             7 => Uint32,
             8 => Uint32,
+            9 => Float32,
         ];
 
         wgpu::VertexBufferLayout {
@@ -389,11 +407,18 @@ pub(crate) struct ArcInstance {
     /// Encodes `M_world * r` (radius folded in); axis-aligned is `diag(sx, sy) * r`.
     pub transform: [f32; 4],
 
-    /// Translation: `[tx, ty, 0, 0]` = the device center `M_w * center_local + t_w`.
+    /// Translation `[tx, ty]` = the device center `M_w * center_local + t_w`.
     /// Added AFTER `M` in the shader, so the linear part never scales it.
-    /// The `.zw` lanes are padding for 16-byte vec4 alignment.
-    pub transform_translate: [f32; 4],
+    pub transform_translate: [f32; 2],
+
+    /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
+    pub clip_id: u32,
+
+    /// Keeps the instance a whole number of 16-byte rows; always zero.
+    pub padding: u32,
 }
+
+const _: () = assert!(std::mem::size_of::<ArcInstance>() == 80);
 
 impl ArcInstance {
     /// Create an arc instance for the full-affine SDF path.
@@ -424,7 +449,9 @@ impl ArcInstance {
             angles: [start_angle, sweep_angle, 0.0, 0.0],
             color: color.to_rgba_f32_array(),
             transform: linear_cols,
-            transform_translate: [translation[0], translation[1], 0.0, 0.0],
+            transform_translate: translation,
+            clip_id: 0,
+            padding: 0,
         }
     }
 
@@ -433,11 +460,15 @@ impl ArcInstance {
     // `with_affine_transform`; an elliptical arc folds `M_world * diag(rx, ry)`
     // into `linear_cols` (mirroring `oval`).
 
-    /// Get wgpu vertex buffer layout for instance data.
-    ///
-    /// Locations 2–5 carry the shared per-instance data. Location 6 is the
-    /// new `transform_translate` field appended at the end of the struct;
-    /// appending keeps all existing field offsets byte-identical.
+    /// Attaches a segment `ClipTable` slot index (`0` = unclipped).
+    #[must_use]
+    pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
+        self.clip_id = clip_id;
+        self
+    }
+
+    /// Get wgpu vertex buffer layout for instance data; the padding word is
+    /// not read.
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
@@ -449,8 +480,9 @@ impl ArcInstance {
             4 => Float32x4,
             // 2×2 linear affine [a, b, c, d] column-major (location 5)
             5 => Float32x4,
-            // Affine translation [tx, ty, 0, 0] (location 6)
-            6 => Float32x4,
+            // Affine translation [tx, ty] (location 6) and clip slot (location 7)
+            6 => Float32x2,
+            7 => Uint32,
         ];
 
         wgpu::VertexBufferLayout {
@@ -923,8 +955,28 @@ impl CompactOpaqueRectInstance {
     }
 }
 
-/// Compact 52-byte axis-aligned antialiased rounded/translucent rectangle for
-/// Early-Z Pass 2 (1.54× smaller than 80-byte `RectInstance`).
+/// A scissor rectangle in attachment texels packed as four `u16`:
+/// `[left | top << 16, right | bottom << 16]`, which a compact early-Z vertex
+/// shader applies by clamping its quad (ADR-0427 §3). An attachment is at
+/// most `u16::MAX` texels on a side, so every texel rectangle packs exactly.
+#[must_use]
+pub(crate) fn pack_texel_scissor(rect: Option<crate::pixel_space::TexelRect>) -> [u32; 2] {
+    let Some(rect) = rect else {
+        // No texel: an empty rectangle at the origin clamps the quad away.
+        return [0, 0];
+    };
+    let clamp = |value: u32| value.min(u32::from(u16::MAX));
+    let right = clamp(rect.x().saturating_add(rect.width()));
+    let bottom = clamp(rect.y().saturating_add(rect.height()));
+    [
+        clamp(rect.x()) | (clamp(rect.y()) << 16),
+        right | (bottom << 16),
+    ]
+}
+
+/// Compact 68-byte axis-aligned antialiased rounded box or concentric band
+/// for early-Z pass 2: its clip slot and scissor ride in the instance, so
+/// runs under different clips share one draw (ADR-0427 §3).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct CompactRoundedRectInstance {
@@ -932,7 +984,15 @@ pub(crate) struct CompactRoundedRectInstance {
     pub(crate) color: [f32; 4],
     pub(crate) corner_radii: [f32; 4],
     pub(crate) depth_z: f32,
+    /// [`RectInstance::stroke_width`] in device pixels.
+    pub(crate) stroke_width: f32,
+    /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
+    pub(crate) clip_id: u32,
+    /// [`pack_texel_scissor`] of the instance's scissor.
+    pub(crate) scissor: [u32; 2],
 }
+
+const _: () = assert!(std::mem::size_of::<CompactRoundedRectInstance>() == 68);
 
 impl CompactRoundedRectInstance {
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
@@ -941,6 +1001,9 @@ impl CompactRoundedRectInstance {
             3 => Float32x4,
             4 => Float32x4,
             5 => Float32,
+            6 => Float32,
+            7 => Uint32,
+            8 => Uint32x2,
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
@@ -974,15 +1037,21 @@ impl CompactCircleInstance {
     }
 }
 
-/// Ultra-compact 48-byte axis-aligned glyph for Early-Z pass
-/// (1.67× smaller than 80-byte `GlyphInstance`).
+/// Compact 60-byte axis-aligned glyph for early-Z pass 2, with its clip
+/// slot and packed scissor (ADR-0427 §3).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct CompactGlyphInstance {
     pub(crate) dst_rect: [f32; 4],
     pub(crate) atlas_z: [f32; 4],
     pub(crate) color: [f32; 4],
+    /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
+    pub(crate) clip_id: u32,
+    /// [`pack_texel_scissor`] of the glyph's scissor.
+    pub(crate) scissor: [u32; 2],
 }
+
+const _: () = assert!(std::mem::size_of::<CompactGlyphInstance>() == 60);
 
 impl CompactGlyphInstance {
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
@@ -990,6 +1059,8 @@ impl CompactGlyphInstance {
             2 => Float32x4,
             3 => Float32x4,
             4 => Float32x4,
+            5 => Uint32,
+            6 => Uint32x2,
         ];
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,

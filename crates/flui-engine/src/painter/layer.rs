@@ -579,7 +579,7 @@ impl FramePainter {
         // `center_radius[2]` is always 1.0 for arcs (radius folded into transform),
         // so multiplying is a safe no-op that keeps the two loops structurally uniform.
         for instance in &segment.arc_batch.instances {
-            let [center_x, center_y, _, _] = instance.transform_translate;
+            let [center_x, center_y] = instance.transform_translate;
             let [a, b, c, d] = instance.transform;
             let radius_factor = instance.center_radius[2];
             let half_x = radius_factor * (a.abs() + c.abs());
