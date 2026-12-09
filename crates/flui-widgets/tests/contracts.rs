@@ -910,6 +910,32 @@ fn toolbar_items() {
     );
 }
 
+/// `ToolbarPages`: a toolbar's pages, its page buttons and their looks.
+#[test]
+fn toolbar_pages() {
+    run_cases(
+        "toolbar_pages",
+        &[
+            (
+                "toolbar_pages::a_toolbar_s_page_buttons_step_between_its_pages",
+                crate::toolbar_pages::a_toolbar_s_page_buttons_step_between_its_pages as fn(),
+            ),
+            (
+                "toolbar_pages::a_toolbar_starts_from_its_first_page_when_its_items_change",
+                crate::toolbar_pages::a_toolbar_starts_from_its_first_page_when_its_items_change,
+            ),
+            (
+                "toolbar_pages::nothing_in_a_paged_toolbar_takes_the_focus",
+                crate::toolbar_pages::nothing_in_a_paged_toolbar_takes_the_focus,
+            ),
+            (
+                "toolbar_pages::a_right_to_left_toolbar_mirrors_its_page",
+                crate::toolbar_pages::a_right_to_left_toolbar_mirrors_its_page,
+            ),
+        ],
+    );
+}
+
 /// A `SelectionArea` selects by touch: a long press shows a handle under each end, a drag
 /// of a handle moves its end, and a tap, Esc or the mouse hides them.
 #[test]

@@ -70,9 +70,9 @@ pub use layout::{
     RenderFractionallySizedBox, RenderGrid, RenderIndexedStack, RenderIntrinsicHeight,
     RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar,
     RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack,
-    RenderTable, RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap, SizeMotion,
-    SizeMotionHandle, SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions,
-    ToolbarItemsSplit, WrapSplit,
+    RenderTable, RenderTheater, RenderToolbarItems, RenderToolbarPages, RenderTransform,
+    RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput, SliverConstraintsCell,
+    SliverLayoutDimensions, ToolbarDivider, ToolbarItemsSplit, ToolbarPagesReport, WrapSplit,
 };
 
 // --- flat re-exports (shared by proxy and sliver) ---

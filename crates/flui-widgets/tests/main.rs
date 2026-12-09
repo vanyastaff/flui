@@ -325,6 +325,8 @@ mod text_field_widget;
 mod text_store_kit;
 #[path = "toolbar_items.rs"]
 mod toolbar_items;
+#[path = "toolbar_pages.rs"]
+mod toolbar_pages;
 #[path = "transition_route.rs"]
 mod transition_route;
 #[expect(

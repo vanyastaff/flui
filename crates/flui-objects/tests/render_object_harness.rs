@@ -72,6 +72,7 @@
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
 //! | `RenderListBody` | `harness_list_body_*` | yes | yes | — | yes | dry baseline |
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
+//! | `RenderToolbarPages` | `harness_toolbar_pages_*` | yes | yes | yes | yes | report, semantics |
 //! | `RenderFlow` | `harness_flow_*` | yes | yes | yes | yes | order, paint transform |
 //! | `RenderTable` | `harness_table_*` | yes | yes | yes | yes | column widths |
 //! | `RenderAbsorbPointer` | `harness_absorb_pointer_*` | yes | yes | — | yes | — |
@@ -194,6 +195,8 @@ mod sliver_pass_through;
 mod sliver_testing;
 #[path = "harness/sticky_rows.rs"]
 mod sticky_rows;
+#[path = "harness/toolbar_pages.rs"]
+mod toolbar_pages;
 #[path = "harness/tree_sliver.rs"]
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
@@ -333,6 +336,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderGrid",
     "RenderTheater",
     "RenderToolbarItems",
+    "RenderToolbarPages",
     "RenderAbsorbPointer",
     "RenderContentShape",
     "RenderHitSlop",
@@ -13809,6 +13813,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_pass_through,
     sliver_testing,
     sticky_rows,
+    toolbar_pages,
     tree_sliver,
     varied_extent,
     wrap_overflow
@@ -17758,5 +17763,46 @@ fn harness_editable_direction_relays_out_and_describes_again() {
     assert_eq!(
         editable.set_text_direction(TextDirection::Rtl),
         flui_rendering::RenderUpdateImpact::NONE,
+    );
+}
+
+#[test]
+fn family_toolbar_pages() {
+    run_family(
+        "toolbar_pages",
+        &[
+            (
+                "toolbar_pages_fill_each_page_and_step_between_them",
+                toolbar_pages::harness_toolbar_pages_fill_each_page_and_step_between_them,
+            ),
+            (
+                "toolbar_pages_show_no_button_when_one_page_holds_every_item",
+                toolbar_pages::harness_toolbar_pages_show_no_button_when_one_page_holds_every_item,
+            ),
+            (
+                "toolbar_pages_fit_an_item_wider_than_its_page",
+                toolbar_pages::harness_toolbar_pages_fit_an_item_wider_than_its_page,
+            ),
+            (
+                "toolbar_pages_mirror_a_right_to_left_page",
+                toolbar_pages::harness_toolbar_pages_mirror_a_right_to_left_page,
+            ),
+            (
+                "toolbar_pages_report_their_intrinsics",
+                toolbar_pages::harness_toolbar_pages_report_their_intrinsics,
+            ),
+            (
+                "toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need",
+                toolbar_pages::harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need,
+            ),
+            (
+                "toolbar_pages_clip_a_page_wider_than_its_room",
+                toolbar_pages::harness_toolbar_pages_clip_a_page_wider_than_its_room,
+            ),
+            (
+                "toolbar_pages_fill_their_height_and_hold_their_divider",
+                toolbar_pages::harness_toolbar_pages_fill_their_height_and_hold_their_divider,
+            ),
+        ],
     );
 }
