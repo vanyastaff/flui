@@ -43,7 +43,8 @@
 //! ([`PerfSampling::shown`]), and one already shown when taken counts then, so each counts once.
 //! A frame shown after `perf.stop` is not counted, nor one no host reports, so a host whose
 //! windows report no presentation reports `input_to_present` as `None`. The last
-//! [`MAX_INPUTS`] inputs are kept.
+//! [`MAX_INPUTS`] inputs are kept, and a span waits on the showing of its last
+//! [`MAX_AWAITING_SHOWN`] frames with input.
 //!
 //! # Whose a span is
 //!
@@ -70,7 +71,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use flui_foundation::PresentationId;
+use flui_foundation::{FrameEpoch, PresentationId};
 use flui_protocol::method;
 use flui_protocol::perf::{
     Distribution, FramePhase, FrameSample, Latency, PerfReport, PerfStartParams, PhaseTime,
@@ -94,6 +95,11 @@ pub(super) const MAX_WORST: usize = 64;
 /// How many inputs' latencies a span keeps for its percentiles, each four times of eight bytes:
 /// 32 KiB, as many as a span's frame times hold.
 pub(super) const MAX_INPUTS: usize = 1024;
+
+/// How many taken frames with input a span waits on for their showing: a report rides a later
+/// frame's request, a frame or three behind (ADR-0347), and the oldest gives way to a frame no
+/// report will name.
+pub(super) const MAX_AWAITING_SHOWN: usize = 16;
 
 /// How many spans a window keeps at once, one per caller: twice the connections the agent's
 /// service admits by default, with room for callers in the process. Each holds about 60 KiB.
@@ -170,8 +176,9 @@ pub(super) struct PerfSpan {
     dropped: u32,
     janky: u32,
     periods: PeriodsSeen,
-    /// The last frame recorded before the span began: a frame at or before it is not the span's.
-    began_after: Option<FrameId>,
+    /// The presented frames this span took that carried input, not yet reported shown, oldest
+    /// first, at most [`MAX_AWAITING_SHOWN`]: a report names its frame by its epoch.
+    awaiting_shown: VecDeque<FrameEpoch>,
     /// The latencies of the last [`MAX_INPUTS`] inputs counted, oldest first.
     inputs: VecDeque<InputLatency>,
 }
@@ -234,7 +241,7 @@ impl PerfSpan {
             dropped: 0,
             janky: 0,
             periods: PeriodsSeen::NoFrame,
-            began_after: cursor,
+            awaiting_shown: VecDeque::new(),
             inputs: VecDeque::with_capacity(MAX_INPUTS),
         }
     }
@@ -253,19 +260,25 @@ impl PerfSpan {
             .filter(|snapshot| snapshot.present_outcome == PresentOutcome::Presented)
         {
             self.sample(slow_frame(snapshot), period);
-            self.count_inputs(snapshot);
+            if snapshot.shown_at.is_some() {
+                self.count_inputs(snapshot);
+            } else if !snapshot.input_epochs.is_empty() && snapshot.epoch != FrameEpoch::ZERO {
+                if self.awaiting_shown.len() == MAX_AWAITING_SHOWN {
+                    self.awaiting_shown.pop_front();
+                }
+                self.awaiting_shown.push_back(snapshot.epoch);
+            }
         }
     }
 
-    /// Counts the inputs of `snapshot`, reported shown after this span took it.
+    /// Counts the inputs of `snapshot`, reported shown after this span took it unshown.
     fn shown(&mut self, snapshot: &FrameSnapshot) {
-        let taken = self
-            .cursor
-            .is_some_and(|cursor| snapshot.frame_id <= cursor);
-        let ours = self
-            .began_after
-            .is_none_or(|began| snapshot.frame_id > began);
-        if taken && ours && snapshot.present_outcome == PresentOutcome::Presented {
+        if let Some(at) = self
+            .awaiting_shown
+            .iter()
+            .position(|epoch| *epoch == snapshot.epoch)
+        {
+            self.awaiting_shown.remove(at);
             self.count_inputs(snapshot);
         }
     }

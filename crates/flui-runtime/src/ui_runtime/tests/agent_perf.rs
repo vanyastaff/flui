@@ -18,7 +18,7 @@ use flui_view::dev_agent::{AgentWindow, InputLease};
 use super::agent_semantics::{answer, counter, frame};
 use super::*;
 use crate::ui_runtime::agent_perf::{
-    MAX_SAMPLES, MAX_SPANS, MAX_WORST, PerfSpan, SlowFrame, percentile,
+    MAX_AWAITING_SHOWN, MAX_SAMPLES, MAX_SPANS, MAX_WORST, PerfSpan, SlowFrame, percentile,
 };
 
 /// A runtime showing a counter, one frame in, and its window.
@@ -601,4 +601,186 @@ fn each_caller_keeps_its_own_span_until_it_stops_or_goes() {
     drop(callers);
     let _report = ui_runtime.drain_commands();
     start(&ui_runtime, &first).expect("the released spans made room");
+}
+
+/// `read` of the primary window's frame clock.
+fn with_clock<R>(ui_runtime: &UiRuntime, read: impl FnOnce(&flui_scheduler::FrameClock) -> R) -> R {
+    read(
+        ui_runtime
+            .presentations
+            .get(ui_runtime.presentation_id())
+            .expect("the primary presentation is hosted")
+            .clock(),
+    )
+}
+
+/// The primary window's recorded frames, oldest first.
+fn recorded(ui_runtime: &UiRuntime) -> Vec<flui_scheduler::FrameSnapshot> {
+    with_clock(ui_runtime, |clock| clock.frames_since(None))
+}
+
+/// The last frame the primary window recorded.
+fn last_frame(ui_runtime: &UiRuntime) -> flui_scheduler::FrameSnapshot {
+    recorded(ui_runtime)
+        .last()
+        .copied()
+        .expect("a frame was recorded")
+}
+
+/// The platform reports the primary window's frame `epoch` shown at `at`, as a frame request
+/// carries the report: the clock keeps it, and a frame the span already took counts then.
+fn report_shown(ui_runtime: &UiRuntime, epoch: FrameEpoch, at: flui_scheduler::Instant) {
+    if let Some(shown) = with_clock(ui_runtime, |clock| clock.record_shown(epoch, at)) {
+        ui_runtime.sample_agent_shown(ui_runtime.presentation_id(), &shown);
+    }
+}
+
+/// One input routed 30 ms before now, and the frame `sink` takes that carries it.
+fn frame_with_input(ui_runtime: &UiRuntime, sink: &mut ScriptedSink) -> flui_scheduler::Instant {
+    let arrival = flui_scheduler::Instant::now() - Duration::from_millis(30);
+    let _input = with_clock(ui_runtime, |clock| clock.stamp_input_epoch(arrival));
+    presented_frame(ui_runtime, sink);
+    arrival
+}
+
+/// `duration` in milliseconds.
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+/// An input counts once its frame is reported shown, from its routing to the showing, split
+/// into its phases, whether the report reached the frame before the span took it (a report
+/// that came before the frame recorded) or after (the usual order, the report riding a later
+/// frame's request); a shown frame that carried no input adds nothing.
+#[test]
+fn an_input_counts_once_its_frame_is_reported_shown() {
+    for (name, report_first) in [
+        ("the report before the span took the frame", true),
+        ("the report after the span took the frame", false),
+    ] {
+        let (ui_runtime, window, mut sink) = shown();
+        let lease = window.input_lease().expect("a lease");
+        start(&ui_runtime, &lease).expect("the span starts");
+        let next = last_frame(&ui_runtime).epoch.next();
+        let at = flui_scheduler::Instant::now() + Duration::from_millis(10);
+        if report_first {
+            report_shown(&ui_runtime, next, at);
+        }
+        let routed = frame_with_input(&ui_runtime, &mut sink);
+        let carrier = last_frame(&ui_runtime);
+        assert_eq!(carrier.epoch, next, "{name}");
+        assert_eq!(carrier.input_epochs.len(), 1, "{name}");
+        if !report_first {
+            report_shown(&ui_runtime, next, at);
+        }
+        // A second report of the same frame, and a shown frame with no input, add nothing.
+        report_shown(&ui_runtime, next, at + Duration::from_millis(5));
+        presented_frame(&ui_runtime, &mut sink);
+        report_shown(&ui_runtime, last_frame(&ui_runtime).epoch, at);
+        let report = stop(&ui_runtime, &lease).expect("the span reports");
+        let latency = report.input_to_present.expect("an input was shown");
+        let total = ms(at - routed);
+        assert_eq!(
+            (latency.total.p50, latency.total.max),
+            (total, total),
+            "{name}: one input, counted once: {latency:#?}"
+        );
+        assert_eq!(
+            (
+                latency.input_delay.max,
+                latency.processing.max,
+                latency.presentation_delay.max
+            ),
+            (
+                ms(carrier.segment_start - routed),
+                ms(carrier.segment_span()),
+                ms(at - carrier.submit_at)
+            ),
+            "{name}: {latency:#?}"
+        );
+    }
+}
+
+/// A frame the span did not take counts no input: one recorded before `perf.start`, though
+/// shown after it, and one whose submit failed, though reported shown.
+#[test]
+fn only_the_spans_presented_frames_count_their_inputs() {
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = window.input_lease().expect("a lease");
+    let _routed = frame_with_input(&ui_runtime, &mut sink);
+    let before = last_frame(&ui_runtime);
+    start(&ui_runtime, &lease).expect("the span starts");
+    let at = flui_scheduler::Instant::now();
+    report_shown(&ui_runtime, before.epoch, at);
+    let _input = with_clock(&ui_runtime, |clock| clock.stamp_input_epoch(at));
+    let mut failing = ScriptedSink::new(|_, _| crate::sink::SubmitVerdict::Retry);
+    presented_frame(&ui_runtime, &mut failing);
+    let unpresented = last_frame(&ui_runtime);
+    assert_ne!(unpresented.present_outcome, PresentOutcome::Presented);
+    assert!(
+        !unpresented.input_epochs.is_empty(),
+        "the failed frame carried the input"
+    );
+    report_shown(&ui_runtime, unpresented.epoch, at);
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    assert!(report.input_to_present.is_none(), "{report:#?}");
+}
+
+/// A span waits on the showing of its last [`MAX_AWAITING_SHOWN`] frames with input: a report
+/// of an older one counts nothing, and one of the newest counts its input.
+#[test]
+fn a_span_waits_on_the_showing_of_its_newest_frames_only() {
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = window.input_lease().expect("a lease");
+    start(&ui_runtime, &lease).expect("the span starts");
+    let mut carriers = Vec::with_capacity(MAX_AWAITING_SHOWN + 1);
+    for _ in 0..=MAX_AWAITING_SHOWN {
+        let _routed = frame_with_input(&ui_runtime, &mut sink);
+        carriers.push(last_frame(&ui_runtime));
+    }
+    let at = flui_scheduler::Instant::now();
+    let oldest = carriers[0];
+    report_shown(&ui_runtime, oldest.epoch, at);
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    assert!(report.input_to_present.is_none(), "{report:#?}");
+
+    start(&ui_runtime, &lease).expect("a new span starts");
+    for _ in 0..MAX_AWAITING_SHOWN {
+        let _routed = frame_with_input(&ui_runtime, &mut sink);
+    }
+    let first = recorded(&ui_runtime)[recorded(&ui_runtime).len() - MAX_AWAITING_SHOWN];
+    report_shown(&ui_runtime, first.epoch, at);
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let latency = report
+        .input_to_present
+        .expect("the oldest awaited frame counts");
+    assert_eq!(
+        latency.total.max,
+        ms(at - first.input_epochs.iter().next().expect("an input").arrival)
+    );
+}
+
+/// What a span waits on is only its frames with input not yet shown: frames that carried no
+/// input, and a frame whose showing was counted, leave the oldest frame with input waiting.
+#[test]
+fn a_span_waits_only_on_frames_with_input_not_yet_shown() {
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = window.input_lease().expect("a lease");
+    start(&ui_runtime, &lease).expect("the span starts");
+    let routed = frame_with_input(&ui_runtime, &mut sink);
+    let oldest = last_frame(&ui_runtime);
+    for _ in 0..MAX_AWAITING_SHOWN {
+        presented_frame(&ui_runtime, &mut sink);
+    }
+    let at = flui_scheduler::Instant::now();
+    for _ in 1..MAX_AWAITING_SHOWN {
+        let _routed = frame_with_input(&ui_runtime, &mut sink);
+    }
+    // The newest is shown and counted, then one more frame with input waits beside the oldest.
+    report_shown(&ui_runtime, last_frame(&ui_runtime).epoch, at);
+    let _routed = frame_with_input(&ui_runtime, &mut sink);
+    report_shown(&ui_runtime, oldest.epoch, at);
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let latency = report.input_to_present.expect("both shown frames count");
+    assert_eq!(latency.total.max, ms(at - routed), "{latency:#?}");
 }
