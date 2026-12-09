@@ -748,7 +748,7 @@ panicking destructors within one opaque capture.
 ## Tap regions
 
 The binding classifies a pointer contact against the tap regions a widget tree mounts
-(ADR-0424 §1 to §4). A region is a `TapRegionCell` registered in the binding's
+(ADR-0424 §1 to §4), and the registry tells them of an accessibility activation (§6). A region is a `TapRegionCell` registered in the binding's
 `TapRegionRegistry`, which holds weak cells, newest first, and mints its region, group and
 contact identities with `IdMint`.
 
@@ -775,6 +775,13 @@ contact identities with `IdMint`.
 - **Consuming.** For a down outside a live member that consumes, the record joins the arena
   as a hold before the route's dispatch, so no tap detector under it acts and a drag still
   takes the contact.
+- **An accessibility activation.** `TapRegionRegistry::tell_activation` tells the live
+  members `Down`, `Up` and `Tap` from `TapOrigin::Semantics` under one contact id, each phase
+  to every member before the next (ADR-0424 §6). The presentation's door, in `flui-runtime`,
+  answers which members are inside from the render ancestry of the activated node in both
+  directions, and passes the scopes on that ancestry for liveness. It joins no arena, so no
+  consume flag stops it, and the first panic of the members' callbacks is the door's to
+  resume after the handler ran.
 - `ScriptedTapRegion` (`testing`) is a cell a test drives; `tests/tap_regions.rs` holds the
   binding's cases, and `a_move_allocates_nothing_for_the_regions_of_its_contact`
   (`pointer_route_hot_path`) the cost of a move.

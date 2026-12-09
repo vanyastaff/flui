@@ -219,9 +219,16 @@ impl Harness {
         &self,
         request: crate::a11y::ActionRequest,
     ) -> Result<(), crate::a11y::InvokeActionError> {
-        self.host
-            .ui_runtime()
-            .enter(|_| crate::a11y::invoke_semantics_action(&self.pipeline_owner, request))
+        let host = self.host.ui_runtime();
+        let presentation = host.primary_window().presentation_id();
+        host.enter(|ui_runtime| {
+            crate::a11y::invoke_semantics_action(
+                ui_runtime,
+                presentation,
+                &self.pipeline_owner,
+                request,
+            )
+        })
     }
 
     /// Advance the UI runtime's virtual clock by the shared

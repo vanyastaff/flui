@@ -349,6 +349,42 @@ fn two_contacts_outside_a_region_end_with_their_own_ids() {
     assert_eq!(downs.len(), 2);
     assert_ne!(downs[0], downs[1], "each contact has its own id");
     assert_eq!(ups, [downs[1], downs[0]], "each up names its own down");
+
+    // An activation during a contact: its three phases carry an id of their own, and the
+    // contact's up still names its down.
+    let bed = Bed::new();
+    let region = bed.region("region");
+    bed.send(&down(1, at(0.0, 0.0)), &empty);
+    let told = bed.binding.tap_regions().tell_activation(
+        flui_interaction::events::PointerButtons::only(PointerButton::PRIMARY),
+        &[],
+        &|_| false,
+    );
+    assert!(!told.is_held(), "no callback panicked");
+    bed.send(&up(1, at(0.0, 0.0)), &empty);
+    let heard = region.heard();
+    let ids = |phase: TapPhase| {
+        heard
+            .iter()
+            .filter(|(event, _)| event.phase == phase)
+            .map(|(event, _)| event.contact)
+            .collect::<Vec<_>>()
+    };
+    let (downs, ups, taps) = (ids(Down), ids(Up), ids(Tap));
+    assert_eq!(downs.len(), 2, "the contact's down and the activation's");
+    assert_ne!(downs[0], downs[1], "the activation has its own id");
+    assert_eq!(ups, [downs[1], downs[0]], "each up names its own down");
+    assert_eq!(taps, [downs[1], downs[0]], "each tap names its own down");
+    assert!(
+        heard
+            .iter()
+            .filter(|(event, _)| event.contact == downs[1])
+            .all(
+                |(event, side)| event.origin == flui_interaction::pointer::TapOrigin::Semantics
+                    && *side == Outside
+            ),
+        "the activation is told from the semantics origin, outside: {heard:?}"
+    );
 }
 
 #[test]

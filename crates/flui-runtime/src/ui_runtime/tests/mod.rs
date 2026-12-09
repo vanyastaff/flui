@@ -288,6 +288,8 @@ mod agent_placement;
 mod agent_semantics;
 mod agent_stability;
 mod agent_wait;
+// The door of an accessibility action tells the tap regions of an activation (ADR-0424 §6).
+mod tap_region_activation;
 
 // ========================================================================
 // Frame pipeline, first-frame deferral, and Vsync: `draw_frame_entered`'s

@@ -27,6 +27,24 @@ use flui_interaction::pointer::{HitMetadata, HitTestResult};
 pub(crate) type EnclosingMarks = smallvec::SmallVec<[(flui_foundation::RenderId, HitMetadata); 2]>;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, TextContextHandle};
 
+/// The hit metadata render object `id` marks its hit entries with: what a hit path would carry
+/// for it (ADR-0424 §2). `None` for an object that publishes none, or one no longer in the
+/// tree. Runs the render object's `metadata`, which may panic.
+pub(crate) fn render_metadata(
+    owner: &PipelineOwner,
+    id: flui_foundation::RenderId,
+) -> Option<HitMetadata> {
+    owner
+        .render_tree()
+        .get(id)
+        .and_then(|node| match node.as_box() {
+            Some(entry) => entry.render_object().metadata(),
+            None => node
+                .as_sliver()
+                .and_then(|entry| entry.render_object().metadata()),
+        })
+}
+
 /// Shared body for [`RenderingBinding::redirty_root_for_represent`]:
 /// operates on the bare [`PipelineCell`] (rather than requiring a full
 /// `RenderingBinding` reference) so a caller that only holds that
@@ -328,13 +346,7 @@ impl RenderingBinding {
             let tree = owner.render_tree();
             let mut next = tree.parent(root);
             while let Some(id) = next {
-                let mark = tree.get(id).and_then(|node| match node.as_box() {
-                    Some(entry) => entry.render_object().metadata(),
-                    None => node
-                        .as_sliver()
-                        .and_then(|entry| entry.render_object().metadata()),
-                });
-                if let Some(mark) = mark {
+                if let Some(mark) = render_metadata(owner, id) {
                     marks.push((id, mark));
                 }
                 next = tree.parent(id);
