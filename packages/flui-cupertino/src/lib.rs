@@ -88,6 +88,7 @@ mod nav_bar;
 mod navigation_toolbar;
 mod page_control;
 mod page_scaffold;
+mod selection_handles;
 mod tab_scaffold;
 mod text_theme;
 mod theme;

@@ -38,6 +38,8 @@ mod page_scaffold;
 
 #[path = "refresh_indicator.rs"]
 mod refresh_indicator;
+#[path = "selection_handles.rs"]
+mod selection_handles;
 
 #[path = "route.rs"]
 mod route;
@@ -97,6 +99,18 @@ fn cupertino_activity_indicator_ticks_step() {
 #[test]
 fn component_contracts() {
     common::run_cases(&[
+        (
+            "selection_handles::a selection shows stems with knobs outside the line",
+            selection_handles::a_selection_shows_stems_with_knobs_outside_the_line,
+        ),
+        (
+            "selection_handles::a knob takes the touch where it is drawn",
+            selection_handles::a_knob_takes_the_touch_where_it_is_drawn,
+        ),
+        (
+            "selection_handles::a caret box takes the touch over the line",
+            selection_handles::a_caret_box_takes_the_touch_over_the_line,
+        ),
         (
             "bottom_tab_bar::every item mounts its icon and label",
             bottom_tab_bar::every_item_mounts_its_icon_and_label,

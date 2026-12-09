@@ -3648,7 +3648,7 @@ undelivered.
 `an_unmounted_router_resolves_its_pending_results_to_none` and the
 `terminal-result-waker` row of `router_observer_failure_and_terminal_retirement`
 (`crates/flui-widgets/tests/router.rs`), `an_unmounted_navigators_owed_removal_is_severed`
-(`crates/flui-widgets/tests/navigator.rs`), and the `compile_fail` doctest on
+(`crates/flui-widgets/tests/navigator.rs`), and `tests/ui/route_result_is_not_send.rs` on
 `RouteResult`.
 
 ### Navigation commits precede observer effects

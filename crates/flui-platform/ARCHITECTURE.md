@@ -125,7 +125,7 @@ this one path (ADR-0151 §9).
   (`focus_implies_activation_and_a_hidden_window_has_neither`).
   Showing, activating and closing are `WindowCommand`s (`Show`, `Activate`,
   `Close`, the last admitted by `WindowCapabilities::closes`), with no method
-  twin. A `compile_fail` doctest on the trait pins that a getter does not
+  twin. `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that a getter does not
   compile.
 - **Every implementation says what it does.** No method of `PlatformWindow`
   has a default body: a backend that defers its reveal and forgot

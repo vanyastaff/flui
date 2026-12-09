@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use flui_assets::{ImageCache, ImageCacheConfig, ImageSource};
+use flui_assets::{ImageCache, ImageCacheConfig, ImageRequest, ImageSource};
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_painting::paint::ImageRequest;
 use flui_platform::assets::{AssetBundle, AssetKey, DirectoryAssets};
