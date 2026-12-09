@@ -17791,6 +17791,18 @@ fn family_toolbar_pages() {
                 "toolbar_pages_report_their_intrinsics",
                 toolbar_pages::harness_toolbar_pages_report_their_intrinsics,
             ),
+            (
+                "toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need",
+                toolbar_pages::harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need,
+            ),
+            (
+                "toolbar_pages_clip_a_page_wider_than_its_room",
+                toolbar_pages::harness_toolbar_pages_clip_a_page_wider_than_its_room,
+            ),
+            (
+                "toolbar_pages_fill_their_height_and_hold_their_divider",
+                toolbar_pages::harness_toolbar_pages_fill_their_height_and_hold_their_divider,
+            ),
         ],
     );
 }

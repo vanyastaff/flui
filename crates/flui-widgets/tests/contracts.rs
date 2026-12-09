@@ -928,6 +928,10 @@ fn toolbar_pages() {
                 "toolbar_pages::nothing_in_a_paged_toolbar_takes_the_focus",
                 crate::toolbar_pages::nothing_in_a_paged_toolbar_takes_the_focus,
             ),
+            (
+                "toolbar_pages::a_right_to_left_toolbar_mirrors_its_page",
+                crate::toolbar_pages::a_right_to_left_toolbar_mirrors_its_page,
+            ),
         ],
     );
 }

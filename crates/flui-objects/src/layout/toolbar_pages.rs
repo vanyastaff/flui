@@ -6,33 +6,35 @@
 //!
 //! The children are the back button, then the items, then the next button,
 //! so assistive technology meets them in the order they stand.
-//! Every child is first laid out loosely at the incoming maximum width, and
-//! the tallest of them, capped by the maximum height, is the row's height on every page,
-//! the buttons a page hides included, so paging never changes the height:
-//! each child shown is then laid out again at that height exactly, so every
-//! button answers a touch over the whole row.
 //!
-//! Items fill pages in reading order. The first page keeps room at its end
-//! for the next button, unless its item is the last; a later page starts
-//! after the back button and keeps the same room at its end. An item that
-//! would pass the maximum width beside that room starts the next page,
-//! unless it is the first on its page, where it is laid out in the room
-//! left. The page shown is the page asked for, or the last page when fewer
-//! pages hold the items. The back button shows on every page but the first,
-//! the next button on every page but the last.
+//! Every child is first laid out loosely at the incoming maximum width. The
+//! tallest of them, the buttons a page hides included, raised to the minimum
+//! height and capped by the maximum, is the row's height on every page, so
+//! paging never changes the height. Every child is then laid out again at
+//! that height exactly, so a button answers a touch over the whole row.
+//!
+//! Items fill pages in reading order, each at its loose width or the room
+//! left on its page, whichever is less. A later page starts after the back
+//! button. An item keeps room at its end for the next button unless every
+//! item from it on fits there without one, in which case they all close the
+//! last page. An item that would pass the maximum width beside the room it
+//! keeps starts the next page, unless it is the first on its page. The page
+//! shown is the page asked for, or the last page when fewer pages hold the
+//! items. The back button shows on every page but the first, the next button
+//! on every page but the last.
 //!
 //! Flutter 3.50.2 lays its Cupertino toolbar out the same way
 //! (`_RenderCupertinoTextSelectionToolbarItems.performLayout`,
-//! `cupertino/text_selection_toolbar.dart:302`), with four weaknesses this
+//! `cupertino/text_selection_toolbar.dart:1039`), with three weaknesses this
 //! layout does not keep. On a later page it counts the back button's width
 //! twice, once as the page's start and once in the room it keeps, so a later
 //! page breaks earlier than its room requires; here the room kept is the next
-//! button's alone. It moves an item too wide for the first page to the
-//! second, leaving the first page empty; here an item is never moved off a
-//! page it starts. And it lays its pages out left to right whatever the
-//! reading direction; here a right-to-left toolbar mirrors them, its back
-//! button on the right. Its last item keeps no room for the next button only
-//! on the first page; here the last item keeps none on any page.
+//! button's alone. Only the very last item skips the room for the next
+//! button, and only on the first page, so a toolbar whose last item is
+//! narrower than the next button pages at a width its items fit in; here the
+//! items that fit without a next button keep no room for one, on any page.
+//! And it lays its pages out left to right whatever the reading direction;
+//! here a right-to-left toolbar mirrors them, its back button on the right.
 //!
 //! # Hidden children
 //!
@@ -117,7 +119,8 @@ impl fmt::Debug for ToolbarPagesReport {
 pub struct ToolbarDivider {
     /// The line's colour.
     pub color: Color,
-    /// The line's width, in logical pixels.
+    /// The line's width, in logical pixels. A width that is not a positive
+    /// finite number draws no line and keeps no room for one.
     pub width: f64,
 }
 
@@ -213,8 +216,9 @@ impl RenderToolbarPages {
         if self.divider == divider {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
-        let room = self.divider.width != divider.width;
+        let room = self.divider_width();
         self.divider = divider;
+        let room = room != self.divider_width();
         if room {
             flui_rendering::RenderUpdateImpact::LAYOUT
         } else {
@@ -234,14 +238,15 @@ impl RenderToolbarPages {
         flui_rendering::RenderUpdateImpact::LAYOUT
     }
 
-    /// Reports the next layouts to `report`.
-    pub fn set_report(&mut self, report: ToolbarPagesReport) -> flui_rendering::RenderUpdateImpact {
-        if self.report.is_same(&report) {
-            return flui_rendering::RenderUpdateImpact::NONE;
+    /// The divider's width, or no width when it is not a positive finite
+    /// number.
+    fn divider_width(&self) -> f64 {
+        let width = self.divider.width;
+        if width.is_finite() && width > 0.0 {
+            width
+        } else {
+            0.0
         }
-        report.record.set(self.report.record.get());
-        self.report = report;
-        flui_rendering::RenderUpdateImpact::NONE
     }
 
     /// The items, without the two buttons.
@@ -275,34 +280,56 @@ impl RenderToolbarPages {
         }
         let (back, next) = (0, items + 1);
         let max_width = constraints.max_width;
-        let divider = self.divider.width.max(0.0);
+        let divider = self.divider_width();
         let loose = BoxConstraints::new(0.0, max_width, 0.0, constraints.max_height);
         let mut tallest = 0.0_f64;
+        // `rest[i]`: the loose width of items `i..` with the dividers between them.
+        let mut rest = vec![0.0_f64; items + 1];
         for i in 0..count {
-            tallest = tallest.max(layout(i, loose)?.height);
+            let size = layout(i, loose)?;
+            tallest = tallest.max(size.height);
+            if (1..=items).contains(&i) {
+                rest[i - 1] = size.width;
+            }
         }
-        let height = tallest.min(constraints.max_height);
+        for i in (0..items).rev() {
+            let after = if i + 1 < items {
+                divider + rest[i + 1]
+            } else {
+                0.0
+            };
+            rest[i] += after;
+        }
+        let height = tallest
+            .max(constraints.min_height)
+            .min(constraints.max_height);
         let row = |width: f64| BoxConstraints::new(0.0, width.max(0.0), height, height);
         let back_size = layout(back, row(max_width))?;
         let next_size = layout(next, row(max_width))?;
         let page_start = back_size.width + divider;
+        // The room item `item` keeps at its end when it starts at `x`: none
+        // when it and every item after it fit there.
+        let end_room = |item: usize, x: f64| {
+            if x + rest[item] <= max_width {
+                0.0
+            } else {
+                next_size.width + divider
+            }
+        };
 
         // Each item's page, start and size.
         let mut laid: Vec<(usize, f64, Size)> = Vec::with_capacity(items);
         let (mut page, mut x) = (0, 0.0);
         for item in 0..items {
-            let end_room = if item + 1 == items {
-                0.0
-            } else {
-                next_size.width + divider
-            };
             let start = if page == 0 { 0.0 } else { page_start };
-            let mut size = layout(item + 1, row(max_width - start - end_room))?;
+            let mut room = end_room(item, x);
+            let mut size = layout(item + 1, row(max_width - start - room))?;
             let first_on_page = laid.last().is_none_or(|&(last, _, _)| last != page);
-            if !first_on_page && x + size.width + end_room > max_width {
+            if !first_on_page && x + size.width + room > max_width {
                 page += 1;
                 x = page_start;
-                size = layout(item + 1, row(max_width - page_start - end_room))?;
+                room = end_room(item, x);
+                size = layout(item + 1, row(max_width - page_start - room))?;
             }
             laid.push((page, x, size));
             x += size.width + divider;
@@ -338,7 +365,7 @@ impl RenderToolbarPages {
             end = x + next_size.width;
         }
         let size = constraints.constrain(Size::new(end, height));
-        let clipped = end > size.width || height > size.height;
+        let clipped = end > size.width;
         Ok(Pages {
             size,
             placed,
@@ -420,20 +447,27 @@ impl RenderBox for RenderToolbarPages {
             .map(|pages| pages.size)
     }
 
-    /// The first item beside the next button: the narrowest page.
+    /// The widest item between the back and the next button, the room every
+    /// page can need, or the width of every item on one page where that is
+    /// less.
     fn compute_min_intrinsic_width(
         &self,
         height: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         let items = Self::item_count(ctx.child_count());
-        match items {
-            0 => Ok(0.0),
-            1 => ctx.child_min_intrinsic_width(1, height),
-            _ => Ok(ctx.child_min_intrinsic_width(1, height)?
-                + self.divider.width.max(0.0)
-                + ctx.child_min_intrinsic_width(items + 1, height)?),
+        if items == 0 {
+            return Ok(0.0);
         }
+        let mut widest = 0.0_f64;
+        for i in 1..=items {
+            widest = widest.max(ctx.child_min_intrinsic_width(i, height)?);
+        }
+        let paged = ctx.child_min_intrinsic_width(0, height)?
+            + widest
+            + ctx.child_min_intrinsic_width(items + 1, height)?
+            + 2.0 * self.divider_width();
+        Ok(paged.min(self.compute_max_intrinsic_width(height, ctx)?))
     }
 
     /// Every item on one page, dividers between them.
@@ -447,7 +481,7 @@ impl RenderBox for RenderToolbarPages {
         for i in 1..=items {
             width += ctx.child_max_intrinsic_width(i, height)?;
         }
-        Ok(width + self.divider.width.max(0.0) * items.saturating_sub(1) as f64)
+        Ok(width + self.divider_width() * items.saturating_sub(1) as f64)
     }
 
     fn compute_min_intrinsic_height(
@@ -494,7 +528,7 @@ impl RenderBox for RenderToolbarPages {
                     ctx.paint_child(i);
                 }
             }
-            if self.divider.width > 0.0 {
+            if self.divider_width() > 0.0 {
                 let line = Paint::fill(self.divider.color);
                 for &divider in &self.dividers {
                     ctx.canvas().draw_rect(divider, &line);

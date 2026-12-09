@@ -170,6 +170,99 @@ pub(crate) fn harness_toolbar_pages_fill_each_page_and_step_between_them() {
     assert_eq!(run.offset(run.id("e")), Offset::new(11.0, 0.0));
     assert_eq!(announced(7, FIVE), ["back", "e"]);
     assert_eq!(dividers(&run), [Rect::from_ltwh(10.0, 0.0, 1.0, 30.0)]);
+
+    update_render_object::<RenderToolbarPages>(run.owner_mut(), root, |object| object.set_page(0));
+    run.pump();
+    assert_eq!(
+        run.hit_first(60.0, 10.0),
+        Some(run.id("b_box")),
+        "d, left at 52 by the second page and later in the child list, is not hit over b"
+    );
+}
+
+/// Items that fit without a next button keep no room for one: 40, 40 and 5 fill 87 on one page,
+/// and on a later page c and d close the toolbar at 11 + 40 + 1 + 47 = 99, where keeping room
+/// for the next button (99 + 13) would have put d on a third page.
+pub(crate) fn harness_toolbar_pages_keep_no_room_for_a_button_the_rest_does_not_need() {
+    let report = ToolbarPagesReport::new();
+    let narrow = &[("a", 40.0), ("b", 40.0), ("c", 5.0)];
+    let run = RenderTester::mount(toolbar(&report, 0, narrow))
+        .with_constraints(BoxConstraints::new(0.0, 87.0, 0.0, 100.0))
+        .run_frame();
+    assert_eq!(report.page_count(), Some(1));
+    assert_eq!(run.box_geometry(run.root()), Size::new(87.0, 30.0));
+
+    let report = ToolbarPagesReport::new();
+    let run = mount(
+        &report,
+        1,
+        &[("a", 40.0), ("b", 40.0), ("c", 40.0), ("d", 47.0)],
+    );
+    assert_eq!(report.page_count(), Some(2));
+    assert_eq!(run.offset(run.id("d")), Offset::new(52.0, 0.0));
+    assert_eq!(run.box_geometry(run.root()), Size::new(99.0, 30.0));
+}
+
+/// A room narrower than the next button and its divider: the first item stays on the first
+/// page at no width, the toolbar is as wide as the room and clips the next button, which
+/// answers no touch past the toolbar's edge.
+pub(crate) fn harness_toolbar_pages_clip_a_page_wider_than_its_room() {
+    let report = ToolbarPagesReport::new();
+    let run = RenderTester::mount(toolbar(&report, 0, &[("a", 40.0), ("b", 20.0)]))
+        .with_constraints(BoxConstraints::new(0.0, 10.0, 0.0, 100.0))
+        .run_frame();
+    assert_eq!(
+        report.page_count(),
+        Some(2),
+        "a is not moved off the first page"
+    );
+    assert_eq!(run.box_geometry(run.id("a")).width, 0.0);
+    assert_eq!(run.box_geometry(run.root()), Size::new(10.0, 30.0));
+    assert!(
+        run.structure().iter().any(|layer| layer.contains("Clip")),
+        "the page is clipped to the toolbar: {:?}",
+        run.structure()
+    );
+    assert_eq!(run.hit_first(5.0, 10.0), Some(run.id("next_box")));
+    assert_eq!(run.hit_first(12.0, 10.0), None);
+}
+
+/// A tight height lays every child out at it, so a button answers a touch over the whole row;
+/// a divider that is not a positive finite number draws nothing and keeps no room; a change of
+/// the divider's colour repaints it, a change of its width moves the items.
+pub(crate) fn harness_toolbar_pages_fill_their_height_and_hold_their_divider() {
+    let report = ToolbarPagesReport::new();
+    let mut run = RenderTester::mount(toolbar(&report, 1, FIVE))
+        .with_constraints(BoxConstraints::new(0.0, 100.0, 44.0, 44.0))
+        .run_frame();
+    let root = run.root();
+    assert_eq!(run.box_geometry(run.id("c")), Size::new(40.0, 44.0));
+    assert_eq!(run.hit_first(5.0, 40.0), Some(run.id("back_box")));
+
+    const GREY: Color = Color::rgb(0, 250, 0);
+    update_render_object::<RenderToolbarPages>(run.owner_mut(), root, |object| {
+        object.set_divider(ToolbarDivider {
+            color: GREY,
+            width: 1.0,
+        })
+    });
+    run.pump();
+    assert_eq!(run.draw_list().rects_of(GREY).len(), 3);
+    assert_eq!(run.offset(run.id("c")), Offset::new(11.0, 0.0));
+
+    for width in [f64::NAN, f64::INFINITY, -1.0, 3.0] {
+        update_render_object::<RenderToolbarPages>(run.owner_mut(), root, |object| {
+            object.set_divider(ToolbarDivider { color: GREY, width })
+        });
+        run.pump();
+        let drawn = run.draw_list().rects_of(GREY).len();
+        let c = run.offset(run.id("c")).dx;
+        if width == 3.0 {
+            assert_eq!((drawn, c), (2, 13.0), "a 3-wide divider, d moved on by it");
+        } else {
+            assert_eq!((drawn, c), (0, 10.0), "no divider for a width of {width}");
+        }
+    }
 }
 
 /// Everything fits: one page, no button, a divider only between items; the last item keeps no
@@ -221,14 +314,19 @@ pub(crate) fn harness_toolbar_pages_mirror_a_right_to_left_page() {
     assert_eq!(run.hit_first(90.0, 10.0), Some(run.id("back_box")));
 }
 
-/// The intrinsics: the narrowest page is the first item beside the next button, the widest
+/// The intrinsics: the narrowest is the widest item between the two buttons (10 + 1 + 40 + 1 +
+/// 12), and no more than every item on one page, which two items 40 and 5 wide need (46); the widest
 /// every item on one page with its dividers, the height the tallest child's.
 pub(crate) fn harness_toolbar_pages_report_their_intrinsics() {
     let report = ToolbarPagesReport::new();
     let mut run = mount(&report, 0, FIVE);
     let root = run.root();
-    assert_eq!(run.min_intrinsic_width(root, 100.0), 53.0);
+    assert_eq!(run.min_intrinsic_width(root, 100.0), 64.0);
     assert_eq!(run.max_intrinsic_width(root, 100.0), 184.0);
     assert_eq!(run.max_intrinsic_height(root, 100.0), 30.0);
     assert_eq!(run.min_intrinsic_height(root, 100.0), 30.0);
+    let mut two = mount(&report, 0, &[("a", 40.0), ("b", 5.0)]);
+    let root = two.root();
+    assert_eq!(two.min_intrinsic_width(root, 100.0), 46.0);
+    assert_eq!(two.max_intrinsic_width(root, 100.0), 46.0);
 }

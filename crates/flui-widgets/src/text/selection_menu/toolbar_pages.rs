@@ -93,11 +93,6 @@ impl ToolbarPages {
     /// shown neighbours. A width that is not a positive number draws none.
     #[must_use]
     pub fn divider(mut self, color: Color, width: f64) -> Self {
-        let width = if width.is_finite() && width > 0.0 {
-            width
-        } else {
-            0.0
-        };
         self.divider = ToolbarDivider { color, width };
         self
     }
@@ -300,7 +295,6 @@ impl flui_view::RenderView for PagedRow {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_report(self.report.clone());
         impact |= render_object.set_page(self.page);
         impact |= render_object.set_divider(self.divider);
         impact |= render_object.set_text_direction(self.direction);

@@ -4,6 +4,8 @@
 
 use std::rc::Rc;
 
+use flui_foundation::TextDirection;
+
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::Alignment;
@@ -13,7 +15,8 @@ use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    Align, Focus, GestureDetector, Semantics, SizedBox, ToolbarPageStep, ToolbarPages, WidgetsApp,
+    Align, Directionality, Focus, GestureDetector, Semantics, SizedBox, ToolbarPageStep,
+    ToolbarPages, WidgetsApp,
 };
 
 /// A button 40 wide, heard as `label`, that does nothing.
@@ -126,5 +129,27 @@ pub(crate) fn nothing_in_a_paged_toolbar_takes_the_focus() {
     let _outcome = node.request_focus();
     t.pump();
     assert!(!node.has_focus(), "the toolbar's item takes no focus");
+    t.finish();
+}
+
+/// Under a right-to-left `Directionality` the toolbar mirrors its page:
+/// Back stands at the right edge and More at the left.
+///
+/// Red-check: build the row left to right whatever the ambient direction
+/// (Back stands at the left edge).
+pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
+    let toolbar = narrow_buttons(ToolbarPages::new(items(5)));
+    let mut t = Tester::mount_in(
+        WidgetsApp::new(Directionality::new(
+            TextDirection::Rtl,
+            Align::new(Alignment::TOP_LEFT).child(toolbar),
+        )),
+        TestWindow::new(WindowSpec::new(100, 200)),
+    );
+    t.tap(&find::button("More"));
+    assert_eq!(shown(&mut t), ["Back", "c", "d", "More"]);
+    assert_eq!(t.rect(&find::button("Back")).x, 90.0);
+    assert_eq!(t.rect(&find::button("c")).x, 50.0);
+    assert_eq!(t.rect(&find::button("More")).x, 0.0);
     t.finish();
 }
