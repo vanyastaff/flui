@@ -48,7 +48,9 @@ use flui_view::environment::VsyncScope;
 /// The values are those of the last layout, so a painter reads them in paint: a parallax
 /// image shifts by [`progress`](Self::progress), a caption fades with the
 /// [`mask`](Self::mask). [`listenable`](Self::listenable) notifies whenever the carousel
-/// scrolls, the repaint signal for such a painter.
+/// scrolls, the repaint signal for such a painter, and again after a frame whose layout
+/// changed the values, so content that reads them in build builds with the values the
+/// carousel settled on.
 #[derive(Clone)]
 pub struct CarouselItemScope {
     index: usize,
@@ -87,7 +89,8 @@ impl CarouselItemScope {
         self.frames.progress(self.index).unwrap_or(0.0)
     }
 
-    /// Notifies whenever the carousel scrolls.
+    /// Notifies whenever the carousel scrolls, and after a frame whose layout changed an
+    /// item's mask or progress.
     #[must_use]
     pub fn listenable(&self) -> Rc<dyn Listenable> {
         Rc::clone(&self.scrolled) as Rc<dyn Listenable>
@@ -268,6 +271,29 @@ struct Shared {
 }
 
 impl Shared {
+    /// A layout changed the items' frames: their listeners hear it after the frame, since a
+    /// listener that builds reads the frames and the scroll's notification reached it before
+    /// the layout wrote them. Each layout that changes them queues its own notification:
+    /// a second one in a frame marks the same builds dirty again, and no flag can be left
+    /// set by a delivery the scheduler drops.
+    fn reframed(self: &Rc<Self>) {
+        let post_frame = self.post_frame.borrow().clone();
+        let Some(post_frame) = post_frame else {
+            return;
+        };
+        let shared: Weak<Self> = Rc::downgrade(self);
+        if let Err(error) = post_frame.schedule(move |_timing| {
+            if let Some(shared) = shared.upgrade() {
+                shared.scrolled.notify_listeners();
+            }
+        }) {
+            tracing::warn!(
+                ?error,
+                "a carousel's items were laid out with new frames that no frame delivers"
+            );
+        }
+    }
+
     fn geometry(&self) -> Option<CarouselGeometry> {
         let attachment = self.attachment.borrow();
         let attachment = attachment.as_ref()?;
@@ -551,6 +577,12 @@ impl CarouselState {
 impl ViewState<Carousel> for CarouselState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
         *self.shared.post_frame.borrow_mut() = ctx.post_frame_handle();
+        let shared = Rc::downgrade(&self.shared);
+        self.frames.on_change(Rc::new(move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.reframed();
+            }
+        }));
         self.reduced_motion = MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce);
         let view = self.view.clone();
         self.attach(&view);

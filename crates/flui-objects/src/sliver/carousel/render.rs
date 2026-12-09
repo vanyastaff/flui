@@ -24,17 +24,24 @@ use super::layout::CarouselLayout;
 use crate::shown::{PartsBuilder, SliverParts};
 use crate::sliver::pinned::{PinnedChildren, PinnedPlace};
 
+/// What [`CarouselItemFrames::on_change`] calls after a layout that changed the record.
+type ChangeHook = Rc<dyn Fn()>;
+
 /// Where each laid-out item of a carousel was last masked, for the item's own content to
 /// read: a parallax image shifts by the item's [`progress`](Self::progress), a caption fades
 /// with its [`mask`](Self::mask).
 ///
 /// The sliver writes it in layout and the values are read in paint or after, never written by
 /// anyone else; a clone shares the same record. An item that is not laid out has no entry.
+/// A layout that changes the record calls the hook [`on_change`](Self::on_change) installed,
+/// once the record is written: content that reads the record in its build has to
+/// be told to build again after a layout that moved its mask, or it keeps an earlier one.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct CarouselItemFrames {
     frames: Rc<RefCell<FxHashMap<usize, ItemFrame>>>,
     initial: Rc<Cell<Option<usize>>>,
+    changed: Rc<RefCell<Option<ChangeHook>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,6 +55,7 @@ impl fmt::Debug for CarouselItemFrames {
         f.debug_struct("CarouselItemFrames")
             .field("items", &self.frames.borrow().len())
             .field("initial", &self.initial.get())
+            .field("on_change", &self.changed.borrow().is_some())
             .finish()
     }
 }
@@ -78,10 +86,36 @@ impl CarouselItemFrames {
         self.initial.set(Some(index));
     }
 
-    fn replace(&self, frames: impl Iterator<Item = (usize, ItemFrame)>) {
-        let mut record = self.frames.borrow_mut();
-        record.clear();
-        record.extend(frames);
+    /// Calls `hook` after each layout that changes the record, in layout: the hook is to
+    /// schedule the rebuild for after the frame, not to rebuild. It replaces the hook installed
+    /// before.
+    pub fn on_change(&self, hook: Rc<dyn Fn()>) {
+        *self.changed.borrow_mut() = Some(hook);
+    }
+
+    /// Writes the frames a layout placed, `frames` holding each index once, and calls the
+    /// change hook when they differ from the record.
+    fn replace(&self, frames: &[(usize, ItemFrame)]) {
+        let changed = {
+            let mut record = self.frames.borrow_mut();
+            let changed = record.len() != frames.len()
+                || frames
+                    .iter()
+                    .any(|(index, frame)| record.get(index) != Some(frame));
+            if changed {
+                record.clear();
+                record.extend(frames.iter().copied());
+            }
+            changed
+        };
+        if !changed {
+            return;
+        }
+        // Released before the hook runs: it reads the record.
+        let hook = self.changed.borrow().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 
@@ -268,7 +302,7 @@ impl RenderSliverCarousel {
         &self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
     ) -> SliverGeometry {
-        self.frames.replace(std::iter::empty());
+        self.frames.replace(&[]);
         ctx.emit_retain_band(0, 0);
         SliverGeometry::new(0.0, 0.0, 0.0)
     }
@@ -409,7 +443,7 @@ impl RenderSliverCarousel {
         for (_, slot, clip) in masked {
             pass.show(slot, Some(clip));
         }
-        self.frames.replace(frames.into_iter());
+        self.frames.replace(&frames);
 
         // A pinned item is placed where it rests on the large keyline: the
         // keylines at the current offset park every item outside them at an
