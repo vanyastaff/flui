@@ -84,16 +84,36 @@ Option 3.
 2. **The owner resolves, then commits.** A control's state owns a `ControlColors` (one per
    family: background, foreground, elevation and the family's own cells, such as a switch's
    colours at both `Selected` ends, which its painter interpolates by the thumb's position) and
-   a mirror of what resolving reads: the view's style and the theme's, refreshed in
-   `create_state`, `did_update_view` and `did_change_dependencies`. One function resolves every
-   painted and layout field against the control's effective states (the controller's value with
-   what the control folds in itself, such as `Error`) into locals; only when all fields resolved
-   does the caller set the cells, each notifying only if it changed, and then fire the
-   `ControlColors`' own notifier once if any did. It runs in `create_state`, in the controller's
-   listener, in `did_update_view`, in `did_change_dependencies`, and in `build`, which needs the
-   layout fields. A `Resolver` that panics in the listener changes no cell, and the listener
-   schedules a rebuild whose `build` resolves again: the panic reaches the build and its
-   `ErrorView` as it does today. No application code runs in paint.
+   a mirror of what resolving reads: the view's style, the theme's and the default computed from
+   the theme, set in `create_state` and replaced in `did_update_view`. The theme reaches the state
+   through its view, which reads it in its own build. One function resolves every painted and
+   layout field against the control's effective states (the controller's value with what the
+   control folds in itself, such as `Error`) into locals; only when all fields resolved does the
+   caller set the cells, each notifying only if it changed, and then fire the family's notifier
+   (§5) once if any did. It runs in two places:
+   - **The controller's listener**, on every change of the states. A `Resolver` that panics
+     there changes no cell, and the listener schedules a rebuild whose `build` resolves again:
+     the panic reaches the build and its `ErrorView` as it does today. The listener decides the
+     rebuild (§6) before it sets the cells and schedules it before a cell reader's panic resumes.
+   - **`build`**, which needs the layout fields. It resolves uncontained, so a resolver's panic
+     reaches its `ErrorView`, and records the layout fields it composed with only when the cells
+     took the whole resolution with no reader's panic; the listener's next change then rebuilds
+     whatever it resolves, so the error view goes.
+
+   No other hook resolves. The cells hold an unresolved value (no fill, no shadow) until the first
+   build, which runs before the render objects that read them exist; `did_update_view` and
+   `did_change_dependencies` are each followed by a build, and the states `did_update_view`
+   writes reach the listener after the mirror is replaced. **Re-entry is a typed outcome.** A
+   resolver or a cell reader that writes the controller runs its listener inside the resolve
+   that is running: the owner marks a resolve and its commit as running (an RAII mark on the
+   state's shared source), and a listener call that finds the mark returns `Busy` without
+   resolving or setting a cell. The running resolve reads the controller again after each round
+   and resolves again when the states moved, at most a fixed number of rounds
+   (`RESOLVE_ROUNDS`, four). When the listener's rounds run out it sets no cell and schedules a
+   rebuild, and when a cell reader moves the states during its commit it schedules one too.
+   `build` composes its last resolution and schedules nothing: a rebuild asked during a build
+   joins the same frame's drain, where a resolver that never settles would never let the frame
+   end. No application code runs in paint.
 3. **The surface reads a cell.** `RenderPhysicalShape` takes `PaintValue<Color>` for its colour
    and shadow colour and `PaintValue<f64>` for its elevation:
    `enum PaintValue<T> { Fixed(T), Live(Rc<NotifyingCell<T>>) }` in `flui-painting`. A `Live`
@@ -122,9 +142,12 @@ Option 3.
    `IconButton` resolves its icon colour in the core's state, which owns the controller.
    `InputDecorator` resolves its decoration colours into cells on hover.
 6. **What stays at build.** Padding, sizes, shape and the text style without its colour are read
-   at build. The listener compares their resolved values with the last build's and schedules a
-   rebuild only when one differs, or when `Disabled` changes (semantics and the node's switches
-   read it, ADR-0322 §2). M3's defaults vary none of them by state.
+   at build; until §4 lands for a family, its label's text style carries the foreground, so a
+   foreground that varies by state rebuilds. `Disabled` is compared with them (semantics and the
+   node's switches read it, ADR-0322 §2). The listener compares their resolved values with the
+   last build's and schedules a rebuild when one differs, besides the rebuilds §2 schedules (a
+   resolver's panic, rounds that ran out, states a cell reader moved). M3's defaults vary none of
+   them by state.
 7. **Order.** `ButtonStyleButton` first, then the FAB and `IconButton`, then checkbox, radio and
    switch, then the input decorator, each in its own change. `InkWell` still rebuilds once to
    attach its painter when an idle well shows a state and once to detach it at rest
@@ -161,10 +184,19 @@ Option 3.
 - A `Text::rich` span naming the foreground's own colour keeps it while the button is pressed; a
   `Text` and an `Icon` naming their colour ignore the live one; an `AnimatedIcon` in a button's
   label follows a hover; an `IconTheme` with size 18 above a `TextButton` sizes its label's icon.
-- A `Resolver` that panics on `Hovered` changes no cell, and the control shows its `ErrorView`.
+- A `Resolver` that panics on `Hovered` changes no cell, and the control shows its `ErrorView`;
+  a cell reader that panics in the listener's commit does not drop the rebuild a layout field
+  asked for, and one that panics in the build's commit leaves no layout fields recorded, so the
+  next change of the states rebuilds.
+- Re-entry, per family's owner: a resolver that writes the states once commits the newest
+  states' colours; a resolver that flips them at every call and a cell reader that flips them at
+  every commit each end in one rebuild with the re-entered listener calls `Busy`, where a nested
+  resolve would overflow the stack; a resolve that does not settle within its rounds sets no
+  cell.
 - `flui-objects`: a `RenderPhysicalShape` whose live colour notifies is marked for paint and not
-  layout; a detached one is not marked; a live elevation of `NaN` paints as zero; a `Live` value
-  swapped for another resubscribes once.
+  layout; a detached one holds no subscription, a setter called while it is detached subscribes
+  nothing, and attaching it back subscribes each cell it holds once and is marked through it; a
+  live elevation of `NaN` paints as zero; a `Live` value swapped for another resubscribes once.
 
 ## Pros and cons of the options
 
