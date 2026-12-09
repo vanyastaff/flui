@@ -10,6 +10,13 @@
   longer keeps announcing itself as focusable. A listener that panics during such a change no
   longer keeps a pending first focus from landing or a reparented attachment from following
   its node.
+- **`flui-cli`**: `flui run --agent` in a browser no longer holds its relay for a full command
+  wait per connection it closes: the closes and releases of the page connections it lets go of
+  share one short wait each turn with the abandons it owes. A release of a late answer's page
+  object that keeps timing out is given up after a few tries, an answer that holds nothing no
+  longer pushes out one that does, what a call throws is released in the page, an abandon the
+  browser refuses is tried again, and a client that stops as its line is refused is still
+  written what the page sent before its connection broke.
 
 ### Added
 

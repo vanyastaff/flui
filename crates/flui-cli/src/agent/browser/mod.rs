@@ -24,13 +24,19 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::launch::{PAGE_EXPORT_VERSION, PAGE_LAUNCH_GLOBAL};
 
-/// How long the browser has to answer one command of the link.
+/// How long the browser has to answer a command a client waits on: a connect call, a line.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long the browser has to answer a command the relay makes for its own upkeep (an abandon,
-/// the release of a late answer's page object) while no client waits on it: the relay's one
-/// thread serves no client while it waits.
+/// How long the browser has, in all, to answer the commands one turn of the relay makes for its
+/// own upkeep while no client waits on them: the abandon owed, and the closes and releases of the
+/// page connections the relay let go of. The relay's one thread serves no client while it waits.
+/// What late answers hold is released within the shorter wait for the tab's events
+/// ([`BrowserLink::next_event`]).
 const HOUSEKEEPING_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// How many times a link tries to release what one late answer holds before it leaves it to the
+/// document's end.
+const LATE_RELEASE_TRIES: u32 = 3;
 
 /// The global a page's app defines its agent's export as: the endpoint its launch names.
 pub(crate) const PAGE_EXPORT: &str = "__flui_agent";
@@ -79,11 +85,7 @@ impl fmt::Display for LinkError {
             Self::Refused(why) => write!(f, "the browser refused a command: {why}"),
             Self::Threw(why) => write!(f, "the page threw: {why}"),
             Self::Unsupported(why) => write!(f, "the link cannot drive this browser: {why}"),
-            Self::Timeout => write!(
-                f,
-                "the browser did not answer within {} s",
-                COMMAND_TIMEOUT.as_secs()
-            ),
+            Self::Timeout => write!(f, "the browser did not answer in time"),
         }
     }
 }
@@ -133,14 +135,26 @@ pub(crate) trait BrowserLink: Send {
     ) -> Result<Option<Remote>, LinkError>;
 
     /// Calls `function` with `remote` as `this` and `args`, awaiting the promise it returns.
+    /// Waits for the answer no later than `deadline`.
     ///
     /// # Errors
     ///
-    /// [`LinkError::Threw`] when it throws or its promise rejects.
-    fn call_on(&mut self, remote: &Remote, function: &str, args: &[&str]) -> Result<(), LinkError>;
+    /// [`LinkError::Threw`] when it throws or its promise rejects, [`LinkError::Timeout`] once
+    /// `deadline` passes unanswered.
+    fn call_on(
+        &mut self,
+        remote: &Remote,
+        function: &str,
+        args: &[&str],
+        deadline: Instant,
+    ) -> Result<(), LinkError>;
 
-    /// Lets the page drop `remote`. A failure only leaves it to the document's end.
-    fn release(&mut self, remote: Remote);
+    /// Lets the page drop `remote`, waiting for the answer no later than `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`LinkError`]: what `remote` names is then left to the document's end.
+    fn release(&mut self, remote: Remote, deadline: Instant) -> Result<(), LinkError>;
 
     /// The tab's next event, waiting no later than `deadline`; `None` once it has passed. What
     /// late answers hold in the page is released first, as far as `deadline` allows
@@ -244,36 +258,63 @@ pub(crate) const ABANDON_FUNCTION: &str = concat!(
      if (threw.length > 0) { throw new Error(`closing ${threw.join(', ')} threw`); } }"
 );
 
-/// The page object a command's answer holds, at `field` of its result's value (`objectId` in
-/// the DevTools protocol, `handle` in WebDriver BiDi): what a link releases of an answer that
-/// came after its command timed out, which nothing else holds.
+/// The page object a command's answer holds, at `field` of its result's value or of the
+/// exception it threw (`objectId` in the DevTools protocol, `handle` in WebDriver BiDi): what a
+/// link releases of an answer that came after its command timed out, which nothing else holds.
 fn held_by(answer: &serde_json::Value, field: &str) -> Option<Remote> {
-    answer
-        .pointer(&format!("/result/result/{field}"))
+    let result = answer.get("result")?;
+    thrown_object(result, field).or_else(|| {
+        result
+            .pointer(&format!("/result/{field}"))
+            .and_then(serde_json::Value::as_str)
+            .map(|held| Remote(held.to_owned()))
+    })
+}
+
+/// The page object an evaluation's `result` threw, at `field` of its exception: the page keeps
+/// it as it keeps a value the evaluation returns, until it is released.
+fn thrown_object(result: &serde_json::Value, field: &str) -> Option<Remote> {
+    result
+        .pointer(&format!("/exceptionDetails/exception/{field}"))
         .and_then(serde_json::Value::as_str)
         .map(|held| Remote(held.to_owned()))
 }
 
-/// Releases through `release` the page objects `late` answers hold at `field`, oldest first, as
-/// far as `deadline` allows: an answer that holds nothing is dropped, and one whose release does
-/// not fit before `deadline`, or times out, stays at the front of `late` for the next call.
+/// A page object a late answer holds, with the releases of it that timed out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Late {
+    remote: Remote,
+    tries: u32,
+}
+
+impl Late {
+    /// What `answer` holds at `field`, not tried yet; `None` when it holds nothing.
+    fn of(answer: &serde_json::Value, field: &str) -> Option<Self> {
+        held_by(answer, field).map(|remote| Self { remote, tries: 0 })
+    }
+}
+
+/// Releases through `release` what `late` answers hold, oldest first, as far as `deadline`
+/// allows. One whose release does not fit before `deadline` stays at the front of `late` for the
+/// next call, as does one whose release times out, until [`LATE_RELEASE_TRIES`] releases of it
+/// have timed out: it is then left to the document's end.
 fn release_late(
-    late: &mut VecDeque<serde_json::Value>,
-    field: &str,
+    late: &mut VecDeque<Late>,
     deadline: Instant,
     mut release: impl FnMut(Remote, Instant) -> Result<(), LinkError>,
 ) {
-    while let Some(answer) = late.pop_front() {
-        let Some(remote) = held_by(&answer, field) else {
-            continue;
-        };
+    while let Some(mut held) = late.pop_front() {
         if Instant::now() >= deadline {
-            late.push_front(answer);
+            late.push_front(held);
             return;
         }
-        if let Err(LinkError::Timeout) = release(remote, deadline) {
-            late.push_front(answer);
-            return;
+        if let Err(LinkError::Timeout) = release(held.remote.clone(), deadline) {
+            held.tries = held.tries.saturating_add(1);
+            if held.tries < LATE_RELEASE_TRIES {
+                late.push_front(held);
+                return;
+            }
+            crate::ui::debug("the browser answered no release of a late answer; given up");
         }
     }
 }
