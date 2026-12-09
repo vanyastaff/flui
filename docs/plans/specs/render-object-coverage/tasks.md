@@ -1891,9 +1891,8 @@ over, or size a last alternative whose layout the walk refused.
 Two consequences of the frozen pipeline are recorded in `docs/gaps.md` rather than fixed here,
 since a box layout context answers only whether some layout of the pass was degraded and tells
 no stand-in of this pass from an old degraded cache or a poisoned child's stand-in. An
-alternative that recovers below a relayout boundary keeps serving the degraded cache, so the
-object passes over it until it is marked itself
-([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+alternative that recovers below a relayout boundary is probed again in the frame it recovers
+in, since the pipeline lays out every degraded node above a recovered relayout root.
 A pass whose probe fails commits the last alternative while the walk keeps the object needing
 layout, so hit testing and semantics reach the last alternative before paint does
 ([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
@@ -2557,9 +2556,6 @@ a dry answer cached between a wrap's mark and its layout, or under an earlier la
 constraints, keeps the room it was computed from, since `flui-rendering` clears a node's layout
 cache only when the node is marked
 ([gaps](../../../gaps.md#a-wraps-dry-query-answered-before-its-layout-keeps-the-room-that-layout-replaced));
-a wrap whose child recovers below a relayout boundary keeps the split of the pass before the
-failure
-([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded));
 and a wrap commits what it shows from a pass whose child failed, which the hit and semantics
 walks reach before paint, and while a child its runs read stays poisoned what it shows follows
 each layout while the split, and the focus and ticker exclusion the widget builds from it, keep
