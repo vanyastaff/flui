@@ -438,8 +438,8 @@ ADR-0027 §9's vocabulary closed: no second channel without a producer.
   `Send`), `a_router_result_of_another_type_is_a_type_mismatch`,
   `a_page_left_without_a_value_resolves_to_none` (a pop, a replace, a `go`),
   `an_unmounted_router_resolves_its_pending_results_to_none` and the `terminal-result-waker` row
-  of `router_observer_failure_and_terminal_retirement`, with the `compile_fail` doctest on
-  `RouteResult` that it is not `Send`.
+  of `router_observer_failure_and_terminal_retirement`, with `flui-widgets`' `tests/ui/route_result_is_not_send.rs`, which pins
+  that `RouteResult` is not `Send`.
 - §4: `widgets_app_router_navigates_by_handle_and_the_url_follows` and
   `switching_widgets_app_from_home_to_router_releases_the_navigator`
   (`crates/flui-widgets/tests/widgets_app_router.rs`) and `home_is_seeded_once_as_the_root_route`

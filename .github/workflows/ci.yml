@@ -342,6 +342,31 @@ jobs:
             exit 1
           fi
 
+      # A compile_fail doctest passes on any compile error, a typo or a moved
+      # path included: stable rustdoc does not check the code after
+      # `compile_fail,` (issue #1269). A guard is a trybuild case with its exact
+      # diagnostic (docs/testing.md, "Test Conventions"). Two files keep a
+      # doctest beside a twin that compiles and differs only in the refused
+      # line: the macOS window extension, which Linux does not compile, and
+      # flui-hot-reload's scene borrows, whose dev-dependencies would make a
+      # trybuild project the heaviest nested build.
+      # A block under `cfg_attr(not(feature = "…"), doc = "```compile_fail…")`
+      # is a feature's twin: the same block compiles with the feature on.
+      - name: No compile_fail doctest outside the twins
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          twins='crates/flui-native/src/window/apple/macos/ext.rs packages/flui-hot-reload/src/host.rs'
+          fence=$(printf '\x60\x60\x60compile_fail')
+          found=$(git grep -n -E "^\s*//[/!]\s*${fence}|doc = \"${fence}" -- '*.rs' ':!**/tests/**' \
+            | grep -v -E "cfg_attr\(not\(feature = \"[^\"]+\"\), doc = \"${fence}" \
+            | grep -v -F -f <(tr ' ' '\n' <<< "$twins" | sed 's/$/:/') || true)
+          if [ -n "$found" ]; then
+            echo "::error::a compile_fail doctest passes on any error; make it a trybuild case (docs/testing.md, Test Conventions)"
+            echo "$found"
+            exit 1
+          fi
+
       # The prose stop-list of AGENTS.md ("Code for the next reader") over the
       # lines a pull request adds to Markdown and to whole-line Rust comments.
       # HEAD is the merge commit GitHub builds, so its first parent is the base
