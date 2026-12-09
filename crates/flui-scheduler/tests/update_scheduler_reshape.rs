@@ -414,6 +414,12 @@ fn an_answer_lands_on_the_snapshot_of_the_frame_its_stamp_names<
         record_answer(&clock, FrameEpoch::ZERO, answer).is_none(),
         "an unstamped frame takes no answer"
     );
+    let unstamped = record(0);
+    assert_eq!(
+        read(&unstamped),
+        None,
+        "nor is one held for a later unstamped frame"
+    );
 
     // A queued frame is recorded when its settlement is drained, which can come after its answer.
     assert!(
