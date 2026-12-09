@@ -486,20 +486,29 @@ paint. This is the first step of ADR-0423, which is Proposed: §4 adds the label
 and §5 the one notifier a painter that reads several cells returns, each with its first reader.
 One function resolves every painted and build field of the style against the controller's states
 into locals, and only a whole resolve is committed; it runs in the controller's listener and in
-`build`, which follows every change of the view or of a dependency. A resolver that writes the
-controller while it runs makes the resolution run again for the states it wrote, up to
-`RESOLVE_ROUNDS` times, so the colours of states the controller no longer holds are never
-committed last. A hover or a press builds nothing beyond `InkWell`'s attach and detach of its
-painter. The listener schedules a rebuild only when the padding, a size, the shape, the text
-style or `Disabled` resolves otherwise than at the last build, or when a resolver panics; it
-decides before it writes the cells and schedules before a panicking cell reader's panic resumes.
-A resolver's panic is contained there, commits nothing, and the rebuild raises it in `build`,
-where the build boundary puts the error view in the button's place. The label still takes the foreground at build, folded
-into its text style, so the text style compared for a rebuild carries it.
+`build`, which follows every change of the view or of a dependency. Each holds the source's
+`Resolving` mark over the resolve and the commit, so a resolver or a cell reader that writes the
+controller re-enters the listener as `Followed::Busy`, which changes nothing, and the running
+resolve reads the controller again: up to `RESOLVE_ROUNDS` resolves, after which the listener
+commits nothing and schedules a rebuild. A reader that moves the states during the listener's
+commit also schedules one, and `build` composes its last resolution and schedules nothing, since
+a rebuild asked during a build joins the same drain. A hover or a press builds nothing beyond
+`InkWell`'s attach and detach of its painter. The listener schedules a rebuild only when the
+padding, a size, the shape, the text style or `Disabled` resolves otherwise than at the last
+build, when the states moved as above, or when a resolver panics; it schedules before a panicking
+cell reader's panic resumes. A resolver's panic is contained there, commits nothing, and the
+rebuild raises it in `build`, where the build boundary puts the error view in the button's place.
+`build` records the build fields only when its commit held no reader's panic, so the next change
+of the states rebuilds the button out of its error view. The label still takes the foreground at
+build, folded into its text style, so the text style compared for a rebuild carries it.
 `button_states_at_paint` (the hover and press counts, a padding that varies by state, a
 panicking resolver), `a_resolver_that_panics_commits_no_field`,
-`a_panicking_cell_reader_does_not_drop_the_rebuild` and
-`a_resolver_that_writes_the_states_commits_the_newest` pin it.
+`a_panicking_cell_reader_does_not_drop_the_rebuild`,
+`a_resolver_that_writes_the_states_commits_the_newest`,
+`a_resolver_that_flips_the_states_ends_in_one_rebuild`,
+`a_resolve_that_never_settles_commits_nothing_and_rebuilds`,
+`a_cell_reader_that_writes_the_states_ends_in_one_rebuild` and
+`a_build_whose_cell_reader_panics_rebuilds_on_the_next_change` pin it.
 
 ### A carousel's card covers the item's mask, its content keeps the item's extent
 
