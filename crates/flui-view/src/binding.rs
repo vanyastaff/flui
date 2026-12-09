@@ -42,6 +42,7 @@ use flui_foundation::ElementId;
 use flui_foundation::inspect::{SnapshotError, SnapshotNode, SnapshotQuery};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::focus::FocusManager;
+use flui_interaction::pointer::TapRegionRegistry;
 use flui_rendering::pipeline::PipelineCell;
 use tree_cell::TreeCell;
 use tree_cell::TreePhase;
@@ -181,16 +182,20 @@ impl WidgetsBinding {
     /// non-singleton binding drove the frames.) The owning runtime activates
     /// the handle only while entering this UI runtime.
     pub fn new() -> Self {
-        Self::with_focus_manager(FocusManager::new())
+        Self::with_focus_manager(FocusManager::new(), TapRegionRegistry::new())
     }
 
-    /// Create a binding using the presentation's exact focus manager.
+    /// Create a binding using the presentation's exact focus manager and the tap region
+    /// registry of its gesture binding.
     ///
-    /// The manager is passed directly into the binding's `BuildOwner`; no
+    /// Both are passed directly into the binding's `BuildOwner`; no
     /// ambient registry or later setter participates in focus ownership.
-    pub fn with_focus_manager(focus_manager: Rc<FocusManager>) -> Self {
+    pub fn with_focus_manager(
+        focus_manager: Rc<FocusManager>,
+        tap_regions: Rc<TapRegionRegistry>,
+    ) -> Self {
         let lifecycle = crate::lifecycle::LifecycleSource::new();
-        let mut build_owner = BuildOwner::with_focus_manager(focus_manager);
+        let mut build_owner = BuildOwner::with_focus_manager(focus_manager, tap_regions);
         build_owner.set_lifecycle_handle(lifecycle.handle());
         let inner = Rc::new(TreeCell::new(WidgetsBindingInner {
             build_owner,

@@ -9,7 +9,8 @@
 //! even though every implementor in this crate implements both: a backend that
 //! cannot mirror the clip/transform nesting cannot render a real tree.
 
-use flui_foundation::geometry::{Matrix4, Offset, RRect, RSuperellipse, Rect};
+use flui_foundation::geometry::{Offset, RRect, RSuperellipse, Rect};
+use flui_layer::TransformLayer;
 use flui_painting::paint::Path;
 
 /// Compositor hand-off interface for the flui-layer clip/transform/effect
@@ -75,8 +76,9 @@ pub(crate) trait LayerStateStack {
     /// Push a translation offset onto the transform stack
     fn push_offset(&mut self, offset: Offset<f64>);
 
-    /// Push a full matrix transformation onto the transform stack
-    fn push_transform(&mut self, transform: &Matrix4);
+    /// Push a transform scope onto the transform stack. The engine reads its matrix; its
+    /// motion (ADR-0425 §2) is carried for the grid the engine fits edges to.
+    fn push_transform(&mut self, transform: &TransformLayer);
 
     /// Pop the most recent transform from the transform stack
     fn pop_transform(&mut self);

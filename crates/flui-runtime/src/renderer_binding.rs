@@ -21,8 +21,29 @@ use flui_foundation::panic::catch;
 use std::cell::Cell;
 
 use flui_foundation::geometry::Offset;
-use flui_interaction::pointer::HitTestResult;
+use flui_interaction::pointer::{HitMetadata, HitTestResult};
+
+/// The marked render ancestors of an embedded surface's root, nearest first.
+pub(crate) type EnclosingMarks = smallvec::SmallVec<[(flui_foundation::RenderId, HitMetadata); 2]>;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner, TextContextHandle};
+
+/// The hit metadata render object `id` marks its hit entries with: what a hit path would carry
+/// for it (ADR-0424 §2). `None` for an object that publishes none, or one no longer in the
+/// tree. Runs the render object's `metadata`, which may panic.
+pub(crate) fn render_metadata(
+    owner: &PipelineOwner,
+    id: flui_foundation::RenderId,
+) -> Option<HitMetadata> {
+    owner
+        .render_tree()
+        .get(id)
+        .and_then(|node| match node.as_box() {
+            Some(entry) => entry.render_object().metadata(),
+            None => node
+                .as_sliver()
+                .and_then(|entry| entry.render_object().metadata()),
+        })
+}
 
 /// Shared body for [`RenderingBinding::redirty_root_for_represent`]:
 /// operates on the bare [`PipelineCell`] (rather than requiring a full
@@ -310,6 +331,28 @@ impl RenderingBinding {
         kind: flui_interaction::events::PointerKind,
     ) -> ViewHitTest {
         self.contained_walk(|owner| owner.hit_test_from(root, position, kind, result))
+    }
+
+    /// The render ancestors of `root` that carry hit metadata, nearest first, with their
+    /// marks: what the window's tree holds around the subtree an embedded surface shows, which
+    /// that surface's hit path does not (ADR-0424 §3). Reading a mark runs the render
+    /// object's `metadata`, whose panic is the answer's payload.
+    pub(crate) fn enclosing_marks(
+        &self,
+        root: flui_foundation::RenderId,
+        marks: &mut EnclosingMarks,
+    ) -> ViewHitTest {
+        self.contained_walk(|owner| {
+            let tree = owner.render_tree();
+            let mut next = tree.parent(root);
+            while let Some(id) = next {
+                if let Some(mark) = render_metadata(owner, id) {
+                    marks.push((id, mark));
+                }
+                next = tree.parent(id);
+            }
+            true
+        })
     }
 
     /// Runs `walk` over the laid-out tree, holding a render object's panic as

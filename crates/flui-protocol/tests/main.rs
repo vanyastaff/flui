@@ -1,6 +1,7 @@
 //! flui-protocol's integration tests share one binary.
 
 mod action_span;
+mod activation_class;
 mod build_report;
 mod client;
 mod endpoint;

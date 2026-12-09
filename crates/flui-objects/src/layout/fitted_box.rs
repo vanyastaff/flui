@@ -49,6 +49,7 @@
 //! `paint` puts them the right way round; `apply_paint_transform` then keeps
 //! coordinate mapping working without re-emitting the layer.
 
+use crate::layout::offset_of_unlayered;
 use crate::shown::OverflowClip;
 use flui_foundation::Single;
 use flui_foundation::geometry::{Matrix4, Offset, PRECISION_ERROR_TOLERANCE, Rect, Size};
@@ -59,7 +60,7 @@ use flui_rendering::{
     constraints::BoxConstraints,
     context::{BoxHitTestContext, BoxLayoutContext},
     parent_data::BoxParentData,
-    traits::{RenderBox, TextBaseline},
+    traits::{Motion, PaintTransform, RenderBox, TextBaseline},
 };
 
 /// A render object that scales its child to fit its own box.
@@ -540,8 +541,8 @@ impl RenderBox for RenderFittedBox {
             '_,
             Single,
         >| {
-            if let Some((dx, dy)) = transform.as_translation() {
-                ctx.paint_child_at(Offset::new(dx, dy));
+            if let Some(offset) = offset_of_unlayered(&transform, Motion::AtRest) {
+                ctx.paint_child_at(offset);
             } else {
                 // Not a redundant closure: `paint_child` is inherent on PaintContext
                 // for both `Exact<1>` and `Variable`, so the bare path is
@@ -550,7 +551,7 @@ impl RenderBox for RenderFittedBox {
                     clippy::redundant_closure_for_method_calls,
                     reason = "paint_child` is ambiguous as a method path across `PaintContext` arities (E0034), so the lint's rewrite does not compile"
                 )]
-                ctx.with_transform(transform, |ctx| ctx.paint_child());
+                ctx.with_transform(PaintTransform::at_rest(transform), |ctx| ctx.paint_child());
             }
         };
 

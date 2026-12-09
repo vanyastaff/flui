@@ -418,6 +418,39 @@ impl SemanticsAction {
     pub const fn value(self) -> u64 {
         1 << self as u8
     }
+
+    /// Whether the action is what a tap or a long press on its node does: `Click` and
+    /// `ShowContextMenu`. The tap regions of a window hear such an action as the three
+    /// phases of a tap, and no other action reaches them (ADR-0424 §6).
+    ///
+    /// The match names every variant, so a new action does not compile until its class is
+    /// decided.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    #[must_use]
+    pub const fn is_activation(self) -> bool {
+        match self {
+            Self::Click | Self::ShowContextMenu => true,
+            Self::Focus
+            | Self::Blur
+            | Self::Expand
+            | Self::Collapse
+            | Self::Increment
+            | Self::Decrement
+            | Self::ScrollUp
+            | Self::ScrollDown
+            | Self::ScrollLeft
+            | Self::ScrollRight
+            | Self::ScrollIntoView
+            | Self::SetScrollOffset
+            | Self::SetTextSelection
+            | Self::ReplaceSelectedText
+            | Self::SetValue
+            | Self::SetNumericValue
+            | Self::ShowTooltip
+            | Self::HideTooltip
+            | Self::CustomAction => false,
+        }
+    }
 }
 
 impl std::fmt::Display for SemanticsAction {

@@ -100,11 +100,12 @@ pub(crate) enum AgentError {
     /// The published semantics tree breaks AccessKit's contract.
     #[error("the published semantics tree is malformed")]
     Malformed,
-    /// The element's handler panicked while the owner invoked it. It may
-    /// have run in part; the panic continues on the owner thread. Only a
-    /// handler that runs when invoked reports this: a widget that defers the
-    /// work to a later frame (a `GestureDetector`) has answered `Ok` by then,
-    /// and a panic there is the frame's.
+    /// Application code run for the action panicked while the owner served it: a tap region's
+    /// callback that heard the activation, or the element's handler. Either may have run in
+    /// part, and after a region's panic the handler still ran (ADR-0424 §6); the first panic
+    /// continues on the owner thread. Only a handler that runs when invoked reports this: a
+    /// widget that defers the work to a later frame (a `GestureDetector`) has answered `Ok` by
+    /// then, and a panic there is the frame's.
     #[error("the handler of element {element} panicked")]
     HandlerPanicked {
         /// The element addressed.

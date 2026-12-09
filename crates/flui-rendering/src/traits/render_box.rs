@@ -484,7 +484,9 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        <Self as RenderBox>::paint_effects(self, size).transform
+        <Self as RenderBox>::paint_effects(self, size)
+            .transform
+            .map(|transform| *transform.matrix())
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local space
@@ -502,8 +504,8 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        if let Some(matrix) = <Self as RenderBox>::paint_effects(self, size).transform {
-            *transform *= matrix;
+        if let Some(effect) = <Self as RenderBox>::paint_effects(self, size).transform {
+            *transform *= *effect.matrix();
         }
         *transform *=
             flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);

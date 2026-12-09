@@ -290,6 +290,12 @@ pub mod interaction {
     pub use flui_interaction::haptics::HapticsHandle;
     pub use flui_interaction::ids::PointerId;
     pub use flui_interaction::pointer::PointerDispatch;
+    pub use flui_interaction::pointer::TapContactId;
+    pub use flui_interaction::pointer::TapOrigin;
+    pub use flui_interaction::pointer::TapPhase;
+    pub use flui_interaction::pointer::TapRegionEvent;
+    pub use flui_interaction::pointer::TapRegionGroup;
+    pub use flui_interaction::pointer::TapSide;
     pub use flui_interaction::text_input::ClipboardBackend;
     pub use flui_interaction::text_input::ClipboardCapability;
     pub use flui_interaction::text_input::ClipboardHandle;
@@ -370,6 +376,7 @@ pub mod rendering {
     pub use flui_rendering::delegates::SingleChildLayoutDelegate;
     pub use flui_rendering::parent_data::TableCellVerticalAlignment;
     pub use flui_rendering::protocol::BoxProtocol;
+    pub use flui_rendering::traits::{Motion, PaintTransform};
     pub use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
     /// The built-in render objects packages compose and the configuration types the widgets

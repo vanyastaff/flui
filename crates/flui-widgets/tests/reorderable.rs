@@ -924,6 +924,26 @@ fn lift_elevation(t: &mut Tester) -> f64 {
     elevation
 }
 
+/// The motions the transforms of a lifted row state halfway through the 150 ms lift and once
+/// it has settled (ADR-0425 §2), for `transform_motion`'s table.
+pub(crate) fn lift_motions() -> (
+    Vec<flui_rendering::traits::Motion>,
+    Vec<flui_rendering::traits::Motion>,
+) {
+    let shelf = Shelf::new(&["a", "b", "c", "d"]);
+    shelf.log.with_feedback.set(true);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    t.pump_for(Duration::from_millis(75));
+    let lifting = crate::transform_motion::stated_motions(&mut t);
+    t.settle();
+    let lifted = crate::transform_motion::stated_motions(&mut t);
+    mouse.release(&mut t);
+    t.settle();
+    t.finish();
+    (lifting, lifted)
+}
+
 /// Whether `value` lies strictly between `a` and `b`.
 fn strictly_between(value: f64, a: f64, b: f64) -> bool {
     value > a.min(b) && value < a.max(b)

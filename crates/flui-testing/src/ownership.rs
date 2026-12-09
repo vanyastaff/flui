@@ -15,8 +15,16 @@
 //! leaf rows mount a `SwipeActions` row in a vertical list, on a pager's page
 //! and alone. Their scroll views name every device, so a mouse contact
 //! exercises the same arena as a finger whatever the scroll behavior admits.
+//! A consuming `TapRegion` over a pager holds a contact pressed outside it
+//! (ADR-0424 §4): a still press is no tap for the detector under it, and the
+//! pager and a vertical drag still take their motions.
 
-use std::{any::Any, cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Axis, EdgeInsets, Offset};
@@ -40,8 +48,9 @@ use flui_view::{BoxedView, LifecycleContext, ViewState};
 use flui_widgets::{
     Alternative, ColoredBox, Column, GestureAlternatives, GestureCommand, GestureDetector,
     GestureRecognizerFactory, InteractiveViewer, Listener, MenuSpec, PageController, PageIntent,
-    PageView, RawGestureDetector, RecognizerContext, ScrollController, ScrollView,
-    SingleChildScrollView, SizedBox, SwipeAction, SwipeActions, SwipeAlternative, ZoomIntent,
+    PageView, Positioned, RawGestureDetector, RecognizerContext, ScrollController, ScrollView,
+    SingleChildScrollView, SizedBox, Stack, SwipeAction, SwipeActions, SwipeAlternative, TapRegion,
+    ZoomIntent,
 };
 
 use crate::{
@@ -161,6 +170,10 @@ const ROWS: &[(&str, Row)] = &[
     (
         "widget: vertical drag over a settling pager",
         vertical_drag_over_settling_pager_widget,
+    ),
+    (
+        "widget: consuming region / outside contact",
+        consuming_region_outside_widget,
     ),
 ];
 
@@ -932,13 +945,15 @@ const PAGE: f64 = 300.0;
 
 /// A horizontal pager of three pages built by `page`, mounted.
 fn pager(controller: &PageController, page: impl Fn() -> BoxedView) -> LaidOut {
+    lay_out(pager_view(controller, page), tight(PAGE, PAGE))
+}
+
+/// Three pages from `page` in a pager that takes every device.
+fn pager_view(controller: &PageController, page: impl Fn() -> BoxedView) -> PageView {
     let pages: Vec<BoxedView> = (0..3).map(|_| page()).collect();
-    lay_out(
-        PageView::new(pager_alternatives(), pages)
-            .controller(controller.clone())
-            .allowed_devices(PointerKindSet::all()),
-        tight(PAGE, PAGE),
-    )
+    PageView::new(pager_alternatives(), pages)
+        .controller(controller.clone())
+        .allowed_devices(PointerKindSet::all())
 }
 
 fn page_of(controller: &PageController) -> f64 {
@@ -982,6 +997,51 @@ fn pager_widget(device: PointerKind) {
     laid.replay(&press(device, SAMPLE));
     laid.pump_for(SAMPLE);
     assert_eq!(*starts.borrow(), ["tap"], "a still press on an idle pager");
+}
+
+/// A consuming region holds a contact whose down is outside it: the tap under a still press
+/// loses and the region hears the tap it consumed, while the pager and the vertical drag
+/// still take the moving contacts their rows give them, with no tap for the region.
+fn consuming_region_outside_widget(device: PointerKind) {
+    for (motion, owners, paged, consumed) in [
+        (None, &[][..], false, 1),
+        (Some(180.0), &[][..], true, 0),
+        (Some(100.0), &["vertical"][..], false, 0),
+    ] {
+        let starts = Starts::default();
+        let outside_taps = Rc::new(Cell::new(0_u32));
+        let controller = PageController::new();
+        let region = {
+            let outside_taps = Rc::clone(&outside_taps);
+            TapRegion::new(SizedBox::new(10.0, 10.0))
+                .consume_outside(true)
+                .on_tap_outside(move |_ctx, _event| outside_taps.set(outside_taps.get() + 1))
+        };
+        let mut laid = lay_out(
+            Stack::new((
+                pager_view(&controller, drag_pages(&starts)),
+                Positioned::new(region).left(0.0).top(0.0),
+            )),
+            tight(PAGE, PAGE),
+        );
+        if let Some(degrees) = motion {
+            laid.replay(&swipe(device, heading(degrees)));
+        } else {
+            laid.replay(&press(device, SAMPLE));
+            laid.pump_for(SAMPLE);
+        }
+        assert_eq!(*starts.borrow(), owners, "motion {motion:?}");
+        assert_eq!(
+            page_of(&controller) > 0.0,
+            paged,
+            "the pager moved, motion {motion:?}"
+        );
+        assert_eq!(
+            outside_taps.get(),
+            consumed,
+            "the region's outside taps, motion {motion:?}"
+        );
+    }
 }
 
 /// A viewer is a channel leaf: it keeps the contact its pager would take.

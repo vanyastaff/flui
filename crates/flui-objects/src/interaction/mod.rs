@@ -10,6 +10,7 @@ mod metadata;
 mod mouse_region;
 mod offstage;
 mod press_pass_through;
+mod tap_region;
 
 pub use absorb_pointer::*;
 pub use content_shape::*;
@@ -23,3 +24,4 @@ pub use metadata::*;
 pub use mouse_region::*;
 pub use offstage::*;
 pub use press_pass_through::*;
+pub use tap_region::{RenderTapRegion, RenderTapRegionScope};

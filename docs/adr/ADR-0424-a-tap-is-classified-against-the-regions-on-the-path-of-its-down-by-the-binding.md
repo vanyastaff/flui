@@ -672,7 +672,7 @@ name resolves to an action that is no activation and reaches no region.
 
 `flui_testing::a11y::invoke_semantics_action` stops resolving and invoking by hand. It decodes
 the request and hands it to the door of the presentation its caller holds, through
-`UiRuntime::dispatch_semantics_action_for_test` *(proposed, `flui-runtime`, behind
+`UiRuntime::dispatch_semantics_action_for_test` *(`flui-runtime`, behind
 `cfg(any(test, feature = "testing"))` as `presentation_closing_for_test` is)*, which answers
 the door's own `Result`. So a `Harness` or `LaidOut` case passes the door production passes,
 its two closing checks included. No case about a region's behaviour lands on `Harness` or

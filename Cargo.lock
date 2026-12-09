@@ -2296,6 +2296,7 @@ dependencies = [
  "flui-objects",
  "flui-painting",
  "flui-protocol",
+ "flui-rendering",
  "flui-sdk",
  "flui-testing",
  "flui-view",

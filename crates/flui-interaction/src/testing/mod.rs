@@ -11,7 +11,8 @@
 //! ([`flui_platform::capability::scripted`]), which this crate's `testing`
 //! feature turns on. [`InMemoryTextStore`] is a complete
 //! [`TextStore`](flui_platform::text::store::TextStore) over a `String`,
-//! beside the text-input policy it drives.
+//! beside the text-input policy it drives. [`ScriptedTapRegion`] answers for a tap region
+//! whose liveness, group and consume flag a test sets, and records what it hears.
 //!
 //! **Scripted gestures and replay live in `flui-testing`**, not here. This
 //! module used to carry a `GestureRecorder`/`GesturePlayer`/`GestureBuilder`
@@ -25,6 +26,7 @@
 mod clipboard;
 pub mod input;
 mod primary_selection;
+mod tap_region;
 mod text_store;
 
 pub use clipboard::{
@@ -33,4 +35,5 @@ pub use clipboard::{
 // Re-export input builders
 pub use input::ModifiersBuilder;
 pub use primary_selection::{PrimarySelectionRequest, ScriptedPrimarySelection};
+pub use tap_region::ScriptedTapRegion;
 pub use text_store::InMemoryTextStore;

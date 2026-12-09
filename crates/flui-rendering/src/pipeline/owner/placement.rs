@@ -113,6 +113,85 @@ impl PipelineOwner {
             .is_none_or(|order| order.iter().any(|entry| entry.slot == slot))
     }
 
+    /// Whether the last paint drew `a`'s branch before `b`'s at their nearest common
+    /// ancestor: that ancestor recorded the child towards `a` earlier in its paint order than
+    /// the child towards `b`, so whatever `b`'s branch drew lies over `a`'s.
+    ///
+    /// `false` when one of the two is an ancestor of the other (or the same node), when
+    /// either is not in the tree, when they share no ancestor, and when that ancestor's last
+    /// paint left out either branch. A parent that recorded no order painted its children
+    /// first to last. Reads only the last frame's records; the gesture binding reads it for
+    /// whether a tap region scope hides a region (ADR-0424 §3). O(the two depths plus the
+    /// ancestor's child count), allocating nothing.
+    #[must_use]
+    pub fn painted_before(&self, a: RenderId, b: RenderId) -> bool {
+        let depth = |id: RenderId| {
+            let mut depth = 0_usize;
+            let mut at = id;
+            while let Some(parent) = self.render_tree.parent(at) {
+                depth += 1;
+                at = parent;
+            }
+            depth
+        };
+        if self.render_tree.get(a).is_none() || self.render_tree.get(b).is_none() {
+            return false;
+        }
+        let (mut a_at, mut b_at) = (a, b);
+        let (mut a_depth, mut b_depth) = (depth(a), depth(b));
+        // The child of the common ancestor on each branch, once a walk has stepped up.
+        let (mut a_branch, mut b_branch) = (None, None);
+        while a_depth > b_depth {
+            let Some(parent) = self.render_tree.parent(a_at) else {
+                return false;
+            };
+            a_branch = Some(a_at);
+            a_at = parent;
+            a_depth -= 1;
+        }
+        while b_depth > a_depth {
+            let Some(parent) = self.render_tree.parent(b_at) else {
+                return false;
+            };
+            b_branch = Some(b_at);
+            b_at = parent;
+            b_depth -= 1;
+        }
+        while a_at != b_at {
+            let (Some(a_parent), Some(b_parent)) =
+                (self.render_tree.parent(a_at), self.render_tree.parent(b_at))
+            else {
+                return false;
+            };
+            a_branch = Some(a_at);
+            b_branch = Some(b_at);
+            a_at = a_parent;
+            b_at = b_parent;
+        }
+        let (Some(a_branch), Some(b_branch)) = (a_branch, b_branch) else {
+            // One of the two is the other's ancestor.
+            return false;
+        };
+        let Some(ancestor) = self.render_tree.get(a_at) else {
+            return false;
+        };
+        let children = ancestor.children();
+        let slot_of = |child: RenderId| children.iter().position(|&id| id == child);
+        let (Some(a_slot), Some(b_slot)) = (slot_of(a_branch), slot_of(b_branch)) else {
+            return false;
+        };
+        match self.last_child_paint_orders.get(&a_at) {
+            None => a_slot < b_slot,
+            Some(order) => {
+                let painted_at = |slot: usize| order.iter().position(|entry| entry.slot == slot);
+                match (painted_at(a_slot), painted_at(b_slot)) {
+                    (Some(a_order), Some(b_order)) => a_order < b_order,
+                    _ => false,
+                }
+            }
+        }
+    }
+
     /// The placement of `child` (`child_id`), which `parent` (`parent_id`) draws in `slot`,
     /// from `parent`'s own `placement`: the parent's clip for the slot mapped through the
     /// parent's transform (an unmappable clip hides the child rather than lifting the
