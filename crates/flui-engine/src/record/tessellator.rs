@@ -15,6 +15,7 @@ use lyon::{
 };
 use thiserror::Error;
 
+use crate::record::state_stack::{Fitted, NotSnapped};
 use crate::record::vertex::Vertex;
 
 /// Finalize a contour without turning its closed on-dash seam into two caps.
@@ -139,6 +140,38 @@ fn clean_and_normalize_rrect(rrect: &RRect) -> RRect {
         clean(corners[3]),
     )
     .normalized()
+}
+
+/// Whether every corner of `rrect` is square.
+fn is_plain_rect(rrect: &RRect) -> bool {
+    [
+        rrect.top_left,
+        rrect.top_right,
+        rrect.bottom_right,
+        rrect.bottom_left,
+    ]
+    .iter()
+    .all(|radius| radius.x == 0.0 || radius.y == 0.0)
+}
+
+/// The closed contour of `rect`, clockwise from the top left.
+fn rect_contour(rect: Rect<f64>) -> [lyon::path::PathEvent; 5] {
+    use lyon::path::PathEvent;
+    let p0 = lyon::geom::point(rect.left() as f32, rect.top() as f32);
+    let p1 = lyon::geom::point(rect.right() as f32, rect.top() as f32);
+    let p2 = lyon::geom::point(rect.right() as f32, rect.bottom() as f32);
+    let p3 = lyon::geom::point(rect.left() as f32, rect.bottom() as f32);
+    [
+        PathEvent::Begin { at: p0 },
+        PathEvent::Line { from: p0, to: p1 },
+        PathEvent::Line { from: p1, to: p2 },
+        PathEvent::Line { from: p2, to: p3 },
+        PathEvent::End {
+            last: p3,
+            first: p0,
+            close: true,
+        },
+    ]
 }
 
 /// Conservative `O(1)` check that `inner` lies strictly inside `outer` (`inner ⊆ outer`),
@@ -625,6 +658,11 @@ impl Tessellator {
 
     /// Tessellate a double rounded rectangle (ring/border with inner cutout).
     ///
+    /// `placed` is the two shapes' bounds through the grid (ADR-0425 §4): fitted, each shape
+    /// is tessellated on its fitted rectangle with its recorded radii, so the ring's outer edge
+    /// lands where a fill beside it ends and its inner edge where a box inset by the ring's
+    /// width starts; not snapped, the shapes keep their recorded rectangles.
+    ///
     /// Uses the zero-allocation two-contour `EvenOdd` path when `inner` lies
     /// completely inside `outer`, and falls back to exact boolean subtraction
     /// (`PathOp::Difference`) when `inner` protrudes past `outer`'s edges or corner arcs.
@@ -632,16 +670,42 @@ impl Tessellator {
         &mut self,
         outer: &RRect,
         inner: &RRect,
+        placed: std::result::Result<(Fitted, Fitted), NotSnapped>,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
-        let outer = clean_and_normalize_rrect(outer);
+        let (outer, inner) = match placed {
+            Ok((fitted_outer, fitted_inner)) => (
+                RRect {
+                    rect: fitted_outer.local(),
+                    ..*outer
+                },
+                RRect {
+                    rect: fitted_inner.local(),
+                    ..*inner
+                },
+            ),
+            Err(_between_pixels) => (*outer, *inner),
+        };
+        let outer = clean_and_normalize_rrect(&outer);
         if !(outer.width() > 0.0 && outer.height() > 0.0) {
             self.geometry.vertices.clear();
             self.geometry.indices.clear();
             return Ok((&self.geometry.vertices, &self.geometry.indices));
         }
+        let inner = clean_and_normalize_rrect(&inner);
+        if is_plain_rect(&outer)
+            && is_plain_rect(&inner)
+            && inner.width() > 0.0
+            && inner.height() > 0.0
+            && rrect_strictly_nests(&outer, &inner)
+        {
+            // Two rectangle contours, the ring a stroke of a rectangle fits to: no path built.
+            let events = rect_contour(outer.rect)
+                .into_iter()
+                .chain(rect_contour(inner.rect));
+            return self.tessellate_fill_events(events, paint, FillRule::EvenOdd);
+        }
         let outer_path = flui_painting::paint::Path::from_rrect(outer);
-        let inner = clean_and_normalize_rrect(inner);
         if !(inner.width() > 0.0 && inner.height() > 0.0) {
             return self.tessellate_flui_path_fill(&outer_path, paint);
         }
@@ -695,28 +759,17 @@ impl Tessellator {
     }
 
     /// Tessellate a stroked rectangle without allocating an intermediate `lyon::Path`.
+    ///
+    /// The stroke is drawn between pixels: `route` is why its ink did not go through the grid
+    /// as a ring (ADR-0425 §4), the shape of a join or a dash among the reasons.
     pub(crate) fn tessellate_rect_stroke(
         &mut self,
         rect: Rect<f64>,
         paint: &Paint,
+        route: NotSnapped,
     ) -> Result<(&[Vertex], &[u32])> {
-        use lyon::path::PathEvent;
-
-        let p0 = lyon::geom::point(rect.left() as f32, rect.top() as f32);
-        let p1 = lyon::geom::point(rect.right() as f32, rect.top() as f32);
-        let p2 = lyon::geom::point(rect.right() as f32, rect.bottom() as f32);
-        let p3 = lyon::geom::point(rect.left() as f32, rect.bottom() as f32);
-        let events = [
-            PathEvent::Begin { at: p0 },
-            PathEvent::Line { from: p0, to: p1 },
-            PathEvent::Line { from: p1, to: p2 },
-            PathEvent::Line { from: p2, to: p3 },
-            PathEvent::End {
-                last: p3,
-                first: p0,
-                close: true,
-            },
-        ];
+        let _ = route;
+        let events = rect_contour(rect);
         if let Some(ref dash) = paint.dash_pattern {
             return self.tessellate_dashed_stroke_events(|| events.into_iter(), paint, dash);
         }
@@ -1268,7 +1321,12 @@ mod tests {
         let outer = RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 100.0, 100.0), 40.0);
         let inner = RRect::from_rect_circular(Rect::from_xywh(10.0, 10.0, 80.0, 80.0), 30.0);
         let (verts, indices) = tessellator
-            .tessellate_drrect(&outer, &inner, &Paint::fill(Color::WHITE))
+            .tessellate_drrect(
+                &outer,
+                &inner,
+                Err(NotSnapped::Grid),
+                &Paint::fill(Color::WHITE),
+            )
             .expect("tessellate drrect");
         assert_ne!(indices, &[] as &[u32]);
 
@@ -1324,7 +1382,12 @@ mod tests {
         let outer = RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 1000.0, 1000.0), 400.0);
         let inner = RRect::from_rect_circular(Rect::from_xywh(105.0, 105.0, 200.0, 200.0), 0.0);
         let (verts, indices) = tessellator
-            .tessellate_drrect(&outer, &inner, &Paint::fill(Color::WHITE))
+            .tessellate_drrect(
+                &outer,
+                &inner,
+                Err(NotSnapped::Grid),
+                &Paint::fill(Color::WHITE),
+            )
             .expect("tessellate non-nested drrect");
         assert_ne!(indices, &[] as &[u32]);
         // `(110, 110)` is outside `outer`'s r=400 corner (`hypot(290, 290) = 410.1 > 400`)
@@ -1350,7 +1413,11 @@ mod tests {
             0.0,
         ));
         let (verts, indices) = tessellator
-            .tessellate_rect_stroke(Rect::from_xywh(0.0, 0.0, 40.0, 40.0), &paint)
+            .tessellate_rect_stroke(
+                Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
+                &paint,
+                NotSnapped::Grid,
+            )
             .expect("short dash interval must not fail stroke tessellation");
         assert!(!verts.is_empty() && !indices.is_empty());
     }
@@ -1385,7 +1452,11 @@ mod tests {
             0.0,
         ));
         let (verts, indices) = tessellator
-            .tessellate_rect_stroke(Rect::from_xywh(10.0, 10.0, 40.0, 40.0), &paint)
+            .tessellate_rect_stroke(
+                Rect::from_xywh(10.0, 10.0, 40.0, 40.0),
+                &paint,
+                NotSnapped::Grid,
+            )
             .expect("sub-ULP seam dash");
         assert_ne!(indices, &[] as &[u32]);
         assert!(

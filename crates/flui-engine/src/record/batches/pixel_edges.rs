@@ -338,3 +338,51 @@ fn a_moving_translation_keeps_every_device_size() {
         );
     }
 }
+
+/// A ring's inner edge and the edge of a box inset by the ring's width are one boundary on
+/// every side at ratios 1.25, 1.5 and 1.75 and three fractional origins, and every side of a
+/// ring with a width covers at least one device pixel, a side thinner than a pixel included
+/// (ADR-0425 §4).
+#[test]
+fn a_ring_and_an_inset_box_share_their_edge() {
+    let outer = Rect::from_ltrb(0.4, 1.1, 9.35, 7.2);
+    for width in [1.0, 0.3, 1.7] {
+        let inner = Rect::from_ltrb(
+            outer.left() + width,
+            outer.top() + width,
+            outer.right() - width,
+            outer.bottom() - width,
+        );
+        for ratio in [1.25, 1.5, 1.75] {
+            for origin in [0.3, 0.5, 0.75] {
+                let at = format!("width {width}, ratio {ratio}, origin {origin}");
+                let state = placed(ratio, origin);
+                let (ring_outer, ring_inner) = state
+                    .fit_ring(outer, inner)
+                    .expect("a ring on the grid fits");
+                let (fill, inset) = (
+                    state.fit_edges(outer).expect("the box under the ring fits"),
+                    state.fit_edges(inner).expect("the inset box fits"),
+                );
+                assert_eq!(ring_outer.device(), fill.device(), "{at}: the outer edge");
+                let (ring, inset) = (ring_inner.device(), inset.device());
+                let sides = [
+                    (ring.left() - ring_outer.device().left(), inset.left()),
+                    (ring.top() - ring_outer.device().top(), inset.top()),
+                    (ring_outer.device().right() - ring.right(), inset.right()),
+                    (ring_outer.device().bottom() - ring.bottom(), inset.bottom()),
+                ];
+                for (side, ((band, inset_edge), ring_edge)) in sides
+                    .into_iter()
+                    .zip([ring.left(), ring.top(), ring.right(), ring.bottom()])
+                    .enumerate()
+                {
+                    assert!(band >= 1.0, "{at}: side {side} covers {band} device pixels");
+                    if width * ratio >= 1.0 {
+                        assert_eq!(ring_edge, inset_edge, "{at}: side {side} leaves a strip");
+                    }
+                }
+            }
+        }
+    }
+}

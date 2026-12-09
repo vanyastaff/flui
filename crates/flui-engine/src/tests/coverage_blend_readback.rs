@@ -430,6 +430,8 @@ fn portable_intrinsic_gradient_clear_ignores_source_alpha(
 ) {
     let render = |family, rounded, clipped, mode, color| {
         let mut canvas = Canvas::new();
+        // The fringe reads a gradient's partial edge coverage, off the grid (ADR-0425 §3).
+        off_the_grid(&mut canvas);
         let full = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
         canvas.draw_rect(full, &Paint::fill(Color::WHITE).with_anti_alias(false));
         if clipped {
@@ -610,6 +612,9 @@ fn cropped_gradient_clear_runs_preserve_barrier_and_order(
     renderer: &HeadlessRenderer,
 ) {
     let mut canvas = Canvas::new();
+    // Each Clear covers pixel 2 by half, a partial edge coverage read off the grid
+    // (ADR-0425 §3).
+    off_the_grid(&mut canvas);
     canvas.draw_rect(
         Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
         &Paint::fill(Color::RED).with_anti_alias(false),

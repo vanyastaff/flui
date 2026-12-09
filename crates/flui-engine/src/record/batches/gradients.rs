@@ -685,6 +685,19 @@ impl DrawBatcher {
             return Self::shades_with_gradient_pipeline(paint);
         }
 
+        // A box's coverage goes through the grid (ADR-0425 §4). A gradient's points and an
+        // image shader's matrix are local coordinates that each carrier computes against the
+        // box it is handed, so stops and texels stay where they were recorded while the box
+        // takes its fitted edges. A fragment program's `uv` spans its box, so that box keeps
+        // its recorded edges; a mesh has no edge parallel to an axis.
+        let recorded = bounds;
+        let bounds = match geometry {
+            ShaderGeometry::RoundedBox(_) => state
+                .fit_edges(bounds)
+                .map_or(bounds, |fitted| fitted.local()),
+            ShaderGeometry::Mesh { .. } => bounds,
+        };
+
         if let Shader::Image(img_shader) = shader {
             if img_shader.image.is_none() {
                 return false;
@@ -704,7 +717,7 @@ impl DrawBatcher {
                 segment,
                 draw_order,
                 state,
-                bounds,
+                recorded,
                 paint,
                 geometry,
                 crate::record::command_ir::ShaderFillPayload::Fragment(frag_shader.clone()),
