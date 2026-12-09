@@ -259,19 +259,7 @@ pub type SliverChildLayoutCallback<'a> =
 /// `pipeline::owner::subtree_arena` and `storage::node_slab`; these examples exercise the public
 /// callback boundary.
 ///
-/// ```compile_fail
-/// use flui_foundation::RenderId;
-/// use flui_rendering::constraints::BoxConstraints;
-/// use flui_rendering::protocol::BoxChildLayoutCallback;
-/// use flui_foundation::geometry::Size;
-///
-/// fn callback(_id: RenderId, _constraints: BoxConstraints) -> flui_rendering::RenderResult<Size> {
-///     Ok(Size::ZERO)
-/// }
-///
-/// let cb: BoxChildLayoutCallback<'_> = &callback;
-/// std::thread::spawn(move || { let _ = cb(RenderId::new(1), BoxConstraints::tight(Size::ZERO)); });
-/// ```
+/// `tests/compile_fail/box_child_layout_callback_stays_on_its_thread.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// Invoking the same closure on the owner thread is allowed:
 ///

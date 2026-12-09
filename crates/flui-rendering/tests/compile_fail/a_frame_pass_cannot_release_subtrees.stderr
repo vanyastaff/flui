@@ -1,0 +1,7 @@
+error[E0596]: cannot borrow data in dereference of `FramePass<'_, PaintPhase>` as mutable
+ --> tests/compile_fail/a_frame_pass_cannot_release_subtrees.rs:9:9
+  |
+9 |         paint.release_detached_render_subtrees_for_finalization(token);
+  |         ^^^^^ cannot borrow as mutable
+  |
+  = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `FramePass<'_, PaintPhase>`

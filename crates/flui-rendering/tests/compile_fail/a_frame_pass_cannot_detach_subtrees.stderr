@@ -1,0 +1,7 @@
+error[E0596]: cannot borrow data in dereference of `FramePass<'_, flui_rendering::pipeline::Layout>` as mutable
+ --> tests/compile_fail/a_frame_pass_cannot_detach_subtrees.rs:7:9
+  |
+7 |         layout.detach_render_subtrees(&[RenderId::new(1)]);
+  |         ^^^^^^ cannot borrow as mutable
+  |
+  = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `FramePass<'_, flui_rendering::pipeline::Layout>`
