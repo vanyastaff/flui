@@ -52,9 +52,11 @@ impl ToolbarPlacement {
     /// coordinates: centred between the selection's two ends, on the top of
     /// its first line when the toolbar is [above](ToolbarSide::Above) it,
     /// under its last line's handle when [below](ToolbarSide::Below). The
-    /// point lies outside the toolbar's box, by the gap FLUI leaves, and its
-    /// x may lie outside it too where the toolbar was moved to stay inside
-    /// the window.
+    /// point lies outside the toolbar's box, by the gap FLUI leaves, while
+    /// the toolbar has room on its side; its x may lie outside the box where
+    /// the toolbar was moved to stay inside the window, and the point may lie
+    /// inside the box where the toolbar has room on neither side and covers
+    /// the selection.
     #[must_use]
     pub fn anchor(&self) -> Offset<f64> {
         self.anchor
@@ -62,13 +64,19 @@ impl ToolbarPlacement {
 }
 
 /// The placement of one shown toolbar, as FLUI last laid it out. A look
-/// reads it at paint (a painter's [`repaint`](flui_rendering::CustomPainter::repaint)
-/// listens to it) and draws nothing that depends on it while it is `None`,
-/// before the first layout.
+/// reads it at paint and draws nothing that depends on it while it is
+/// `None`, before the first layout.
 ///
-/// The toolbar keeps one watch for as long as it shows; a layout that moves
-/// the toolbar or flips its side notifies. A dry layout of the toolbar
-/// places it as a layout would and writes that placement too.
+/// The toolbar keeps one watch for as long as it shows. Its layout writes the
+/// watch before the frame paints, so a painter of the toolbar's own reads
+/// each placement in the frame that made it. A layout that moves the toolbar
+/// against the selection also notifies, for a painter behind a repaint
+/// boundary of the look's, whose [`repaint`](flui_rendering::CustomPainter::repaint)
+/// listens to the watch: the pipeline applies that mark, raised during
+/// layout, in the next frame (`docs/gaps.md`, "A paint mark raised during
+/// layout waits for the next frame").
+/// A dry baseline query of the toolbar places it under the query's
+/// constraints and writes that placement too.
 #[derive(Clone, Default)]
 pub struct ToolbarPlacementWatch {
     inner: Rc<WatchInner>,

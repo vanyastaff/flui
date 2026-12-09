@@ -778,10 +778,12 @@ const MARK_UNDER: Color = Color::rgb(0, 0, 250);
 /// A look that draws the plain toolbar and a 4 px mark centred where FLUI
 /// says the selection is, in [`MARK_OVER`] from a toolbar over it and
 /// [`MARK_UNDER`] from one under it. Its painter never asks to repaint on a
-/// rebuild and stands behind a repaint boundary, so a mark that follows a
-/// move is one the placement's notice repainted.
+/// rebuild. A `cached` one stands behind a repaint boundary of its own, so a
+/// mark that follows a move is one the placement's notice repainted.
 #[derive(Debug, Clone, Copy)]
-struct PointingMenu;
+struct PointingMenu {
+    cached: bool,
+}
 
 impl SelectionMenu for PointingMenu {
     fn toolbar(
@@ -790,13 +792,14 @@ impl SelectionMenu for PointingMenu {
         placement: &ToolbarPlacementWatch,
         ctx: &dyn BuildContext,
     ) -> BoxedView {
-        RepaintBoundary::new()
-            .child(
-                CustomPaint::new()
-                    .foreground_painter(PointAt(placement.clone()))
-                    .child(PlainSelectionMenu.toolbar(items, placement, ctx)),
-            )
-            .boxed()
+        let pointing = CustomPaint::new()
+            .foreground_painter(PointAt(placement.clone()))
+            .child(PlainSelectionMenu.toolbar(items, placement, ctx));
+        if self.cached {
+            RepaintBoundary::new().child(pointing).boxed()
+        } else {
+            pointing.boxed()
+        }
     }
 
     fn popup(&self) -> Rc<dyn SelectionPopup> {
@@ -854,6 +857,32 @@ impl Scene {
         (*stands, LogicalPoint::new(rect.center().x, rect.center().y))
     }
 
+    /// Whether the mark stands [`TOOLBAR_GAP`] off the edge of the toolbar's
+    /// strip on the side it names, both as the frame drew them: the placement
+    /// drawn is the one the toolbar was drawn at.
+    fn assert_mark_beside_toolbar(&mut self, what: &str) {
+        let strip = self
+            .t
+            .frame()
+            .draw_commands(&find::role(WireRole::Toolbar))
+            .expect("the toolbar shows")
+            .rects()
+            .first()
+            .map(|(rect, _)| *rect)
+            .expect("the plain toolbar draws its strip first");
+        let bar = LogicalRect::new(strip.left(), strip.top(), strip.width(), strip.height());
+        let (side, at) = self.mark();
+        let off = match side {
+            Stands::Over => at.y - (bar.y + bar.height),
+            Stands::Under => bar.y - at.y,
+        };
+        assert!(
+            (off - TOOLBAR_GAP).abs() < 0.5,
+            "{what}: the mark stands {TOOLBAR_GAP} {side:?} the toolbar: {at:?}, \
+             toolbar {bar:?}"
+        );
+    }
+
     /// Whether the mark is from the side `stands` at the middle of the
     /// selection `middle` along the line: on the line's top from over it,
     /// under the end's handle from under it.
@@ -908,7 +937,7 @@ pub(crate) fn the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe
         // centred toolbar meets no edge.
         let mut scene = Scene::framed_in(
             |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
-            Some(|controls| controls.menu(PointingMenu)),
+            Some(|controls| controls.menu(PointingMenu { cached: false })),
             |page| Padding::only(300.0, 0.0, 0.0, 0.0).child(page).boxed(),
             TestWindow::new(WindowSpec::new(800, 300).safe_area(safe_area)),
         );
@@ -940,49 +969,71 @@ pub(crate) fn the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe
 
 /// A toolbar a scroll pushed under the selection stays there while a
 /// scroll back leaves room over the line only just, and goes back over the
-/// line once the room there has some to spare, and the look's mark follows
-/// each move by the placement's notice alone.
+/// line once the room there has some to spare. A look's mark painted with the
+/// toolbar stands beside it in every frame; one behind a repaint boundary
+/// follows each move by the placement's notice alone.
 ///
 /// Red-check: place the toolbar afresh on each rebuild (it goes back over
 /// the line at the first scroll back).
 pub(crate) fn the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare() {
-    let scroll = ScrollController::new();
-    let page = scroll.clone();
-    let mut scene = Scene::framed(
-        |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
-        Some(|controls| controls.menu(PointingMenu)),
-        move |content| {
-            SingleChildScrollView::new()
-                .controller(page)
-                .child(Column::new((
-                    SizedBox::new(400.0, 100.0),
-                    content,
-                    SizedBox::new(400.0, 600.0),
-                )))
-                .boxed()
-        },
-    );
-    let at = scene.along(width_of("alpha be"));
-    scene.long_press(at);
-    scene.assert_toolbar_stands(Stands::Over, "shown");
-    let middle = f64::midpoint(start_of("alpha "), width_of("alpha beta"));
-    scene.assert_marked(Stands::Over, middle, "shown");
-    let height = scene.t.rect(&find::role(WireRole::Toolbar)).height;
-    // The scroll at which the room over the line, inside the margin, is
-    // the toolbar's height.
-    let fits = scene.editable().y - 2.0 * TOOLBAR_GAP - height;
-    for (offset, stands, what) in [
-        (fits + 20.0, Stands::Under, "no room over the line"),
-        (fits - 4.0, Stands::Under, "4 to spare over the line"),
-        (fits - 20.0, Stands::Over, "20 to spare over the line"),
-    ] {
-        scroll.jump_to(offset).expect("no build is running");
-        scene.settle();
-        assert_eq!(scene.toolbar(), strings(&EDITING), "{what}");
-        scene.assert_toolbar_stands(stands, what);
-        scene.assert_marked(stands, middle, what);
+    type Controls = fn(DefaultSelectionControls) -> DefaultSelectionControls;
+    let looks: [(&str, Controls); 2] = [
+        ("painted with the toolbar", |controls| {
+            controls.menu(PointingMenu { cached: false })
+        }),
+        ("behind a repaint boundary", |controls| {
+            controls.menu(PointingMenu { cached: true })
+        }),
+    ];
+    for (look, controls) in looks {
+        let scroll = ScrollController::new();
+        let page = scroll.clone();
+        let mut scene = Scene::framed(
+            |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
+            Some(controls),
+            move |content| {
+                SingleChildScrollView::new()
+                    .controller(page)
+                    .child(Column::new((
+                        SizedBox::new(400.0, 100.0),
+                        content,
+                        SizedBox::new(400.0, 600.0),
+                    )))
+                    .boxed()
+            },
+        );
+        let at = scene.along(width_of("alpha be"));
+        scene.long_press(at);
+        scene.assert_toolbar_stands(Stands::Over, "shown");
+        let middle = f64::midpoint(start_of("alpha "), width_of("alpha beta"));
+        scene.assert_marked(Stands::Over, middle, "shown");
+        let height = scene.t.rect(&find::role(WireRole::Toolbar)).height;
+        // The scroll at which the room over the line, inside the margin, is
+        // the toolbar's height.
+        let fits = scene.editable().y - 2.0 * TOOLBAR_GAP - height;
+        for (offset, stands, what) in [
+            (fits + 20.0, Stands::Under, "no room over the line"),
+            (fits - 4.0, Stands::Under, "4 to spare over the line"),
+            (fits - 20.0, Stands::Over, "20 to spare over the line"),
+        ] {
+            let what = format!("{look}, {what}");
+            scroll.jump_to(offset).expect("no build is running");
+            if look == "painted with the toolbar" {
+                // A painter of the toolbar's own draws each placement in the
+                // frame that made it.
+                for frame in 0..4 {
+                    scene.t.pump_for(Duration::from_millis(16));
+                    scene.assert_mark_beside_toolbar(&format!("{what}, frame {frame}"));
+                }
+            } else {
+                scene.settle();
+            }
+            assert_eq!(scene.toolbar(), strings(&EDITING), "{what}");
+            scene.assert_toolbar_stands(stands, &what);
+            scene.assert_marked(stands, middle, &what);
+        }
+        scene.t.finish();
     }
-    scene.t.finish();
 }
 
 // ============================================================================

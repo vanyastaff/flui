@@ -835,6 +835,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A `RenderWrap` with `max_runs` and an indicator keeps the room it holds for the indicator, with its key, from its last measured layout (`crates/flui-objects/src/layout/wrap.rs`), and its dry layout and dry baseline read it. `flui-rendering` clears a node's layout cache only when the node is marked (`crates/flui-rendering/src/pipeline/scheduler.rs`), so a dry answer cached after the mark and before the layout, or under the constraints of an earlier layout whose room a later layout under other constraints replaced, is served with the room it was computed from.
 - The entry closes when a node's layout can drop the cached answers that read what the layout writes, with a row in `flui-objects` that asks a wrap's dry layout before its layout and after it.
 
+### A paint mark raised during layout waits for the next frame
+
+> **Environments:** all · **Who it hurts:** A selection menu look that draws toward the selection from behind a repaint boundary of its own: when a layout moves its toolbar against the selection and nothing else repaints that boundary, the look draws the old placement for one frame · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A `CustomPainter::repaint` listenable marks its node through the owner's local dirty inbox (`crates/flui-rendering/src/pipeline/local_invalidation.rs`), which `PipelineOwner::run_frame` drains before layout (`crates/flui-rendering/src/pipeline/owner/construction.rs`). A mark raised during the frame's last layout pass, as the selection toolbar's `ToolbarPlacementWatch` raises one (`crates/flui-widgets/src/text/selection_menu/placement.rs`), is applied by the next frame; a painter of the toolbar's own, with no boundary between, is repainted with the toolbar in the frame that placed it (`the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare`).
+- The entry closes when the pipeline applies paint marks raised during layout before it paints, with a row that flips a cached look's toolbar in a frame where nothing else repaints it and reads the mark that frame.
+
 ### A dry baseline query of an anchored placement writes the side it remembers
 
 > **Environments:** all · **Who it hurts:** Apps that put an `AnchoredLayout` under a parent that asks its dry baseline: the popup's next layout can start from a side chosen for the query's size rather than the side it is on · **Parity:** [Quality bar](platform-parity.md#quality-bar)

@@ -24,7 +24,7 @@ use crate::localization::Directionality;
 use crate::overlay::OverlayHandle;
 use crate::text::selection_area::handles::LinkFollower;
 use crate::{
-    AnchoredLayout, AnchoredPlacement, CustomSingleChildLayout, NoFit, PlacementArea,
+    AnchoredLayout, AnchoredPlacement, CustomSingleChildLayout, NoFit, Placed, PlacementArea,
     PlacementMemory, PlacementSide, Positioned, SizedBox,
 };
 
@@ -208,8 +208,6 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
                 view.direction,
                 self.placement.clone(),
             ),
-            anchor: view.anchor,
-            memory: self.placement.clone(),
             watch: self.watch.clone(),
         };
         CustomSingleChildLayout::new(layout).child(view.look.toolbar(&view.items, &self.watch, ctx))
@@ -217,13 +215,11 @@ impl ViewState<PlacedToolbar> for PlacedToolbarState {
 }
 
 /// The toolbar's [`AnchoredLayout`], which also tells the look where it
-/// placed the toolbar: the side `memory` holds once the toolbar is placed,
-/// and `anchor`'s point on that side in the toolbar's own coordinates.
+/// placed the toolbar: the side it chose, and its anchor's point on that
+/// side in the toolbar's own coordinates.
 #[derive(Debug, Clone)]
 struct WatchedLayout {
     placed: AnchoredLayout,
-    anchor: Rect,
-    memory: PlacementMemory,
     watch: ToolbarPlacementWatch,
 }
 
@@ -237,15 +233,16 @@ impl SingleChildLayoutDelegate for WatchedLayout {
     }
 
     fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
-        let offset = self.placed.position_for_child(size, child_size);
-        // The toolbar's placement lists only these two sides.
-        let (side, y) = match self.memory.side() {
-            Some(PlacementSide::Below) => (ToolbarSide::Below, self.anchor.bottom()),
-            _ => (ToolbarSide::Above, self.anchor.top()),
+        let Placed { offset, side, .. } = self.placed.place_child(size, child_size);
+        let anchor = self.placed.anchor();
+        let (side, y) = match side {
+            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom()),
+            // `toolbar_placement` lists only the sides above and below.
+            _ => (ToolbarSide::Above, anchor.top()),
         };
         self.watch.set(
             side,
-            Offset::new(self.anchor.center().x - offset.dx, y - offset.dy),
+            Offset::new(anchor.center().x - offset.dx, y - offset.dy),
         );
         offset
     }
