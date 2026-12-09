@@ -154,7 +154,10 @@ impl PresentationState {
             capabilities.close.notify.clone(),
         );
         let url_owner = flui_view::__runtime::UrlOwnerSlot::new();
-        let widgets = WidgetsBinding::with_focus_manager(Rc::clone(&focus));
+        let widgets = WidgetsBinding::with_focus_manager(
+            Rc::clone(&focus),
+            Rc::clone(gestures.tap_regions()),
+        );
         // A window nobody reads through collects no semantics: the pipeline
         // starts with them off, and `reconcile_semantics_enablement` turns
         // both on together.
@@ -459,7 +462,10 @@ impl PresentationState {
 
         let textures = flui_layer::TextureRegistry::new(Arc::new(|| {}));
         let url_owner = flui_view::__runtime::UrlOwnerSlot::new();
-        let widgets = WidgetsBinding::with_focus_manager(Rc::clone(&focus));
+        let widgets = WidgetsBinding::with_focus_manager(
+            Rc::clone(&focus),
+            Rc::clone(gestures.tap_regions()),
+        );
         // A window nobody reads through collects no semantics: the pipeline
         // starts with them off, and `reconcile_semantics_enablement` turns
         // both on together.
