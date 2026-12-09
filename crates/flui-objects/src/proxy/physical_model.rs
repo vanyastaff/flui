@@ -54,7 +54,7 @@ use flui_rendering::{
 };
 
 use super::clip::ClipSourceToken;
-use crate::paint_value::{PaintMarks, SubscribedPaintValue};
+use crate::paint_value::PaintSubscriptions;
 
 // =============================================================================
 // PhysicalClipShape — shape-level operations (RRect, Path)
@@ -307,22 +307,32 @@ pub struct RenderPhysicalClip<C: PhysicalClipSource> {
     clip_source: C,
     /// Shadow elevation; read through `Self::shadow_elevation`, so a live value
     /// that is negative or not finite paints as `0.0`, no shadow.
-    elevation: SubscribedPaintValue<f64>,
+    elevation: PaintValue<f64>,
     /// The fill color painted behind (or, under `AntiAliasWithSaveLayer`,
     /// inside) the clip.
-    color: SubscribedPaintValue<Color>,
+    color: PaintValue<Color>,
     /// The drop-shadow color, used only when the elevation is not zero.
-    shadow_color: SubscribedPaintValue<Color>,
+    shadow_color: PaintValue<Color>,
     /// Self-dirty handle, held between [`RenderBox::attach`] and
     /// [`RenderBox::detach`], and the one relay through which every live
     /// value's cell marks this node needing paint (ADR-0013).
-    paint_marks: PaintMarks,
+    subscriptions: PaintSubscriptions<{ LiveSlot::COUNT }>,
     /// The clip behavior. Defaults to `Clip::None` — see module doc.
     clip_behavior: Clip,
     /// Whether a child is attached (tracked for hit testing, mirroring
     /// `RenderClip<S>`'s own `has_child` field — there is no
     /// `child_count()` on `BoxHitTestContext`).
     has_child: bool,
+}
+
+/// The subscription slot of each painted value of a physical model.
+struct LiveSlot;
+
+impl LiveSlot {
+    const COLOR: usize = 0;
+    const SHADOW_COLOR: usize = 1;
+    const ELEVATION: usize = 2;
+    const COUNT: usize = 3;
 }
 
 /// `BoxShape` + `BorderRadius` variant.
@@ -364,10 +374,10 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     fn with_clip_source(clip_source: C, color: PaintValue<Color>) -> Self {
         Self {
             clip_source,
-            elevation: SubscribedPaintValue::new(PaintValue::Fixed(0.0)),
-            color: SubscribedPaintValue::new(color),
-            shadow_color: SubscribedPaintValue::new(PaintValue::Fixed(Color::BLACK)),
-            paint_marks: PaintMarks::default(),
+            elevation: PaintValue::Fixed(0.0),
+            color,
+            shadow_color: PaintValue::Fixed(Color::BLACK),
+            subscriptions: PaintSubscriptions::default(),
             clip_behavior: Clip::None,
             has_child: false,
         }
@@ -384,8 +394,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// [`set_elevation`](Self::set_elevation) normalizes it.
     #[must_use]
     pub fn with_elevation(mut self, elevation: impl Into<PaintValue<f64>>) -> Self {
-        self.elevation
-            .set_detached(Self::fixed_elevation_normalized(elevation.into()));
+        self.elevation = Self::fixed_elevation_normalized(elevation.into());
         self
     }
 
@@ -397,9 +406,10 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// A fixed value is stored normalized; a live one is normalized each time
     /// it is read, whoever wrote its cell.
     pub fn set_elevation(&mut self, elevation: impl Into<PaintValue<f64>>) -> RenderUpdateImpact {
-        self.elevation.replace(
+        self.subscriptions.replace(
+            LiveSlot::ELEVATION,
+            &mut self.elevation,
             Self::fixed_elevation_normalized(elevation.into()),
-            &mut self.paint_marks,
         )
     }
 
@@ -412,7 +422,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// Builder: sets the fill color.
     #[must_use]
     pub fn with_color(mut self, color: impl Into<PaintValue<Color>>) -> Self {
-        self.color.set_detached(color.into());
+        self.color = color.into();
         self
     }
 
@@ -420,7 +430,8 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// source: another fixed color or another cell. The same cell, compared
     /// by its `Rc`, changes nothing.
     pub fn set_color(&mut self, color: impl Into<PaintValue<Color>>) -> RenderUpdateImpact {
-        self.color.replace(color.into(), &mut self.paint_marks)
+        self.subscriptions
+            .replace(LiveSlot::COLOR, &mut self.color, color.into())
     }
 
     /// The shadow color to paint now.
@@ -432,7 +443,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// Builder: sets the shadow color.
     #[must_use]
     pub fn with_shadow_color(mut self, shadow_color: impl Into<PaintValue<Color>>) -> Self {
-        self.shadow_color.set_detached(shadow_color.into());
+        self.shadow_color = shadow_color.into();
         self
     }
 
@@ -442,8 +453,11 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
         &mut self,
         shadow_color: impl Into<PaintValue<Color>>,
     ) -> RenderUpdateImpact {
-        self.shadow_color
-            .replace(shadow_color.into(), &mut self.paint_marks)
+        self.subscriptions.replace(
+            LiveSlot::SHADOW_COLOR,
+            &mut self.shadow_color,
+            shadow_color.into(),
+        )
     }
 
     /// The current clip behavior.
@@ -650,23 +664,20 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
 
     /// Subscribes each live value to this node's self-dirty handle.
     fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.paint_marks.attach(handle);
         let mut failure = FirstPanic::new();
-        self.color.attach(&mut self.paint_marks, &mut failure);
-        self.shadow_color
-            .attach(&mut self.paint_marks, &mut failure);
-        self.elevation.attach(&mut self.paint_marks, &mut failure);
+        let mut sources = [None, None, None];
+        sources[LiveSlot::COLOR] = self.color.listenable();
+        sources[LiveSlot::SHADOW_COLOR] = self.shadow_color.listenable();
+        sources[LiveSlot::ELEVATION] = self.elevation.listenable();
+        self.subscriptions.attach(handle, sources, &mut failure);
         failure.resume();
     }
 
-    /// Withdraws every live value's subscription, closes the relay they
+    /// Withdraws every live value's subscription, silences the relay they
     /// share and drops the handle.
     fn detach(&mut self) {
         let mut failure = FirstPanic::new();
-        self.color.close(&mut failure);
-        self.shadow_color.close(&mut failure);
-        self.elevation.close(&mut failure);
-        self.paint_marks.detach();
+        self.subscriptions.detach(&mut failure);
         failure.resume();
     }
 

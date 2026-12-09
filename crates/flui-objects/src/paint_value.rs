@@ -1,157 +1,164 @@
-//! A [`PaintValue`] a render object holds, with the subscription that marks it
-//! for paint while it is attached and its value is live (ADR-0423 §3).
+//! The subscriptions through which a render object's [`PaintValue`]s mark it
+//! for paint while it is attached and a value is live (ADR-0423 §3).
 
-use std::{cell::Cell, fmt, rc::Rc};
+use std::{
+    cell::RefCell,
+    fmt,
+    rc::{Rc, Weak},
+};
 
-use flui_foundation::{ListenerCallback, panic::FirstPanic};
+use flui_foundation::{Listenable, ListenerCallback, panic::FirstPanic};
 use flui_painting::PaintValue;
 use flui_rendering::{RenderUpdateImpact, pipeline::LocalRenderInvalidationHandle};
 
 use crate::subscription::RenderSubscription;
 
-/// What a render object's live values mark it through: its self-dirty
-/// handle while it is attached, and the one relay every live value's
-/// subscription shares, made at the first live value it subscribes.
+/// What `N` painted values of one render object mark it through: its
+/// self-dirty handle while it is attached and, once a live value is
+/// subscribed, one shared record of a relay and a subscription slot per
+/// value.
 ///
-/// The relay marks the object for paint behind one admission gate, which
-/// [`detach`](Self::detach) closes, so an entry a cell could not withdraw
-/// stays silent once the object is detached. A setter that swaps one live
-/// value while the object is attached withdraws that value's entry and
-/// keeps the gate open for the others.
-#[derive(Default)]
-pub(crate) struct PaintMarks {
+/// The object stores its values as plain [`PaintValue`]s and gives each a
+/// slot index, so an object whose values are all fixed holds a handle and an
+/// empty pointer and asks the heap for nothing. The first live value makes the
+/// record and its relay, which every live value's cell then lists: an object
+/// asks the heap for those two whatever number of its values is live.
+///
+/// The relay marks the object only while the record lives, and
+/// [`detach`](Self::detach) drops the record, so an entry a cell could not
+/// withdraw stays silent once the object is detached. A
+/// [`replace`](Self::replace) withdraws the replaced value's entry and leaves
+/// the record to the others; an entry the old cell could not withdraw
+/// repaints the attached object until it detaches.
+pub(crate) struct PaintSubscriptions<const N: usize> {
     handle: Option<LocalRenderInvalidationHandle>,
-    relay: Option<GatedRelay>,
+    live: Option<Rc<LiveSlots<N>>>,
 }
 
-/// A relay and the gate it checks before it marks.
-struct GatedRelay {
-    mark: ListenerCallback,
-    open: Rc<Cell<bool>>,
+/// The relay the live values share and the subscription of each slot.
+struct LiveSlots<const N: usize> {
+    relay: ListenerCallback,
+    slots: RefCell<[Option<RenderSubscription>; N]>,
 }
 
-impl fmt::Debug for PaintMarks {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PaintMarks")
-            .field("attached", &self.handle.is_some())
-            .field("relay", &self.relay.is_some())
-            .finish()
-    }
-}
-
-impl PaintMarks {
-    /// Holds `handle` until [`detach`](Self::detach).
-    pub(crate) fn attach(&mut self, handle: LocalRenderInvalidationHandle) {
-        self.handle = Some(handle);
-    }
-
-    /// Drops the handle and closes the shared relay's gate.
-    pub(crate) fn detach(&mut self) {
-        self.handle = None;
-        if let Some(relay) = self.relay.take() {
-            relay.open.set(false);
-        }
-    }
-
-    /// The shared relay, made on first use; `None` while detached.
-    fn relay(&mut self) -> Option<ListenerCallback> {
-        let handle = self.handle.as_ref()?;
-        let relay = self.relay.get_or_insert_with(|| {
-            let open = Rc::new(Cell::new(true));
-            let admitted = Rc::clone(&open);
-            let mark = handle.clone();
-            GatedRelay {
-                mark: Rc::new(move || {
-                    if admitted.get() {
-                        let _ = mark.request_update(RenderUpdateImpact::PAINT);
-                    }
-                }),
-                open,
-            }
-        });
-        Some(Rc::clone(&relay.mark))
-    }
-}
-
-/// A painted value and, while its render object is attached and the value
-/// is [`PaintValue::Live`], the subscription that marks the object for paint
-/// when the cell notifies.
-pub(crate) struct SubscribedPaintValue<T> {
-    value: PaintValue<T>,
-    subscription: Option<RenderSubscription>,
-}
-
-impl<T: Copy + fmt::Debug> fmt::Debug for SubscribedPaintValue<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SubscribedPaintValue")
-            .field("value", &self.value)
-            .field("subscribed", &self.subscription.is_some())
-            .finish()
-    }
-}
-
-impl<T: Copy + PartialEq + 'static> SubscribedPaintValue<T> {
-    /// `value`, not subscribed until [`attach`](Self::attach).
-    pub(crate) fn new(value: PaintValue<T>) -> Self {
+impl<const N: usize> Default for PaintSubscriptions<N> {
+    fn default() -> Self {
         Self {
-            value,
-            subscription: None,
+            handle: None,
+            live: None,
+        }
+    }
+}
+
+impl<const N: usize> fmt::Debug for PaintSubscriptions<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let subscribed = self.live.as_ref().map_or(0, |live| {
+            live.slots
+                .borrow()
+                .iter()
+                .filter(|slot| slot.is_some())
+                .count()
+        });
+        f.debug_struct("PaintSubscriptions")
+            .field("attached", &self.handle.is_some())
+            .field("subscribed", &subscribed)
+            .finish()
+    }
+}
+
+impl<const N: usize> PaintSubscriptions<N> {
+    /// Holds `handle` and subscribes each cell of `sources`, the cell
+    /// at index `i` into slot `i`.
+    pub(crate) fn attach(
+        &mut self,
+        handle: LocalRenderInvalidationHandle,
+        sources: [Option<Rc<dyn Listenable>>; N],
+        failure: &mut FirstPanic,
+    ) {
+        self.detach(failure);
+        self.handle = Some(handle);
+        for (slot, source) in sources.into_iter().enumerate() {
+            self.subscribe(slot, source, failure);
         }
     }
 
-    /// The value to paint now.
-    #[inline]
-    pub(crate) fn get(&self) -> T {
-        self.value.get()
-    }
-
-    /// Replaces the value before the render object is attached.
-    pub(crate) fn set_detached(&mut self, value: PaintValue<T>) {
-        debug_assert!(
-            self.subscription.is_none(),
-            "BUG: a builder replaced a painted value its render object subscribed"
-        );
-        self.value = value;
-    }
-
-    /// Subscribes a live value to the relay of `marks`, which marks the
-    /// render object for paint when its cell notifies.
-    pub(crate) fn attach(&mut self, marks: &mut PaintMarks, failure: &mut FirstPanic) {
-        self.close(failure);
-        // A fixed value has nothing to subscribe, and asks nothing of the heap.
-        let Some(source) = self.value.listenable() else {
+    /// Withdraws every subscription, drops the record that gates the relay
+    /// and drops the handle.
+    pub(crate) fn detach(&mut self, failure: &mut FirstPanic) {
+        self.handle = None;
+        let Some(live) = self.live.take() else {
             return;
         };
-        let Some(relay) = marks.relay() else {
-            return;
-        };
-        self.subscription = RenderSubscription::subscribe_relay(source, relay, failure);
+        for slot in 0..N {
+            let subscription = live.slots.borrow_mut()[slot].take();
+            if let Some(subscription) = subscription {
+                subscription.close(failure);
+            }
+        }
     }
 
-    /// Withdraws the subscription, if any.
-    pub(crate) fn close(&mut self, failure: &mut FirstPanic) {
-        if let Some(subscription) = self.subscription.take() {
+    /// Replaces `current` with `value`: nothing when `value` paints from the
+    /// same source (an equal fixed value or the same cell), otherwise slot
+    /// `slot`'s subscription closes, the new value subscribes while the
+    /// object is attached, and the object repaints.
+    pub(crate) fn replace<T: Copy + PartialEq + 'static>(
+        &mut self,
+        slot: usize,
+        current: &mut PaintValue<T>,
+        value: PaintValue<T>,
+    ) -> RenderUpdateImpact {
+        if current.same_source(&value) {
+            return RenderUpdateImpact::NONE;
+        }
+        let mut failure = FirstPanic::new();
+        self.close(slot, &mut failure);
+        *current = value;
+        self.subscribe(slot, current.listenable(), &mut failure);
+        failure.resume();
+        RenderUpdateImpact::PAINT
+    }
+
+    /// Closes slot `slot`'s subscription, if any.
+    fn close(&mut self, slot: usize, failure: &mut FirstPanic) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let subscription = live.slots.borrow_mut()[slot].take();
+        if let Some(subscription) = subscription {
             subscription.close(failure);
         }
     }
 
-    /// Replaces the value: nothing when `value` paints from the same source
-    /// (an equal fixed value or the same cell), otherwise the old
-    /// subscription closes, the new value subscribes when `marks` is
-    /// attached, and the object repaints.
-    pub(crate) fn replace(
+    /// Subscribes `value` into slot `slot` when it is live and the object
+    /// is attached; a fixed value asks nothing of the heap.
+    fn subscribe(
         &mut self,
-        value: PaintValue<T>,
-        marks: &mut PaintMarks,
-    ) -> RenderUpdateImpact {
-        if self.value.same_source(&value) {
-            return RenderUpdateImpact::NONE;
-        }
-        let mut failure = FirstPanic::new();
-        self.close(&mut failure);
-        self.value = value;
-        self.attach(marks, &mut failure);
-        failure.resume();
-        RenderUpdateImpact::PAINT
+        slot: usize,
+        source: Option<Rc<dyn Listenable>>,
+        failure: &mut FirstPanic,
+    ) {
+        let Some(source) = source else {
+            return;
+        };
+        let Some(handle) = &self.handle else {
+            return;
+        };
+        let live = self.live.get_or_insert_with(|| {
+            let mark = handle.clone();
+            Rc::new_cyclic(|record: &Weak<LiveSlots<N>>| {
+                let record = Weak::clone(record);
+                LiveSlots {
+                    relay: Rc::new(move || {
+                        if record.strong_count() > 0 {
+                            let _ = mark.request_update(RenderUpdateImpact::PAINT);
+                        }
+                    }),
+                    slots: RefCell::new(std::array::from_fn(|_| None)),
+                }
+            })
+        });
+        let subscription =
+            RenderSubscription::subscribe_relay(source, Rc::clone(&live.relay), failure);
+        live.slots.borrow_mut()[slot] = subscription;
     }
 }

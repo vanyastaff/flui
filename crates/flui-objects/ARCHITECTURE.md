@@ -507,16 +507,18 @@ colour and the elevation: ADR-0423 §3, which is Proposed; this object and the M
 write its cells are the ADR's first step. A `Live` value is subscribed with `RenderSubscription`
 (impact `PAINT`) when the object attaches and closed when it detaches or a setter replaces it; a
 setter given the same cell, compared by its `Rc`, or an equal fixed value reports nothing, and a
-fixed value subscribes nothing. Every live value of one object subscribes the same relay, which
-its `PaintMarks` makes at the first live value and which marks the node itself behind one
-admission gate, closed when the object detaches: an object asks the heap for that relay and its
-gate, whatever number of its values is live, and a cell's own listener storage. A setter that
-swaps one value withdraws that value's entry and leaves the gate open for the others, so an entry
-the old cell could not withdraw repaints the attached object until it detaches. The elevation is normalized by
+fixed value subscribes nothing. The values are stored as plain `PaintValue`s, and the object's
+`PaintSubscriptions` (`paint_value.rs`) holds its self-dirty handle and, from the first live
+value on, one record of a relay and a subscription slot per value: an object whose values are
+fixed asks the heap for nothing, and one with live values for that record and its relay, whatever
+number of them is live, besides each cell's own listener storage. The relay marks the node while
+the record lives and the record is dropped at detach, so an entry a cell could not withdraw stays
+silent once the object is detached. A setter that swaps one value withdraws that value's entry
+and keeps the record for the others, so an entry the old cell could not withdraw repaints the
+attached object until it detaches. The elevation is normalized by
 `RenderPhysicalClip::shadow_elevation` where it is read, so a live cell holding a negative or
 non-finite value paints no shadow whoever wrote it; an owner that writes a live elevation calls
-the same function. Each value keeps its subscription beside it in a `SubscribedPaintValue`
-(`paint_value.rs`), and the objects are not `Clone`.
+the same function. The objects are not `Clone`.
 `harness_physical_shape_live_values_repaint_without_layout`,
 `harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach),
 `harness_physical_shape_swapped_live_value_resubscribes_once` and the live case of
