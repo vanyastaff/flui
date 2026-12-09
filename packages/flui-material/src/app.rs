@@ -19,13 +19,14 @@ use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    AppBuilder, BoxedLocalizationsDelegate, PageTransitions, RefreshIndicatorPhase,
-    RefreshIndicatorStyle, Routable, Router, SizedBox, WidgetsApp,
+    AppBuilder, BoxedLocalizationsDelegate, DefaultSelectionControls, PageTransitions,
+    RefreshIndicatorPhase, RefreshIndicatorStyle, Routable, Router, SizedBox, WidgetsApp,
 };
 
 use crate::page_transitions::dialog_transition;
 use crate::progress_indicator::{CircularProgressIndicator, LoadingIndicator};
 use crate::scaffold_messenger::ScaffoldMessenger;
+use crate::selection_handles::MaterialHandles;
 use crate::theme::AnimatedTheme;
 use crate::theme_data::MaterialStyle;
 use crate::theme_data::ThemeData;
@@ -171,18 +172,21 @@ fn resolve_theme(
 ///
 /// 1. [`Theme`](crate::Theme) — publishing the [`ThemeData`] resolved by
 ///    [`ThemeMode`] × ambient platform brightness and contrast preference.
-/// 2. [`PageTransitions`] — the page transition
+/// 2. [`DefaultSelectionControls`], so the selection areas and text fields
+///    below show Material's touch handles: drops in the theme's primary
+///    colour, each with its square corner on the end it moves.
+/// 3. [`PageTransitions`]: the page transition
 ///    [`ThemeData::page_transitions_theme`] names for the tree's [`PlatformConvention`],
 ///    and the dialog fade for popups, which routes given no transitions of
 ///    their own adopt when the navigator installs them (ADR-0221). Material
 ///    page pushes therefore animate.
-/// 3. [`RefreshIndicatorStyle`] — so every `RefreshIndicator` below shows a
+/// 4. [`RefreshIndicatorStyle`], so every `RefreshIndicator` below shows a
 ///    [`CircularProgressIndicator`], or a [`LoadingIndicator`] under a
 ///    [`MaterialStyle::Expressive`] theme: determinate with the pull's progress while
 ///    pulling, indeterminate while refreshing (ADR-0235).
-/// 4. [`ScaffoldMessenger`] — so `Scaffold`s anywhere below share one
+/// 5. [`ScaffoldMessenger`], so `Scaffold`s anywhere below share one
 ///    snack-bar rail.
-/// 5. The caller's [`builder`](MaterialApp::builder) hook, run from its own
+/// 6. The caller's [`builder`](MaterialApp::builder) hook, run from its own
 ///    child element so its context resolves the `Theme` published in step 1
 ///    (a builder nested inside a `Builder`).
 #[derive(Clone, StatelessView)]
@@ -421,6 +425,9 @@ impl StatelessView for MaterialApp {
                 move |phase| material_refresh_indicator(style, phase),
                 routes,
             );
+            // Every selection below takes Material's drops, in the primary
+            // colour of the theme each handle is built under.
+            let routes = DefaultSelectionControls::new(routes).handles(MaterialHandles);
             AnimatedTheme::new(resolved, routes).boxed()
         };
 

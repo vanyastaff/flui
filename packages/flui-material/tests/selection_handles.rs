@@ -1,11 +1,11 @@
-//! The touch handles a Material `Theme` gives a selection: drops in the
+//! The touch handles a `MaterialApp` gives a selection: drops in the
 //! theme's primary colour, each with its square corner on the end it moves.
 
 use std::time::Duration;
 
 use flui_material::{InputDecoration, TextField};
 use flui_material::{MaterialApp, ThemeData};
-use flui_objects::RenderEditable;
+use flui_objects::{RenderEditable, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_sdk::foundation::TextDirection;
@@ -13,7 +13,7 @@ use flui_sdk::geometry::{RRect, Rect};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::TargetPlatform;
-use flui_sdk::widgets::{Directionality, SelectionArea, Text, TextEditingController};
+use flui_sdk::widgets::{Center, Directionality, SelectionArea, Text, TextEditingController};
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -24,6 +24,8 @@ struct Teardrop {
     rect: Rect,
     square_top_left: bool,
     square_top_right: bool,
+    /// The radius of its bottom corners, round on every drop.
+    bottom_radius: f64,
 }
 
 /// Every rounded rectangle painted in `color`, as a [`Teardrop`].
@@ -41,6 +43,7 @@ fn drops(t: &mut Tester, color: Color) -> Vec<Teardrop> {
                     rect: command.transform.transform_rect(&shape.rect),
                     square_top_left: shape.top_left.x == 0.0,
                     square_top_right: shape.top_right.x == 0.0,
+                    bottom_radius: shape.bottom_left.x.min(shape.bottom_right.x),
                 })
             }
             _ => None,
@@ -51,19 +54,28 @@ fn drops(t: &mut Tester, color: Color) -> Vec<Teardrop> {
 }
 
 /// A long press on the middle word of `words`, a line read in `direction`, on
-/// Android, under the light baseline: the two drops it shows, left first.
-fn handles_of_a_word(direction: TextDirection, words: &str) -> Vec<Teardrop> {
-    let theme = ThemeData::light();
-    let primary = theme.color_scheme.primary;
+/// Android, under `theme`: the two drops it shows, left first, and the
+/// bounds of the selected word's highlight.
+fn handles_of_a_word(
+    theme: ThemeData,
+    direction: TextDirection,
+    words: &str,
+) -> (Vec<Teardrop>, Rect) {
+    let (primary, selection) = (theme.color_scheme.primary, theme.selection);
     let mut t = Tester::mount_in(
         MaterialApp::new(Directionality::new(
             direction,
-            SelectionArea::new(Text::new(words)),
+            Center::new().child(SelectionArea::new(Text::new(words))),
         ))
         .theme(theme),
         TestWindow::new(WindowSpec::new(400, 300).platform(TargetPlatform::Android)),
     );
-    let paragraph = t.rect(&find::text(words));
+    let paragraph = t
+        .frame()
+        .only::<RenderParagraph>()
+        .expect("the app shows one paragraph")
+        .rect()
+        .expect("the paragraph is laid out");
     let middle = LogicalPoint::new(paragraph.center().x, paragraph.center().y);
     t.perform(
         &Gesture::new()
@@ -79,16 +91,33 @@ fn handles_of_a_word(direction: TextDirection, words: &str) -> Vec<Teardrop> {
         t.pump_for(Duration::from_millis(16));
     }
     let found = drops(&mut t, primary);
+    let highlights = [selection.active, selection.inactive];
+    let selected = t
+        .frame()
+        .draw_commands(&find::root())
+        .expect("the app paints")
+        .rects()
+        .into_iter()
+        .filter(|(_, color)| highlights.contains(color))
+        .map(|(rect, _)| rect)
+        .reduce(|a, b| a.union(&b))
+        .expect("the selected word is highlighted");
     t.finish();
-    found
+    (found, selected)
 }
 
 pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
-    for (direction, words) in [
-        (TextDirection::Ltr, "alpha beta gamma"),
-        (TextDirection::Rtl, "אלפא בטא גמא"),
+    // The dark theme's primary is not the light fallback, so a drop found in
+    // it was coloured by the theme it was built under.
+    for (theme, direction, words) in [
+        (
+            ThemeData::light as fn() -> ThemeData,
+            TextDirection::Ltr,
+            "alpha beta gamma",
+        ),
+        (ThemeData::dark, TextDirection::Rtl, "אלפא בטא גמא"),
     ] {
-        let drops = handles_of_a_word(direction, words);
+        let (drops, word) = handles_of_a_word(theme(), direction, words);
         let [left, right] = drops.as_slice() else {
             panic!("{direction:?}: a word selected by touch shows two drops, saw {drops:?}");
         };
@@ -97,6 +126,14 @@ pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
                 (drop.rect.width(), drop.rect.height()),
                 (22.0, 22.0),
                 "{direction:?}: a drop is Flutter's 22 px handle: {drop:?}"
+            );
+            assert_eq!(
+                drop.bottom_radius, 11.0,
+                "{direction:?}: a drop is round but for its square corner: {drop:?}"
+            );
+            assert!(
+                (drop.rect.top() - word.bottom()).abs() < 0.5,
+                "{direction:?}: a drop hangs from the bottom of the word {word:?}: {drop:?}"
             );
         }
         assert!(
@@ -107,10 +144,11 @@ pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
             right.square_top_left && !right.square_top_right,
             "{direction:?}: the right drop points up-left at its end: {right:?}"
         );
+        // Each square corner is on one of the word's ends, the drop outside it.
         assert!(
-            left.rect.right() < right.rect.left(),
-            "{direction:?}: the drops sit outside the word, the corners on its ends: \
-             {left:?} {right:?}"
+            (left.rect.right() - word.left()).abs() < 0.5
+                && (right.rect.left() - word.right()).abs() < 0.5,
+            "{direction:?}: the corners sit on the ends of {word:?}: {left:?} {right:?}"
         );
     }
 }
@@ -158,13 +196,20 @@ pub fn a_caret_shows_a_material_drop_pointing_up() {
         shape.top_left.x == 0.0 && shape.top_right.x > 0.0,
         "the caret's drop is the one with its top-left corner square: {shape:?}"
     );
-    // Turned a quarter of a right angle about its centre, the square corner
+    // Turned 45 degrees about its centre, the square corner
     // points straight up and the drop's bounds are its diagonal wide.
     let bounds = caret.transform.transform_rect(&shape.rect);
     let diagonal = 22.0 * std::f64::consts::SQRT_2;
     assert!(
         (bounds.width() - diagonal).abs() < 0.01,
         "the caret's drop is turned to point up: {bounds:?}"
+    );
+    let (tip_x, tip_y) = caret
+        .transform
+        .transform_point(shape.rect.left(), shape.rect.top());
+    assert!(
+        (tip_y - bounds.top()).abs() < 0.01 && (tip_x - bounds.center().x).abs() < 0.01,
+        "the square corner is the top of the turned drop: ({tip_x}, {tip_y}) in {bounds:?}"
     );
     // Its 22 px box hangs from the bottom of the line, raised 4 px into it.
     let line = t
