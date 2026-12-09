@@ -1,7 +1,14 @@
 # ADR-0425: Content snaps to the device grid in its rest frame, and a transform states whether it is moving
 
-- **Status:** Proposed (2026-12-08)
+- **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-08
+- **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
+  content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
+  border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
+  §4 for the kernel and the stored bound under a scale below 1, and §9 for the bits of
+  `RasterKey` only; [ADR-0411](ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) §3 for
+  the edge at a content's root and its Consequences bullet on a scale below 1 only. Each clause is
+  quoted under "What changes in accepted records".
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (§6 decides the rounding rule,
   edges and covering bounds, where to snap and the width rule; this record gives them a Rust
   shape and changes the clauses "What changes in accepted records" quotes);
@@ -751,8 +758,8 @@ can keep a pixel that unsnapped ink (a glyph, a curve) outside the clip partly c
 
 ### What changes in accepted records
 
-This record is `Proposed` and supersedes nothing; the `Supersedes` and `Superseded-by` pairs
-that name the clauses below are written when it is accepted. Every clause of these records
+The `Supersedes` header of this record and the `Superseded-by` header of each record below name
+the clauses quoted here. Every clause of these records
 that is not quoted here stands. ADR-0177 and ADR-0178 are not changed: a disposal calls no
 listener (§2).
 
@@ -821,7 +828,7 @@ below. Each change's tests are the rows of "Targets" with its name and its list 
   `tests/sliver_clip_readback.rs`. `changelog.d/claude-github-issue-1352-ff8d6e.md:15` names
   only functions that stay.
 
-The change that accepts this record replaces the bullet of `docs/gaps.md:753` with one bullet
+[Accepted ADR sections not built yet](../gaps.md#accepted-adr-sections-not-built-yet) holds one bullet
 for each of those three and for each row below, titled by the row's bold name. The rows are
 changes of their own, in this order. The first two need nothing of the grid change and may
 land before it; one that does never shows its "Until then".
