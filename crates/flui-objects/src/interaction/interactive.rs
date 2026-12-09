@@ -255,7 +255,8 @@ impl RenderBox for RenderInteractive {
         }
         if let Some(style) = self.focus_ring.as_deref() {
             let rect = Rect::from_origin_size(Point::ZERO, ctx.size());
-            style.paint_inside(ctx.canvas(), rect);
+            let ratio = ctx.device_pixel_ratio();
+            style.paint_inside(ctx.canvas(), rect, ratio);
         }
     }
 

@@ -145,7 +145,12 @@ pub struct PipelineOwner {
 
     /// The nodes that measured through `text` since the font collection
     /// last changed: the ones [`Self::apply_font_change`] lays out again.
-    text_measurers: crate::pipeline::TextMeasurers,
+    text_measurers: crate::pipeline::NodeRecord,
+
+    /// The nodes whose layout, dry layout or intrinsics read the device pixel
+    /// ratio (ADR-0425 §5): the ones [`Self::set_device_pixel_ratio`] marks for
+    /// layout when the ratio changes. A node stays recorded while it lives.
+    ratio_readers: crate::pipeline::NodeRecord,
     text_sizing: flui_painting::TextSizing,
 
     /// The font collection's generation this pipeline last applied; a

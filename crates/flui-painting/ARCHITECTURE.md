@@ -1446,3 +1446,25 @@ interpolates through `Path::lerp`, inheriting its domain. The algorithm and the
 `material_shapes` parameters are checked against androidx.graphics.shapes and
 Material's shapes at the revisions named in `shapes_contract`; the code is not a
 port. The rows of `shapes_contract` pin each boundary.
+
+### 26. A border paints the widths it was resolved to at the device pixel ratio
+
+An authored `Border` has no paint and no insets (ADR-0425 §5). `Border::resolve(ratio)` gives a
+`ResolvedBorder` (`styling/resolved_border.rs`) whose each painting side is
+`resolve_stroke_width` of its width, a whole number of device pixels; a side that is missing,
+hidden, not positive or not finite paints nothing and insets nothing, and a solid side whose
+width is not finite makes the painters refuse the border as the canvas refuses any draw whose
+geometry is not finite. `BoxDecoration::paint` and `TableBorder::paint` take the
+`DevicePixelRatio` and resolve once, so the inset shadow's padding edge and the band are one
+width, and a render object that resolved the same border in layout (`RenderContainer`) lays its
+child out at `ResolvedBorder::insets`. Each band's inner edge is its outer edge moved by the
+resolved width, so the engine, which fits both edges, draws them that many pixels apart at any
+fractional offset. A uniform border is one ring; a border whose painting sides share one colour
+under a radius is one ring too, its inner shape inset per side with each corner's radii shrunk
+by the sides beside it, as Flutter's `paintNonUniformBorder` does; any other border is four
+rectangles, square. A table's interior lines are lines parallel to an axis with butt caps at the
+resolved width, which the engine fits like a rectangle; a stroked path is never fitted.
+`a_one_logical_pixel_border_is_one_device_pixel` and
+`a_divider_and_a_line_of_one_logical_pixel_are_whole_device_pixels`
+(`crates/flui-engine/src/tests/stroke_width_readback.rs`) read each band back at ratios 1.25, 1.5,
+1.75 and 2.0 and four device origins.

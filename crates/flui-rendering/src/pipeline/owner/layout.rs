@@ -633,7 +633,15 @@ impl PipelineOwner {
             id,
             &self.layout_poison,
             &self.layout_buffers,
-            crate::pipeline::TextLender::new(text.cell(), &self.text_measurers, &self.text_sizing),
+            crate::pipeline::TextLender::new(
+                text.cell(),
+                &self.text_measurers,
+                &self.text_sizing,
+                crate::pipeline::RatioLender::new(
+                    self.device_pixel_ratio.get(),
+                    &self.ratio_readers,
+                ),
+            ),
         ) {
             Ok(arena) => arena,
             Err(error) => return (Err(error), flui_foundation::panic::FirstPanic::new()),

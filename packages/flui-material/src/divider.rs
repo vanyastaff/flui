@@ -1,23 +1,22 @@
 //! [`Divider`]/[`VerticalDivider`] — a thin, inset rule painted with the M3
 //! `_DividerDefaultsM3` token defaults.
 //!
-//! # Composition: a filled rectangle, not a bottom border
+//! # Composition: one side of a border
 //!
-//! Flutter paints the line as a `Container(height: thickness)` whose
-//! `BoxDecoration.border` is a single `bottom BorderSide` of width
-//! `thickness` — since the border's width equals the container's own height,
-//! that border covers the container's entire area, which is paint-equivalent
-//! to filling the container with `color` outright. This crate does
-//! exactly that: [`Container::decoration`](flui_sdk::widgets::Container::decoration)
-//! with `BoxDecoration::with_color`, which also lets [`Divider::radius`]/
-//! [`DividerThemeData::radius`](crate::theme_data::DividerThemeData::radius)
-//! round the filled rect's corners directly, without inventing a
-//! border-inset reduction FLUI's `BoxDecoration` doesn't model (see
-//! [`crate::material::Material`]'s docs on the same class of
-//! simplification).
+//! As in Flutter, the line is a `Container(height: thickness)` whose
+//! `BoxDecoration.border` is a single bottom `BorderSide` of width `thickness`
+//! (a left side for [`VerticalDivider`]). Painting resolves that width to whole
+//! device pixels (ADR-0425 §5), so a line of one logical pixel is one device
+//! pixel wide at a fractional ratio, where a fill of the container's
+//! `thickness` would cover one device pixel at some offsets and two at others.
+//! [`Divider::radius`]/[`DividerThemeData::radius`](crate::theme_data::DividerThemeData::radius)
+//! round the band's outer corners: a border whose sides share one colour is
+//! painted as one rounded ring.
 
 use flui_sdk::geometry::EdgeInsets;
-use flui_sdk::painting::styling::{BorderRadius, BoxDecoration, Color};
+use flui_sdk::painting::styling::{
+    Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, Color,
+};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Center, Container, SizedBox};
 
@@ -152,7 +151,12 @@ impl StatelessView for Divider {
                         0.0,
                         resolved.indent,
                     ))
-                    .decoration(decoration(resolved.color, resolved.radius)),
+                    .decoration(decoration(
+                        DividerSide::Bottom,
+                        resolved.color,
+                        resolved.thickness,
+                        resolved.radius,
+                    )),
             ),
         )
     }
@@ -253,7 +257,12 @@ impl StatelessView for VerticalDivider {
                         resolved.end_indent,
                         0.0,
                     ))
-                    .decoration(decoration(resolved.color, resolved.radius)),
+                    .decoration(decoration(
+                        DividerSide::Left,
+                        resolved.color,
+                        resolved.thickness,
+                        resolved.radius,
+                    )),
             ),
         )
     }
@@ -309,9 +318,30 @@ fn resolve_style(
     }
 }
 
-/// The line's fill: `color`, optionally rounded to `radius` — see the module
-/// docs' "Composition" section for why a filled rect stands in for
-/// Flutter's full-height bottom border.
-fn decoration(color: Color, radius: Option<BorderRadius>) -> BoxDecoration {
-    BoxDecoration::with_color(color).set_border_radius(radius)
+/// The line: one side of a border, `thickness` wide in `color`, optionally rounded to
+/// `radius`. Painting resolves the width to whole device pixels (ADR-0425 §5), so a line of
+/// one logical pixel is one device pixel wide at 1.25, 1.5 and 1.75. See the module docs'
+/// "Composition" section.
+fn decoration(
+    side: DividerSide,
+    color: Color,
+    thickness: f64,
+    radius: Option<BorderRadius>,
+) -> BoxDecoration {
+    let line = Some(BorderSide::new(color, thickness, BorderStyle::Solid));
+    let border = match side {
+        DividerSide::Bottom => Border::new(None, None, line, None),
+        DividerSide::Left => Border::new(None, None, None, line),
+    };
+    BoxDecoration::new()
+        .set_border(Some(border))
+        .set_border_radius(radius)
+}
+
+/// Which side of its box a divider's line is drawn on: a horizontal divider's bottom, as
+/// Flutter's `Divider`, and a vertical divider's left, as its `VerticalDivider`.
+#[derive(Clone, Copy)]
+enum DividerSide {
+    Bottom,
+    Left,
 }

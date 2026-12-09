@@ -770,6 +770,7 @@ fn decoration_filters_preserve_tap_order_and_batch_identity() {
                 BoxDecoration::with_image(image).paint(
                     canvas,
                     Rect::from_xywh(x, 1.0, 3.0, 14.0),
+                    flui_foundation::geometry::DevicePixelRatio::ONE,
                     DecorationPaintOptions::default(),
                 );
             }
@@ -847,6 +848,7 @@ fn decoration_filter_precision(filter: fn(f32) -> flui_painting::paint::ColorFil
             self.0.paint(
                 canvas,
                 Rect::from_xywh(1.0, 1.0, 14.0, 14.0),
+                flui_foundation::geometry::DevicePixelRatio::ONE,
                 DecorationPaintOptions::default(),
             );
         }

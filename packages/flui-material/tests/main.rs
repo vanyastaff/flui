@@ -962,6 +962,10 @@ fn surface_contracts() {
             "divider::widget color override wins over the divider theme",
             divider::widget_color_override_wins_over_the_divider_theme,
         ),
+        (
+            "divider::the line is a border side as wide as the box is high",
+            divider::the_line_is_a_border_side_as_wide_as_the_box_is_high,
+        ),
     ]);
 }
 

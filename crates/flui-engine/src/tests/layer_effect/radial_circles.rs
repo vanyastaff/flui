@@ -194,6 +194,7 @@ pub(super) fn decoration_preserves_both_circles(renderer: &HeadlessRenderer) {
     decoration.paint(
         &mut canvas,
         Rect::from_xywh(8.0, 8.0, 32.0, 32.0),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         DecorationPaintOptions::with_anti_alias(false),
     );
     let bytes = capture(
