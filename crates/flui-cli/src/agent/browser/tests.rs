@@ -1145,8 +1145,10 @@ fn a_reload_keeps_an_abandon_the_browser_refused() {
         )),
         ..Page::default()
     }));
-    let (_project, session, _relay) =
-        relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_millis(300));
+    let (_project, session, _relay) = relayed_with_backoff(
+        Box::new(Tab(Arc::clone(&state))),
+        Duration::from_millis(300),
+    );
     let mut client = Client::connect(&session);
     client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
@@ -1154,7 +1156,6 @@ fn a_reload_keeps_an_abandon_the_browser_refused() {
     page(&state).events.push_back(LinkEvent::Navigated);
     eventually(&state, |page| page.abandon_tries.len() == 2);
 }
-
 
 /// A line the page does not answer in time closes its connection, which may still be open, and
 /// its client. Fails if an unanswered line is taken for one that went.
