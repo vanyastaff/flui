@@ -81,8 +81,8 @@
 //! | `RenderIgnorePointer` | `harness_ignore_pointer_*` | yes | yes | — | yes | — |
 //! | `RenderInputRegion` | `harness_input_regions*` | yes | yes | — | yes | input regions |
 //! | `RenderPressPassThrough` | `harness_press_pass_through_*`, `harness_input_regions_cut_*` | yes | yes | — | yes | input regions |
-//! | `RenderTapRegion` | `harness_tap_region_*` | — | yes | — | — | attach/detach identity |
-//! | `RenderTapRegionScope` | `harness_tap_region_scope_*` | — | yes | — | — | — |
+//! | `RenderTapRegion` | `harness_tap_region_*` | no | yes | no | no | attach/detach identity |
+//! | `RenderTapRegionScope` | `harness_tap_region_scope_*` | no | yes | no | no | hit metadata |
 //! | `RenderIgnoreBaseline` | `harness_ignore_baseline_*` | yes | yes | — | yes | baseline hidden |
 //! | `RenderListener` | `harness_listener_*` | yes | yes | — | yes | — |
 //! | `RenderMouseRegion` | `harness_mouse_region_*` | yes | yes | — | yes | cursor/annotation |
