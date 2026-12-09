@@ -746,12 +746,24 @@ mod tests {
         drop(owner);
         let cell = scale_cell();
         assert!(
-            !commit(&cell, Kind::Scale, cell.ticket(), at_rest((0.5, 0.0)), &dead),
+            !commit(
+                &cell,
+                Kind::Scale,
+                cell.ticket(),
+                at_rest((0.5, 0.0)),
+                &dead
+            ),
             "a failed send must report the change undelivered"
         );
         let (_owner, live) = owner_with_handle(|| {});
         assert!(
-            commit(&cell, Kind::Scale, cell.ticket(), at_rest((0.5, 0.0)), &live),
+            commit(
+                &cell,
+                Kind::Scale,
+                cell.ticket(),
+                at_rest((0.5, 0.0)),
+                &live
+            ),
             "the next tick with the same value must retry the owed marks"
         );
     }
@@ -819,7 +831,13 @@ mod tests {
         let cell = scale_cell();
         let a = (0.5, 0.0);
         let b = (0.25, 0.0);
-        assert!(commit(&cell, Kind::Scale, cell.ticket(), at_rest(a), &handle));
+        assert!(commit(
+            &cell,
+            Kind::Scale,
+            cell.ticket(),
+            at_rest(a),
+            &handle
+        ));
         let stalled = Versioned {
             generation: cell.ticket(),
             value: b,
