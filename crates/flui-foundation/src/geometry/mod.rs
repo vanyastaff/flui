@@ -128,8 +128,7 @@ pub use rsuperellipse::RSuperellipse;
 pub use size::{Size, size};
 pub use snap::{
     DevicePixelRatio, cover, cover_device, device_extent, device_rect_covering, device_size,
-    resolve_stroke_width, snap, snap_device, snap_device_edges, snap_device_point, snap_edges,
-    snap_point,
+    resolve_stroke_width, snap, snap_device, snap_edges, snap_point,
 };
 pub use traits::{
     Along, ApproxEq, CoordinateSpace, DeviceCoord, Double, FloatUnit, GeometryOps, Half, IsZero,

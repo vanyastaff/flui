@@ -448,6 +448,14 @@ fn scene_patch_damage() {
                 d::a_hidden_follower_hides_the_followers_of_the_leader_inside_it,
             ),
             (
+                "a_motion_flip_damages_the_scope_once",
+                d::a_motion_flip_damages_the_scope_once,
+            ),
+            (
+                "a_moving_link_adds_a_pixel_to_every_footprint_below_it",
+                d::a_moving_link_adds_a_pixel_to_every_footprint_below_it,
+            ),
+            (
                 "damage_under_a_fractional_clip_edge_takes_the_shared_pixel",
                 d::damage_under_a_fractional_clip_edge_takes_the_shared_pixel,
             ),

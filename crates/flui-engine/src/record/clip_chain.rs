@@ -99,6 +99,23 @@ impl ClipChain {
         self.0.is_none()
     }
 
+    /// The device rectangle each rectangle link of the chain cuts at, its
+    /// rectangle under the transform it was captured with, innermost first.
+    #[cfg(test)]
+    pub(crate) fn rects(&self) -> Vec<Rect<f64>> {
+        let mut rects = Vec::new();
+        let mut cursor = self.0.as_deref();
+        while let Some(link) = cursor {
+            if let ValidatedClip::Rect(rect) = link.shape
+                && let Ok(Some(device)) = link.affine.map_bounds(rect)
+            {
+                rects.push(device);
+            }
+            cursor = link.parent.0.as_deref();
+        }
+        rects
+    }
+
     /// The chain's links by value, innermost first: what two chains built
     /// apart (two frames, two painters) compare by where identity cannot.
     #[cfg(test)]

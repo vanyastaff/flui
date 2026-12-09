@@ -869,12 +869,11 @@ jobs:
       # fallback runs on main only: pull requests take the Vulkan pass.
       # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. The
       # engine's readbacks and path-recording allocations, then the facade's
-      # composited-layer, image-paint and whole-pixel sliver-clip readbacks,
-      # which need the render pipeline and the headless renderer together and
-      # are `#[ignore]`d in runs without an adapter; the fractional sliver-clip
-      # seam (`sliver_clip_seam_readbacks`) stays out until the engine snaps
-      # edges (docs/gaps.md). One test at a time: each builds its own `wgpu::Device`, and a
-      # software rasterizer serializes submission.
+      # composited-layer, image-paint and sliver-clip readbacks, which need
+      # the render pipeline and the headless renderer together and are
+      # `#[ignore]`d in runs without an adapter. One test at a time: each
+      # builds its own `wgpu::Device`, and a software rasterizer serializes
+      # submission.
       - name: GPU readbacks on Vulkan
         if: matrix.part == 'gpu'
         env:

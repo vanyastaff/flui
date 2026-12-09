@@ -1,18 +1,25 @@
-//! From continuous coordinates to the device-pixel grid (ADR-0098 §6).
+//! From continuous coordinates to the device-pixel grid (ADR-0098 §6, ADR-0425 §1).
 //!
-//! Every raster decision that turns a float coordinate into a whole device pixel goes
-//! through these functions, so one rule decides it everywhere:
+//! An extent a host reads from its system and a bound go through these functions, so one rule
+//! decides each everywhere:
 //!
 //! - [`snap`] rounds to the nearest integer with ties toward +∞, the rule Skia's
 //!   `sk_float_round` uses. Ties toward +∞ keep a shape the same width wherever it lands:
 //!   `[-0.5, 0.5)` and `[0.5, 1.5)` both snap to one pixel, where ties away from zero
-//!   (`f64::round`) would make the first two pixels wide.
+//!   (`f64::round`) would make the first two pixels wide. [`snap_device`], [`device_extent`]
+//!   and [`device_size`] keep its exact tie: an extent is one number, which no second
+//!   expression reaches.
 //! - [`snap_edges`] snaps a rectangle's edges, not its size, so rectangles that abut
 //!   before snapping still abut after it.
 //! - [`cover`] takes the floor of the minimum and the ceiling of the maximum: a scissor,
 //!   damage, layer or blur bound never loses a partly covered pixel.
 //! - [`resolve_stroke_width`] turns a border or stroke width into a whole number of device
 //!   pixels without ever making a non-zero width disappear.
+//!
+//! A content edge does not go through them: it is reached by two expressions, and the engine
+//! fits it in the rest frame of the transform it is drawn under, with a tie that reaches 1/512
+//! of a pixel below a half (`fit` in `flui-engine`, which a pipeline reaches through
+//! `GpuStateStack::fit_edges`).
 //!
 //! The functions work in whatever space their input is in; the caller converts to
 //! raster-target coordinates first (ADR-0098 §6 "Where to snap").
@@ -140,23 +147,6 @@ pub fn cover(rect: Rect) -> Rect {
 #[must_use]
 pub fn snap_device(x: DeviceCoord) -> DeviceCoord {
     DeviceCoord::from_raw(snap(x.get()))
-}
-
-/// `point` in continuous device space with each coordinate snapped.
-#[inline]
-#[must_use]
-pub fn snap_device_point(point: Point<DeviceCoord>) -> Point<DeviceCoord> {
-    Point::new(snap_device(point.x), snap_device(point.y))
-}
-
-/// `rect` in continuous device space with each edge snapped independently.
-#[inline]
-#[must_use]
-pub fn snap_device_edges(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord> {
-    Rect::from_min_max(
-        Point::new(snap_device(rect.left()), snap_device(rect.top())),
-        Point::new(snap_device(rect.right()), snap_device(rect.bottom())),
-    )
 }
 
 /// Smallest pixel-aligned device rectangle containing `rect` (floor min, ceil max).

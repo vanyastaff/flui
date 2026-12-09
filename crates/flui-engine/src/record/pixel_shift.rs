@@ -41,7 +41,7 @@ use crate::record::instancing::{
 use crate::record::vertex::Vertex;
 
 /// The whole device pixels of a chunk's translation, `floor(t)` on each axis.
-/// [`crate::record::cache::RasterKey::from_transform`] admits translations below 2^23,
+/// [`crate::record::cache::RasterKey::from_ctm`] admits translations below 2^23,
 /// so each axis fits an `f32` exactly and two of them differ by less than
 /// 2^24.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -1228,8 +1228,9 @@ the record without a shape: the child is not shown while the behaviour clips, an
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
 where Flutter reports the unmoved one, so semantics and input regions are cut where paint is.
 The hit test's containment is inclusive on every edge until ADR-0098 §3 is built. The object
-does not snap: two clipped slivers meeting inside a device row leave a seam until the engine
-snaps edges ([gaps](../../docs/gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)).
+does not snap: the engine fits each fill's and clip's edges to the device grid (ADR-0425 §1),
+so two clipped slivers meeting inside a device row meet on one row boundary
+(`adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset`).
 The rows of `harness/sliver_clip.rs` and the pass-through rows of `harness/sliver_pass_through.rs`
 pin it.
 

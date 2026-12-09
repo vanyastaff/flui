@@ -9,6 +9,7 @@
 //! bytes, and each exposes the `wgpu::VertexBufferLayout` its pipeline is
 //! built with.
 
+use crate::record::state_stack::{Fitted, NotSnapped};
 use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{Point, Rect};
 use flui_painting::styling::Color;
@@ -87,9 +88,11 @@ pub(crate) fn is_direct_circular_box(
 }
 
 impl RectInstance {
-    /// Create a simple rectangular instance (baked-AABB fast path).
+    /// A rectangle on the device grid (baked-AABB fast path): its fitted
+    /// device rectangle under an identity linear part (ADR-0425 §4).
     #[must_use]
-    pub(crate) fn rect(rect: Rect<f64>, color: Color) -> Self {
+    pub(crate) fn rect(fitted: &Fitted, color: Color) -> Self {
+        let rect = fitted.device();
         Self {
             bounds: [
                 (rect.left() as f32),
@@ -128,33 +131,60 @@ impl RectInstance {
         self
     }
 
-    /// Create an instance with per-corner radii (baked-AABB fast path).
+    /// A rounded rectangle whose bounds are on the device grid, with
+    /// per-corner radii in the local units of `scale`, the device scale of
+    /// each axis, clamped to the fitted size (ADR-0425 §4). Under one scale on
+    /// both axes the bounds and radii are baked in device pixels; under two,
+    /// the instance keeps local bounds under a diagonal linear part, so an
+    /// elliptical corner stays elliptical.
     #[must_use]
     pub(crate) fn rounded_rect_corners(
-        rect: Rect<f64>,
+        fitted: &Fitted,
+        scale: [f64; 2],
         color: Color,
-        top_left: f32,
-        top_right: f32,
-        bottom_right: f32,
-        bottom_left: f32,
+        radii: [f32; 4],
     ) -> Self {
+        let device = fitted.device();
+        let (bounds, transform, transform_translate, radius_scale) = if scale[0] == scale[1] {
+            (
+                [
+                    device.left() as f32,
+                    device.top() as f32,
+                    device.width() as f32,
+                    device.height() as f32,
+                ],
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0; 2],
+                scale[0] as f32,
+            )
+        } else {
+            (
+                [
+                    0.0,
+                    0.0,
+                    (device.width() / scale[0]) as f32,
+                    (device.height() / scale[1]) as f32,
+                ],
+                [scale[0] as f32, 0.0, 0.0, scale[1] as f32],
+                [device.left() as f32, device.top() as f32],
+                1.0,
+            )
+        };
+        let half = bounds[2].min(bounds[3]) * 0.5;
         Self {
-            bounds: [
-                (rect.left() as f32),
-                (rect.top() as f32),
-                (rect.width() as f32),
-                (rect.height() as f32),
-            ],
+            bounds,
             color: color.to_rgba_f32_array(),
-            corner_radii: [top_left, top_right, bottom_right, bottom_left],
-            transform: [1.0, 0.0, 0.0, 1.0],
-            transform_translate: [0.0; 2],
+            corner_radii: radii.map(|radius| (radius * radius_scale).min(half)),
+            transform,
+            transform_translate,
             clip_id: 0,
             shape_flags: 0,
         }
     }
 
-    /// Create an instance for a rotated or skewed rect/rrect (affine path).
+    /// An instance for geometry that is not on the device grid, a rotated or
+    /// skewed rect or rrect among it (affine path). `route` is why the draw
+    /// is here rather than on the grid.
     #[must_use]
     pub(crate) fn with_affine_transform(
         local_bounds: [f32; 4],
@@ -162,7 +192,9 @@ impl RectInstance {
         corner_radii: [f32; 4],
         linear_cols: [f32; 4],
         translation: [f32; 2],
+        route: NotSnapped,
     ) -> Self {
+        let _ = route;
         Self {
             bounds: local_bounds,
             color: color.to_rgba_f32_array(),

@@ -202,8 +202,9 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
     }
     let clips: [fn(&mut Canvas); 3] = [
         |canvas| {
+            // Thinner than a device pixel, the clip keeps its analytic edge (ADR-0425 §4).
             canvas.clip_rect_with(
-                Rect::from_xywh(8.5, 8.5, 40.0, 40.0),
+                Rect::from_xywh(8.25, 8.5, 0.5, 40.0),
                 ClipOp::Intersect,
                 Clip::AntiAlias,
             );

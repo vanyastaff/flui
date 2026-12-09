@@ -1166,32 +1166,87 @@ limit, proves refusal without replaying healthy glyphs or growing the page, and
 then admits a valid bitmap for the same key. Width and height are separate rows.
 CPU byte-count overflow and malformed storage are painting constructor tests.
 
-### 17. One rounding rule per purpose: hard edges snap, bounds cover — [ADR-0098 §6](../../docs/adr/ADR-0098-owned-f64-geometry-values.md)
+### 17. One rounding rule per purpose: content edges fit, bounds cover ([ADR-0425 §1, §3, §4](../../docs/adr/ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md))
 
-Every place that turns a device-space float into a whole pixel goes through
-`flui_foundation::geometry::{snap_edges, cover}`, and which one is decided by
-what the rectangle is for:
+`GpuStateStack` holds one `Ctm` (`src/record/ctm.rs`): the matrix a draw is
+mapped by and the grid content edges fit in, whose fields only `Ctm::concat`
+writes, so the matrix never moves apart from its grid. The grid is `Direct`
+while the rest frame, the composed transform with every moving matrix left
+out, is a translation plus a positive axis-aligned scale, and `Off` once a
+matrix at rest rotates, skews, reflects or projects. A moving translation
+keeps the rest frame and is carried in whole device pixels, which the drawing
+matrix takes in place of its fraction; a moving matrix that is not a
+translation makes the grid `Off` until `Grid::Carried` is built. A command's
+transform, installed outside the save stack, keeps and reinstalls the whole
+`Ctm` it replaced.
 
-- **A hard rect clip snaps its edges** under a translation plus a positive
-  axis-aligned scale (`GpuStateStack::is_translate_scale`): a pixel is kept
-  exactly when its centre is inside, Skia's non-antialiased clip, with ties
-  toward +∞. Under rotation, skew or a reflection it covers its device
-  bounding box. Here the scissor *is* the clip.
-- **Bounds cover** (floor of the minimum, ceiling of the maximum): the
-  scissor in front of a rounded or squircle clip's SDF, the damage scissor,
-  a path clip's bounding box, backdrop-filter and advanced-blend copy
-  regions, filter offscreens and SSAA tiles. None of them may lose a partly
-  covered pixel: behind an SDF that pixel carries the feathered fringe
+Which rule turns a device float into a whole pixel is decided by what the
+rectangle is for:
+
+- **A content edge fits** through `GpuStateStack::fit_edges`, the one function
+  every axis-aligned pipeline takes its rectangle through: on a `Direct` grid
+  a local `x` lands on `whole + fit(scale × x + fraction)`, nearest boundary
+  with ties toward +∞ and a coordinate within `TIE_REACH` (1/512) below a half
+  counted as the half, so two expressions of one edge land on one boundary. It
+  yields a `Fitted`, which only it, `fit_ring` and `fit_hairline` construct
+  and which the carriers that bake a rectangle parallel to the axes take
+  (`RectInstance::rect`, `RectInstance::rounded_rect_corners`, the four-vertex
+  route of a blended rectangle). A carrier that draws between pixels takes the
+  `NotSnapped` that sent the draw there: off the grid, an axis thinner than a
+  device pixel, or a shape with no edge parallel to an axis. One that serves
+  both takes the `Result` (`ImageQuad::try_new`, `Tessellator::tessellate_drrect`).
+  `Paint::anti_alias` selects the aliased flag only; a fitted edge has coverage
+  0 or 1 either way.
+- **A ring fits both edges** through `GpuStateStack::fit_ring`: the outer and
+  inner rectangles' edges each fit as content, so a ring's inner edge is the
+  edge of a box inset by its width; a side with a width whose two edges land
+  on one boundary takes one device pixel inward. `fit_hairline` gives a
+  hairline parallel to an axis the one device row or column that holds its
+  centre line.
+- **A clip is one rectangle.** A rectangle clip's scissor is its fitted device
+  rectangle and its clip link holds `Fitted::local`, so the mask and the
+  scissor cut at one edge; an anti-aliased rectangle clip on the grid is a
+  scissor too. A rounded or superellipse clip fits its bounds and keeps its
+  radii. Off the grid a hard clip covers its device bounding box.
+- **Bounds cover** through `GpuStateStack::fit_cover`, the `f64` bounding box
+  of the corners under the drawing matrix, floor of the minimum and ceiling of
+  the maximum: the scissor in front of a rounded or squircle clip's SDF, a
+  path clip's bounding box. A site with a device rectangle and no stack keeps
+  `geometry::cover`: the damage scissor, backdrop-filter and advanced-blend
+  copy regions, filter offscreens and SSAA tiles. None of them may lose a
+  partly covered pixel: behind an SDF that pixel carries the feathered fringe
   (`modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge`
-samples it).
+  samples it).
 
-This replaced three rules that disagreed: the identity-transform scissor
-truncated every edge (keeping column 0 of a clip starting at 0.75 and
-dropping column 10 of one ending at 10.75), the transformed scissor floored
-the origin and ceiled the extent, and the backdrop copies rounded half away
-from zero. One rule now covers every call site. Content quads are not yet snapped; see Open items.
-Locked by `a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside`
-(`src/record/state_stack.rs`).
+| Pipeline | On the grid | Between pixels |
+|---|---|---|
+| Rectangle fill, its blended four-vertex route | `fit_edges` | off `Direct`, thinner than a pixel |
+| Rounded rectangle and superellipse fill | `fit_edges` on the bounds; radii as recorded, clamped to the fitted size | the corner curves |
+| Gradient and image-shader fill of a rectangle or rounded rectangle | `fit_edges` on the box; the shader's points stay where they were recorded | a mesh, a fragment program's box |
+| Image, image region, texture | `fit_edges` on the destination; the source maps onto the fitted quad | an atlas sprite |
+| Repeated image, nine-slice | `fit_edges` on each tile or slice, so two share the edge between them | a tile or slice thinner than a pixel |
+| Ring (`DrawOp::DRRect`) and stroke of a rectangle | `fit_ring` on the bounds of the two shapes, a stroke's ink drawn as a ring | the corner curves; a dash, a bevel, a stroke at least as wide as its rectangle |
+| Line parallel to an axis with a width and butt or square caps | its ink through `fit_edges`, a rectangle instance | an oblique line, round caps |
+| Hairline parallel to an axis with butt or square caps | `fit_hairline`, a rectangle instance | an oblique line, round caps |
+| Hard and anti-aliased rectangle clip | `fit_edges` for the scissor and the link | off `Direct`: the bounding box is covered, the link as recorded |
+| Rounded and superellipse clip | `fit_edges` on the bounds, `fit_cover` for the scissor | the corner curves |
+| Path clip bounds | `fit_cover` | the path |
+
+The other pipelines of ADR-0425 §4 (inset shadows, a shadow's bounds, a
+layer's and a backdrop's bounds clip, a fragment program's fill and a
+paragraph's top) still draw at their fractional device positions: see Open
+items. A
+recording keys a chunk by the grid's variant and, under `Direct`, by the rest
+frame's scale and fraction (`RasterKey::from_ctm`), so a carried translation
+changes no bit of the key and replays through the whole-pixel splice.
+Locked by `a_grid_follows_the_rest_frame`, `two_expressions_of_one_edge_fit_alike`
+(`src/record/ctm.rs`), `every_axis_aligned_pipeline_lands_on_pixel_edges`,
+`a_moving_translation_keeps_every_device_size` and
+`a_ring_and_an_inset_box_share_their_edge` (`src/record/batches/pixel_edges.rs`),
+`a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside`
+(`src/record/state_stack.rs`), and the readbacks of
+`src/tests/grid_seam_readback.rs`, which draw each fitted pipeline beside a
+fitted fill at a fractional offset.
 
 ### 18. Partial frames render into a retained target and blit — [ADR-0087 §4](../../docs/adr/ADR-0087-raster-contract-and-cpu-backend.md)
 
@@ -1390,15 +1445,15 @@ opaque layer among them, its full frame against its partial one),
 - **`catch_unwind` around `render_scene`.** A panic inside a layer's paint
   poisons the frame rather than isolating the layer; changing that is a
   contract change that needs its own ADR.
-- **Content snapping (ADR-0098 §6).** Solid, gradient and image quads are
-  still drawn at their fractional device positions, antialiased; §6 has them
-  snap their edges under a translation plus a positive scale, with animated
-  layers composited unsnapped. That needs the engine to know which layers
-  animate, and it moves every existing readback, so it lands on its own with
-  readbacks that tell a snapped edge from an antialiased one. Border and
-  stroke widths resolved to whole device pixels in layout
-  (`geometry::resolve_stroke_width`) and a text run's baseline snap belong to
-  the same change.
+- **The remaining pipelines of ADR-0425 §4.** Inset shadows, a shadow's
+  bounds, a layer's and a backdrop's bounds clip, a fragment program's fill
+  (whose `uv` spans its box) and a paragraph's top still draw at their
+  fractional device positions; each takes its rectangle through `fit_edges`
+  or `fit_cover` and its carrier takes the `Fitted` or the `NotSnapped`, as
+  decision 17's rows do. Of the tessellator's entries only
+  `tessellate_drrect` and `tessellate_rect_stroke` take a placement or a
+  `NotSnapped`. [docs/gaps.md](../../docs/gaps.md#accepted-adr-sections-not-built-yet)
+  holds the bullet.
 
 ### 20. Immutable clip expressions resolve Boolean membership before coverage
 

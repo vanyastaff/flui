@@ -48,8 +48,15 @@ impl FramePainter {
         }
     }
 
-    pub(crate) fn restore_transform(&mut self, matrix: &flui_foundation::geometry::Matrix4) {
-        self.state.restore_transform(matrix);
+    /// The transform and grid in force, which [`Self::set_ctm`] reinstalls.
+    pub(crate) fn ctm(&self) -> crate::record::ctm::Ctm {
+        self.state.ctm()
+    }
+
+    /// Reinstall a transform and grid [`Self::ctm`] read, without undoing
+    /// clip mutations made under the one it replaces.
+    pub(crate) fn set_ctm(&mut self, ctm: crate::record::ctm::Ctm) {
+        self.state.set_ctm(ctm);
         self.validate_current_transform();
     }
 
@@ -100,11 +107,19 @@ impl FramePainter {
         }
     }
 
-    /// Concatenate an arbitrary matrix onto the current transform — the whole
+    /// Concatenate an arbitrary matrix at rest onto the current transform: the whole
     /// matrix, so skew is retained. Perspective and non-finite results are rejected
     /// through the frame recording error. Equivalent to `Canvas::transform`.
     pub(crate) fn transform(&mut self, matrix: &flui_foundation::geometry::Matrix4) {
-        self.state.concat(matrix);
+        self.state.concat(matrix, flui_layer::Motion::AtRest);
+        self.validate_current_transform();
+    }
+
+    /// Concatenate a transform layer's matrix with the motion it states, which
+    /// decides the grid content edges fit in under it (ADR-0425 §3). Validated
+    /// as [`Self::transform`] is.
+    pub(crate) fn transform_layer(&mut self, layer: &flui_layer::TransformLayer) {
+        self.state.concat(layer.transform(), layer.motion());
         self.validate_current_transform();
     }
 
@@ -150,19 +165,14 @@ impl FramePainter {
             return;
         }
         let hard = matches!(clip, flui_painting::paint::Clip::HardEdge);
-        if !self.append_validated_clip(
-            crate::record::clip_geometry::ValidatedClip::rect(rect),
+        if let Err(error) = self.state.clip_content_rect(
+            rect,
             op,
             hard,
+            &mut self.current_segment.budget,
+            self.size,
         ) {
-            return;
-        }
-        if op == crate::record::clip_chain::ClipOp::Intersect {
-            if hard {
-                self.state.clip_rect(rect, self.size);
-            } else {
-                self.state.clip_rect_enclosing(rect, self.size);
-            }
+            self.current_segment.budget.record_error(error);
         }
     }
 
@@ -191,6 +201,7 @@ impl FramePainter {
             return;
         }
         let hard = matches!(clip, flui_painting::paint::Clip::HardEdge);
+        let rrect = self.state.fit_rrect_bounds(rrect);
         if !self.append_validated_clip(
             crate::record::clip_geometry::ValidatedClip::rrect(rrect),
             op,
@@ -274,6 +285,7 @@ impl FramePainter {
             return;
         }
         let hard = matches!(clip, flui_painting::paint::Clip::HardEdge);
+        let rse = self.state.fit_rsuperellipse_bounds(rse);
         if !self.append_validated_clip(
             crate::record::clip_geometry::ValidatedClip::rsuperellipse(rse),
             op,
