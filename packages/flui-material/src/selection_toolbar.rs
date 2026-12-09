@@ -114,7 +114,8 @@ fn button_padding(index: usize, count: usize) -> (f64, f64) {
     (start, end)
 }
 
-/// One button of the toolbar: `child` shown, `label` heard, `tap` run on a
+/// One button of the toolbar: `child` shown at `align` in the room its
+/// padding leaves, `label` heard, `tap` run on a
 /// tap. It never takes the focus, so the field keeps it and its input
 /// session.
 fn toolbar_button(
@@ -122,14 +123,12 @@ fn toolbar_button(
     label: String,
     padding: (f64, f64),
     direction: TextDirection,
+    align: Alignment,
     tap: impl Fn(&mut EventContext<'_>) + 'static,
 ) -> BoxedView {
-    // Flutter's Android buttons align their label at the start
-    // (`AlignmentDirectional.centerStart`), which shows in the open column,
-    // where every row is as wide as the widest.
-    let ((left, right), start) = match direction {
-        TextDirection::Ltr => (padding, Alignment::CENTER_LEFT),
-        TextDirection::Rtl => ((padding.1, padding.0), Alignment::CENTER_RIGHT),
+    let (left, right) = match direction {
+        TextDirection::Ltr => padding,
+        TextDirection::Rtl => (padding.1, padding.0),
     };
     Semantics::new()
         .container(true)
@@ -148,7 +147,7 @@ fn toolbar_button(
                     ))
                     .child(
                         Padding::new(EdgeInsets::new(0.0, right, 0.0, left)).child(
-                            Align::new(start)
+                            Align::new(align)
                                 .width_factor(1.0)
                                 .height_factor(1.0)
                                 .child(ExcludeSemantics::new().child(child)),
@@ -175,6 +174,14 @@ impl SelectionMenu for MaterialSelectionMenu {
         let style = TextStyle::default()
             .with_color(label_color)
             .with_font_weight(FontWeight::W400);
+        // Flutter's Android buttons align their label at the start
+        // (`AlignmentDirectional.centerStart`), which shows in the open
+        // column, where every row is as wide as the widest; the overflow
+        // button is an `IconButton`, which centres its icon.
+        let start = match direction {
+            TextDirection::Ltr => Alignment::CENTER_LEFT,
+            TextDirection::Rtl => Alignment::CENTER_RIGHT,
+        };
         let count = items.len();
         let buttons: Vec<BoxedView> = items
             .iter()
@@ -190,6 +197,7 @@ impl SelectionMenu for MaterialSelectionMenu {
                     item.label().to_owned(),
                     button_padding(index, count),
                     direction,
+                    start,
                     move |ctx| {
                         let _ = chosen.perform(ctx);
                     },
@@ -218,6 +226,7 @@ impl SelectionMenu for MaterialSelectionMenu {
                 label.to_owned(),
                 (0.0, 0.0),
                 direction,
+                Alignment::CENTER,
                 move |_ctx| controller.toggle(),
             )
         });

@@ -241,8 +241,8 @@ pub fn the_toolbar_is_a_card_in_the_android_menu_colours() {
 struct Go;
 impl Intent for Go {}
 
-/// Where the toolbar drew `text`: its left edge and its colour.
-fn drawn_text(t: &mut Tester, text: &str) -> Option<(f64, Color)> {
+/// Where the toolbar drew `text`: its left and right edges and its colour.
+fn drawn_text(t: &mut Tester, text: &str) -> Option<(f64, f64, Color)> {
     let commands = t.frame().draw_commands(&find::role(Role::Toolbar)).ok()?;
     commands.iter().find_map(|command| match &command.op {
         DrawOp::Paragraph {
@@ -250,8 +250,13 @@ fn drawn_text(t: &mut Tester, text: &str) -> Option<(f64, Color)> {
             offset,
             color,
         } if paragraph.text() == text => {
-            let (left, _) = command.transform.transform_point(offset.dx, offset.dy);
-            Some((left, *color))
+            // A mirrored icon draws under a flip, so its edges are read
+            // through the transform and sorted.
+            let (a, _) = command.transform.transform_point(offset.dx, offset.dy);
+            let (b, _) = command
+                .transform
+                .transform_point(offset.dx + paragraph.size().width, offset.dy);
+            Some((a.min(b), a.max(b), *color))
         }
         _ => None,
     })
@@ -262,62 +267,89 @@ fn buttons_named(t: &mut Tester, label: &str) -> usize {
     t.find_all(&find::button(label).all()).len()
 }
 
+/// Whether the icon `glyph` stands in the middle of the button `label`, in
+/// `color`.
+fn icon_centred_in(t: &mut Tester, glyph: &str, label: &str, color: Color) -> bool {
+    let button = t.rect(&find::button(label));
+    let Some((left, right, drawn)) = drawn_text(t, glyph) else {
+        return false;
+    };
+    (f64::midpoint(left, right) - (button.x + button.width / 2.0)).abs() < 0.5 && drawn == color
+}
+
 /// A narrow toolbar keeps its first command in the row behind `more_vert`;
 /// the button opens a column of the rest behind `arrow_back`, both icons in
-/// the scheme's `on_surface_variant`, each label at the start of its row,
-/// and a command chosen there runs.
+/// the middle of their button in the scheme's `on_surface_variant`, each
+/// label at the start of its row in either direction, and a command chosen
+/// there runs.
 pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
-    let chosen = Rc::new(Cell::new(0));
-    let heard = Rc::clone(&chosen);
-    let mut t = Tester::mount_in(
-        MaterialApp::new(
-            Actions::new(
-                Center::new().child(
-                    SelectionArea::new(Text::new("alpha beta"))
-                        .menu_command(GestureCommand::new("Go", Go)),
-                ),
+    for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        let chosen = Rc::new(Cell::new(0));
+        let heard = Rc::clone(&chosen);
+        let mut t = Tester::mount_in(
+            MaterialApp::new(
+                Actions::new(
+                    Center::new().child(
+                        SelectionArea::new(Text::new("alpha beta"))
+                            .menu_command(GestureCommand::new("Go", Go)),
+                    ),
+                )
+                .action(CallbackAction::new(move |_ctx, _: &Go| {
+                    heard.set(heard.get() + 1);
+                })),
             )
-            .action(CallbackAction::new(move |_ctx, _: &Go| {
-                heard.set(heard.get() + 1);
-            })),
-        ),
-        TestWindow::new(WindowSpec::new(150, 300).platform(TargetPlatform::Android)),
-    );
-    long_press_middle(&mut t);
-    let on_surface_variant = ThemeData::light().color_scheme.on_surface_variant;
-    assert_eq!(
-        (buttons_named(&mut t, "More"), buttons_named(&mut t, "Go")),
-        (1, 0),
-        "a narrow toolbar holds its last commands behind the more button"
-    );
-    assert_eq!(
-        drawn_text(&mut t, "\u{E5D4}").map(|(_, color)| color),
-        Some(on_surface_variant),
-        "the more button draws more_vert in on-surface-variant"
-    );
+            .builder(move |_ctx, child| {
+                Directionality::new(
+                    direction,
+                    child.expect("the app has a home, so its builder wraps the navigator"),
+                )
+                .boxed()
+            }),
+            TestWindow::new(WindowSpec::new(150, 300).platform(TargetPlatform::Android)),
+        );
+        long_press_middle(&mut t);
+        let on_surface_variant = ThemeData::light().color_scheme.on_surface_variant;
+        assert_eq!(
+            (buttons_named(&mut t, "More"), buttons_named(&mut t, "Go")),
+            (1, 0),
+            "{direction:?}: a narrow toolbar holds its last commands behind the more button"
+        );
+        assert!(
+            icon_centred_in(&mut t, "\u{E5D4}", "More", on_surface_variant),
+            "{direction:?}: the more button draws more_vert in its middle in on-surface-variant"
+        );
 
-    t.tap(&find::button("More"));
-    settle(&mut t);
-    assert_eq!(
-        (buttons_named(&mut t, "Back"), buttons_named(&mut t, "Go")),
-        (1, 1),
-        "the more button opens the column and turns into the back button"
-    );
-    assert_eq!(
-        drawn_text(&mut t, "\u{E5C4}").map(|(_, color)| color),
-        Some(on_surface_variant),
-        "the back button draws arrow_back in on-surface-variant"
-    );
-    let row = t.rect(&find::button("Go"));
-    let (left, _) = drawn_text(&mut t, "Go").expect("the column shows the label Go");
-    assert!(
-        (left - row.x - 9.5).abs() < 0.1 && row.width > 48.0,
-        "the last command's label stands 9.5 px from the start of a row as wide as the \
-         column: label at {left}, row {row:?}"
-    );
+        t.tap(&find::button("More"));
+        settle(&mut t);
+        assert_eq!(
+            (buttons_named(&mut t, "Back"), buttons_named(&mut t, "Go")),
+            (1, 1),
+            "{direction:?}: the more button opens the column and turns into the back button"
+        );
+        assert!(
+            icon_centred_in(&mut t, "\u{E5C4}", "Back", on_surface_variant),
+            "{direction:?}: the back button draws arrow_back in its middle in on-surface-variant"
+        );
+        let row = t.rect(&find::button("Go"));
+        let (left, right, _) = drawn_text(&mut t, "Go").expect("the column shows the label Go");
+        // "Go" is the last command: 9.5 px of padding at its start.
+        let start_gap = match direction {
+            TextDirection::Ltr => left - row.x,
+            TextDirection::Rtl => row.x + row.width - right,
+        };
+        assert!(
+            (start_gap - 9.5).abs() < 0.1 && row.width > right - left + 9.5 + 14.5 + 1.0,
+            "{direction:?}: the last command's label stands 9.5 px from the start of a row \
+             wider than it: label {left}..{right}, row {row:?}"
+        );
 
-    t.tap(&find::button("Go"));
-    settle(&mut t);
-    assert_eq!(chosen.get(), 1, "a command chosen in the column runs");
-    t.finish();
+        t.tap(&find::button("Go"));
+        settle(&mut t);
+        assert_eq!(
+            chosen.get(),
+            1,
+            "{direction:?}: a command chosen in the column runs"
+        );
+        t.finish();
+    }
 }
