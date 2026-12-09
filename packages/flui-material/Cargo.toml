@@ -50,6 +50,9 @@ flui-objects = { workspace = true }
 flui-protocol = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.
 flui-layer = { workspace = true }
+# `RenderBox::paint_effects`, through which a test reads the motion a transform states
+# (ADR-0425 §2); the SDK does not re-export the render traits.
+flui-rendering = { workspace = true }
 # The scaffold messenger's fault tests mount a probe on a bare build owner and
 # element tree, which only `flui_view::__runtime` names (ADR-0081 §4).
 flui-view = { workspace = true }
