@@ -1335,6 +1335,7 @@ fn handle(
                 }),
         )
         .child(look.handles().build(&info, ctx));
+    let anchor = look.handles().anchor(&info);
     // A finger resting on the handle keeps it, though it never drags: its
     // time runs again from the start once the finger lifts.
     let (down, up, cancel) = (
@@ -1365,7 +1366,7 @@ fn handle(
         })
         .child(dragged);
     Some(
-        Positioned::new(LinkFollower::new(handles.links[link], held))
+        Positioned::new(LinkFollower::new(handles.links[link], held).anchored(anchor))
             .left(0.0)
             .top(0.0)
             .boxed(),
