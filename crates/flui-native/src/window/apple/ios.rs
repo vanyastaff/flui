@@ -139,12 +139,15 @@ pub struct FluiViewIvars {
     /// app's background transitions. `RefCell` because the view's methods
     /// reach it through a shared `&self`.
     display_link: RefCell<Option<Retained<CADisplayLink>>>,
-    /// The frames the window owes: the link runs only while one is asked for
-    /// (`owner::frame_demand`), and its requester asks from any thread.
+    /// The frames the window owes: the link runs while one is asked for and pauses on a tick that
+    /// finds none (`owner::frame_demand`, ADR-0426), and its requester asks from any thread.
     frame_demand: Arc<crate::owner::frame_demand::FrameDemand>,
     /// Whether the app's lifecycle holds the link paused (background, or no
     /// published attachment): a request then waits for the resume.
     tick_held: std::cell::Cell<bool>,
+    /// Whether [`FluiView::with_input_frame`] is running: an input UIKit delivers inside
+    /// another leaves the frame to the outer call, so the two never run one each.
+    input_dispatching: std::cell::Cell<bool>,
     /// The rate the window last asked for; the link asks for it whenever it
     /// starts, changes screens or the hint changes.
     frame_rate_hint: std::cell::Cell<flui_platform::FrameRateHint>,
@@ -567,6 +570,7 @@ impl FluiView {
             display_link: RefCell::new(None),
             frame_demand: Arc::default(),
             tick_held: std::cell::Cell::new(true),
+            input_dispatching: std::cell::Cell::new(false),
             frame_rate_hint: std::cell::Cell::new(flui_platform::FrameRateHint::Default),
             displays: display.displays,
             screen: display.screen,
@@ -937,11 +941,15 @@ impl FluiView {
     /// Runs `dispatch`, which hands input to the window, then the frame that input asked for at
     /// once when the link was paused before it: a tick found no frame asked for, so a whole
     /// refresh passed with none and this frame aims at a refresh no other frame holds (ADR-0426).
-    /// Otherwise the frame waits for the link's next tick. The frame is requested with the
-    /// reading, since the link reported no vsync for it, and the link runs on, so its next tick
-    /// serves a frame this one asked for or pauses it again.
+    /// Otherwise the frame waits for the link's next tick. Input UIKit delivers inside `dispatch`
+    /// runs its own `dispatch` only, so one input frame runs per outermost input. The frame is
+    /// requested with the reading, since the link reported no vsync for it, and the link runs on,
+    /// so its next tick serves a frame this one asked for or pauses it again.
     fn with_input_frame<R>(&self, dispatch: impl FnOnce() -> R) -> R {
-        let idle = !self.ivars().tick_held.get()
+        let flag = &self.ivars().input_dispatching;
+        let outer = !flag.replace(true);
+        let idle = outer
+            && !self.ivars().tick_held.get()
             && !self.ivars().frame_demand.pending()
             && self
                 .ivars()
@@ -949,7 +957,11 @@ impl FluiView {
                 .borrow()
                 .as_ref()
                 .is_some_and(|link| link.isPaused());
-        let dispatched = dispatch();
+        let dispatched = {
+            // Cleared on every exit of the outer call, a panic in `dispatch` included.
+            let _outer = outer.then(|| std::mem::DropGuard::new(flag, |flag| flag.set(false)));
+            dispatch()
+        };
         if idle
             && !self.ivars().tick_held.get()
             && self.window().is_some()

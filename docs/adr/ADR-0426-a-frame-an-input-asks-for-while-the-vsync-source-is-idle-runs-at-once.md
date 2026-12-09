@@ -2,11 +2,12 @@
 
 - **Status:** Proposed (2026-12-09)
 - **Date:** 2026-12-09
-- **Supersedes:** [ADR-0269](ADR-0269-the-choreographer-paces-android-frames.md) §2 only for the
-  frame a turn's input asks for while no choreographer callback is posted
+- **Supersedes:** [ADR-0269](ADR-0269-the-choreographer-paces-android-frames.md) §2 for when a
+  callback is posted and for the frame a turn's input asks for while none is posted, and
+  [ADR-0268](ADR-0268-the-ios-display-link-paces-the-backgrounded-pump.md) for when the link
+  pauses
 - **Related:** [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md)
   (what a frame request carries, and the clamp of a delivered vsync),
-  [ADR-0268](ADR-0268-the-ios-display-link-paces-the-backgrounded-pump.md) (the iOS display link),
   [ADR-0353](ADR-0353-production-is-paced-by-the-platform-and-a-frame-that-showed-nothing-waits-for-the-fallback.md)
   (production paced by the platform)
 - **Sources:** `flutter/flutter@3.50.2`, cited inline
@@ -65,9 +66,10 @@ period to know.
    leaves it running. Input the view hands the window (touches, the trackpad, the Pencil's hover,
    a locked mouse) runs through `FluiView::with_input_frame`: when the link was paused before the
    input and the input asked for a frame, the frame runs at once with `frame_request_now()` and
-   the link runs on, so its next tick serves a frame this one asked for or pauses it. A handler
-   that took the input asks for a frame through the window's frame demand
-   (`request_input_frame`), never by running one.
+   the link runs on, so its next tick serves a frame this one asked for or pauses it. Input UIKit
+   delivers while another input is being handed over leaves the frame to the outer one, so one
+   input frame runs for both. A handler that took the input asks for a frame through the window's
+   frame demand (`request_input_frame`), never by running one.
 2. **Android.** A delivered frame posts one more choreographer callback, so a choreographer with
    none posted passed a whole frame with nothing asked for. A turn that handed the window input
    (`process_input_events` answers whether it did) and finds none posted delivers the frame the
@@ -86,8 +88,9 @@ period to know.
   before they stop.
 - Bad, because a frame run at once that misses the refresh it aimed at shares the next one with
   the frame of the tick after it.
-- Neutral, because text input and a frame asked for by anything but pointer and key input (an
-  animation, a resize) still wait for the tick.
+- Neutral, because key and text input, and a frame asked for by anything but the pointer input
+  decision 1 lists (an animation, a resize), still wait for the tick on iOS; on Android any input
+  event the looper hands the window counts.
 
 ### Confirmation
 

@@ -67,7 +67,8 @@ impl VsyncTick {
 pub(crate) enum FrameStamp {
     /// With the choreographer's tick, where it paces the frames.
     Vsync(VsyncTick),
-    /// With this reading of the event clock, where nothing does.
+    /// With this reading of the event clock, where nothing paces the frames or
+    /// for a turn's input while no callback is posted (ADR-0426).
     Now,
 }
 

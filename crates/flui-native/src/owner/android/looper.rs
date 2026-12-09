@@ -1211,7 +1211,8 @@ impl host::Loop for AndroidLoop {
             // window is cloned out of its cell: the frame runs embedder code
             // that may call back into the platform.
             // Where the choreographer paces the frames, only the turn whose
-            // poll ran its callback delivers one, stamped with its vsync; a
+            // poll ran its callback delivers one, stamped with its vsync, or,
+            // while none is posted, the turn whose input asked for one; a
             // tick this turn cannot deliver is dropped (ADR-0269).
             let window = self.window.borrow().clone();
             // Each frame is followed by one more callback, so a choreographer
