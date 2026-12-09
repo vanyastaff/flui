@@ -424,6 +424,11 @@ fn an_answer_lands_on_the_snapshot_of_the_frame_its_stamp_names<
         record_answer(&clock, FrameEpoch::from_raw(50_000), late).is_none(),
         "a second answer for a waiting frame is not taken"
     );
+    // Three answers for other frames fill the ring: the second answer above took no slot, so
+    // the first still waits.
+    for epoch in 60_001..=60_003 {
+        assert!(record_answer(&clock, FrameEpoch::from_raw(epoch), late).is_none());
+    }
     let settled = record(50_000);
     assert_eq!(
         read(&settled),
@@ -446,6 +451,17 @@ fn an_answer_lands_on_the_snapshot_of_the_frame_its_stamp_names<
         record_answer(&clock, FrameEpoch::from_raw(2), answer).is_none(),
         "the ring dropped the frame"
     );
+
+    // Past the ring's four slots the oldest held answer gives way to the newest.
+    for epoch in 70_001..=70_005 {
+        assert!(record_answer(&clock, FrameEpoch::from_raw(epoch), early).is_none());
+    }
+    assert_eq!(
+        read(&record(70_001)),
+        None,
+        "the oldest held answer was pushed out"
+    );
+    assert_eq!(read(&record(70_005)), Some(early), "the newest is held");
 }
 
 /// A frame's GPU time lands on its snapshot by its stamp (ADR-0388).

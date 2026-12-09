@@ -203,3 +203,31 @@ fn a_showing_that_comes_with_perf_stop_counts() {
         .expect("the touch's frame was shown");
     assert_eq!(latency.total, all_at(24.0), "{latency:#?}");
 }
+
+/// Each shown frame traces its showing: one `frame_shown` event per touch, 24 ms from the touch
+/// to the showing and 8 ms from the submit, as `perf.stop` measures them.
+#[test]
+fn a_shown_frame_traces_its_input_latency() {
+    let (latency, log) = flui_testing::log_capture::capture(|| {
+        touches_shown_after(
+            HeadlessWindow::new(200, 200).with_presentation_reports(),
+            Duration::from_millis(24),
+        )
+    });
+    assert!(latency.is_some(), "the touches' frames were shown");
+    let shown: Vec<_> = log
+        .records()
+        .iter()
+        .filter(|record| {
+            record.target == "flui.frame" && record.field("event") == Some("frame_shown")
+        })
+        .map(|record| {
+            (
+                record.field("input_count"),
+                record.field("input_to_shown_max_us"),
+                record.field("submit_to_shown_us"),
+            )
+        })
+        .collect();
+    assert_eq!(shown, vec![(Some("1"), Some("24000"), Some("8000")); 3]);
+}

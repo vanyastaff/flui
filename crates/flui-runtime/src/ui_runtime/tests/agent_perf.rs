@@ -854,3 +854,65 @@ fn a_span_keeps_the_latencies_of_its_last_inputs() {
         "the slow input gave way: {latency:#?}"
     );
 }
+
+/// Each phase's percentiles are taken by nearest rank over the inputs counted: a hundred inputs
+/// shown 1 to 100 ms after their submits.
+#[test]
+fn an_input_latency_reports_each_percentile_by_nearest_rank() {
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = window.input_lease().expect("a lease");
+    start(&ui_runtime, &lease).expect("the span starts");
+    let mut waits = Vec::with_capacity(100);
+    for wait in 1..=100 {
+        let _routed = frame_with_input(&ui_runtime, &mut sink);
+        let carrier = last_frame(&ui_runtime);
+        report_shown(
+            &ui_runtime,
+            carrier.epoch,
+            carrier.submit_at + Duration::from_millis(wait),
+        );
+        waits.push(ms(Duration::from_millis(wait)));
+    }
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let latency = report.input_to_present.expect("inputs were shown");
+    assert_eq!(
+        latency.presentation_delay,
+        flui_protocol::perf::Distribution::new(
+            percentile(&waits, 0.50),
+            percentile(&waits, 0.90),
+            percentile(&waits, 0.95),
+            percentile(&waits, 0.99),
+            ms(Duration::from_millis(100)),
+        ),
+        "{latency:#?}"
+    );
+    assert_ne!(
+        latency.presentation_delay.p50,
+        latency.presentation_delay.p90
+    );
+}
+
+/// A frame recorded with no stamp names no showing a report could carry, so it does not wait:
+/// many of them leave a stamped frame with input waiting on its showing.
+#[test]
+fn a_frame_with_no_stamp_does_not_wait_on_its_showing() {
+    let (ui_runtime, window, mut sink) = shown();
+    let lease = window.input_lease().expect("a lease");
+    start(&ui_runtime, &lease).expect("the span starts");
+    let routed = frame_with_input(&ui_runtime, &mut sink);
+    let stamped = last_frame(&ui_runtime);
+    for _ in 0..MAX_AWAITING_SHOWN {
+        let _input = with_clock(&ui_runtime, |clock| {
+            clock.stamp_input_epoch(flui_scheduler::Instant::now())
+        });
+        record_presented(&ui_runtime, Duration::from_millis(1), Duration::ZERO);
+    }
+    presented_frame(&ui_runtime, &mut sink);
+    let at = flui_scheduler::Instant::now() + Duration::from_secs(1);
+    report_shown(&ui_runtime, stamped.epoch, at);
+    let report = stop(&ui_runtime, &lease).expect("the span reports");
+    let latency = report
+        .input_to_present
+        .expect("the stamped frame still waited");
+    assert_eq!(latency.total.max, ms(at - routed), "{latency:#?}");
+}
