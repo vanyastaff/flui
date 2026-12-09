@@ -3,6 +3,8 @@
 //! light baseline, `0xFF424242` with white labels over the dark one, and the
 //! theme's surface and on-surface once a theme sets its own.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_material::{MaterialApp, ThemeData};
@@ -16,7 +18,9 @@ use flui_sdk::painting::styling::{BorderRadius, Color};
 use flui_sdk::platform::TargetPlatform;
 use flui_sdk::rendering::objects::PathClipConfiguration;
 use flui_sdk::view::ViewExt;
-use flui_sdk::widgets::{Center, Directionality, SelectionArea, Text};
+use flui_sdk::widgets::{
+    Actions, CallbackAction, Center, Directionality, GestureCommand, Intent, SelectionArea, Text,
+};
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -29,21 +33,15 @@ struct Drawn {
     paddings: Vec<(f64, f64)>,
 }
 
-/// The toolbar a long press on a word shows on Android under `theme`, in an
-/// app laid out in `direction`.
-fn toolbar_under(theme: ThemeData, direction: TextDirection) -> Drawn {
-    let mut t = Tester::mount_in(
-        MaterialApp::new(Center::new().child(SelectionArea::new(Text::new("alpha beta gamma"))))
-            .theme(theme)
-            .builder(move |_ctx, child| {
-                Directionality::new(
-                    direction,
-                    child.expect("the app has a home, so its builder wraps the navigator"),
-                )
-                .boxed()
-            }),
-        TestWindow::new(WindowSpec::new(400, 300).platform(TargetPlatform::Android)),
-    );
+/// Waits out the frames a gesture's answer takes to show.
+fn settle(t: &mut Tester) {
+    for _ in 0..4 {
+        t.pump_for(Duration::from_millis(16));
+    }
+}
+
+/// Long presses the middle of the one paragraph the app shows.
+fn long_press_middle(t: &mut Tester) {
     let paragraph = t
         .frame()
         .only::<RenderParagraph>()
@@ -61,9 +59,25 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection) -> Drawn {
             )
             .build(),
     );
-    for _ in 0..4 {
-        t.pump_for(Duration::from_millis(16));
-    }
+    settle(t);
+}
+
+/// The toolbar a long press on a word shows on `platform` under `theme`, in an
+/// app laid out in `direction`.
+fn toolbar_under(theme: ThemeData, direction: TextDirection, platform: TargetPlatform) -> Drawn {
+    let mut t = Tester::mount_in(
+        MaterialApp::new(Center::new().child(SelectionArea::new(Text::new("alpha beta gamma"))))
+            .theme(theme)
+            .builder(move |_ctx, child| {
+                Directionality::new(
+                    direction,
+                    child.expect("the app has a home, so its builder wraps the navigator"),
+                )
+                .boxed()
+            }),
+        TestWindow::new(WindowSpec::new(400, 300).platform(platform)),
+    );
+    long_press_middle(&mut t);
     let commands = t
         .frame()
         .draw_commands(&find::role(Role::Toolbar))
@@ -82,14 +96,14 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection) -> Drawn {
                 color,
             )
         })
-        .collect();
+        .collect::<Vec<(Rect, String, f64, Color)>>();
     let labels = commands
         .iter()
         .filter_map(|command| match &command.op {
             DrawOp::Paragraph { color, .. } => Some(*color),
             _ => None,
         })
-        .collect();
+        .collect::<Vec<Color>>();
     // Each label where the toolbar drew it, in the window, beside the bounds
     // its button reports to assistive technology.
     let drawn_labels = commands.iter().filter_map(|command| match &command.op {
@@ -115,7 +129,7 @@ fn toolbar_under(theme: ThemeData, direction: TextDirection) -> Drawn {
     let paddings = paddings
         .into_iter()
         .map(|(_, start, end)| (start, end))
-        .collect();
+        .collect::<Vec<(f64, f64)>>();
     t.finish();
     Drawn {
         card,
@@ -132,11 +146,15 @@ pub fn the_toolbar_is_a_card_in_the_android_menu_colours() {
             Radius::circular(22.0)
         )))
     );
-    fn custom() -> ThemeData {
-        let mut custom = ThemeData::light();
-        custom.color_scheme.surface = Color::rgb(250, 240, 230);
-        custom.color_scheme.on_surface = Color::rgb(20, 30, 40);
-        custom
+    fn own_surface() -> ThemeData {
+        let mut theme = ThemeData::light();
+        theme.color_scheme.surface = Color::rgb(250, 240, 230);
+        theme
+    }
+    fn own_on_surface() -> ThemeData {
+        let mut theme = ThemeData::light();
+        theme.color_scheme.on_surface = Color::rgb(20, 30, 40);
+        theme
     }
     for (name, theme, direction, card, label) in [
         (
@@ -162,14 +180,21 @@ pub fn the_toolbar_is_a_card_in_the_android_menu_colours() {
         ),
         (
             "a theme's own surface",
-            custom,
+            own_surface,
             TextDirection::Ltr,
             Color::rgb(250, 240, 230),
+            Color::BLACK,
+        ),
+        (
+            "a theme's own on-surface",
+            own_on_surface,
+            TextDirection::Ltr,
+            Color::WHITE,
             Color::rgb(20, 30, 40),
         ),
     ] {
-        let drawn = toolbar_under(theme(), direction);
-        let cards: Vec<_> = drawn
+        let drawn = toolbar_under(theme(), direction, TargetPlatform::Android);
+        let cards: Vec<&(Rect, String, f64, Color)> = drawn
             .card
             .iter()
             .filter(|(_, _, _, color)| *color == card)
@@ -198,4 +223,101 @@ pub fn the_toolbar_is_a_card_in_the_android_menu_colours() {
             drawn.paddings
         );
     }
+    // Flutter shows the card on Android alone; elsewhere the plain toolbar
+    // stays until the platform's own look replaces it.
+    for platform in [TargetPlatform::Linux, TargetPlatform::iOS] {
+        let drawn = toolbar_under(ThemeData::light(), TextDirection::Ltr, platform);
+        assert!(
+            !drawn
+                .card
+                .iter()
+                .any(|(_, radius, elevation, _)| radius.contains(&round_ends) && *elevation == 1.0),
+            "{platform:?}: no Material card shows: {drawn:?}"
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Go;
+impl Intent for Go {}
+
+/// Where the toolbar drew `text`: its left edge and its colour.
+fn drawn_text(t: &mut Tester, text: &str) -> Option<(f64, Color)> {
+    let commands = t.frame().draw_commands(&find::role(Role::Toolbar)).ok()?;
+    commands.iter().find_map(|command| match &command.op {
+        DrawOp::Paragraph {
+            paragraph,
+            offset,
+            color,
+        } if paragraph.text() == text => {
+            let (left, _) = command.transform.transform_point(offset.dx, offset.dy);
+            Some((left, *color))
+        }
+        _ => None,
+    })
+}
+
+/// How many buttons named `label` show.
+fn buttons_named(t: &mut Tester, label: &str) -> usize {
+    t.find_all(&find::button(label).all()).len()
+}
+
+/// A narrow toolbar keeps its first command in the row behind `more_vert`;
+/// the button opens a column of the rest behind `arrow_back`, both icons in
+/// the scheme's `on_surface_variant`, each label at the start of its row,
+/// and a command chosen there runs.
+pub fn the_toolbar_s_more_button_opens_a_column_whose_commands_run() {
+    let chosen = Rc::new(Cell::new(0));
+    let heard = Rc::clone(&chosen);
+    let mut t = Tester::mount_in(
+        MaterialApp::new(
+            Actions::new(
+                Center::new().child(
+                    SelectionArea::new(Text::new("alpha beta"))
+                        .menu_command(GestureCommand::new("Go", Go)),
+                ),
+            )
+            .action(CallbackAction::new(move |_ctx, _: &Go| {
+                heard.set(heard.get() + 1);
+            })),
+        ),
+        TestWindow::new(WindowSpec::new(150, 300).platform(TargetPlatform::Android)),
+    );
+    long_press_middle(&mut t);
+    let on_surface_variant = ThemeData::light().color_scheme.on_surface_variant;
+    assert_eq!(
+        (buttons_named(&mut t, "More"), buttons_named(&mut t, "Go")),
+        (1, 0),
+        "a narrow toolbar holds its last commands behind the more button"
+    );
+    assert_eq!(
+        drawn_text(&mut t, "\u{E5D4}").map(|(_, color)| color),
+        Some(on_surface_variant),
+        "the more button draws more_vert in on-surface-variant"
+    );
+
+    t.tap(&find::button("More"));
+    settle(&mut t);
+    assert_eq!(
+        (buttons_named(&mut t, "Back"), buttons_named(&mut t, "Go")),
+        (1, 1),
+        "the more button opens the column and turns into the back button"
+    );
+    assert_eq!(
+        drawn_text(&mut t, "\u{E5C4}").map(|(_, color)| color),
+        Some(on_surface_variant),
+        "the back button draws arrow_back in on-surface-variant"
+    );
+    let row = t.rect(&find::button("Go"));
+    let (left, _) = drawn_text(&mut t, "Go").expect("the column shows the label Go");
+    assert!(
+        (left - row.x - 9.5).abs() < 0.1 && row.width > 48.0,
+        "the last command's label stands 9.5 px from the start of a row as wide as the \
+         column: label at {left}, row {row:?}"
+    );
+
+    t.tap(&find::button("Go"));
+    settle(&mut t);
+    assert_eq!(chosen.get(), 1, "a command chosen in the column runs");
+    t.finish();
 }

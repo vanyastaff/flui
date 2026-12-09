@@ -3,17 +3,23 @@
 //!
 //! Flutter 3.50.2 builds it in `TextSelectionToolbar`
 //! (`material/text_selection_toolbar.dart:24` for the height,
-//! `_TextSelectionToolbarContainer` at 763-802 for the card, the overflow
-//! button at 804-833) and `TextSelectionToolbarTextButton`
+//! `_TextSelectionToolbarContainer` at 763-803 for the card, the overflow
+//! button at 805-834) and `TextSelectionToolbarTextButton`
 //! (`material/text_selection_toolbar_text_button.dart:43-44` and 79-118 for
-//! the padding, 136-190 for the colours and the style). The card is white,
+//! the padding, 136-181 for the colours and the style). The card is white,
 //! `0xFF424242` under the dark baseline, and the theme's `surface` once a
 //! theme sets its own; the labels are black, white in the dark, and the
 //! theme's `on_surface` once a theme sets its own. The overflow button is
-//! the `more_vert` icon, `arrow_back` once the toolbar expands into a column.
+//! the `more_vert` icon, `arrow_back` once the toolbar expands into a column,
+//! in the scheme's `on_surface_variant`.
 //!
-//! The popup a secondary click opens stays the plain one: Flutter's desktop
-//! menu (`DesktopTextSelectionToolbar`) is another look.
+//! Flutter shows this toolbar on Android only
+//! (`AdaptiveTextSelectionToolbar.build`,
+//! `material/adaptive_text_selection_toolbar.dart:308-334`); under any other
+//! [`PlatformConvention`] the menu shows the plain toolbar, which the iOS and
+//! desktop looks are still to replace. The popup a secondary click opens
+//! stays the plain one: Flutter's desktop menu (`DesktopTextSelectionToolbar`)
+//! is another look.
 
 use std::rc::Rc;
 
@@ -23,15 +29,17 @@ use flui_sdk::painting::Alignment;
 use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::{BorderRadius, Color};
 use flui_sdk::painting::typography::{FontWeight, TextStyle};
+use flui_sdk::platform::TargetPlatform;
 use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::EventContext;
+use flui_sdk::view::environment::PlatformConvention;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, BoxedWidgetsLocalizations, ConstrainedBox, Directionality, ExcludeSemantics,
-    GestureDetector, Icon, IconData, MenuItem, Padding, PlainSelectionMenu, SelectionMenu,
-    SelectionPopup, Semantics, Text, ToolbarItems,
+    Align, BoxedWidgetsLocalizations, ConstrainedBox, DefaultTextStyle, Directionality,
+    ExcludeSemantics, GestureDetector, Icon, IconData, MenuItem, Padding, PlainSelectionMenu,
+    SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -42,8 +50,9 @@ use crate::theme::Theme;
 /// The toolbar's height, Flutter's `_kToolbarHeight`.
 const TOOLBAR_HEIGHT: f64 = 44.0;
 
-/// A button's least width, Flutter's `kMinInteractiveDimension`; its height
-/// is the toolbar's, which caps Flutter's 48 px minimum.
+/// A button's least width, Flutter's `kMinInteractiveDimension`. Its height
+/// is the toolbar's, which caps Flutter's 48 px minimum in the row; the open
+/// column keeps 44 px rows where Flutter's are 48 px tall.
 const MIN_TARGET: f64 = 48.0;
 
 /// A button's padding at an end of the row, Flutter's `_kEndPadding`.
@@ -115,9 +124,12 @@ fn toolbar_button(
     direction: TextDirection,
     tap: impl Fn(&mut EventContext<'_>) + 'static,
 ) -> BoxedView {
-    let (left, right) = match direction {
-        TextDirection::Ltr => padding,
-        TextDirection::Rtl => (padding.1, padding.0),
+    // Flutter's Android buttons align their label at the start
+    // (`AlignmentDirectional.centerStart`), which shows in the open column,
+    // where every row is as wide as the widest.
+    let ((left, right), start) = match direction {
+        TextDirection::Ltr => (padding, Alignment::CENTER_LEFT),
+        TextDirection::Rtl => ((padding.1, padding.0), Alignment::CENTER_RIGHT),
     };
     Semantics::new()
         .container(true)
@@ -136,7 +148,7 @@ fn toolbar_button(
                     ))
                     .child(
                         Padding::new(EdgeInsets::new(0.0, right, 0.0, left)).child(
-                            Align::new(Alignment::CENTER)
+                            Align::new(start)
                                 .width_factor(1.0)
                                 .height_factor(1.0)
                                 .child(ExcludeSemantics::new().child(child)),
@@ -149,10 +161,17 @@ fn toolbar_button(
 
 impl SelectionMenu for MaterialSelectionMenu {
     fn toolbar(&self, items: &[MenuItem], ctx: &dyn BuildContext) -> BoxedView {
+        if PlatformConvention::of(ctx) != TargetPlatform::Android {
+            return PlainSelectionMenu.toolbar(items, ctx);
+        }
         let scheme =
             Theme::maybe_of(ctx).map_or_else(ColorScheme::light, |theme| theme.color_scheme);
         let (card, label_color) = toolbar_colors(&scheme);
+        let icon_color = scheme.on_surface_variant;
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+        // Flutter's button replaces the ambient style with its own
+        // (`ButtonStyleButton` installs a `DefaultTextStyle`), so the
+        // `Material` card's body style does not reach the labels.
         let style = TextStyle::default()
             .with_color(label_color)
             .with_font_weight(FontWeight::W400);
@@ -163,10 +182,11 @@ impl SelectionMenu for MaterialSelectionMenu {
             .map(|(index, item)| {
                 let chosen = item.clone();
                 toolbar_button(
-                    Text::new(item.label().to_owned())
-                        .direction(direction)
-                        .style(style.clone())
-                        .boxed(),
+                    DefaultTextStyle::new(
+                        style.clone(),
+                        Text::new(item.label().to_owned()).direction(direction),
+                    )
+                    .boxed(),
                     item.label().to_owned(),
                     button_padding(index, count),
                     direction,
@@ -194,7 +214,7 @@ impl SelectionMenu for MaterialSelectionMenu {
             };
             let controller = controller.clone();
             toolbar_button(
-                Icon::new(glyph).color(label_color).boxed(),
+                Icon::new(glyph).color(icon_color).boxed(),
                 label.to_owned(),
                 (0.0, 0.0),
                 direction,

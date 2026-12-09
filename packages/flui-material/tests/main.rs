@@ -564,6 +564,10 @@ fn text_input_contracts() {
             selection_toolbar::the_toolbar_is_a_card_in_the_android_menu_colours,
         ),
         (
+            "selection_toolbar::the toolbar's more button opens a column whose commands run",
+            selection_toolbar::the_toolbar_s_more_button_opens_a_column_whose_commands_run,
+        ),
+        (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
             text_field::tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator,
         ),

@@ -176,7 +176,8 @@ fn resolve_theme(
 /// 2. [`DefaultSelectionControls`], so the selection areas and text fields
 ///    below show Material's touch handles: drops in the theme's primary
 ///    colour, each with its square corner on the end it moves, and Material's
-///    toolbar over a touch selection: a card with round ends, 44 px tall.
+///    toolbar over a touch selection on Android: a card with round ends, 44 px
+///    tall (the plain toolbar elsewhere).
 /// 3. [`PageTransitions`]: the page transition
 ///    [`ThemeData::page_transitions_theme`] names for the tree's [`PlatformConvention`],
 ///    and the dialog fade for popups, which routes given no transitions of
