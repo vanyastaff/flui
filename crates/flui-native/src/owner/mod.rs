@@ -90,6 +90,8 @@ pub(crate) mod file_uri;
 pub(crate) mod frame_demand;
 pub mod frame_timing;
 pub(crate) mod headless;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) mod input_frame;
 #[cfg(any(windows, x11_host, wayland_host, test))]
 pub(crate) mod launch_arguments;
 pub(crate) mod layout_callback;
