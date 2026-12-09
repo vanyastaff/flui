@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(CLIP_TABLE_UNIFORM_BYTES, 5120);
         assert_eq!(
             std::mem::size_of::<crate::record::instancing::RectInstance>(),
-            80
+            84
         );
         assert_eq!(
             std::mem::size_of::<crate::record::instancing::CircleInstance>(),

@@ -6,6 +6,7 @@ pub(crate) mod readback_dump;
 pub(crate) mod superellipse;
 pub(crate) mod support;
 
+mod card_batching;
 mod clip_layer_readback;
 mod coverage_blend_readback;
 mod damage_readback;

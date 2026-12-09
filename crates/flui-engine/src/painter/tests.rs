@@ -4451,3 +4451,36 @@ fn trim_evicts_image_textures_by_level() {
         }
     }
 }
+
+/// An arc drawn under a rounded clip names that clip's slot of the segment's
+/// clip table, as every other instanced shape does, and one drawn outside it
+/// names slot 0; the clipped arc draws inside the clip and not outside it
+/// (ADR-0427 §2).
+#[test]
+fn arc_reads_its_rounded_clip_from_the_table() {
+    use flui_foundation::geometry::RRect;
+    use flui_painting::{
+        paint::{Clip, Paint},
+        styling::Color,
+    };
+    let (device, queue) = test_device_and_queue();
+    let mut clip_ids = Vec::new();
+    let pixels = render_to_rgba(&device, &queue, 64, wgpu::Color::BLACK, |painter| {
+        let disc = Rect::from_xywh(4.0, 4.0, 56.0, 56.0);
+        let paint = Paint::fill(Color::RED);
+        painter.draw_arc(disc, 0.0, 0.5, true, &paint);
+        painter.save();
+        painter.clip_rrect(
+            RRect::from_rect_circular(Rect::from_xywh(16.0, 16.0, 32.0, 32.0), 8.0),
+            Clip::AntiAlias,
+        );
+        painter.draw_arc(disc, 0.0, std::f32::consts::TAU, true, &paint);
+        painter.restore();
+        clip_ids = painter.current_arc_clip_ids();
+    });
+    assert_eq!(clip_ids.len(), 2, "both arcs are instanced: {clip_ids:?}");
+    assert_eq!(clip_ids[0], 0, "the unclipped arc names slot 0");
+    assert_ne!(clip_ids[1], 0, "the clipped arc names its clip's slot");
+    assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&pixels, 64, 10, 32), [0, 0, 0, 255]);
+}

@@ -1,17 +1,48 @@
-//! Painter's-order Early-Z fast path for unclipped, single-scissor segments.
+//! Painter's-order early-Z for one segment (ADR-0427 §3).
 //!
-//! Strictly opaque, pixel-aligned axis-aligned rectangles are assigned
-//! monotonically decreasing depth values in `(0.0, 1.0)` and submitted
-//! front-to-back in a single compact 36-byte instanced draw so hardware Hi-Z
-//! rejects occluded fragments before running a fragment shader. Non-opaque
-//! axis-aligned rounded/translucent rectangles (52-byte compact instances),
-//! glyphs (48-byte compact instances), and SrcOver quad linear gradients follow
-//! in depth-tested order whenever those non-opaque families do not interleave.
+//! Strictly opaque, pixel-aligned axis-aligned rectangles get monotonically
+//! decreasing depths in `(0.0, 1.0)` and draw front to back in one compact
+//! 36-byte instanced draw, so hardware Hi-Z rejects what they hide. Every
+//! translucent family (rounded boxes and bands, circles, glyphs, `SrcOver`
+//! quad linear gradients, shadows) then draws as one depth-tested batch.
+//!
+//! Drawing a family as one batch moves its runs past the runs of other
+//! families. That is exact where each run still draws after every run of
+//! another family it meets, so a run that meets an earlier run of another
+//! family puts that family's batch before its own, and the batches draw in a
+//! topological order of those constraints. When two families must each draw
+//! before the other the segment takes the ordered path.
+//!
+//! A run under a clip is admitted when its pipelines hold the clip without a
+//! coverage mask: an exact pixel-aligned rectangle the scissor holds, or one
+//! rounded rectangle every instance names in the clip table. Compact rounded
+//! and glyph instances carry their clip slot and scissor, so runs under
+//! different clips share one draw.
 
 use super::{Arc, DrawRun, DrawSegment, GpuResources, PipelineSet, ScissorRect, scissor_texels};
+use crate::{
+    pixel_space::TexelRect,
+    record::{
+        command_ir::spans_within,
+        instancing::{CircleInstance, RectInstance, pack_texel_scissor},
+    },
+};
 
-fn is_strictly_opaque_rect(inst: &crate::record::instancing::RectInstance) -> bool {
+/// The most translucent runs one pass reorders. Each run is tested against
+/// the earlier runs of other families, so the walk is bounded by its square;
+/// a segment with more takes the ordered path.
+const MAX_REORDERED_RUNS: usize = 1024;
+
+/// How far a compact SDF quad reaches past its shape: the anti-aliasing
+/// fringe `rect_rounded_z.wgsl` and the circle shader expand by, in device
+/// pixels.
+const FRINGE: f32 = 1.5;
+
+const IDENTITY_MAPPING: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+fn is_strictly_opaque_rect(inst: &RectInstance) -> bool {
     inst.color[3] >= 1.0
+        && inst.stroke_width == 0.0
         && inst.corner_radii == [0.0; 4]
         && inst.transform == [1.0, 0.0, 0.0, 1.0]
         && inst.transform_translate[0] == 0.0
@@ -25,15 +56,16 @@ fn is_strictly_opaque_rect(inst: &crate::record::instancing::RectInstance) -> bo
         && inst.bounds[3] > 0.0
 }
 
-fn is_compact_rounded_rect(inst: &crate::record::instancing::RectInstance) -> bool {
+/// Whether the compact rounded shader draws `inst`: axis-aligned, its
+/// bounds and band in device pixels, anti-aliased, a rounded box.
+fn is_compact_rounded_rect(inst: &RectInstance) -> bool {
     inst.transform == [1.0, 0.0, 0.0, 1.0]
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
-        && inst.clip_id == 0
         && inst.shape_flags == 0
 }
 
-fn is_compact_circle(inst: &crate::record::instancing::CircleInstance) -> bool {
+fn is_compact_circle(inst: &CircleInstance) -> bool {
     inst.clip_id == 0
         && inst.transform[1] == 0.0
         && inst.transform[2] == 0.0
@@ -48,6 +80,139 @@ const FAMILY_ROUNDED: u8 = 0;
 const FAMILY_GLYPH: u8 = 1;
 const FAMILY_LINEAR: u8 = 2;
 const FAMILY_CIRCLE: u8 = 3;
+const FAMILY_SHADOW: u8 = 4;
+const FAMILY_COUNT: usize = 5;
+const _: () = assert!(FAMILY_COUNT <= 8, "BatchOrder keeps a family set in a u8");
+
+/// `[left, top, right, bottom]` of an `[x, y, width, height]` box grown by
+/// `grow` on every side.
+fn edges(xywh: [f32; 4], grow: f32) -> [f32; 4] {
+    [
+        xywh[0] - grow,
+        xywh[1] - grow,
+        xywh[0] + xywh[2] + grow,
+        xywh[1] + xywh[3] + grow,
+    ]
+}
+
+/// Whether two edge boxes share area; boxes that only touch do not.
+fn meet(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+fn union(a: Option<[f32; 4]>, b: [f32; 4]) -> [f32; 4] {
+    a.map_or(b, |a| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    })
+}
+
+/// How a run's pipelines hold its clip chain without a coverage mask.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunClip {
+    /// No clip.
+    None,
+    /// A pixel-exact rectangle the instance scissors hold.
+    Scissor,
+    /// One rounded rectangle each instance names in the clip table.
+    Table,
+}
+
+/// The batches of one pass and the runs they admitted.
+///
+/// A run that meets an earlier run of another family must draw after it, so
+/// that family's batch must draw before its own: each such meeting is an
+/// edge between two families. The batches draw in a topological order of
+/// those edges, ties broken by first appearance, and a cycle refuses the
+/// pass: no order of whole batches keeps the recorded paint order then.
+struct BatchOrder<'a> {
+    /// The first-appearance rank of each family that has a run.
+    rank: [Option<u8>; FAMILY_COUNT],
+    count: usize,
+    /// Bit `g` of `before[f]`: a batch of family `g` draws before family `f`'s.
+    before: [u8; FAMILY_COUNT],
+    unions: [Option<[f32; 4]>; FAMILY_COUNT],
+    runs: &'a mut Vec<(u8, [f32; 4])>,
+}
+
+impl<'a> BatchOrder<'a> {
+    fn new(runs: &'a mut Vec<(u8, [f32; 4])>) -> Self {
+        runs.clear();
+        Self {
+            rank: [None; FAMILY_COUNT],
+            count: 0,
+            before: [0; FAMILY_COUNT],
+            unions: [None; FAMILY_COUNT],
+            runs,
+        }
+    }
+
+    /// Admits a run of `family` whose device bounds are `bounds`, recording
+    /// that each family with an earlier run it meets draws before it;
+    /// `false` when the pass already holds `MAX_REORDERED_RUNS` runs.
+    fn admit(&mut self, family: u8, bounds: [f32; 4]) -> bool {
+        if self.runs.len() >= MAX_REORDERED_RUNS {
+            return false;
+        }
+        let index = usize::from(family);
+        if self.rank[index].is_none() {
+            self.rank[index] = Some(self.count as u8);
+            self.count += 1;
+        }
+        for earlier in 0..FAMILY_COUNT {
+            let bit = 1u8 << earlier;
+            if earlier != index
+                && self.before[index] & bit == 0
+                && self.unions[earlier].is_some_and(|union| meet(union, bounds))
+                && self
+                    .runs
+                    .iter()
+                    .any(|&(other, run)| usize::from(other) == earlier && meet(run, bounds))
+            {
+                self.before[index] |= bit;
+            }
+        }
+        self.runs.push((family, bounds));
+        self.unions[index] = Some(union(self.unions[index], bounds));
+        true
+    }
+
+    /// The families in the order their batches draw and how many there are,
+    /// or `None` when two families must each draw before the other.
+    fn order(&self) -> Option<([u8; FAMILY_COUNT], usize)> {
+        let mut order = [0u8; FAMILY_COUNT];
+        let mut placed = 0u8;
+        for slot in order.iter_mut().take(self.count) {
+            let next = (0..FAMILY_COUNT)
+                .filter(|&family| {
+                    placed & (1 << family) == 0
+                        && self.rank[family].is_some()
+                        && self.before[family] & !placed == 0
+                })
+                .min_by_key(|&family| self.rank[family])?;
+            *slot = next as u8;
+            placed |= 1 << next;
+        }
+        Some((order, self.count))
+    }
+}
+
+/// Whether `inner` lies inside `outer`; a scissor with no texel lies
+/// anywhere.
+fn texels_within(inner: Option<TexelRect>, outer: TexelRect) -> bool {
+    inner.is_none_or(|inner| {
+        inner.x() >= outer.x()
+            && inner.y() >= outer.y()
+            && u64::from(inner.x()) + u64::from(inner.width())
+                <= u64::from(outer.x()) + u64::from(outer.width())
+            && u64::from(inner.y()) + u64::from(inner.height())
+                <= u64::from(outer.y()) + u64::from(outer.height())
+    })
+}
 
 impl super::GpuReplay {
     #[expect(
@@ -66,125 +231,184 @@ impl super::GpuReplay {
         view: &wgpu::TextureView,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<bool> {
-        if segment.rect_batch.is_empty()
-            || !segment.clip_table.is_unclipped_only()
-            || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
+        if segment.rect_batch.is_empty() || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
         {
             return Ok(false);
         }
-        // Must be all-unclipped, Rect (opaque sharp or compact rounded/translucent) +
-        // non-interleaving Glyph / SrcOver quad LinearGradient, with a single uniform scissor.
-        let mut common_scissor: Option<ScissorRect> = None;
-        let mut has_linear = false;
-        let mut family_order = [0u8; 4];
-        let mut family_count = 0usize;
-        let mut seen_family = [false; 4];
-        let mut current_family: Option<u8> = None;
+        let identity_mapping = segment.attachment_to_root == IDENTITY_MAPPING;
+        let clipped_segment = !segment.clip_table.is_unclipped_only();
 
-        let mut note_family = |family: u8| -> bool {
-            if current_family != Some(family) {
-                if seen_family[family as usize] {
-                    return false;
-                }
-                seen_family[family as usize] = true;
-                family_order[family_count] = family;
-                family_count += 1;
-                current_family = Some(family);
+        // The pass scissor: the one scissor of every family that has no
+        // scissor of its own in the instance (shadows, circles, gradients).
+        let mut fixed_scissor: Option<ScissorRect> = None;
+        let mut agree = |scissor: ScissorRect| match fixed_scissor {
+            None => {
+                fixed_scissor = Some(scissor);
+                true
             }
-            true
+            Some(fixed) => fixed == scissor,
         };
-
-        for run in &segment.runs {
-            if !run.clip.is_empty() || super::coverage::run_needs_portable(device, segment, run) {
-                return Ok(false);
-            }
-            match &run.kind {
-                DrawRun::Rect(range) => {
-                    let mut run_has_non_opaque = false;
-                    for inst in &segment.rect_batch.instances[range.clone()] {
-                        if is_strictly_opaque_rect(inst) {
-                            continue;
-                        }
-                        if !is_compact_rounded_rect(inst) {
-                            return Ok(false);
-                        }
-                        run_has_non_opaque = true;
-                    }
-                    if run_has_non_opaque && !note_family(FAMILY_ROUNDED) {
-                        return Ok(false);
-                    }
-                }
-                DrawRun::Circle(range) => {
-                    if !segment.circle_batch.instances[range.clone()]
-                        .iter()
-                        .all(is_compact_circle)
-                    {
-                        return Ok(false);
-                    }
-                    if !note_family(FAMILY_CIRCLE) {
-                        return Ok(false);
-                    }
-                }
-                DrawRun::Glyph(_) => {
-                    if !note_family(FAMILY_GLYPH) {
-                        return Ok(false);
-                    }
-                }
-                DrawRun::LinearGradient(_) => {
-                    has_linear = true;
-                    if !note_family(FAMILY_LINEAR) {
-                        return Ok(false);
-                    }
-                }
-                _ => return Ok(false),
-            }
-        }
+        let mut has_linear = false;
         for run in &segment.linear_gradient_runs {
             if run.blend != flui_painting::paint::BlendMode::SrcOver || run.mesh.is_some() {
                 return Ok(false);
             }
-            match common_scissor {
-                None => common_scissor = Some(run.scissor),
-                Some(s) if s != run.scissor => return Ok(false),
-                _ => {}
+            if !agree(run.scissor) {
+                return Ok(false);
             }
         }
-        for region in &segment.rect_scissors {
-            match common_scissor {
-                None => common_scissor = Some(region.scissor),
-                Some(s) if s != region.scissor => return Ok(false),
-                _ => {}
+        for region in segment
+            .circle_scissors
+            .iter()
+            .chain(segment.shadow_scissors.iter())
+        {
+            if !agree(region.scissor) {
+                return Ok(false);
             }
         }
-        for region in &segment.glyph_scissors {
-            match common_scissor {
-                None => common_scissor = Some(region.scissor),
-                Some(s) if s != region.scissor => return Ok(false),
-                _ => {}
-            }
-        }
-        for region in &segment.circle_scissors {
-            match common_scissor {
-                None => common_scissor = Some(region.scissor),
-                Some(s) if s != region.scissor => return Ok(false),
-                _ => {}
-            }
-        }
-        // Compact 48-byte glyph shader assumes axis-aligned unclipped glyphs
-        // and standard 4-texel MSDF distance range (`atlas[3] == 4.0` when `page == 3`).
+        let pass_scissor = fixed_scissor.flatten();
+        let (vp_w, vp_h) = viewport_size;
+        let origin = self.attachment_origin;
+        let Some(pass_texels) = scissor_texels(pass_scissor, (vp_w, vp_h), origin) else {
+            return Ok(false);
+        };
+        // A compact glyph assumes an axis-aligned glyph and the standard
+        // 4-texel MSDF distance range (`atlas[3] == 4.0` when `page == 3`).
         if !segment.glyph_batch.instances.iter().all(|g| {
-            g.clip_id == 0
-                && g.transform == [1.0, 0.0, 0.0, 1.0]
+            g.transform == [1.0, 0.0, 0.0, 1.0]
                 && g.origin[0] == 0.0
                 && g.origin[1] == 0.0
                 && (g.atlas[2] != 3.0 || (g.atlas[3] - 4.0).abs() < 1e-4)
         }) {
             return Ok(false);
         }
-        let scissor = common_scissor.flatten();
-        let (vp_w, vp_h) = viewport_size;
-        let clamped = scissor_texels(scissor, (vp_w, vp_h), self.attachment_origin);
-        let Some(scissor_rect) = clamped else {
+
+        let mut run_bounds = std::mem::take(&mut self.z_run_bounds);
+        let mut batches = BatchOrder::new(&mut run_bounds);
+        let admitted = (|| {
+            for run in &segment.runs {
+                if super::coverage::run_needs_portable(device, segment, run) {
+                    return false;
+                }
+                let run_clip = if run.clip.is_empty() {
+                    RunClip::None
+                } else if !identity_mapping {
+                    return false;
+                } else if run.clip.integral_rect_scissor().is_some() {
+                    RunClip::Scissor
+                } else if run.clip.is_one_rounded_link() {
+                    RunClip::Table
+                } else {
+                    return false;
+                };
+                let (family, bounds) = match &run.kind {
+                    DrawRun::Rect(range) => {
+                        let mut bounds = None;
+                        for (piece, region) in spans_within(&segment.rect_scissors, range.clone()) {
+                            for inst in &segment.rect_batch.instances[piece] {
+                                if run_clip == RunClip::Table && inst.clip_id == 0 {
+                                    return false;
+                                }
+                                if is_strictly_opaque_rect(inst) && region.scissor == pass_scissor {
+                                    continue;
+                                }
+                                if !is_compact_rounded_rect(inst)
+                                    || !texels_within(
+                                        scissor_texels(region.scissor, (vp_w, vp_h), origin),
+                                        pass_texels,
+                                    )
+                                {
+                                    return false;
+                                }
+                                bounds = Some(union(bounds, edges(inst.bounds, FRINGE)));
+                            }
+                        }
+                        let Some(bounds) = bounds else {
+                            // Every instance is opaque: pass 1 orders it by depth.
+                            continue;
+                        };
+                        (FAMILY_ROUNDED, bounds)
+                    }
+                    DrawRun::Glyph(range) => {
+                        let mut bounds = None;
+                        for (piece, region) in spans_within(&segment.glyph_scissors, range.clone())
+                        {
+                            if !texels_within(
+                                scissor_texels(region.scissor, (vp_w, vp_h), origin),
+                                pass_texels,
+                            ) {
+                                return false;
+                            }
+                            for glyph in &segment.glyph_batch.instances[piece] {
+                                if run_clip == RunClip::Table && glyph.clip_id == 0 {
+                                    return false;
+                                }
+                                bounds = Some(union(bounds, edges(glyph.dst_rect, 0.0)));
+                            }
+                        }
+                        let Some(bounds) = bounds else { continue };
+                        (FAMILY_GLYPH, bounds)
+                    }
+                    DrawRun::Circle(range) if run_clip != RunClip::Table => {
+                        let mut bounds = None;
+                        for inst in &segment.circle_batch.instances[range.clone()] {
+                            if !is_compact_circle(inst) {
+                                return false;
+                            }
+                            let reach = inst.center_radius[2] * inst.transform[0] + FRINGE;
+                            let [cx, cy] =
+                                [inst.transform_translate[0], inst.transform_translate[1]];
+                            bounds = Some(union(
+                                bounds,
+                                [cx - reach, cy - reach, cx + reach, cy + reach],
+                            ));
+                        }
+                        let Some(bounds) = bounds else { continue };
+                        (FAMILY_CIRCLE, bounds)
+                    }
+                    DrawRun::Shadow(range) if run_clip != RunClip::Table => {
+                        let mut bounds = None;
+                        for inst in &segment.shadow_batch.instances[range.clone()] {
+                            bounds = Some(union(bounds, edges(inst.bounds, 0.0)));
+                        }
+                        let Some(bounds) = bounds else { continue };
+                        (FAMILY_SHADOW, bounds)
+                    }
+                    DrawRun::LinearGradient(range) if run_clip != RunClip::Table => {
+                        has_linear = true;
+                        let mut bounds = None;
+                        for inst in &segment.linear_gradient_batch.instances[range.clone()] {
+                            if inst.clip_id != 0 {
+                                return false;
+                            }
+                            let [left, top, width, height] = inst.bounds;
+                            let [m11, m12, m21, m22] = inst.transform;
+                            let [tx, ty, _, _] = inst.transform_translate;
+                            let (right, bottom) = (left + width, top + height);
+                            for (lx, ly) in
+                                [(left, top), (right, top), (left, bottom), (right, bottom)]
+                            {
+                                let (px, py) = (m11 * lx + m21 * ly + tx, m12 * lx + m22 * ly + ty);
+                                bounds = Some(union(
+                                    bounds,
+                                    [px - FRINGE, py - FRINGE, px + FRINGE, py + FRINGE],
+                                ));
+                            }
+                        }
+                        let Some(bounds) = bounds else { continue };
+                        (FAMILY_LINEAR, bounds)
+                    }
+                    _ => return false,
+                };
+                if !bounds.iter().all(|edge| edge.is_finite()) || !batches.admit(family, bounds) {
+                    return false;
+                }
+            }
+            true
+        })();
+        let family_order = admitted.then(|| batches.order()).flatten();
+        self.z_run_bounds = run_bounds;
+        let Some((family_order, family_count)) = family_order else {
             return Ok(false);
         };
 
@@ -214,6 +438,20 @@ impl super::GpuReplay {
         } else {
             None
         };
+        let clip_table_binding = clipped_segment.then(|| {
+            let uniform_slice = resources.uniform_pool_mut().alloc_padded(
+                segment.clip_table.as_bytes(),
+                crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+            );
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Early-Z Clip Table Bind Group"),
+                layout: &pipelines.clip_table_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_slice.as_binding_resource(),
+                }],
+            })
+        });
 
         // Assign monotonic decreasing Z values in (0.0, 1.0) in painter's order.
         let total_steps = segment.rect_batch.len() + segment.runs.len();
@@ -223,30 +461,41 @@ impl super::GpuReplay {
         self.z_circles.clear();
         self.z_glyphs.clear();
         self.z_linear_gradients.clear();
+        self.z_shadows.clear();
         let mut step = 0usize;
         for run in &segment.runs {
             match &run.kind {
                 DrawRun::Rect(range) => {
-                    for inst in &segment.rect_batch.instances[range.clone()] {
-                        step += 1;
-                        let z = 1.0 - (step as f32) / denom;
-                        if is_strictly_opaque_rect(inst) {
-                            self.z_opaque_rects.push(
-                                crate::record::instancing::CompactOpaqueRectInstance {
-                                    bounds: inst.bounds,
-                                    color: inst.color,
-                                    depth_z: z,
-                                },
-                            );
-                        } else {
-                            self.z_rounded_rects.push(
-                                crate::record::instancing::CompactRoundedRectInstance {
-                                    bounds: inst.bounds,
-                                    color: inst.color,
-                                    corner_radii: inst.corner_radii,
-                                    depth_z: z,
-                                },
-                            );
+                    for (piece, region) in spans_within(&segment.rect_scissors, range.clone()) {
+                        let scissor = pack_texel_scissor(scissor_texels(
+                            region.scissor,
+                            (vp_w, vp_h),
+                            origin,
+                        ));
+                        for inst in &segment.rect_batch.instances[piece] {
+                            step += 1;
+                            let z = 1.0 - (step as f32) / denom;
+                            if is_strictly_opaque_rect(inst) && region.scissor == pass_scissor {
+                                self.z_opaque_rects.push(
+                                    crate::record::instancing::CompactOpaqueRectInstance {
+                                        bounds: inst.bounds,
+                                        color: inst.color,
+                                        depth_z: z,
+                                    },
+                                );
+                            } else {
+                                self.z_rounded_rects.push(
+                                    crate::record::instancing::CompactRoundedRectInstance {
+                                        bounds: inst.bounds,
+                                        color: inst.color,
+                                        corner_radii: inst.corner_radii,
+                                        depth_z: z,
+                                        stroke_width: inst.stroke_width,
+                                        clip_id: inst.clip_id,
+                                        scissor,
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -269,13 +518,22 @@ impl super::GpuReplay {
                 DrawRun::Glyph(range) => {
                     step += 1;
                     let z = 1.0 - (step as f32) / denom;
-                    for inst in &segment.glyph_batch.instances[range.clone()] {
-                        self.z_glyphs
-                            .push(crate::record::instancing::CompactGlyphInstance {
-                                dst_rect: inst.dst_rect,
-                                atlas_z: [inst.atlas[0], inst.atlas[1], inst.atlas[2], z],
-                                color: inst.color,
-                            });
+                    for (piece, region) in spans_within(&segment.glyph_scissors, range.clone()) {
+                        let scissor = pack_texel_scissor(scissor_texels(
+                            region.scissor,
+                            (vp_w, vp_h),
+                            origin,
+                        ));
+                        for inst in &segment.glyph_batch.instances[piece] {
+                            self.z_glyphs
+                                .push(crate::record::instancing::CompactGlyphInstance {
+                                    dst_rect: inst.dst_rect,
+                                    atlas_z: [inst.atlas[0], inst.atlas[1], inst.atlas[2], z],
+                                    color: inst.color,
+                                    clip_id: inst.clip_id,
+                                    scissor,
+                                });
+                        }
                     }
                 }
                 DrawRun::LinearGradient(range) => {
@@ -287,68 +545,45 @@ impl super::GpuReplay {
                         self.z_linear_gradients.push(copy);
                     }
                 }
-                _ => unreachable!(),
+                DrawRun::Shadow(range) => {
+                    step += 1;
+                    let z = 1.0 - (step as f32) / denom;
+                    for inst in &segment.shadow_batch.instances[range.clone()] {
+                        let mut copy = *inst;
+                        copy.flags_and_depth[1] = z.to_bits();
+                        self.z_shadows.push(copy);
+                    }
+                }
+                _ => unreachable!("BUG: the admission walk refuses every other run"),
             }
         }
         // Front-to-back order for strictly opaque rects: hardware Hi-Z rejects
         // all occluded fragments before running a single fragment shader.
         self.z_opaque_rects.reverse();
 
-        let rect_buffer = (!self.z_opaque_rects.is_empty()).then(|| {
-            resources
-                .buffer_pool_mut()
-                .acquire_vertex_buffer_with_belt(
-                    device,
-                    encoder.untallied(),
-                    "Early-Z Opaque Rects",
-                    bytemuck::cast_slice(&self.z_opaque_rects),
-                )
-                .clone()
-        });
-        let rounded_buffer = (!self.z_rounded_rects.is_empty()).then(|| {
-            resources
-                .buffer_pool_mut()
-                .acquire_vertex_buffer_with_belt(
-                    device,
-                    encoder.untallied(),
-                    "Early-Z Rounded Rects",
-                    bytemuck::cast_slice(&self.z_rounded_rects),
-                )
-                .clone()
-        });
-        let circle_buffer = (!self.z_circles.is_empty()).then(|| {
-            resources
-                .buffer_pool_mut()
-                .acquire_vertex_buffer_with_belt(
-                    device,
-                    encoder.untallied(),
-                    "Early-Z Circles",
-                    bytemuck::cast_slice(&self.z_circles),
-                )
-                .clone()
-        });
-        let glyph_buffer = (!self.z_glyphs.is_empty()).then(|| {
-            resources
-                .buffer_pool_mut()
-                .acquire_vertex_buffer_with_belt(
-                    device,
-                    encoder.untallied(),
-                    "Early-Z Glyphs",
-                    bytemuck::cast_slice(&self.z_glyphs),
-                )
-                .clone()
-        });
-        let linear_buffer = (!self.z_linear_gradients.is_empty()).then(|| {
-            resources
-                .buffer_pool_mut()
-                .acquire_vertex_buffer_with_belt(
-                    device,
-                    encoder.untallied(),
-                    "Early-Z Linear Gradients",
-                    bytemuck::cast_slice(&self.z_linear_gradients),
-                )
-                .clone()
-        });
+        let mut upload = |label: &'static str, bytes: &[u8]| {
+            (!bytes.is_empty()).then(|| {
+                resources
+                    .buffer_pool_mut()
+                    .acquire_vertex_buffer_with_belt(device, encoder.untallied(), label, bytes)
+                    .clone()
+            })
+        };
+        let rect_buffer = upload(
+            "Early-Z Opaque Rects",
+            bytemuck::cast_slice(&self.z_opaque_rects),
+        );
+        let rounded_buffer = upload(
+            "Early-Z Rounded Rects",
+            bytemuck::cast_slice(&self.z_rounded_rects),
+        );
+        let circle_buffer = upload("Early-Z Circles", bytemuck::cast_slice(&self.z_circles));
+        let glyph_buffer = upload("Early-Z Glyphs", bytemuck::cast_slice(&self.z_glyphs));
+        let linear_buffer = upload(
+            "Early-Z Linear Gradients",
+            bytemuck::cast_slice(&self.z_linear_gradients),
+        );
+        let shadow_buffer = upload("Early-Z Shadows", bytemuck::cast_slice(&self.z_shadows));
 
         let needs_depth = match &self.depth_texture {
             Some((size, _, _)) => *size != viewport_size,
@@ -416,7 +651,7 @@ impl super::GpuReplay {
             multiview_mask: None,
         });
         pass.set_viewport(0.0, 0.0, vp_w as f32, vp_h as f32, 0.0, 1.0);
-        pass.set_scissor(scissor_rect);
+        pass.set_scissor(pass_texels);
         pass.set_bind_group(0, &self.viewport_bind_group, &[]);
         pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
         pass.set_index_buffer(
@@ -431,13 +666,20 @@ impl super::GpuReplay {
             pass.draw_indexed(0..6, 0, 0..self.z_opaque_rects.len() as u32);
         }
 
-        // Pass 2: Non-opaque families depth-tested against opaque rects, in their
-        // relative painter's order.
+        // Pass 2: each translucent family as one batch, depth-tested against
+        // the opaque rects, in the order of its first run.
         for &family in &family_order[..family_count] {
             match family {
                 FAMILY_ROUNDED => {
                     if let Some(rounded_buf) = &rounded_buffer {
-                        pass.set_pipeline(&pipelines.instanced_rrect_unclipped_z);
+                        match &clip_table_binding {
+                            Some(table) => {
+                                pass.set_pipeline(&pipelines.instanced_rrect_clipped_z);
+                                pass.set_bind_group(1, &pipelines.shape_group_one, &[]);
+                                pass.set_bind_group(2, table, &[]);
+                            }
+                            None => pass.set_pipeline(&pipelines.instanced_rrect_unclipped_z),
+                        }
                         pass.set_vertex_buffer(1, rounded_buf.slice(..));
                         pass.draw_indexed(0..6, 0, 0..self.z_rounded_rects.len() as u32);
                     }
@@ -453,7 +695,13 @@ impl super::GpuReplay {
                     if let (Some(glyph_buf), Some(glyph_bg)) =
                         (&glyph_buffer, &self.glyph_bind_group)
                     {
-                        pass.set_pipeline(&pipelines.instanced_glyph_unclipped_z);
+                        match &clip_table_binding {
+                            Some(table) => {
+                                pass.set_pipeline(&pipelines.instanced_glyph_clipped_z);
+                                pass.set_bind_group(2, table, &[]);
+                            }
+                            None => pass.set_pipeline(&pipelines.instanced_glyph_unclipped_z),
+                        }
                         pass.set_bind_group(1, glyph_bg, &[]);
                         pass.set_vertex_buffer(1, glyph_buf.slice(..));
                         pass.draw_indexed(0..6, 0, 0..self.z_glyphs.len() as u32);
@@ -467,7 +715,14 @@ impl super::GpuReplay {
                         pass.draw_indexed(0..6, 0, 0..self.z_linear_gradients.len() as u32);
                     }
                 }
-                _ => unreachable!(),
+                FAMILY_SHADOW => {
+                    if let Some(shadow_buf) = &shadow_buffer {
+                        pass.set_pipeline(&pipelines.shadow_z);
+                        pass.set_vertex_buffer(1, shadow_buf.slice(..));
+                        pass.draw_indexed(0..6, 0, 0..self.z_shadows.len() as u32);
+                    }
+                }
+                _ => unreachable!("BUG: BatchOrder holds only the five families"),
             }
         }
         Ok(true)

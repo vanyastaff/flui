@@ -219,6 +219,18 @@ impl ClipChain {
         self.0.is_none()
     }
 
+    /// Whether the chain is one intersecting rounded rectangle and nothing
+    /// above it: the clip `GpuStateStack::clip_rrect` also installs as the
+    /// draws' SDF slot, so a draw that names that slot of the clip table
+    /// holds the whole chain without a coverage mask (ADR-0427 §3).
+    pub(crate) fn is_one_rounded_link(&self) -> bool {
+        self.0.as_deref().is_some_and(|link| {
+            link.parent.is_unclipped()
+                && link.op == ClipOp::Intersect
+                && matches!(link.shape, ValidatedClip::RRect(_))
+        })
+    }
+
     pub(crate) fn append(
         &self,
         shape: ValidatedClip,

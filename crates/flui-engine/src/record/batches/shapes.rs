@@ -16,7 +16,7 @@ use super::{
 };
 
 // Preserve local extents before f32 packing, including reflected geometry.
-fn affine_rect_instance(
+pub(super) fn affine_rect_instance(
     segment: &mut DrawSegment,
     state: &GpuStateStack,
     bounds: Rect<f64>,
@@ -471,7 +471,19 @@ impl DrawBatcher {
                 false,
             );
         } else {
-            // Stroked rounded rect — tessellate (fallback).
+            if let Some(outer) = super::bands::stroke_band_outer(&rrect, paint)
+                && Self::try_record_concentric_band(
+                    segment,
+                    draw_order,
+                    state,
+                    &outer,
+                    paint.stroke_width,
+                    paint,
+                )
+            {
+                return;
+            }
+            // Any other stroke of a rounded rect tessellates.
             self.prime_tessellator_scale(state);
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rrect(rrect, paint);
@@ -1008,6 +1020,16 @@ impl DrawBatcher {
         inner: RRect,
         paint: &Paint,
     ) {
+        if segment.recording_result().is_err() {
+            return;
+        }
+        if paint.style == PaintStyle::Fill
+            && super::bands::solid_source_over(paint)
+            && let Some(width) = super::bands::concentric_band_width(&outer, &inner)
+            && Self::try_record_concentric_band(segment, draw_order, state, &outer, width, paint)
+        {
+            return;
+        }
         let placed = state.fit_ring(outer.rect, inner.rect);
         self.draw_placed_ring(segment, draw_order, state, (outer, inner), placed, paint);
     }
@@ -1192,9 +1214,10 @@ impl DrawBatcher {
                     color,
                     [tx, ty],
                 );
+                let clip_id = Self::intern_state_clip(segment, draw_order, state);
                 let _ = segment
                     .arc_batch
-                    .add_budgeted(&mut segment.budget, instance);
+                    .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
                 segment.record_run(
                     DrawRun::Arc(
                         segment.arc_batch.len().saturating_sub(1)..segment.arc_batch.len(),
