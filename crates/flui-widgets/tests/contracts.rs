@@ -820,6 +820,8 @@ fn editable_text_handles() {
         &[
             ("editable_text_handles::a_tap_shows_a_caret_handle_that_a_drag_moves", crate::editable_text_handles::a_tap_shows_a_caret_handle_that_a_drag_moves as fn()),
             ("editable_text_handles::a_fields_handles_take_the_fields_direction_not_the_overlays", crate::editable_text_handles::a_fields_handles_take_the_fields_direction_not_the_overlays as fn()),
+            ("editable_text_handles::a_selections_handles_take_the_direction_of_the_run_at_each_end", crate::editable_text_handles::a_selections_handles_take_the_direction_of_the_run_at_each_end),
+            ("editable_text_handles::a_dragged_handle_takes_the_direction_of_the_run_it_moves_into", crate::editable_text_handles::a_dragged_handle_takes_the_direction_of_the_run_it_moves_into),
             ("editable_text_handles::a_caret_handle_follows_the_field_or_its_default", crate::editable_text_handles::a_caret_handle_follows_the_field_or_its_default),
             ("editable_text_handles::a_caret_handle_hides_after_its_timeout", crate::editable_text_handles::a_caret_handle_hides_after_its_timeout),
             ("editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends", crate::editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends),
@@ -952,6 +954,8 @@ fn selection_area_handles() {
             ("selection_area_handles::a_failing_wake_while_the_handles_follow_still_commits", crate::selection_area_handles::a_failing_wake_while_the_handles_follow_still_commits),
             ("selection_area_handles::a_failing_primary_release_still_takes_the_handles_away", crate::selection_area_handles::a_failing_primary_release_still_takes_the_handles_away),
             ("selection_area_handles::shown_handles_rebuild_with_a_new_direction", crate::selection_area_handles::shown_handles_rebuild_with_a_new_direction),
+            ("selection_area_handles::each_handle_takes_the_direction_of_the_run_at_its_end", crate::selection_area_handles::each_handle_takes_the_direction_of_the_run_at_its_end),
+            ("selection_area_handles::shown_handles_follow_the_direction_of_their_runs_laid_out_anew", crate::selection_area_handles::shown_handles_follow_the_direction_of_their_runs_laid_out_anew),
             ("selection_area_handles::a_handle_released_past_its_last_move_ends_there", crate::selection_area_handles::a_handle_released_past_its_last_move_ends_there),
             ("selection_area_handles::shown_handles_follow_their_text_laid_out_anew", crate::selection_area_handles::shown_handles_follow_their_text_laid_out_anew),
             ("selection_area_handles::an_end_inside_a_new_cluster_sits_where_the_highlight_ends", crate::selection_area_handles::an_end_inside_a_new_cluster_sits_where_the_highlight_ends),
