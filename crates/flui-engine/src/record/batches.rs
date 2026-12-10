@@ -407,6 +407,7 @@ impl DrawBatcher {
                 segment: shape_segment.seal(),
                 mode: key.blend_mode(),
                 device_bounds,
+                stage: None,
             }));
 
             return;

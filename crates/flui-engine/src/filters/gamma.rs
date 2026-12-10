@@ -3,8 +3,8 @@
 //! Applies the IEC 61966-2-1 piecewise transfer function to each RGB channel of a
 //! premultiplied layer offscreen.  Alpha is always passed through unchanged.
 //!
-//! The only public entry point is `apply_gamma`, called by
-//! `fold_layer_filter_chain` in `opacity_layer.rs` when a
+//! The only entry point is `apply_gamma`, called by `fold_layer_filter_chain`
+//! in `layers/offscreen.rs` when a
 //! [`crate::record::command_ir::LayerFilter::Gamma`] is present on a pending layer.
 //!
 //! ## Correctness contract
@@ -18,11 +18,11 @@
 //!   [`flui_painting::styling::linear_to_srgb`] — the same functions used in
 //!   the GPU readback tests.
 //!
-//! ## Ping-pong
+//! ## Source and target
 //!
-//! The source (`layer_tex`) is bound as a texture; the destination
-//! (`filtered_tex`) is the render attachment.  They are distinct pooled
-//! textures so there is no read/write aliasing.
+//! The source is bound as a texture and the target is the render attachment:
+//! two transients of the frame graph whose intervals overlap, so they never
+//! alias (ADR-0429).
 
 use std::sync::Arc;
 
@@ -32,8 +32,7 @@ pub(crate) use pipeline::GammaPipeline;
 use pipeline::gamma_direction_to_u32;
 
 use crate::{
-    record::command_ir::GammaDirection, resources::GpuResources,
-    resources::texture_pool::PooledTexture,
+    graph::PassTarget, record::command_ir::GammaDirection, resources::uniform_pool::UniformPool,
 };
 
 mod generated;
@@ -41,44 +40,25 @@ mod pipeline;
 
 use generated::gamma;
 
-/// Apply the sRGB ↔ linear-light gamma transfer to `source_tex`, writing the
-/// filtered premultiplied RGBA into a freshly-acquired pooled texture.
-///
-/// The caller composites (or otherwise uses) the returned texture, then hands
-/// it back with `TexturePool::release`: a texture dropped instead is freed,
-/// not pooled, and one never composited leaves the layer invisible.
-///
-/// ## Parameters
+/// Apply the sRGB ↔ linear-light gamma transfer to `source`, writing the
+/// filtered premultiplied RGBA into `target` with the attachment operations
+/// the frame graph scheduled for it.
 ///
 /// - `direction` — which transfer direction to apply (sRGB→linear or linear→sRGB).
-/// - `source_tex` — premultiplied RGBA offscreen from `render_layer_to_offscreen`.
-/// - `viewport_size` — `(width, height)` in physical pixels; the output texture
-///   is the same size as the source.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "GPU pass functions require device/encoder/pipeline/resources plus the operation inputs"
-)]
+/// - `source`: premultiplied RGBA of the layer's content or of the filter
+///   before this one, the size of `target`.
 pub(crate) fn apply_gamma(
     direction: GammaDirection,
-    source_tex: &PooledTexture,
-    viewport_size: (u32, u32),
-    surface_format: wgpu::TextureFormat,
+    source: &wgpu::TextureView,
+    target: &PassTarget,
     pipeline: &GammaPipeline,
-    resources: &mut GpuResources,
+    uniform_pool: &mut UniformPool,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
-) -> PooledTexture {
-    let (vp_w, vp_h) = viewport_size;
-
-    // Acquire the destination (filtered) texture — same size and format as source.
-    let filtered_tex = resources
-        .layer_texture_pool_mut()
-        .acquire(vp_w, vp_h, surface_format);
-    let filtered_view = filtered_tex.view();
-
+) {
     // Build the uniform: direction flag; padding is zero-filled by the generated ctor.
     let uniform = gamma::GammaUniforms::new(gamma_direction_to_u32(direction));
-    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
+    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Gamma Filter Bind Group"),
@@ -90,7 +70,7 @@ pub(crate) fn apply_gamma(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(source_tex.view()),
+                resource: wgpu::BindingResource::TextureView(source),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
@@ -99,30 +79,21 @@ pub(crate) fn apply_gamma(
         ],
     });
 
-    // Render pass: clear to TRANSPARENT then draw the full-viewport quad.
-    {
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Gamma Filter Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: filtered_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, &bind_group, &[]);
-        // 6 vertices synthesised in the VS — no vertex buffer.
-        render_pass.draw(0..6, 0..1);
-    }
-
-    filtered_tex
+    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Gamma Filter Pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &target.view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: target.ops,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    render_pass.set_pipeline(&pipeline.pipeline);
+    render_pass.set_bind_group(0, &bind_group, &[]);
+    // The vertex shader synthesises its 6 vertices: no vertex buffer.
+    render_pass.draw(0..6, 0..1);
 }
