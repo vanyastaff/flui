@@ -1052,20 +1052,20 @@ holds the rule in the adapter. `flui-protocol`'s
 the adapter's tools by their method names: `flui_windows` is `window_list`, `flui_read`
 `window_snapshot`, `flui_locate` `element_locate`, `flui_act` `element_perform_action`,
 `flui_wait` `wait_until`, `flui_motion` `clock_set` and `flui_reload` `app_reload` under
-`--caps control`.
+`--caps control`; `app_process` is already the adapter's name for `app.process`.
 
 **`crates/flui-cli/src/agent/client.rs` is deleted** (§8), and each user moves:
 
 | User | What replaces the client |
 |---|---|
-| `agent/mcp.rs`, the shipped server | deleted, with its seven `flui_*` tools and `window_log`; `flui mcp` (`commands/mcp.rs`) serves `flui-driver`'s `mcp` adapter (§7–§10) |
+| `agent/mcp.rs`, the shipped server | deleted, with its seven `flui_*` tools, `window_log` and `app_process`; `flui mcp` (`commands/mcp.rs`) serves `flui-driver`'s `mcp` adapter (§7–§10) |
 | `agent/build_report.rs`, `agent/reload_outcome.rs` | `flui-driver`'s connection as an observer; the reload events reach `reload_outcome`'s sink |
 | `agent/record.rs`, `commands/record.rs`, `commands/perf/record.rs` | `flui-driver`'s connection as an observer, whose sink writes each row to the command's output |
 | `agent/listener.rs`, the tests of `agent/supervisor.rs` (`:487`) and `agent/browser/tests.rs:384` | `client::name` gives way to `flui-driver`'s `local_name` (`src/connection/socket.rs:552`), made public, so one function spells an endpoint for the side that binds it and the side that dials |
 | `agent/mod.rs:15`, `:27` | the module's doc and declaration |
 
 The shipped server's tool names are rewritten to the adapter's wherever they are taught:
-`crates/flui-cli/README.md:208`, `:290–311`; `src/main.rs:257–259`, `:278`, `:542`;
+`crates/flui-cli/README.md:208`, `:290–331`; `src/main.rs:257–259`, `:278`, `:542`;
 `src/commands/run.rs:2381`, `:2800`; the `flui-drive` skill a new project gets
 (`crates/flui-cli/src/templates/skills/flui-drive/SKILL.md`); the `flui mcp` section of
 `crates/flui-cli/ARCHITECTURE.md:485`; `.github/workflows/nightly-platforms.yml:51`;

@@ -46,6 +46,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
+use flui_foundation::sync::CrossThreadMutex;
+
 mod dep_info;
 mod dev_dylib;
 pub(crate) use dev_dylib::image_compile;
@@ -309,12 +311,16 @@ fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Opti
     {
         Ok(endpoint) => endpoint,
         Err(why) => {
-            ui::warning(format!("an agent cannot ask this run for reloads: {why}"))?;
+            ui::warning(format!(
+                "an agent cannot ask this run for reloads or the app's process: {why}"
+            ))?;
             return Ok(None);
         }
     };
     if let Err(why) = session.name_run(endpoint.address(), processes) {
-        ui::warning(format!("an agent cannot ask this run for reloads: {why}"))?;
+        ui::warning(format!(
+            "an agent cannot ask this run for reloads or the app's process: {why}"
+        ))?;
         return Ok(None);
     }
     Ok(Some(endpoint))
@@ -415,7 +421,7 @@ fn start_agent_session(
         (agent::Endpoint::Local(_), _) => {}
     }
     let run_endpoint = if serves_reloads {
-        serve_reloads(&mut session, matches!(target, Target::Host))?
+        serve_reloads(&mut session, target.starts_its_own_process())?
     } else {
         None
     };
@@ -581,6 +587,12 @@ struct Browser {
 }
 
 impl Target {
+    /// Whether the run starts the app as a process of its own, whose exit and standard error it
+    /// can watch (`app.process`): on this machine, not on a device, a simulator or in a page.
+    const fn starts_its_own_process(&self) -> bool {
+        matches!(self, Self::Host)
+    }
+
     fn id(&self) -> String {
         match self {
             Self::Host => host_device_id(),
@@ -1486,6 +1498,8 @@ fn report_exit(exited: &mut AppChild, status: ExitStatus) {
 fn stop_child(child: Option<&mut AppChild>) -> bool {
     let Some(child) = child else { return false };
     if let Ok(Some(_)) = child.try_wait() {
+        // It exited since it was last polled: its record still learns how.
+        child.drain_output();
         return false;
     }
     if let Err(e) = child.kill() {
@@ -1567,11 +1581,40 @@ fn spawn_child(
         };
         forwarders.extend(app_output::forward("stderr", stderr, sinks));
     }
+    let process = Arc::new(CrossThreadMutex::new(process));
+    if let Some(record) = &record {
+        watch_exit(Arc::clone(&process), record.clone());
+    }
     Ok(AppChild {
         process,
         forwarders,
         record,
     })
+}
+
+/// How often [`watch_exit`] asks whether the app has exited.
+const EXIT_POLL: Duration = Duration::from_millis(50);
+
+/// Records the app's exit in `record` as soon as it happens, on a thread of its own: the run's
+/// loop reaps the app only between its own steps, and a build can hold it for minutes while
+/// `app.process` is asked how the app is doing. The thread asks without blocking, so the loop
+/// can still kill or reap the process; it ends with the process, or with the run.
+fn watch_exit(process: Arc<CrossThreadMutex<Child>>, record: ProcessRecord) {
+    let watcher = std::thread::Builder::new()
+        .name("flui-app-exit".to_owned())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(EXIT_POLL);
+                let reaped = process.lock().try_wait();
+                match reaped {
+                    Ok(Some(status)) => break record.exited(status, Instant::now()),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    // Without the thread the loop's reap still records the exit (`AppChild::drain_output`).
+    drop(watcher);
 }
 
 /// How long [`AppChild::drain_output`] waits for the forwarders to reach the
@@ -1586,7 +1629,8 @@ const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// so a reap alone says nothing about whether its last lines were forwarded:
 /// [`Self::drain_output`] is what orders them before `run.app.exit`.
 struct AppChild {
-    process: Child,
+    /// Shared with the thread that watches it exit for `app.process` ([`watch_exit`]).
+    process: Arc<CrossThreadMutex<Child>>,
     forwarders: Vec<std::thread::JoinHandle<()>>,
     /// Where the run keeps this process's state for `app.process`, when it keeps one.
     record: Option<ProcessRecord>,
@@ -1600,23 +1644,24 @@ impl AppChild {
     fn drain_output(&mut self) {
         drain_forwarders(&mut self.forwarders, OUTPUT_DRAIN_TIMEOUT);
         // `try_wait` answers a reaped process's status again.
-        if let (Some(record), Ok(Some(status))) = (&self.record, self.process.try_wait()) {
-            record.ended(status);
+        if let (Some(record), Ok(Some(status))) = (&self.record, self.try_wait()) {
+            record.exited(status, Instant::now());
         }
     }
-}
 
-impl std::ops::Deref for AppChild {
-    type Target = Child;
-
-    fn deref(&self) -> &Child {
-        &self.process
+    /// The process's exit status, once it has exited; see [`Child::try_wait`].
+    fn try_wait(&self) -> std::io::Result<Option<ExitStatus>> {
+        self.process.lock().try_wait()
     }
-}
 
-impl std::ops::DerefMut for AppChild {
-    fn deref_mut(&mut self) -> &mut Child {
-        &mut self.process
+    /// Kills the process; see [`Child::kill`].
+    fn kill(&self) -> std::io::Result<()> {
+        self.process.lock().kill()
+    }
+
+    /// The process's identifier.
+    fn id(&self) -> u32 {
+        self.process.lock().id()
     }
 }
 
@@ -1637,7 +1682,7 @@ fn drain_forwarders(forwarders: &mut Vec<std::thread::JoinHandle<()>>, timeout: 
 ///
 /// If the child does not exit within `timeout`, it is left running. The caller
 /// should have already called `child.kill()` before invoking this.
-fn wait_with_timeout(child: &mut Child, timeout: Duration) {
+fn wait_with_timeout(child: &AppChild, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
@@ -2807,6 +2852,29 @@ pub(crate) fn execute_scene(
 #[cfg(test)]
 mod tests {
     use super::env;
+
+    /// Only an app on this machine is a process of the run's own, whose end `app.process` reads.
+    #[test]
+    fn only_an_app_on_this_machine_is_a_process_the_run_watches() {
+        use super::{AndroidDevice, Browser, Target};
+
+        assert!(Target::Host.starts_its_own_process());
+        let others = [
+            Target::IosSimulator("udid".to_owned()),
+            Target::Browser(Browser {
+                id: "chrome".to_owned(),
+                name: "Chrome".to_owned(),
+                launch: "chrome".into(),
+            }),
+            Target::Android(AndroidDevice {
+                serial: "emulator-5554".to_owned(),
+                name: "Pixel".to_owned(),
+            }),
+        ];
+        for target in others {
+            assert!(!target.starts_its_own_process(), "{}", target.label());
+        }
+    }
 
     /// The views a reassemble left behind are named in the order the app gave them, with how many
     /// A watch that ended before the app reported an outcome restarts the process for the

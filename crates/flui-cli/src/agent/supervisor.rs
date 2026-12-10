@@ -393,7 +393,7 @@ impl Client {
             self.send(&answer);
             return;
         }
-        if let Some(refusal) = self.hand_on(&request, role, &admission.handed) {
+        if let Some(refusal) = self.hand_on(&request, role, admission) {
             self.send(&ServerLine::<ReloadReport>::answer(
                 request.id,
                 Err(refusal),
@@ -406,15 +406,18 @@ impl Client {
         &mut self,
         request: &Request<Value>,
         role: ClientRole,
-        handed: &SyncSender<ReloadRequest>,
+        admission: &Admission,
     ) -> Option<ErrorObject> {
         if request.method != RunReload::NAME {
+            let serves = if admission.processes.is_some() {
+                format!("`{}` and `{}`", AppProcess::NAME, RunReload::NAME)
+            } else {
+                format!("`{}`", RunReload::NAME)
+            };
             return Some(ErrorObject::new(
                 ErrorCode::NotSupported,
                 format!(
-                    "the run endpoint serves `{}` and `{}` alone; the app's endpoint serves `{}`",
-                    AppProcess::NAME,
-                    RunReload::NAME,
+                    "the run endpoint serves {serves} alone; the app's endpoint serves `{}`",
                     request.method
                 ),
             ));
@@ -452,7 +455,7 @@ impl Client {
             at_least: params.at_least,
             answer,
         };
-        match handed.try_send(handing) {
+        match admission.handed.try_send(handing) {
             Ok(()) => {
                 self.waiting = Some((request.id.clone(), answered));
                 None
@@ -543,7 +546,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::RunEndpoint;
-    use crate::agent::app_process::AppProcesses;
+    use crate::agent::app_process::{AppProcesses, exited_with};
     use crate::agent::client::{Connection, Failure, name};
     use crate::agent::listener::polled;
     use crate::agent::{Credentials, Endpoint};
@@ -840,6 +843,12 @@ mod tests {
         let unstarted = read_line(&stream);
         assert_eq!(unstarted["error"]["code"], "not_found", "{unstarted}");
         assert_eq!(unstarted["error"]["retry"], "when_appears", "{unstarted}");
+        writeln!(writer, r#"{{"id":9,"method":"app.process","params":5}}"#).unwrap();
+        let malformed = read_line(&stream);
+        assert_eq!(
+            malformed["error"]["code"], "invalid_argument",
+            "{malformed}"
+        );
 
         let record = processes.started();
         record.line("thread 'main' panicked at src/main.rs:4:5:");
@@ -848,7 +857,8 @@ mod tests {
         let running = read_line(&stream);
         assert_eq!(running["result"]["running"], true, "{running}");
 
-        record.ended(exited_with(101));
+        record.exited(exited_with(101), std::time::Instant::now());
+        record.output_closed();
         writeln!(writer, r#"{{"id":3,"method":"app.process"}}"#).unwrap();
         let ended = read_line(&stream);
         assert_eq!(
@@ -871,17 +881,6 @@ mod tests {
         writeln!(writer, r#"{{"id":4,"method":"app.process"}}"#).unwrap();
         let refused = read_line(&stream);
         assert_eq!(refused["error"]["code"], "not_supported", "{refused}");
-    }
-
-    /// The status of a process that exited with `code`.
-    fn exited_with(code: i32) -> std::process::ExitStatus {
-        #[cfg(unix)]
-        let status = std::os::unix::process::ExitStatusExt::from_raw(code << 8);
-        #[cfg(windows)]
-        let status = std::os::windows::process::ExitStatusExt::from_raw(
-            u32::try_from(code).expect("a test's code is not negative"),
-        );
-        status
     }
 
     /// A line that is not a request is answered by the id it carries, so its client is not left

@@ -814,7 +814,9 @@ thread, which reads raw bytes from a Unix terminal (`r`/`R`/`c`/`h`/`q`; there
 are none elsewhere), the child's exit status, and the debounced source watcher.
 The child never shares stdin (it is null, and the key reader owns the
 terminal), and in `--json` mode its stdout and stderr are piped and forwarded as
-`run.app.log` so the machine stream stays pure. The child is
+`run.app.log` so the machine stream stays pure. A desktop `--agent` run that rebuilds on saves
+pipes its stderr in human mode too, writing it on to the terminal and keeping the tail
+`app.process` reads (`agent::app_process`). The child is
 stopped on every exit path, including errors, so a failed `flui run` never
 leaves an orphaned app; a real SIGINT with nobody at the keyboard exits 130.
 

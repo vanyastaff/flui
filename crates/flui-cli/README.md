@@ -317,9 +317,17 @@ process yet, so `restart` is applied as `process_restart`.
 crashed and its own endpoint is gone. It reads the process the run started
 last: whether it runs, its exit `code` or the `signal` that ended it, and the
 last 100 lines of its standard error (`stderr`, each cut at 1 KiB, with
-`dropped` counting the older lines). A run that starts the app on a device or
-in a page answers `not_supported`, and before the first build has started the
-app it answers `not_found`.
+`dropped` counting the older lines). The exit is reported once the app's output
+is read to its end, or 2 s after the exit when a process the app left behind
+holds the pipe open. An app the run stops itself, to restart it or as the run
+ends, reads as ended by that stop: signal 9 on Unix, code 1 on Windows. A run
+that serves no run endpoint (`--no-hot-reload`,
+`--release`) has no `app_process` either; a run that starts the app on a device
+or in a page answers `not_supported`, and before the first build has started
+the app it answers `not_found`. To keep the tail, a desktop `--agent` run that
+rebuilds on saves pipes the app's standard error in human mode too and writes
+it on to the terminal: byte for byte on Unix, line by line on Windows, where the
+console would otherwise read the app's UTF-8 in its own code page.
 
 `window` may be left out when the app has one. Failures carry the wire's
 error object (`code`, `message`, `retry`, `effect`). The token keeps out other
@@ -680,7 +688,8 @@ object with an `event` field; human text, if any, goes to stderr.
 | `error` | any command that fails (`message`, `code`) |
 
 In `--json` mode `flui run` pipes both of the app's output streams and
-forwards each line as `run.app.log {stream: "stdout"|"stderr", line}`, so a
+forwards each line as `run.app.log {stream: "stdout"|"stderr", line}` (a line
+over 64 KiB arrives as several events, cut after a whole character), so a
 tool driving the dev loop sees the build, the app and everything it prints
 on one stream. `run.stop {interrupted}` closes every `run.start`; a failure
 or Ctrl-C then adds the final `error {code}` event.

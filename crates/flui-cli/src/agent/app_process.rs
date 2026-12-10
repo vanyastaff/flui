@@ -2,17 +2,25 @@
 //! ended and the tail of its standard error, served at the run endpoint (`agent::supervisor`)
 //! after the process and its own endpoint are gone.
 //!
-//! The run's loop starts a process and reaps it; the threads that forward its standard error
-//! add its lines; the endpoint's thread reads the state. Each process the run starts gets a
-//! [`ProcessRecord`] of its own and becomes the current one, so a forwarder of an earlier
-//! process, left reading a pipe a child of that process still holds, writes only into its own
-//! record, which nobody reads any more.
+//! The run's loop starts a process; a watcher thread notes its exit as soon as it happens, also
+//! while the loop builds and polls nothing; the threads that forward its standard error add its
+//! lines and say when the stream ended; the endpoint's thread reads the state. Each process the
+//! run starts gets a [`ProcessRecord`] of its own and becomes the current one, so a forwarder of
+//! an earlier process, left reading a pipe a child of that process still holds, writes only into
+//! its own record, which nobody reads any more.
 
 use std::process::ExitStatus;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_protocol::process::ProcessState;
+
+/// How long an exited process is still reported running while its standard error is open: the
+/// pipe keeps the last lines the process wrote, and an ended state is read as complete. A
+/// process the app left behind can hold the pipe open forever, so past this bound the exit is
+/// reported with the lines read so far.
+pub(crate) const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 /// The run's processes: the record of the current one, if one was started.
 #[derive(Clone, Default)]
@@ -21,7 +29,11 @@ pub(crate) struct AppProcesses(Arc<CrossThreadMutex<Option<ProcessRecord>>>);
 impl AppProcesses {
     /// Records a process that started now; it replaces the one before as the current one.
     pub(crate) fn started(&self) -> ProcessRecord {
-        let record = ProcessRecord(Arc::new(CrossThreadMutex::new(ProcessState::running())));
+        let record = ProcessRecord(Arc::new(CrossThreadMutex::new(Record {
+            state: ProcessState::running(),
+            exit: None,
+            output_open: true,
+        })));
         *self.0.lock() = Some(record.clone());
         record
     }
@@ -29,33 +41,76 @@ impl AppProcesses {
     /// The current process's state; `None` before the run started one.
     pub(crate) fn current(&self) -> Option<ProcessState> {
         let record = self.0.lock().clone()?;
-        Some(record.0.lock().clone())
+        Some(record.state(Instant::now()))
     }
 }
 
-/// One process's state, which its forwarders and the run's loop write.
+/// One process's state, which its watcher, its forwarder and the run's loop write.
 #[derive(Clone)]
-pub(crate) struct ProcessRecord(Arc<CrossThreadMutex<ProcessState>>);
+pub(crate) struct ProcessRecord(Arc<CrossThreadMutex<Record>>);
+
+struct Record {
+    state: ProcessState,
+    /// The exit, once seen, and when; it reaches `state` once the output closed or
+    /// [`OUTPUT_GRACE`] passed.
+    exit: Option<(Option<i32>, Option<i32>, Instant)>,
+    /// Whether the process's standard error may still deliver lines.
+    output_open: bool,
+}
 
 impl ProcessRecord {
     /// Adds a line the process wrote to its standard error.
     pub(crate) fn line(&self, line: &str) {
-        self.0.lock().push_stderr(line);
+        self.0.lock().state.push_stderr(line);
     }
 
-    /// Records how the process ended.
-    pub(crate) fn ended(&self, status: ExitStatus) {
+    /// Records that the process's standard error reached its end.
+    pub(crate) fn output_closed(&self) {
+        self.0.lock().output_open = false;
+    }
+
+    /// Records how the process ended, as seen `at`; the first exit recorded stands.
+    pub(crate) fn exited(&self, status: ExitStatus, at: Instant) {
         #[cfg(unix)]
         let signal = std::os::unix::process::ExitStatusExt::signal(&status);
         #[cfg(not(unix))]
         let signal = None;
-        self.0.lock().end(status.code(), signal);
+        let mut record = self.0.lock();
+        if record.exit.is_none() {
+            record.exit = Some((status.code(), signal, at));
+        }
     }
+
+    /// The state as of `now`: an exit counts once the output closed or [`OUTPUT_GRACE`] passed.
+    pub(crate) fn state(&self, now: Instant) -> ProcessState {
+        let mut record = self.0.lock();
+        if let Some((code, signal, at)) = record.exit
+            && record.state.running
+            && (!record.output_open || now >= at + OUTPUT_GRACE)
+        {
+            record.state.end(code, signal);
+        }
+        record.state.clone()
+    }
+}
+
+/// The status of a process that exited with `code`.
+#[cfg(test)]
+pub(crate) fn exited_with(code: i32) -> ExitStatus {
+    #[cfg(unix)]
+    let status = std::os::unix::process::ExitStatusExt::from_raw(code << 8);
+    #[cfg(windows)]
+    let status = std::os::windows::process::ExitStatusExt::from_raw(
+        u32::try_from(code).expect("a test's code is not negative"),
+    );
+    status
 }
 
 #[cfg(test)]
 mod tests {
-    use super::AppProcesses;
+    use std::time::Instant;
+
+    use super::{AppProcesses, OUTPUT_GRACE, exited_with};
 
     #[test]
     fn a_later_process_replaces_the_state_and_an_earlier_ones_lines_stay_its_own() {
@@ -71,5 +126,31 @@ mod tests {
         let current = processes.current().expect("a process started");
         assert!(current.running);
         assert_eq!(current.stderr, ["second process"]);
+    }
+
+    #[test]
+    fn an_exit_is_reported_once_the_output_closed_or_the_grace_passed() {
+        let processes = AppProcesses::default();
+        let record = processes.started();
+        let at = Instant::now();
+        record.exited(exited_with(3), at);
+        assert!(
+            record.state(at).running,
+            "the pipe may still hold the last lines"
+        );
+        let late = record.state(at + OUTPUT_GRACE);
+        assert!(!late.running, "an output held open does not hide the exit");
+        assert_eq!(late.code, Some(3));
+
+        let record = processes.started();
+        record.exited(exited_with(4), at);
+        record.line("last words");
+        record.output_closed();
+        let state = record.state(at);
+        assert!(!state.running);
+        assert_eq!(state.code, Some(4));
+        assert_eq!(state.stderr, ["last words"]);
+        record.exited(exited_with(5), at);
+        assert_eq!(record.state(at).code, Some(4), "the first exit stands");
     }
 }

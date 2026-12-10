@@ -536,7 +536,7 @@ fn connect(session: Option<&Path>, to_run: bool) -> Result<Connection, Failure> 
                 "message": "the session names no run endpoint: the app was not started by a \
                             `flui run --agent` that rebuilds it, or the environment named the \
                             session, which carries none, \
-                            so nothing here serves a reload",
+                            so nothing here serves a reload or reads the app's process",
                 "retry": "never",
             })));
         };

@@ -10,9 +10,9 @@ fn the_tail_keeps_the_newest_lines_and_counts_the_ones_it_dropped() {
     }
     assert_eq!(state.stderr.len(), MAX_STDERR_LINES);
     assert_eq!(state.dropped, 3);
-    assert_eq!(state.stderr.first().map(String::as_str), Some("3"));
+    assert_eq!(state.stderr.front().map(String::as_str), Some("3"));
     assert_eq!(
-        state.stderr.last(),
+        state.stderr.back(),
         Some(&(MAX_STDERR_LINES + 2).to_string())
     );
 }

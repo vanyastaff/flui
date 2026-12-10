@@ -10,8 +10,11 @@
 //! The state describes the app's current process, or the last one once it ended: a process the
 //! run starts begins a new state, running and with no lines.
 
+use std::collections::VecDeque;
+
 /// The most lines of standard error a [`ProcessState`] holds; the older ones are counted in
-/// [`ProcessState::dropped`].
+/// [`ProcessState::dropped`]. The tool that started the process may hand a very long line on in
+/// pieces, and each piece counts as a line.
 pub const MAX_STDERR_LINES: usize = 100;
 
 /// The most bytes of one line a [`ProcessState`] holds: a longer line is cut at the last
@@ -21,7 +24,7 @@ pub const MAX_LINE_BYTES: usize = 1024;
 /// `app.process`: the app's current or last process.
 ///
 /// `{"running": false, "signal": 6, "stderr": ["thread 'main' panicked at src/main.rs:4:5:", "count overflowed"]}`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
@@ -44,9 +47,9 @@ pub struct ProcessState {
     /// [`MAX_STDERR_LINES`], each at most [`MAX_LINE_BYTES`] long, without its line ending.
     #[cfg_attr(
         feature = "serde",
-        serde(default, skip_serializing_if = "Vec::is_empty")
+        serde(default, skip_serializing_if = "VecDeque::is_empty")
     )]
-    pub stderr: Vec<String>,
+    pub stderr: VecDeque<String>,
     /// How many lines the process wrote before `stderr`'s first.
     #[cfg_attr(
         feature = "serde",
@@ -63,7 +66,7 @@ impl ProcessState {
             running: true,
             code: None,
             signal: None,
-            stderr: Vec::new(),
+            stderr: VecDeque::new(),
             dropped: 0,
         }
     }
@@ -83,9 +86,9 @@ impl ProcessState {
             end -= 1;
         }
         if self.stderr.len() >= MAX_STDERR_LINES {
-            self.stderr.remove(0);
+            self.stderr.pop_front();
             self.dropped = self.dropped.saturating_add(1);
         }
-        self.stderr.push(line[..end].to_owned());
+        self.stderr.push_back(line[..end].to_owned());
     }
 }
