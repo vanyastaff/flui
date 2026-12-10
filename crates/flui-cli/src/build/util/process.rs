@@ -5,6 +5,24 @@
 //! care whether the tool succeeded. Contrast [`crate::proc`], which captures
 //! the output of short probes under a deadline, and [`super::cargo`], which
 //! reads cargo's JSON protocol line by line.
+//!
+//! # What a cancelled build stops
+//!
+//! A build is cancelled two ways: its future is dropped, or the user presses
+//! Ctrl-C.
+//!
+//! - **Windows.** The tool runs in a kill-on-close job, which it joins before
+//!   its first instruction, so everything it starts is in the job. A dropped
+//!   future, and `flui` ending however it ends, close the job and end the
+//!   whole tree. A tool that exits on its own releases the job first, so what
+//!   it left running for the next build (a Gradle daemon) keeps running.
+//! - **Unix.** The tool stays in the terminal's foreground process group, so
+//!   Ctrl-C reaches `flui`, the tool and everything the tool started at once.
+//!   A dropped future kills the tool itself and leaves the processes it
+//!   started. A process group of the tool's own would let a dropped future
+//!   reach them, and would take the tool out of the foreground group Ctrl-C
+//!   reaches; no production path drops this future, so Ctrl-C is the
+//!   cancellation that matters there.
 
 use std::process::Stdio;
 use tokio::process::Command;
@@ -13,8 +31,7 @@ use crate::build::error::{BuildError, BuildResult};
 
 /// Run `command` to completion with the terminal as its stdout and stderr.
 ///
-/// The child is killed if the future is dropped before the tool exits, so a
-/// cancelled build never leaves a Gradle daemon or an `xcodebuild` behind.
+/// What a cancellation stops is the [module's](self) contract.
 ///
 /// # Errors
 ///
@@ -31,19 +48,26 @@ pub(crate) async fn run(command: &mut Command) -> BuildResult<()> {
         Some(dir) => crate::ui::debug(format!("running in {}: {rendered}", dir.display())),
         None => crate::ui::debug(format!("running: {rendered}")),
     }
+    let failed_to_start = |error: String| BuildError::CommandFailed {
+        command: rendered.clone(),
+        exit_code: -1,
+        stderr: error,
+    };
 
-    let status = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(windows)]
+    let status = in_job::status(command.as_std_mut())
+        .await
+        .map_err(failed_to_start)?;
+    #[cfg(not(windows))]
+    let status = command
         .kill_on_drop(true)
         .status()
         .await
-        .map_err(|error| BuildError::CommandFailed {
-            command: rendered.clone(),
-            exit_code: -1,
-            stderr: error.to_string(),
-        })?;
+        .map_err(|error| failed_to_start(error.to_string()))?;
 
     if status.success() {
         Ok(())
@@ -56,8 +80,37 @@ pub(crate) async fn run(command: &mut Command) -> BuildResult<()> {
     }
 }
 
+/// The Windows half of [`run`]: the tool in a kill-on-close job.
+#[cfg(windows)]
+mod in_job {
+    use std::process::{Command, ExitStatus};
+
+    use flui_driver::lane::windows::job::KillOnCloseJob;
+
+    /// Start `command` in a fresh job and wait for it on a blocking thread.
+    /// Dropped before the tool exits, the job closes and ends every process
+    /// in it; after the tool exits, the job is released instead.
+    pub(super) async fn status(command: &mut Command) -> Result<ExitStatus, String> {
+        let job = KillOnCloseJob::try_new().map_err(|error| error.to_string())?;
+        let mut child = job
+            .spawn_suspended(command)
+            .and_then(flui_driver::lane::windows::job::SuspendedChild::resume)
+            .map_err(|error| error.to_string())?;
+        let status = tokio::task::spawn_blocking(move || child.wait())
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = job.release() {
+            crate::ui::debug(format!(
+                "the build tool's job could not be released, so what it left running ended: {error}"
+            ));
+        }
+        Ok(status)
+    }
+}
+
 // Ported from the former flui-build crate (#1224). `/proc` makes this Linux
-// only; the `kill_on_drop` it proves is set unconditionally above.
+// only; on Unix a dropped future ends the direct child (`kill_on_drop`).
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -154,5 +207,144 @@ mod tests {
                 .args(["-KILL", &pid.to_string()])
                 .status();
         }
+    }
+}
+
+/// What a build tool started, on both sides of its end: a grandchild that
+/// appends a line to a file every second, for fifteen seconds, shows whether
+/// it still runs by whether the file grows.
+#[cfg(all(test, any(unix, windows)))]
+mod tree {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// Longer than the grandchild's first beat takes on a loaded runner.
+    const FIRST_BEAT: Duration = Duration::from_secs(10);
+    /// Long enough for two beats.
+    const WATCH: Duration = Duration::from_millis(2_500);
+
+    /// A parent that starts the beating grandchild in the background, then
+    /// exits at once (`linger` false) or waits a minute (`linger` true).
+    fn parent(dir: &Path, beat: &Path, linger: bool) -> Command {
+        #[cfg(unix)]
+        {
+            let _ = dir;
+            let tail = if linger { "sleep 60" } else { "exit 0" };
+            let script = format!(
+                "(i=0; while [ $i -lt 15 ] && [ -e \"$1.run\" ]; do echo x >> \"$1\"; sleep 1; i=$((i+1)); done) & {tail}"
+            );
+            let mut command = Command::new("sh");
+            command.args(["-c", &script, "sh"]).arg(beat);
+            command
+        }
+        #[cfg(windows)]
+        {
+            let grandchild = dir.join("grandchild.cmd");
+            fs::write(
+                &grandchild,
+                "@echo off\r\nfor /l %%i in (1,1,15) do (\r\n  if not exist \"%~1.run\" exit /b\r\n  echo x>>\"%~1\"\r\n  ping -n 2 127.0.0.1 >nul\r\n)\r\n",
+            )
+            .expect("grandchild script");
+            let tail = if linger {
+                "ping -n 60 127.0.0.1 >nul"
+            } else {
+                "exit /b 0"
+            };
+            let parent = dir.join("parent.cmd");
+            fs::write(
+                &parent,
+                format!(
+                    "@echo off\r\nstart \"\" /b cmd /c \"%~dp0grandchild.cmd\" \"%~1\"\r\n{tail}\r\n"
+                ),
+            )
+            .expect("parent script");
+            let mut command = Command::new("cmd");
+            command.arg("/c").arg(&parent).arg(beat);
+            command
+        }
+    }
+
+    fn size(path: &Path) -> u64 {
+        fs::metadata(path).map_or(0, |metadata| metadata.len())
+    }
+
+    async fn first_beat(beat: &Path) {
+        let deadline = Instant::now() + FIRST_BEAT;
+        while size(beat) == 0 {
+            assert!(Instant::now() < deadline, "the grandchild never beat");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn still_beats(beat: &Path) -> bool {
+        let before = size(beat);
+        tokio::time::sleep(WATCH).await;
+        size(beat) > before
+    }
+
+    /// The beat file, and its `.run` flag, which the grandchild checks before
+    /// each beat: dropping the guard removes the flag, so a grandchild a
+    /// test left running stops before its temporary directory goes.
+    struct Beat {
+        path: PathBuf,
+        flag: PathBuf,
+    }
+
+    impl Beat {
+        fn new(dir: &tempfile::TempDir) -> Self {
+            let path = dir.path().join("beat");
+            let flag = dir.path().join("beat.run");
+            fs::write(&flag, b"").expect("run flag");
+            Self { path, flag }
+        }
+    }
+
+    impl Drop for Beat {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.flag);
+            // One beat interval: a grandchild between its check and its
+            // write finishes that write before the directory is removed.
+            std::thread::sleep(Duration::from_millis(1_200));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_that_exits_leaves_what_it_started_running() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let beat = Beat::new(&dir);
+        run(&mut parent(dir.path(), &beat.path, false))
+            .await
+            .expect("the parent exits 0");
+        first_beat(&beat.path).await;
+        assert!(
+            still_beats(&beat.path).await,
+            "a tool that finished must not take what it started with it"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancelling_ends_what_the_tool_started() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let beat = Beat::new(&dir);
+        let mut command = parent(dir.path(), &beat.path, true);
+        let task = tokio::spawn(async move { run(&mut command).await });
+        first_beat(&beat.path).await;
+        task.abort();
+        let Err(join_error) = task.await else {
+            panic!("the lingering parent unexpectedly completed");
+        };
+        assert!(
+            join_error.is_cancelled(),
+            "cancelling the task must abort it"
+        );
+        // A beat already under way may still land after the job closed.
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        assert!(
+            !still_beats(&beat.path).await,
+            "a cancelled build must end what its tool started"
+        );
     }
 }
