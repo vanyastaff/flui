@@ -2856,6 +2856,25 @@ pub(crate) fn execute_scene(
 mod tests {
     use super::env;
 
+    /// Stopping a running app kills it and reaps it before the stop returns; an app that already
+    /// ended is not stopped again.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_running_app_kills_and_reaps_it() {
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        let mut child = super::spawn_child(command, "sleep starts", None).expect("sleep starts");
+        assert!(
+            super::stop_child(Some(&mut child)),
+            "a running app is stopped"
+        );
+        assert!(
+            matches!(child.try_wait(), Ok(Some(_))),
+            "and reaped before the stop returns"
+        );
+        assert!(!super::stop_child(Some(&mut child)));
+    }
+
     /// The watcher records the exit of a process that nothing else reaps, as while a rebuild
     /// runs.
     #[cfg(unix)]
