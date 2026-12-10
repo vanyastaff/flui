@@ -152,7 +152,7 @@ flui-objects = { workspace = true }
 # `testing::heap::CountingAllocator`, the global allocator of the allocation tests.
 flui-foundation = { workspace = true, features = ["testing"] }
 flui-rendering = { workspace = true, features = ["testing"] }
-flui-painting = { workspace = true, features = ["testing", "material-icons"] }
+flui-painting = { workspace = true, features = ["testing", "material-icons", "pixels"] }
 pollster = { workspace = true }
 criterion = { workspace = true }
 # PNG encoding for GPU readback frame dumps (`wgpu::readback_dump` test
@@ -196,6 +196,14 @@ required-features = ["testing"]
 name = "engine_it"
 path = "tests/main.rs"
 # The raster executor's protocol suite drives the `testing` kit's backend.
+required-features = ["testing"]
+
+# The engine's goldens: one frame per render domain held against its
+# reference in `tests/goldens/` on the adapter `goldens.toml` names
+# (ADR-0400 §6). One test at a time: nextest's `gpu-readback` group.
+[[test]]
+name = "golden"
+path = "tests/golden/main.rs"
 required-features = ["testing"]
 
 [[bench]]
