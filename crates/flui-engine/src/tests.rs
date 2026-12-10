@@ -56,6 +56,7 @@ mod pixel_diff;
 #[cfg(feature = "testing")]
 mod rsuperellipse_readback;
 #[cfg(feature = "testing")]
+mod scene3d_lights_readback;
 mod scene3d_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;

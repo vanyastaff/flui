@@ -1237,6 +1237,10 @@ fn scene3d_contract() {
                 s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
             ),
             (
+                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
+                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
+            ),
+            (
                 "security_and_validator_hardening",
                 s3d::security_and_validator_hardening,
             ),

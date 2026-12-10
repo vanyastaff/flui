@@ -625,13 +625,37 @@ impl<S: Sink> Fingerprint<S> {
         self.0.write_u32(scene.msaa_samples());
         self.color(scene.clear_color());
         let env = scene.environment();
-        for v in env.sky_color {
-            self.f32(v);
-        }
-        for v in env.ground_color {
-            self.f32(v);
+        for v in env.radiance.coefficients().iter().flatten() {
+            self.f32(*v);
         }
         self.f32(env.intensity);
+        self.len(scene.punctual_lights().len());
+        for light in scene.punctual_lights() {
+            self.tag(light);
+            match light {
+                crate::scene3d::PunctualLight3d::Point(point) => {
+                    for v in point.position.into_iter().chain(point.color) {
+                        self.f32(v);
+                    }
+                    self.f32(point.intensity);
+                    self.f32(point.range);
+                }
+                crate::scene3d::PunctualLight3d::Spot(spot) => {
+                    for v in spot
+                        .position
+                        .into_iter()
+                        .chain(spot.direction)
+                        .chain(spot.color)
+                    {
+                        self.f32(v);
+                    }
+                    self.f32(spot.intensity);
+                    self.f32(spot.range);
+                    self.f32(spot.inner_cone_angle);
+                    self.f32(spot.outer_cone_angle);
+                }
+            }
+        }
         self.len(scene.lights().len());
         for light in scene.lights() {
             for v in light.direction {

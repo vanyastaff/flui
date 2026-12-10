@@ -17,7 +17,9 @@ use crate::{
 use super::{
     bvh::{CardHit, SceneHit, moller_trumbore},
     camera::Camera3d,
+    light::PunctualLight3d,
     mesh::Mesh3d,
+    radiance::RadianceSh9,
 };
 
 static SPATIAL_ID_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
@@ -335,46 +337,51 @@ impl DirectionalLight3d {
     }
 }
 
-/// Hemisphere ambient / diffuse environment lighting (`IBL` irradiance approximation).
+/// Image-based ambient lighting: the radiance arriving from every direction
+/// as nine spherical-harmonic coefficients, scaled by `intensity`. The engine
+/// shades diffuse light from its irradiance and specular light from the
+/// split-sum DFG table (ADR-0435 §3).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct EnvironmentLight3d {
-    /// Zenith (`+Y`) linear RGB sky color.
-    pub sky_color: [f32; 3],
-    /// Nadir (`-Y`) linear RGB ground bounce color.
-    pub ground_color: [f32; 3],
+    /// Linear RGB radiance from every direction.
+    pub radiance: RadianceSh9,
     /// Ambient intensity multiplier (`>= 0.0`).
     pub intensity: f32,
 }
 
 impl Default for EnvironmentLight3d {
     fn default() -> Self {
-        Self {
-            sky_color: [0.38, 0.44, 0.55],
-            ground_color: [0.14, 0.13, 0.12],
-            intensity: 0.75,
-        }
+        Self::new([0.38, 0.44, 0.55], [0.14, 0.13, 0.12], 0.75)
     }
 }
 
 impl EnvironmentLight3d {
-    /// Creates an [`EnvironmentLight3d`] from zenith sky, nadir ground, and intensity.
+    /// A two-colour hemisphere: diffuse light blends from `ground_color` on a
+    /// surface facing down (`-Y`) to `sky_color` on one facing up
+    /// ([`RadianceSh9::from_hemisphere`]).
     #[must_use]
-    pub const fn new(sky_color: [f32; 3], ground_color: [f32; 3], intensity: f32) -> Self {
+    pub fn new(sky_color: [f32; 3], ground_color: [f32; 3], intensity: f32) -> Self {
         Self {
-            sky_color,
-            ground_color,
+            radiance: RadianceSh9::from_hemisphere(sky_color, ground_color),
             intensity,
         }
     }
 
-    /// Whether sky, ground, and intensity values are finite.
+    /// Lighting from `radiance`, scaled by `intensity`.
+    #[must_use]
+    pub const fn from_radiance(radiance: RadianceSh9, intensity: f32) -> Self {
+        Self {
+            radiance,
+            intensity,
+        }
+    }
+
+    /// Whether the radiance and intensity are finite and the intensity is
+    /// not negative.
     #[must_use]
     pub fn is_finite(&self) -> bool {
-        self.sky_color.iter().all(|v| v.is_finite())
-            && self.ground_color.iter().all(|v| v.is_finite())
-            && self.intensity.is_finite()
-            && self.intensity >= 0.0
+        self.radiance.is_finite() && self.intensity.is_finite() && self.intensity >= 0.0
     }
 }
 
@@ -410,6 +417,7 @@ pub struct Scene3d {
     camera: Camera3d,
     instances: Vec<MeshInstance3d>,
     lights: Vec<DirectionalLight3d>,
+    punctual_lights: Vec<PunctualLight3d>,
     environment: EnvironmentLight3d,
     msaa_samples: u32,
     clear_color: Color,
@@ -423,6 +431,7 @@ impl PartialEq for Scene3d {
                 && self.clear_color == other.clear_color
                 && self.environment == other.environment
                 && self.lights == other.lights
+                && self.punctual_lights == other.punctual_lights
                 && self.instances == other.instances)
     }
 }
@@ -438,6 +447,7 @@ impl Scene3d {
             camera,
             instances: Vec::new(),
             lights: vec![DirectionalLight3d::default()],
+            punctual_lights: Vec::new(),
             environment: EnvironmentLight3d::default(),
             msaa_samples: 4,
             clear_color: Color::TRANSPARENT,
@@ -471,10 +481,19 @@ impl Scene3d {
         self
     }
 
-    /// Sets the hemisphere [`EnvironmentLight3d`].
+    /// Sets the image-based [`EnvironmentLight3d`].
     #[must_use]
     pub fn with_environment(mut self, environment: EnvironmentLight3d) -> Self {
         self.environment = environment;
+        self.id = mint_spatial_id();
+        self
+    }
+
+    /// Adds a point or spot light. The first [`MAX_PUNCTUAL_LIGHTS`](super::MAX_PUNCTUAL_LIGHTS) in the
+    /// order they were added are drawn (ADR-0435 §1).
+    #[must_use]
+    pub fn punctual_light(mut self, light: impl Into<PunctualLight3d>) -> Self {
+        self.punctual_lights.push(light.into());
         self.id = mint_spatial_id();
         self
     }
@@ -524,7 +543,15 @@ impl Scene3d {
         &self.lights
     }
 
-    /// Ambient hemisphere environment light.
+    /// Point and spot lights, in the order they were added; the first
+    /// [`MAX_PUNCTUAL_LIGHTS`](super::MAX_PUNCTUAL_LIGHTS) are drawn.
+    #[inline]
+    #[must_use]
+    pub fn punctual_lights(&self) -> &[PunctualLight3d] {
+        &self.punctual_lights
+    }
+
+    /// Image-based environment light.
     #[inline]
     #[must_use]
     pub const fn environment(&self) -> &EnvironmentLight3d {
@@ -567,6 +594,7 @@ impl Scene3d {
         self.camera.is_finite()
             && self.environment.is_finite()
             && self.lights.iter().all(DirectionalLight3d::is_finite)
+            && self.punctual_lights.iter().all(PunctualLight3d::is_finite)
             && self.instances.iter().all(|inst| {
                 inst.material.is_finite()
                     && inst

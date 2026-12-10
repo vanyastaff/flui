@@ -1,0 +1,338 @@
+//! GPU readbacks of a `Scene3d`'s point and spot lights and its image-based
+//! environment against analytic expectations (ADR-0435).
+
+use flui_foundation::geometry::Matrix4;
+use flui_painting::{
+    scene3d::{
+        Camera3d, EnvironmentLight3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
+        Projection3d, RadianceSh9, Scene3d, SpotLight3d,
+    },
+    styling::Color,
+};
+
+use super::{
+    pixel_diff::compare_rgba8,
+    scene3d_readback::{front_orthographic, pixel_at, render_160x100, shaded_channel, unlit},
+};
+use crate::scene3d::sample_dfg;
+
+/// The camera of `front_orthographic`, from which every view vector starts.
+const EYE: [f32; 3] = [0.0, 0.0, 2.0];
+
+/// The world point on the `z = 0` plane at the centre of pixel `(x, y)` of
+/// `front_orthographic`'s 160 by 100 viewport, 50 pixels per unit.
+fn world_at(x: u32, y: u32) -> [f32; 3] {
+    #[expect(clippy::cast_precision_loss, reason = "pixel indices below 160")]
+    let (x, y) = (x as f32, y as f32);
+    [(x + 0.5) / 50.0 - 1.6, 1.0 - (y + 0.5) / 50.0, 0.0]
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn normalize(a: [f32; 3]) -> [f32; 3] {
+    let length = dot(a, a).sqrt();
+    [a[0] / length, a[1] / length, a[2] / length]
+}
+
+/// The shader's `directBrdf` for a white dielectric (`F0 = 0.04`, diffuse
+/// one) of perceptual roughness one, facing `+Z`.
+fn white_rough_brdf(view: [f32; 3], light: [f32; 3]) -> f32 {
+    let alpha: f32 = 1.0;
+    let half = normalize([view[0] + light[0], view[1] + light[1], view[2] + light[2]]);
+    let (n_dot_v, n_dot_l, n_dot_h) = (view[2], light[2], half[2]);
+    let v_dot_h = dot(view, half).clamp(0.0, 1.0);
+    let a2 = alpha * alpha;
+    let denominator = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+    let distribution = a2 / (std::f32::consts::PI * denominator * denominator);
+    let gv = n_dot_l * (n_dot_v * n_dot_v * (1.0 - a2) + a2).sqrt();
+    let gl = n_dot_v * (n_dot_l * n_dot_l * (1.0 - a2) + a2).sqrt();
+    let visibility = 0.5 / (gv + gl);
+    let fresnel = 0.04 + 0.96 * (1.0 - v_dot_h).powi(5);
+    distribution * visibility * fresnel + (1.0 - fresnel) / std::f32::consts::PI
+}
+
+/// The radiance a light at `position` of `intensity` leaves at pixel
+/// `(x, y)` of the plane, times `attenuation` of the light direction and
+/// squared distance: the shader's punctual loop, written on the CPU.
+fn punctual_radiance(
+    x: u32,
+    y: u32,
+    position: [f32; 3],
+    intensity: f32,
+    attenuation: impl Fn([f32; 3], f32) -> f32,
+) -> f32 {
+    let point = world_at(x, y);
+    let to_light = sub(position, point);
+    let distance_sq = dot(to_light, to_light);
+    let light = normalize(to_light);
+    let view = normalize(sub(EYE, point));
+    white_rough_brdf(view, light) * intensity * light[2] / distance_sq
+        * attenuation(light, distance_sq)
+}
+
+/// A white rough plane filling the view of `front_orthographic`.
+fn white_plane(scene: Scene3d) -> Scene3d {
+    scene.with_instance(MeshInstance3d::new(
+        Mesh3d::quad(3.4, 2.2),
+        PbrMaterial::from_color(Color::WHITE, 1.0),
+        Matrix4::IDENTITY,
+    ))
+}
+
+/// Asserts every fourth pixel of rows 20, 50 and 80 against `expected`
+/// radiance, within two 8-bit levels.
+fn assert_rows(pixels: &[u8], what: &str, expected: impl Fn(u32, u32) -> f32) {
+    for y in [20, 50, 80] {
+        for x in (2..160).step_by(4) {
+            let want = shaded_channel(expected(x, y));
+            let got = pixel_at(pixels, 160, x, y);
+            assert!(
+                (f32::from(got[0]) - want).abs() <= 2.0 && got[0] == got[2],
+                "{what} at ({x}, {y}): {got:?} against {want}"
+            );
+        }
+    }
+}
+
+/// A point light half a unit above a white rough plane lights each pixel
+/// by `I·cosθ / d²` times the BRDF, and a ranged one by that times
+/// `(1 - (d/range)⁴)²`, black past its range; a spot light a unit above,
+/// pointing down with a 20° to 30° cone, lights the disc inside 20° as the
+/// point light would, nothing past 30°, and the square of the ramp in the
+/// cosine between.
+///
+/// Red-check: drop the square from `falloff` in `pbr.wgsl` (divide by the
+/// distance) and the point rows miss by tens of levels away from the
+/// centre; drop the square from `ramp * ramp` and the spot's edge brightens.
+#[test]
+fn point_and_spot_lights_fall_off_by_the_inverse_square_and_the_cone() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let above = [0.0, 0.0, 0.5];
+    let point = render_160x100(
+        &renderer,
+        white_plane(unlit(front_orthographic()))
+            .punctual_light(PointLight3d::new(above, [1.0; 3], 0.5)),
+    );
+    assert_rows(&point, "point light", |x, y| {
+        punctual_radiance(x, y, above, 0.5, |_, _| 1.0)
+    });
+
+    let ranged = render_160x100(
+        &renderer,
+        white_plane(unlit(front_orthographic()))
+            .punctual_light(PointLight3d::new(above, [1.0; 3], 0.5).range(0.9)),
+    );
+    assert_rows(&ranged, "ranged point light", |x, y| {
+        punctual_radiance(x, y, above, 0.5, |_, distance_sq| {
+            let reach = distance_sq / (0.9 * 0.9);
+            (1.0 - reach * reach).clamp(0.0, 1.0).powi(2)
+        })
+    });
+    assert_eq!(
+        pixel_at(&ranged, 160, 2, 50),
+        [0, 0, 0, 255],
+        "past the range"
+    );
+
+    let high = [0.0, 0.0, 1.0];
+    let (inner, outer) = (20.0_f32.to_radians(), 30.0_f32.to_radians());
+    let spot = render_160x100(
+        &renderer,
+        white_plane(unlit(front_orthographic())).punctual_light(
+            SpotLight3d::new(high, [0.0, 0.0, -1.0], [1.0; 3], 1.5).cone(inner, outer),
+        ),
+    );
+    assert_rows(&spot, "spot light", |x, y| {
+        punctual_radiance(x, y, high, 1.5, |light, _| {
+            let ramp = ((light[2] - outer.cos()) / (inner.cos() - outer.cos())).clamp(0.0, 1.0);
+            ramp * ramp
+        })
+    });
+    assert_eq!(
+        pixel_at(&spot, 160, 2, 50),
+        [0, 0, 0, 255],
+        "outside the cone"
+    );
+    assert!(pixel_at(&spot, 160, 80, 50)[0] > 100, "inside the cone");
+}
+
+/// Under a uniform environment of radiance `c`, a white metal reflects
+/// `c·(A + B)`, the split-sum DFG terms at its `n·v` and roughness: a
+/// smooth one nearly all of it, a rough one less.
+///
+/// Red-check: scale the specular by `f0` alone in `pbr.wgsl`
+/// (`let fr = f0;`) and both halves show `c`; swap the table's
+/// coordinates and the rough half reads the smooth half's terms.
+#[test]
+fn a_uniform_environment_reflects_its_radiance_scaled_by_the_dfg_table() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let radiance = 0.6;
+    let metal = |roughness: f32| PbrMaterial::from_color(Color::WHITE, roughness).metallic(1.0);
+    let scene = unlit(front_orthographic())
+        .with_environment(EnvironmentLight3d::new([radiance; 3], [radiance; 3], 1.0))
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(1.7, 2.2),
+            metal(0.3),
+            Matrix4::translation(-0.85, 0.0, 0.0),
+        ))
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(1.7, 2.2),
+            metal(0.9),
+            Matrix4::translation(0.85, 0.0, 0.0),
+        ));
+    let pixels = render_160x100(&renderer, scene);
+    for (x, roughness) in [(22, 0.3), (42, 0.3), (118, 0.9), (138, 0.9)] {
+        for y in [30, 50, 70] {
+            let view = normalize(sub(EYE, world_at(x, y)));
+            let [scale, bias] = sample_dfg(view[2], roughness);
+            let want = shaded_channel(radiance * (scale + bias));
+            let got = pixel_at(&pixels, 160, x, y);
+            assert!(
+                (f32::from(got[0]) - want).abs() <= 2.0,
+                "roughness {roughness} at ({x}, {y}): {got:?} against {want}"
+            );
+        }
+    }
+    let rough = pixel_at(&pixels, 160, 118, 50)[0];
+    let smooth = pixel_at(&pixels, 160, 42, 50)[0];
+    assert!(
+        rough + 8 < smooth,
+        "the rough metal reflects less: {rough} against {smooth}"
+    );
+}
+
+/// An environment brighter toward `+X` (`L(0,0)` and the `x` coefficient
+/// `L(1,1)` only) lights a rough white metal facing `+X` with
+/// `L(0,0)·Y(0,0) + 2/3·L(1,1)·Y(1,1)` and one facing `-X` with the
+/// difference, times the DFG terms seen head on.
+///
+/// Red-check: read the `x` coefficient with `d.z` in `evalRadianceSh` and
+/// both faces show `L(0,0)·Y(0,0)`.
+#[test]
+fn spherical_harmonic_radiance_lights_each_face_by_its_normal() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (l00, l11) = (1.0_f32, 0.8_f32);
+    let mut coefficients = [[0.0_f32; 3]; 9];
+    coefficients[0] = [l00; 3];
+    coefficients[3] = [l11; 3];
+    let face = |side: f64| {
+        let camera = Camera3d {
+            eye: [2.0 * side, 0.0, 0.0],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            projection: Projection3d::Orthographic {
+                half_height: 1.0,
+                z_near: 0.1,
+                z_far: 10.0,
+            },
+        };
+        let scene = unlit(camera)
+            .with_environment(EnvironmentLight3d::from_radiance(
+                RadianceSh9::new(coefficients),
+                1.0,
+            ))
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::quad(3.4, 2.2),
+                PbrMaterial::from_color(Color::WHITE, 1.0).metallic(1.0),
+                Matrix4::rotation_y(side * std::f64::consts::FRAC_PI_2),
+            ));
+        pixel_at(&render_160x100(&renderer, scene), 160, 80, 50)
+    };
+    let [scale, bias] = sample_dfg(1.0, 1.0);
+    for (side, sign) in [(1.0, 1.0_f32), (-1.0, -1.0)] {
+        let irradiance = l00 * 0.282_095 + sign * (2.0 / 3.0) * l11 * 0.488_603;
+        let want = shaded_channel(irradiance * (scale + bias));
+        let got = face(side);
+        assert!(
+            (f32::from(got[0]) - want).abs() <= 2.0,
+            "the face toward {sign}X: {got:?} against {want}"
+        );
+    }
+}
+
+/// A thousand instances of one quad on a 40 by 25 grid, alternate cells
+/// translucent at half alpha through WBOIT, lit by a point light and a spot
+/// light: drawn from one shared mesh they draw what a thousand meshes draw,
+/// byte for byte, and every cell's centre shows its analytic radiance, at
+/// half strength where it is translucent.
+///
+/// Red-check: skip the punctual loop in `pbr.wgsl` (`counts.z` read as 0)
+/// and every cell is black.
+#[test]
+fn a_thousand_instances_lit_by_point_and_spot_lights_draw_their_analytic_radiance() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let point = [-0.8, 0.3, 0.6];
+    let spot_at = [0.7, -0.2, 0.9];
+    let (inner, outer) = (15.0_f32.to_radians(), 35.0_f32.to_radians());
+    let lit = |scene: Scene3d| {
+        scene
+            .punctual_light(PointLight3d::new(point, [1.0; 3], 0.4))
+            .punctual_light(
+                SpotLight3d::new(spot_at, [0.0, 0.0, -1.0], [1.0; 3], 1.2).cone(inner, outer),
+            )
+    };
+    let grid = |shared: Option<&Mesh3d>| {
+        let mut scene = lit(unlit(front_orthographic()));
+        for row in 0..25_u16 {
+            for column in 0..40_u16 {
+                let mesh = shared.cloned().unwrap_or_else(|| Mesh3d::quad(0.05, 0.05));
+                let mut material = PbrMaterial::from_color(Color::WHITE, 1.0);
+                if (row + column) % 2 == 1 {
+                    material.base_color[3] = 0.5;
+                    material = material.alpha_blend(true);
+                }
+                scene = scene.with_instance(MeshInstance3d::new(
+                    mesh,
+                    material,
+                    Matrix4::translation(
+                        -1.6 + 0.08 * (f64::from(column) + 0.5),
+                        1.0 - 0.08 * (f64::from(row) + 0.5),
+                        0.0,
+                    ),
+                ));
+            }
+        }
+        scene
+    };
+    let shared_mesh = Mesh3d::quad(0.05, 0.05);
+    let instanced = render_160x100(&renderer, grid(Some(&shared_mesh)));
+    let separate = render_160x100(&renderer, grid(None));
+    let diff = compare_rgba8(&instanced, &separate, 160, 100, 0);
+    assert_eq!(
+        diff.mismatched_pixels(),
+        0,
+        "one instanced mesh draws what a thousand meshes draw"
+    );
+    for row in 0..25_u32 {
+        for column in 0..40_u32 {
+            let (x, y) = (column * 4 + 2, row * 4 + 2);
+            let radiance = punctual_radiance(x, y, point, 0.4, |_, _| 1.0)
+                + punctual_radiance(x, y, spot_at, 1.2, |light, _| {
+                    let ramp =
+                        ((light[2] - outer.cos()) / (inner.cos() - outer.cos())).clamp(0.0, 1.0);
+                    ramp * ramp
+                });
+            let translucent = (row + column) % 2 == 1;
+            let want = shaded_channel(radiance) * if translucent { 0.5 } else { 1.0 };
+            let got = pixel_at(&instanced, 160, x, y);
+            assert!(
+                (f32::from(got[0]) - want).abs() <= 3.0,
+                "cell ({column}, {row}), translucent {translucent}: {got:?} against {want}"
+            );
+        }
+    }
+}

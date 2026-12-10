@@ -451,7 +451,10 @@ fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
     use flui_foundation::geometry::{Matrix4, Rect};
     use flui_painting::{
         Canvas,
-        scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+        scene3d::{
+            Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
+            Scene3d, SpotLight3d,
+        },
         styling::Color,
     };
 
@@ -501,7 +504,17 @@ fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
         let sun = DirectionalLight3d::new([-0.3, -0.9, -0.3], [1.0, 1.0, 1.0], 3.0).shadows(true);
         let cube = Mesh3d::cube(0.04);
         let material = PbrMaterial::from_color(Color::rgb(200, 140, 60), 0.5);
-        let mut scene = Scene3d::new(camera).with_lights(vec![sun]);
+        // Point and spot lights take their uniform slots without a heap
+        // allocation of their own.
+        let mut scene = Scene3d::new(camera)
+            .with_lights(vec![sun])
+            .punctual_light(PointLight3d::new([0.0, 0.6, 0.0], [1.0, 0.9, 0.8], 0.8))
+            .punctual_light(SpotLight3d::new(
+                [0.5, 1.0, 0.5],
+                [0.0, -1.0, 0.0],
+                [1.0; 3],
+                2.0,
+            ));
         for index in 0..count {
             #[expect(
                 clippy::cast_precision_loss,

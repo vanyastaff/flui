@@ -1,23 +1,39 @@
 // Cook-Torrance GGX metallic-roughness PBR shader with 4-tap PCF directional
-// shadows, tangent-space normal mapping, hemisphere IBL, and ACES tone mapping.
-// Each draw covers a batch of instances; a mesh instance's transform and
-// material factors arrive as per-instance vertex attributes (ADR-0434).
+// shadows, point and spot lights, tangent-space normal mapping,
+// spherical-harmonic image-based light through the split-sum DFG table, and
+// ACES tone mapping (ADR-0435). Each draw covers a batch of instances; a mesh
+// instance's transform and material factors arrive as per-instance vertex
+// attributes (ADR-0434).
 
 const PI: f32 = 3.141592653589793;
+const MAX_PUNCTUAL_LIGHTS: u32 = 8u;
+
+// One point or spot light (`GpuPunctualLight`, `scene3d/uniforms.rs`).
+struct PunctualLight {
+    // xyz = world position, w = 1 / range^2 (0 = no range)
+    position: vec4<f32>,
+    // xyz = linear colour * intensity
+    color: vec4<f32>,
+    // xyz = unit axis from the light toward the scene
+    direction: vec4<f32>,
+    // x = scale, y = offset of the cone's ramp in cos(angle)
+    cone: vec4<f32>,
+}
 
 struct Scene3dUniforms {
     view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
     // xyz = world camera position, w = output encoding (0 = SDR Unorm sRGB-encoded, 1 = hardware sRGB linear, 2 = HDR Rgba16Float extended-sRGB)
     camera_pos: vec4<f32>,
-    // xyz = linear sky * intensity, w = shadow_enabled (1.0 or 0.0)
-    env_sky: vec4<f32>,
-    // xyz = linear ground * intensity, w = active light count (0..4)
-    env_ground: vec4<f32>,
+    // x = shadow map bound, y = directional lights drawn (0..4), z = punctual lights drawn (0..8)
+    counts: vec4<u32>,
+    // The environment's radiance as nine SH coefficients times its intensity (`RadianceSh9`'s order).
+    radiance_sh: array<vec4<f32>, 9>,
     // xyz = unit vector from surface toward light, w = uses_shadow_map (1.0 or 0.0)
     light_dirs: array<vec4<f32>, 4>,
     // xyz = linear light color * intensity
     light_colors: array<vec4<f32>, 4>,
+    punctual: array<PunctualLight, MAX_PUNCTUAL_LIGHTS>,
 }
 
 @group(0) @binding(0)
@@ -26,6 +42,11 @@ var<uniform> scene_u: Scene3dUniforms;
 var shadow_map: texture_depth_2d;
 @group(0) @binding(2)
 var shadow_sampler: sampler_comparison;
+// The split-sum DFG table: (A, B) at (n.v, perceptual roughness), `scene3d/dfg.rs`.
+@group(0) @binding(3)
+var dfg_table: texture_2d<f32>;
+@group(0) @binding(4)
+var dfg_sampler: sampler;
 
 @group(1) @binding(0)
 var mat_sampler: sampler;
@@ -130,6 +151,45 @@ fn safeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-12);
 }
 
+// The radiance SH evaluated at a unit direction with bands 1 and 2 scaled by
+// `band1` and `band2`: (1, 1) reads the radiance itself, (2/3, 1/4) its
+// clamped-cosine convolution over PI, the irradiance a Lambertian surface
+// reflects (Ramamoorthi and Hanrahan 2001).
+fn evalRadianceSh(d: vec3<f32>, band1: f32, band2: f32) -> vec3<f32> {
+    let sh = scene_u.radiance_sh;
+    let l0 = sh[0].xyz * 0.282095;
+    let l1 = sh[1].xyz * (0.488603 * d.y) + sh[2].xyz * (0.488603 * d.z) + sh[3].xyz * (0.488603 * d.x);
+    let l2 = sh[4].xyz * (1.092548 * d.x * d.y)
+        + sh[5].xyz * (1.092548 * d.y * d.z)
+        + sh[6].xyz * (0.315392 * (3.0 * d.z * d.z - 1.0))
+        + sh[7].xyz * (1.092548 * d.x * d.z)
+        + sh[8].xyz * (0.546274 * (d.x * d.x - d.y * d.y));
+    return max(l0 + l1 * band1 + l2 * band2, vec3<f32>(0.0));
+}
+
+// The reflected radiance per unit irradiance of a light from `l_dir`: the
+// GGX specular lobe plus the Lambertian diffuse its Fresnel leaves.
+fn directBrdf(
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l_dir: vec3<f32>,
+    nDotV: f32,
+    alpha_roughness: f32,
+    f0: vec3<f32>,
+    diffuse_color: vec3<f32>,
+    metallic: f32,
+) -> vec3<f32> {
+    let h = safeNormalize(v + l_dir, n);
+    let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
+    let nDotH = clamp(dot(n, h), 0.0, 1.0);
+    let vDotH = clamp(dot(v, h), 0.0, 1.0);
+    let d = dGgx(nDotH, alpha_roughness);
+    let vis = vSmithGgxCorrelated(nDotV, nDotL, alpha_roughness);
+    let f = fSchlick(vDotH, f0);
+    let kD = (vec3<f32>(1.0) - f) * (1.0 - metallic);
+    return d * vis * f + kD * diffuse_color * (1.0 / PI);
+}
+
 fn sampleShadowPcf(world_pos: vec3<f32>, nDotL: f32) -> f32 {
     let light_clip = scene_u.light_view_proj * vec4<f32>(world_pos, 1.0);
     if (light_clip.w <= 0.0) {
@@ -218,43 +278,58 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let diffuse_color = base_linear * (1.0 - metallic);
 
     var radiance = in.emissive.xyz;
-    let light_count = u32(scene_u.env_ground.w);
+    // The DFG table is read at an explicit level, so the read needs no
+    // derivative and may follow the branches above.
+    let dfg = textureSampleLevel(dfg_table, dfg_sampler, vec2<f32>(nDotV, perceptual_roughness), 0.0).rg;
 
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-        if (i >= light_count) {
+        if (i >= scene_u.counts.y) {
             break;
         }
         let l_dir = safeNormalize(scene_u.light_dirs[i].xyz, vec3<f32>(0.0, 1.0, 0.0));
         let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
         if (nDotL > 0.0) {
-            let h = safeNormalize(v + l_dir, n);
-            let nDotH = clamp(dot(n, h), 0.0, 1.0);
-            let vDotH = clamp(dot(v, h), 0.0, 1.0);
-
-            let d = dGgx(nDotH, alpha_roughness);
-            let vis = vSmithGgxCorrelated(nDotV, nDotL, alpha_roughness);
-            let f = fSchlick(vDotH, f0);
-
-            let spec = d * vis * f;
-            let kD = (vec3<f32>(1.0) - f) * (1.0 - metallic);
-            let diff = kD * diffuse_color * (1.0 / PI);
-
             var shadow = 1.0;
-            if (scene_u.env_sky.w > 0.5 && scene_u.light_dirs[i].w > 0.5) {
+            if (scene_u.counts.x != 0u && scene_u.light_dirs[i].w > 0.5) {
                 shadow = sampleShadowPcf(in.world_pos, nDotL);
             }
-            radiance = radiance + (diff + spec) * scene_u.light_colors[i].xyz * (nDotL * shadow);
+            let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color, metallic);
+            radiance = radiance + brdf * scene_u.light_colors[i].xyz * (nDotL * shadow);
         }
     }
 
-    // Hemisphere diffuse + view-dependent Fresnel environment approximation.
-    let hemi_mix = n.y * 0.5 + 0.5;
-    let env_irradiance = mix(scene_u.env_ground.xyz, scene_u.env_sky.xyz, hemi_mix);
+    // Point and spot lights: inverse-square falloff windowed to zero at the
+    // range, and the square of the cone's ramp in cos(angle) (ADR-0435 §2).
+    for (var i: u32 = 0u; i < MAX_PUNCTUAL_LIGHTS; i = i + 1u) {
+        if (i >= scene_u.counts.z) {
+            break;
+        }
+        let light = scene_u.punctual[i];
+        let to_light = light.position.xyz - in.world_pos;
+        let distance_sq = max(dot(to_light, to_light), 1e-8);
+        let l_dir = to_light * inverseSqrt(distance_sq);
+        let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
+        let reach = distance_sq * light.position.w;
+        let window = clamp(1.0 - reach * reach, 0.0, 1.0);
+        let falloff = window * window / max(distance_sq, 1e-4);
+        let ramp = clamp(dot(light.direction.xyz, -l_dir) * light.cone.x + light.cone.y, 0.0, 1.0);
+        let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color, metallic);
+        radiance = radiance + brdf * light.color.xyz * (nDotL * falloff * ramp * ramp);
+    }
+
+    // Image-based light: diffuse from the irradiance at the normal, specular
+    // from the radiance around the reflection, blurred toward the irradiance
+    // as the lobe widens, scaled by the split-sum DFG terms (ADR-0435 §3).
+    let fr = f0 * dfg.x + vec3<f32>(dfg.y);
+    let env_irradiance = evalRadianceSh(n, 2.0 / 3.0, 0.25);
     let r_dir = reflect(-v, n);
-    let spec_hemi = mix(scene_u.env_ground.xyz, scene_u.env_sky.xyz, r_dir.y * 0.5 + 0.5);
-    let f_env = fSchlick(nDotV, f0);
-    let env_spec = spec_hemi * f_env * (1.0 - perceptual_roughness * 0.75);
-    let env_diff = env_irradiance * diffuse_color * (1.0 - f_env);
+    let env_reflected = evalRadianceSh(
+        r_dir,
+        mix(1.0, 2.0 / 3.0, alpha_roughness),
+        mix(1.0, 0.25, alpha_roughness),
+    );
+    let env_spec = env_reflected * fr;
+    let env_diff = env_irradiance * diffuse_color * (vec3<f32>(1.0) - fr);
     radiance = max(radiance + env_diff + env_spec, vec3<f32>(0.0));
 
     let out_mode = scene_u.camera_pos.w;

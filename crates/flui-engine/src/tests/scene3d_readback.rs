@@ -17,7 +17,7 @@ use flui_painting::{
 
 use super::pixel_diff::compare_rgba8;
 
-fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+pub(super) fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
     [bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]]
 }
@@ -272,7 +272,7 @@ fn scene3d_exceeding_mesh_cache_cap_in_one_frame_keeps_earlier_meshes_alive() {
 
 /// An orthographic camera on the z axis whose view spans `[-1.6, 1.6]` by
 /// `[-1, 1]` in a 160 by 100 viewport: 50 pixels per world unit.
-fn front_orthographic() -> Camera3d {
+pub(super) fn front_orthographic() -> Camera3d {
     Camera3d {
         eye: [0.0, 0.0, 2.0],
         target: [0.0, 0.0, 0.0],
@@ -286,7 +286,10 @@ fn front_orthographic() -> Camera3d {
 }
 
 /// `scene` drawn over the whole of a 160 by 100 frame.
-fn render_160x100(renderer: &crate::headless::HeadlessRenderer, scene: Scene3d) -> Vec<u8> {
+pub(super) fn render_160x100(
+    renderer: &crate::headless::HeadlessRenderer,
+    scene: Scene3d,
+) -> Vec<u8> {
     let mut canvas = Canvas::new();
     canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 160.0, 100.0), scene);
     let mut builder = SceneBuilder::new();
@@ -297,7 +300,7 @@ fn render_160x100(renderer: &crate::headless::HeadlessRenderer, scene: Scene3d) 
 }
 
 /// A scene lit by nothing, so an instance shows its emissive radiance.
-fn unlit(camera: Camera3d) -> Scene3d {
+pub(super) fn unlit(camera: Camera3d) -> Scene3d {
     Scene3d::new(camera)
         .with_lights(Vec::new())
         .with_environment(EnvironmentLight3d::new([0.0; 3], [0.0; 3], 0.0))
@@ -306,7 +309,7 @@ fn unlit(camera: Camera3d) -> Scene3d {
 
 /// The 8-bit channel the PBR shader writes to an `Rgba8Unorm` target for a
 /// linear radiance: ACES filmic tone mapping, then the sRGB transfer.
-fn shaded_channel(radiance: f32) -> f32 {
+pub(super) fn shaded_channel(radiance: f32) -> f32 {
     let v = radiance.max(0.0);
     let toned = ((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)).clamp(0.0, 1.0);
     let encoded = if toned <= 0.003_130_8 {

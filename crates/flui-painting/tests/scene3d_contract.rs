@@ -9,8 +9,9 @@ use flui_painting::{
     Canvas,
     paint::Paint,
     scene3d::{
-        Camera3d, Card3d, CardScene3d, GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d,
-        PbrMaterial, Ray3d, Scene3d, SurfaceDepthError, SurfacePicture, Vertex3d,
+        Camera3d, Card3d, CardScene3d, EnvironmentLight3d, GlbError, MAX_SURFACE_DEPTH, Mesh3d,
+        MeshInstance3d, PbrMaterial, PointLight3d, RadianceSh9, Ray3d, Scene3d, SpotLight3d,
+        SurfaceDepthError, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -410,4 +411,62 @@ pub fn security_and_validator_hardening() {
         )
         .expect("mirrored front-facing quad hits");
     assert!(hit.world_normal[2] > 0.9);
+}
+
+/// A scene's punctual lights and environment radiance reach its equality and
+/// its display list's fingerprint, field by field, so a retained frame never
+/// shows the lighting of the scene before; an invalid light makes the scene
+/// non-finite.
+pub fn punctual_lights_and_radiance_reach_equality_and_fingerprint() {
+    let viewport = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+    let fingerprint = |scene: &Scene3d| {
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(viewport, scene.clone());
+        canvas.finish().fingerprint()
+    };
+    let base = || Scene3d::new(Camera3d::default());
+    let point = PointLight3d::new([0.0, 1.0, 0.0], [1.0; 3], 2.0);
+    let spot = SpotLight3d::new([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0; 3], 2.0);
+    let mut coefficients = [[0.0_f32; 3]; 9];
+    coefficients[3] = [0.5; 3];
+    let variants = [
+        base(),
+        base().punctual_light(point),
+        base().punctual_light(point.range(3.0)),
+        base().punctual_light(PointLight3d::new([0.0, 2.0, 0.0], [1.0; 3], 2.0)),
+        base().punctual_light(spot),
+        base().punctual_light(spot.cone(0.1, 0.5)),
+        base().punctual_light(spot).punctual_light(point),
+        base().with_environment(EnvironmentLight3d::from_radiance(
+            RadianceSh9::new(coefficients),
+            1.0,
+        )),
+    ];
+    for (i, a) in variants.iter().enumerate() {
+        assert!(a.is_finite(), "variant {i} is finite");
+        for (j, b) in variants.iter().enumerate().skip(i + 1) {
+            assert_ne!(a, b, "variants {i} and {j} differ");
+            assert_ne!(
+                fingerprint(a),
+                fingerprint(b),
+                "variants {i} and {j} fingerprint apart"
+            );
+        }
+    }
+    let rebuilt = base().punctual_light(spot).punctual_light(point);
+    assert_eq!(rebuilt, variants[6]);
+    assert_eq!(fingerprint(&rebuilt), fingerprint(&variants[6]));
+
+    for invalid in [
+        base().punctual_light(PointLight3d::new([f32::NAN, 0.0, 0.0], [1.0; 3], 1.0)),
+        base().punctual_light(point.range(0.0)),
+        base().punctual_light(spot.cone(0.5, 0.4)),
+        base().punctual_light(SpotLight3d::new([0.0; 3], [0.0; 3], [1.0; 3], 1.0)),
+        base().with_environment(EnvironmentLight3d::from_radiance(
+            RadianceSh9::new([[f32::INFINITY; 3]; 9]),
+            1.0,
+        )),
+    ] {
+        assert!(!invalid.is_finite(), "{invalid:?} is not finite");
+    }
 }

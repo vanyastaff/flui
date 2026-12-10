@@ -335,13 +335,14 @@ impl GpuReplay {
             resources.scene3d_mut().ensure_mesh(device, &inst.mesh);
         }
 
-        let (white_fallback, mr_fallback, nrm_fallback, dummy_shadow_view) = {
+        let (white_fallback, mr_fallback, nrm_fallback, dummy_shadow_view, dfg_view) = {
             let fb = resources.scene3d_mut().ensure_fallbacks(device, queue);
             (
                 fb.white_view.clone(),
                 fb.default_mr_view.clone(),
                 fb.flat_normal_view.clone(),
                 fb.dummy_shadow_view.clone(),
+                fb.dfg_view.clone(),
             )
         };
         let shadow_view_for_scene = if has_shadow {
@@ -357,7 +358,6 @@ impl GpuReplay {
         // Step 4: The scene uniforms.
         let vp_mat = scene.camera().view_projection_matrix(aspect);
         let eye = scene.camera().eye;
-        let env = scene.environment();
         let mut light_dirs = [[0.0_f32; 4]; 4];
         let mut light_colors = [[0.0_f32; 4]; 4];
         let active_lights = scene.lights().len().min(4);
@@ -384,6 +384,8 @@ impl GpuReplay {
         } else {
             0.0
         };
+        let (punctual, punctual_count) =
+            super::lighting::punctual_uniforms(scene.punctual_lights());
         #[expect(
             clippy::cast_possible_truncation,
             reason = "camera eye uploaded as f32"
@@ -392,22 +394,17 @@ impl GpuReplay {
             view_proj: vp_mat.to_cols_array_f32(),
             light_view_proj: light_vp.to_cols_array_f32(),
             camera_pos: [eye[0] as f32, eye[1] as f32, eye[2] as f32, output_mode],
-            env_sky: [
-                env.sky_color[0] * env.intensity,
-                env.sky_color[1] * env.intensity,
-                env.sky_color[2] * env.intensity,
-                if has_shadow { 1.0 } else { 0.0 },
+            counts: [
+                u32::from(has_shadow),
+                u32::try_from(active_lights).expect("BUG: at most four directional lights"),
+                punctual_count,
+                0,
             ],
-            env_ground: [
-                env.ground_color[0] * env.intensity,
-                env.ground_color[1] * env.intensity,
-                env.ground_color[2] * env.intensity,
-                active_lights as f32,
-            ],
+            radiance_sh: super::lighting::radiance_uniforms(scene.environment()),
             light_dirs,
             light_colors,
+            punctual,
         };
-
         // Step 5: Batch the instances and write the scene's region of the
         // frame buffer: its uniforms, then its instances in batch order.
         let mut recording = resources
@@ -470,16 +467,19 @@ impl GpuReplay {
             wboit_resolve: &pipes_3d.wboit_resolve_bgl,
             shadow_sampler: &s3d.shadow_sampler,
             material_sampler: &s3d.linear_repeat_sampler,
+            dfg_sampler: &s3d.clamp_linear_sampler,
         };
         if has_shadow {
             recording.shadow_group =
                 Some(s3d.bind_groups.shadow(device, &layouts, &written.buffer));
         }
-        recording.scene_group =
-            Some(
-                s3d.bind_groups
-                    .scene(device, &layouts, &written.buffer, &shadow_view_for_scene),
-            );
+        recording.scene_group = Some(s3d.bind_groups.scene(
+            device,
+            &layouts,
+            &written.buffer,
+            &shadow_view_for_scene,
+            &dfg_view,
+        ));
         for material in batcher.materials() {
             recording
                 .material_groups
@@ -604,6 +604,7 @@ impl GpuReplay {
                     wboit_resolve: &pipes_3d.wboit_resolve_bgl,
                     shadow_sampler: &s3d.shadow_sampler,
                     material_sampler: &s3d.linear_repeat_sampler,
+                    dfg_sampler: &s3d.clamp_linear_sampler,
                 };
                 let group = s3d
                     .bind_groups

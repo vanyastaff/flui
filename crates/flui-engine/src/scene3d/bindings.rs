@@ -35,6 +35,7 @@ pub(super) struct GroupLayouts<'a> {
     pub(super) wboit_resolve: &'a wgpu::BindGroupLayout,
     pub(super) shadow_sampler: &'a wgpu::Sampler,
     pub(super) material_sampler: &'a wgpu::Sampler,
+    pub(super) dfg_sampler: &'a wgpu::Sampler,
 }
 
 struct CachedMaterial {
@@ -96,13 +97,15 @@ impl BindGroupCache {
     }
 
     /// The PBR scene group: a region's scene uniforms at a dynamic offset,
-    /// the shadow view and its comparison sampler.
+    /// the shadow view and its comparison sampler, and the DFG table, which
+    /// lives as long as the resources and so is no part of the key.
     pub(super) fn scene(
         &mut self,
         device: &wgpu::Device,
         layouts: &GroupLayouts<'_>,
         buffer: &wgpu::Buffer,
         shadow_view: &wgpu::TextureView,
+        dfg_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         if let Some((_, _, group)) = self
             .scene
@@ -131,6 +134,14 @@ impl BindGroupCache {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::Sampler(layouts.shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(dfg_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(layouts.dfg_sampler),
                     },
                 ],
             },

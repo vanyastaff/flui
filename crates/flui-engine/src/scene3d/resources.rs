@@ -47,7 +47,9 @@ pub(super) struct FallbackTextures {
     pub(super) default_mr_view: wgpu::TextureView,
     pub(super) flat_normal_view: wgpu::TextureView,
     pub(super) dummy_shadow_view: wgpu::TextureView,
-    _textures: [wgpu::Texture; 4],
+    /// The split-sum DFG table (ADR-0435 §3), uploaded once with these.
+    pub(super) dfg_view: wgpu::TextureView,
+    _textures: [wgpu::Texture; 5],
 }
 
 pub(super) struct MaterialViews {
@@ -72,6 +74,8 @@ pub(crate) struct Scene3dResources {
     shadow_map: Option<(wgpu::Texture, wgpu::TextureView, u64)>,
     pub(super) shadow_sampler: wgpu::Sampler,
     pub(super) linear_repeat_sampler: wgpu::Sampler,
+    /// Bilinear and clamped to the edge: the DFG table's sampler.
+    pub(super) clamp_linear_sampler: wgpu::Sampler,
     pub(super) msaa_color: Option<CachedAttachment>,
     pub(super) depth_attachment: Option<CachedAttachment>,
     pub(super) wboit_accum: Option<CachedAttachment>,
@@ -130,6 +134,12 @@ impl Scene3dResources {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let clamp_linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("FLUI Scene3d Bilinear Clamp Sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         Self {
             meshes: FxHashMap::default(),
@@ -140,6 +150,7 @@ impl Scene3dResources {
             shadow_map: None,
             shadow_sampler,
             linear_repeat_sampler,
+            clamp_linear_sampler,
             msaa_color: None,
             depth_attachment: None,
             wboit_accum: None,
@@ -323,13 +334,16 @@ impl Scene3dResources {
             });
             let dummy_shadow_view =
                 dummy_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let dfg_tex = super::dfg::create_dfg_texture(device, queue);
+            let dfg_view = dfg_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
             FallbackTextures {
                 white_view,
                 default_mr_view,
                 flat_normal_view,
                 dummy_shadow_view,
-                _textures: [white_tex, mr_tex, nrm_tex, dummy_shadow_tex],
+                dfg_view,
+                _textures: [white_tex, mr_tex, nrm_tex, dummy_shadow_tex, dfg_tex],
             }
         })
     }
@@ -521,6 +535,7 @@ mod tests {
         )
         .expect("the test device draws 3D");
         let shadow_view = resources.ensure_shadow_map(&device);
+        let dfg_view = resources.ensure_fallbacks(&device, &queue).dfg_view.clone();
         let accum = Scene3dResources::ensure_attachment(
             &mut resources.wboit_accum,
             &device,
@@ -549,7 +564,11 @@ mod tests {
             0,
         )
         .clone();
-        let region = resources.frame_data.write(&device, &queue, &[0; 512]);
+        let region = resources.frame_data.write(
+            &device,
+            &queue,
+            &[0; super::super::uniforms::SCENE_UNIFORMS_STRIDE as usize],
+        );
         let layouts = super::super::bindings::GroupLayouts {
             shadow: &pipelines.shadow_bgl,
             scene: &pipelines.pbr_scene_bgl,
@@ -557,10 +576,12 @@ mod tests {
             wboit_resolve: &pipelines.wboit_resolve_bgl,
             shadow_sampler: &resources.shadow_sampler,
             material_sampler: &resources.linear_repeat_sampler,
+            dfg_sampler: &resources.clamp_linear_sampler,
         };
-        let _ = resources
-            .bind_groups
-            .scene(&device, &layouts, &region.buffer, &shadow_view);
+        let _ =
+            resources
+                .bind_groups
+                .scene(&device, &layouts, &region.buffer, &shadow_view, &dfg_view);
         let _ = resources
             .bind_groups
             .wboit_resolve(&device, &layouts, &accum, &reveal);
@@ -597,6 +618,7 @@ mod tests {
         )
         .expect("the test device draws 3D");
         let shadow_view = resources.ensure_shadow_map(&device);
+        let dfg_view = resources.ensure_fallbacks(&device, &queue).dfg_view.clone();
         let layouts = super::super::bindings::GroupLayouts {
             shadow: &pipelines.shadow_bgl,
             scene: &pipelines.pbr_scene_bgl,
@@ -604,14 +626,20 @@ mod tests {
             wboit_resolve: &pipelines.wboit_resolve_bgl,
             shadow_sampler: &resources.shadow_sampler,
             material_sampler: &resources.linear_repeat_sampler,
+            dfg_sampler: &resources.clamp_linear_sampler,
         };
-        let first = resources.frame_data.write(&device, &queue, &[0; 512]);
+        let first = resources.frame_data.write(
+            &device,
+            &queue,
+            &[0; super::super::uniforms::SCENE_UNIFORMS_STRIDE as usize],
+        );
         let _ = resources
             .bind_groups
             .shadow(&device, &layouts, &first.buffer);
-        let _ = resources
-            .bind_groups
-            .scene(&device, &layouts, &first.buffer, &shadow_view);
+        let _ =
+            resources
+                .bind_groups
+                .scene(&device, &layouts, &first.buffer, &shadow_view, &dfg_view);
         assert_eq!(resources.bind_groups.held_groups(), (true, 1, false));
 
         // Larger than the first buffer: the region takes a new one.
@@ -622,9 +650,10 @@ mod tests {
             first.buffer, second.buffer,
             "the region replaced the buffer"
         );
-        let _ = resources
-            .bind_groups
-            .scene(&device, &layouts, &second.buffer, &shadow_view);
+        let _ =
+            resources
+                .bind_groups
+                .scene(&device, &layouts, &second.buffer, &shadow_view, &dfg_view);
         assert_eq!(
             resources.bind_groups.held_groups(),
             (false, 1, false),
