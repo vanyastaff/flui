@@ -51,7 +51,7 @@ pub(crate) struct Step {
 
 impl Step {
     /// The texture this step's pass writes.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn texture(self) -> TextureHandle {
         self.texture
     }
@@ -188,7 +188,7 @@ impl FrameGraph {
     }
 
     /// The compiled graph, for tests that read its schedule and aliasing.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn graph(&self) -> &RenderGraph {
         &self.graph
     }
@@ -534,7 +534,7 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// Imports an attachment the frame graph does not own.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn import_attachment(&mut self, label: &'static str) -> TextureHandle {
         self.frame.graph.import_texture(label, true)
     }
@@ -549,7 +549,7 @@ impl FrameGraphBuilder<'_> {
 /// Bytes of the transient textures a compiled graph declares, each in its own
 /// allocation, and of the physical slots its aliasing binds them to:
 /// `(declared, aliased)`.
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 #[must_use]
 pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
     use super::node::TextureBacking;
