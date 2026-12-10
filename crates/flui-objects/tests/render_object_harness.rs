@@ -44,7 +44,7 @@
 //! | `RenderClipRect` | `harness_clip_rect_*` | yes | — | — | yes | — |
 //! | `RenderClipRRect` | `harness_clip_rrect_*` | yes | — | — | yes | — |
 //! | `RenderTexture` | `harness_texture_*` | yes | yes | yes | yes | another texture repaints |
-//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh |
+//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh, a bound child entered at its surface point |
 //! | `RenderAnnotatedRegion` | `harness_annotated_region_*` | yes | yes | yes | yes | scene lookup |
 //! | `RenderClipRSuperellipse` | `harness_clip_rsuperellipse_*` | yes | yes | yes | yes | drawn-curve hit test |
 //! | `RenderClipOval` | `harness_clip_oval_*` | yes | — | — | yes | — |
@@ -2040,6 +2040,110 @@ fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
     assert_eq!(
         view.set_scene(cube_scene().with_clear_color(flui_painting::styling::Color::RED)),
         flui_rendering::RenderUpdateImpact::PAINT
+    );
+}
+
+/// A scene view with a surface binding lays its child out tight at the binding's size, paints
+/// it under a mesh surface layer (so it is no draw of the window) before the scene, and enters
+/// it where a hit on the bound instance lands on its surface: at `uv * size`, through the
+/// transform the hit entry records. A hit on the scene's background enters nothing.
+fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
+    use flui_layer::Layer;
+    use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, SurfaceContent};
+
+    let surface = Size::new(120.0, 60.0);
+    let run = RenderTester::mount(
+        box_node(RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)))
+            .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let child = run
+        .hit(100.0, 100.0)
+        .into_iter()
+        .find(|id| *id != run.root())
+        .expect("a hit on the cube's face enters the child");
+    assert_eq!(
+        run.box_geometry(child),
+        surface,
+        "laid out at the binding's size"
+    );
+    let tree = run.layer_tree().expect("a painted frame");
+    assert_eq!(
+        tree.iter()
+            .filter(|(_, node)| matches!(node.layer(), Layer::MeshSurface(_)))
+            .count(),
+        1,
+        "the child is painted under one mesh surface"
+    );
+    assert_eq!(
+        run.draw_list()
+            .count(|op| matches!(op, DrawOp::Rect { .. })),
+        0,
+        "the child's fill is drawn on the mesh, not in the window: {:#?}",
+        run.draw_list()
+    );
+
+    // An off-centre point of the front face, so the mapping is not the identity at the centre.
+    let (x, y) = (88.0, 112.0);
+    let hit = cube_scene()
+        .with_layer_surface(0, LayerSurface::new(MeshSurfaceId::mint(), surface))
+        .raycast(Point::new(x, y), Rect::from_ltrb(0.0, 0.0, 200.0, 200.0))
+        .expect("the point is on the cube");
+    let expected = hit.surface_2d_point.expect("a layer surface maps the hit");
+    assert!(
+        (expected.x - f64::from(hit.uv[0]) * surface.width).abs() < 1e-9
+            && (expected.y - f64::from(hit.uv[1]) * surface.height).abs() < 1e-9,
+        "the surface point is uv times the size"
+    );
+    let path = run.hit_with_transforms(x, y);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("a recorded transform"),
+        x,
+        y,
+    )
+    .expect("an invertible transform");
+    assert!(
+        (local.dx - expected.x).abs() < 1e-6 && (local.dy - expected.y).abs() < 1e-6,
+        "the child receives the pointer at its surface point: {local:?} vs {expected:?}"
+    );
+    assert!(
+        run.hit(4.0, 4.0).is_empty(),
+        "the empty corner enters neither the view nor its child"
+    );
+
+    // The painted instance names the surface while a child is laid out on it, and keeps its own
+    // texture under a binding with no child, which no walk would record.
+    let surface_texture = |run: &flui_rendering::testing::FrameRun| {
+        run.draw_list()
+            .iter()
+            .find_map(|command| match &command.op {
+                DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+                    flui_painting::SpatialPlacement::Scene3d(scene) => {
+                        Some(scene.instances()[0].material.base_color_texture.clone())
+                    }
+                    flui_painting::SpatialPlacement::CardScene3d(_) => None,
+                },
+                _ => None,
+            })
+            .expect("the view draws its scene")
+    };
+    assert!(
+        matches!(surface_texture(&run), Some(SurfaceContent::Layer(bound)) if bound.size == surface),
+        "the painted cube samples the child's surface"
+    );
+    let childless = RenderTester::mount(box_node(
+        RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)),
+    ))
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert!(
+        surface_texture(&childless).is_none(),
+        "a binding with no child leaves the cube's own texture"
     );
 }
 
@@ -15991,6 +16095,10 @@ fn family_text_and_image() {
             (
                 "scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh",
                 harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh,
+            ),
+            (
+                "scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface",
+                harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface,
             ),
             (
                 "image_placement_slices_and_repeats_in_logical_units",

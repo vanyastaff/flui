@@ -2,12 +2,12 @@
 
 - **Status:** Accepted (owner-approved roadmap step P2.2, 2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-10: the GPU engine draws a transform layer with a perspective row (ADR-0437), so the Consequences no longer limit the card to the headless and test hosts
+- **Revised:** 2026-12-10: the GPU engine draws a transform layer with a perspective row (ADR-0437), so the Consequences no longer limit the card to the headless and test hosts; §3 is built, its seam decided by [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md), so §2's render object takes an optional surface child
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   (how a frame records its `Scene3d`), [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   and [ADR-0435](ADR-0435-a-scene3d-shades-eight-punctual-lights-in-one-forward-loop-and-its-environment-as-sh9-radiance-through-a-precomputed-dfg-table.md)
   (the scene a `Scene3dView` paints), [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
-  (the frame graph §3's surfaces land on), [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
+  (the frame graph a scene's live surfaces are to lower onto), [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (a transform states its motion), [ADR-0409](ADR-0409-every-catalog-widget-has-a-gallery-page-held-by-the-gallerys-own-test.md)
   (every catalog widget has a gallery page), [ADR-0088](ADR-0088-official-packages-sdk-and-facade.md) §4
   (the SDK holds the facade's paths), [ADR-0325](ADR-0325-a-context-is-bound-as-ctx-and-a-description-builder-has-no-with.md)
@@ -105,7 +105,9 @@ For §2, how a scene view answers a pointer:
      run headless; the BVH raycast already answers in microseconds for the scenes a view holds.
 
 For §3, live 2D content on a mesh: a `SurfaceContent::Picture` an application captures by hand
-(today), or a child layer subtree the engine renders into the material's offscreen attachment.
+(the only form before this decision), or a child layer subtree the engine renders into the material's
+offscreen before the scene samples it, chosen for live content (ADR-0438 weighs the seam's
+options).
 
 ## Decision
 
@@ -144,32 +146,35 @@ it at the camera plane once it draws a projective transform (`docs/gaps.md`).
 
 ### 2. `Scene3dView` paints a `Scene3d` and picks its meshes by raycast
 
-Chosen option 1. `flui_objects::RenderScene3dView` is a leaf that takes the largest size its
+Chosen option 1. `flui_objects::RenderScene3dView` takes the largest size its
 constraints allow (the smallest on an unbounded axis, as `RenderTexture`), paints
 `canvas.draw_scene3d(box, scene)`, repaints only for an unequal scene (`Scene3d: PartialEq`), and
-is hit at a position only when `Scene3d::raycast(position, box)` meets a mesh.
+is hit at a position only when `Scene3d::raycast(position, box)` meets a mesh. Its one optional
+child is §3's surface.
 `flui_widgets::Scene3dView` builds it:
 
 ```rust
 Scene3dView::new(scene).on_pick(|ctx, hit: SceneHit| { /* hit.instance_index, hit.uv, … */ })
 ```
 
-With `on_pick` set it wraps the leaf in a `GestureDetector` whose `on_tap_up` raycasts at the
+With `on_pick` set it wraps the view in a `GestureDetector` whose `on_tap_up` raycasts at the
 lift's local position in the viewport that `RenderScene3dView::size_for` gives the constraints a
-`LayoutBuilder` reads, the function the leaf sizes itself by, and calls `on_pick` when the ray
+`LayoutBuilder` reads, the function the view sizes itself by, and calls `on_pick` when the ray
 meets a mesh. The view is not `PartialEq` (it holds a callback), so it rebuilds with its parent.
 A scene's meshes are not assistive-technology nodes: an application that makes them pickable
 describes the view with a `Semantics` of its own.
 
-### 3. Live 2D content on a mesh is a child subtree on the frame graph (decided, not built)
+### 3. Live 2D content on a mesh is a child subtree recorded before the scene
 
-A mesh material's surface becomes a child layer subtree of the scene view, which the engine
-renders into the material's offscreen attachment as a pass of the frame graph (ADR-0429) before
-the scene's pass samples it. Hit testing continues from a `SceneHit` on that mesh: its `uv` times
-the surface's logical size is the child's local position, and the walk enters the child there,
-so the child's own widgets take the pointer. It replaces `SurfaceContent::Picture` captured by
-hand for live widgets; a picture stays for static content. `docs/gaps.md` lists this section
-under "Accepted ADR sections not built yet".
+A mesh material's surface is a child subtree of the scene view, which the engine records into an
+offscreen of its own before the scene's pass samples it, in the live-surface order of ADR-0432;
+like a captured picture's, that offscreen is a pool texture until a scene's surfaces lower onto
+the frame graph (the ADR-0429 entry in `docs/gaps.md`). Hit testing continues from a `SceneHit`
+on that mesh: its `uv` times the surface's logical size is the child's local position, and the walk enters the child there, so the
+child's own widgets take the pointer. It replaces `SurfaceContent::Picture` captured by hand for
+live widgets; a picture stays for static content. ADR-0438 decides the seam (a
+`MeshSurfaceLayer` recorded under a minted `MeshSurfaceId`, a `SurfaceContent::Layer` that names
+it, `Scene3dView::surface`) and what it does not carry yet.
 
 ### 4. The SDK and the facade publish the scene types
 
@@ -213,3 +218,6 @@ own and name no upstream type (ADR-0089 §2). `Transform3d` and `Scene3dView` ar
   as `flui::painting::scene3d`.
 - `flui-gallery`: `every_catalog_export_is_shown_or_classified` and
   `every_page_opens_at_its_route_and_settles` over the `transform-3d` and `scene3d-view` pages.
+- §3: the tests [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
+  names under Confirmation, among them
+  `scene3d_view::a_tap_on_a_button_drawn_on_a_mesh_reaches_the_button`.

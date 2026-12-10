@@ -94,8 +94,10 @@ pub struct SceneHit {
     pub world_normal: [f64; 3],
     /// Interpolated `[u, v]` texture coordinates on the hit triangle.
     pub uv: [f32; 2],
-    /// Mapped logical `(x, y)` coordinate when the hit material carries a live
-    /// 2D [`DisplayList`](crate::DisplayList) surface, enabling interactive 2D UI on 3D meshes.
+    /// Where the hit lands on the material's 2D surface: `uv` times the surface's size, in a
+    /// [`LayerSurface`](super::LayerSurface)'s logical pixels or a captured picture's texels;
+    /// `None` for a material without a 2D surface. A scene view enters a layer surface's
+    /// subtree at this point (ADR-0436 §3).
     pub surface_2d_point: Option<Point<f64>>,
 }
 

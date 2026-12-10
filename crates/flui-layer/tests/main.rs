@@ -452,6 +452,10 @@ fn scene_patch_damage() {
                 d::a_motion_flip_damages_the_scope_once,
             ),
             (
+                "a_repaint_inside_a_mesh_surface_damages_its_viewport",
+                d::a_repaint_inside_a_mesh_surface_damages_its_viewport,
+            ),
+            (
                 "a_moving_link_adds_a_pixel_to_every_footprint_below_it",
                 d::a_moving_link_adds_a_pixel_to_every_footprint_below_it,
             ),

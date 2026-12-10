@@ -21,6 +21,7 @@ mod effect;
 mod follower;
 mod image_filter;
 mod leader;
+mod mesh_surface;
 mod offset;
 mod opacity;
 mod picture;
@@ -40,6 +41,7 @@ use flui_painting::paint::Clip;
 pub use follower::{FollowerLayer, LeaderClip};
 pub use image_filter::ImageFilterLayer;
 pub use leader::LeaderLayer;
+pub use mesh_surface::MeshSurfaceLayer;
 pub use offset::OffsetLayer;
 pub use opacity::OpacityLayer;
 pub use picture::PictureLayer;
@@ -105,6 +107,8 @@ pub enum Layer {
     Follower(FollowerLayer),
     /// Attaches a value to a region for a reader above the tree.
     AnnotatedRegion(AnnotatedRegionLayer),
+    /// Diverts the subtree into a mesh material's surface (ADR-0438).
+    MeshSurface(MeshSurfaceLayer),
 }
 
 impl Layer {
@@ -124,6 +128,7 @@ impl Layer {
             Layer::BackdropFilter(layer) => Some(layer.bounds()),
             Layer::Leader(layer) => Some(layer.bounds()),
             Layer::AnnotatedRegion(layer) => Some(layer.bounds()),
+            Layer::MeshSurface(layer) => Some(layer.viewport()),
             Layer::Offset(_)
             | Layer::Transform(_)
             | Layer::Opacity(_)
@@ -163,7 +168,8 @@ impl Layer {
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
             | Layer::Follower(_)
-            | Layer::AnnotatedRegion(_) => Offset::ZERO,
+            | Layer::AnnotatedRegion(_)
+            | Layer::MeshSurface(_) => Offset::ZERO,
         }
     }
 
@@ -186,6 +192,9 @@ impl Layer {
             Layer::ClipPath(clip) => {
                 !clips(clip.clip_behavior()) || clip.clip_path().contains(point)
             }
+            // The subtree is drawn on a mesh, not at its place in this space: no point of the
+            // space lands in it (ADR-0438).
+            Layer::MeshSurface(_) => false,
             _ => true,
         }
     }
@@ -210,6 +219,7 @@ impl Layer {
             Layer::Leader(_) => "Leader",
             Layer::Follower(_) => "Follower",
             Layer::AnnotatedRegion(_) => "AnnotatedRegion",
+            Layer::MeshSurface(_) => "MeshSurface",
         }
     }
 
@@ -239,6 +249,7 @@ impl Layer {
             (Layer::Leader(a), Layer::Leader(b)) => a == b,
             (Layer::Follower(a), Layer::Follower(b)) => a == b,
             (Layer::AnnotatedRegion(_), Layer::AnnotatedRegion(_)) => true,
+            (Layer::MeshSurface(a), Layer::MeshSurface(b)) => a == b,
             _ => false,
         }
     }
@@ -305,6 +316,7 @@ layer_from_impls! {
     Leader => LeaderLayer;
     Follower => FollowerLayer;
     AnnotatedRegion => AnnotatedRegionLayer;
+    MeshSurface => MeshSurfaceLayer;
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ mod light;
 mod mesh;
 mod radiance;
 mod scene;
+mod surface;
 
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
 pub use camera::{Camera3d, Projection3d};
@@ -29,3 +30,4 @@ pub use scene::{
     Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, MAX_SURFACE_DEPTH, MeshInstance3d,
     PbrMaterial, Scene3d, SurfaceContent, SurfaceDepthError, SurfacePicture,
 };
+pub use surface::{LayerSurface, MeshSurfaceId};

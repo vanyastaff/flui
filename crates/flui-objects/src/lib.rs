@@ -25,7 +25,8 @@
 //!   metadata)
 //! - `text` — [`RenderEditable`], [`RenderIcon`], [`RenderParagraph`]
 //! - `image`: [`RenderImage`] and the [`DisplayDemand`] its layout writes, [`RenderTexture`]
-//! - `scene3d`: [`RenderScene3dView`], a 3D scene over its box, hit where a mesh is
+//! - `scene3d`: [`RenderScene3dView`], a 3D scene over its box, hit where a mesh is, its child
+//!   shown on a mesh
 //! - `sliver` — the `RenderSliver*` objects other than [`RenderSliverSubtreeAnchor`], and
 //!   [`RenderViewport`] and [`RenderShrinkWrappingViewport`] (the Box viewports that drive them)
 //!
@@ -119,7 +120,7 @@ pub use text::{
 pub use image::{DisplayDemand, RenderImage, RenderTexture};
 
 // --- flat re-exports (scene3d) ---
-pub use scene3d::RenderScene3dView;
+pub use scene3d::{RenderScene3dView, SurfaceBinding};
 
 // --- flat re-exports (sliver) ---
 pub use sliver::{

@@ -698,6 +698,7 @@ impl<S: Sink> Fingerprint<S> {
                     self.picture(list);
                     self.color(*background);
                 }
+                Some(crate::scene3d::SurfaceContent::Layer(surface)) => self.layer_surface(surface),
                 None => {}
             }
             self.tag(&mat.metallic_roughness_texture);
@@ -721,6 +722,14 @@ impl<S: Sink> Fingerprint<S> {
         }
     }
 
+    /// A surface drawn from a layer subtree: the subtree is the scene's, so its identity and
+    /// size are what the op itself carries.
+    fn layer_surface(&mut self, surface: &crate::scene3d::LayerSurface) {
+        self.u64(surface.id.get().get());
+        self.f64(surface.size.width);
+        self.f64(surface.size.height);
+    }
+
     fn card_scene3d(&mut self, group: &crate::scene3d::CardScene3d) {
         self.tag(&group.explicit_camera());
         if let Some(cam) = group.explicit_camera() {
@@ -742,6 +751,7 @@ impl<S: Sink> Fingerprint<S> {
                     self.color(*background);
                 }
                 crate::scene3d::SurfaceContent::Image(img) => self.image(img),
+                crate::scene3d::SurfaceContent::Layer(surface) => self.layer_surface(surface),
             }
             self.tag(&card.custom_shader);
             if let Some(shader) = &card.custom_shader {

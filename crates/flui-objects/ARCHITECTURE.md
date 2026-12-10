@@ -1401,6 +1401,16 @@ the sizing and the raycast the `Scene3dView` widget's tap callback uses, so a pi
 viewport the paint does (ADR-0436 §2). Pinned by
 `harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh`.
 
+It takes one optional child, the live surface of one instance's material (ADR-0438). With a
+`SurfaceBinding` the child is laid out tight at the binding's size, painted inside
+`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted at construction, and
+the painted scene binds that id as a `SurfaceContent::Layer` on the instance, so the child's
+subtree is recorded before the scene that samples it. A hit on the bound instance enters the child
+at the hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then
+the view reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`.
+The child's paint transform and window geometry stay its flat layout at the view's origin.
+Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface`.
+
 ### Assistive activation is a semantics action of the detector, not a handler object
 
 Flutter's `RenderSemanticsGestureHandler`, which a `GestureDetector` builds around its child,

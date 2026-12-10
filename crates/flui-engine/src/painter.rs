@@ -123,6 +123,9 @@ pub struct FramePainter {
     /// there (ADR-0306 §2). Set by `begin_chunk`, cleared by the next
     /// `begin_chunk`, `end_chunk` and `finish_frame`.
     capturing: bool,
+    /// The mesh surfaces the frame's walk is inside and the ones it recorded for the scenes
+    /// that sample them (ADR-0438).
+    mesh_surfaces: mesh_surface::MeshSurfaces,
     /// The room a splice counts the glyphs its entry scissor keeps in,
     /// reused from splice to splice: at most one count per glyph of the
     /// largest recording a culling splice met, which the cache's budget
@@ -346,6 +349,7 @@ impl FramePainter {
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
             splice_glyph_counts: Vec::new(),
+            mesh_surfaces: mesh_surface::MeshSurfaces::default(),
         }
     }
 
@@ -944,6 +948,8 @@ impl FramePainter {
             .push(crate::record::command_ir::DrawItem::Spatial(op));
     }
 
+    /// Replays `list` over `background`, then `custom_shader` over the whole surface, into a
+    /// `width` x `height` offscreen recorded apart from the frame.
     pub(crate) fn record_isolated_2d_surface(
         &mut self,
         list: &flui_painting::DisplayList,
@@ -952,82 +958,24 @@ impl FramePainter {
         background: flui_painting::styling::Color,
         custom_shader: Option<&flui_painting::paint::FragmentShader>,
     ) -> crate::scene3d::IsolatedSurface {
-        struct IsolatedSurfaceGuard<'a> {
+        /// Puts the frame's recording back when replaying the list unwinds.
+        struct IsolationGuard<'a> {
             painter: &'a mut FramePainter,
-            saved_segment: Option<Box<DrawSegment>>,
-            saved_order: Vec<DrawItem>,
-            saved_size: (u32, u32),
-            saved_state: Option<GpuStateStack>,
-            saved_compositor: Option<LayerCompositor>,
-            saved_suppressed: usize,
-            saved_capturing: bool,
+            open: Option<mesh_surface::OpenIsolation>,
         }
-        impl Drop for IsolatedSurfaceGuard<'_> {
+        impl Drop for IsolationGuard<'_> {
             fn drop(&mut self) {
-                if let Some(seg) = self.saved_segment.take() {
-                    self.painter.current_segment = seg;
-                    self.painter.draw_order = std::mem::take(&mut self.saved_order);
-                }
-                self.painter.size = self.saved_size;
-                let mut sub_state = std::mem::replace(
-                    &mut self.painter.state,
-                    self.saved_state
-                        .take()
-                        .expect("BUG: IsolatedSurfaceGuard owns saved_state"),
-                );
-                let mut sub_comp = std::mem::replace(
-                    &mut self.painter.compositor,
-                    self.saved_compositor
-                        .take()
-                        .expect("BUG: IsolatedSurfaceGuard owns saved_compositor"),
-                );
-                self.painter.suppressed_layer_depth = self.saved_suppressed;
-                self.painter.capturing = self.saved_capturing;
-                sub_state.recycle_frame_clips();
-                sub_state.reset();
-                sub_comp.reset();
-                if self.painter.batcher.isolated_state.len() < 4 {
-                    self.painter
-                        .batcher
-                        .isolated_state
-                        .push((sub_state, sub_comp));
+                if let Some(open) = self.open.take() {
+                    self.painter.abandon_isolation(open);
                 }
             }
         }
 
-        let budget = self.current_segment.budget.clone();
-        let sub_seg = if let Some(mut recycled) = self.batcher.pool.take_segment() {
-            recycled.clear_for_reuse(budget);
-            recycled
-        } else {
-            Box::new(DrawSegment::with_budget(budget))
-        };
-        let (mut fresh_state, mut fresh_compositor) = self
-            .batcher
-            .isolated_state
-            .pop()
-            .unwrap_or_else(|| (GpuStateStack::new(), LayerCompositor::new()));
-        fresh_state.reset();
-        fresh_compositor.reset();
-        let saved_segment = std::mem::replace(&mut self.current_segment, sub_seg);
-        let saved_order = std::mem::take(&mut self.draw_order);
-        let saved_size = std::mem::replace(&mut self.size, (width, height));
-        let saved_state = std::mem::replace(&mut self.state, fresh_state);
-        let saved_compositor = std::mem::replace(&mut self.compositor, fresh_compositor);
-        let saved_suppressed = std::mem::replace(&mut self.suppressed_layer_depth, 0);
-        let saved_capturing = std::mem::replace(&mut self.capturing, false);
-
-        let mut guard = IsolatedSurfaceGuard {
+        let open = self.open_isolation(width, height);
+        let guard = IsolationGuard {
             painter: self,
-            saved_segment: Some(saved_segment),
-            saved_order,
-            saved_size,
-            saved_state: Some(saved_state),
-            saved_compositor: Some(saved_compositor),
-            saved_suppressed,
-            saved_capturing,
+            open: Some(open),
         };
-
         let full_rect = flui_foundation::geometry::Rect::from_xywh(
             0.0,
             0.0,
@@ -1048,23 +996,12 @@ impl FramePainter {
                 .with_shader(flui_painting::paint::Shader::fragment(frag.clone()));
             guard.painter.draw_rect(full_rect, &paint);
         }
-
-        let mut parent_seg = guard
-            .saved_segment
+        let mut guard = guard;
+        let open = guard
+            .open
             .take()
-            .expect("BUG: IsolatedSurfaceGuard owns parent segment");
-        let parent_order = std::mem::take(&mut guard.saved_order);
-        parent_seg.budget = guard.painter.current_segment.budget.clone();
-        let finished_sub_seg = std::mem::replace(&mut guard.painter.current_segment, parent_seg);
-        let items = std::mem::replace(&mut guard.painter.draw_order, parent_order);
-        drop(guard);
-
-        crate::scene3d::IsolatedSurface {
-            items,
-            final_segment: finished_sub_seg.seal_boxed(),
-            width,
-            height,
-        }
+            .expect("BUG: the guard holds the isolation until it closes");
+        guard.painter.close_isolation(open)
     }
 
     pub(crate) fn set_pass_profiling(&mut self, enabled: bool) {
@@ -1108,7 +1045,8 @@ impl FramePainter {
     /// commands are to be recorded, with the entry [`Self::end_chunk`] keeps
     /// the recording under when the chunk can be kept at all: no external
     /// texture, a finite planar transform in range, a live resource epoch,
-    /// and a key drawn on enough frames to be admitted ([`Admission`]). The
+    /// and a key drawn on enough frames to be admitted ([`Admission`]), outside
+    /// a mesh surface, whose subtree records anew each time it is walked. The
     /// scissor and SDF clip it is entered under are not in the key: a
     /// recording takes the entry's at the splice (ADR-0306 §2).
     ///
@@ -1123,6 +1061,7 @@ impl FramePainter {
         if policy == CachePolicy::Bypass
             || !chunk.textures().is_empty()
             || self.suppressed_layer_depth != 0
+            || self.mesh_surfaces.is_recording()
         {
             return ChunkStart::Record(None);
         }
@@ -1453,6 +1392,7 @@ mod backdrop;
 pub(crate) use backdrop::{BackdropGeometry, BackdropPlan, backdrop_backing};
 mod draw;
 mod layer;
+mod mesh_surface;
 mod projective;
 pub(crate) use projective::TransformScope;
 mod transform_clip;

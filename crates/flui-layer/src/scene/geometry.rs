@@ -749,6 +749,13 @@ impl<'v> Geometry<'v> {
                 Some(bounds) => out.push(Link::Extent(bounds)),
                 None => out.push(Link::Everywhere),
             },
+            // Whatever the subtree draws, and wherever, can show anywhere on the mesh the scene
+            // draws over its viewport and nowhere else: the extent makes every change reach the
+            // whole viewport, and the clip, outside it, keeps it there (ADR-0438).
+            Layer::MeshSurface(surface) => {
+                out.push(Link::Clip(surface.viewport()));
+                out.push(Link::Extent(surface.viewport()));
+            }
             _ => {}
         }
     }
