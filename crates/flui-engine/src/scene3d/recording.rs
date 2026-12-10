@@ -8,7 +8,7 @@
 //! [`Scene3dRecording`] with clones of the handles. [`Scene3dRecording::record`]
 //! then encodes the passes in the order the scene's compiled schedule gave,
 //! creating nothing and reading nothing else: each batch is one
-//! `draw_indexed` over its range of the instance buffer (ADR-0433).
+//! `draw_indexed` over its range of the instance buffer (ADR-0434).
 
 use std::ops::Range;
 

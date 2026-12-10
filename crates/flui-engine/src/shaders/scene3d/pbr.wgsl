@@ -1,7 +1,7 @@
 // Cook-Torrance GGX metallic-roughness PBR shader with 4-tap PCF directional
 // shadows, tangent-space normal mapping, hemisphere IBL, and ACES tone mapping.
 // Each draw covers a batch of instances; a mesh instance's transform and
-// material factors arrive as per-instance vertex attributes (ADR-0433).
+// material factors arrive as per-instance vertex attributes (ADR-0434).
 
 const PI: f32 = 3.141592653589793;
 

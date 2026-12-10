@@ -46,7 +46,7 @@ const _: () = assert!(SCENE_UNIFORMS_STRIDE.is_multiple_of(256));
 pub(super) const SHADOW_UNIFORMS_SIZE: u64 = 128;
 
 /// One mesh instance's per-instance vertex data, read with
-/// `VertexStepMode::Instance` at locations 4 to 13 (ADR-0433). The shadow
+/// `VertexStepMode::Instance` at locations 4 to 13 (ADR-0434). The shadow
 /// pass reads `model` alone, at locations 4 to 7.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

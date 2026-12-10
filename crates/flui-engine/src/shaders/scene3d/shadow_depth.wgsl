@@ -1,6 +1,6 @@
 // Directional light shadow-map depth pass (`Depth32Float`). Each draw covers a
 // batch of instances of one mesh; the instance's model matrix arrives as
-// per-instance vertex attributes (ADR-0433).
+// per-instance vertex attributes (ADR-0434).
 
 // The first 128 bytes of the scene's uniforms (`Scene3dUniforms`).
 struct ShadowUniforms {

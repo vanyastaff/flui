@@ -91,9 +91,9 @@ pub(crate) struct Scene3dResources {
     pub(super) region_bytes: Vec<u8>,
     /// Scratch: groups a scene's instances into batches.
     pub(super) batcher: super::batches::InstanceBatcher,
-    /// The buffer every scene of a frame writes its region into (ADR-0433).
+    /// The buffer every scene of a frame writes its region into (ADR-0434).
     pub(super) frame_data: super::frame_data::FrameData,
-    /// The bind groups scenes draw with, kept across frames (ADR-0433).
+    /// The bind groups scenes draw with, kept across frames (ADR-0434).
     pub(super) bind_groups: super::bindings::BindGroupCache,
     /// The worker that records prepared scenes beside the replay (ADR-0432).
     pub(super) encode_worker:

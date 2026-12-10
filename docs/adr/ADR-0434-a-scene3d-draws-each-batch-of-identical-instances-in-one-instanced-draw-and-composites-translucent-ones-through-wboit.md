@@ -1,4 +1,4 @@
-# ADR-0433: A `Scene3d` draws each batch of identical instances in one instanced draw, and composites translucent ones through WBOIT
+# ADR-0434: A `Scene3d` draws each batch of identical instances in one instanced draw, and composites translucent ones through WBOIT
 
 - **Status:** Accepted (owner-approved roadmap step P2.2, 2026-12-10)
 - **Date:** 2026-12-10

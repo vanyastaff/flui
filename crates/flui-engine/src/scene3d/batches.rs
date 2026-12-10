@@ -1,5 +1,5 @@
 //! A scene's mesh instances grouped into batches that each draw with one
-//! `draw_indexed` (ADR-0433).
+//! `draw_indexed` (ADR-0434).
 //!
 //! Instances that share a mesh, a material binding, a face mode and a blend
 //! class form one batch, and the batches are laid out in key order: a

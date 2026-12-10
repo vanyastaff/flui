@@ -1260,7 +1260,7 @@ impl FramePainter {
     }
 
     /// How many bind groups this painter's 3D scenes have created: a warm
-    /// frame of an unchanged scene creates none (ADR-0433).
+    /// frame of an unchanged scene creates none (ADR-0434).
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn scene3d_bind_groups_created(&self) -> u64 {

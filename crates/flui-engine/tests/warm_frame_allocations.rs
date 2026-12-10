@@ -435,7 +435,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
 /// (about seventy allocations on lavapipe); an allocation FLUI made once per
 /// frame whatever the instance count would hide in that constant, so this
 /// test holds no absolute zero for the scene's preparation, only none per
-/// instance and none that grows (ADR-0433).
+/// instance and none that grows (ADR-0434).
 ///
 /// Red-check: copy each instance's bytes through `to_vec()` before writing
 /// them into the region in `prepare_scene3d` and the thousand-cube frame

@@ -1,5 +1,5 @@
 //! The buffer a frame's 3D scenes write their uniforms and mesh instances
-//! into (ADR-0433).
+//! into (ADR-0434).
 //!
 //! Each scene takes one region: its [`Scene3dUniforms`](super::uniforms::Scene3dUniforms)
 //! padded to `SCENE_UNIFORMS_STRIDE`, then one `MeshInstance` per drawn

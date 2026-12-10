@@ -1,4 +1,4 @@
-//! The bind groups a `Scene3d` draws with, kept across frames (ADR-0433).
+//! The bind groups a `Scene3d` draws with, kept across frames (ADR-0434).
 //!
 //! Every group a scene binds names only resources that outlive a frame: the
 //! frame buffer, the shadow map or its stand-in, material textures, the

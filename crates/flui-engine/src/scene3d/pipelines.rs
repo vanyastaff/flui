@@ -504,7 +504,7 @@ fn tex2d_bgl_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry
 
 /// A uniform at a dynamic offset: one bind group over the frame buffer
 /// serves every scene of every frame, each pass binding it at its scene's
-/// region (ADR-0433).
+/// region (ADR-0434).
 fn dynamic_uniform_bgl_entry(
     binding: u32,
     visibility: wgpu::ShaderStages,

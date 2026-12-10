@@ -1,6 +1,6 @@
 //! A `Scene3d` draws the instances of one mesh and one material as one
 //! instanced draw per pass, from bind groups it keeps across frames
-//! (ADR-0433).
+//! (ADR-0434).
 
 use flui_engine::{
     testing::{FrameEncoder, FramePainter, record_scene_version},
