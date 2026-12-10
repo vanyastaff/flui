@@ -135,6 +135,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
             &stroke_rect_paint,
         );
         painter.draw_path(&star_path, &path_fill_paint);
+        painter.draw_shadow(&star_path, Color::BLACK, 6.0);
         painter.draw_rect(Rect::from_xywh(0.0, 500.0, 800.0, 100.0), &gradient_paint);
         painter.draw_paragraph(&label, Point::new(10.0, 480.0), Color::WHITE);
         painter.restore();

@@ -54,6 +54,17 @@ against preceding geometry in the same pooled allocation.
 `rounded_rect_route_quality` compares direct and SSAA rounded rectangle fills
 against independent geometric area coverage under fractional, scaled, rotated
 and translucent drawing in the painter readback table.
+
+A shadow of a path no analytic instance fits is a `DrawItem::PathShadow` of its
+own (ADR-0428): the analytic instance's sigma, offset and alpha, blurred at
+replay over a tile of the shadow's visible part padded by three sigma and a
+pixel, so every tap of a visible pixel lies inside it. A sigma above
+`MAX_SIGMA_TEXELS` runs at a coarser texel, and the composite applies the
+recorded clip and scissor. Its three pipelines are a deferred entry of the
+worker's list (`DeferredPipeline::PathShadow`).
+`a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant` and
+`a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle` pin the
+result against a convolution and against the analytic instance.
 `degenerate_rounded_paths_preserve_contour_coverage` compares negative and
 oversized radii against the same public path commands without a shape hint.
 
@@ -71,7 +82,7 @@ and `scene3d/`, each group's root file stating what it holds. The entry points
 | Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs`, `layers/offscreen.rs`, `layers/compositor.rs` | Iterative layer traversal; per-variant lowering of `Layer`; `DrawCommand` → painter routing; offscreen layer rendering and compositing; save/restore layer state |
 | Recording | `painter.rs`, `painter/`, `record/batches/`, `record/command_ir.rs`, `record/command_ir/`, `record/state_stack.rs`, `record/cache.rs`, `record/recency.rs` | `FramePainter` (per-frame coordinator), `DrawBatcher` (per-primitive record methods), the Command IR they write, the transform/clip stacks, the recordings of unchanged chunks kept across frames and the recency order they are evicted in |
 | Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/variants.rs`, `pipelines/set.rs`, `pipelines/warmup.rs`, `pipelines/store.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders.rs` | Command IR → wgpu encoding; the root-pixel and attachment-texel rects a scissor passes through; pipeline caching keyed by blend/coverage state; the one seam that creates and counts a pipeline, the worker that builds a format's key space ahead of its frames and the pipeline cache kept between runs (ADR-0420); instance layouts; WGSL |
-| Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/ssaa.rs` | Ordered shader masks, separable Gaussian and Dual Kawase backdrop/image blurs (`filters/blur.rs`), morphological dilate/erode (`filters/morphology.rs`), colour matrices, 1D and 3D hardware-interpolated colour LUTs (`filters/lut.rs`), Naga AST-validated WGSL `FragmentProgram` shaders (`pipelines/fragment_program.rs`), dst-read blends and supersampled path AA over pooled textures |
+| Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/ssaa.rs`, `replay/path_shadow.rs` | Ordered shader masks, separable Gaussian and Dual Kawase backdrop/image blurs (`filters/blur.rs`), morphological dilate/erode (`filters/morphology.rs`), colour matrices, 1D and 3D hardware-interpolated colour LUTs (`filters/lut.rs`), Naga AST-validated WGSL `FragmentProgram` shaders (`pipelines/fragment_program.rs`), dst-read blends, supersampled path AA over pooled textures, and the blurred shadow of a path no analytic instance fits (`replay/path_shadow.rs`: an `R8Unorm` silhouette mask, two Gaussian passes and a tinted composite on the render graph, ADR-0428) |
 | Render graph & 3D | `graph.rs`, `graph/{node,compile,transient}.rs`, `scene3d.rs`, `scene3d/{uniforms,pipelines,resources,pbr,cards,record}.rs` | `RenderGraph` DAG (RAW/WAW/WAR pass sort, dead-pass culling, empty `Clear` pass folding, transient texture aliasing, TBDR `StoreOp::Discard`, ADR-0414); `Scene3d` (`3D-in-2D` MSAA 4x + `Depth32Float` Cook-Torrance GGX PBR + lazy directional PCF shadow map + live 2D `SurfacePicture` textures) and `CardScene3d` (`2D-in-3D` `4x4` `Mat4` projective `Card3d` quads with shared `Depth32Float` Z-testing, McGuire-Bavoil `WBOIT`, and `ClipChain` group compositing) |
 | Presentation blit | `blit.rs`, `blit/` | Cached intermediate-to-surface copy, independent of layer effects |
 | GPU resources | `resources.rs`, `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/mipmap.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching, GPU mipmap generator and KTX2 `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` uploads, `StagingBelt`-staged vertex and index buffers (`buffer_pool.rs`), `queue.write_buffer` sub-allocated uniform ring buffers and `@group(2)` `ClipTable` uniform buffers (`uniform_pool.rs`), the 2-page glyph atlas (`R8Unorm` mask and `Rgba8Unorm` colour / `COLRv0`/`COLRv1` / bitmap / 3-channel MSDF, ADR-0413), and the `lyon` tessellator adapter |

@@ -557,13 +557,12 @@ impl super::FramePainter {
 
     /// Draw a path shadow.
     ///
-    /// Renders an analytical box shadow using Evan Wallace's O(1) technique —
-    /// quality indistinguishable from a real Gaussian at a single-pass cost.
-    /// `elevation` is in logical pixels and controls the blur radius; `color`
-    /// sets the shadow tint (typically `Color::rgba(0,0,0,N)` for a Material
-    /// elevation shadow).  Only convex path outlines are supported; complex
-    /// paths fall back gracefully without crashing.
-    pub(crate) fn draw_shadow(
+    /// `elevation` is in logical pixels: the shadow is the path's silhouette
+    /// blurred by a Gaussian of `sigma = elevation` and moved half an elevation
+    /// down, in `color` at 32% of its alpha. A rectangle, oval, rounded
+    /// rectangle or rounded superellipse is one analytic instance; any other
+    /// path, convex or not, is blurred on the GPU (ADR-0428).
+    pub fn draw_shadow(
         &mut self,
         path: &flui_painting::paint::Path,
         color: flui_painting::styling::Color,
@@ -579,7 +578,7 @@ impl super::FramePainter {
         self.batcher.draw_shadow(
             &mut self.current_segment,
             &mut self.draw_order,
-            &mut self.state,
+            &self.state,
             path,
             color,
             elevation,

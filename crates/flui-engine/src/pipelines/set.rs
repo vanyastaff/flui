@@ -284,6 +284,8 @@ pub(crate) struct PipelineSet {
     /// Surface format stored for on-demand composite pipeline creation.
     ssaa_tile_surface_format: wgpu::TextureFormat,
     portable_coverage: Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
+    /// The mask, blur and tile pipelines of a path shadow (ADR-0428).
+    path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
     clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
     image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
     filtered_image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
@@ -485,6 +487,19 @@ impl PipelineSet {
         })
     }
 
+    /// The path shadow's pipelines, built the first time a frame draws one
+    /// the warm-up has not reached.
+    pub(crate) fn path_shadow(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &crate::replay::path_shadow::PathShadowPipeline {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let format = self.ssaa_tile_surface_format;
+        self.path_shadow
+            .get_or_insert_with(|| crate::replay::path_shadow::PathShadowPipeline::new(gpu, format))
+    }
+
     /// The tessellated shape pipeline of `key`, built the first time a frame
     /// draws with a key the warm-up has not reached.
     pub(crate) fn shape_pipeline(
@@ -574,7 +589,7 @@ impl PipelineSet {
             )
             .is_ok();
         let can_filter_image = self.filtered_texture_layout.is_some();
-        let mut deferred = vec![DeferredPipeline::ClipMasks];
+        let mut deferred = vec![DeferredPipeline::ClipMasks, DeferredPipeline::PathShadow];
         if can_isolate {
             deferred.push(DeferredPipeline::PortableCoverage);
             deferred.push(DeferredPipeline::ShapeIsolation);
@@ -666,6 +681,9 @@ impl PipelineSet {
                     clip_mask.build_all(self.frame_device(device));
                 }
             }
+            DeferredPipeline::PathShadow => {
+                let _ = self.path_shadow(device);
+            }
             DeferredPipeline::PortableCoverage => {
                 let _ = self.portable_coverage(device);
             }
@@ -714,6 +732,7 @@ impl PipelineSet {
             fragment_programs,
             scene3d,
             portable_coverage,
+            path_shadow,
             clip_mask,
             image_isolation,
             filtered_image_isolation,
@@ -775,6 +794,9 @@ impl PipelineSet {
         }
         if self.scene3d.is_none() {
             self.scene3d = scene3d;
+        }
+        if self.path_shadow.is_none() {
+            self.path_shadow = path_shadow;
         }
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
@@ -1243,6 +1265,7 @@ impl PipelineSet {
         };
 
         let portable_coverage = None;
+        let path_shadow = None;
         let image_isolation = None;
         let filtered_image_isolation = None;
         let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
@@ -1290,6 +1313,7 @@ impl PipelineSet {
             ssaa_tile_composite_layout,
             ssaa_tile_surface_format: surface_format,
             portable_coverage,
+            path_shadow,
             clip_mask,
             image_isolation,
             filtered_image_isolation,
@@ -1453,6 +1477,8 @@ impl PipelineSet {
 pub(crate) enum DeferredPipeline {
     /// The three membership pipelines of the clip mask.
     ClipMasks,
+    /// The mask, blur and tile pipelines of a path shadow.
+    PathShadow,
     /// The composite of an isolated source and its coverage.
     PortableCoverage,
     /// The tessellated shape drawn into the isolation targets.
@@ -2267,8 +2293,8 @@ mod tests {
     /// first frame draws with, and the entries and pipelines of the list it
     /// leaves to first use.
     const FIRST_SET_PIPELINES: u32 = 36;
-    const DEFERRED_ENTRIES: usize = 97;
-    const DEFERRED_PIPELINES: u32 = 111;
+    const DEFERRED_ENTRIES: usize = 98;
+    const DEFERRED_PIPELINES: u32 = 114;
     /// The entries, of one pipeline each, a device that blends from one
     /// source does not have: under the seven replacing and masking modes its
     /// three gradients are drawn isolated.
