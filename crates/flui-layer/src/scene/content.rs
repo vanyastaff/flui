@@ -13,6 +13,7 @@ use super::geometry::Reach;
 use super::id::{ContentVersion, NodeKey, SceneNodeId};
 use crate::layer::{Effect, Layer};
 use crate::link::LayerLink;
+use crate::track::{MotionTrack, TrackTime, TransformTrack};
 
 /// An entry's position in its boundary's paint-order stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -654,6 +655,9 @@ struct LayerIndexes {
     /// Each effect that reads pixels other than those it draws, in paint
     /// order.
     closures: Vec<EntryIndex>,
+    /// The last time a track of the content settles at, `None` when it states none
+    /// (ADR-0439 §4).
+    tracks_settle: Option<TrackTime>,
 }
 
 impl LayerIndexes {
@@ -677,6 +681,12 @@ impl LayerIndexes {
                 }
                 _ => {}
             }
+            let settles = match layer.as_layer() {
+                Layer::Transform(transform) => transform.track().map(TransformTrack::settles_at),
+                Layer::Opacity(opacity) => opacity.track().map(MotionTrack::settles_at),
+                _ => None,
+            };
+            self.tracks_settle = self.tracks_settle.max(settles);
             if layer_has_closure(layer.as_layer()) {
                 self.closures.push(index);
             }
@@ -687,6 +697,7 @@ impl LayerIndexes {
         self.links.clear();
         self.textures.clear();
         self.closures.clear();
+        self.tracks_settle = None;
     }
 
     /// The room the three vectors hold, summed.
@@ -877,6 +888,13 @@ impl BoundaryContent {
         .copied()
     }
 
+    /// The last time a track of the content settles at, `None` when the content states no
+    /// track: until then the raster side samples it at each tick (ADR-0439 §4).
+    #[must_use]
+    pub fn tracks_settle_at(&self) -> Option<TrackTime> {
+        self.indexes.tracks_settle
+    }
+
     pub(crate) fn is_filtered(&self) -> bool {
         !self.stream.chunk_closures.is_empty() || !self.indexes.closures.is_empty()
     }
@@ -1024,6 +1042,7 @@ impl BoundaryContent {
             && self.indexes.links == other.indexes.links
             && self.indexes.textures == other.indexes.textures
             && self.is_filtered() == other.is_filtered()
+            && self.tracks_settle_at().is_some() == other.tracks_settle_at().is_some()
     }
 }
 

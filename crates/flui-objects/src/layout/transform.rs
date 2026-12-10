@@ -1,7 +1,10 @@
 //! RenderTransform - applies a transformation matrix to a single child.
 
+use std::sync::Arc;
+
 use flui_foundation::Single;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_layer::{TrackTime, TransformTrack};
 use flui_painting::Alignment;
 
 use flui_rendering::{
@@ -69,6 +72,9 @@ pub struct RenderTransform {
     /// Whether a run or a gesture is changing the matrix; `AtRest` until
     /// [`set_motion`](Self::set_motion) says otherwise (ADR-0425 §2).
     motion: Motion,
+    /// The track the translation follows over the matrix, `None` for a matrix stated alone
+    /// (ADR-0439 §2). Shared with the layer each paint states.
+    track: Option<Arc<TransformTrack>>,
 }
 
 impl RenderTransform {
@@ -84,6 +90,7 @@ impl RenderTransform {
             needs_compositing: true,
             transform_hit_tests: true,
             motion: Motion::AtRest,
+            track: None,
         }
     }
 
@@ -190,7 +197,12 @@ impl RenderTransform {
     /// also what lets `set_alignment`/`set_origin` know it cannot flip under
     /// them.
     fn owns_effect_layer(&self) -> bool {
-        self.has_child && transform_owns_layer(&self.transform, self.motion)
+        self.has_child
+            && if self.track.is_some() {
+                !matrix_collapses(&self.transform)
+            } else {
+                transform_owns_layer(&self.transform, self.motion)
+            }
     }
 
     /// Sets the transformation matrix.
@@ -323,6 +335,46 @@ impl RenderTransform {
         self.origin
     }
 
+    /// The track the translation follows over the matrix, `None` for a matrix stated alone.
+    #[must_use]
+    pub fn track(&self) -> Option<&TransformTrack> {
+        self.track.as_deref()
+    }
+
+    /// States the whole motion of a translation over the matrix, in the parent's space, or
+    /// takes it back with `None` (ADR-0439 §2).
+    ///
+    /// The node paints one transform layer that carries the track: the raster side samples
+    /// it at each of its ticks with no frame from this tree, and a hit test reads the same
+    /// track at the time it asks about, so the child is hit where it is drawn. Coordinate
+    /// queries read the track at rest. A track that replaces a moving one keeps its value
+    /// and velocity when it is made by [`TransformTrack::try_retarget`].
+    pub fn set_track(
+        &mut self,
+        track: Option<TransformTrack>,
+    ) -> flui_rendering::RenderUpdateImpact {
+        if self.track.as_deref() == track.as_ref() {
+            return flui_rendering::RenderUpdateImpact::NONE;
+        }
+        let owned_before = self.owns_effect_layer();
+        self.track = track.map(Arc::new);
+        let owned_after = self.owns_effect_layer();
+        let paint_or_layer = if owned_before && owned_after {
+            flui_rendering::RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
+        } else {
+            flui_rendering::RenderUpdateImpact::PAINT
+        };
+        paint_or_layer | flui_rendering::RenderUpdateImpact::SEMANTICS_GEOMETRY
+    }
+
+    /// The translation the track adds at `at`, the identity without a track.
+    fn tracked_at(&self, at: TrackTime) -> Matrix4 {
+        self.track.as_deref().map_or(Matrix4::IDENTITY, |track| {
+            let offset = track.offset_at(at);
+            Matrix4::translation(offset.dx, offset.dy, 0.0)
+        })
+    }
+
     /// Computes the effective pivot offset for the transform from the laid-out
     /// `size` (supplied by the driver from `RenderState`).
     ///
@@ -367,6 +419,10 @@ impl flui_foundation::inspect::Inspect for RenderTransform {
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("transform", &self.transform);
+        if let Some(track) = &self.track {
+            out.field("track_rest", &track.rest())
+                .unit(flui_foundation::inspect::Unit::LogicalPx);
+        }
         if let Some(alignment) = &self.alignment {
             out.field("alignment", alignment)
                 .unit(flui_foundation::inspect::Unit::Fraction);
@@ -466,7 +522,9 @@ impl RenderBox for RenderTransform {
         }
 
         let transform = self.effective_transform(ctx.size());
-        if let Some(offset) = offset_of_unlayered(&transform, self.motion) {
+        if self.track.is_none()
+            && let Some(offset) = offset_of_unlayered(&transform, self.motion)
+        {
             ctx.paint_child_at(offset);
         } else {
             // The pipeline already pushed this matrix's TransformLayer (see
@@ -491,6 +549,13 @@ impl RenderBox for RenderTransform {
             return PaintEffects::NONE;
         }
         let transform = self.effective_transform(size);
+        if let Some(track) = &self.track {
+            // The layer carries the track whatever the matrix, a translation included: its
+            // place changes with time alone, which no child offset can state.
+            let mut effects = PaintEffects::NONE.with_transform(PaintTransform::moving(transform));
+            effects.track = Some(Arc::clone(track));
+            return effects;
+        }
         if offset_of_unlayered(&transform, self.motion).is_some() {
             // Painted as a plain offset in `paint` above, with no layer at
             // all: reporting a transform here too would make the pipeline
@@ -517,11 +582,12 @@ impl RenderBox for RenderTransform {
         size: Size,
         transform: &mut Matrix4,
     ) {
-        *transform *= self.effective_transform(size);
+        // A coordinate query names no time: the track is read at rest.
+        *transform *= self.tracked_at(TrackTime::REST) * self.effective_transform(size);
         *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
     }
 
-    fn hit_test_transform(&self, size: Size) -> Option<Matrix4> {
+    fn hit_test_transform(&self, size: Size, at: TrackTime) -> Option<Matrix4> {
         // `None` when hit-testing is untransformed, and the two halves have to
         // agree or the flag is worse than useless.
         //
@@ -540,7 +606,9 @@ impl RenderBox for RenderTransform {
         if !self.transform_hit_tests {
             return None;
         }
-        Some(self.effective_transform(size))
+        // The track is read at the time the hit test asks about: the matrix the raster side
+        // draws at that tick (ADR-0439 §4).
+        Some(self.tracked_at(at) * self.effective_transform(size))
     }
 }
 

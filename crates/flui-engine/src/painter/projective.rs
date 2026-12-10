@@ -93,9 +93,12 @@ impl FramePainter {
         layer: &flui_layer::TransformLayer,
     ) -> TransformScope {
         self.save();
-        match PlaneMap::of(layer.transform()) {
+        // The matrix and the motion the layer shows at this frame's tick: a tracked layer's
+        // sample, any other layer's own (ADR-0439 §2).
+        let (matrix, motion) = layer.sample(self.track_time());
+        match PlaneMap::of(&matrix) {
             PlaneMap::Affine(planar) => {
-                self.state.concat(&planar, layer.motion());
+                self.state.concat(&planar, motion);
                 self.validate_current_transform();
                 TransformScope::Saved
             }

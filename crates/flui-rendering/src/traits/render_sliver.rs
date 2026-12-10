@@ -350,8 +350,9 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        let _ = size;
+        let _ = (size, at);
         None
     }
 
@@ -626,8 +627,9 @@ where
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        <T as RenderSliver>::hit_test_transform(self, size)
+        <T as RenderSliver>::hit_test_transform(self, size, at)
     }
 
     fn reports_input_regions(&self) -> bool {

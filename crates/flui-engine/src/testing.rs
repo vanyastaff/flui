@@ -189,6 +189,8 @@ struct Script {
     calls: Vec<SlotCall>,
     /// The stamp of each frame rendered, in order.
     rendered_frames: Vec<flui_foundation::FrameStamp>,
+    /// The time each render sampled its scene's tracks at, in order.
+    sampled: Vec<(SlotId, flui_layer::TrackTime)>,
     attaches: VecDeque<ScriptedAnswer>,
     resizes: VecDeque<ScriptedAnswer>,
     restores: VecDeque<ScriptedAnswer>,
@@ -528,6 +530,22 @@ impl ScriptedSlots {
         self.script.lock().rendered_frames.clone()
     }
 
+    /// The time each render so far sampled its scene's tracks at, in order:
+    /// [`TrackTime::REST`](flui_layer::TrackTime::REST) for a frame drawn at rest.
+    #[must_use]
+    pub fn sampled(&self) -> Vec<(SlotId, flui_layer::TrackTime)> {
+        self.script.lock().sampled.clone()
+    }
+
+    /// Room for `renders` more renders in the script's records, so a test that counts the
+    /// heap sees what the executor asks of it and not the records' growth.
+    pub fn reserve_renders(&self, renders: usize) {
+        let mut script = self.script.lock();
+        script.calls.reserve(renders);
+        script.rendered_frames.reserve(renders);
+        script.sampled.reserve(renders);
+    }
+
     fn answer(&self, call: SlotCall) -> Option<ScriptedAnswer> {
         let mut script = self.script.lock();
         script.calls.push(call);
@@ -624,12 +642,14 @@ impl RasterBackend for ScriptedSlots {
         frame: flui_foundation::FrameStamp,
         _scene: &Scene,
         damage: DamageRegion,
+        at: flui_layer::TrackTime,
     ) -> Result<PresentOutcome> {
         let hold = self.script.lock().render_hold.take();
         wait_out(hold);
         {
             let mut script = self.script.lock();
             script.rendered_frames.push(frame);
+            script.sampled.push((slot, at));
             if std::mem::take(&mut script.lose_in_next_render) {
                 script.device_lost = true;
             }

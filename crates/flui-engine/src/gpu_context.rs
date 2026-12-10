@@ -1086,6 +1086,25 @@ impl GpuContext {
         reads: crate::record::cache::CachePolicy,
         epoch: Option<flui_foundation::FrameEpoch>,
     ) -> Result<()> {
+        self.render_slot_at(slot, scene, reads, epoch, flui_layer::TrackTime::REST)
+    }
+
+    /// [`render_slot`](Self::render_slot) with the scene's tracks sampled at `at` (ADR-0439
+    /// §4), which `render_slot` reads at rest.
+    ///
+    /// # Errors
+    /// As [`render_slot`](Self::render_slot).
+    ///
+    /// # Panics
+    /// As [`render_slot`](Self::render_slot).
+    fn render_slot_at(
+        &mut self,
+        slot: SlotId,
+        scene: &flui_layer::SceneVersion,
+        reads: crate::record::cache::CachePolicy,
+        epoch: Option<flui_foundation::FrameEpoch>,
+        at: flui_layer::TrackTime,
+    ) -> Result<()> {
         let (texture, format, size) = {
             let entry = self.offscreen_slot(slot)?;
             (entry.target()?.clone(), entry.format, entry.size)
@@ -1095,6 +1114,7 @@ impl GpuContext {
         let mut painter = self.after_uploads(wrote, |this| {
             this.take_painter(format, size, WarmupScope::FirstFrame)
         });
+        painter.sample_tracks_at(at);
         self.note_lineage(slot, scene, &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
         #[cfg(test)]
@@ -1206,8 +1226,9 @@ impl GpuContext {
         frame: FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
+        at: flui_layer::TrackTime,
     ) -> Result<PresentOutcome> {
-        self.draw_window(slot, scene, WindowDraw::Frame { damage, frame })
+        self.draw_window(slot, scene, WindowDraw::Frame { damage, frame, at })
     }
 
     /// Draw `scene` into window `slot` as `draw` asks and present it, as
@@ -1258,6 +1279,11 @@ impl GpuContext {
             });
             (painter, blit)
         });
+        // A frame's tracks are sampled at its tick; a lent scene's are read at rest.
+        painter.sample_tracks_at(match draw {
+            WindowDraw::Frame { at, .. } => at,
+            WindowDraw::Immediate { .. } => flui_layer::TrackTime::REST,
+        });
         self.note_lineage(slot, scene.version(), &mut painter);
         let own_textures = self.lend_textures(slot, &mut painter);
         let Self {
@@ -1276,7 +1302,7 @@ impl GpuContext {
             painter.resize(size.0, size.1);
             let gpu = slot_device(adapter, domain);
             let (drawn, rendered) = match draw {
-                WindowDraw::Frame { damage, frame } => {
+                WindowDraw::Frame { damage, frame, .. } => {
                     let mut timer = frame_timer(gpu_timers, slot, domain);
                     let rendered = window.render(
                         &gpu,
@@ -2091,19 +2117,21 @@ impl RasterBackend for GpuContext {
         frame: FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
+        at: flui_layer::TrackTime,
     ) -> Result<PresentOutcome> {
         // A rebuild that unwound part way left slots on the old device.
         if self.rebuilding {
             return Err(Error::DeviceLost);
         }
         match self.slots.get(slot) {
-            Some(ContextSlot::Window(_)) => self.render_window(slot, frame, scene, damage),
+            Some(ContextSlot::Window(_)) => self.render_window(slot, frame, scene, damage, at),
             Some(ContextSlot::Offscreen(_)) | None => {
-                self.render_slot(
+                self.render_slot_at(
                     slot,
                     scene.version(),
                     crate::record::cache::CachePolicy::for_damage(&damage),
                     Some(frame.epoch),
+                    at,
                 )?;
                 Ok(PresentOutcome::Presented)
             }
@@ -2185,10 +2213,12 @@ impl RasterBackend for GpuContext {
 /// them.
 #[derive(Clone, Copy)]
 enum WindowDraw {
-    /// A frame, repainting at least its damage, presented with its stamp.
+    /// A frame, repainting at least its damage, presented with its stamp, its tracks sampled
+    /// at `at`.
     Frame {
         damage: DamageRegion,
         frame: FrameStamp,
+        at: flui_layer::TrackTime,
     },
     /// A lent scene, in full, with the fonts it carries.
     Immediate {

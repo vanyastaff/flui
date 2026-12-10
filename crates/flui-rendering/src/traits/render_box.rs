@@ -504,7 +504,13 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        if let Some(effect) = <Self as RenderBox>::paint_effects(self, size).transform {
+        let effects = <Self as RenderBox>::paint_effects(self, size);
+        // A track is read at rest: a coordinate query names no time (ADR-0439 §4).
+        if let Some(track) = &effects.track {
+            let rest = track.rest();
+            *transform *= flui_foundation::geometry::Matrix4::translation(rest.dx, rest.dy, 0.0);
+        }
+        if let Some(effect) = effects.transform {
             *transform *= *effect.matrix();
         }
         *transform *=
@@ -518,8 +524,9 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        let _ = size;
+        let _ = (size, at);
         None
     }
 
@@ -957,8 +964,9 @@ where
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        <T as RenderBox>::hit_test_transform(self, size)
+        <T as RenderBox>::hit_test_transform(self, size, at)
     }
 
     fn hit_slop_area(

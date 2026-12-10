@@ -16238,6 +16238,10 @@ fn family_clips_and_effects() {
                 transform_motion::harness_a_moving_translation_owns_a_layer,
             ),
             (
+                "a_tracked_transform_is_hit_where_its_track_puts_it",
+                transform_motion::harness_a_tracked_transform_is_hit_where_its_track_puts_it,
+            ),
+            (
                 "animated_transform_translates_by_logical_pixels",
                 harness_animated_transform_translates_by_logical_pixels,
             ),

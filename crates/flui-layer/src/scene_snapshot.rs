@@ -9,6 +9,7 @@ use flui_foundation::FrameStamp;
 use crate::DamageRegion;
 use crate::scene::{Scene, SceneVersion, SceneVersionId};
 use crate::texture_registry::TextureUpdates;
+use crate::track::TrackCadence;
 
 /// The owned per-presentation per-frame raster package.
 ///
@@ -48,6 +49,10 @@ pub struct SceneSnapshot {
     /// frame that supersedes another unshown one carries the other's too
     /// ([`TextureUpdates::merge`]).
     pub textures: TextureUpdates,
+    /// The times the raster side samples the scene's tracks at (ADR-0439 §4): the frame's own
+    /// time, then every refresh interval of its display. `None` draws every track at rest and
+    /// asks for no tick.
+    pub cadence: Option<TrackCadence>,
 }
 
 impl SceneSnapshot {
@@ -56,6 +61,15 @@ impl SceneSnapshot {
     #[must_use]
     pub fn textures(mut self, textures: TextureUpdates) -> Self {
         self.textures = textures;
+        self
+    }
+
+    /// This snapshot sampled on `cadence`: its tracks are drawn at the last tick at or before
+    /// each time the raster side draws, and the raster side draws again at each later tick
+    /// until the last track settles.
+    #[must_use]
+    pub fn cadence(mut self, cadence: TrackCadence) -> Self {
+        self.cadence = Some(cadence);
         self
     }
 
@@ -69,6 +83,7 @@ impl SceneSnapshot {
             base: None,
             scene,
             textures: TextureUpdates::default(),
+            cadence: None,
         }
     }
 
@@ -86,6 +101,7 @@ impl SceneSnapshot {
             base,
             scene: Scene::from_version(version),
             textures: TextureUpdates::default(),
+            cadence: None,
         }
     }
 }

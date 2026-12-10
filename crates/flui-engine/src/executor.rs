@@ -37,6 +37,7 @@ mod slot;
 mod surface;
 #[cfg(not(target_arch = "wasm32"))]
 mod thread;
+mod tracks;
 
 use std::{num::NonZeroU64, rc::Rc, sync::Arc};
 
@@ -46,7 +47,7 @@ use flui_foundation::{
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
 };
-use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot};
+use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot, TrackSettled, TrackTime};
 
 pub use crate::frame::{encoder::GpuWork, protocol::RasterCounters};
 pub use backend::RasterBackend;
@@ -137,6 +138,12 @@ pub struct StepOutcome {
     pub commands: usize,
     /// Settlements written.
     pub settled: usize,
+    /// Slots that drew their tracked scene at a tick of its cadence, with no frame from the
+    /// owner (ADR-0439 §3).
+    pub ticks: usize,
+    /// The earliest tick a tracked scene is next drawn at: an owner that turns the executor
+    /// itself turns it again by then. `None` while no track moves.
+    pub next_tick: Option<TrackTime>,
 }
 
 /// One attached slot, as the executor holds it.
@@ -158,6 +165,8 @@ struct ExecutorSlot {
     /// Whether the slot presents to a window's surface, which only its owner
     /// can replace.
     window: bool,
+    /// The frame the slot draws again at each tick while its tracks move (ADR-0439 §3).
+    tracked: Option<tracks::TrackedScene>,
 }
 
 /// The raster executor: owns the backend and every slot, and renders them on
@@ -401,6 +410,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let recovered =
             self.shared.health() != ExecutorHealth::Died && self.recover_device(&mut first);
         let mut device_moved = adopted || recovered;
+        // Whether a tick left its slot's record something for the owner to read.
+        let mut told = false;
         for index in 0..self.slots.len() {
             // An executor that died while a render held a slot renders nothing
             // more once that render returns: the owner gave its windows up, and
@@ -410,13 +421,16 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 break;
             }
             outcome.settled += self.service(index, &mut first);
+            let ticked = self.tick(index, &mut first);
+            outcome.ticks += usize::from(ticked.drawn);
+            told |= ticked.told;
         }
         // A loss this turn's own frames met is published now, so the owner
         // knows a rebuild is due without waiting for another turn to see it.
         if self.shared.health() != ExecutorHealth::Died {
             device_moved |= self.note_loss(&mut first);
         }
-        if outcome.settled > 0 || device_moved {
+        if outcome.settled > 0 || device_moved || told {
             // Only a wake that returned has asked every window for its
             // frame; the owner waives a window's in-flight floor only for
             // settlements announced so (ADR-0305 §5).
@@ -426,6 +440,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
             }
         }
+        outcome.next_tick = self.next_track_tick();
         first.resume();
         outcome
     }
@@ -522,6 +537,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 full_redraw: Some(FullReason::FirstFrame),
                 warned_size: None,
                 window,
+                tracked: None,
             });
             return 0;
         };
@@ -956,6 +972,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             backend,
             slots,
             shared,
+            clock,
             ..
         } = self;
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
@@ -1117,10 +1134,16 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // A call before the render that the executor died during (a resize or a
         // texture upload that wedged) does not reach the window the owner gave
         // up: the frame settles failed, in its slot's order (ADR-0305 §9).
+        // A frame that carries tracks is drawn at the newest tick of its cadence, and in full
+        // while a track moved since the slot's last draw: that motion is in no damage the
+        // owner sent (ADR-0439 §3, §5).
+        let sampling = tracks::Sampling::of(&frame, &**clock, first);
+        let previous = slot.forget_tracks();
+        let sampled = previous.is_some() || sampling.moving.is_some();
         let (verdict, render_failure, surface_loss, render_report, counters) = if died() {
             (FrameStatus::Failed, None, SurfaceLoss::Kept, None, None)
         } else {
-            render(backend, slot, &frame, inbox_wait_us)
+            render(backend, slot, &frame, inbox_wait_us, sampling.at, sampled)
         };
         // A render that panicked dropped the painter every slot shares (ADR-0305 §7): counted
         // before the settlement is written, so an owner that drains it reads the count too.
@@ -1128,6 +1151,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             shared.note_painter_reset();
         }
         let discarded_render = join(&mut failure, render_failure);
+        let presented = matches!(verdict, FrameStatus::Presented | FrameStatus::NoPresent);
         // The GPU times this frame's render read back for earlier frames,
         // taken before the lock, since a backend is not called under it. The
         // newest the record can hold are kept, the oldest first. A backend
@@ -1168,10 +1192,31 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // Held before the settlement, which carries the mark of every
             // panic held since the slot's last one.
             let extra = failure.and_then(|failure| state.hold_failure(failure));
+            // The frame took over a scene whose tracks moved and shows its own at rest.
+            if presented && previous.is_some() && sampling.on_cadence && sampling.moving.is_none() {
+                state.track_settled = Some(TrackSettled {
+                    frame: frame.stamp,
+                    at: sampling.at,
+                });
+            }
             state.settle(&frame, verdict, counters);
             extra
         };
-        retire(Some(frame), extra, first);
+        // A frame shown with a track still moving stays with the slot, which draws it again
+        // at each tick; any other is retired, as the scene it replaced is.
+        match sampling.moving {
+            Some((cadence, settles)) if presented => {
+                slot.tracked = Some(tracks::TrackedScene {
+                    frame,
+                    cadence,
+                    settles,
+                    shown: sampling.at,
+                });
+                retire(None, extra, first);
+            }
+            _ => retire(Some(frame), extra, first),
+        }
+        retire(previous, None, first);
         retire(None, discarded, first);
         retire(None, discarded_render, first);
         retire(None, discarded_gpu_times, first);
@@ -1231,19 +1276,37 @@ impl ExecutorSlot {
     }
 }
 
+/// A slot dropped with its tracked scene drops the scene contained: its destructor can be
+/// user code, and a slot leaves on paths that resume no panic.
+impl Drop for ExecutorSlot {
+    fn drop(&mut self) {
+        let Some(frame) = self.forget_tracks() else {
+            return;
+        };
+        let mut caught = FirstPanic::new();
+        caught.contain(move || drop(frame));
+        if let Some(payload) = caught.into_payload() {
+            discard_payload(payload);
+        }
+    }
+}
+
 impl<B: RasterBackend> Drop for RasterExecutor<B> {
     fn drop(&mut self) {
         self.shutdown();
     }
 }
 
-/// Render `frame` into `slot`: its verdict, the slot failure it raised,
+/// Render `frame` into `slot` with its tracks sampled at `at`, in full when `sampled` says a
+/// track moved since the slot's last draw: its verdict, the slot failure it raised,
 /// what it did to the surface, and what to report once the frame settled.
 fn render<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
     frame: &SceneSnapshot,
     inbox_wait_us: u64,
+    at: TrackTime,
+    sampled: bool,
 ) -> (
     FrameStatus,
     Option<SlotFailure>,
@@ -1271,11 +1334,15 @@ fn render<B: RasterBackend>(
             None,
         );
     }
-    let damage = slot.full_redraw.map_or(frame.damage, DamageRegion::Full);
+    let damage = match (slot.full_redraw, sampled) {
+        (Some(reason), _) => DamageRegion::Full(reason),
+        (None, true) => DamageRegion::Full(FullReason::TrackSampled),
+        (None, false) => frame.damage,
+    };
     let mut caught = FirstPanic::new();
     let rendered = caught.contain(|| {
         let render_start = web_time::Instant::now();
-        let outcome = backend.render(slot.id, frame.stamp, &frame.scene, damage)?;
+        let outcome = backend.render(slot.id, frame.stamp, &frame.scene, damage, at)?;
         let raster_cpu_us = u64::try_from(render_start.elapsed().as_micros()).unwrap_or(u64::MAX);
         let counters = outcome
             .delivers_counters()

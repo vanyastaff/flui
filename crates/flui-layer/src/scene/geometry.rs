@@ -711,6 +711,12 @@ impl<'v> Geometry<'v> {
         match layer {
             Layer::Transform(transform) => {
                 out.push(Link::Matrix(transform.transform(), transform.motion()));
+                // A track moves what is inside with time alone: it can land anywhere the
+                // clips outside it allow, so no cull drops it and a change to it reaches
+                // them all (ADR-0439 §5).
+                if transform.track().is_some() {
+                    out.push(Link::Everywhere);
+                }
             }
             Layer::Follower(_) => match resolution.unwrap_or_else(|| self.resolve(at, nesting)) {
                 Ok(transform) => out.push_resolved(transform),

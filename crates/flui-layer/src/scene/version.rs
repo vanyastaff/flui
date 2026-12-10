@@ -15,6 +15,7 @@ use super::owner::Placement;
 use super::table::{Spares, Table, TableCost};
 use crate::damage::DamageRegion;
 use crate::link::LayerLink;
+use crate::track::TrackTime;
 
 /// Where an entry sits: its boundary's node and its index in that content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -191,6 +192,8 @@ pub(crate) struct VersionInner {
     /// The nodes whose content holds an effect that reads pixels outside the
     /// content under it, by slot.
     pub(crate) filtered: Table<NodeKey>,
+    /// The nodes whose content states a track (ADR-0439 §4), by slot.
+    pub(crate) tracked: Table<NodeKey>,
     /// Total node retirements applied on this lineage.
     pub(crate) retired_total: u64,
 }
@@ -210,6 +213,7 @@ pub(crate) struct VersionSpares {
     links: Spares<LinkUsers>,
     textures: Spares<TextureUsers>,
     filtered: Spares<NodeKey>,
+    tracked: Spares<NodeKey>,
     /// Version records whose tables were taken out.
     versions: SmallVec<[Arc<VersionInner>; SPARE_VERSIONS]>,
 }
@@ -221,6 +225,7 @@ impl VersionSpares {
         self.links.absorb(&mut other.links);
         self.textures.absorb(&mut other.textures);
         self.filtered.absorb(&mut other.filtered);
+        self.tracked.absorb(&mut other.tracked);
         while self.versions.len() < SPARE_VERSIONS {
             let Some(record) = other.versions.pop() else {
                 return;
@@ -251,6 +256,7 @@ impl VersionSpares {
             + self.links.len()
             + self.textures.len()
             + self.filtered.len()
+            + self.tracked.len()
             + self.versions.len()
     }
 }
@@ -274,6 +280,7 @@ impl SceneVersion {
         std::mem::take(&mut inner.links).harvest(&mut spares.links);
         std::mem::take(&mut inner.textures).harvest(&mut spares.textures);
         std::mem::take(&mut inner.filtered).harvest(&mut spares.filtered);
+        std::mem::take(&mut inner.tracked).harvest(&mut spares.tracked);
         if spares.versions.len() < SPARE_VERSIONS {
             spares.versions.push(record);
         }
@@ -471,6 +478,19 @@ impl SceneVersion {
             .filtered
             .iter()
             .map(move |(_, key)| SceneNodeId::new(lineage, *key))
+    }
+
+    /// The last time a track of the scene settles at, `None` for a scene that states no
+    /// track (ADR-0439 §4): until then what the scene shows changes with time alone, and
+    /// the raster side samples it at each tick. Reads the nodes that state a track and no
+    /// other, and allocates nothing.
+    #[must_use]
+    pub fn tracks_settle_at(&self) -> Option<TrackTime> {
+        self.0
+            .tracked
+            .iter()
+            .filter_map(|(_, key)| self.0.record(*key)?.content().tracks_settle_at())
+            .max()
     }
 
     /// A reader of which subtrees and chunks can reach `rect`, in surface
@@ -796,6 +816,7 @@ impl VersionInner {
         self.links.lend_spares(&mut spares.links);
         self.textures.lend_spares(&mut spares.textures);
         self.filtered.lend_spares(&mut spares.filtered);
+        self.tracked.lend_spares(&mut spares.tracked);
     }
 
     /// Hands back the spares the tables' writes left.
@@ -804,6 +825,7 @@ impl VersionInner {
         self.links.return_spares(&mut spares.links);
         self.textures.return_spares(&mut spares.textures);
         self.filtered.return_spares(&mut spares.filtered);
+        self.tracked.return_spares(&mut spares.tracked);
     }
 
     /// The record `key` names, `None` for an empty slot or another
@@ -866,6 +888,9 @@ impl VersionInner {
         }
         if content.is_filtered() {
             self.filtered.insert(node.table_key(), node, cost);
+        }
+        if content.tracks_settle_at().is_some() {
+            self.tracked.insert(node.table_key(), node, cost);
         }
     }
 }

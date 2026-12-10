@@ -106,6 +106,11 @@ pub struct FramePainter {
     /// pixels that pass drew (`begin_region_pass`).
     region_pass: u32,
 
+    /// The tick this frame samples the scene's tracks at (ADR-0439 §4): each tracked
+    /// transform and opacity layer is opened at its value then. `TrackTime::REST`, every
+    /// track at rest, until the frame names one.
+    track_time: flui_layer::TrackTime,
+
     // ===== Segmented Draw Order =====
     /// Current draw segment accumulating batched commands
     current_segment: Box<DrawSegment>,
@@ -198,6 +203,17 @@ impl FramePainter {
     /// Recording reset inside an outer managed DeviceDomain frame scope.
     pub(crate) fn begin_frame_in_scope(&mut self) {
         self.reset_frame_state();
+    }
+
+    /// Samples the tracks of what is recorded from here on at `at`: the frame's tick, set
+    /// by every frame that takes the painter, so no frame reads the one before it.
+    pub(crate) fn sample_tracks_at(&mut self, at: flui_layer::TrackTime) {
+        self.track_time = at;
+    }
+
+    /// The tick this frame samples tracks at.
+    pub(crate) fn track_time(&self) -> flui_layer::TrackTime {
+        self.track_time
     }
 
     /// Records what follows as pass `pass` of a partial frame. A grouped
@@ -344,6 +360,7 @@ impl FramePainter {
             compositor: LayerCompositor::new(),
             suppressed_layer_depth: 0,
             region_pass: 0,
+            track_time: flui_layer::TrackTime::REST,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
             recording_cache: crate::record::cache::RecordingCache::new(),

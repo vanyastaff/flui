@@ -15,6 +15,7 @@ mod construction;
 mod counters;
 mod dirty_marks;
 mod geometry;
+mod hit_query;
 mod hit_slop;
 mod hit_test;
 mod input_regions;
@@ -41,6 +42,7 @@ mod tree_edit;
 
 pub use cell::{PipelineCell, WeakPipelineCell};
 pub use counters::PipelineCounters;
+pub use hit_query::HitQuery;
 pub(crate) use leader_watch::LeaderWatches;
 pub use leader_watch::{LeaderGeometry, LeaderWatch};
 pub use pass::FramePass;

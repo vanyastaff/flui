@@ -1,0 +1,578 @@
+//! Motion tracks are pure functions of time (ADR-0439): a spring's exact response, a cubic
+//! Bézier easing, the layers that carry them and the scene's account of when they settle.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_foundation::{RenderId, SurfaceGeneration};
+use flui_layer::{
+    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, DamageRegion, Effect, Motion,
+    MotionTrack, OpacityLayer, SceneOp, SceneOwner, Spring, SpringTrack, SurfaceKey, TrackError,
+    TrackSample, TrackTime, TransformLayer, TransformTrack,
+};
+use flui_painting::styling::Color;
+use flui_painting::{Canvas, paint::Paint};
+
+const SURFACE: SurfaceKey = SurfaceKey {
+    size: (800, 600),
+    generation: SurfaceGeneration::ZERO,
+};
+
+const START: TrackTime = TrackTime::from_nanos(5_000_000);
+
+/// The settle time is kept in whole nanoseconds: within one of it the spring is within this
+/// factor of its rest distance.
+const NEAR: f64 = 1.000_001;
+
+fn after(millis: f64) -> TrackTime {
+    START.saturating_add(Duration::from_secs_f64(millis / 1_000.0))
+}
+
+/// A spring of mass 1 and stiffness 400 at each damping ratio the closed form splits on.
+fn springs() -> [(&'static str, Spring); 3] {
+    let at = |ratio: f64| Spring::try_with_damping_ratio(1.0, 400.0, ratio).expect("a spring");
+    [
+        ("under-damped", at(0.4)),
+        ("critically damped", at(1.0)),
+        ("over-damped", at(2.5)),
+    ]
+}
+
+fn spring_track(spring: Spring, from: TrackSample, to: f64, rest: f64) -> SpringTrack {
+    SpringTrack::try_released(spring, START, from, to, rest).expect("a spring track")
+}
+
+/// In each damping case the track starts at its value and velocity, its velocity is the slope
+/// of its value, and value, velocity and acceleration satisfy `x'' + (c/m) x' + (k/m) x = 0`.
+pub(crate) fn a_spring_follows_its_equation_in_every_damping_case() {
+    for (case, spring) in springs() {
+        let ratio = match case {
+            "under-damped" => 0.4,
+            "critically damped" => 1.0,
+            _ => 2.5,
+        };
+        let (stiffness, damping) = (400.0, ratio * 2.0 * 400.0_f64.sqrt());
+        let from = TrackSample {
+            value: 20.0,
+            velocity: -300.0,
+        };
+        let track = spring_track(spring, from, 120.0, 1e-9);
+        let first = track.evaluate(START);
+        assert!((first.value - 20.0).abs() < 1e-9, "{case}: {first:?}");
+        assert!((first.velocity + 300.0).abs() < 1e-9, "{case}: {first:?}");
+        assert_eq!(
+            track.evaluate(TrackTime::ZERO),
+            TrackSample::resting(20.0),
+            "{case}: before its start a track holds its first value"
+        );
+        for millis in [1.0, 7.0, 16.0, 40.0, 90.0, 180.0] {
+            let step = Duration::from_micros(1);
+            let at = after(millis);
+            let (before, now, later) = (
+                track.evaluate(TrackTime::from_nanos(at.as_nanos() - 1_000)),
+                track.evaluate(at),
+                track.evaluate(at.saturating_add(step)),
+            );
+            let slope = (later.value - before.value) / 2e-6;
+            assert!(
+                (slope - now.velocity).abs() < 1e-3,
+                "{case} at {millis} ms: slope {slope}, velocity {}",
+                now.velocity
+            );
+            let acceleration = (later.velocity - before.velocity) / 2e-6;
+            let residual = acceleration + damping * now.velocity + stiffness * (now.value - 120.0);
+            assert!(
+                residual.abs() < 0.5,
+                "{case} at {millis} ms: residual {residual}"
+            );
+        }
+    }
+}
+
+/// From the time it settles a spring holds its resting value exactly, and the spring it
+/// stands for is within the rest distance of that value from then on: half a device pixel at
+/// each ratio (ADR-0415), sooner on a coarser display.
+pub(crate) fn a_spring_holds_its_rest_from_the_time_it_settles() {
+    for (case, spring) in springs() {
+        let mut settled_before = TrackTime::ZERO;
+        for ratio in [1.0, 2.0, 3.0] {
+            let rest = 0.5 / ratio;
+            let track = spring_track(spring, TrackSample::resting(0.0), 300.0, rest);
+            // The same spring followed far past the display's rest distance.
+            let exact = spring_track(spring, TrackSample::resting(0.0), 300.0, 1e-9);
+            let settles = track.settles_at();
+            assert!(settles > START, "{case} at ratio {ratio}");
+            assert!(
+                settles > settled_before,
+                "{case}: a finer display rests later"
+            );
+            settled_before = settles;
+            assert_eq!(track.evaluate(settles), TrackSample::resting(300.0));
+            assert_eq!(track.evaluate(TrackTime::REST), TrackSample::resting(300.0));
+            let last = track.evaluate(TrackTime::from_nanos(settles.as_nanos() - 1));
+            assert!(
+                (last.value - 300.0).abs() <= rest * NEAR,
+                "{case} at ratio {ratio}: the step at rest is {}",
+                last.value - 300.0
+            );
+            for step in 0..400_u64 {
+                let at = settles.saturating_add(Duration::from_micros(step * 500));
+                let away = (exact.evaluate(at).value - 300.0).abs();
+                assert!(
+                    away <= rest * NEAR,
+                    "{case} at ratio {ratio}: {away} from rest {step} steps after settling"
+                );
+            }
+            assert!(MotionTrack::from(track).is_settled(settles));
+            assert!(!MotionTrack::from(track).is_settled(START));
+        }
+    }
+}
+
+/// A motion that never leaves the rest distance is at rest from its start.
+pub(crate) fn a_spring_released_within_its_rest_distance_is_settled_at_once() {
+    for (case, spring) in springs() {
+        let track = spring_track(spring, TrackSample::resting(99.9), 100.0, 0.5);
+        assert_eq!(track.settles_at(), START, "{case}");
+        assert_eq!(track.evaluate(START), TrackSample::resting(100.0), "{case}");
+        // A velocity that carries it out of the distance keeps it moving.
+        let thrown = spring_track(
+            spring,
+            TrackSample {
+                value: 99.9,
+                velocity: 900.0,
+            },
+            100.0,
+            0.5,
+        );
+        assert!(thrown.settles_at() > START, "{case}");
+    }
+}
+
+/// A track that replaces another at a time starts from the other's value and velocity there,
+/// for a spring and for a curve, and arrives at its own target.
+pub(crate) fn a_retargeted_track_keeps_value_and_velocity() {
+    let switch = after(37.0);
+    let mut tracks: Vec<(&str, MotionTrack)> = springs()
+        .into_iter()
+        .map(|(case, spring)| {
+            (
+                case,
+                MotionTrack::from(spring_track(spring, TrackSample::resting(0.0), 200.0, 0.25)),
+            )
+        })
+        .collect();
+    for (case, curve) in [
+        ("linear", CubicBezier::LINEAR),
+        ("ease", CubicBezier::EASE),
+        ("ease-in-out", CubicBezier::EASE_IN_OUT),
+    ] {
+        let track = CubicBezierTrack::try_new(curve, START, Duration::from_millis(120), 0.0, 200.0)
+            .expect("a curve track");
+        tracks.push((case, MotionTrack::from(track)));
+    }
+    for (case, track) in tracks {
+        let old = track.evaluate(switch);
+        assert!(old.velocity > 0.0, "{case}: moving at the switch");
+        let next = track.try_retarget(switch, -50.0).expect("a retarget");
+        let new = next.evaluate(switch);
+        assert!(
+            (new.value - old.value).abs() < 1e-9,
+            "{case}: {old:?} {new:?}"
+        );
+        assert!(
+            (new.velocity - old.velocity).abs() < 1e-6,
+            "{case}: {old:?} {new:?}"
+        );
+        // The value's own slope just after the switch is the old velocity: no kink.
+        let later = next.evaluate(switch.saturating_add(Duration::from_micros(2)));
+        let slope = (later.value - new.value) / 2e-6;
+        assert!(
+            (slope - old.velocity).abs() < old.velocity.abs() * 0.01 + 0.5,
+            "{case}: slope {slope} after a velocity of {}",
+            old.velocity
+        );
+        assert_eq!(next.rest(), -50.0, "{case}");
+        assert_eq!(
+            next.evaluate(next.settles_at()),
+            TrackSample::resting(-50.0),
+            "{case}"
+        );
+        assert!(next.settles_at() > switch, "{case}");
+    }
+}
+
+/// The curve's `x` at parameter `s`, and its `y`.
+fn bezier_point(controls: (f64, f64, f64, f64), s: f64) -> (f64, f64) {
+    let (x1, y1, x2, y2) = controls;
+    let blend = |p1: f64, p2: f64| {
+        3.0 * (1.0 - s).powi(2) * s * p1 + 3.0 * (1.0 - s) * s * s * p2 + s.powi(3)
+    };
+    (blend(x1, x2), blend(y1, y2))
+}
+
+/// A curve's progress is found for every time, flat control points included, and a track on
+/// it starts and ends on its values with the curve's own slope.
+pub(crate) fn a_bezier_track_follows_its_curve() {
+    let curves = [
+        (0.0, 0.0, 1.0, 1.0),
+        (0.25, 0.1, 0.25, 1.0),
+        (0.42, 0.0, 0.58, 1.0),
+        (0.0, 0.9, 1.0, 0.1),
+        (1.0, 0.0, 0.0, 1.0),
+        (0.3, -0.6, 0.7, 1.6),
+    ];
+    for controls in curves {
+        let (x1, y1, x2, y2) = controls;
+        let curve = CubicBezier::try_new(x1, y1, x2, y2).expect("a curve");
+        assert!(curve.ease(0.0).value.abs() < 1e-9, "{controls:?}");
+        assert!((curve.ease(1.0).value - 1.0).abs() < 1e-9, "{controls:?}");
+        for step in 1..200 {
+            let time = f64::from(step) / 200.0;
+            // The parameter by plain bisection: `x` never falls.
+            let (mut low, mut high) = (0.0_f64, 1.0_f64);
+            for _ in 0..200 {
+                let middle = f64::midpoint(low, high);
+                if bezier_point(controls, middle).0 < time {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let expected = bezier_point(controls, f64::midpoint(low, high)).1;
+            let eased = curve.ease(time).value;
+            // A curve that stands on end at a time has every progress of the jump there.
+            let tolerance = if controls == (1.0, 0.0, 0.0, 1.0) && step == 100 {
+                1.0
+            } else {
+                1e-6
+            };
+            assert!(
+                (eased - expected).abs() <= tolerance,
+                "{controls:?} at {time}: {eased} for {expected}"
+            );
+        }
+    }
+    // Progress equal to time, slope one from the first instant to the last.
+    for time in [0.0, 0.3, 1.0] {
+        let eased = CubicBezier::LINEAR.ease(time);
+        assert!((eased.value - time).abs() < 1e-12, "{eased:?}");
+        assert!((eased.velocity - 1.0).abs() < 1e-9, "{eased:?}");
+    }
+    let track = CubicBezierTrack::try_new(
+        CubicBezier::LINEAR,
+        START,
+        Duration::from_millis(200),
+        10.0,
+        50.0,
+    )
+    .expect("a curve track");
+    let half = track.evaluate(after(100.0));
+    assert!((half.value - 30.0).abs() < 1e-9, "{half:?}");
+    assert!((half.velocity - 200.0).abs() < 1e-6, "{half:?}");
+    assert_eq!(track.evaluate(START).value, 10.0);
+    assert_eq!(track.settles_at(), after(200.0));
+    assert_eq!(track.evaluate(after(200.0)), TrackSample::resting(50.0));
+    assert_eq!(track.evaluate(TrackTime::ZERO), TrackSample::resting(10.0));
+}
+
+/// A track that could not be evaluated to a finite value at every time is refused.
+pub(crate) fn a_refused_track_names_its_reason() {
+    assert_eq!(
+        Spring::try_new(1.0, 100.0, 0.0),
+        Err(TrackError::SpringParameters)
+    );
+    assert_eq!(
+        Spring::try_new(0.0, 100.0, 10.0),
+        Err(TrackError::SpringParameters)
+    );
+    assert_eq!(
+        Spring::try_new(1.0, f64::NAN, 10.0),
+        Err(TrackError::SpringParameters)
+    );
+    let spring = Spring::try_new(1.0, 100.0, 20.0).expect("a spring");
+    assert_eq!(
+        SpringTrack::try_new(spring, START, 0.0, f64::INFINITY, 0.5),
+        Err(TrackError::NonFinite)
+    );
+    assert_eq!(
+        SpringTrack::try_new(spring, START, 0.0, 1.0, 0.0),
+        Err(TrackError::RestDistance)
+    );
+    assert_eq!(
+        SpringTrack::try_new(spring, TrackTime::from_nanos(u64::MAX - 5), 0.0, 100.0, 0.5),
+        Err(TrackError::NeverRests)
+    );
+    assert_eq!(
+        CubicBezier::try_new(-0.1, 0.0, 1.0, 1.0),
+        Err(TrackError::CurveControls)
+    );
+    assert_eq!(
+        CubicBezier::try_new(0.0, f64::NAN, 1.0, 1.0),
+        Err(TrackError::NonFinite)
+    );
+    assert_eq!(
+        CubicBezierTrack::try_new(CubicBezier::EASE, START, Duration::ZERO, 0.0, 1.0),
+        Err(TrackError::Duration)
+    );
+    assert_eq!(
+        CubicBezierTrack::try_new(
+            CubicBezier::EASE,
+            START,
+            Duration::from_secs(1),
+            f64::NAN,
+            1.0
+        ),
+        Err(TrackError::NonFinite)
+    );
+    let moving = MotionTrack::from(
+        SpringTrack::try_new(spring, START, 0.0, 100.0, 0.5).expect("a spring track"),
+    );
+    assert_eq!(
+        moving.try_retarget(after(10.0), f64::NAN),
+        Err(TrackError::NonFinite)
+    );
+}
+
+fn slide(to: Offset<f64>) -> TransformTrack {
+    let spring = Spring::try_with_damping_ratio(1.0, 400.0, 1.0).expect("a spring");
+    let axis = |to: f64| {
+        MotionTrack::from(SpringTrack::try_new(spring, START, 0.0, to, 0.25).expect("an axis"))
+    };
+    TransformTrack::translation(axis(to.dx), axis(to.dy))
+}
+
+/// A tracked transform layer states the matrix it rests at and answers the one it shows at a
+/// time, moving until its track settles; a tracked opacity layer answers its alpha the same
+/// way, held to its range.
+pub(crate) fn a_tracked_layer_samples_its_matrix_and_alpha() {
+    let track = slide(Offset::new(300.0, 40.0));
+    let base = Matrix4::scaling(2.0, 2.0, 1.0);
+    let layer = TransformLayer::tracked(base, track);
+    assert_eq!(layer.motion(), Motion::Moving);
+    assert_eq!(layer.track(), Some(&track));
+    assert_eq!(
+        *layer.transform(),
+        Matrix4::translation(300.0, 40.0, 0.0) * base
+    );
+
+    let mid = after(40.0);
+    let (matrix, motion) = layer.sample(mid);
+    assert_eq!(motion, Motion::Moving);
+    let offset = track.offset_at(mid);
+    assert!(offset.dx > 1.0 && offset.dx < 299.0, "{offset:?}");
+    // The translation is in the parent's space: the base's scale does not scale it.
+    let (x, y) = matrix.transform_point(10.0, 10.0);
+    assert!((x - (20.0 + offset.dx)).abs() < 1e-9, "{x}");
+    assert!((y - (20.0 + offset.dy)).abs() < 1e-9, "{y}");
+
+    assert_eq!(layer.sample(START).1, Motion::Moving);
+    let (first, _) = layer.sample(START);
+    assert_eq!(first.transform_point(0.0, 0.0), (0.0, 0.0));
+    assert_eq!(
+        layer.sample(track.settles_at()),
+        (*layer.transform(), Motion::AtRest)
+    );
+    assert_eq!(
+        layer.sample(TrackTime::REST),
+        (*layer.transform(), Motion::AtRest)
+    );
+    // A layer that states its matrix alone answers it at every time.
+    let fixed = TransformLayer::moving(base);
+    assert_eq!(fixed.sample(mid), (base, Motion::Moving));
+    assert_eq!(fixed.track(), None);
+    let retargeted = track
+        .try_retarget(mid, Offset::new(0.0, 0.0))
+        .expect("a retarget");
+    assert_eq!(retargeted.rest(), Offset::new(0.0, 0.0));
+    assert!((retargeted.offset_at(mid).dx - offset.dx).abs() < 1e-9);
+    assert!((retargeted.velocity_at(mid).dx - track.velocity_at(mid).dx).abs() < 1e-6);
+    assert!(!retargeted.is_settled(mid));
+
+    // An under-damped spring from 0 to 1 overshoots 1: the alpha is held to its range.
+    let bouncy = Spring::try_with_damping_ratio(1.0, 900.0, 0.2).expect("a spring");
+    let fade = MotionTrack::from(
+        SpringTrack::try_new(bouncy, START, 0.0, 1.0, 1.0 / 512.0).expect("a fade"),
+    );
+    let opacity = OpacityLayer::tracked(fade, Offset::ZERO);
+    assert_eq!(opacity.alpha(), 1.0);
+    assert_eq!(opacity.track(), Some(&fade));
+    assert_eq!(opacity.alpha_at(START), 0.0);
+    let rising = opacity.alpha_at(after(20.0));
+    assert!(rising > 0.0 && rising < 1.0, "{rising}");
+    let peak = after(105.0);
+    assert!(fade.evaluate(peak).value > 1.0, "{:?}", fade.evaluate(peak));
+    assert_eq!(opacity.alpha_at(peak), 1.0);
+    assert_eq!(opacity.alpha_at(fade.settles_at()), 1.0);
+    assert_eq!(OpacityLayer::new(0.3).alpha_at(START), 0.3);
+}
+
+fn chunk(owner: usize, version: flui_layer::ContentVersion) -> Arc<Chunk> {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
+        &Paint::fill(Color::RED),
+    );
+    Arc::new(Chunk::new(
+        RenderId::new(owner),
+        0,
+        version,
+        canvas.finish(),
+    ))
+}
+
+/// A scene answers the last time a track of it settles at, from the nodes that state one:
+/// stating a track, replacing it by a layer at rest and removing its boundary each move the
+/// answer, and stating one damages everything its clips allow.
+pub(crate) fn a_scene_reports_when_its_last_track_settles() {
+    let mut owner = SceneOwner::new();
+    assert_eq!(owner.current().tracks_settle_at(), None);
+
+    let moved = slide(Offset::new(300.0, 0.0));
+    let fade = MotionTrack::from(
+        CubicBezierTrack::try_new(CubicBezier::EASE, START, Duration::from_secs(4), 0.0, 1.0)
+            .expect("a fade"),
+    );
+    let build = |effects: &[Effect], version| {
+        let mut content = BoundaryContent::builder();
+        for effect in effects {
+            content.push_effect(effect.clone(), RenderId::new(2), 0);
+        }
+        content.chunk(chunk(3, version));
+        Arc::new(content.finish())
+    };
+
+    // A boundary at rest under the root.
+    let mut writer = owner.writer();
+    let node = writer.mint_node();
+    let version = writer.next_content_version().expect("a version");
+    let resting = build(&[Effect::from(TransformLayer::identity())], version);
+    assert_eq!(resting.tracks_settle_at(), None);
+    writer.push(SceneOp::Publish {
+        node,
+        content: Arc::clone(&resting),
+    });
+    let root = writer.current().root();
+    let mut top = BoundaryContent::builder();
+    top.slot(node);
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(top.finish()),
+    });
+    owner.apply(SURFACE).expect("a root over one boundary");
+    assert_eq!(owner.current().tracks_settle_at(), None);
+
+    // The transform is stated as a track: the scene settles when it does.
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let tracked = build(
+        &[Effect::from(TransformLayer::tracked(
+            Matrix4::IDENTITY,
+            moved,
+        ))],
+        version,
+    );
+    assert_eq!(tracked.tracks_settle_at(), Some(moved.settles_at()));
+    writer.push(SceneOp::Publish {
+        node,
+        content: tracked,
+    });
+    owner.apply(SURFACE).expect("the transform is tracked");
+    assert_eq!(owner.current().tracks_settle_at(), Some(moved.settles_at()));
+    assert!(
+        matches!(owner.patch_damage(), DamageRegion::Full(_)),
+        "a track can land its subtree anywhere: {:?}",
+        owner.patch_damage()
+    );
+
+    // A second track that settles later is the scene's last.
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let both = build(
+        &[
+            Effect::from(TransformLayer::tracked(Matrix4::IDENTITY, moved)),
+            Effect::from(OpacityLayer::tracked(fade, Offset::ZERO)),
+        ],
+        version,
+    );
+    writer.push(SceneOp::Publish {
+        node,
+        content: both,
+    });
+    owner.apply(SURFACE).expect("an opacity track joins");
+    assert!(fade.settles_at() > moved.settles_at());
+    let scene = owner.current().clone();
+    assert_eq!(scene.tracks_settle_at(), Some(fade.settles_at()));
+
+    // Back at rest: no track is left, and the version read before still holds its own.
+    let mut writer = owner.writer();
+    writer.push(SceneOp::Publish {
+        node,
+        content: resting,
+    });
+    owner.apply(SURFACE).expect("the boundary rests");
+    assert_eq!(owner.current().tracks_settle_at(), None);
+    assert_eq!(scene.tracks_settle_at(), Some(fade.settles_at()));
+}
+
+/// Reading a track, a tracked layer and a scene's settle time asks nothing of the heap: the
+/// raster side does all three at every tick.
+pub(crate) fn sampling_a_track_allocates_nothing() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let moved = slide(Offset::new(300.0, -80.0));
+    let layer = TransformLayer::tracked(Matrix4::IDENTITY, moved);
+    let spring = Spring::try_with_damping_ratio(1.0, 250.0, 2.0).expect("a spring");
+    let fade = MotionTrack::from(
+        SpringTrack::try_new(spring, START, 1.0, 0.0, 1.0 / 512.0).expect("a fade"),
+    );
+    let opacity = OpacityLayer::tracked(fade, Offset::ZERO);
+    let curve = MotionTrack::from(
+        CubicBezierTrack::try_new(
+            CubicBezier::EASE_IN_OUT,
+            START,
+            Duration::from_millis(300),
+            0.0,
+            1.0,
+        )
+        .expect("a curve track"),
+    );
+
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let root = writer.current().root();
+    let mut content = BoundaryContent::builder();
+    content.push_effect(Effect::from(layer.clone()), RenderId::new(2), 0);
+    content.push_effect(Effect::from(opacity), RenderId::new(3), 0);
+    content.chunk(chunk(4, version));
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(content.finish()),
+    });
+    owner.apply(SURFACE).expect("a tracked root");
+    let scene = owner.current().clone();
+
+    let (heap, sum) = HeapCounts::during(|| {
+        let mut sum = 0.0;
+        for tick in 0..120_u64 {
+            let at = START.saturating_add(Duration::from_nanos(tick * 8_333_333));
+            let (matrix, _motion) = layer.sample(at);
+            sum += matrix.transform_point(0.0, 0.0).0;
+            sum += opacity.alpha_at(at);
+            sum += curve.evaluate(at).value;
+            sum += f64::from(u8::from(scene.tracks_settle_at() > Some(at)));
+        }
+        sum
+    });
+    assert!(sum.is_finite() && sum != 0.0, "{sum}");
+    assert_eq!(
+        (heap.allocations, heap.reallocations),
+        (0, 0),
+        "120 ticks of sampling: {heap:?}"
+    );
+}

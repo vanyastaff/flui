@@ -80,6 +80,10 @@ pub(crate) trait LayerStateStack {
     /// motion (ADR-0425 §2) is carried for the grid the engine fits edges to.
     fn push_transform(&mut self, transform: &TransformLayer);
 
+    /// The tick this frame samples the scene's tracks at (ADR-0439 §4): a layer whose value
+    /// follows a track is lowered at its value then.
+    fn track_time(&self) -> flui_layer::TrackTime;
+
     /// Pop the most recent transform from the transform stack
     fn pop_transform(&mut self);
 

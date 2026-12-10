@@ -1,0 +1,411 @@
+//! Analytic motion tracks (ADR-0439): a value's whole motion stated once, as a pure function of
+//! time that the raster side samples at each of its ticks and the hit test at an event's time.
+//!
+//! A track holds no state that changes. Whoever states it (a render object, on the UI thread)
+//! owns it; everyone else evaluates it, so two readers at one time read one value without a
+//! lock between them.
+
+mod bezier;
+mod spring;
+
+use std::num::NonZeroU64;
+use std::time::Duration;
+
+use flui_foundation::geometry::Offset;
+use flui_foundation::{FrameStamp, MonotonicClock};
+
+pub use bezier::{CubicBezier, CubicBezierTrack};
+pub use spring::{Spring, SpringTrack};
+
+/// A time on the frame clock: nanoseconds since the clock's epoch
+/// ([`MonotonicClock::epoch`]), the numbering an input event's time uses (ADR-0207 §2).
+///
+/// A track's start, a raster tick and a pointer event's time are all this one type, so a hit
+/// test at an event's time and the frame on screen at that time evaluate a track at the same
+/// number.
+///
+/// ```rust
+/// use std::time::Duration;
+///
+/// use flui_layer::TrackTime;
+///
+/// let start = TrackTime::from_nanos(1_000_000);
+/// let later = start.saturating_add(Duration::from_millis(8));
+/// assert_eq!(later.as_nanos(), 9_000_000);
+/// assert!(later < TrackTime::REST);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TrackTime(u64);
+
+impl TrackTime {
+    /// The clock's epoch.
+    pub const ZERO: Self = Self(0);
+
+    /// After every track has come to rest: what a reader that names no time evaluates at, so
+    /// it reads each track's resting value.
+    pub const REST: Self = Self(u64::MAX);
+
+    /// The time `nanos` nanoseconds after the clock's epoch.
+    #[must_use]
+    pub const fn from_nanos(nanos: u64) -> Self {
+        Self(nanos)
+    }
+
+    /// The time `elapsed` after the clock's epoch; past the end of the timeline it is the end.
+    #[must_use]
+    pub fn since_epoch(elapsed: Duration) -> Self {
+        Self(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX))
+    }
+
+    /// `clock`'s reading now.
+    #[must_use]
+    pub fn now(clock: &dyn MonotonicClock) -> Self {
+        Self::since_epoch(clock.now().saturating_duration_since(clock.epoch()))
+    }
+
+    /// Nanoseconds since the clock's epoch.
+    #[must_use]
+    pub const fn as_nanos(self) -> u64 {
+        self.0
+    }
+
+    /// The time `duration` later; past the end of the timeline it is the end.
+    #[must_use]
+    pub fn saturating_add(self, duration: Duration) -> Self {
+        let nanos = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        Self(self.0.saturating_add(nanos))
+    }
+
+    /// The time from `earlier` to `self`, zero when `earlier` is the later one.
+    #[must_use]
+    pub const fn saturating_duration_since(self, earlier: Self) -> Duration {
+        Duration::from_nanos(self.0.saturating_sub(earlier.0))
+    }
+
+    /// Seconds from `earlier` to `self`, zero when `earlier` is the later one.
+    fn seconds_since(self, earlier: Self) -> f64 {
+        self.saturating_duration_since(earlier).as_secs_f64()
+    }
+}
+
+/// A value and its rate of change, in the value's units per second.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TrackSample {
+    /// The value.
+    pub value: f64,
+    /// The value's rate of change, per second.
+    pub velocity: f64,
+}
+
+impl TrackSample {
+    /// `value`, holding still.
+    #[must_use]
+    pub const fn resting(value: f64) -> Self {
+        Self {
+            value,
+            velocity: 0.0,
+        }
+    }
+
+    fn is_finite(self) -> bool {
+        self.value.is_finite() && self.velocity.is_finite()
+    }
+}
+
+/// Why a track could not be stated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum TrackError {
+    /// A value, a velocity or a parameter is not finite.
+    #[error("a track's values and parameters are finite")]
+    NonFinite,
+    /// A spring's mass, stiffness and damping are positive: one that is not damped never
+    /// rests.
+    #[error("a spring's mass, stiffness and damping are positive")]
+    SpringParameters,
+    /// A rest distance is positive.
+    #[error("a track's rest distance is positive")]
+    RestDistance,
+    /// A curve's control points lie at `x` in `0.0..=1.0`, so it has one value at each time.
+    #[error("a curve's control points lie at x in 0.0..=1.0")]
+    CurveControls,
+    /// A curve's track lasts longer than no time.
+    #[error("a curve's track has a duration above zero")]
+    Duration,
+    /// The track comes to rest past the end of the timeline.
+    #[error("the track rests past the end of the timeline")]
+    NeverRests,
+}
+
+/// One value's motion from a start to a rest, as a pure function of time (ADR-0439 §1).
+///
+/// Before its start it holds its first value; from the time it settles
+/// ([`settles_at`](Self::settles_at)) it holds its resting value exactly, with no velocity.
+/// Both readers of a track (the raster side at a tick, the hit test at an event's time) call
+/// [`evaluate`](Self::evaluate), which reads nothing but the track and the time.
+///
+/// ```rust
+/// use std::time::Duration;
+///
+/// use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime};
+///
+/// let spring = Spring::try_with_damping_ratio(1.0, 400.0, 1.0)?;
+/// let start = TrackTime::from_nanos(0);
+/// let track = MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, 100.0, 0.5)?);
+///
+/// let mid = track.evaluate(start.saturating_add(Duration::from_millis(50)));
+/// assert!(mid.value > 0.0 && mid.value < 100.0);
+/// assert!(mid.velocity > 0.0);
+///
+/// let rested = track.evaluate(track.settles_at());
+/// assert_eq!((rested.value, rested.velocity), (100.0, 0.0));
+/// # Ok::<(), flui_layer::TrackError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum MotionTrack {
+    /// A damped spring's exact response.
+    Spring(SpringTrack),
+    /// A cubic Bézier easing over a fixed duration.
+    CubicBezier(CubicBezierTrack),
+}
+
+impl MotionTrack {
+    /// The value and its velocity at `at`.
+    #[must_use]
+    pub fn evaluate(&self, at: TrackTime) -> TrackSample {
+        match self {
+            Self::Spring(track) => track.evaluate(at),
+            Self::CubicBezier(track) => track.evaluate(at),
+        }
+    }
+
+    /// The first time from which the track holds its resting value.
+    #[must_use]
+    pub fn settles_at(&self) -> TrackTime {
+        match self {
+            Self::Spring(track) => track.settles_at(),
+            Self::CubicBezier(track) => track.settles_at(),
+        }
+    }
+
+    /// Whether the track holds its resting value at `at`.
+    #[must_use]
+    pub fn is_settled(&self, at: TrackTime) -> bool {
+        at >= self.settles_at()
+    }
+
+    /// The value the track comes to rest at.
+    #[must_use]
+    pub fn rest(&self) -> f64 {
+        match self {
+            Self::Spring(track) => track.rest(),
+            Self::CubicBezier(track) => track.rest(),
+        }
+    }
+
+    /// The track that takes this one's place at `at` and goes to `to`: it starts from this
+    /// track's value and velocity at `at`, so neither jumps (ADR-0439 §3), and keeps this
+    /// one's spring or curve.
+    ///
+    /// # Errors
+    /// `to` is not finite, or the new track rests past the end of the timeline.
+    pub fn try_retarget(&self, at: TrackTime, to: f64) -> Result<Self, TrackError> {
+        let from = self.evaluate(at);
+        match self {
+            Self::Spring(track) => track.try_continuing(at, from, to).map(Self::Spring),
+            Self::CubicBezier(track) => track.try_continuing(at, from, to).map(Self::CubicBezier),
+        }
+    }
+}
+
+impl From<SpringTrack> for MotionTrack {
+    fn from(track: SpringTrack) -> Self {
+        Self::Spring(track)
+    }
+}
+
+impl From<CubicBezierTrack> for MotionTrack {
+    fn from(track: CubicBezierTrack) -> Self {
+        Self::CubicBezier(track)
+    }
+}
+
+/// The motion of a transform layer: a translation in its parent's space, one track an axis
+/// (ADR-0439 §2).
+///
+/// ```rust
+/// use flui_foundation::geometry::Offset;
+/// use flui_layer::{CubicBezier, CubicBezierTrack, MotionTrack, TrackTime, TransformTrack};
+/// use std::time::Duration;
+///
+/// let start = TrackTime::from_nanos(0);
+/// let slide = |to: f64| {
+///     CubicBezierTrack::try_new(CubicBezier::LINEAR, start, Duration::from_millis(100), 0.0, to)
+///         .map(MotionTrack::from)
+/// };
+/// let track = TransformTrack::translation(slide(80.0)?, slide(0.0)?);
+///
+/// let half = track.offset_at(start.saturating_add(Duration::from_millis(50)));
+/// assert!((half.dx - 40.0).abs() < 1e-9);
+/// assert_eq!(track.rest(), Offset::new(80.0, 0.0));
+/// # Ok::<(), flui_layer::TrackError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransformTrack {
+    x: MotionTrack,
+    y: MotionTrack,
+}
+
+impl TransformTrack {
+    /// A translation by `x` and `y`, in the layer's parent's space.
+    #[must_use]
+    pub const fn translation(x: MotionTrack, y: MotionTrack) -> Self {
+        Self { x, y }
+    }
+
+    /// The translation at `at`.
+    #[must_use]
+    pub fn offset_at(&self, at: TrackTime) -> Offset<f64> {
+        Offset::new(self.x.evaluate(at).value, self.y.evaluate(at).value)
+    }
+
+    /// The translation's velocity at `at`, per second.
+    #[must_use]
+    pub fn velocity_at(&self, at: TrackTime) -> Offset<f64> {
+        Offset::new(self.x.evaluate(at).velocity, self.y.evaluate(at).velocity)
+    }
+
+    /// The translation the track comes to rest at.
+    #[must_use]
+    pub fn rest(&self) -> Offset<f64> {
+        Offset::new(self.x.rest(), self.y.rest())
+    }
+
+    /// The first time from which both axes hold their resting value.
+    #[must_use]
+    pub fn settles_at(&self) -> TrackTime {
+        self.x.settles_at().max(self.y.settles_at())
+    }
+
+    /// Whether both axes hold their resting value at `at`.
+    #[must_use]
+    pub fn is_settled(&self, at: TrackTime) -> bool {
+        at >= self.settles_at()
+    }
+
+    /// The track that takes this one's place at `at` and goes to `to`, each axis from its
+    /// value and velocity at `at` ([`MotionTrack::try_retarget`]).
+    ///
+    /// # Errors
+    /// As [`MotionTrack::try_retarget`], for either axis.
+    pub fn try_retarget(&self, at: TrackTime, to: Offset<f64>) -> Result<Self, TrackError> {
+        Ok(Self {
+            x: self.x.try_retarget(at, to.dx)?,
+            y: self.y.try_retarget(at, to.dy)?,
+        })
+    }
+}
+
+/// The times the raster side samples a scene's tracks at: `anchor`, then every `interval`
+/// after it (ADR-0439 §4).
+///
+/// The UI side states it with the frame, from the frame's time and the display's refresh
+/// interval. The raster side draws, at any time, the scene sampled at the last tick at or
+/// before that time, and the UI side maps an event's time to the same tick
+/// ([`tick_at_or_before`](Self::tick_at_or_before)), so a hit test reads the track at the
+/// time of the frame on screen.
+///
+/// ```rust
+/// use std::time::Duration;
+///
+/// use flui_layer::{TrackCadence, TrackTime};
+///
+/// let anchor = TrackTime::from_nanos(1_000);
+/// let cadence = TrackCadence::try_new(anchor, Duration::from_nanos(100)).expect("an interval");
+/// assert_eq!(cadence.tick_at_or_before(TrackTime::from_nanos(1_250)).as_nanos(), 1_200);
+/// assert_eq!(cadence.tick_after(TrackTime::from_nanos(1_200)).as_nanos(), 1_300);
+/// assert_eq!(cadence.tick_at_or_before(TrackTime::ZERO), anchor);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TrackCadence {
+    anchor: TrackTime,
+    interval: NonZeroU64,
+}
+
+impl TrackCadence {
+    /// Ticks at `anchor` and every `interval` after it; `None` for an interval of no time or
+    /// one past the end of the timeline.
+    #[must_use]
+    pub fn try_new(anchor: TrackTime, interval: Duration) -> Option<Self> {
+        let interval = NonZeroU64::new(u64::try_from(interval.as_nanos()).ok()?)?;
+        Some(Self { anchor, interval })
+    }
+
+    /// The first tick.
+    #[must_use]
+    pub const fn anchor(&self) -> TrackTime {
+        self.anchor
+    }
+
+    /// The time between two ticks.
+    #[must_use]
+    pub const fn interval(&self) -> Duration {
+        Duration::from_nanos(self.interval.get())
+    }
+
+    /// The last tick at or before `at`; the first tick for a time before it.
+    #[must_use]
+    pub const fn tick_at_or_before(&self, at: TrackTime) -> TrackTime {
+        let since = at.0.saturating_sub(self.anchor.0);
+        TrackTime(self.anchor.0 + since / self.interval.get() * self.interval.get())
+    }
+
+    /// The first tick after `at`; the end of the timeline when none is left.
+    #[must_use]
+    pub const fn tick_after(&self, at: TrackTime) -> TrackTime {
+        if at.0 < self.anchor.0 {
+            return self.anchor;
+        }
+        TrackTime(
+            self.tick_at_or_before(at)
+                .0
+                .saturating_add(self.interval.get()),
+        )
+    }
+}
+
+/// The raster side drew a scene's last moving track at rest (ADR-0439 §6).
+///
+/// The UI side does not wait for it to know when a track rests: it reads
+/// [`MotionTrack::settles_at`], the same number the raster side stops at. The report says the
+/// screen now shows the resting frame, for a reader of what is on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackSettled {
+    /// The frame whose scene came to rest, the newest the slot drew: an owner that has sent
+    /// a later one since reads a report of a scene it replaced.
+    pub frame: FrameStamp,
+    /// The tick the resting frame was sampled at.
+    pub at: TrackTime,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_before_the_anchor_reads_the_first_tick() {
+        let cadence = TrackCadence::try_new(TrackTime::from_nanos(500), Duration::from_nanos(8))
+            .expect("an interval");
+        assert_eq!(
+            cadence.tick_at_or_before(TrackTime::from_nanos(3)),
+            cadence.anchor()
+        );
+        assert_eq!(
+            cadence.tick_after(TrackTime::from_nanos(3)),
+            cadence.anchor()
+        );
+        assert_eq!(cadence.tick_after(TrackTime::REST), TrackTime::REST);
+        assert!(TrackCadence::try_new(TrackTime::ZERO, Duration::ZERO).is_none());
+    }
+}

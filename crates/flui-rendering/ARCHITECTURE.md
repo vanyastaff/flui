@@ -1608,6 +1608,13 @@ minimum target for that kind's preset, so a finger and a mouse on one window get
 own areas (ADR-0212 §4). flui-testing's `a_mouse_and_a_touch_get_their_own_preset_and_min_target`
 pins it through the runtime's input path.
 
+**Time.** A hit test also names the time it reads motion tracks at: `hit_test` takes
+`impl Into<HitQuery>`, and the walk hands `HitQuery::time` to each node's
+`hit_test_transform(size, at)` (ADR-0439 §4). A node that draws through a tracked layer answers
+the layer's matrix at that time, so a pointer event routed with its own time finds a moving node
+where the raster side drew it. A `PointerKind` alone converts to a query at `TrackTime::REST`,
+which reads every track at its target.
+
 **Rule.** A node reporting `RenderObject::hit_slop_area` never takes a position in the
 visual walk. When the walk passes through one whose area holds the position its bounds
 missed, it records the node and its distance to that position. `PipelineOwner::hit_test`

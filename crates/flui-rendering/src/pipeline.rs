@@ -24,8 +24,8 @@ pub(crate) use node_record::NodeRecord;
 pub use notifier::DeferredVisualUpdate;
 pub use owner::{
     AttachRenderSubtreesError, AttachRenderSubtreesFailure, DetachRenderSubtreesError,
-    DetachedRenderSubtrees, FramePass, LayoutPremise, LeaderGeometry, LeaderWatch, ParentDataSlot,
-    PipelineCell, PipelineCounters, PipelineOwner, PresentedPlacement,
+    DetachedRenderSubtrees, FramePass, HitQuery, LayoutPremise, LeaderGeometry, LeaderWatch,
+    ParentDataSlot, PipelineCell, PipelineCounters, PipelineOwner, PresentedPlacement,
     ReleaseDetachedRenderSubtreesError, ReleaseDetachedRenderSubtreesFailure, RenderChildrenEdit,
     WeakPipelineCell,
 };

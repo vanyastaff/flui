@@ -649,7 +649,7 @@ impl RenderBox for RenderAnimatedTransform {
         *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
     }
 
-    fn hit_test_transform(&self, size: Size) -> Option<Matrix4> {
+    fn hit_test_transform(&self, size: Size, _at: flui_layer::TrackTime) -> Option<Matrix4> {
         // The visit's only read of the sample: the walk maps the position and
         // the entries through this one matrix, so a tick cannot pair one
         // sample on the entry with another for the child's position. An
