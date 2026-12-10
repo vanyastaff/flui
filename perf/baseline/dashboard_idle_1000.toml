@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_idle_1000]
-allocated_bytes = 48416
-allocations = 19
+allocated_bytes = 48432
+allocations = 20
 builds_run = 0
 damage_full = 0
 damage_rects = 0
@@ -12,7 +12,7 @@ elements_mounted = 0
 elements_rebuilt = 0
 elements_unmounted = 0
 frames_produced = 0
-hit_test_nodes_visited = 1039
+hit_test_nodes_visited = 1040
 instructions = 522632
 layers_produced = 0
 layers_reused = 0

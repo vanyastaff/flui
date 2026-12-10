@@ -3,7 +3,7 @@
 
 [linear_progress_alone]
 allocations = 16
-bytes = 3087
+bytes = 3102
 elements = 2
 reallocations = 2
 render_nodes = 1

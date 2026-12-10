@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [semantics_change_large]
-allocated_bytes = 15248
-allocations = 152
+allocated_bytes = 15312
+allocations = 160
 frames_produced = 0
 instructions = 164653
 layers_produced = 0

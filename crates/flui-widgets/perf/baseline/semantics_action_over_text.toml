@@ -3,7 +3,7 @@
 
 [semantics_action_over_text]
 allocations = 5
-bytes = 1750
+bytes = 1754
 elements = 1
 reallocations = 1
 render_nodes = 1

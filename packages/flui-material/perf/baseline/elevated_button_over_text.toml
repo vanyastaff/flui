@@ -3,7 +3,7 @@
 
 [elevated_button_over_text]
 allocations = 88
-bytes = 13719
+bytes = 13747
 elements = 11
 reallocations = 1
 render_nodes = 5

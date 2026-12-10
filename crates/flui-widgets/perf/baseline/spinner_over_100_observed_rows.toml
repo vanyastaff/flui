@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [spinner_over_100_observed_rows]
-allocated_bytes = 374580
-allocations = 360
+allocated_bytes = 373140
+allocations = 330
 instructions = 14803441
 reallocations = 180
