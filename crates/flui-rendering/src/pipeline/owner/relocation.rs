@@ -332,7 +332,7 @@ impl PipelineOwner {
         }
         self.scheduler.evict(&membership);
         self.layout_poison.evict(&membership);
-        self.baseline_reads.get_mut().evict(&membership);
+        self.baseline_reads.evict(&membership);
 
         // The owner root has no parent edge, so nothing above cleared it.
         // Leaving `root_id` on a node whose interval just closed would let the

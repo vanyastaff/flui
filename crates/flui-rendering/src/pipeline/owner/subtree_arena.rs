@@ -342,9 +342,8 @@ pub(super) struct SubtreeArena<'tree> {
     /// stays empty in the common all-healthy case.
     layout_successes: RefCell<Vec<flui_foundation::RenderId>>,
     /// The owner's record of the baseline reads whose chain crossed a
-    /// relayout boundary (ADR-0433 §2). A read is recorded when it returns,
-    /// with no user code running under the borrow.
-    baseline_reads: &'tree RefCell<super::baseline_reads::BaselineReads>,
+    /// relayout boundary (ADR-0433 §2), written as each read returns.
+    baseline_reads: &'tree super::baseline_reads::BaselineReads,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -366,7 +365,7 @@ impl<'tree> SubtreeArena<'tree> {
         lease: TreeLease<'tree>,
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
-        baseline_reads: &'tree RefCell<super::baseline_reads::BaselineReads>,
+        baseline_reads: &'tree super::baseline_reads::BaselineReads,
         text: TextLender<'tree>,
     ) -> Self {
         Self {
@@ -537,7 +536,7 @@ impl<'tree> SubtreeArena<'tree> {
         id: RenderId,
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
-        baseline_reads: &'tree RefCell<super::baseline_reads::BaselineReads>,
+        baseline_reads: &'tree super::baseline_reads::BaselineReads,
         text: TextLender<'tree>,
     ) -> crate::error::RenderResult<Self> {
         let lease = render_tree.lease();
@@ -1138,7 +1137,6 @@ fn layout_subtree_borrowed_impl(
             if read.crosses_boundary {
                 arena
                     .baseline_reads
-                    .borrow_mut()
                     .record(super::baseline_reads::BaselineRead {
                         asked: child_id,
                         baseline,

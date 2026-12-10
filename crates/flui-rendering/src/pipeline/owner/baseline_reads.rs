@@ -19,6 +19,8 @@
 //! on the chain can be a relayout root again only once its chain crosses a
 //! boundary, which takes a layout of the reader that reads again.
 
+use std::cell::RefCell;
+
 use flui_foundation::RenderId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -75,9 +77,13 @@ pub(super) struct BaselineRead {
 
 /// The lines parents' layouts read across a relayout boundary, by the box
 /// asked.
+///
+/// A layout walk shares the owner and records through `&self`; the map's
+/// cell is borrowed only inside [`Self::record`], which runs no user code,
+/// and every other method takes `&mut self` and reads it without a borrow.
 #[derive(Debug, Default)]
 pub(super) struct BaselineReads {
-    seen: FxHashMap<RenderId, SeenLines>,
+    seen: RefCell<FxHashMap<RenderId, SeenLines>>,
 }
 
 impl BaselineReads {
@@ -85,13 +91,14 @@ impl BaselineReads {
     /// read of the same box and kind replaces an earlier one. A box already
     /// recorded keeps its entry, so a walk over a settled tree allocates
     /// nothing here.
-    pub(super) fn record(&mut self, read: BaselineRead) {
-        self.seen.entry(read.asked).or_default()[slot(read.baseline)] = Some(read.line);
+    pub(super) fn record(&self, read: BaselineRead) {
+        self.seen.borrow_mut().entry(read.asked).or_default()[slot(read.baseline)] =
+            Some(read.line);
     }
 
     /// Whether a read is recorded for `asked`.
-    pub(super) fn is_recorded(&self, asked: RenderId) -> bool {
-        self.seen.contains_key(&asked)
+    pub(super) fn is_recorded(&mut self, asked: RenderId) -> bool {
+        self.seen.get_mut().contains_key(&asked)
     }
 
     /// Takes the record of `asked` when `line_now` answers any kind its
@@ -102,14 +109,15 @@ impl BaselineReads {
         asked: RenderId,
         mut line_now: impl FnMut(TextBaseline) -> ReadLine,
     ) -> bool {
-        let Some(seen) = self.seen.get(&asked) else {
+        let seen = self.seen.get_mut();
+        let Some(lines) = seen.get(&asked) else {
             return false;
         };
         let moved = KINDS
             .into_iter()
-            .any(|baseline| seen[slot(baseline)].is_some_and(|line| line != line_now(baseline)));
+            .any(|baseline| lines[slot(baseline)].is_some_and(|line| line != line_now(baseline)));
         if moved {
-            self.seen.remove(&asked);
+            seen.remove(&asked);
         }
         moved
     }
@@ -119,12 +127,13 @@ impl BaselineReads {
     /// growing across tree churn, at the cost of the smaller of `removed` and
     /// the map.
     pub(super) fn evict(&mut self, removed: &FxHashSet<RenderId>) {
-        if removed.len() < self.seen.len() {
+        let seen = self.seen.get_mut();
+        if removed.len() < seen.len() {
             for id in removed {
-                self.seen.remove(id);
+                seen.remove(id);
             }
-        } else if !self.seen.is_empty() {
-            self.seen.retain(|id, _| !removed.contains(id));
+        } else if !seen.is_empty() {
+            seen.retain(|id, _| !removed.contains(id));
         }
     }
 }

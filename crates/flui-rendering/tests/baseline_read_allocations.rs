@@ -3,7 +3,7 @@
 
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
-use flui_foundation::{Leaf, Variable};
+use flui_foundation::{Leaf, RenderId, Variable};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::parent_data::BoxParentData;
@@ -20,8 +20,8 @@ const SIDE: f64 = 20.0;
 /// Where each cell reports its alphabetic baseline, from its top.
 const LINE: f64 = 15.0;
 
-/// The cells a row holds: past the inline and first growth steps of any list
-/// a walk could collect its reads into.
+/// The cells a row holds: past the first growth steps of a list a relayout
+/// would allocate for its reads, so such a list shows in the counts.
 const CELLS: usize = 256;
 
 /// Relayouts run before the counted ones, so every table the walk reuses has
@@ -104,6 +104,27 @@ impl RenderBox for Cell {
     }
 }
 
+/// Asserts what the counts rest on: the counting allocator is installed, so
+/// a count of zero is not a missing witness, and each cell of `row` is a
+/// relayout boundary, so each read the row makes crosses one.
+fn assert_reads_cross_boundaries(owner: &PipelineOwner, row: RenderId) {
+    assert!(
+        CountingAllocator::is_installed(),
+        "this target counts through its own global allocator"
+    );
+    let cells = owner.render_tree().children(row);
+    assert_eq!(cells.len(), CELLS, "the row holds its cells");
+    for &cell in cells {
+        assert!(
+            owner
+                .render_tree()
+                .get(cell)
+                .expect("BUG: the cell is live")
+                .is_relayout_boundary(),
+            "a cell laid out tight is a relayout boundary"
+        );
+    }
+}
 /// What [`COUNTED_RELAYOUTS`] relayouts of a row of [`CELLS`] cells ask of
 /// the heap once warm, the row reading each cell's baseline when `reads`
 /// says.
@@ -131,6 +152,7 @@ fn relayout_heap(reads: bool) -> HeapCounts {
         .layout_pass()
         .run_layout()
         .expect("BUG: the row lays out");
+    assert_reads_cross_boundaries(&owner, row);
     for _ in 0..WARM_RELAYOUTS {
         relayout(&mut owner);
     }
@@ -145,7 +167,7 @@ fn relayout_heap(reads: bool) -> HeapCounts {
 /// A warm relayout of a row that reads the baseline of each of its cells,
 /// relayout boundaries all, asks the heap for no more than the same relayout
 /// of a row that reads none: each read updates the record its cell already
-/// holds, and the walk collects no list of its reads.
+/// holds.
 #[test]
 fn a_warm_relayout_records_its_baseline_reads_without_allocating() {
     let without_reads = relayout_heap(false);
@@ -192,6 +214,7 @@ fn replacement_heap(reads: bool) -> HeapCounts {
         .layout_pass()
         .run_layout()
         .expect("BUG: the row lays out");
+    assert_reads_cross_boundaries(&owner, row);
     let mut replace = |owner: &mut PipelineOwner| {
         let first = cells.pop_front().expect("BUG: the row holds its cells");
         assert_eq!(

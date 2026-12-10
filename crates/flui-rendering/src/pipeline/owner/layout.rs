@@ -870,7 +870,7 @@ impl PipelineOwner {
         let mut asked = Some(root);
         // Each hop climbs one level, so the tree's depth bounds the climb.
         while let Some(id) = asked {
-            if self.baseline_reads.get_mut().is_recorded(id) {
+            if self.baseline_reads.is_recorded(id) {
                 let lease = self.render_tree.lease();
                 let line_now = |baseline| {
                     flui_foundation::panic::catch(|| {
@@ -878,7 +878,7 @@ impl PipelineOwner {
                     })
                     .unwrap_or(ReadLine::Refused)
                 };
-                if self.baseline_reads.get_mut().take_if_moved(id, line_now) {
+                if self.baseline_reads.take_if_moved(id, line_now) {
                     moved.push(id);
                 }
             }

@@ -200,10 +200,8 @@ pub struct PipelineOwner {
 
     /// The baselines parents' layouts read across a relayout boundary, which
     /// a relayout root's walk compares to mark the reader of a moved line
-    /// (ADR-0433 §2). See [`baseline_reads::BaselineReads`]. Each layout
-    /// walk borrows it and records a read when the read happens, so no walk
-    /// collects its reads into a list of its own.
-    baseline_reads: std::cell::RefCell<baseline_reads::BaselineReads>,
+    /// (ADR-0433 §2). See [`baseline_reads::BaselineReads`].
+    baseline_reads: baseline_reads::BaselineReads,
 
     /// Child-list buffers every layout walk checks out per node and gives
     /// back, so a settled frame lays out without allocating them.
