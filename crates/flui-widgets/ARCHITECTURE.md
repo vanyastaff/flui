@@ -643,6 +643,12 @@ answer shows is held by
 older generation by `a_late_answer_of_an_older_generation_is_dropped`, all in `image::resolve`,
 and by `a_retired_providers_late_completion_cannot_replace_the_current_image`.
 
+The state's loads wait for the cache's slots at the level of one `flui_assets::SharedPriority` it
+keeps (ADR-0431 §2): `Prefetch` until the demand reads `painted`, then `Visible`, set in the check
+before a load starts. The first paint wakes the check, so a row laid out in a list's cache extent
+loads behind the rows shown and moves ahead once scrolled into view. A state without a post-frame
+queue starts visible. An image moved back into the cache extent is not demoted ([gaps](../../docs/gaps.md)).
+
 ## Icons
 
 ### Animated icon data is constant key frames, checked once

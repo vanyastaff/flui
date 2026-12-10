@@ -46,6 +46,11 @@ flui-foundation = { path = "../flui-foundation", features = ["testing"] }
 # same `image` crate `flui-painting/decode` decodes with.
 image = { workspace = true }
 
+[features]
+# CPU decode of BC7, ETC2 and ASTC 4x4 KTX2 blocks, so every `Ktx2Format` a
+# load decodes holds its RGBA8 pixels (flui-painting, ADR-0431).
+ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
+
 [lints]
 workspace = true
 

@@ -64,6 +64,15 @@ ignore = [
     # `chrono04` feature. Remove this ignore when both crates move to jiff or
     # time, or when desktop-mcp stops using them.
     { id = "RUSTSEC-2026-0543" },
+
+    # RUSTSEC-2024-0436: paste is unmaintained (archived by its author, no
+    # known defect). Its only source is texture2ddecoder 0.1.2, whose every
+    # release names it, behind flui-painting's off-by-default
+    # `ktx2-software-decode` (ADR-0431). paste is a proc-macro: it runs at
+    # build time and puts no code of its own in the binary. Remove this ignore
+    # when texture2ddecoder moves to pastey or drops it, or when the feature
+    # moves to another decoder.
+    { id = "RUSTSEC-2024-0436" },
 ]
 
 # ═══════════════════════════════════════════════════════════════════════════════

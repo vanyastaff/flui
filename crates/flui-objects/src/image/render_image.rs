@@ -401,6 +401,11 @@ impl RenderBox for RenderImage {
     /// source fills: the placement maps the natural size onto the pixels
     /// axis by axis, so a reduced decode covers what the source would.
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
+        // Shown, with or without pixels yet: the widget loading them raises
+        // their priority (ADR-0431).
+        if let Some(demand) = &self.display_demand {
+            demand.note_painted();
+        }
         // Nothing to draw without a source image.
         let Some(image) = self.image.as_ref() else {
             return;

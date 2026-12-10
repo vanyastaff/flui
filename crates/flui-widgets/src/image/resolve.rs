@@ -417,6 +417,11 @@ struct Core {
     services: ImageServices,
     /// Where the render object writes the constraints it laid out under.
     demand: DisplayDemand,
+    /// The level this image's cache loads wait at: prefetch until the render
+    /// object is painted, visible from then on (ADR-0431); visible from the
+    /// start without a post-frame queue, where no check would raise it.
+    #[cfg(feature = "images")]
+    priority: flui_assets::SharedPriority,
     source: RefCell<Source>,
     placement: Cell<ImagePlacement>,
     full_resolution: Cell<bool>,
@@ -484,13 +489,26 @@ impl ImageResolver {
     /// acquired here, and a display demand whose wake checks after the
     /// frame. Nothing is resolved until [`init`](Self::init) runs.
     pub(super) fn new(view: ResolverView, ctx: &dyn LifecycleContext) -> Self {
+        let post_frame = ctx.post_frame_handle();
+        #[cfg(feature = "images")]
+        let priority = flui_assets::SharedPriority::new(if post_frame.is_some() {
+            flui_assets::LoadPriority::Prefetch
+        } else {
+            flui_assets::LoadPriority::Visible
+        });
+        #[cfg(feature = "images")]
+        let services = services(ctx).priority(priority.clone());
+        #[cfg(not(feature = "images"))]
+        let services = services(ctx);
         let core = Rc::new(Core {
             handle: ctx.rebuild_handle(),
-            post_frame: ctx.post_frame_handle(),
+            post_frame,
             pipeline: ctx.pipeline_owner(),
             driver: ctx.async_driver(),
-            services: services(ctx),
+            services,
             demand: DisplayDemand::new(),
+            #[cfg(feature = "images")]
+            priority,
             source: RefCell::new(Source {
                 provider: view.provider,
                 key: None,
@@ -793,6 +811,13 @@ impl Core {
     /// in flight covers it.
     fn check(this: &Rc<Self>) {
         this.check_registered.set(false);
+        // Painted: shown in the viewport, so the load in flight and every
+        // later one wait ahead of the prefetched images (ADR-0431). Set
+        // before the load below starts, so a first load starts visible.
+        #[cfg(feature = "images")]
+        if this.demand.painted() {
+            this.priority.set(flui_assets::LoadPriority::Visible);
+        }
         let Some(constraints) = this.demand.constraints() else {
             return;
         };

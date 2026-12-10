@@ -1,5 +1,6 @@
 //! Khronos `KTX 2.0` GPU texture container parser, mip-pyramid carrier, and
-//! software block-decompression fallback (`BC1`, `BC3`, `BC5`, `ETC2`, `ASTC 4x4`).
+//! software block-decompression fallback (`BC1`, `BC3`, `BC5`, and `BC7`, `ETC2` and `ASTC 4x4`
+//! with the `ktx2-software-decode` feature).
 //!
 //! Validates untrusted `KTX2` headers, level indices, and `ZLIB` supercompressed
 //! payloads before allocating, exposing raw compressed blocks for zero-copy GPU
@@ -128,21 +129,28 @@ impl Ktx2Format {
         )
     }
 
-    /// Whether [`Ktx2Image::decode_level_rgba8`] can software-decode this format on CPU.
+    /// Whether [`Ktx2Image::decode_level_rgba8`] can software-decode this format on CPU: every
+    /// format with the `ktx2-software-decode` feature, all but `BC7`, `ETC2` and `ASTC 4x4`
+    /// without it.
     #[must_use]
     pub const fn supports_cpu_decode(self) -> bool {
-        matches!(
-            self,
+        match self {
+            Self::Bc7RgbaUnorm
+            | Self::Bc7RgbaSrgb
+            | Self::Etc2Rgba8Unorm
+            | Self::Etc2Rgba8Srgb
+            | Self::Astc4x4RgbaUnorm
+            | Self::Astc4x4RgbaSrgb => cfg!(feature = "ktx2-software-decode"),
             Self::Rgba8Unorm
-                | Self::Rgba8Srgb
-                | Self::Bc1RgbUnorm
-                | Self::Bc1RgbSrgb
-                | Self::Bc1RgbaUnorm
-                | Self::Bc1RgbaSrgb
-                | Self::Bc3RgbaUnorm
-                | Self::Bc3RgbaSrgb
-                | Self::Bc5RgUnorm
-        )
+            | Self::Rgba8Srgb
+            | Self::Bc1RgbUnorm
+            | Self::Bc1RgbSrgb
+            | Self::Bc1RgbaUnorm
+            | Self::Bc1RgbaSrgb
+            | Self::Bc3RgbaUnorm
+            | Self::Bc3RgbaSrgb
+            | Self::Bc5RgUnorm => true,
+        }
     }
 
     /// Expected byte length of a single 2D mip level of `(width, height)` texels.
@@ -574,12 +582,12 @@ impl Ktx2Image {
         &self.levels
     }
 
-    /// Decodes mip `level` to tightly-packed straight `RGBA8` on the CPU,
-    /// Decodes `level` into tightly-packed 8-bit `RGBA8` (`width * height * 4` bytes)
-    /// when [`Ktx2Format::supports_cpu_decode`] is `true` (`Rgba8*`, `Bc1*`, `Bc3*`, `Bc5RgUnorm`).
+    /// Decodes mip `level` into tightly packed straight `RGBA8` (`width * height * 4` bytes)
+    /// when [`Ktx2Format::supports_cpu_decode`] is `true`.
     ///
-    /// Returns `None` if `level` is out of bounds or the format (`Bc7*`, `Etc2*`,
-    /// `Astc4x4*`) requires native GPU block decompression.
+    /// Returns `None` if `level` is out of bounds, or for `Bc7*`, `Etc2*` and `Astc4x4*`
+    /// without the `ktx2-software-decode` feature, which leaves them to the GPU's block
+    /// decompression.
     #[must_use]
     pub fn decode_level_rgba8(&self, level: usize) -> Option<Vec<u8>> {
         let mip = self.levels.get(level)?;
@@ -593,6 +601,14 @@ impl Ktx2Image {
             }
             Ktx2Format::Bc3RgbaUnorm | Ktx2Format::Bc3RgbaSrgb => Some(decode_bc3(w, h, src)),
             Ktx2Format::Bc5RgUnorm => Some(decode_bc5(w, h, src)),
+            #[cfg(feature = "ktx2-software-decode")]
+            Ktx2Format::Bc7RgbaUnorm
+            | Ktx2Format::Bc7RgbaSrgb
+            | Ktx2Format::Etc2Rgba8Unorm
+            | Ktx2Format::Etc2Rgba8Srgb
+            | Ktx2Format::Astc4x4RgbaUnorm
+            | Ktx2Format::Astc4x4RgbaSrgb => decode_with_texture2ddecoder(self.format, w, h, src),
+            #[cfg(not(feature = "ktx2-software-decode"))]
             Ktx2Format::Bc7RgbaUnorm
             | Ktx2Format::Bc7RgbaSrgb
             | Ktx2Format::Etc2Rgba8Unorm
@@ -601,6 +617,44 @@ impl Ktx2Image {
             | Ktx2Format::Astc4x4RgbaSrgb => None,
         }
     }
+}
+
+/// `BC7`, `ETC2` RGBA8 or `ASTC 4x4` blocks of a `width` by `height` level decoded to straight
+/// `RGBA8`; `None` for another format, or blocks the decoder refuses. The parser has checked the
+/// blocks' byte length against the level's size.
+#[cfg(feature = "ktx2-software-decode")]
+fn decode_with_texture2ddecoder(
+    format: Ktx2Format,
+    width: u32,
+    height: u32,
+    blocks: &[u8],
+) -> Option<Vec<u8>> {
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
+    let mut texels = vec![0_u32; width.checked_mul(height)?];
+    let decoded = match format {
+        Ktx2Format::Bc7RgbaUnorm | Ktx2Format::Bc7RgbaSrgb => {
+            texture2ddecoder::decode_bc7(blocks, width, height, &mut texels)
+        }
+        Ktx2Format::Etc2Rgba8Unorm | Ktx2Format::Etc2Rgba8Srgb => {
+            texture2ddecoder::decode_etc2_rgba8(blocks, width, height, &mut texels)
+        }
+        Ktx2Format::Astc4x4RgbaUnorm | Ktx2Format::Astc4x4RgbaSrgb => {
+            texture2ddecoder::decode_astc(blocks, width, height, 4, 4, &mut texels)
+        }
+        _ => return None,
+    };
+    decoded.ok()?;
+    // The decoder packs a texel as the little-endian bytes `[b, g, r, a]`.
+    Some(
+        texels
+            .iter()
+            .flat_map(|texel| {
+                let [b, g, r, a] = texel.to_le_bytes();
+                [r, g, b, a]
+            })
+            .collect::<Vec<u8>>(),
+    )
 }
 
 #[inline]
