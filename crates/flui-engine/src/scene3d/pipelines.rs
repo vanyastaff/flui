@@ -227,6 +227,14 @@ impl Scene3dPipelines {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                // The split-sum DFG table and its clamping sampler (ADR-0435 §3).
+                tex2d_bgl_entry(3, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let pbr_material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

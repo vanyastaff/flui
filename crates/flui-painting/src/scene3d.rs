@@ -3,7 +3,8 @@
 //!
 //! Covers both directions of FLUI's unified 2D/3D pipeline:
 //! - **3D-in-2D** ([`Scene3d`]): PBR microfacet meshes, directional lights with
-//!   shadow maps, `.glb` assets, and live 2D [`DisplayList`](crate::DisplayList)
+//!   shadow maps, point and spot lights, spherical-harmonic image-based light,
+//!   `.glb` assets, and live 2D [`DisplayList`](crate::DisplayList)
 //!   surfaces rendered into MSAA offscreen attachments inside `RenderGraph`.
 //! - **2D-in-3D** ([`CardScene3d`], [`Card3d`]): 2D `DisplayList` and `Image`
 //!   cards placed in 3D space under `4x4` [`Matrix4`](flui_foundation::geometry::Matrix4)
@@ -13,13 +14,17 @@
 mod bvh;
 mod camera;
 mod glb;
+mod light;
 mod mesh;
+mod radiance;
 mod scene;
 
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
 pub use camera::{Camera3d, Projection3d};
 pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES};
+pub use light::{MAX_PUNCTUAL_LIGHTS, PointLight3d, PunctualLight3d, SpotLight3d};
 pub use mesh::{Mesh3d, MeshError, Vertex3d};
+pub use radiance::{EnvironmentMapError, RadianceSh9};
 pub use scene::{
     Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, MAX_SURFACE_DEPTH, MeshInstance3d,
     PbrMaterial, Scene3d, SurfaceContent, SurfaceDepthError, SurfacePicture,

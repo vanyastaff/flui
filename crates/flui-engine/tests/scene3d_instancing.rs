@@ -13,7 +13,10 @@ use flui_foundation::{
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
-    scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+    scene3d::{
+        Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d,
+        SpotLight3d,
+    },
     styling::Color,
 };
 
@@ -114,5 +117,89 @@ fn a_thousand_identical_meshes_draw_once_per_pass_from_kept_bind_groups() {
         thousand_work.render_passes,
         empty_work.render_passes + 1,
         "the shadow pass is the one pass a scene with instances adds"
+    );
+}
+
+/// `count` copies of one quad on a 40-wide grid, alternate copies
+/// translucent, lit by a point light and a spot light and no sun.
+fn lit_quads(count: usize) -> flui_layer::Scene {
+    let camera = Camera3d::perspective([0.0, 0.0, 3.0], [0.0, 0.0, 0.0], 50.0_f64.to_radians());
+    let quad = Mesh3d::quad(0.05, 0.05);
+    let opaque = PbrMaterial::from_color(Color::WHITE, 0.8);
+    let mut translucent = opaque.clone().alpha_blend(true);
+    translucent.base_color[3] = 0.5;
+    let mut scene = Scene3d::new(camera)
+        .with_lights(Vec::new())
+        .punctual_light(PointLight3d::new([-0.8, 0.3, 0.6], [1.0; 3], 0.4))
+        .punctual_light(SpotLight3d::new(
+            [0.7, -0.2, 0.9],
+            [0.0, 0.0, -1.0],
+            [1.0; 3],
+            1.2,
+        ));
+    for index in 0..count {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a grid index far below f64's integer range"
+        )]
+        let (x, y) = (
+            (index % 40) as f64 * 0.08 - 1.6,
+            (index / 40) as f64 * 0.08 - 1.0,
+        );
+        let material = if index % 2 == 1 {
+            &translucent
+        } else {
+            &opaque
+        };
+        scene = scene.with_instance(MeshInstance3d::new(
+            quad.clone(),
+            material.clone(),
+            Matrix4::translation(x, y, 0.0),
+        ));
+    }
+    let mut canvas = Canvas::new();
+    canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 256.0, 256.0), scene);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.build()
+}
+
+/// A thousand quads lit by point and spot lights, half of them translucent,
+/// encode what two quads encode, one of each: one opaque draw, one WBOIT
+/// accumulation draw and the resolve, whatever the count. Point and spot
+/// lights add no pass and no draw.
+///
+/// Red-check: give every instance a batch of its own in
+/// `InstanceBatcher::push` and the thousand-quad frame draws about 1 000
+/// calls more.
+#[test]
+fn a_thousand_lit_half_translucent_instances_draw_once_per_batch_per_pass() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let mut thousand_painter = painter(&gpu);
+    let thousand = lit_quads(1000);
+    let _ = frame(&gpu, &mut thousand_painter, &thousand);
+    let (thousand_work, warm_groups) = frame(&gpu, &mut thousand_painter, &thousand);
+    assert_eq!(warm_groups, 0, "a warm frame creates no bind group");
+
+    let mut two_painter = painter(&gpu);
+    let two = lit_quads(2);
+    let _ = frame(&gpu, &mut two_painter, &two);
+    let (two_work, _) = frame(&gpu, &mut two_painter, &two);
+
+    let mut empty_painter = painter(&gpu);
+    let empty = lit_quads(0);
+    let _ = frame(&gpu, &mut empty_painter, &empty);
+    let (empty_work, _) = frame(&gpu, &mut empty_painter, &empty);
+
+    assert_eq!(
+        thousand_work, two_work,
+        "a thousand quads encode what one opaque and one translucent quad encode"
+    );
+    assert_eq!(
+        thousand_work.draws,
+        empty_work.draws + 3,
+        "one opaque draw, one accumulation draw and the resolve: {thousand_work:?} against {empty_work:?}"
     );
 }

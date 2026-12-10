@@ -7,8 +7,12 @@
 mod ahead;
 mod batches;
 mod bindings;
+mod dfg;
+#[cfg(test)]
+pub(crate) use dfg::sample_dfg;
 mod cards;
 mod frame_data;
+mod lighting;
 mod pbr;
 mod pipelines;
 mod record;

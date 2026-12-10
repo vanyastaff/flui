@@ -17,27 +17,52 @@ const _: () = assert!(
     std::mem::size_of::<GpuVertex3d>() == std::mem::size_of::<flui_painting::scene3d::Vertex3d>()
 );
 
-/// A scene's camera, shadow projection, environment and lights. The shadow
-/// pass binds its first 128 bytes (`view_proj`, `light_view_proj`).
+/// A scene's camera, shadow projection, lights and environment (ADR-0435).
+/// The shadow pass binds its first 128 bytes (`view_proj`,
+/// `light_view_proj`). Every member is a `vec4` or an array of them, so the
+/// layout is the same under WGSL's uniform rules and GLSL's std140 on WebGL2.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Scene3dUniforms {
     pub(super) view_proj: [f32; 16],
     pub(super) light_view_proj: [f32; 16],
+    /// `xyz` the camera's world position, `w` the output encoding.
     pub(super) camera_pos: [f32; 4],
-    pub(super) env_sky: [f32; 4],
-    pub(super) env_ground: [f32; 4],
+    /// `x` whether a shadow map is bound, `y` the directional lights drawn,
+    /// `z` the punctual lights drawn.
+    pub(super) counts: [u32; 4],
+    /// The environment's radiance coefficients times its intensity, `xyz`
+    /// per coefficient in `RadianceSh9`'s order.
+    pub(super) radiance_sh: [[f32; 4]; 9],
     pub(super) light_dirs: [[f32; 4]; 4],
     pub(super) light_colors: [[f32; 4]; 4],
+    pub(super) punctual: [GpuPunctualLight; flui_painting::scene3d::MAX_PUNCTUAL_LIGHTS],
 }
 
-const _: () = assert!(std::mem::size_of::<Scene3dUniforms>() == 304);
+const _: () = assert!(std::mem::size_of::<Scene3dUniforms>() == 944);
+
+/// One point or spot light: a point light is a spot whose cone passes
+/// everything (`cone = [0, 1]`), so the shader has one path for both.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct GpuPunctualLight {
+    /// `xyz` world position, `w` `1 / range²` (`0` for no range).
+    pub(super) position: [f32; 4],
+    /// `xyz` linear colour times intensity.
+    pub(super) color: [f32; 4],
+    /// `xyz` the unit axis from the light toward the scene.
+    pub(super) direction: [f32; 4],
+    /// `x` scale and `y` offset of the cone's ramp in `cos(angle)`.
+    pub(super) cone: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<GpuPunctualLight>() == 64);
 
 /// The bytes a scene's uniforms take at the start of its region of the frame
 /// buffer: [`Scene3dUniforms`] rounded up to the 256-byte uniform offset
 /// alignment every backend accepts, so the instances after it start on a
 /// boundary too.
-pub(super) const SCENE_UNIFORMS_STRIDE: u64 = 512;
+pub(super) const SCENE_UNIFORMS_STRIDE: u64 = 1024;
 
 const _: () = assert!(std::mem::size_of::<Scene3dUniforms>() as u64 <= SCENE_UNIFORMS_STRIDE);
 const _: () = assert!(SCENE_UNIFORMS_STRIDE.is_multiple_of(256));
