@@ -165,7 +165,7 @@ enum Reach {
     Exact,
     /// Anywhere inside this rect (the whole surface for `None`): under an
     /// image filter, whose output spreads past its input, or a perspective
-    /// transform this walk does not bound.
+    /// transform this walk does not bound, or a mesh surface.
     Within(Option<Rect<f64>>),
 }
 
@@ -277,6 +277,12 @@ impl Frame {
                     )),
                     None => clip,
                 });
+            }
+
+            // A mesh surface's subtree shows anywhere on its mesh: the scene's viewport, which
+            // `clip_bounds` just cut the clip to (ADR-0438).
+            if matches!(layer, Layer::MeshSurface(_)) {
+                ctx.reach = Reach::Within(ctx.clip);
             }
 
             if let Some(stamp) = tree.stamp(id) {
@@ -604,16 +610,19 @@ fn is_effect(layer: &Layer) -> bool {
             | Layer::ImageFilter(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
+            | Layer::MeshSurface(_)
     )
 }
 
-/// The local rect a clip layer confines its subtree to, if it clips.
+/// The local rect a clip layer confines its subtree to, if it clips, or the viewport a mesh
+/// surface's subtree shows in.
 fn clip_bounds(layer: &Layer) -> Option<Rect<f64>> {
     match layer {
         Layer::ClipRect(clip) if clip.is_clipping() => Some(clip.bounds()),
         Layer::ClipRRect(clip) if clip.is_clipping() => Some(clip.bounds()),
         Layer::ClipPath(clip) if clip.is_clipping() => Some(clip.bounds()),
         Layer::ClipSuperellipse(clip) if clip.is_clipping() => Some(clip.bounds()),
+        Layer::MeshSurface(surface) => Some(surface.viewport()),
         _ => None,
     }
 }

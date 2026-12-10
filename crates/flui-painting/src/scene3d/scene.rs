@@ -20,6 +20,7 @@ use super::{
     light::PunctualLight3d,
     mesh::Mesh3d,
     radiance::RadianceSh9,
+    surface::LayerSurface,
 };
 
 static SPATIAL_ID_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
@@ -92,19 +93,25 @@ impl PartialEq for SurfacePicture {
 }
 
 /// 2D visual content carried by a [`PbrMaterial`] texture slot or a [`Card3d`]:
-/// either a pre-decoded [`Image`] or a live [`DisplayList`] with a clear color.
+/// a pre-decoded [`Image`], a captured [`DisplayList`] with a clear color, or a
+/// layer subtree of the scene's view.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SurfaceContent {
     /// Decoded RGBA8, mipmapped, or `KTX2` GPU-compressed [`Image`].
     Image(Image),
-    /// Live 2D [`DisplayList`] rendered into an offscreen attachment before 3D sampling.
+    /// A captured 2D [`DisplayList`] rendered into an offscreen attachment before 3D sampling.
     Picture {
         /// Validated 2D command list (`surface_depth <= MAX_SURFACE_DEPTH`).
         list: SurfacePicture,
         /// Clear color applied before replaying `list`.
         background: Color,
     },
+    /// The layer subtree a `MeshSurfaceLayer` with the same id holds, recorded into an
+    /// offscreen attachment in the frame that draws the scene (ADR-0438). A [`Card3d`] draws
+    /// nothing for it: live content on a card tilts through a perspective transform
+    /// (ADR-0436 §1).
+    Layer(LayerSurface),
 }
 
 impl SurfaceContent {
@@ -266,6 +273,7 @@ impl PbrMaterial {
             Some(SurfaceContent::Picture { list, .. }) => {
                 self.surface_size.0 > 0 && self.surface_size.1 > 0 && list.non_finite().is_empty()
             }
+            Some(SurfaceContent::Layer(surface)) => surface.is_finite(),
             _ => true,
         };
         surface_ok
@@ -473,6 +481,18 @@ impl Scene3d {
         self.instances.push(instance);
     }
 
+    /// The instance at `instance` shows `surface` as its base colour texture, in place of the
+    /// texture its material had; its material's other factors stay. An index past the
+    /// instances changes nothing but the scene's identity.
+    #[must_use]
+    pub fn with_layer_surface(mut self, instance: usize, surface: LayerSurface) -> Self {
+        if let Some(target) = self.instances.get_mut(instance) {
+            target.material.base_color_texture = Some(SurfaceContent::Layer(surface));
+        }
+        self.id = mint_spatial_id();
+        self
+    }
+
     /// Replaces the directional lights list (`max 4` evaluated in shader).
     #[must_use]
     pub fn with_lights(mut self, lights: Vec<DirectionalLight3d>) -> Self {
@@ -662,17 +682,18 @@ impl Scene3d {
                     let wnz = (it.m[2] * nx + it.m[6] * ny + it.m[10] * nz) * winding_sign;
                     let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
 
-                    let surface_2d_point = matches!(
-                        &inst.material.base_color_texture,
-                        Some(SurfaceContent::Picture { .. })
-                    )
-                    .then(|| {
-                        let (w, h) = inst.material.surface_size;
-                        Point::new(
-                            f64::from(local_hit.uv[0].clamp(0.0, 1.0)) * f64::from(w.max(1)),
-                            f64::from(local_hit.uv[1].clamp(0.0, 1.0)) * f64::from(h.max(1)),
-                        )
-                    });
+                    let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));
+                    let v = f64::from(local_hit.uv[1].clamp(0.0, 1.0));
+                    let surface_2d_point = match &inst.material.base_color_texture {
+                        Some(SurfaceContent::Picture { .. }) => {
+                            let (w, h) = inst.material.surface_size;
+                            Some(Point::new(u * f64::from(w.max(1)), v * f64::from(h.max(1))))
+                        }
+                        Some(SurfaceContent::Layer(surface)) => {
+                            Some(Point::new(u * surface.size.width, v * surface.size.height))
+                        }
+                        _ => None,
+                    };
 
                     closest = Some(SceneHit {
                         distance: world_dist,
@@ -818,6 +839,7 @@ impl Card3d {
         let content_ok = match &self.content {
             SurfaceContent::Picture { list, .. } => list.non_finite().is_empty(),
             SurfaceContent::Image(_) => true,
+            SurfaceContent::Layer(surface) => surface.is_finite(),
         };
         content_ok
             && self.width.is_finite()
@@ -967,7 +989,7 @@ impl CardScene3d {
                 SurfaceContent::Picture { list, .. } => {
                     Some(list.surface_depth().saturating_add(1))
                 }
-                SurfaceContent::Image(_) => None,
+                SurfaceContent::Image(_) | SurfaceContent::Layer(_) => None,
             })
             .max()
             .unwrap_or(0)

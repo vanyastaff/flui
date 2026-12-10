@@ -489,7 +489,7 @@ impl Walk<'_> {
     }
 
     /// The scope inside the effect `layer` at `at`, opened over `scope`; `None` when nothing
-    /// under it draws.
+    /// under it draws or it draws on a mesh, not in this space.
     fn enter(&mut self, layer: &Layer, at: EntryAddress, scope: &Scope) -> Option<Scope> {
         if self.device_scale == Some(at) {
             // The frame's scale to device pixels, left out (`painted_texts`).
@@ -552,6 +552,9 @@ impl Walk<'_> {
                     scope,
                 );
             }
+            // The subtree is drawn on a mesh of a scene, not in this space: what it paints has
+            // no backdrop here to read (ADR-0438).
+            Layer::MeshSurface(_) => return None,
             Layer::Follower(_) => {
                 let transform = self.version.follower_transform(at)?;
                 inner.transform = scope.transform * transform;

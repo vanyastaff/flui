@@ -297,7 +297,7 @@ impl GpuReplay {
         for (idx, inst) in instances.iter().enumerate() {
             let (base_view, is_live_premul) = match &inst.material.base_color_texture {
                 Some(SurfaceContent::Image(img)) => (load_material_image(resources, img), false),
-                Some(SurfaceContent::Picture { .. }) => (
+                Some(SurfaceContent::Picture { .. } | SurfaceContent::Layer(_)) => (
                     instance_surfaces
                         .get(idx)
                         .and_then(|&slot| slot)

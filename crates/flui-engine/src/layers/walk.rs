@@ -328,6 +328,11 @@ pub(crate) fn record_scene(
                         }
                     }
                 }
+                Layer::MeshSurface(layer) => {
+                    if !self.backend.painter_mut().begin_mesh_surface(layer) {
+                        return Step::SkipSubtree;
+                    }
+                }
                 _ => layer.render(self.backend),
             }
             Step::Descend
@@ -354,6 +359,7 @@ pub(crate) fn record_scene(
                     }
                 }
                 Layer::BackdropFilter(_) => {}
+                Layer::MeshSurface(_) => self.backend.painter_mut().end_mesh_surface(),
                 _ => layer.cleanup(self.backend),
             }
         }
@@ -441,9 +447,19 @@ pub(crate) fn record_scene(
             }
         }
     }
+    /// Ends the walk's mesh surfaces on every exit: one a panic left open gives the frame's
+    /// recording back, and a surface no scene took goes (ADR-0438).
+    struct MeshSurfaceScope<'a, 'b>(&'a mut crate::layers::dispatcher::LayerDispatcher<'b>);
+    impl Drop for MeshSurfaceScope<'_, '_> {
+        fn drop(&mut self) {
+            self.0.painter_mut().end_mesh_surfaces();
+        }
+    }
     backend.painter_mut().evict_retired_scene_nodes(scene);
+    backend.painter_mut().end_mesh_surfaces();
+    let surfaces = MeshSurfaceScope(backend);
     let mut recorder = Recorder {
-        backend,
+        backend: &mut *surfaces.0,
         error: None,
         followers: Vec::new(),
         counters: crate::frame::protocol::RasterCounters::default(),

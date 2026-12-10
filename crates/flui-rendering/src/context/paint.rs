@@ -212,6 +212,16 @@ pub enum FragmentScope {
     /// here. The layer's `size` is this node's laid-out size (node-local),
     /// published the same way [`Leader::size`](FragmentScope::Leader) is.
     Follower(FollowerLayer),
+    /// Mesh surface (`RenderScene3dView`): everything inside is drawn on a mesh of the
+    /// node's scene instead of at its place in the boundary (ADR-0438).
+    MeshSurface {
+        /// The surface a material of the scene names.
+        id: flui_painting::scene3d::MeshSurfaceId,
+        /// Where the surface's subtree is laid out, in node-local coordinates.
+        bounds: Rect<f64>,
+        /// The box the scene is drawn over, in node-local coordinates.
+        viewport: Rect<f64>,
+    },
 }
 
 /// An immutable recorded paint fragment — the output of one render
@@ -765,6 +775,25 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     pub fn with_follower(&mut self, follower: FollowerLayer, f: impl FnOnce(&mut Self)) {
         self.rec
             .push_scope(FragmentScope::Follower(follower.with_size(self.size)));
+        f(self);
+        self.rec.pop_scope();
+    }
+
+    /// Records everything painted inside `f` as the surface `id` of a mesh in this node's
+    /// scene, laid out over `surface` from the node's origin, instead of at its place in the
+    /// boundary (`RenderScene3dView`, ADR-0438). The scene drawn over this node's box after the
+    /// scope samples it through a material that names `id`.
+    pub fn with_mesh_surface(
+        &mut self,
+        id: flui_painting::scene3d::MeshSurfaceId,
+        surface: Size<f64>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        self.rec.push_scope(FragmentScope::MeshSurface {
+            id,
+            bounds: Rect::from_origin_size(Point::ZERO, surface),
+            viewport: Rect::from_origin_size(Point::ZERO, self.size),
+        });
         f(self);
         self.rec.pop_scope();
     }

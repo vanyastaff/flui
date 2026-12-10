@@ -185,7 +185,8 @@ impl<'a> IntoIterator for &'a DrawList {
 /// parent's after it. An explicit stack of open contents, so a deep chain of
 /// boundaries cannot overflow the test thread's stack. A follower is placed
 /// as the engine places it ([`SceneVersion::follower_transform`]), and one
-/// its leader does not place is skipped with everything under it.
+/// its leader does not place is skipped with everything under it, as is a mesh
+/// surface's subtree, which is drawn on a mesh.
 ///
 /// [`SceneVersion::follower_transform`]: flui_layer::SceneVersion::follower_transform
 pub fn scene_commands(
@@ -197,7 +198,8 @@ pub fn scene_commands(
     use flui_layer::{BoundaryContent, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId};
 
     /// A content the walk is inside, and the space each of its entries so
-    /// far paints its children in: `None` under a follower nothing places.
+    /// far paints its children in: `None` under a follower nothing places or a
+    /// mesh surface.
     struct Open<'a> {
         node: SceneNodeId,
         content: &'a BoundaryContent,
@@ -244,6 +246,8 @@ pub fn scene_commands(
                         node: top.node,
                         entry: index,
                     }),
+                    // Drawn on a mesh of a scene, at no place of the window (ADR-0438).
+                    Layer::MeshSurface(_) => None,
                     layer => {
                         let offset = layer.local_translation();
                         Some(Matrix4::translation(offset.dx, offset.dy, 0.0))

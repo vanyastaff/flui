@@ -11,7 +11,7 @@ Citations below name symbols, not line numbers.
 
 | Layer | FLUI | Notes |
 |---|---|---|
-| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 15 variants; no `Box<dyn Layer>` (decision 1). |
+| `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 16 variants; no `Box<dyn Layer>` (decision 1). |
 | `PictureLayer` | [`src/layer/picture.rs`](src/layer/picture.rs) | `Arc<DisplayList>`; the leaf of hand-authored `LayerTree` scenes (`SceneBuilder`, `Scene::new`, hot-reload scene plugins, and `testing` oracles; production paint writes `Chunk`s into `BoundaryContent`). |
 | `Effect` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
 | `OffsetLayer` (and the `offset` field on `ImageFilterLayer`, `TransformLayer`, `OpacityLayer`) | `offset.rs`, and an `offset` field on `image_filter.rs`, `opacity.rs`, `leader.rs` | Translation is a per-variant field; the shared query is `Layer::local_translation` (decision 3). |
@@ -19,6 +19,7 @@ Citations below name symbols, not line numbers.
 | `ColorFilterLayer`, `ImageFilterLayer`, `ShaderMaskLayer`, `BackdropFilterLayer` | `color_filter.rs`, `image_filter.rs`, `shader_mask.rs`, `backdrop_filter.rs` | |
 | `LayerLink`, `LeaderLayer`, `FollowerLayer`, `LeaderClip` | [`src/link.rs`](src/link.rs) `LayerLink`; `SceneVersion::follower_transform` resolves a follower (`src/scene/geometry.rs`), and `resolve_follower_transform` over a hand-built tree (`src/tree/follower.rs`, feature `testing`) is its oracle; `leader.rs`; `follower.rs` | The leader index lives on the tree, not on the link (decision 2); the anchor math lives on the follower layer (decision 4). |
 | `AnnotatedRegionLayer` | `annotated_region.rs` | Carries an `AnnotationValue`; written by `RenderAnnotatedRegion`, read by `SceneVersion::find_annotation`, whose oracle over a hand-built tree is `LayerTree::find_annotations` (`src/tree/annotations.rs`, feature `testing`); see [Producers](#producers). |
+| `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId`, which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
 | Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
@@ -337,17 +338,18 @@ that drew beside the chunks that draw, and options no row honoured: the readout 
 ## Producers
 
 Three variants have no production producer today: `Picture`, `ColorFilter` and `ImageFilter`.
-The other twelve are written into the retained scene as effect entries of a boundary's content
+The other thirteen are written into the retained scene as effect entries of a boundary's content
 (`ContentBuilder::push_effect`), by `flui-rendering`'s paint composer
 (`crates/flui-rendering/src/pipeline/owner/paint/composer.rs`, `push_layer`) and, for the performance
 overlay, by `flui-runtime`:
 
 - `scope_layer` and `clip_layer` turn a recorded `FragmentScope` or `PaintClip` into `Opacity`,
   `ClipRect`, `ClipRRect`, `ClipSuperellipse`, `ClipPath`, `ShaderMask`, `BackdropFilter`,
-  `AnnotatedRegion`, `Leader` and `Follower`. `ClipSuperellipse` comes from
+  `AnnotatedRegion`, `Leader`, `Follower` and `MeshSurface`. `ClipSuperellipse` comes from
   `PaintClip::RSuperellipse`, which `RenderClipRSuperellipse` (`flui-objects`, behind the
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
-  which `RenderAnnotatedRegion` calls;
+  which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,
+  which `RenderScene3dView` (`flui-objects`) calls around its surface child;
 - `FragmentComposer` writes `Offset` (the root at a device pixel ratio of 1) and `Transform` (the
   root's device-pixel-ratio scale, and a node's own paint transform in `own_effect_layers`). A
   sealed recording is a chunk, not a `Picture` (`seal_picture`), and a repaint-boundary child is a

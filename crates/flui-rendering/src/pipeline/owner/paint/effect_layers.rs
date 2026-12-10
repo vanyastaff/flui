@@ -4,8 +4,8 @@
 use flui_foundation::geometry::Offset;
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, Effect, EntryIndex, LeaderLayer, OpacityLayer, ShaderMaskLayer,
-    TransformLayer,
+    ClipSuperellipseLayer, Effect, EntryIndex, LeaderLayer, MeshSurfaceLayer, OpacityLayer,
+    ShaderMaskLayer, TransformLayer,
 };
 use smallvec::SmallVec;
 
@@ -173,6 +173,15 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         // `SceneVersion::follower_transform`. `target_offset` is
         // recorded as-authored (not origin-shifted), like `size`.
         FragmentScope::Follower(follower) => Effect::from(follower),
+        FragmentScope::MeshSurface {
+            id,
+            bounds,
+            viewport,
+        } => Effect::from(MeshSurfaceLayer::new(
+            id,
+            bounds.translate_offset(origin),
+            viewport.translate_offset(origin),
+        )),
     }
 }
 

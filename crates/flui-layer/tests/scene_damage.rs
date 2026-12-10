@@ -3011,3 +3011,54 @@ pub(crate) fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
         "the placement it comes to: {damage:?}"
     );
 }
+
+/// A repaint inside a mesh surface damages the whole viewport the scene showing it is drawn
+/// over, and nothing outside it: the subtree can show anywhere on the mesh, and is not drawn at
+/// its place in the boundary's space (ADR-0438). The child here is laid out across the
+/// viewport's right edge and repaints a corner square inside it.
+pub(crate) fn a_repaint_inside_a_mesh_surface_damages_its_viewport() {
+    let viewport = Rect::from_xywh(100.0, 100.0, 200.0, 150.0);
+    let bounds = Rect::from_xywh(100.0, 100.0, 400.0, 80.0);
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let child = writer.mint_node();
+    let version = writer.next_content_version().expect("a version");
+    let mut leaf = BoundaryContent::builder();
+    leaf.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+    writer.push(publish(child, leaf.finish()));
+    let mut top = BoundaryContent::builder();
+    top.push_effect(
+        Effect::from(flui_layer::MeshSurfaceLayer::new(
+            flui_painting::scene3d::MeshSurfaceId::mint(),
+            bounds,
+            viewport,
+        )),
+        RenderId::new(1),
+        0,
+    );
+    top.slot(child);
+    top.pop_effect();
+    writer.push(publish(root, top.finish()));
+    writer.push(place(child, 100.0, 100.0));
+    owner.apply(SURFACE).expect("a child under a mesh surface");
+
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let mut leaf = BoundaryContent::builder();
+    leaf.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+    writer.push(publish(child, leaf.finish()));
+    owner.apply(SURFACE).expect("the child repaints");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(100.0, 100.0, 300.0, 250.0)),
+        "the whole viewport: {damage:?}"
+    );
+    assert!(
+        damage.iter().all(|rect| rect.left() >= 99
+            && rect.top() >= 99
+            && rect.right() <= 301
+            && rect.bottom() <= 251),
+        "nothing outside the viewport: {damage:?}"
+    );
+}

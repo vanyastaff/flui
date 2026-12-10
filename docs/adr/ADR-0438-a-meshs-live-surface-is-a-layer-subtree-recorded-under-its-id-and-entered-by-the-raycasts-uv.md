@@ -1,0 +1,212 @@
+# ADR-0438: A mesh's live surface is a layer subtree recorded under its id, and a hit enters it at the raycast's UV
+
+- **Status:** Accepted (owner-approved roadmap step P2.2, 2026-12-10)
+- **Date:** 2026-12-10
+- **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
+  §3 (the decision this builds: a mesh's surface is a child subtree of the scene view),
+  [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
+  (a scene's live surfaces are written before its recording samples them),
+  [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
+  (the frame graph), [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
+  (the retained scene a layer belongs to), [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
+  (the other subtree the engine records apart from the frame), [ADR-0313](ADR-0313-a-generational-slot-never-mints-an-id-twice.md)
+  (an identity is minted), [ADR-0325](ADR-0325-a-context-is-bound-as-ctx-and-a-description-builder-has-no-with.md)
+  (bare builder names)
+- **Sources:** Godot 4 `SubViewport` as a mesh texture with input forwarded by UV (the "GUI in 3D"
+  demo, `Area3D` ray to UV to `push_input`),
+  <https://docs.godotengine.org/en/stable/classes/class_subviewport.html>; RealityKit
+  `ViewAttachmentComponent` (a SwiftUI view rendered onto an entity and hit through it),
+  <https://developer.apple.com/documentation/realitykit/viewattachmentcomponent>; three.js GPU picking,
+  <https://threejs.org/manual/#en/picking>
+
+## Context and problem statement
+
+ADR-0436 §3 decided that a mesh material's live surface is a child subtree of the scene view,
+rendered into the material's offscreen before the scene samples it, and that a hit on the mesh
+enters the child at the hit's `uv` times the surface's logical size. It left the seam open. The
+retained scene (ADR-0304) holds a frame's paint as layers and chunks; the engine draws a `Scene3d`
+from a `DrawOp::Spatial` inside a chunk and rasterises each `SurfaceContent::Picture` of its
+materials into a pooled texture before the scene's pass (ADR-0432). Which value carries the child
+from `flui-rendering`'s paint to the scene's material in `flui-engine`, how does the material name
+it, how does damage reach the scene when only the child repaints, and how does the hit walk enter
+the child?
+
+Targets, each held by a test named under Confirmation:
+
+| Target | Bar |
+|--------|-----|
+| A tap on a button drawn on a cube's face reaches the button | the button fires once and the scene's `on_pick` does not; a tap elsewhere on the cube picks it and leaves the button alone; a tap on the background reaches neither |
+| A hit enters the child where the mesh shows it | the child's local position is within 1e-6 logical px of `uv * size` from `Scene3d::raycast` |
+| The child is laid out and painted as a real child | its size is the binding's size; its paint is under one `MeshSurface` layer and no draw of the window |
+| The surface shows on the mesh and follows the child | a pixel of each half of a two-colour child shows its colour on the face; a repaint of one half updates that pixel in a partial frame |
+| Damage of a repaint inside the surface | exactly the scene view's box, and nothing more than 1 px outside it |
+| Frame path cost | a frame that records the surface again compiles no pipeline |
+
+## Decision drivers
+
+- **The child stays live.** Its composited layers, its repaint boundaries, its retained chunks and
+  its gestures are those of any other subtree; a capture loses them (ADR-0436 option 2).
+- **One owner per mapping.** The raycast that picks a mesh is the one that maps a pointer into its
+  surface, and the scene the view paints is the scene it raycasts.
+- **Damage follows what is shown.** A repaint under the surface changes pixels anywhere the mesh
+  shows them, which is anywhere in the view's box, and nowhere else.
+- **The frame path is synchronous** and compiles no pipeline (ADR-0420); a pick answers in the hit
+  walk of the event that asked.
+- **No order of events loses work.** A surface left open by a panic, a surface no scene takes and
+  a scene whose surface was not recorded each end in a defined state.
+
+## Considered options
+
+1. **A layer whose subtree the engine records apart under a minted id** (`MeshSurfaceLayer`), and
+   a material that names that id (`SurfaceContent::Layer`): the layer route.
+2. **Flatten the child into a `DisplayList` at paint** and hand it to the material as a
+   `SurfaceContent::Picture`, as an application captures one by hand today.
+3. **A render target per surface held across frames by a platform texture registry**, written by a
+   second presentation of the child (Godot's `SubViewport`).
+4. **GPU picking** for the hit: render instance ids and UVs to a target and read it back.
+
+### Option 1, the layer route
+
+- Good, because the child's subtree is an ordinary retained subtree: its boundaries keep their
+  chunks, a repaint inside it is a scene patch, and the engine walks it with the walk it already
+  has, diverted into an isolated recording.
+- Good, because damage is decided in one place: the layer's reach and damage are its viewport, the
+  view's box, which is exactly where the mesh can show the change.
+- Bad, because the surface must be recorded before the scene that samples it in the same walk:
+  the paint order inside the view is fixed (child, then scene), and a scene that names an id no
+  walk recorded draws its base colour alone.
+
+### Option 2, flatten to a picture
+
+- Good, because the engine already draws `SurfaceContent::Picture`.
+- Bad, because flattening loses what option 1 keeps: a composited layer under the child (a
+  backdrop filter, a nested scene, a perspective card) has no display-list form, a repaint
+  boundary inside the child repaints the whole capture, and the capture is rebuilt each frame the
+  child changes, in the paint pass, on the UI thread.
+
+### Option 3, a persistent render target per surface
+
+- Good, because a surface that does not change is not rasterised again.
+- Bad, because it is a second presentation with its own frame cadence, owner and damage beside
+  the window's one frame transaction
+  ([ADR-0083](ADR-0083-one-frame-transaction-in-flui-runtime.md)); and the texture outlives the
+  frame that made it, so a resize, a lost device and a dropped view each need a release path.
+
+### Option 4, GPU picking
+
+- Bad, because the answer arrives a frame or more after the event and needs a device, as ADR-0436
+  option 4 found; the CPU raycast already yields the UV.
+
+## Decision
+
+Chosen option 1 for drawing, with the CPU raycast for the hit.
+
+### 1. The seam: a minted id, a layer and a material binding
+
+```rust
+// flui-painting
+pub struct MeshSurfaceId(NonZeroU64);            // minted from an AtomicIdMint (ADR-0313)
+#[non_exhaustive]
+pub struct LayerSurface { pub id: MeshSurfaceId, pub size: Size }
+pub enum SurfaceContent { Picture { .. }, Image(..), Layer(LayerSurface) }
+impl Scene3d {
+    pub fn with_layer_surface(self, instance: usize, surface: LayerSurface) -> Self;
+}
+
+// flui-layer
+pub struct MeshSurfaceLayer { /* id, bounds, viewport */ }
+pub enum Layer { /* … */ MeshSurface(MeshSurfaceLayer) }
+
+// flui-rendering
+impl PaintContext<'_, A> {
+    pub fn with_mesh_surface(&mut self, id: MeshSurfaceId, surface: Size<f64>, f: impl FnOnce(&mut Self));
+}
+```
+
+`bounds` is the surface's rect in the layer's space (its logical size at the node's origin), and
+`viewport` the painting node's box: where the mesh can show the surface. `LayerSurface` carries no
+background: the offscreen starts transparent and the child paints its own.
+
+### 2. Paint, reach and damage
+
+`with_mesh_surface` records a `FragmentScope::MeshSurface` that the paint composer writes as a
+`MeshSurfaceLayer` effect around what `f` paints. Its reach is pinned (`ScopeReach::Pinned`), and
+the scene geometry links it as a clip to the viewport and an extent of the viewport, so a change
+anywhere under it damages exactly the viewport, whatever the child's own bounds. An annotation
+lookup does not descend into it (`Layer::clip_admits`), the testing `DrawList` places nothing under
+it, and the backdrop audit stops at it: what is under the layer is not drawn in the window.
+
+### 3. The engine records the subtree apart and the scene takes it by id
+
+Entering a `MeshSurface` layer, the record walk opens an isolated recording sized to the bounds
+at the device scale of the current transform, rounded and capped at 4096 texels a side, under a
+base transform that maps the bounds onto it (`painter/mesh_surface.rs`). The chunk recording cache
+is bypassed inside it, so no chunk recorded for the window is replayed into the surface or the
+reverse. Leaving the layer closes the recording and keeps it, keyed by id, for the frame. A
+`DrawOp::Spatial` whose scene binds `SurfaceContent::Layer(surface)` takes the recording of that
+id into its live surfaces, once per id, which replay rasterises before the scene's pass as it does
+a picture surface (ADR-0432), into a pool texture as a picture's offscreen is until a scene's
+surfaces lower onto the frame graph (the ADR-0429 entry in `docs/gaps.md`). A refused surface (no
+texel, a non-finite transform, more than eight surfaces nested) skips its subtree, and a scene
+that names an id no walk recorded binds the material's fallback texture. A guard in `record_scene` ends every surface still open when the walk
+leaves, a panic included, and drops recordings no scene took; the same call runs when a walk
+starts.
+
+### 4. `RenderScene3dView` holds the child and the hit enters it
+
+`RenderScene3dView` takes one optional child (`Single` arity) and a `SurfaceBinding { instance,
+size }`. It mints its `MeshSurfaceId` at construction and keeps the painted scene, its scene with
+`with_layer_surface(instance, LayerSurface::new(id, size))`, so the scene it paints and the scene
+it raycasts are one value. Layout lays the child out tight at `size`. Paint is
+`ctx.with_mesh_surface(id, size, paint_child)` and then `draw_scene3d(box, painted)`. A hit raycasts
+the painted scene; on the bound instance it enters the child through
+`hit_test_child_at_offset(0, position - surface_2d_point)`, a translation entry whose inverse maps
+the pointer to `uv * size` in the child, and then reports the view hit, so a gesture recognizer in
+the child competes in the arena with the view's own `on_pick` and wins as the deeper detector.
+The widget's pick raycasts the scene with the same binding, so a `SceneHit` that `on_pick` reports
+on the bound instance carries its `surface_2d_point` in the child's logical pixels.
+
+```rust
+Scene3dView::new(scene)
+    .surface(0, Size::new(200.0, 200.0), child)
+    .on_pick(|ctx, hit| { /* a hit the child did not take */ })
+```
+
+### Consequences
+
+- Good, because a button, a scroll view or a nested `Transform3d` on a mesh is the same widget it
+  is flat: its retained chunks, layers and recognizers are unchanged.
+- Good, because a repaint inside the surface is a partial frame bounded by the view's box.
+- Bad, because a drag keeps the mapping of the point it pressed at: the hit test's translation
+  entry is fixed at the down event, so a drag across a curved or turned face moves the child's
+  pointer by the window's delta, not by the surface's. A pointer move is not raycast again.
+- Bad, because the child's paint transform, `RenderGeometry::to_window` and semantics bounds are
+  its flat layout at the view's origin, not where the mesh shows it: the surface is not projected
+  for assistive technology, and an input method's caret rectangle under it is wrong.
+- Bad, because one view binds one surface, to one instance, and the surface's resolution is the
+  device scale of the view, with no mip chain: a surface far smaller on screen than its size
+  aliases.
+- Neutral, because a `Card3d` whose content is `SurfaceContent::Layer` draws nothing: a card scene
+  has no view to hold the child, and live content on a card is `Transform3d` (ADR-0436 §1).
+- `docs/gaps.md` ("ADR-0438, what a mesh surface does not carry yet") lists what is left.
+
+### Confirmation
+
+- `flui-widgets`: `scene3d_view::a_tap_on_a_button_drawn_on_a_mesh_reaches_the_button` (a 200 x 200
+  child on a turned cube: a tap where the scene's own raycast shows the button's centre fires it
+  once, the button's tap-down sees the pointer at that surface point less the button's offset, and
+  the pick does not fire; a tap at the child's (150, 150) picks, reports that surface point and
+  leaves the button; a tap on the corner reaches neither). It fails with the child's hit entry
+  removed.
+- `flui-objects`: `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface` (the
+  child's size is the binding's, one `MeshSurface` layer and no `DrawOp::Rect` in the window, the
+  child's hit transform localizes the pointer within 1e-6 of `uv * size`, the corner hits nothing).
+- `flui-layer`: `a_repaint_inside_a_mesh_surface_damages_its_viewport` (a child whose bounds pass
+  the viewport damages the whole viewport and nothing more than 1 px outside it); it fails with the
+  geometry's mesh-surface links removed.
+- `flui-engine`: `a_mesh_shows_its_layer_surface_and_follows_a_repaint_of_the_child` (GPU readback:
+  each half of a red and green child shows on an orthographic quad, and a repaint of the left half
+  to blue is a retained partial frame that updates it, compiles no pipeline and leaves a sentinel
+  outside the view); it fails when the scene does not take the recorded surface.
+- `flui-gallery`: the `scene3d-view` page's "A counter drawn on the cube's faces" story, under
+  `every_page_opens_at_its_route_and_settles`.

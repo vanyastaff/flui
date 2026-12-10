@@ -1,8 +1,9 @@
-use flui::geometry::Matrix4;
+use flui::geometry::{Matrix4, Size};
 use flui::painting::scene3d::{
     Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d, Scene3d,
 };
 use flui::prelude::*;
+use flui::widgets::{Center, ColoredBox, GestureDetector, Padding};
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
@@ -75,10 +76,49 @@ impl ViewState<Picking> for PickingState {
     }
 }
 
+/// A cube whose front faces show a live counter, a 160 × 160 child laid on the cube's material:
+/// a tap on the face's button counts, and the count repaints on the mesh in the frame that
+/// changes it.
+#[derive(Clone, StatefulView)]
+struct Surface;
+
+struct SurfaceState {
+    count: Signal<u32>,
+}
+
+impl StatefulView for Surface {
+    type State = SurfaceState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        SurfaceState {
+            count: ctx.signal(0),
+        }
+    }
+}
+
+impl ViewState<Surface> for SurfaceState {
+    fn build(&self, _view: &Surface, ctx: &dyn BuildContext) -> impl IntoView {
+        let count = self.count;
+        let face = ColoredBox::new(swatch::OTHER).child(
+            Center::new().child(
+                GestureDetector::new()
+                    .on_tap(move |ctx| count.update(ctx, |count| *count += 1))
+                    .child(ColoredBox::new(swatch::SUBJECT).child(
+                        Padding::all(12.0).child(Text::new(format!("Tapped {}", count.get(ctx)))),
+                    )),
+            ),
+        );
+        stage::ground(
+            220.0,
+            Scene3dView::new(scene()).surface(0, Size::new(160.0, 160.0), face),
+        )
+    }
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "scene3d-view",
     title: "Scene3dView",
-    summary: "Paints a lit 3D scene over its box and reports the mesh a tap lands on.",
+    summary: "Paints a lit 3D scene over its box, reports the mesh a tap lands on, and shows a live child on a mesh.",
     shows: SHOWS,
     stories: &[
         Story {
@@ -88,6 +128,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A tap names the mesh it picked",
             build: || Picking.boxed(),
+        },
+        Story {
+            name: "A counter drawn on the cube's faces",
+            build: || Surface.boxed(),
         },
     ],
 };

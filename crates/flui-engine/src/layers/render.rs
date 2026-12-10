@@ -87,10 +87,9 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Layer {
             Self::Leader(layer) => layer.render(renderer),
             Self::Follower(layer) => layer.render(renderer),
 
-            // Annotation layers (metadata only, no visual rendering)
-            Self::AnnotatedRegion(_) => {
-                // AnnotatedRegion is metadata-only, no visual rendering needed
-            } // Debug/Performance layers
+            // An annotation is metadata only, and the scene walk diverts a mesh surface's
+            // subtree itself (`FramePainter::begin_mesh_surface`): nothing to push here.
+            Self::AnnotatedRegion(_) | Self::MeshSurface(_) => {}
         }
     }
 
@@ -122,8 +121,8 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Layer {
             Self::Leader(layer) => layer.cleanup(renderer),
             Self::Follower(layer) => layer.cleanup(renderer),
 
-            // Annotation layers (metadata only, no cleanup needed)
-            Self::AnnotatedRegion(_) => {} // Debug/Performance layers
+            // Metadata and a diverted subtree: no cleanup needed
+            Self::AnnotatedRegion(_) | Self::MeshSurface(_) => {}
         }
     }
 }
