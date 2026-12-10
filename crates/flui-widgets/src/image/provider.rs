@@ -70,6 +70,10 @@ pub struct ImageServices {
     image_cache: Option<Arc<flui_assets::ImageCache>>,
     #[cfg(feature = "images")]
     asset_bundle: Option<flui_platform::assets::AssetBundle>,
+    /// The level the cache's loads wait at: the `Image` widget's, which it
+    /// raises once its image is painted (ADR-0431). `None` waits as visible.
+    #[cfg(feature = "images")]
+    priority: Option<flui_assets::SharedPriority>,
 }
 
 impl ImageServices {
@@ -145,7 +149,18 @@ impl ImageServices {
         if let Some(background) = &self.background {
             services = services.lanes(Arc::clone(background.executor()));
         }
+        if let Some(priority) = &self.priority {
+            services = services.priority(priority.clone());
+        }
         services
+    }
+
+    /// Wait for the cache's slots at the level `priority` holds.
+    #[cfg(feature = "images")]
+    #[must_use = "the builder returns the updated services"]
+    pub(crate) fn priority(mut self, priority: flui_assets::SharedPriority) -> Self {
+        self.priority = Some(priority);
+        self
     }
 
     /// `source` loaded through the image cache on these lanes, keeping at

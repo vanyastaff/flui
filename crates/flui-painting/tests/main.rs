@@ -188,6 +188,8 @@ mod hue_lerp;
 mod image_decode;
 #[path = "image_placement.rs"]
 mod image_placement;
+#[path = "ktx2_decode.rs"]
+mod ktx2_decode;
 #[path = "parley_metrics_oracle.rs"]
 mod parley_metrics_oracle;
 #[path = "parley_oracle.rs"]

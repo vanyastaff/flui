@@ -1336,11 +1336,14 @@ calls it, so an owner that predicts the box shares the one rule. A new image of 
 marks paint alone; a new source size marks layout. An owner that wants the constraints hands the
 object a `DisplayDemand` (ADR-0422 §1): layout writes the folded constraints into it and, when they
 changed, runs the owner's wake once, which schedules nothing of its own. Replacing the demand
-with another record marks layout, so the new one is written at the next layout.
+with another record marks layout, so the new one is written at the next layout. Paint records
+that it ran in the demand, pixels or none, and runs the wake at the first paint (ADR-0431 §2): a
+sliver paints only the children in its visible extent, so the owner reads `painted` as shown.
 `harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it`,
 `harness_image_slices_a_reduced_decode_at_its_scaled_centre`,
 `harness_image_box_size_is_the_box_its_layout_takes` and
-`harness_image_writes_its_folded_constraints_to_its_display_demand` pin them.
+`harness_image_writes_its_folded_constraints_to_its_display_demand` and
+`harness_image_marks_its_display_demand_painted_at_its_first_paint` pin them.
 
 ### Rounded clips hit the shape they paint
 

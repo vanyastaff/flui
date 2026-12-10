@@ -97,7 +97,8 @@ use flui_platform::http::{Http, HttpAuthority, HttpRequest};
 use tokio::sync::oneshot;
 
 use super::encoded::EncodedImage;
-use super::ordered_slots::{AdmissionOrder, OrderedSlots, Reservation, Slot, Start};
+use super::ordered_slots::{AdmissionOrder, OrderedSlots, Rank, Reservation, Slot, Start};
+use super::priority::{SharedPriority, Vote};
 use crate::error::{ImageLoadError, ImageLoadErrorKind};
 
 /// Decoded bytes a cache keeps by default.
@@ -316,6 +317,8 @@ type Lanes = Option<Arc<dyn Executor>>;
 #[derive(Clone, Default)]
 pub struct LoadServices {
     lanes: Lanes,
+    /// The level a load waits at for its slots; `None` waits as visible.
+    priority: Option<SharedPriority>,
 }
 
 impl LoadServices {
@@ -331,12 +334,22 @@ impl LoadServices {
         self.lanes = Some(lanes);
         self
     }
+
+    /// Wait for the load and decode slots at the level `priority` holds, and
+    /// move with it while waiting (ADR-0431). Without one a load waits as
+    /// [`LoadPriority::Visible`](super::LoadPriority::Visible).
+    #[must_use = "the builder returns the updated services"]
+    pub fn priority(mut self, priority: SharedPriority) -> Self {
+        self.priority = Some(priority);
+        self
+    }
 }
 
 impl std::fmt::Debug for LoadServices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoadServices")
             .field("lanes", &self.lanes.is_some())
+            .field("priority", &self.priority)
             .finish()
     }
 }
@@ -414,7 +427,10 @@ type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub(crate) struct LoadTicket {
     cancelled: AtomicBool,
     /// Where the load stands in admission order, for its decode slot.
-    order: AdmissionOrder,
+    pub(super) order: AdmissionOrder,
+    /// The level the load waits at in both slot queues: its subscribers'
+    /// visible votes.
+    pub(super) rank: Rank,
 }
 
 impl LoadTicket {
@@ -715,6 +731,13 @@ impl DecodedImages {
         load
     }
 
+    /// Moves `ticket`'s load, wherever it waits for a slot, to the level its
+    /// rank reads now.
+    pub(super) fn reprioritize(&self, ticket: &LoadTicket) {
+        self.loads.reprioritize(ticket.order, &ticket.rank);
+        self.decodes.reprioritize(ticket.order, &ticket.rank);
+    }
+
     /// Serves `source` from its entry when the entry covers `request`, joins
     /// the source's load in flight, or opens a new pending entry and builds
     /// the run that settles it: an upgrade of the entry when there is one.
@@ -796,6 +819,7 @@ impl DecodedImages {
                 source,
                 ticket,
                 id,
+                services.priority.as_ref(),
             ));
         }
         let (waiter, channels) = Waiter::new(id, request.clone(), false);
@@ -806,6 +830,7 @@ impl DecodedImages {
         let ticket = Arc::new(LoadTicket {
             cancelled: AtomicBool::new(false),
             order,
+            rank: Rank::default(),
         });
         let pressure_epoch = state.pressure_epoch;
         state.pending.insert(
@@ -827,7 +852,16 @@ impl DecodedImages {
             ticket: Arc::clone(&ticket),
             settled: false,
         };
-        let subscription = Subscription::new(channels, Arc::clone(self), source, ticket, id);
+        // Its vote is cast before its slot is reserved, so the reservation
+        // reads the level this request asks for.
+        let subscription = Subscription::new(
+            channels,
+            Arc::clone(self),
+            source,
+            Arc::clone(&ticket),
+            id,
+            services.priority.as_ref(),
+        );
         // Reserved under the lock that assigned `order`, so load slots follow
         // admission order however late each load first runs. A load with no
         // lanes is admitted only once polled, so it reserves no slot while
@@ -837,14 +871,14 @@ impl DecodedImages {
         // the nesting cannot invert.
         if let Some(lanes) = &services.lanes {
             let start = Self::start(completion, Arc::clone(lanes), services.clone(), upgrade);
-            let start = self.loads.reserve_start(order, start);
+            let start = self.loads.reserve_start(order, &ticket.rank, start);
             drop(state);
             return Admission::Started {
                 subscription,
                 start,
             };
         }
-        let load_slot = self.loads.reserve(order);
+        let load_slot = self.loads.reserve(order, &ticket.rank);
         drop(state);
         Admission::Lead {
             subscription,
@@ -1377,7 +1411,7 @@ impl DecodedImages {
         if ticket.is_cancelled() {
             return None;
         }
-        let slot = self.decodes.acquire(ticket.order).await;
+        let slot = self.decodes.acquire(ticket.order, &ticket.rank).await;
         let ticket = Arc::clone(ticket);
         let images = Arc::clone(self);
         let key = source.key.clone();
@@ -1641,6 +1675,10 @@ struct Subscription {
     ticket: Arc<LoadTicket>,
     /// This subscriber's waiter in the load's pending entry.
     waiter: WaiterId,
+    /// This subscriber's vote for the load's level, held for its drop: after
+    /// [`DecodedImages::unsubscribe`] has run, so a load it leaves for good
+    /// is cancelled before its rank falls.
+    _vote: Arc<Vote>,
 }
 
 /// A subscriber's ends of the channels its [`Waiter`] sends on.
@@ -1696,13 +1734,22 @@ impl Waiter {
 }
 
 impl Subscription {
+    /// The subscriber of `waiter`, voting for its load's level as `priority`
+    /// says, or as visible without one; a load already queued moves to the
+    /// level the vote leaves it at.
     fn new(
         channels: Channels,
         images: Arc<DecodedImages>,
         source: &ImageSource,
         ticket: Arc<LoadTicket>,
         waiter: WaiterId,
+        priority: Option<&SharedPriority>,
     ) -> Self {
+        let vote = match priority {
+            Some(priority) => priority.vote(&ticket, &images),
+            None => Vote::visible(&ticket, &images),
+        };
+        images.reprioritize(&ticket);
         Self {
             rx: channels.settle,
             claim: Some(channels.claim),
@@ -1710,6 +1757,7 @@ impl Subscription {
             source: source.clone(),
             ticket,
             waiter,
+            _vote: vote,
         }
     }
 
@@ -1950,6 +1998,7 @@ mod tests {
         let ticket = Arc::new(LoadTicket {
             cancelled: AtomicBool::new(false),
             order: 0,
+            rank: super::Rank::default(),
         });
         let id = WaiterId(NonZeroU64::MIN);
         let (waiter, mut channels) = Waiter::new(id, ImageRequest::full(), true);

@@ -47,6 +47,10 @@ webgl2 = ["wgpu/webgl"]
 # `testing::noop_surface_factory` asks for: surfaces without a GPU or a window.
 testing = ["wgpu/noop"]
 
+# CPU decode of BC7, ETC2 and ASTC 4x4 KTX2 blocks, for an adapter without the
+# matching block compression (flui-painting, ADR-0431).
+ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
+
 [dependencies]
 flui-painting = { workspace = true }
 flui-foundation = { workspace = true }

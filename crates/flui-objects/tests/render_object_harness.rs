@@ -16625,6 +16625,10 @@ fn family_image_paint() {
                 image_paint::harness_image_writes_its_folded_constraints_to_its_display_demand,
             ),
             (
+                "image_marks_its_display_demand_painted_at_its_first_paint",
+                image_paint::harness_image_marks_its_display_demand_painted_at_its_first_paint,
+            ),
+            (
                 "image_source_size_and_display_demand_mark_layout_only_on_a_change",
                 image_paint::harness_image_source_size_and_display_demand_mark_layout_only_on_a_change,
             ),

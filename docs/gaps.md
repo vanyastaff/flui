@@ -626,6 +626,21 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - `Image::memory`, `Image::file`, `Image::asset` and `Image::network` load through their UI runtime's `ImageCache` on the background lanes (ADR-0279, ADR-0387), and a custom provider's `DecodeJob` runs on them (ADR-0272). A host that does not provide `BackgroundCapability` gets the load or the job run on the UI thread instead, so the image still shows but its decode costs that frame. `flui-app` and the headless host provide the capability; an embedder's own host may not.
 - `Image::decode` bounds each block its decode asks for by `MAX_DECODED_IMAGE_BYTES`, except one inside `png` 0.18.1: `parse_iccp_raw` inflates a compressed colour profile (iCCP) with `fdeflate::decompress_to_vec_bounded`, whose `Vec::resize` grows the buffer by doubling, so a profile that inflates past half the limit can ask for one block over it. Reaching it needs an iCCP chunk of about 125 KiB, past the fuzz job's 4096-byte inputs. `png::Decoder::set_ignore_iccp_chunk` would skip the chunk, but `image`'s `PngDecoder` builds its `png::Decoder` inside `with_limits` and exposes no way to set it, so `Image::decode` cannot turn that path off. Read in the source, not reproduced.
+- `Image::decode` reads no embedded colour profile: a PNG's `iCCP` or `cICP` chunk and a JPEG's
+  ICC profile (`APP2`) are neither read nor applied, so a wide-gamut image shows its stored values
+  as sRGB. A decode would read them through `image::ImageDecoder::icc_profile`, keep them beside
+  the pixels and convert to the surface's colour space; nothing of that is built.
+- An `Image` moved from the viewport back into a list's cache extent keeps its load at
+  `LoadPriority::Visible` (ADR-0431 §2): its retained layer is not painted again, so nothing tells
+  the state it left, and its load is cancelled only when the row is disposed. No widget scenario
+  observes the decode order an application sees: `flui-assets`'
+  `visible_rows_decode_first_after_a_fling_over_ten_thousand_rows` pins the cache's order and the
+  harness row `image_marks_its_display_demand_painted_at_its_first_paint` the paint record, and
+  the headless `Tester` cannot hold its lanes to order decodes.
+- A `KTX 2.0` entry is charged its RGBA8 first level alone: the blocks and mip levels it keeps for
+  the upload count nowhere against `ImageCacheConfig::budget`, and a format with no CPU decode in
+  the build keeps a zero-filled RGBA8 copy. The fuzz target of `Image::decode` builds without
+  `ktx2-software-decode`, so `texture2ddecoder` decodes no fuzzed block.
 - The check is a host without the capability decoding a large image with the frame clock showing the cost.
 
 ### The Web host embeds only as the whole viewport or the page's own canvas
