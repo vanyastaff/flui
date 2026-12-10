@@ -644,6 +644,9 @@ impl PipelineOwner {
             id,
             &self.layout_poison,
             &self.layout_buffers,
+            // The lines this walk's layouts read across a relayout boundary,
+            // compared after a later walk below them (ADR-0433 §2).
+            &self.baseline_reads,
             crate::pipeline::TextLender::new(
                 text.cell(),
                 &self.text_measurers,
@@ -682,7 +685,6 @@ impl PipelineOwner {
         let pending_retain_bands = arena.take_pending_retain_bands();
         let layout_failures = arena.take_layout_failures();
         let layout_successes = arena.take_layout_successes();
-        let baseline_reads = arena.take_baseline_reads();
         let laid_out = arena.take_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
@@ -708,10 +710,6 @@ impl PipelineOwner {
         // on the element side.  The render side never disposes a child
         // itself, which is what avoids an ABA double-remove.
         self.pending_retain_bands.extend(pending_retain_bands);
-
-        // The lines this walk's layouts read across a relayout boundary,
-        // compared after a later walk below them (ADR-0433 §2).
-        self.baseline_reads.record(baseline_reads);
 
         // A node with a failure record that laid out in this walk recovered.
         let recovered = was_failing || !layout_successes.is_empty();
@@ -872,7 +870,7 @@ impl PipelineOwner {
         let mut asked = Some(root);
         // Each hop climbs one level, so the tree's depth bounds the climb.
         while let Some(id) = asked {
-            if self.baseline_reads.is_recorded(id) {
+            if self.baseline_reads.get_mut().is_recorded(id) {
                 let lease = self.render_tree.lease();
                 let line_now = |baseline| {
                     flui_foundation::panic::catch(|| {
@@ -880,7 +878,7 @@ impl PipelineOwner {
                     })
                     .unwrap_or(ReadLine::Refused)
                 };
-                if self.baseline_reads.take_if_moved(id, line_now) {
+                if self.baseline_reads.get_mut().take_if_moved(id, line_now) {
                     moved.push(id);
                 }
             }

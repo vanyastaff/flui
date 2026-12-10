@@ -62,7 +62,7 @@ const fn slot(baseline: TextBaseline) -> usize {
 
 const KINDS: [TextBaseline; 2] = [TextBaseline::Alphabetic, TextBaseline::Ideographic];
 
-/// One layout read of a box's baseline, as a walk collects it.
+/// One layout read of a box's baseline, as a walk records it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BaselineRead {
     /// The box the reader asked.
@@ -81,12 +81,12 @@ pub(super) struct BaselineReads {
 }
 
 impl BaselineReads {
-    /// Records the reads a walk collected across a boundary; a later such
-    /// read of the same box and kind replaces an earlier one.
-    pub(super) fn record(&mut self, reads: impl IntoIterator<Item = BaselineRead>) {
-        for read in reads {
-            self.seen.entry(read.asked).or_default()[slot(read.baseline)] = Some(read.line);
-        }
+    /// Records a read across a boundary when the walk makes it; a later such
+    /// read of the same box and kind replaces an earlier one. A box already
+    /// recorded keeps its entry, so a walk over a settled tree allocates
+    /// nothing here.
+    pub(super) fn record(&mut self, read: BaselineRead) {
+        self.seen.entry(read.asked).or_default()[slot(read.baseline)] = Some(read.line);
     }
 
     /// Whether a read is recorded for `asked`.
