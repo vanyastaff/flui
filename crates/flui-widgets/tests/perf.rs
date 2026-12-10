@@ -563,7 +563,8 @@ fn label_change_cost(buttons: usize, warm: bool) -> (FrameReport, Cost) {
 /// tolerance when `perf.yml`'s `perf-gates` counts them (`Baselines::hold_scaling`). A
 /// frame that clears a table the mount grew, or walks the tree to collect
 /// something only a few nodes report, fails the last while every counter of
-/// its work stays put.
+/// its work stays put. Each frame, the label's shaping included, allocates at
+/// most [`LABEL_CHANGE_ALLOCATIONS_PER_FRAME`] times on either tree.
 #[test]
 fn perf_scaling_a_label_change_costs_the_same_on_any_tree_size() {
     let [small_rows, large_rows] = SCALING_ROWS;
@@ -573,7 +574,20 @@ fn perf_scaling_a_label_change_costs_the_same_on_any_tree_size() {
         ("label_change_small", &small_work.counters(), &small),
         ("label_change_large", &large_work.counters(), &large),
     );
+    let budget = LABEL_CHANGE_ALLOCATIONS_PER_FRAME * SCALING_FRAMES as u64;
+    for (rows, cost) in [(small_rows, &small), (large_rows, &large)] {
+        let allocations = cost.heap().allocations;
+        assert!(
+            allocations <= budget,
+            "a label change over {rows} rows allocates {allocations} times in \
+             {SCALING_FRAMES} frames, over the budget of {budget}"
+        );
+    }
 }
+
+/// The allocations a frame that changes one label may make: its shaping, the
+/// shaped paragraph it paints, and the frame around them.
+const LABEL_CHANGE_ALLOCATIONS_PER_FRAME: u64 = 40;
 
 /// A label toggling between two strings the text context has kept: each
 /// change shares a kept layout instead of shaping (flui-painting's shape

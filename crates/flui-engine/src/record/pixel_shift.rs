@@ -21,12 +21,12 @@
 //! origin computes.
 //!
 //! A glyph on the device grid is placed in whole pixels and a subpixel bin
-//! from an offset that holds no whole pixel of the translation: the
-//! translation's fraction, `split_translation`, plus the linear part's image
-//! of the paragraph's position (`ShapedRun::placed_glyphs`). A replay shares
-//! those bits with a recording at the new origin, so its glyphs are the
-//! ones that recording places, at every magnitude the key admits, as long as
-//! the translation the paragraph is drawn under is the chunk's own. A
+//! from an offset that holds no whole pixel of the translation: the rest
+//! frame's fraction (`PixelFrame::fraction`, which the recording key holds)
+//! plus the scaled position of the paragraph (`ShapedRun::placed_glyphs`). A
+//! replay shares those bits with a recording at the new origin, so its glyphs
+//! are the ones that recording places, at every magnitude the key admits, as
+//! long as the translation the paragraph is drawn under is the chunk's own. A
 //! translation pushed inside the chunk is composed with the chunk's in `f64`
 //! at the device magnitude, so its fraction can round to other bits at
 //! another whole pixel, and a glyph at a rounding boundary can then land a

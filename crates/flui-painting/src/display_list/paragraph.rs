@@ -13,6 +13,7 @@ use std::fmt;
 use std::ops::Range;
 
 use flui_foundation::geometry::{Rect, Size};
+use smallvec::SmallVec;
 
 use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelBin, Synthesis};
 use crate::styling::Color;
@@ -187,18 +188,42 @@ impl fmt::Display for SpanDescription {
 /// Built from the one layout that measured the paragraph
 /// (`TextPainter::layout`), so its size, lines and glyphs are what was laid
 /// out: line breaks, `max_lines`, the ellipsis, per-span faces.
+///
+/// The tables a label needs (its lines, faces, runs, glyphs, variation
+/// coordinates and spans) live inline in the paragraph up to the capacities
+/// below, so a paragraph within them is one allocation besides its text: the
+/// `Arc` the display list holds it in. A larger table spills to the heap
+/// whole.
 #[derive(Clone)]
 pub struct ShapedParagraph {
     pub(crate) text: Box<str>,
     pub(crate) size: Size<f64>,
-    pub(crate) baselines: Box<[f32]>,
+    pub(crate) baselines: SmallVec<[f32; INLINE_LINES]>,
     pub(crate) ink: Option<Rect<f64>>,
-    pub(crate) faces: Box<[FontFace]>,
-    pub(crate) runs: Box<[RunData]>,
-    pub(crate) glyphs: Box<[ShapedGlyph]>,
-    pub(crate) coords: Box<[i16]>,
-    pub(crate) spans: Box<[SpanDescription]>,
+    pub(crate) faces: SmallVec<[FontFace; INLINE_FACES]>,
+    pub(crate) runs: SmallVec<[RunData; INLINE_RUNS]>,
+    pub(crate) glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
+    pub(crate) coords: SmallVec<[i16; INLINE_COORDS]>,
+    pub(crate) spans: SmallVec<[SpanDescription; INLINE_SPANS]>,
 }
+
+// Each capacity is sized so the inline table costs no more bytes than the
+// boxed slice and heap block it replaces for a short one-line label: a
+// `SmallVec` holds at least two words inline whatever its capacity, so the
+// lines and coordinates fill those words.
+
+/// Lines a paragraph keeps inline: four `f32` in the two words.
+pub(crate) const INLINE_LINES: usize = 4;
+/// Faces a paragraph keeps inline: one, unless a fallback face shaped a run.
+pub(crate) const INLINE_FACES: usize = 1;
+/// Runs a paragraph keeps inline: one line of one face, size and colour.
+pub(crate) const INLINE_RUNS: usize = 1;
+/// Glyphs a paragraph keeps inline: a short label, 12 bytes each.
+pub(crate) const INLINE_GLYPHS: usize = 8;
+/// Variation coordinates a paragraph keeps inline: eight `i16` in the two words.
+pub(crate) const INLINE_COORDS: usize = 8;
+/// Spans a paragraph keeps inline: a plain label is one.
+pub(crate) const INLINE_SPANS: usize = 1;
 
 impl ShapedParagraph {
     /// The text the paragraph was shaped from, an ellipsis included.

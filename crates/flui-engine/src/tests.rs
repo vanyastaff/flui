@@ -59,3 +59,5 @@ mod rsuperellipse_readback;
 mod scene3d_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;
+#[cfg(feature = "testing")]
+mod text_zoom_readback;

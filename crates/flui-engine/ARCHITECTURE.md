@@ -250,9 +250,10 @@ below 2^23; a non-dyadic fraction can round to other bits as the translation
 crosses a power of two, and that move records again. The splice adds the
 difference to every device position the recording holds (`record/pixel_shift.rs`, one
 exhaustive destructure per instance type and for tessellated vertices). Text
-on the device grid is placed from the translation's whole pixels and, apart,
-an offset of its fraction plus the linear part's image of the paragraph's
-position (`ShapedRun::placed_glyphs`), so a replay places the glyphs a fresh
+on the device grid is placed from the `PixelFrame`'s whole pixels and, apart,
+an offset of the rest frame's fraction plus the scaled position of the
+paragraph (`ShapedRun::placed_glyphs`), the bits the recording key holds, so a
+replay places the glyphs a fresh
 recording at the new origin does while the paragraph is drawn under the
 chunk's own translation; under a translation pushed inside the chunk, which
 is composed at the device magnitude, a glyph at a rounding boundary can land a
@@ -1079,8 +1080,24 @@ the "claimed text" bookkeeping and the trailing gap passes that drew text
 captured by a filter or advanced shape over everything, `seal_text_tail`,
 one render pass per text-bearing segment, and the sRGB→linear colour
 conversion glyphon applied to text on a gamma-space target
-(`glyph_colour_lands_as_recorded`). A rotated or anisotropic CTM reaches
-the glyphs: each quad carries the CTM's linear part over the raster scale.
+(`glyph_colour_lands_as_recorded`).
+
+Each run takes one of two routes
+([ADR-0430](../../docs/adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md),
+`record/batches/text/route.rs`). Under a `Ctm` whose grid is `Direct` (at rest,
+or moving only by translations it carries in whole pixels, ADR-0425 §3) with
+equal scales on both axes, a run of at most `MASK_MAX_DEVICE_SIZE` (64) device
+pixels per em is hinted masks on the grid, placed from the `PixelFrame`'s whole
+pixels and fraction. Every other run, a moving scale or rotation, a rotated,
+skewed or non-uniform transform, a projection or a larger size, is the glyphs'
+canonical MSDF slots at `MSDF_CANONICAL_SIZE`, each quad carrying the CTM's
+linear part over the canonical scale: a zoom or a spin asks the atlas for the
+same keys on every frame
+(`a_zoom_rasterizes_no_glyph_after_its_second_frame_and_rests_in_place`,
+`each_run_takes_the_route_its_transform_and_size_give_it`). A field glyph whose
+mapped quad, rounded out to device pixels, misses the scissor records no
+instance, as a grid glyph does not
+(`a_field_glyph_outside_the_scissor_records_no_instance`).
 The engine names no shaper and depends on none: no cosmic-text, Parley,
 fontique, skrifa, zeno or swash type or crate, and no text context, font collection
 or paragraph spec either (`the_engine_does_not_shape`). `etagere` stays
