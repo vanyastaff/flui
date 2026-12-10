@@ -1259,6 +1259,14 @@ impl FramePainter {
         self.resources.scene3d_mut().set_parallel_encoding(enabled);
     }
 
+    /// How many bind groups this painter's 3D scenes have created: a warm
+    /// frame of an unchanged scene creates none (ADR-0434).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn scene3d_bind_groups_created(&self) -> u64 {
+        self.resources.scene3d().bind_groups_created()
+    }
+
     /// How many scene recordings the encode worker recorded for this painter.
     #[cfg(feature = "testing")]
     #[must_use]

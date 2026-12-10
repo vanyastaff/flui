@@ -3,13 +3,20 @@
 
 use crate::pipelines::PipelineDevice;
 
-use super::{DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT, uniforms::GpuVertex3d};
+use super::{
+    DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT,
+    uniforms::{GpuVertex3d, MESH_INSTANCE_SIZE},
+};
 
+/// The PBR pipelines of one sample count: opaque instances with back faces
+/// culled or drawn, and translucent instances into the WBOIT targets.
 #[derive(Clone)]
-pub(super) struct PbrMsaa4Pipelines {
+pub(super) struct PbrPipelineSet {
     pub(super) cull: wgpu::RenderPipeline,
     pub(super) twosided: wgpu::RenderPipeline,
-    pub(super) blend: wgpu::RenderPipeline,
+    /// `None` at 4x where a WBOIT target format cannot be multisampled and
+    /// resolved: a scene with translucent instances then draws at 1x.
+    pub(super) wboit: Option<wgpu::RenderPipeline>,
 }
 
 /// AOT-precompiled 3D PBR, shadow-map, projective 2D card, and WBOIT pipelines
@@ -20,11 +27,10 @@ pub(crate) struct Scene3dPipelines {
     pub(super) shadow_pipeline: wgpu::RenderPipeline,
 
     pub(super) pbr_scene_bgl: wgpu::BindGroupLayout,
-    pub(super) pbr_inst_bgl: wgpu::BindGroupLayout,
-    pub(super) pbr_msaa4: Option<PbrMsaa4Pipelines>,
-    pub(super) pbr_1x_cull: wgpu::RenderPipeline,
-    pub(super) pbr_1x_twosided: wgpu::RenderPipeline,
-    pub(super) pbr_1x_blend: wgpu::RenderPipeline,
+    pub(super) pbr_material_bgl: wgpu::BindGroupLayout,
+    /// `None` where the colour format cannot be multisampled and resolved 4x.
+    pub(super) pbr_msaa4: Option<PbrPipelineSet>,
+    pub(super) pbr_1x: PbrPipelineSet,
 
     pub(super) card_bgl: wgpu::BindGroupLayout,
     pub(super) card_opaque_cull: wgpu::RenderPipeline,
@@ -35,6 +41,31 @@ pub(crate) struct Scene3dPipelines {
     pub(super) wboit_resolve_bgl: wgpu::BindGroupLayout,
     pub(super) wboit_resolve_pipeline: wgpu::RenderPipeline,
 }
+
+/// The per-instance attributes of a `MeshInstance`: the model matrix at 4 to
+/// 7, the normal matrix at 8 to 10, base colour, PBR factors and emissive at
+/// 11 to 13. With the four per-vertex attributes that is 14 of the 16 vertex
+/// attributes WebGPU and WebGL2 guarantee.
+const PBR_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
+    4 => Float32x4,
+    5 => Float32x4,
+    6 => Float32x4,
+    7 => Float32x4,
+    8 => Float32x4,
+    9 => Float32x4,
+    10 => Float32x4,
+    11 => Float32x4,
+    12 => Float32x4,
+    13 => Float32x4,
+];
+
+/// The shadow pass reads the model matrix alone.
+const SHADOW_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    4 => Float32x4,
+    5 => Float32x4,
+    6 => Float32x4,
+    7 => Float32x4,
+];
 
 impl Scene3dPipelines {
     pub(crate) fn try_new(
@@ -48,10 +79,17 @@ impl Scene3dPipelines {
         if !format_flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE) {
             return None;
         }
-        let supports_msaa4 = format_flags.contains(
-            wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
-                | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE,
-        );
+        let msaa4_resolve = wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4
+            | wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE;
+        let supports_msaa4 = format_flags.contains(msaa4_resolve);
+        let wboit_supports_msaa4 = [WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT]
+            .iter()
+            .all(|format| {
+                format
+                    .guaranteed_format_features(device.features())
+                    .flags
+                    .contains(msaa4_resolve)
+            });
 
         let shadow_vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<GpuVertex3d>() as wgpu::BufferAddress,
@@ -59,6 +97,11 @@ impl Scene3dPipelines {
             attributes: &wgpu::vertex_attr_array![
                 0 => Float32x3,
             ],
+        };
+        let shadow_instance_layout = wgpu::VertexBufferLayout {
+            array_stride: MESH_INSTANCE_SIZE,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &SHADOW_INSTANCE_ATTRIBUTES,
         };
         let pbr_vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<GpuVertex3d>() as wgpu::BufferAddress,
@@ -69,6 +112,11 @@ impl Scene3dPipelines {
                 2 => Float32x4,
                 3 => Float32x2,
             ],
+        };
+        let pbr_instance_layout = wgpu::VertexBufferLayout {
+            array_stride: MESH_INSTANCE_SIZE,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &PBR_INSTANCE_ATTRIBUTES,
         };
 
         // 1. Directional Shadow Depth Pipeline (`1x Depth32Float`)
@@ -91,7 +139,7 @@ impl Scene3dPipelines {
             vertex: wgpu::VertexState {
                 module: &shadow_mod,
                 entry_point: Some("vs_main"),
-                buffers: &[Some(shadow_vertex_layout)],
+                buffers: &[Some(shadow_vertex_layout), Some(shadow_instance_layout)],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: None,
@@ -117,6 +165,43 @@ impl Scene3dPipelines {
             cache: None,
         });
 
+        let wboit_accum_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let wboit_reveal_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let wboit_targets = [
+            Some(wgpu::ColorTargetState {
+                format: WBOIT_ACCUM_FORMAT,
+                blend: Some(wboit_accum_blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            }),
+            Some(wgpu::ColorTargetState {
+                format: WBOIT_REVEAL_FORMAT,
+                blend: Some(wboit_reveal_blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            }),
+        ];
+
         // 2. Cook-Torrance PBR Pipelines (`1x` and optional `MSAA 4x`)
         let pbr_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("FLUI Scene3d PBR Shader"),
@@ -125,7 +210,7 @@ impl Scene3dPipelines {
         let pbr_scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Scene3d Scene BGL"),
             entries: &[
-                uniform_bgl_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                dynamic_uniform_bgl_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -144,45 +229,59 @@ impl Scene3dPipelines {
                 },
             ],
         });
-        let pbr_inst_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("FLUI Scene3d Instance BGL"),
+        let pbr_material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("FLUI Scene3d Material BGL"),
             entries: &[
-                dynamic_uniform_bgl_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                tex2d_bgl_entry(1, true),
                 tex2d_bgl_entry(2, true),
                 tex2d_bgl_entry(3, true),
-                tex2d_bgl_entry(4, true),
             ],
         });
         let pbr_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("FLUI Scene3d PBR PL"),
-            bind_group_layouts: &[Some(&pbr_scene_bgl), Some(&pbr_inst_bgl)],
+            bind_group_layouts: &[Some(&pbr_scene_bgl), Some(&pbr_material_bgl)],
             immediate_size: 0,
         });
 
-        let build_pbr = |samples: u32, cull: Option<wgpu::Face>, blend: bool| {
+        let color_targets = [Some(wgpu::ColorTargetState {
+            format: color_format,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        // An opaque instance writes depth into the colour target; a
+        // translucent one tests against that depth, writes none, and adds
+        // into the WBOIT targets with back faces drawn.
+        let build_pbr = |samples: u32, cull: Option<wgpu::Face>, wboit: bool| {
             gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("FLUI Scene3d PBR Pipeline"),
+                label: Some(if wboit {
+                    "FLUI Scene3d PBR WBOIT Pipeline"
+                } else {
+                    "FLUI Scene3d PBR Pipeline"
+                }),
                 layout: Some(&pbr_pl),
                 vertex: wgpu::VertexState {
                     module: &pbr_mod,
                     entry_point: Some("vs_main"),
-                    buffers: &[Some(pbr_vertex_layout.clone())],
+                    buffers: &[
+                        Some(pbr_vertex_layout.clone()),
+                        Some(pbr_instance_layout.clone()),
+                    ],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &pbr_mod,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: color_format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    entry_point: Some(if wboit { "fs_wboit" } else { "fs_main" }),
+                    targets: if wboit {
+                        &wboit_targets
+                    } else {
+                        &color_targets
+                    },
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -193,7 +292,7 @@ impl Scene3dPipelines {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(!blend),
+                    depth_write_enabled: Some(!wboit),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
@@ -207,15 +306,14 @@ impl Scene3dPipelines {
                 cache: None,
             })
         };
+        let build_pbr_set = |samples: u32, with_wboit: bool| PbrPipelineSet {
+            cull: build_pbr(samples, Some(wgpu::Face::Back), false),
+            twosided: build_pbr(samples, None, false),
+            wboit: with_wboit.then(|| build_pbr(samples, None, true)),
+        };
 
-        let pbr_msaa4 = supports_msaa4.then(|| PbrMsaa4Pipelines {
-            cull: build_pbr(4, Some(wgpu::Face::Back), false),
-            twosided: build_pbr(4, None, false),
-            blend: build_pbr(4, None, true),
-        });
-        let pbr_1x_cull = build_pbr(1, Some(wgpu::Face::Back), false);
-        let pbr_1x_twosided = build_pbr(1, None, false);
-        let pbr_1x_blend = build_pbr(1, None, true);
+        let pbr_msaa4 = supports_msaa4.then(|| build_pbr_set(4, wboit_supports_msaa4));
+        let pbr_1x = build_pbr_set(1, true);
 
         // 3. Projective 2D-in-3D Card Pipelines (Opaque Depth + WBOIT MRT)
         let card_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -280,31 +378,6 @@ impl Scene3dPipelines {
             })
         };
 
-        let wboit_accum_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let wboit_reveal_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-
         let build_card_wboit = |cull: Option<wgpu::Face>| {
             gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("FLUI Projective Card WBOIT Pipeline"),
@@ -318,18 +391,7 @@ impl Scene3dPipelines {
                 fragment: Some(wgpu::FragmentState {
                     module: &card_mod,
                     entry_point: Some("fs_wboit"),
-                    targets: &[
-                        Some(wgpu::ColorTargetState {
-                            format: WBOIT_ACCUM_FORMAT,
-                            blend: Some(wboit_accum_blend),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        }),
-                        Some(wgpu::ColorTargetState {
-                            format: WBOIT_REVEAL_FORMAT,
-                            blend: Some(wboit_reveal_blend),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        }),
-                    ],
+                    targets: &wboit_targets,
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -400,11 +462,9 @@ impl Scene3dPipelines {
             shadow_bgl,
             shadow_pipeline,
             pbr_scene_bgl,
-            pbr_inst_bgl,
+            pbr_material_bgl,
             pbr_msaa4,
-            pbr_1x_cull,
-            pbr_1x_twosided,
-            pbr_1x_blend,
+            pbr_1x,
             card_bgl,
             card_opaque_cull,
             card_opaque_twosided,
@@ -442,9 +502,9 @@ fn tex2d_bgl_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry
     }
 }
 
-/// A per-instance uniform: one bind group serves every instance of a pass
-/// (or of a material), each draw passing its element's offset in the frame's
-/// uniform run, so a scene creates no bind group per instance (ADR-0432).
+/// A uniform at a dynamic offset: one bind group over the frame buffer
+/// serves every scene of every frame, each pass binding it at its scene's
+/// region (ADR-0434).
 fn dynamic_uniform_bgl_entry(
     binding: u32,
     visibility: wgpu::ShaderStages,

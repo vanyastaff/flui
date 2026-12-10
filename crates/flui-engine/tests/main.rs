@@ -6,4 +6,6 @@ mod parallel_encoding;
 #[cfg(not(target_arch = "wasm32"))]
 mod raster_thread;
 mod retained_version;
+#[cfg(not(target_arch = "wasm32"))]
+mod scene3d_instancing;
 mod window_slots;

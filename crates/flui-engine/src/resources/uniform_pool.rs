@@ -25,23 +25,6 @@ const UNIFORM_ALIGN: u64 = 256;
 /// Initial ring capacity (16 KiB = 64 aligned 256-byte slots).
 const INITIAL_RING_CAPACITY: u64 = 16 * 1024;
 
-/// Appends `value` to the byte run `run`, padded so the next element starts on
-/// a uniform offset boundary, and answers the element's offset in the run.
-/// A run written by one [`UniformPool::alloc`] costs one queue write however
-/// many elements it holds; [`UniformSlice::element`] binds each.
-pub(crate) fn push_run_element(run: &mut Vec<u8>, value: &[u8]) -> u64 {
-    let offset = run.len() as u64;
-    let stride = (value.len() as u64)
-        .max(UNIFORM_ALIGN)
-        .next_multiple_of(UNIFORM_ALIGN);
-    run.extend_from_slice(value);
-    run.resize(
-        usize::try_from(offset + stride).expect("BUG: a uniform run is far below usize::MAX"),
-        0,
-    );
-    offset
-}
-
 /// One 256-byte-aligned slice inside [`UniformPool`]'s ring buffer.
 #[derive(Clone)]
 pub(crate) struct UniformSlice {
@@ -65,20 +48,6 @@ impl UniformSlice {
     #[inline]
     pub(crate) fn as_binding_resource(&self) -> wgpu::BindingResource<'_> {
         wgpu::BindingResource::Buffer(self.as_binding())
-    }
-
-    /// The binding of the `size` bytes at `offset` inside this slice: an
-    /// element [`push_run_element`] placed in a run this slice holds.
-    pub(crate) fn element(&self, offset: u64, size: u64) -> wgpu::BindingResource<'_> {
-        debug_assert!(
-            offset.is_multiple_of(UNIFORM_ALIGN),
-            "BUG: run elements start on the boundary"
-        );
-        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-            buffer: &self.buffer,
-            offset: self.offset + offset,
-            size: NonZeroU64::new(size),
-        })
     }
 }
 

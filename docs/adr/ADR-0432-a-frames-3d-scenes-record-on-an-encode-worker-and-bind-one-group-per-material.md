@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (owner-approved roadmap step P2.1, 2026-12-10)
 - **Date:** 2026-12-10
+- **Superseded-by:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
+  for §3 only (instances in a per-instance vertex buffer, bind groups kept across frames)
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the raster executor that drives the painter), [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   (what crosses a thread), [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md)

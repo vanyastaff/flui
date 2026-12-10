@@ -426,3 +426,141 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 }
+
+/// A warm frame's encode of a thousand identical cubes allocates exactly
+/// what the encode of one cube allocates, and the same from frame to frame:
+/// the scene's batching, its region of the frame buffer and its kept bind
+/// groups ask nothing of the heap per instance, and nothing FLUI keeps grows
+/// between frames. What both frames allocate is wgpu's command recording
+/// (about seventy allocations on lavapipe); an allocation FLUI made once per
+/// frame whatever the instance count would hide in that constant, so this
+/// test holds no absolute zero for the scene's preparation, only none per
+/// instance and none that grows (ADR-0434).
+///
+/// Red-check: copy each instance's bytes through `to_vec()` before writing
+/// them into the region in `prepare_scene3d` and the thousand-cube frame
+/// allocates a thousand times more than the one-cube frame.
+#[test]
+fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
+    use std::sync::Arc;
+
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter, record_scene_version},
+        wgpu,
+    };
+    use flui_foundation::geometry::{Matrix4, Rect};
+    use flui_painting::{
+        Canvas,
+        scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+        styling::Color,
+    };
+
+    let _guard = HEAP_LOCK.lock();
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        apply_limit_buckets: false,
+        ..Default::default()
+    })) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+            );
+            return;
+        }
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Instanced Scene3d allocation test"),
+        ..Default::default()
+    }))
+    .expect("allocation test device");
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Instanced Scene3d target"),
+        size: wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let cubes = |count: usize| {
+        let camera = Camera3d::perspective([0.0, 3.0, 4.0], [0.0, 0.0, 0.0], 50.0_f64.to_radians());
+        let sun = DirectionalLight3d::new([-0.3, -0.9, -0.3], [1.0, 1.0, 1.0], 3.0).shadows(true);
+        let cube = Mesh3d::cube(0.04);
+        let material = PbrMaterial::from_color(Color::rgb(200, 140, 60), 0.5);
+        let mut scene = Scene3d::new(camera).with_lights(vec![sun]);
+        for index in 0..count {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a grid index far below f64's integer range"
+            )]
+            let (x, z) = (
+                (index % 40) as f64 * 0.06 - 1.2,
+                (index / 40) as f64 * 0.06 - 0.75,
+            );
+            scene = scene.with_instance(MeshInstance3d::new(
+                cube.clone(),
+                material.clone(),
+                Matrix4::translation(x, 0.0, z),
+            ));
+        }
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 256.0, 256.0), scene);
+        let mut builder = flui_layer::SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        builder.build()
+    };
+
+    // The heap counts of the encode of each of four frames of `scene`.
+    let encode_allocations = |scene: &flui_layer::Scene| {
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+            (256, 256),
+        );
+        // In place, so the counts hold no encode worker thread's scheduling.
+        painter.set_parallel_encoding(false);
+        let mut counts = [0_u64; 4];
+        for count in &mut counts {
+            painter.begin_frame().expect("frame begins");
+            record_scene_version(&mut painter, scene.version()).expect("scene records");
+            let mut encoder = FrameEncoder::new(&device, Some("instanced allocation frame"));
+            let before = HeapCounts::now();
+            painter
+                .render_to_view(&view, &mut encoder)
+                .expect("frame encodes");
+            *count = HeapCounts::now().since(before).allocations;
+            queue.submit(encoder.finish());
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            painter.finish_frame();
+        }
+        counts
+    };
+
+    let thousand = encode_allocations(&cubes(1000));
+    let one = encode_allocations(&cubes(1));
+    eprintln!("encode allocations per frame: 1000 cubes {thousand:?}, 1 cube {one:?}");
+    assert_eq!(
+        thousand[2..],
+        one[2..],
+        "a warm frame of a thousand cubes allocates what a warm frame of one allocates"
+    );
+    assert_eq!(
+        thousand[2], thousand[3],
+        "a warm frame allocates what the frame before it allocated"
+    );
+}
