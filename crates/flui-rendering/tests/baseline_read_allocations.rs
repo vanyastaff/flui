@@ -161,3 +161,76 @@ fn a_warm_relayout_records_its_baseline_reads_without_allocating() {
         "the reads of {COUNTED_RELAYOUTS} relayouts ask the heap for bytes"
     );
 }
+
+/// Cells replaced before the counted ones, so every table a replacement
+/// reuses has reached its size.
+const WARM_REPLACEMENTS: usize = CELLS;
+
+/// The replacements counted: enough new cells that a record keeping the
+/// removed ones would outgrow the table it holds [`CELLS`] reads in.
+const COUNTED_REPLACEMENTS: usize = 2 * CELLS;
+
+/// What [`COUNTED_REPLACEMENTS`] removals of a row's first cell, each followed
+/// by a new last cell and a layout, ask of the heap once warm, the row reading
+/// each cell's baseline when `reads` says.
+fn replacement_heap(reads: bool) -> HeapCounts {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let row = owner.set_root_render_object(Box::new(CellRow { reads }));
+    let mut cells = std::collections::VecDeque::with_capacity(CELLS + 1);
+    for _ in 0..CELLS {
+        cells.push_back(
+            owner
+                .insert_child_render_object(row, Box::new(Cell))
+                .expect("BUG: the row is live"),
+        );
+    }
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(
+        SIDE * CELLS as f64,
+        SIDE,
+    ))));
+    owner
+        .layout_pass()
+        .run_layout()
+        .expect("BUG: the row lays out");
+    let mut replace = |owner: &mut PipelineOwner| {
+        let first = cells.pop_front().expect("BUG: the row holds its cells");
+        assert_eq!(
+            owner.remove_render_object(first),
+            1,
+            "BUG: the cell is live"
+        );
+        cells.push_back(
+            owner
+                .insert_child_render_object(row, Box::new(Cell))
+                .expect("BUG: the row is live"),
+        );
+        owner
+            .layout_pass()
+            .run_layout()
+            .expect("BUG: the row lays out");
+    };
+    for _ in 0..WARM_REPLACEMENTS {
+        replace(&mut owner);
+    }
+    let (heap, ()) = HeapCounts::during(|| {
+        for _ in 0..COUNTED_REPLACEMENTS {
+            replace(&mut owner);
+        }
+    });
+    heap
+}
+
+/// A row that reads its cells' baselines and has its cells replaced one by
+/// one asks the heap for no more than a row that reads none: a removed cell's
+/// record goes with it, so the record holds one entry per live cell.
+#[test]
+fn a_removed_cell_takes_its_baseline_reads_with_it() {
+    let without_reads = replacement_heap(false);
+    let with_reads = replacement_heap(true);
+    assert_eq!(
+        with_reads.allocations, without_reads.allocations,
+        "{COUNTED_REPLACEMENTS} replaced cells whose baselines the row reads allocate {} times, \
+         in a row that reads none {} times",
+        with_reads.allocations, without_reads.allocations
+    );
+}

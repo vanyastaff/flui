@@ -17,15 +17,17 @@ use flui_rendering::{
 /// The side of the child and of the box that holds it.
 const SIDE: f64 = 40.0;
 
-/// Where the aligner puts its child's alphabetic baseline, from its own top.
+/// Where the aligner puts its child's baseline, from its own top.
 const LINE: f64 = 50.0;
 
 /// A box that places its only child, laid out at `SIDE`, tight or loose, so that the child's
-/// alphabetic baseline lies at `LINE`.
+/// baseline of the kind it reads lies at `LINE`.
 #[derive(Debug)]
 struct BaselineAligner {
     /// Whether the child is laid out tight, which makes it a relayout boundary.
     tight: bool,
+    /// The kind of baseline it reads.
+    kind: TextBaseline,
 }
 
 impl flui_foundation::inspect::Inspect for BaselineAligner {
@@ -52,7 +54,7 @@ impl RenderBox for BaselineAligner {
         };
         ctx.layout_child(0, child)?;
         let baseline = ctx
-            .child_distance_to_actual_baseline(0, TextBaseline::Alphabetic)?
+            .child_distance_to_actual_baseline(0, self.kind)?
             .unwrap_or(SIDE);
         ctx.position_child(0, Offset::new(0.0, LINE - baseline));
         Ok(ctx.constraints().constrain(Size::new(SIDE, LINE + SIDE)))
@@ -63,10 +65,12 @@ impl RenderBox for BaselineAligner {
     }
 }
 
-/// A leaf that fills its constraints and reports its alphabetic baseline at `baseline`.
+/// A leaf that fills its constraints and reports a baseline of one kind at `baseline`, and none
+/// of the other kind.
 #[derive(Debug)]
 struct MovableBaseline {
     baseline: f64,
+    kind: TextBaseline,
 }
 
 impl flui_foundation::inspect::Inspect for MovableBaseline {
@@ -96,7 +100,7 @@ impl RenderBox for MovableBaseline {
         &self,
         baseline: TextBaseline,
     ) -> flui_rendering::RenderResult<Option<f64>> {
-        Ok((baseline == TextBaseline::Alphabetic).then_some(self.baseline))
+        Ok((baseline == self.kind).then_some(self.baseline))
     }
 }
 
@@ -112,12 +116,28 @@ fn node(run: &FrameRun, id: RenderId) -> &RenderNode {
 /// lays the leaf out tight. The leaf is a relayout boundary in each tree, and so is the
 /// forwarding box laid out tight, so a mark of the leaf stops below the aligner unless the read
 /// recorded it. The leaf moves its baseline at the same size: the aligner lays out again and
-/// puts the new baseline on its line.
+/// puts the new baseline on its line. An aligner that reads the ideographic baseline of a leaf
+/// that has no alphabetic one is left alone when that line holds, so a read is compared by its
+/// kind.
 pub(crate) fn a_baseline_moved_below_a_relayout_boundary_moves_its_reader() {
-    for case in ["direct", "forwarded", "forwarded loosely"] {
-        let forwarded = case != "direct";
+    for case in [
+        "direct",
+        "forwarded",
+        "forwarded loosely",
+        "direct ideographic",
+    ] {
+        let forwarded = case.starts_with("forwarded");
         let tight = case != "forwarded loosely";
-        let leaf = box_node(MovableBaseline { baseline: 30.0 }).label("leaf");
+        let kind = if case == "direct ideographic" {
+            TextBaseline::Ideographic
+        } else {
+            TextBaseline::Alphabetic
+        };
+        let leaf = box_node(MovableBaseline {
+            baseline: 30.0,
+            kind,
+        })
+        .label("leaf");
         let child = if forwarded {
             box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
                 SIDE, SIDE,
@@ -128,7 +148,7 @@ pub(crate) fn a_baseline_moved_below_a_relayout_boundary_moves_its_reader() {
             leaf
         };
         let mut run = RenderTester::mount(
-            box_node(BaselineAligner { tight })
+            box_node(BaselineAligner { tight, kind })
                 .label("aligner")
                 .child(child),
         )
