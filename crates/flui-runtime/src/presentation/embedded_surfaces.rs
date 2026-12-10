@@ -10,9 +10,9 @@
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
-use flui_interaction::events::PointerKind;
 use flui_interaction::ids::{EmbeddedSurfaceId, InputSurface};
 use flui_interaction::pointer::HitTestResult;
+use flui_rendering::pipeline::HitQuery;
 
 use super::PresentationState;
 use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
@@ -98,23 +98,23 @@ impl PresentationState {
     }
 
     /// Hit-test the tree `surface` shows at `position`, in that surface's
-    /// coordinates, for a pointer of `kind`. A surface with no bound root
+    /// coordinates, for the pointer and at the time `query` names. A surface with no bound root
     /// answers with an empty path: the pointer is over nothing.
     pub(crate) fn hit_test_surface(
         &self,
         surface: InputSurface,
         result: &mut HitTestResult,
         position: Offset,
-        kind: PointerKind,
+        query: HitQuery,
     ) -> ViewHitTest {
         match surface {
-            InputSurface::Window => self.renderer().hit_test(result, position, kind),
+            InputSurface::Window => self.renderer().hit_test(result, position, query),
             InputSurface::Embedded(id) => {
                 // Copied out before the walk: a render object's hit test may
                 // rebind or release a surface.
                 let root = self.embedded_roots.borrow().get(&id).copied();
                 match root {
-                    Some(root) => self.renderer().hit_test_from(result, root, position, kind),
+                    Some(root) => self.renderer().hit_test_from(result, root, position, query),
                     None => ViewHitTest::Answered { panic: None },
                 }
             }

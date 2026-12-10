@@ -1101,6 +1101,16 @@ impl UiRuntime {
                 // A window that lost what it showed is drawn whole until a frame from the first
                 // one submitted since is shown.
                 producer.carry_lost_content(&mut publication, epoch);
+                // The raster side samples the frame's tracks from the frame's time at the
+                // display's refresh interval, and the events that follow are hit-tested at
+                // the same ticks (ADR-0439 §3).
+                producer.state_track_cadence(
+                    &mut publication,
+                    flui_layer::TrackTime::since_epoch(frame_time.saturating_duration_since(
+                        flui_foundation::MonotonicClock::epoch(&self.clock),
+                    )),
+                    self.refresh_interval(producer.id()),
+                );
                 submitted = Some((epoch, sink.submit(epoch, publication)));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
@@ -1369,9 +1379,11 @@ impl UiRuntime {
                     // A committed frame has published its layout, so the
                     // tree answers; a render object's panic is a miss and
                     // reported after the refresh. Each device is probed in
-                    // the tree of the surface it hovers.
+                    // the tree of the surface it hovers, its tracks read at the tick of now:
+                    // the frame just committed shows them there.
+                    let query = presentation.pointer_hit_query(kind, None);
                     if let ViewHitTest::Answered { panic } =
-                        presentation.hit_test_surface(surface, &mut result, position, kind)
+                        presentation.hit_test_surface(surface, &mut result, position, query)
                     {
                         let mut held = hit_panic.take();
                         if let Some(payload) = panic {

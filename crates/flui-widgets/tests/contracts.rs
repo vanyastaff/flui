@@ -2354,3 +2354,27 @@ fn transform_motion() {
         ],
     );
 }
+
+/// A spring an implicit widget draws as a motion track (ADR-0439 §2): hit where it is drawn,
+/// restated without a jump, and told when it settles.
+#[test]
+fn motion_tracks() {
+    run_cases(
+        "motion_tracks",
+        &[
+            (
+                "motion_tracks::a_tap_mid_flight_hits_the_button_where_its_track_draws_it",
+                crate::motion_tracks::a_tap_mid_flight_hits_the_button_where_its_track_draws_it
+                    as fn(),
+            ),
+            (
+                "motion_tracks::the_settle_report_reaches_the_render_object_that_stated_the_track",
+                crate::motion_tracks::the_settle_report_reaches_the_render_object_that_stated_the_track,
+            ),
+            (
+                "motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity",
+                crate::motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity,
+            ),
+        ],
+    );
+}

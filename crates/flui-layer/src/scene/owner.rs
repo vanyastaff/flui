@@ -136,6 +136,11 @@ pub struct ScenePublication {
     pub scene: SceneVersion,
     /// What changed since `base`.
     pub damage: DamageRegion,
+    /// The times the raster side samples the version's tracks at (ADR-0439 §3): stated by the
+    /// presentation that publishes the frame, from the frame's time and its display's refresh
+    /// interval, and carried onto the frame's [`SceneSnapshot`](crate::SceneSnapshot). `None`,
+    /// as [`SceneOwner::publication`] leaves it, draws every track at rest.
+    pub cadence: Option<crate::TrackCadence>,
 }
 
 /// What every apply so far cost, for the owner's tests and counters.
@@ -335,6 +340,7 @@ impl SceneOwner {
                 Some(_) => self.pending.damage(),
                 None => DamageRegion::Full(self.full),
             },
+            cadence: None,
         }
     }
 

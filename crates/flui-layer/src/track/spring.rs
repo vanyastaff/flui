@@ -272,6 +272,21 @@ impl SpringTrack {
         Self::try_released(self.spring, start, from, to, self.rest_distance)
     }
 
+    /// This track's motion with its values and velocity multiplied by `factor`, at rest within
+    /// `rest_distance`.
+    pub(super) fn try_scaled(&self, factor: f64, rest_distance: f64) -> Result<Self, TrackError> {
+        Self::try_released(
+            self.spring,
+            self.start,
+            TrackSample {
+                value: self.from * factor,
+                velocity: self.velocity * factor,
+            },
+            self.to * factor,
+            rest_distance,
+        )
+    }
+
     /// The value and its velocity at `at`.
     #[must_use]
     pub fn evaluate(&self, at: TrackTime) -> TrackSample {

@@ -576,3 +576,75 @@ pub(crate) fn sampling_a_track_allocates_nothing() {
         "120 ticks of sampling: {heap:?}"
     );
 }
+
+/// A track scaled into another unit draws its motion times the factor at every time: a
+/// spring's settle time follows the rest distance it is given in the new unit, and a curve,
+/// its carried velocity included, keeps its duration.
+pub(crate) fn a_scaled_track_draws_its_motion_in_the_new_unit() {
+    let spring = Spring::try_with_damping_ratio(1.0, 400.0, 0.4).expect("a spring");
+    let from = TrackSample {
+        value: -1.0,
+        velocity: 3.0,
+    };
+    let fraction = MotionTrack::from(spring_track(spring, from, 0.0, 1e-4));
+    let pixels = fraction.try_scaled(240.0, 0.25).expect("scaled");
+    for millis in [0.0, 12.0, 40.0, 95.0, 150.0] {
+        let (at, scaled) = (
+            fraction.evaluate(after(millis)),
+            pixels.evaluate(after(millis)),
+        );
+        assert!(
+            (scaled.value - at.value * 240.0).abs() < 1e-9,
+            "{millis} ms"
+        );
+        assert!(
+            (scaled.velocity - at.velocity * 240.0).abs() < 1e-6,
+            "{millis} ms"
+        );
+    }
+    // Half a pixel at 240 px a unit is far coarser than 1e-4 of a unit: the pixel track rests
+    // first, and within its own rest distance from then on.
+    assert!(pixels.settles_at() < fraction.settles_at());
+    let late = fraction.evaluate(pixels.settles_at()).value * 240.0;
+    assert!(late.abs() <= 0.25 * NEAR, "{late}");
+
+    let curve = CubicBezierTrack::try_continuing_from(
+        CubicBezier::try_new(0.25, 0.1, 0.25, 1.0).expect("a curve"),
+        START,
+        Duration::from_millis(200),
+        TrackSample {
+            value: 0.5,
+            velocity: -4.0,
+        },
+        0.0,
+    )
+    .map(MotionTrack::from)
+    .expect("a curve track");
+    let doubled = curve.try_scaled(2.0, 0.25).expect("scaled");
+    assert_eq!(doubled.settles_at(), curve.settles_at());
+    for millis in [0.0, 50.0, 120.0] {
+        let (at, scaled) = (
+            curve.evaluate(after(millis)),
+            doubled.evaluate(after(millis)),
+        );
+        assert!((scaled.value - at.value * 2.0).abs() < 1e-9, "{millis} ms");
+        assert!(
+            (scaled.velocity - at.velocity * 2.0).abs() < 1e-9,
+            "{millis} ms"
+        );
+    }
+
+    assert_eq!(
+        curve.try_scaled(f64::INFINITY, 0.25),
+        Err(TrackError::NonFinite)
+    );
+    assert_eq!(
+        fraction.try_scaled(240.0, 0.0),
+        Err(TrackError::RestDistance)
+    );
+    let track = TransformTrack::translation(fraction, curve);
+    let scaled = track.try_scaled(240.0, 2.0, 0.25).expect("scaled");
+    let at = after(30.0);
+    assert!((scaled.offset_at(at).dx - track.offset_at(at).dx * 240.0).abs() < 1e-9);
+    assert!((scaled.offset_at(at).dy - track.offset_at(at).dy * 2.0).abs() < 1e-9);
+}

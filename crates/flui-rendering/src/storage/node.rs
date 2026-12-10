@@ -125,6 +125,13 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().reassemble());
     }
 
+    /// The scene this node's paint effects stated a track in was drawn with every track settled
+    /// at `at` (ADR-0439 §6): dispatches to [`RenderObject::track_settled`] on the underlying
+    /// object and answers the marks it returns.
+    pub(crate) fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
+        with_entry!(self, entry => entry.render_object_mut().track_settled(at))
+    }
+
     /// Tree-lifecycle hook (ADR-0013): hands the freshly-inserted render
     /// object a self-dirty handle bound to its own node.
     ///

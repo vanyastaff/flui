@@ -1615,6 +1615,15 @@ the layer's matrix at that time, so a pointer event routed with its own time fin
 where the raster side drew it. A `PointerKind` alone converts to a query at `TrackTime::REST`,
 which reads every track at its target.
 
+**Settle.** `PipelineOwner::settle_tracks(at)` hands the raster side's report that a scene came
+to rest to the nodes that stated its tracks (ADR-0439 §6). It reads the effect layers each
+repaint boundary's record holds, so it keeps no list of its own, and tells each node whose
+transform or opacity layer carries a track settled at `at` through
+`RenderObject::track_settled(at)`, then applies the impact the node answers. A node whose track
+still moves at `at` is not told, so a report for an older frame, or for a scene the node has
+since left, changes nothing. Each hook and each impact runs contained; the first panic is resumed
+after every node was told. It runs between frames, never inside layout or paint.
+
 **Rule.** A node reporting `RenderObject::hit_slop_area` never takes a position in the
 visual walk. When the walk passes through one whose area holds the position its bounds
 missed, it records the node and its distance to that position. `PipelineOwner::hit_test`

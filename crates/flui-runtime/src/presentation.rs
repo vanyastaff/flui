@@ -53,6 +53,7 @@ mod input;
 mod lost_content;
 mod motion;
 mod segment;
+mod tracks;
 
 fn format_millis(duration: Duration) -> String {
     format!("{:.1}ms", duration.as_secs_f64() * 1_000.0)
@@ -453,6 +454,10 @@ pub struct PresentationState {
     /// from the platform's snapshot (ADR-0236). `None` is an unknown display.
     /// Shared with the haptics host, whose frame deadline reads its period.
     pub(super) window_display: Rc<Cell<Option<flui_platform::WindowDisplay>>>,
+    /// The cadence this presentation's last submitted frame stated, which the raster side
+    /// samples its tracks on and a pointer event's time is mapped through (ADR-0439 §3, §4).
+    /// `None` until a frame is submitted: every track then reads at rest, as it is drawn.
+    pub(super) track_cadence: Cell<Option<flui_layer::TrackCadence>>,
     pub(super) window_execution: Cell<flui_platform::WindowExecutionState>,
     pub(super) closing_requested: Cell<bool>,
     /// Tells the providers that answer this window later (a dialog modal to

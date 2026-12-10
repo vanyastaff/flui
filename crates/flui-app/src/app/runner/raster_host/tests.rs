@@ -3282,3 +3282,83 @@ fn a_threaded_frame_settles_with_the_counters_its_backend_reported() {
         "the settlement carries its backend's counts"
     );
 }
+
+/// The cadence a frame states reaches the executor on the snapshot the host builds (ADR-0439
+/// §3): a scene whose track still moves leaves the host owing the executor's next tick, after
+/// the frame's time and on the executor's clock, which the loop's window deadline and the
+/// web's dirty gate read. The same scene stated with no cadence is drawn at rest and owes none.
+///
+/// Fails if the host drops the publication's cadence, or forgets a turn's `next_tick`.
+#[test]
+fn a_frame_cadence_reaches_the_executor_and_its_next_tick_is_owed() {
+    use flui_layer::{
+        BoundaryContent, CubicBezier, CubicBezierTrack, MotionTrack, SceneOp, TrackCadence,
+        TrackTime, TransformLayer, TransformTrack,
+    };
+
+    let (mut host, _slots) = host();
+    let mut scene = TestScene::new(AT);
+    let now = TrackTime::now(&flui_foundation::SystemClock);
+    let axis = |from: f64| {
+        MotionTrack::from(
+            CubicBezierTrack::try_new(
+                CubicBezier::LINEAR,
+                now,
+                std::time::Duration::from_secs(600),
+                from,
+                0.0,
+            )
+            .expect("a track"),
+        )
+    };
+    let track = TransformTrack::translation(axis(-100.0), axis(0.0));
+    {
+        let mut writer = scene.owner.writer();
+        let version = writer.next_content_version().expect("a version");
+        let mut leaf = BoundaryContent::builder();
+        leaf.push_effect(
+            TransformLayer::tracked(flui_foundation::geometry::Matrix4::IDENTITY, track),
+            flui_foundation::RenderId::new(2),
+            0,
+        );
+        leaf.chunk(ten_by_ten_chunk(3, version));
+        writer.push(SceneOp::Publish {
+            node: scene.child,
+            content: Arc::new(leaf.finish()),
+        });
+    }
+    scene
+        .owner
+        .apply(PRODUCER_SURFACE)
+        .expect("the child is tracked");
+
+    let publication = scene.publication();
+    let id = publication.scene.id();
+    assert_eq!(
+        host.submit(address(), SIZE, scene.next_epoch(), publication),
+        SubmitVerdict::Presented
+    );
+    scene.acknowledge(id);
+    assert_eq!(
+        host.track_tick_at(),
+        None,
+        "a scene with no cadence is drawn at rest"
+    );
+
+    scene.apply_empty_patch();
+    let interval = std::time::Duration::from_millis(16);
+    let mut publication = scene.publication();
+    publication.cadence = TrackCadence::try_new(now, interval);
+    let framed_at = std::time::Instant::now();
+    assert_eq!(
+        host.submit(address(), SIZE, scene.next_epoch(), publication),
+        SubmitVerdict::Presented
+    );
+    let tick = host
+        .track_tick_at()
+        .expect("a moving track owes the next tick");
+    assert!(
+        tick > framed_at.checked_sub(interval).expect("a recent instant"),
+        "the tick follows the frame on the executor's clock: {tick:?}, framed at {framed_at:?}"
+    );
+}

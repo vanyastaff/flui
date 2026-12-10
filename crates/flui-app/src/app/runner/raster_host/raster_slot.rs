@@ -206,10 +206,35 @@ impl RasterSlot {
             settled = settled.and(shown);
         }
         self.give_back(drained);
+        // A report of a scene come to rest is drained in every wake, as the settlements are.
+        caught.absorb(self.settle_tracks(ui_runtime));
         // After the settlements, which commit what a dead executor never
         // will: the runtime learns of the death once.
         let _dead = caught.contain(|| self.settle_death(ui_runtime));
         (settled, caught)
+    }
+
+    /// Hand `ui_runtime` the executor's report that the window's scene came to rest
+    /// (`UiRuntime::settle_tracks`, ADR-0439 §6), with no borrow of the host held: the render
+    /// objects it tells are not ours. A host that is turning keeps the report for the next
+    /// wake. Run after each frame of an inline executor, whose turn draws the ticks, and in
+    /// each wake a raster thread's report brings. Answers the first panic of the hooks it ran.
+    pub(crate) fn settle_tracks(
+        &self,
+        ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+    ) -> FirstPanic {
+        let mut caught = FirstPanic::new();
+        let address = self.address;
+        let settled = self
+            .host
+            .try_read(|host| host.take_track_settled(address))
+            .flatten();
+        if let Some(settled) = settled {
+            // The report names the frame it came with; its address is the slot's.
+            let _told =
+                caught.contain(|| ui_runtime.settle_tracks(settled.frame.address, settled.at));
+        }
+        caught
     }
 
     /// Keep `scratch`'s room for the next wake's settlements.
@@ -369,8 +394,12 @@ impl RasterSlot {
         let presented = ui_runtime
             .pump(&mut SampledClock(now), &mut sink)
             .presented();
+        // Before the report, so a hook's panic is resumed with the frame's: an inline turn, in
+        // the frame or before it, drew the tick the report came with.
+        let tracks = self.settle_tracks(ui_runtime);
         self.report_frame_panic(ui_runtime);
         let _ = self.settle_device(ui_runtime);
+        tracks.resume();
         presented
     }
 

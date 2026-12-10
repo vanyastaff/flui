@@ -39,6 +39,7 @@ use std::panic::Location;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Matrix4;
+use flui_layer::TrackTime;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::testing::frame as reads;
@@ -59,6 +60,7 @@ pub use crate::seam::{Divergence, Divergences, Seam};
 ///
 /// The reads of the whole frame ([`only`](Self::only), [`render_all`](Self::render_all),
 /// [`read_all`](Self::read_all), [`layers`](Self::layers), [`transforms`](Self::transforms),
+/// [`shown_at`](Self::shown_at),
 /// [`draw_list`](Self::draw_list),
 /// [`report`](Self::report), [`capture`](Self::capture), [`element_count`](Self::element_count),
 /// [`render_object_count`](Self::render_object_count))
@@ -166,15 +168,30 @@ where
     }
 
     /// The matrix of every transform layer of the scene the window presented last, depth first,
-    /// each in its parent layer's space: what a transform painted, where a render object's own
-    /// field is what it was asked to paint. Empty when no scene was presented.
+    /// each in its parent layer's space, as the raster side draws it at [`shown_at`](Self::shown_at):
+    /// what a transform painted, a tracked layer's track included (ADR-0439 §2), where a render
+    /// object's own field is what it was asked to paint. Empty when no scene was presented.
     #[must_use]
     pub fn transforms(&self) -> Vec<Matrix4> {
+        let at = self.shown_at().unwrap_or(TrackTime::REST);
         self.tester
             .connection()
             .host()
             .and_then(|host| host.sink().layer_tree())
-            .map_or_default(flui_rendering::testing::inspect::transform_matrices)
+            .map_or_default(|tree| {
+                flui_rendering::testing::inspect::transform_matrices_at(tree, at)
+            })
+    }
+
+    /// The time the raster side samples the scene presented last at the clock's reading now: the
+    /// tick of the cadence the window stated with that scene at or before it (ADR-0439 §4), the
+    /// time a pointer event dispatched now hits the scene's tracks at. `None` before a scene
+    /// stated a cadence, when every track is drawn at rest.
+    #[must_use]
+    pub fn shown_at(&self) -> Option<TrackTime> {
+        let host = self.tester.connection().host()?;
+        let now = TrackTime::from_nanos(host.event_now().as_nanos());
+        Some(host.sink().cadence()?.tick_at_or_before(now))
     }
 
     /// Every draw command of the scene the window presented last, in paint order, each placed in
