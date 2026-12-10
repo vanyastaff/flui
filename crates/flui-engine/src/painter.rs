@@ -528,6 +528,12 @@ impl FramePainter {
         self.resources.texture_cache_mut().mark_atlas_full();
     }
 
+    /// The glyph atlas's misses and evictions since it was made.
+    #[cfg(test)]
+    pub(crate) fn glyph_churn(&self) -> crate::resources::glyph_atlas::GlyphChurn {
+        self.glyph_atlas.churn()
+    }
+
     /// How many faces the glyph rasterizer has registered: one per distinct
     /// face the paragraphs it rasterized named.
     #[cfg(test)]
@@ -1334,6 +1340,12 @@ impl FramePainter {
             self.current_segment.shadow_batch.len(),
             self.current_segment.rect_batch.len(),
         )
+    }
+
+    /// The glyph instances recorded so far in the open segment.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn current_glyph_instances(&self) -> &[crate::record::instancing::GlyphInstance] {
+        &self.current_segment.glyph_batch.instances
     }
 
     /// The clip slot each arc recorded so far in the open segment names.

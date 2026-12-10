@@ -7,6 +7,7 @@ use super::FramePainter;
 
 mod command_transform;
 mod frame_graph;
+mod glyph_route;
 mod image_boundary;
 mod solid_shader;
 mod vertex_alpha;
