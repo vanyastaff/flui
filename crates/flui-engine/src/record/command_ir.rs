@@ -1133,6 +1133,9 @@ pub(crate) struct PathShadowOp {
     /// The frame's first recording failure once the shadow was recorded, which
     /// its replay reports.
     pub(crate) record_error: Option<RecordError>,
+    /// The frame graph stages the lowering declared for this op (ADR-0429);
+    /// `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }
 
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────

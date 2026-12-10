@@ -5,10 +5,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable, cast_slice};
 use flui_painting::paint::{ColorLut, ColorLutKind};
 
-use crate::{
-    pipelines::PipelineDevice,
-    resources::{GpuResources, texture_pool::PooledTexture},
-};
+use crate::{graph::PassTarget, pipelines::PipelineDevice, resources::GpuResources};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -293,24 +290,20 @@ pub(crate) struct LutGpuEnv<'a> {
     pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }
 
+/// Map `source` through `lut` into `target`.
 pub(crate) fn apply_lut(
     lut: &ColorLut,
-    source_tex: &PooledTexture,
-    fb_dim: (u32, u32),
-    surface_format: wgpu::TextureFormat,
+    source: &wgpu::TextureView,
+    target: &PassTarget,
     pipeline: &LutPipeline,
     env: LutGpuEnv<'_>,
-) -> PooledTexture {
+) {
     let LutGpuEnv {
         resources,
         device,
         queue,
         encoder,
     } = env;
-    let out_tex = resources
-        .layer_texture_pool_mut()
-        .acquire(fb_dim.0, fb_dim.1, surface_format);
-
     let (cached_lut, uniform_pool, profiler) = resources.lut_and_pools_mut(device, queue, lut);
 
     let uniform_slice = if cached_lut.is_3d {
@@ -351,7 +344,7 @@ pub(crate) fn apply_lut(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(source_tex.view()),
+                resource: wgpu::BindingResource::TextureView(source),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
@@ -368,13 +361,10 @@ pub(crate) fn apply_lut(
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: out_tex.view(),
+            view: &target.view,
             resolve_target: None,
             depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
+            ops: target.ops,
         })],
         depth_stencil_attachment: None,
         timestamp_writes: ts,
@@ -384,6 +374,4 @@ pub(crate) fn apply_lut(
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind_group, &[]);
     pass.draw(0..6, 0..1);
-
-    out_tex
 }

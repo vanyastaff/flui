@@ -273,6 +273,7 @@ impl DrawBatcher {
             }),
             attachment_to_root: segment.attachment_to_root,
             record_error,
+            stage: None,
         }));
     }
 

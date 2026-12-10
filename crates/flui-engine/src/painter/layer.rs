@@ -434,6 +434,7 @@ impl FramePainter {
                 output_support,
                 fb_origin,
                 fb_dim,
+                stage: None,
             }))
         })();
         match planned {

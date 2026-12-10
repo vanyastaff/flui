@@ -1,12 +1,13 @@
-//! A path's drop shadow as one `RenderGraph` chain (ADR-0428).
+//! A path's drop shadow as a chain of the frame's `RenderGraph` (ADR-0428,
+//! ADR-0429).
 //!
 //! The silhouette's triangles are drawn into an `R8Unorm` coverage mask, a
 //! horizontal and a vertical pass of a normalized Gaussian blur it, the second
 //! into a premultiplied white tile, and the tile is composited tinted by the
 //! shadow's colour at the shadow's offset, under the clip and scissor the
-//! shadow was recorded with. The mask and the first blur are transients of
-//! the graph, so their textures come from the layer pool and alias; the tile
-//! is the graph's export, which the composite reads and returns.
+//! shadow was recorded with. The mask, the first blur and the tile are
+//! transients of the frame graph, which the lowering declared before replay:
+//! they alias with every other offscreen stage of the frame.
 //!
 //! The tile covers the shadow's visible part padded by the blur's reach, so
 //! every tap of a visible pixel reads inside it and a texel past it is zero.
@@ -21,16 +22,14 @@ use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
 use crate::{
     error::{Error, Result},
     frame::RenderTarget,
-    graph::{PassKind, TransientTextureDesc},
+    graph::frame::COVERAGE_FORMAT,
+    pixel_space::AttachmentOrigin,
     record::command_ir::PathShadowOp,
 };
 
 /// The widest Gaussian a blur pass runs at one device pixel per texel, in
 /// texels: 49 taps per pass.
 pub(crate) const MAX_SIGMA_TEXELS: f32 = 8.0;
-
-/// The coverage mask and the first blur pass's format.
-const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// `MaskUniforms` of `path_shadow.wgsl`.
 #[repr(C)]
@@ -283,6 +282,28 @@ impl ShadowTile {
         })
     }
 
+    /// The tile of `op` drawn into an attachment of `size` at `origin`: the
+    /// part of the attachment its scissor leaves, at most `max_extent` texels
+    /// a side.
+    pub(crate) fn visible_tile(
+        op: &PathShadowOp,
+        origin: AttachmentOrigin,
+        size: (u32, u32),
+        max_extent: u32,
+    ) -> Option<Self> {
+        let attachment = Rect::from_xywh(
+            origin.x as f64,
+            origin.y as f64,
+            f64::from(size.0),
+            f64::from(size.1),
+        );
+        let visible = match op.scissor {
+            Some(scissor) => attachment.intersect(&scissor.bounds())?,
+            None => attachment,
+        };
+        Self::plan(op.device_bounds, op.sigma, op.offset, visible, max_extent)
+    }
+
     fn blur(&self, step: [i32; 2]) -> BlurUniforms {
         BlurUniforms {
             step,
@@ -294,7 +315,8 @@ impl ShadowTile {
 
 impl GpuReplay {
     /// Replay a [`crate::record::command_ir::DrawItem::PathShadow`] onto
-    /// `target`: mask, two blur passes and the tinted composite.
+    /// `target`: mask, two blur passes and the tinted composite, into the
+    /// textures the frame graph bound to the op's stage.
     pub(crate) fn render_path_shadow(
         &mut self,
         op: &PathShadowOp,
@@ -304,24 +326,10 @@ impl GpuReplay {
         if let Some(error) = op.record_error.clone() {
             return Err(error.into_error());
         }
-        let (width, height) = ctx.viewport_size;
-        let origin = self.attachment_origin;
-        let attachment = Rect::from_xywh(
-            origin.x as f64,
-            origin.y as f64,
-            f64::from(width),
-            f64::from(height),
-        );
-        let visible = match op.scissor {
-            Some(scissor) => match attachment.intersect(&scissor.bounds()) {
-                Some(visible) => visible,
-                None => return Ok(()),
-            },
-            None => attachment,
-        };
-        let max_extent = ctx.device.limits().max_texture_dimension_2d;
-        let Some(tile) =
-            ShadowTile::plan(op.device_bounds, op.sigma, op.offset, visible, max_extent)
+        let Some((tile, [mask, across, down])) = ctx
+            .resources
+            .frame_graph()
+            .path_shadow(op.stage, (self.attachment_origin, ctx.viewport_size))
         else {
             return Ok(());
         };
@@ -368,58 +376,18 @@ impl GpuReplay {
                 );
             (vertices.clone(), indices.clone())
         };
-        let tile_texture = resources
-            .layer_texture_pool_mut()
-            .acquire(columns, rows, tile_format);
-
-        let (graph, transients, pool, uniform_pool, profiler) =
-            resources.filter_execution_parts_mut();
-        graph.reset();
-        let coverage = TransientTextureDesc {
-            width: columns,
-            height: rows,
-            format: COVERAGE_FORMAT,
-            sample_count: 1,
-        };
-        let mask = graph.create_transient("Path Shadow Mask", coverage);
-        let across = graph.create_transient("Path Shadow Blur Across", coverage);
-        let tile_handle = graph.import_texture("Path Shadow Tile", true);
-        let mask_pass = graph.add_pass("Path Shadow Mask Pass", PassKind::Render2d, |pass| {
-            pass.write_color(mask, Some(wgpu::Color::TRANSPARENT));
-        });
-        let across_pass =
-            graph.add_pass("Path Shadow Blur Across Pass", PassKind::Filter, |pass| {
-                pass.read(mask)
-                    .write_color(across, Some(wgpu::Color::TRANSPARENT));
-            });
-        graph.add_pass("Path Shadow Blur Down Pass", PassKind::Filter, |pass| {
-            pass.read(across)
-                .write_color(tile_handle, Some(wgpu::Color::TRANSPARENT));
-        });
-        let _ = graph
-            .compile()
-            .expect("BUG: the path shadow's three-pass RenderGraph is acyclic");
-        let (nodes, schedule) = graph.textures_and_schedule();
-        transients.materialize(nodes, schedule, pool);
-        let transient = |handle| {
-            transients
-                .get(handle)
-                .expect("BUG: a materialized path shadow transient resolves")
-                .view()
-        };
+        let (frame, uniform_pool, profiler) = resources.frame_graph_parts_mut();
+        let mask = (frame.target(mask), "Path Shadow Mask Pass");
+        let across = (frame.target(across), "Path Shadow Blur Across Pass");
+        let down = (frame.target(down), "Path Shadow Blur Down Pass");
 
         let index_count = op.indices.len() as u32;
         let span = [
             tile.texel * f64::from(columns),
             tile.texel * f64::from(rows),
         ];
-        for compiled in &schedule.passes {
-            let attachment = &compiled.color_attachments[0];
-            let ops = wgpu::Operations {
-                load: attachment.load,
-                store: attachment.store,
-            };
-            let (destination, bind_group, render_pipeline) = if compiled.id == mask_pass {
+        for (index, (pass_target, label)) in [&mask, &across, &down].into_iter().enumerate() {
+            let (bind_group, render_pipeline) = if index == 0 {
                 let uniform = uniform_pool.alloc(bytemuck::bytes_of(&MaskUniforms {
                     origin: tile.origin.map(|value| value as f32),
                     ndc_scale: span.map(|value| (2.0 / value) as f32),
@@ -432,12 +400,12 @@ impl GpuReplay {
                         resource: uniform.as_binding_resource(),
                     }],
                 });
-                (transient(mask), bind_group, &pipeline.mask)
+                (bind_group, &pipeline.mask)
             } else {
-                let (source, destination, step, render_pipeline) = if compiled.id == across_pass {
-                    (mask, transient(across), [1, 0], &pipeline.blur_coverage)
+                let (source, step, render_pipeline) = if index == 1 {
+                    (&mask.0.view, [1, 0], &pipeline.blur_coverage)
                 } else {
-                    (across, tile_texture.view(), [0, 1], &pipeline.blur_tile)
+                    (&across.0.view, [0, 1], &pipeline.blur_tile)
                 };
                 let uniform = uniform_pool.alloc(bytemuck::bytes_of(&tile.blur(step)));
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -450,20 +418,20 @@ impl GpuReplay {
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(transient(source)),
+                            resource: wgpu::BindingResource::TextureView(source),
                         },
                     ],
                 });
-                (destination, bind_group, render_pipeline)
+                (bind_group, render_pipeline)
             };
-            let timestamp_writes = profiler.pass_writes(compiled.label);
+            let timestamp_writes = profiler.pass_writes(label);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(compiled.label),
+                label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: destination,
+                    view: &pass_target.view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops,
+                    ops: pass_target.ops,
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes,
@@ -472,7 +440,7 @@ impl GpuReplay {
             });
             pass.set_pipeline(render_pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            if compiled.id == mask_pass {
+            if index == 0 {
                 pass.set_vertex_buffer(0, vertex_buffer.slice(..));
                 pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..index_count, 0, 0..1);
@@ -480,11 +448,10 @@ impl GpuReplay {
                 pass.draw(0..3, 0..1);
             }
         }
-        transients.release(pool);
 
         let [red, green, blue, alpha] = op.color;
         self.composite_group_texture_mapped(
-            tile_texture,
+            &down.0.view,
             GroupCompositeSpec {
                 bounds: tile.output,
                 uv: tile.uv,

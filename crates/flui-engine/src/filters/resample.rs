@@ -1,6 +1,6 @@
 //! Affine resample: a texture seen through an affine map, read nearest,
 //! bilinearly, or through a separable 16-tap Mitchell-Netravali bicubic filter,
-//! into a new texture.
+//! into a target its caller binds.
 //!
 //! [`apply_resample`] is the pass a transform image filter lowers to. Each
 //! output texel shows the source at the map of its centre, so rotation,
@@ -16,20 +16,17 @@ use flui_painting::paint::{ImageSampling, ImageTransform};
 
 pub(crate) use pipeline::ResamplePipeline;
 
-use crate::{
-    error::GeometryError, resources::GpuResources, resources::texture_pool::PooledTexture,
-};
+use crate::{error::GeometryError, graph::PassTarget, resources::uniform_pool::UniformPool};
 
 mod generated;
 mod pipeline;
 
 use generated::resample;
 
-/// `source` (of `source_size` texels) resampled into a new texture of
-/// `output_size` texels: the output texel whose centre is `p` shows the
-/// source at `map · p`, both in texels from each texture's top-left corner,
-/// read through `filter`. A point outside `decal` (source texels) reads
-/// transparent black.
+/// `source` (of `source_size` texels) resampled into `target`: the output
+/// texel whose centre is `p` shows the source at `map · p`, both in texels
+/// from each texture's top-left corner, read through `filter`. A point
+/// outside `decal` (source texels) reads transparent black.
 #[expect(
     clippy::too_many_arguments,
     reason = "GPU pass functions require device/encoder/pipeline/resources plus the operation inputs"
@@ -37,20 +34,15 @@ use generated::resample;
 pub(crate) fn apply_resample(
     map: glam::DAffine2,
     filter: ResampleFilter,
-    source: &PooledTexture,
+    source: &wgpu::TextureView,
     source_size: (u32, u32),
     decal: Rect<f64>,
-    output_size: (u32, u32),
-    surface_format: wgpu::TextureFormat,
+    target: &PassTarget,
     pipeline: &ResamplePipeline,
-    resources: &mut GpuResources,
+    uniform_pool: &mut UniformPool,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
-) -> PooledTexture {
-    let output =
-        resources
-            .layer_texture_pool_mut()
-            .acquire(output_size.0, output_size.1, surface_format);
+) {
     let [xx, yx, xy, yy, x0, y0] = map.to_cols_array();
     let (mode, cubic_bc) = match filter {
         ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
@@ -70,7 +62,7 @@ pub(crate) fn apply_resample(
         mode,
         0,
     );
-    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
+    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
     let sampler = match filter.filter_mode() {
         wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
         wgpu::FilterMode::Linear => &pipeline.linear_sampler,
@@ -85,7 +77,7 @@ pub(crate) fn apply_resample(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(source.view()),
+                resource: wgpu::BindingResource::TextureView(source),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
@@ -97,13 +89,10 @@ pub(crate) fn apply_resample(
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("FLUI Resample Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output.view(),
+                view: &target.view,
                 resolve_target: None,
                 depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
+                ops: target.ops,
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
@@ -114,7 +103,6 @@ pub(crate) fn apply_resample(
         render_pass.set_bind_group(0, &bind_group, &[]);
         render_pass.draw(0..6, 0..1);
     }
-    output
 }
 
 /// How a resample reads between texels.

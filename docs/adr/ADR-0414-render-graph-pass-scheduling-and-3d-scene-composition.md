@@ -1,6 +1,7 @@
 # ADR-0414: Offscreen passes schedule through `RenderGraph`, and 3D scenes cross `DrawOp::Spatial`
 
 - **Status:** Implemented (2026-12-06)
+- **Superseded-by:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) for §3 the order of the schedule (declaration order) and the graph a 2D filter builds (one per frame, not one per effect)
 - **Date:** 2026-12-06
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (retained scene damage and bounded closures), [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) (shared `GpuContext` and `FramePainter`), [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md) (`DisplayList` payloads and finiteness at record)
 - **Sources:** Yuriy O'Donnell, *FrameGraph: Extensible Rendering Architecture in Frostbite* (GDC 2017); `flutter/flutter` Impeller `entity/contents/filters` and `impeller/scene` (3D-in-2D `EntityPass` targets); Morgan McGuire and Louis Bavoil, *Weighted Blended Order-Independent Transparency* (*JCGT* 2(2), 2013)
