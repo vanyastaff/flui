@@ -185,7 +185,7 @@
 ### RS8c. Буферы paint и сборки сцены живут между кадрами
 
 - **Что:** `Vec<FragmentOp>` нарисованного узла, команды display list, буферы патча и детей слоёв
-  сохраняют ёмкость между кадрами (профиль: `paint.rs` `FragmentOp::Child`/`Push`/`Run`,
+  сохраняют ёмкость между кадрами (профиль: `paint.rs` `FragmentOp::Children`/`Push`/`Run`,
   `display_list.rs` `commands.push`, `paint.rs` списки границ). Обновление слоёв ставит в
   патч только новое содержимое границы и её место (`Refreshed::Patched`), а не копию
   `BoundaryRecord`; цепочка узлов (`Geometry::node_links`) читает запись каждого узла один раз.

@@ -981,6 +981,7 @@ pub mod manipulation {
             component: GestureComponent::Scale,
             phase,
             delta,
+            with_next: false,
         })
     }
 

@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use flui_protocol::build::{BuildState, Diagnostics};
-use flui_protocol::reload::{ReloadReason, ReloadTier, Reloaded};
+use flui_protocol::reload::{KeptBody, ProcessFallback, ReloadReason, ReloadTier, Reloaded};
 
 use super::dev_dylib::image_compile::{Recorded, Replayed};
 use super::dev_dylib::{Builds, DevDylib, DevDylibError, EXPORT_BUDGET, Plan, gather_units};
@@ -36,6 +36,7 @@ use super::{
 };
 use crate::agent::Session;
 use crate::agent::build_report::{self, BuildReporter};
+use crate::agent::reload_outcome::describe_fallback;
 use crate::error::{CliError, CliResult};
 use crate::ui;
 
@@ -705,26 +706,46 @@ impl ImageSession {
         };
         let kept = kept_code::reported(&placed.kept, reported_path);
         let version = self.publish(placed, &staged)?;
-        if !watched {
+        let settled = if watched {
+            ui::step("Image rebuilt — waiting for the running application to load it")?;
+            self.outcomes.settle(version)
+        } else {
+            None
+        };
+        let Some(settled) = settled else {
             ui::success("Image rebuilt — the running application is loading it")?;
             return Ok(Reload::placed(Reloaded::applied(tier).kept(kept), reason));
-        }
-        ui::step("Image rebuilt — waiting for the running application to load it")?;
-        let reloaded = match self.outcomes.settle(version) {
-            Settled::Applied(reloaded) => {
-                ui::success("The running application loaded the image")?;
-                reloaded
-            }
-            Settled::RestartProcess(why) => {
-                ui::warning(format!(
-                    "The application did not load the image: {why} — restarting it"
-                ))?;
-                stop_and_report(child);
-                self.spawn(&staged, child)?;
-                Reloaded::applied(ReloadTier::ProcessRestart)
-            }
         };
-        Ok(Reload::placed(reloaded.kept(kept), reason))
+        settled_reload(settled, kept, reason, |why| {
+            ui::warning(format!(
+                "The application did not load the image: {} — restarting it",
+                describe_fallback(why)
+            ))?;
+            stop_and_report(child);
+            self.spawn(&staged, child)
+        })
+    }
+}
+
+/// What a build handed to the running app came to, from how it `settled`: the reload the app
+/// applied, or a process restart `restart` runs, whose report names why the app did not apply
+/// the build. The bodies `kept` and the edit's `reason` go with either.
+fn settled_reload(
+    settled: Settled,
+    kept: Vec<KeptBody>,
+    reason: Option<ReloadReason>,
+    restart: impl FnOnce(&ProcessFallback) -> CliResult<()>,
+) -> CliResult<Reload> {
+    match settled {
+        Settled::Applied(reloaded) => {
+            ui::success("The running application loaded the image")?;
+            Ok(Reload::placed(reloaded.kept(kept), reason))
+        }
+        Settled::RestartProcess(why) => {
+            restart(&why)?;
+            let reloaded = Reloaded::applied(ReloadTier::ProcessRestart).kept(kept);
+            Ok(Reload::placed(reloaded, reason).fell_back(why))
+        }
     }
 }
 

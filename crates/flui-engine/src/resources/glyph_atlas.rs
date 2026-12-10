@@ -739,7 +739,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     }
 
     /// The misses and evictions since the atlas was made.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn churn(&self) -> GlyphChurn {
         self.churn
     }

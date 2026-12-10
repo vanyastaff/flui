@@ -105,7 +105,13 @@ row `nonfinite_reading_order_is_refused_before_publication` pin these contracts.
 The driver adds each forwarded child's vertical layout offset and bounds the
 walk by its arena's node count. A wrapper need not mirror child baselines or
 truncate valid nesting at a fixed depth. Paint effects do not alter layout
-baselines. [ADR-0234](../../docs/adr/ADR-0234-layout-baseline-composition.md)
+baselines. A layout's read that crosses a relayout boundary records, in the
+owner's `BaselineReads`, the box asked and the line it answered. After a
+relayout root's walk the pipeline reads the line again for each recorded box on
+the root's forwarding chain and marks the parent of each box whose line moved,
+so the boundary stops a mark only from readers whose line held
+(`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
+[ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
 records the contract and its distinction from multi-child baseline selection.
 The objects harness rows
 `harness_single_child_layouts_preserve_live_and_dry_baselines` and
@@ -1121,6 +1127,16 @@ only stages the patch: the caller applies it and reports the applied version wit
 `scene_applied`, and a paint that panics applies no patch and leaves the
 presented version alone.
 
+A pass with no root to walk (the root removed, or `root_id` naming a node no
+longer in the tree) retires the owner's scene: it forgets every record and
+stages a patch that retires each node of the owner's lineage the scene still
+holds, the nodes of records an earlier pass dropped and never replaced (a new
+pixel ratio or an unapplied patch, then a failed paint) included, and the
+caller composes the scene's root around no frame (`retire_scene_without_root`
+in `src/pipeline/owner/paint/records.rs`). Once that patch is reported applied
+the owner holds nothing of the scene, so a later frame with no root stages
+nothing, and the root's return repaints from scratch.
+
 **Why not pointer identity of the pictures:** a boundary re-records its pictures
 whenever it repaints, and it can repaint without its content changing (its record
 was dropped as stale, so the frame descends into it again). Their `Arc`s change
@@ -1139,7 +1155,10 @@ like any other (`a_boundary_holding_a_follower_keeps_its_content`).
 `a_layer_update_republishes`,
 `root_keeps_its_content_when_only_a_nested_boundary_is_dirty`,
 `pipeline_frames_diff_to_the_changed_boundary_rect` and
-`a_paint_panic_applies_no_patch_and_keeps_the_presented_version`.
+`a_paint_panic_applies_no_patch_and_keeps_the_presented_version`;
+`tests/retained_boundary_layers.rs` pins `a_removed_root_takes_its_scene_with_it`,
+`a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded` and
+`a_frame_without_a_root_forgets_the_scene_it_cannot_paint`.
 
 ### Paint reports the offset to the nearest paint anchor
 
@@ -1272,7 +1291,7 @@ differently by hand.
 
 **Rule:** state only the owner thread touches is not shared through `Arc<Mutex<_>>` trees (`AGENTS.md`, "Current forms"); a tree is an arena addressed by generational ids ([ADR-0252](../../docs/adr/ADR-0252-layout-walk-leases-nodes-on-demand.md); ID offset and generation rules in [`docs/architecture.md`](../../docs/architecture.md)).
 
-**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `Vec` of slots with a free list. Each slot carries its generation, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node; a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot advances its generation, and a slot that runs out of generations retires instead of issuing one again, so a stale id misses instead of naming a later occupant. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
+**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `Vec` of slots with a free list. Each slot carries an occupancy bit, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the slot generations live in the `GenSlots` ledger beside the slots (ADR-0313); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last generation retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot is occupied and the ledger carries its generation. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
 
 **Alternatives:** a graph of references with direct child pointers on every render object would need `Arc<RwLock<RenderObject>>` or `Rc<RefCell<RenderObject>>` for parent/child cycles. `typed-arena::Arena` cannot delete individual entries, which the element reconciler needs.
 

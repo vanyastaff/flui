@@ -143,24 +143,20 @@ impl View for DeskContent {
 }
 
 struct DeskContentState {
-    board: SharedSignal<Board>,
+    board: Signal<Board>,
 }
 
 impl StatefulView for DeskContent {
     type State = DeskContentState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> DeskContentState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> DeskContentState {
         DeskContentState {
-            board: self.shared.board.clone(),
+            board: self.shared.board.bind(ctx),
         }
     }
 }
 
 impl ViewState<DeskContent> for DeskContentState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.board.bind(ctx);
-    }
-
     fn build(&self, view: &DeskContent, ctx: &dyn BuildContext) -> impl IntoView {
         let shared = &view.shared;
         let board = self.board.get(ctx);
@@ -171,7 +167,7 @@ impl ViewState<DeskContent> for DeskContentState {
             .map(|(index, name)| {
                 #[expect(clippy::cast_precision_loss, reason = "two cards")]
                 let top = index as f64 * ROW;
-                Positioned::new(card(shared, name))
+                Positioned::new(card(shared, self.board, name))
                     .left(0.0)
                     .top(top)
                     .width(400.0)
@@ -181,11 +177,24 @@ impl ViewState<DeskContent> for DeskContentState {
             })
             .collect();
         if board.done_shown {
-            children.push(target_at(shared, "Done", DONE, TransferActions::MOVE));
+            children.push(target_at(
+                shared,
+                self.board,
+                "Done",
+                DONE,
+                TransferActions::MOVE,
+            ));
         }
-        children.push(target_at(shared, "Copies", COPIES, TransferActions::COPY));
         children.push(target_at(
             shared,
+            self.board,
+            "Copies",
+            COPIES,
+            TransferActions::COPY,
+        ));
+        children.push(target_at(
+            shared,
+            self.board,
             "Locked",
             LOCKED,
             TransferActions::empty(),
@@ -198,7 +207,7 @@ impl ViewState<DeskContent> for DeskContentState {
 }
 
 /// A card: its cut and copy as visible controls beside it.
-fn card(shared: &Rc<Shared>, name: &'static str) -> BoxedView {
+fn card(shared: &Rc<Shared>, board: Signal<Board>, name: &'static str) -> BoxedView {
     let commands = DragCommands::new(CommandAppearance::new(
         format!("Cut {name}"),
         Text::new("x"),
@@ -227,9 +236,8 @@ fn card(shared: &Rc<Shared>, name: &'static str) -> BoxedView {
                 action: TransferActions::MOVE,
             })
         {
-            ended
-                .board
-                .update_in(ctx, |board| board.todo.retain(|card| *card != name))
+            board
+                .update(ctx, |board| board.todo.retain(|card| *card != name))
                 .expect("the desk's board is alive while its cards are mounted");
         }
     })
@@ -241,6 +249,7 @@ fn card(shared: &Rc<Shared>, name: &'static str) -> BoxedView {
 /// declining with no actions.
 fn target_at(
     shared: &Rc<Shared>,
+    board: Signal<Board>,
     name: &'static str,
     (top, height): (f64, f64),
     takes: TransferActions,
@@ -277,9 +286,8 @@ fn target_at(
             .expect("a card's drag carries its name");
         dropped.note(format!("drop {card} into {name} {}", action.bits()));
         dropped.drops.borrow_mut().push(at);
-        dropped
-            .board
-            .update_in(ctx, |board| match name {
+        board
+            .update(ctx, |board| match name {
                 "Done" => board.done.push(card),
                 _ => board.copies.push(card),
             })

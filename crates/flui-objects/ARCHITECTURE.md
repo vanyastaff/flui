@@ -332,8 +332,9 @@ Flutter's `_RenderOverflowBar`, on purpose:
   dry baseline takes, in a column, the first child from the top that has one, which differs
   when a baseline lies outside its child's box, and, in a row, offsets a child shorter than an
   earlier one by the whole difference instead of the half its layout centres it by. A bar that
-  is a relayout boundary and moves its baseline at an unchanged size does not reach a parent
-  that read the old one ([gaps](../../docs/gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)).
+  is a relayout boundary and moves its baseline at an unchanged size lays out the parent that
+  read the old one, since that read is a layout dependency
+  ([ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)).
 
 The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
 tolerance, the clamp and a single child
@@ -374,9 +375,9 @@ parent a zero stand-in, which would fit. The context answers only whether some l
 pass was degraded (`descendant_layout_degraded`), so after a probe that degraded it no later
 probe can be told from a stand-in: the layout shows the last alternative, and its dry layout does
 the same at a dry size the walk would refuse (not finite, or outside the probe constraints). A
-probe served from a cache that a degraded pass built counts as degraded too, so an alternative
-that recovers below a relayout boundary is passed over until it is marked itself
-([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+probe served from a cache that a degraded pass built counts as degraded too. An alternative
+that recovers below a relayout boundary is probed again in the frame it recovers in: the pipeline
+lays out every degraded node above a recovered relayout root, the object included.
 A dry layout sees no failure, poison or degraded cache, so the dry choice and the layout's are
 the same only while no alternative the layout lays out is degraded. SwiftUI's `ViewThatFits` compares each alternative's
 ideal size on the constrained axes with the proposed size, and the ideal size of a flexible view
@@ -437,7 +438,7 @@ Wrap selects the highest positioned child baseline, sharing
 `visit_offsets` between committed positioning and dry-baseline queries;
 Theater considers only onstage children and clears its recorded lines when
 none remain. LayoutBuilder's live forwarding does not enable speculative dry
-layout. [ADR-0234](../../docs/adr/ADR-0234-layout-baseline-composition.md) records
+layout. [ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md) records
 the shared contract and FLUI's explicit authored-line policy for Baseline.
 `harness_wrap_reports_its_highest_positioned_baseline`,
 `harness_theater_baselines_follow_only_onstage_children` and
@@ -542,9 +543,9 @@ child waits on the non-positioned children that size the stack, so a stand-in
 among them counts for it. A wrap that stops refuses only a stand-in among the
 children its runs read, laid out first, as
 [A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
-says. A descendant that recovers below a relayout boundary does not lay the box out
-again, so the clip can outlast the failure
-([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+says. A descendant that recovers below a relayout boundary lays the box out again
+in the frame it recovers in, since the pipeline lays out every degraded node above
+a recovered relayout root, so the clip ends with the failure.
 A size the walk refuses once `perform_layout` returns fails the pass as well, and
 the box keeps its old geometry: `commit` stores an answer only when
 `Protocol::validate_layout_output` accepts the size. Of that check's two halves
@@ -1136,11 +1137,15 @@ a tap or a touch exploration reaches only the item that shows there, though a ne
 reaches over it. An item whose mask is empty (a centred hero layout whose spacing leaves its
 large keyline no room) is laid out and not shown. The masks and parallax progress of the last
 layout go to `CarouselItemFrames`,
-which the widget reads in paint. The scroll extent is the strip's range plus the viewport, and a
+which item content reads in paint or in build; once a layout that changed them is complete, the
+record's `listen` subscribers hear it, so content that read them in build can build again. The
+scroll extent is the strip's range plus the viewport, and a
 controller asking for an item before the first layout opens there through a scroll-offset
 correction. Under an unbounded viewport (a shrink-wrapping one) there is no keyline to measure
 against: the sliver publishes zero geometry and warns once.
-`harness_sliver_carousel_geometry_and_frames`, `harness_a_carousel_paints_its_largest_mask_last`,
+`harness_sliver_carousel_geometry_and_frames`,
+`harness_sliver_carousel_frames_listeners_hear_each_changed_layout`,
+`harness_a_carousel_paints_its_largest_mask_last`,
 `harness_a_carousel_item_with_an_empty_mask_is_not_shown`
 and the widgets row
 `carousel::a_tap_lands_only_where_an_item_shows` pin it.

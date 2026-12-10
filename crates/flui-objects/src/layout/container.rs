@@ -302,7 +302,7 @@ impl RenderContainer {
     /// never called (ADR-0425 §2).
     ///
     /// Impact matches [`crate::RenderTransform::set_motion`]: a statement that keeps a layer on
-    /// both sides patches it, and one that crosses [`transform_owns_layer`] repaints.
+    /// both sides patches it, and one that crosses `transform_owns_layer` repaints.
     pub fn set_transform_motion(&mut self, motion: Motion) -> RenderUpdateImpact {
         if self.transform_motion == motion {
             return RenderUpdateImpact::NONE;
@@ -751,7 +751,7 @@ impl RenderBox for RenderContainer {
     /// the whole recorded fragment, decoration included, in a `TransformLayer`.
     ///
     /// A matrix [`paint`](RenderBox::paint) applies as a plain offset
-    /// ([`paint_translation`](Self::paint_translation)) is excluded: reporting
+    /// (`paint_translation`) is excluded: reporting
     /// it here too would translate the content twice.
     fn paint_effects(&self, _size: Size) -> PaintEffects {
         match self.transform {

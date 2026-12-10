@@ -1,7 +1,9 @@
 # ADR-0234: Layout baselines compose through committed child offsets
 
-- **Status:** Accepted (2026-10-17)
+- **Status:** Superseded (2026-12-09)
 - **Date:** 2026-10-16
+- **Superseded-by:** [ADR-0433](ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
+  in full: it restates this record's composition rule and makes a live read a layout dependency
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
 
 ## Context

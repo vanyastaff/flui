@@ -2039,6 +2039,7 @@ pub(crate) mod macos {
                         component,
                         phase,
                         delta,
+                        with_next: false,
                     }),
                     time,
                 )
@@ -2601,6 +2602,7 @@ pub(crate) mod ios {
                         component,
                         phase,
                         delta,
+                        with_next: false,
                     }),
                     reading_time,
                 )

@@ -43,30 +43,26 @@ struct Pressed {
 }
 
 struct PressedState {
-    touches: SharedSignal<u32>,
+    touches: Signal<u32>,
 }
 
 impl StatefulView for Pressed {
     type State = PressedState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         PressedState {
-            touches: self.touches.clone(),
+            touches: self.touches.bind(ctx),
         }
     }
 }
 
 impl ViewState<Pressed> for PressedState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.touches.bind(ctx);
-    }
-
     fn build(&self, _view: &Pressed, ctx: &dyn BuildContext) -> impl IntoView {
-        let (down, up) = (self.touches.clone(), self.touches.clone());
+        let (down, up) = (self.touches, self.touches);
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
-            .on_pointer_down(move |ctx, _| down.update_in(ctx, |touches| *touches += 1))
-            .on_pointer_up(move |ctx, _| up.update_in(ctx, |touches| *touches += 1))
+            .on_pointer_down(move |ctx, _| down.update(ctx, |touches| *touches += 1))
+            .on_pointer_up(move |ctx, _| up.update(ctx, |touches| *touches += 1))
             .child(SizedBox::square(100.0 + f64::from(self.touches.get(ctx))))
     }
 }

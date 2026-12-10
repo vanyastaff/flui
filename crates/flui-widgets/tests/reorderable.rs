@@ -166,13 +166,13 @@ impl View for Desk {
 
 struct DeskState {
     navigator: NavigatorHandle,
-    ring: SharedSignal<bool>,
+    ring: Signal<bool>,
 }
 
 impl StatefulView for Desk {
     type State = DeskState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> DeskState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> DeskState {
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         let shelf = self.0.clone();
         navigator.seed_initial(PageRoute::<()>::new(move |_, _, _| {
@@ -180,16 +180,12 @@ impl StatefulView for Desk {
         }));
         DeskState {
             navigator,
-            ring: self.0.ring.clone(),
+            ring: self.0.ring.bind(ctx),
         }
     }
 }
 
 impl ViewState<Desk> for DeskState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.ring.bind(ctx);
-    }
-
     /// The focus ring's style sits above the overlay, so a change of it
     /// rebuilds what the overlay shows.
     fn build(&self, _view: &Desk, ctx: &dyn BuildContext) -> impl IntoView {
@@ -212,31 +208,25 @@ impl View for ShelfList {
 }
 
 struct ShelfListState {
-    items: SharedSignal<Vec<String>>,
-    shown: SharedSignal<bool>,
+    items: Signal<Vec<String>>,
+    shown: Signal<bool>,
     /// Whether the list scrolls horizontally.
-    horizontal: SharedSignal<bool>,
+    horizontal: Signal<bool>,
 }
 
 impl StatefulView for ShelfList {
     type State = ShelfListState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> ShelfListState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> ShelfListState {
         ShelfListState {
-            items: self.0.items.clone(),
-            shown: self.0.shown.clone(),
-            horizontal: self.0.horizontal.clone(),
+            items: self.0.items.bind(ctx),
+            shown: self.0.shown.bind(ctx),
+            horizontal: self.0.horizontal.bind(ctx),
         }
     }
 }
 
 impl ViewState<ShelfList> for ShelfListState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.items.bind(ctx);
-        self.shown.bind(ctx);
-        self.horizontal.bind(ctx);
-    }
-
     fn build(&self, view: &ShelfList, ctx: &dyn BuildContext) -> impl IntoView {
         if !self.shown.get(ctx) {
             return SizedBox::shrink().into_view().boxed();
@@ -254,8 +244,8 @@ impl ViewState<ShelfList> for ShelfListState {
         let (rows, labels) = (Rc::clone(&items), items);
         // The keys read the model as it is now, not as it was built: a command
         // delivered before the next rebuild finds the row where the model has it.
-        let keys = self.items.clone();
-        let model = self.items.clone();
+        let keys = shelf.items.clone();
+        let model = self.items;
         let (fed, with_feedback) = (Rc::clone(&shelf.log), shelf.log.with_feedback.get());
         let (moved, previewed, selecting) = (
             Rc::clone(&shelf.log),
@@ -289,7 +279,7 @@ impl ViewState<ShelfList> for ShelfListState {
                     .borrow_mut()
                     .push((change.from, change.to, change.cause));
                 model
-                    .update_in(ctx, |items| {
+                    .update(ctx, |items| {
                         let item = items.remove(change.from);
                         items.insert(change.to, item);
                     })

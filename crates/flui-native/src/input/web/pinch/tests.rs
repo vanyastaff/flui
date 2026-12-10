@@ -81,6 +81,7 @@ fn scale(route: WheelRoute) -> (GesturePhase, f64) {
             component: GestureComponent::Scale,
             phase,
             delta: GestureDelta::Scale(factor),
+            with_next: false,
         }) => (phase, factor),
         other => panic!("not a pinch step: {other:?}"),
     }
@@ -199,6 +200,10 @@ fn webkit_gesture_events_become_per_step_scale_and_rotation() {
     assert_eq!(scale.phase, GesturePhase::Began);
     assert_eq!(scale.delta, GestureDelta::Scale(1.0));
     assert_eq!(rotation.delta, GestureDelta::Rotation(0.0));
+    assert!(
+        scale.with_next && !rotation.with_next,
+        "an event's scale and rotation are one change"
+    );
     let [scale, rotation] = readings(tracker.step(GestureEventKind::Change, 2.0, 90.0));
     assert_eq!(scale.delta, GestureDelta::Scale(2.0));
     assert_eq!(

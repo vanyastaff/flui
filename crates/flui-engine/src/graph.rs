@@ -117,7 +117,7 @@ impl RenderGraph {
 
     /// The declared pass `id`, for tests that compare its reads against the
     /// compiled schedule.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn pass(&self, id: PassId) -> &PassNode {
         &self.passes[id.0 as usize]
     }

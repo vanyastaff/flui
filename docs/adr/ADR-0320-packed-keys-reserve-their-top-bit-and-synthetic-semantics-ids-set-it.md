@@ -82,8 +82,7 @@ impl<T: Marker> GenId<T> {
 - Every raw decoder goes through it: `from_u64`, `ElementId`'s `Deserialize`, the recording
   wire's `DataTransferId`, the drag-session wire key and the inspector's `NodeRef` parser.
 - A counter that mints a generation outside a `GenSlots` (the UI runtime's incarnation, the native
-  offer table, the render slab's header) steps through `Generation::next` and stops at `LAST`; the
-  slab's `RETIRED` sentinel stays above every generation.
+  offer table) steps through `Generation::next` and stops at `LAST`.
 
 ### §2. Synthetic semantics ids are tagged `GenSlots` keys
 

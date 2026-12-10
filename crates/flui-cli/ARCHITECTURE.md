@@ -737,6 +737,15 @@ do not. The walk does not follow a link to a directory, so a cycle ends; a link 
 checked with its links followed, so a skill that links through one out of its directory is
 caught.
 
+`dependency_skills.rs` reaches the skills a FLUI dependency ships under `skills/`: `flui skills
+sync` copies each into `.agents/skills` from `cargo metadata`'s resolve, and `flui analyze`
+compares each copy with what the sync would write now. `Copy::of` is the one owner of what a copy
+holds (the files, the `name` renamed where the directory is, the `.flui-dependency` marker), so the
+comparison is byte for byte and catches a path dependency changed under one version. A copy is a
+directory, not a link: a link into the registry names the version and needs a privilege on
+Windows. A package's files are bounded in count and bytes before any is copied, and a directory
+without the marker is the application's and is never replaced or removed.
+
 ### Native iOS selection and launch
 
 `build ios` means a native executable application; `--lib` opts into static-library

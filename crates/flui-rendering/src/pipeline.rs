@@ -30,7 +30,7 @@ pub use owner::{
     WeakPipelineCell,
 };
 #[cfg(any(test, feature = "testing"))]
-pub use owner::{PresentedKind, PresentedNode};
+pub use owner::{PresentedKind, PresentedNode, SemanticsAssembly, SemanticsAssemblyKind};
 pub use phase::{Compositing, Layout, PaintPhase, PipelinePhase, Semantics};
 pub(crate) use text_context::lend as lend_text;
 pub(crate) use text_context::{RatioLender, TextLender, read_ratio};

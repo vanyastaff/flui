@@ -742,7 +742,7 @@ pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
 
 /// Where the toolbar stands against the line of a selection: its bottom
 /// [`TOOLBAR_GAP`] over the line, or its top [`TOOLBAR_BELOW_GAP`] under the
-/// line, clear of the handle hanging there.
+/// line, at the depth of the handle hanging there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stands {
     Over,
@@ -750,7 +750,7 @@ enum Stands {
 }
 
 /// How far under the line a toolbar under the selection stands.
-const TOOLBAR_BELOW_GAP: f64 = 32.0;
+const TOOLBAR_BELOW_GAP: f64 = 20.0;
 
 impl Scene {
     /// Whether the toolbar stands as `stands` against the field's line.

@@ -240,7 +240,7 @@ fn width_of(words: &str) -> f64 {
 }
 
 /// A touch long press selects the word under it and shows a handle under
-/// each end, built for its side, in the area's direction and its line's
+/// each end, built for its side, for the direction of its run and its line's
 /// height; the paragraph publishes both ends.
 ///
 /// Red-check: never show the handles after a long press (no handle is in
@@ -262,7 +262,7 @@ pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
     );
     let line = scene.paragraph().rect.height();
     for info in last {
-        assert_eq!(info.text_direction, TextDirection::Ltr);
+        assert_eq!(info.direction, TextDirection::Ltr);
         assert!((info.line_height - line).abs() < 0.5, "{info:?} on {line}");
     }
     assert_eq!(scene.leaders(), 2, "the paragraph reports its handles");
@@ -568,11 +568,12 @@ pub(crate) fn an_end_at_a_text_edge_drags_from_where_its_handle_is() {
     scene.t.finish();
 }
 
-/// Shown handles rebuild when the direction the area reads in changes,
-/// though the handles stay the same.
+/// Shown handles are built again when the direction the area reads in
+/// changes, though the handles stay the same: an end whose grapheme paints
+/// no box takes that direction. A word's ends keep the direction of its run.
 ///
 /// Red-check: store the new direction without rebuilding the shown
-/// handles (the handles keep the left-to-right direction).
+/// handles (no handle is built after the flip).
 pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
     let marked = Marked::default();
     let heard: Heard = Rc::default();
@@ -584,6 +585,7 @@ pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
     let at = scene.along(width_of("alpha be"));
     scene.long_press(at);
     assert_eq!(scene.handles(), 2);
+    let before = marked.0.borrow().len();
 
     scene.t.replace_root(WidgetsApp::new(Directionality::new(
         TextDirection::Rtl,
@@ -591,13 +593,127 @@ pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
     )));
     scene.settle();
     let built = marked.0.borrow().clone();
+    assert!(built.len() >= before + 2, "built again: {built:?}");
     let last = &built[built.len() - 2..];
     assert!(
-        last.iter()
-            .all(|info| info.text_direction == TextDirection::Rtl),
+        last.iter().all(|info| info.direction == TextDirection::Ltr),
+        "a Latin word's ends read left to right: {last:?}"
+    );
+    scene.t.finish();
+}
+
+/// Shown handles are built again when the runs their ends sit in change
+/// direction in a relayout no build of theirs caused: the text under a
+/// selection that stays turns its selected bytes right-to-left.
+///
+/// Red-check: rebuild shown handles after a relayout only for a new line
+/// height (the handles keep left-to-right).
+pub(crate) fn shown_handles_follow_the_direction_of_their_runs_laid_out_anew() {
+    use flui_testing::widgets::SharedSignal;
+    use flui_view::prelude::*;
+
+    /// A text read from a signal, built again when the signal is written.
+    #[derive(Clone, StatefulView)]
+    struct Swapped {
+        text: SharedSignal<&'static str>,
+    }
+
+    struct SwappedState {
+        text: Signal<&'static str>,
+    }
+
+    impl StatefulView for Swapped {
+        type State = SwappedState;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            SwappedState {
+                text: self.text.bind(ctx),
+            }
+        }
+    }
+
+    impl ViewState<Swapped> for SwappedState {
+        fn build(&self, _view: &Swapped, ctx: &dyn BuildContext) -> impl IntoView {
+            Text::new(self.text.get(ctx))
+        }
+    }
+
+    let text = SharedSignal::new(WORDS);
+    let marked = Marked::default();
+    let area = menuless(Column::new((Swapped { text: text.clone() },))).handles(marked.clone());
+    let mut scene = Scene::mounted(WidgetsApp::new(area), Rc::default());
+    let at = scene.along(width_of("alpha be"));
+    scene.long_press(at);
+    assert_eq!(scene.handles(), 2);
+    let built = marked.0.borrow().clone();
+    assert!(
+        built[built.len() - 2..]
+            .iter()
+            .all(|info| info.direction == TextDirection::Ltr),
+        "{built:?}"
+    );
+
+    // The bytes of "beta" hold the start of a Hebrew word now.
+    text.set("alpha בטאל gamma");
+    scene.settle();
+    assert_eq!(scene.handles(), 2);
+    let built = marked.0.borrow().clone();
+    let last = &built[built.len() - 2..];
+    assert!(
+        last.iter().all(|info| info.direction == TextDirection::Rtl),
         "{last:?}"
     );
     scene.t.finish();
+}
+
+/// Each handle is built for the direction of the run its end sits in, read
+/// from the paragraph's layout, not for the area's: a word read against its
+/// line gives both its ends its own direction, and a selection from a word
+/// of one direction into a word of the other gives each end its word's.
+///
+/// Red-check: build the handles for the area's direction (the right-to-left
+/// word in a left-to-right area gives left-to-right handles).
+pub(crate) fn each_handle_takes_the_direction_of_the_run_at_its_end() {
+    use TextDirection::{Ltr, Rtl};
+    // The area's direction, its text, where across the line a long press
+    // lands and where it moves to, and the directions the start's and the
+    // end's handles are built for.
+    for (direction, text, from, to, ends) in [
+        (Ltr, "alpha שלום alpha", 0.5, 0.5, [Rtl, Rtl]),
+        (Rtl, "שלום alpha שלום", 0.5, 0.5, [Ltr, Ltr]),
+        (Ltr, "alpha שלום", 0.1, 0.9, [Ltr, Rtl]),
+    ] {
+        let marked = Marked::default();
+        let area = menuless(Column::new((Text::new(text),))).handles(marked.clone());
+        let mut scene = Scene::mounted(
+            WidgetsApp::new(Directionality::new(direction, area)),
+            Rc::default(),
+        );
+        let line = scene.paragraph();
+        scene.t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(line.at(from))
+                        .down()
+                        .hold(Duration::from_millis(800))
+                        .move_to(line.at(to), Duration::from_millis(192))
+                        .up(),
+                )
+                .build(),
+        );
+        scene.settle();
+        assert_eq!(scene.handles(), 2, "{text:?}");
+        let built = marked.0.borrow().clone();
+        let last = &built[built.len() - 2..];
+        assert_eq!(
+            last.iter()
+                .map(|info| (info.side, info.direction))
+                .collect::<Vec<_>>(),
+            [(HandleSide::Start, ends[0]), (HandleSide::End, ends[1])],
+            "{text:?} in a {direction:?} area"
+        );
+        scene.t.finish();
+    }
 }
 
 /// Handles built in the frame that lays their text out anew read the old

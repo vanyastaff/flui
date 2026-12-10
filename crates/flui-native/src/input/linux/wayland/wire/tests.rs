@@ -611,7 +611,8 @@ fn a_tablet_frame_is_one_reading_per_change() {
 
 /// A pinch is one pan-zoom about the cursor: each update's scale is taken
 /// as its own factor of the scale since the start, its rotation in
-/// clockwise radians, and its translation moves the focal point.
+/// clockwise radians, and its translation moves the focal point; one update
+/// reaches the window as one update, its scale and rotation together.
 #[test]
 fn a_pinch_is_one_pan_zoom_about_the_cursor() {
     let lines = feed(
@@ -646,7 +647,6 @@ fn a_pinch_is_one_pan_zoom_about_the_cursor() {
             "s1 added Trackpad",
             "s1 pinch p2 Trackpad start at 100,80",
             "s1 pinch p2 Trackpad update 1.500 0.000 at 100,80",
-            "s1 pinch p2 Trackpad update 3.000 0.000 at 110,75",
             "s1 pinch p2 Trackpad update 3.000 1.571 at 110,75",
             "s1 pinch p2 Trackpad end at 110,75",
         ],
@@ -912,7 +912,6 @@ fn a_cancelled_pinch_ends_whole() {
         pinches,
         [
             "s1 pinch p2 Trackpad start at 100,80",
-            "s1 pinch p2 Trackpad update 2.000 0.000 at 100,80",
             "s1 pinch p2 Trackpad update 2.000 0.524 at 100,80",
             "s1 pinch p2 Trackpad cancelled at 100,80",
             "s1 pinch p3 Trackpad start at 100,80",

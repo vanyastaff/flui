@@ -81,9 +81,9 @@ const JOURNAL_KEPT: usize = 32;
 /// target, which has no agent, the end runs neither the audit nor a release), the tester's
 /// [`ledger`](Tester::ledger) read, and what keeps the application busy after that (a timer, a
 /// ticker or background work left behind) or a node the unmount left in the window's element,
-/// render or semantics tree fails the end. `finish` raises what did not pass;
-/// `Drop` writes it to the test's output and raises nothing. Otherwise the end releases and
-/// checks nothing, since the first failure is already on its way to the caller.
+/// render or semantics tree or in its retained scene fails the end. `finish` raises what did not
+/// pass; `Drop` writes it to the test's output and raises nothing. Otherwise the end releases
+/// and checks nothing, since the first failure is already on its way to the caller.
 ///
 /// [`finish`]: Tester::finish
 pub struct Tester<C: Target = Headless> {

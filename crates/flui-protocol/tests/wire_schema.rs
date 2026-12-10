@@ -301,6 +301,7 @@ const OPEN_UNIONS: &[(&str, &str, &str)] = &[
     ("ProcessOutcome", "src/reload.rs", "serde(other)"),
     ("UnappliedSetting", "src/reload.rs", "serde(other)"),
     ("RestartFailureKind", "src/reload.rs", "serde(other)"),
+    ("ProcessFallback", "src/reload.rs", "serde(other)"),
     ("LogEntryKind", "src/log.rs", "serde(other)"),
 ];
 

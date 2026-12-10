@@ -1608,7 +1608,10 @@ impl SeatAssembly {
         if matches!(event, PinchWire::End { .. }) {
             self.pinches.retain(|held| held.device != device);
         }
-        for (component, phase, delta) in readings {
+        // The readings of one wire event are one report: each but the last is
+        // joined to the next, so the window hears one update for them.
+        let count = readings.len();
+        for (index, (component, phase, delta)) in readings.into_iter().enumerate() {
             let reading = NativeReading::new(
                 PINCH,
                 PointerKind::Trackpad,
@@ -1616,6 +1619,7 @@ impl SeatAssembly {
                     component,
                     phase,
                     delta,
+                    with_next: index + 1 < count,
                 }),
                 time.reading_time(),
             )

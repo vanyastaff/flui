@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
-use super::LinkError;
+use super::{Late, LinkError};
 
 /// The longest message read from the browser: a line of the protocol is at most 1 MiB, which
 /// JSON may escape to six times as much.
@@ -29,10 +29,12 @@ pub(super) struct Socket {
     ws: WebSocket<TcpStream>,
     /// Events that arrived while a request waited for its answer, oldest first.
     events: VecDeque<Value>,
-    /// Answers that came after their request gave up waiting, oldest first, at most
-    /// [`MAX_LATE`]: what they hold in the page is the link's to release
-    /// ([`Socket::take_late`]).
-    late: VecDeque<Value>,
+    /// What answers that came after their request gave up waiting hold in the page, oldest
+    /// first, at most [`MAX_LATE`]: the link's to release ([`Socket::take_late`]).
+    late: VecDeque<Late>,
+    /// Where an answer names the page object it holds, once the dialect is known
+    /// ([`Socket::hold_late_at`]): an answer that holds nothing is not kept.
+    held: Option<&'static str>,
     /// The ID of the next request; never reused.
     next_id: u64,
 }
@@ -55,6 +57,7 @@ impl Socket {
             ws,
             events: VecDeque::new(),
             late: VecDeque::new(),
+            held: None,
             next_id: 1,
         })
     }
@@ -107,21 +110,34 @@ impl Socket {
         }
     }
 
-    /// Every answer kept that came after its request gave up waiting, oldest first; the link
-    /// hands back what it did not release ([`Socket::keep_unreleased`]).
-    pub(super) fn take_late(&mut self) -> VecDeque<Value> {
+    /// What the answers that came after their request gave up waiting hold, oldest first; the
+    /// link hands back what it did not release ([`Socket::keep_unreleased`]).
+    pub(super) fn take_late(&mut self) -> VecDeque<Late> {
         std::mem::take(&mut self.late)
     }
 
     /// Keeps `unreleased` ahead of the answers kept since [`Socket::take_late`], within the
     /// bound.
-    pub(super) fn keep_unreleased(&mut self, unreleased: VecDeque<Value>) {
+    pub(super) fn keep_unreleased(&mut self, unreleased: VecDeque<Late>) {
         let kept = std::mem::take(&mut self.late);
         self.late = ahead_of(unreleased, kept);
     }
 
+    /// Keeps from now on what late answers hold at `field` of their value (`objectId`,
+    /// `handle`): until it is called, a late answer is dropped, as nothing it could hold is the
+    /// link's yet.
+    pub(super) fn hold_late_at(&mut self, field: &'static str) {
+        self.held = Some(field);
+    }
+
+    /// Keeps what `answer` holds in the page, if it holds anything: an answer that holds nothing
+    /// (the answer to a release that timed out, among others) never pushes out one that does.
     fn keep_late(&mut self, answer: Value) {
-        keep_within_bound(&mut self.late, answer);
+        if let Some(field) = self.held {
+            for late in Late::all(&answer, field) {
+                keep_within_bound(&mut self.late, late);
+            }
+        }
     }
 
     fn send(&mut self, message: &Value) -> Result<(), LinkError> {
@@ -170,7 +186,7 @@ impl Socket {
 }
 
 /// Keeps `answer` after `late`, the oldest going past [`MAX_LATE`].
-fn keep_within_bound(late: &mut VecDeque<Value>, answer: Value) {
+fn keep_within_bound<T>(late: &mut VecDeque<T>, answer: T) {
     if late.len() >= MAX_LATE {
         late.pop_front();
     }
@@ -178,7 +194,7 @@ fn keep_within_bound(late: &mut VecDeque<Value>, answer: Value) {
 }
 
 /// `unreleased` ahead of `kept`, the oldest going past [`MAX_LATE`].
-fn ahead_of(mut unreleased: VecDeque<Value>, mut kept: VecDeque<Value>) -> VecDeque<Value> {
+fn ahead_of<T>(mut unreleased: VecDeque<T>, mut kept: VecDeque<T>) -> VecDeque<T> {
     unreleased.append(&mut kept);
     while unreleased.len() > MAX_LATE {
         unreleased.pop_front();
@@ -225,6 +241,7 @@ mod tests {
     use serde_json::{Map, Value, json};
     use tungstenite::{Message, WebSocket};
 
+    use super::super::Remote;
     use super::{LinkError, MAX_LATE, Socket, ahead_of, keep_within_bound, loopback_address};
 
     /// How long the link waits for what the browser's side sends at once.
@@ -277,6 +294,7 @@ mod tests {
             let _ = ws.read();
         });
         let mut socket = Socket::connect(&url, WAIT).expect("the socket");
+        socket.hold_late_at("objectId");
         let asked = socket.request(call(), Instant::now() + Duration::from_millis(50));
         assert_eq!(asked.map(drop), Err(LinkError::Timeout));
         gave_up.send(()).expect("the browser's side waits");
@@ -287,7 +305,7 @@ mod tests {
         assert_eq!(event["method"], "after");
         let late = socket.take_late();
         assert_eq!(late.len(), 1);
-        assert_eq!(late[0]["result"]["result"]["objectId"], "late");
+        assert_eq!(late[0].remote, Remote("late".to_owned()));
         drop(socket);
         thread.join().expect("the browser's side");
     }
@@ -308,6 +326,7 @@ mod tests {
             let _ = ws.read();
         });
         let mut socket = Socket::connect(&url, WAIT).expect("the socket");
+        socket.hold_late_at("objectId");
         let asked = socket.request(call(), Instant::now() + Duration::from_millis(50));
         assert_eq!(asked.map(drop), Err(LinkError::Timeout));
         let answered = socket
@@ -316,7 +335,48 @@ mod tests {
         assert_eq!(answered["result"]["result"]["objectId"], "answer");
         let late = socket.take_late();
         assert_eq!(late.len(), 1);
-        assert_eq!(late[0]["result"]["result"]["objectId"], "late");
+        assert_eq!(late[0].remote, Remote("late".to_owned()));
+        drop(socket);
+        thread.join().expect("the browser's side");
+    }
+
+    /// A late answer that holds nothing in the page is not kept: the answers to releases that
+    /// timed out never push out answers that hold an object no release has been tried for.
+    /// Fails if every late answer counts against [`MAX_LATE`].
+    #[test]
+    fn a_late_answer_that_holds_nothing_is_not_kept() {
+        let (url, thread) = browser(|mut ws| {
+            let ids = (0..=MAX_LATE)
+                .map(|_| read_id(&mut ws))
+                .collect::<Vec<Value>>();
+            let (held, released) = ids.split_first().expect("a first request");
+            ws.send(holding(held, "held")).expect("the answer goes");
+            for id in released {
+                ws.send(Message::text(json!({ "id": id, "result": {} }).to_string()))
+                    .expect("the answer goes");
+            }
+            ws.send(Message::text(json!({ "method": "after" }).to_string()))
+                .expect("the event goes");
+            let _ = ws.read();
+        });
+        let mut socket = Socket::connect(&url, WAIT).expect("the socket");
+        socket.hold_late_at("objectId");
+        for _ in 0..=MAX_LATE {
+            let asked = socket.request(call(), Instant::now());
+            assert_eq!(asked.map(drop), Err(LinkError::Timeout));
+        }
+        let event = socket
+            .next_event(Instant::now() + WAIT)
+            .expect("the link reads")
+            .expect("the event");
+        assert_eq!(event["method"], "after");
+        let late = socket.take_late();
+        assert_eq!(
+            late.iter()
+                .map(|held| &held.remote)
+                .collect::<Vec<&Remote>>(),
+            [&Remote("held".to_owned())]
+        );
         drop(socket);
         thread.join().expect("the browser's side");
     }

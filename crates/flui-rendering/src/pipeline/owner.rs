@@ -4,6 +4,7 @@
 //! phase-specific impls. Calling `run_paint` on `<Idle>` is a compile error:
 //! `tests/compile_fail/paint_from_idle.rs` pins the diagnostic.
 
+mod baseline_reads;
 mod subtree_arena;
 
 mod actions;
@@ -51,6 +52,8 @@ pub use relocation::{
     DetachedRenderSubtrees, ReleaseDetachedRenderSubtreesError,
     ReleaseDetachedRenderSubtreesFailure,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use semantics::{SemanticsAssembly, SemanticsAssemblyKind};
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
 use std::cell::Cell;
@@ -193,6 +196,11 @@ pub struct PipelineOwner {
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
 
+    /// The baselines parents' layouts read across a relayout boundary, which
+    /// a relayout root's walk compares to mark the reader of a moved line
+    /// (ADR-0433 §2). See [`baseline_reads::BaselineReads`].
+    baseline_reads: baseline_reads::BaselineReads,
+
     /// Child-list buffers every layout walk checks out per node and gives
     /// back, so a settled frame lays out without allocating them.
     layout_buffers: subtree_arena::LayoutBuffers,
@@ -213,6 +221,10 @@ pub struct PipelineOwner {
     /// assembles the tree afresh and empties it: the removed subtree leaves no mark behind.
     /// The pass clears it.
     semantics_root_vacated: bool,
+
+    /// What the last semantics pass assembled and committed, for a test that holds its cost.
+    #[cfg(any(test, feature = "testing"))]
+    last_semantics_assembly: Option<semantics::SemanticsAssembly>,
 
     /// Whether semantics are enabled.
     semantics_enabled: bool,
@@ -320,8 +332,9 @@ pub struct PipelineOwner {
 
     /// Nodes of a scene the owner dropped its records of while keeping the
     /// lineage (a new pixel ratio, a staged patch never applied, a pass with
-    /// no root to walk): the next
-    /// patch retires each one still in the version it patches.
+    /// no root to walk): the next patch that publishes a frame, or the pass
+    /// with no root that retires the scene, retires each one still in the
+    /// version it patches, and its report clears the list.
     abandoned_nodes: Vec<flui_layer::SceneNodeId>,
     /// Nodes of removed boundaries, retired by the paint that republishes
     /// the parent that named them; a removal after a paint pass, and the

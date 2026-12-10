@@ -52,8 +52,8 @@ use flui_view::element::ElementKind;
 use flui_view::persist::Revision;
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, LifecycleContext,
-    Provided, ProvidedValue, RenderObjectContext, RenderView, StatefulView, StatelessView, View,
-    ViewExt as _, ViewState,
+    Provided, ProvidedValue, RenderObjectContext, RenderView, Signal, StatefulView, StatelessView,
+    View, ViewExt as _, ViewState,
 };
 
 #[global_allocator]
@@ -173,26 +173,20 @@ struct Row {
 }
 
 struct RowState {
-    value: Option<SharedSignal<u32>>,
+    value: Option<Signal<u32>>,
 }
 
 impl StatefulView for Row {
     type State = RowState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         RowState {
-            value: self.value.clone(),
+            value: self.value.as_ref().map(|value| value.bind(ctx)),
         }
     }
 }
 
 impl ViewState<Row> for RowState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        if let Some(value) = &self.value {
-            value.bind(ctx);
-        }
-    }
-
     fn build(&self, _view: &Row, ctx: &dyn BuildContext) -> impl IntoView {
         // The read subscribes this element; the leaf is the same whatever the
         // value, so a write costs this row's build and the leaf's update.
@@ -257,24 +251,20 @@ struct ShadeHost {
 }
 
 struct ShadeHostState {
-    value: SharedSignal<u32>,
+    value: Signal<u32>,
 }
 
 impl StatefulView for ShadeHost {
     type State = ShadeHostState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ShadeHostState {
-            value: self.value.clone(),
+            value: self.value.bind(ctx),
         }
     }
 }
 
 impl ViewState<ShadeHost> for ShadeHostState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.value.bind(ctx);
-    }
-
     fn build(&self, view: &ShadeHost, ctx: &dyn BuildContext) -> impl IntoView {
         Shade {
             value: self.value.get(ctx),
@@ -367,24 +357,20 @@ struct Publisher {
 }
 
 struct PublisherState {
-    value: SharedSignal<u32>,
+    value: Signal<u32>,
 }
 
 impl StatefulView for Publisher {
     type State = PublisherState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         PublisherState {
-            value: self.value.clone(),
+            value: self.value.bind(ctx),
         }
     }
 }
 
 impl ViewState<Publisher> for PublisherState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.value.bind(ctx);
-    }
-
     fn build(&self, view: &Publisher, _ctx: &dyn BuildContext) -> impl IntoView {
         view.child.clone()
     }

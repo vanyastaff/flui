@@ -43,8 +43,8 @@ pub(crate) struct CupertinoHandles;
 /// Where a handle's knob sits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Knob {
-    /// Above the line: Flutter's left handle, the start of left-to-right
-    /// text and the end of right-to-left text.
+    /// Above the line: Flutter's left handle, the start in a left-to-right
+    /// run and the end in a right-to-left one, the run being the end's own.
     Above,
     /// Below the line: Flutter's right handle.
     Below,
@@ -54,7 +54,7 @@ enum Knob {
 
 impl Knob {
     fn of(info: &HandleInfo) -> Self {
-        match (info.side, info.text_direction) {
+        match (info.side, info.direction) {
             (HandleSide::Collapsed, _) => Self::Hidden,
             (HandleSide::Start, TextDirection::Ltr) | (HandleSide::End, TextDirection::Rtl) => {
                 Self::Above

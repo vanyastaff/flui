@@ -31,35 +31,36 @@ parent can hand a clean boundary new constraints.
 ## Decision
 
 1. **Own the slot storage.** `RenderTree` keeps nodes in a `NodeSlab`: a `Vec` of slots, each
-   `{ generation: NonZeroU32, in_flight: Cell<bool>, parent: Cell<Option<RenderId>>,
-   state: UnsafeCell<SlotState> }` with
-   `enum SlotState { Vacant { next_free: Option<u32> }, Occupied(RenderNode), Retired }`. The
+   `{ occupied: bool, in_flight: Cell<bool>, parent: Cell<Option<RenderId>>,
+   index_in_parent: Cell<u16>, state: UnsafeCell<SlotState> }` with
+   `enum SlotState { Vacant { next_free: Option<u32> }, Occupied(RenderNode), Retired }`, and a
+   `GenSlots` ledger parallel to the slots (ADR-0313). The
    header fields sit outside the `UnsafeCell`, so they are readable while a node's `&mut` is live. The
    parent link lives only in the header: `RenderTree::parent` reads it, `set_parent_link` and
    `insert_*_child` write it, and neither `RenderNode` nor `NodeLinks` keeps a copy, so the two
    cannot disagree. Code that holds only a node (the layout walk) asks the lease.
 
-   The slab mints every `RenderId` and empties every slot. A slot's generation is its
-   occupant's, or, while the slot is vacant, the one its next id will carry, so an id matches its
-   slot's generation exactly while its node occupies the slot. Ids carry generations below
-   `NonZeroU32::MAX`. A slot that cannot advance below it takes `MAX` and becomes `Retired`: it
-   holds no node and never returns to the free list, so no id is ever issued twice.
+   The slab mints every `RenderId` and empties every slot. The ledger holds a slot's generation:
+   its occupant's, or, while the slot is vacant, the one its next id will carry. A slot at
+   `Generation::LAST` has no next step: its removal makes it `Retired`, which holds no node and
+   never returns to the free list, and the ledger keeps `LAST` for it, so no id is ever issued
+   twice. An id resolves exactly while its slot's `occupied` bit is set and the ledger carries
+   the id's generation for it; the bit is what refuses the last occupant's id of a retired slot.
 
    Inserting and removing go through `&mut NodeSlab` only, never during a lease. `remove` commits
    in this order, and nothing after the first write can fail: (a) check that the slot is
-   `Occupied` and compute its next generation; (b) move the node out, leaving
-   `Vacant { next_free: head }` or `Retired`; (c) clear the header, write the generation and,
-   for a vacant slot, link the free-list head; (d) the caller drops the node after its own
+   `Occupied` and peek the ledger's step; (b) move the node out, leaving
+   `Vacant { next_free: head }` or `Retired`; (c) clear the header and, when the step exists,
+   commit it and link the free-list head; (d) the caller drops the node after its own
    bookkeeping. `RenderTree::take_subtree` takes a whole subtree out this way, children first,
    and `PipelineOwner::remove_render_object` drops those nodes only after it has cleared the root
    and invalidated the former parent; `clear` resets the root and takes every node out before the
    first drop. A `Drop` that panics therefore runs against a removal that is already complete,
    with every old id stale, and a caller that catches the panic sees a consistent tree and owner.
    `insert` pops the free list. A vacant or retired slot owns no `RenderNode`, so nothing is
-   double-dropped and no `MaybeUninit` exists. A stale id fails the generation check before the
-   state is read, and since no id carries a retired slot's generation, that check is all a lease
-   needs; `acquire` checks `Occupied` as a second guard. The `slab` dependency leaves
-   `flui-rendering`.
+   double-dropped and no `MaybeUninit` exists. A stale id fails the header-and-ledger check before
+   the state is read, and that check is all a lease needs; `acquire` checks `Occupied` as a second
+   guard. The `slab` dependency leaves `flui-rendering`.
 
 2. **One lease per walk.** `RenderTree::lease(&mut self) -> TreeLease<'_>` takes the slot base
    pointer once (from `Vec::as_mut_ptr`, so every slot pointer has whole-allocation provenance)
@@ -140,16 +141,15 @@ parent can hand a clean boundary new constraints.
  RenderTree
  +-- NodeSlab: Vec<Slot>      base ptr taken ONCE by lease()      id = (index, generation)
        slot i: +-------------------------------+-------------------------------------+
-               | generation, in_flight, parent | state: UnsafeCell<SlotState>        |
+               | occupied, in_flight, parent   | state: UnsafeCell<SlotState>        |
                +-------------------------------+-------------------------------------+
                                          Vacant{next_free} | Occupied(RenderNode) | Retired
                   read freely, even       &mut handed out only through
                   while node is leased    EnteredNode, one per slot
-
- generation: occupant's | next id's while Vacant | MAX once Retired (never minted)
+ +-- GenSlots ledger, entry i: occupant's | next id's while Vacant | LAST once Retired
 
  acquire(parent, child):
-   1. generation matches, slot Occupied?  no -> NodeNotFound
+   1. occupied and ledger matches?  no -> NodeNotFound
    2. in_flight[child] already set? yes -> LayoutCycle   (double acquire refused)
    3. child is a child of parent?   no  -> NodeNotFound  (non-child acquire refused)
    4. set in_flight, return guard; guard drop clears it, also on unwind

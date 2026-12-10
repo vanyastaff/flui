@@ -24,24 +24,23 @@ struct Repeating {
 struct RepeatingState {
     controller: DrivenController,
     kept: Rc<RefCell<Option<AnimationController>>>,
-    number: SharedSignal<u32>,
+    number: Signal<u32>,
 }
 
 impl StatefulView for Repeating {
     type State = RepeatingState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         RepeatingState {
             controller: AnimationController::builder(Duration::from_millis(300)).build_on(None),
             kept: Rc::clone(&self.kept),
-            number: self.number.clone(),
+            number: self.number.bind(ctx),
         }
     }
 }
 
 impl ViewState<Repeating> for RepeatingState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.number.bind(ctx);
         self.controller
             .rebind(VsyncScope::maybe_of(ctx).as_ref())
             .expect("the window's frame registry takes the controller");

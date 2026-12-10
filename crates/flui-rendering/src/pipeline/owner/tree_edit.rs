@@ -307,6 +307,7 @@ impl PipelineOwner {
         // the map does not accumulate entries for nodes that no longer
         // exist.
         self.layout_poison.evict(subtree.members());
+        self.baseline_reads.evict(subtree.members());
         // So do boundary records. A stale entry can never be SERVED to a
         // different node — `RenderId` is generational, so a recycled slab slot
         // misses the map — but without this the map grows for the lifetime of
