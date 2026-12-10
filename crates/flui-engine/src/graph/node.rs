@@ -21,6 +21,10 @@ pub(crate) enum PassKind {
     Render3d,
     /// Fullscreen or region image/color filter pass (blur, morphology, matrix).
     Filter,
+    /// A texture-to-texture copy: a backdrop read's group snapshot or the
+    /// rect it samples; a render pass clears its target first only where the
+    /// copy leaves texels unwritten.
+    Copy,
     /// Layer, coverage, or presentation composite pass.
     Composite,
 }

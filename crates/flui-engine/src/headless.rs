@@ -834,6 +834,13 @@ impl RetainedCapture {
         self.painter.mark_image_atlas_full();
     }
 
+    /// The capture's glyph atlas misses and evictions since its painter was
+    /// made.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn glyph_churn(&self) -> crate::resources::glyph_atlas::GlyphChurn {
+        self.painter.glyph_churn()
+    }
+
     /// How many faces the capture's glyph rasterizer has registered.
     pub(crate) fn glyph_face_count(&mut self) -> usize {
         self.painter.glyph_face_count()

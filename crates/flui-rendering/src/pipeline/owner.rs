@@ -198,7 +198,7 @@ pub struct PipelineOwner {
 
     /// The baselines parents' layouts read across a relayout boundary, which
     /// a relayout root's walk compares to mark the reader of a moved line
-    /// (ADR-0430 §2). See [`baseline_reads::BaselineReads`].
+    /// (ADR-0433 §2). See [`baseline_reads::BaselineReads`].
     baseline_reads: baseline_reads::BaselineReads,
 
     /// Child-list buffers every layout walk checks out per node and gives

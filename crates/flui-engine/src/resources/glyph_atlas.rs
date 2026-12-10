@@ -454,6 +454,19 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// Whether placements answer as a full page does ([`Self::hold_full`]).
     #[cfg(test)]
     held_full: bool,
+    /// The misses and evictions since the atlas was made ([`Self::churn`]).
+    #[cfg(test)]
+    churn: GlyphChurn,
+}
+
+/// What an atlas has had to place and give up since it was made: every
+/// [`GlyphAtlas::slot`] that missed and rasterized, and every glyph a full
+/// page evicted or a grow dropped.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GlyphChurn {
+    pub(crate) misses: u64,
+    pub(crate) evictions: u64,
 }
 
 /// The glyphs a recording placed, kept while a log is open.
@@ -511,6 +524,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             slot_log: SlotLog::default(),
             #[cfg(test)]
             held_full: false,
+            #[cfg(test)]
+            churn: GlyphChurn::default(),
         }
     }
 
@@ -568,6 +583,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.entries`.
     fn place_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
         let frame = self.frame;
+        #[cfg(test)]
+        {
+            self.churn.misses += 1;
+        }
 
         let image = self.rasterizer.rasterize(key)?;
         let kind = GlyphSlotKind::from_content(image.content());
@@ -671,6 +690,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             if evicted > 0 {
                 self.slots_lost = true;
             }
+            #[cfg(test)]
+            {
+                self.churn.evictions += evicted as u64;
+            }
             if let Some(allocation) = lru_alloc {
                 return Some((allocation, pad));
             }
@@ -684,6 +707,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             );
             // A grow drops the glyphs that cannot reproduce their bitmap.
             self.slots_lost |= self.entries.len() != placed;
+            #[cfg(test)]
+            {
+                self.churn.evictions += placed.saturating_sub(self.entries.len()) as u64;
+            }
             if grew {
                 self.bind_group = create_bind_group(
                     &self.device,
@@ -711,6 +738,12 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         None
     }
 
+    /// The misses and evictions since the atlas was made.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn churn(&self) -> GlyphChurn {
+        self.churn
+    }
+
     /// Answers every later placement that needs room as a full page at the
     /// device limit does, until `full` is `false` again.
     #[cfg(test)]
@@ -736,6 +769,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// slot, and dropping a texture only schedules the GPU free once the
     /// submissions that read it finish.
     pub(crate) fn reset(&mut self) {
+        #[cfg(test)]
+        {
+            self.churn.evictions += self.entries.len() as u64;
+        }
         self.entries.clear();
         self.mask = Page::new(&self.device, false);
         self.color = Page::new(&self.device, true);

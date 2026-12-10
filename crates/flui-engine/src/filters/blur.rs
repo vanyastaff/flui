@@ -6,8 +6,8 @@
 //! Gaussian shader (`fs_main`). Large isotropic and near-isotropic radii
 //! (`sigma > 12.0` with `Decal` or `Clamp`) execute a multi-level Dual Kawase
 //! downsample/upsample pyramid (`fs_kawase_down` + `fs_kawase_up`). Every pass
-//! writes a target its caller binds: the frame graph for an image filter
-//! (ADR-0429), the layer pool for a backdrop.
+//! writes a target the frame graph bound to its step, for an image filter and
+//! for a backdrop read alike (ADR-0429).
 
 use crate::pixel_space::AttachmentOrigin;
 use std::sync::Arc;

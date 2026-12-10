@@ -1,6 +1,6 @@
 //! A parent that reads a child's baseline in its layout depends on that baseline as it depends
 //! on the child's size: a child that moves its baseline at an unchanged size lays its reader out
-//! again, a relayout boundary between them included (ADR-0430).
+//! again, a relayout boundary between them included (ADR-0433).
 
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::{Leaf, RenderId, Single};

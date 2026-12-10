@@ -516,8 +516,13 @@ impl GpuReplay {
         resources
             .lower_frame(
                 items,
-                self.attachment_origin,
-                viewport_size,
+                crate::graph::frame::FrameAttachment {
+                    origin: self.attachment_origin,
+                    size: viewport_size,
+                    backing: crate::painter::backdrop_backing(target, surface_format)
+                        .ok()
+                        .map(|texture| (texture.width(), texture.height())),
+                },
                 surface_format,
                 device.limits().max_texture_dimension_2d,
             )
@@ -547,8 +552,6 @@ impl GpuReplay {
             });
             initial_load = wgpu::LoadOp::Load;
         }
-        // Grouped backdrops share captures within this attachment only.
-        let mut snapshots = crate::painter::BackdropSnapshots::default();
         // Item insertion order determines compositing order, independently of match arm order.
         let loop_res = (|| -> Result<()> {
             for item in items.drain(..) {
@@ -563,7 +566,6 @@ impl GpuReplay {
                         resources,
                         encoder,
                         target,
-                        &mut snapshots,
                     )?,
                     DrawItem::Segment(seg) => {
                         let seg_load = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
@@ -705,7 +707,6 @@ impl GpuReplay {
             }
             Ok(())
         })();
-        snapshots.release(resources.layer_texture_pool_mut());
         resources.release_frame_graph();
         loop_res
     }

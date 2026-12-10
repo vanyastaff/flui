@@ -925,6 +925,7 @@ impl DrawBatcher {
                     segment: isolated.seal(),
                     mode: paint.blend_mode,
                     device_bounds: transformed,
+                    stage: None,
                 },
             ));
         }

@@ -13,12 +13,12 @@ use crate::{
     frame::RenderTarget,
     graph::PassTarget,
     pipelines::set::PipelineSet,
+    pixel_space::AttachmentOrigin,
     record::clip_chain::ClipOp,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropEffect, BackdropOp, DrawItem, RecordError},
     replay::GpuReplay,
     resources::GpuResources,
-    resources::texture_pool::PooledTexture,
 };
 
 impl FramePainter {
@@ -140,6 +140,7 @@ impl FramePainter {
             blend,
             group: group.cloned(),
             region_pass: self.region_pass,
+            stage: None,
         };
         self.finish_current_segment();
         self.draw_order.push(DrawItem::Backdrop(op));
@@ -214,28 +215,101 @@ fn axis_roundoff(off_axis: f64, on_axis: f64) -> bool {
     off_axis.abs() <= 8.0 * f64::EPSILON * on_axis.abs()
 }
 
-impl GpuReplay {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "device, queue, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
-    )]
-    pub(crate) fn replay_backdrop(
-        &mut self,
+/// The attachment a backdrop read copies from: single-sample, in the frame
+/// format and copyable. A view without its texture cannot back one.
+pub(crate) fn backdrop_backing(
+    target: RenderTarget<'_>,
+    surface_format: wgpu::TextureFormat,
+) -> Result<&wgpu::Texture> {
+    let backing = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
+    if backing.dimension() != wgpu::TextureDimension::D2
+        || backing.depth_or_array_layers() != 1
+        || backing.sample_count() != 1
+        || backing.format() != surface_format
+        || !backing.usage().contains(wgpu::TextureUsages::COPY_SRC)
+    {
+        return Err(Error::InvalidRenderTarget {
+            reason: "backdrop requires a matching single-sample COPY_SRC attachment",
+        });
+    }
+    Ok(backing)
+}
+
+/// What a backdrop read does on its attachment. The frame lowering and replay
+/// both decide it through [`BackdropGeometry::plan`], so the textures the one
+/// declares are the ones the other encodes into (ADR-0429).
+pub(crate) enum BackdropPlan {
+    /// The read writes nothing and captures no group snapshot.
+    Skip,
+    /// The read would write pixels, but its attachment cannot back a copy.
+    Unbacked,
+    /// The read captures its group's snapshot, and writes when `draw` is set.
+    Planned(BackdropGeometry),
+}
+
+/// Where a backdrop read captures and writes, in texels of its attachment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackdropGeometry {
+    /// The texels `0..extent` of the attachment a group snapshot holds.
+    pub(crate) snapshot_extent: (u32, u32),
+    /// What the read writes; `None` when it only captures its group's
+    /// snapshot.
+    pub(crate) draw: Option<BackdropDraw>,
+}
+
+/// The copy, effect and composite of a backdrop read that writes pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackdropDraw {
+    /// Device pixels the composite writes.
+    pub(crate) output: Rect<f64>,
+    /// The first attachment texel the copy reads.
+    pub(crate) read_origin: (u32, u32),
+    /// Texels the copy reads.
+    pub(crate) dimensions: (u32, u32),
+    /// Transparent texels the copy keeps past the attachment: left, top,
+    /// right, bottom.
+    pub(crate) pad: [u32; 4],
+    /// The copy's texture: the read and its pad.
+    pub(crate) texture_size: (u32, u32),
+    /// Texture taps per output pixel.
+    pub(crate) taps: usize,
+    /// The whole device pixels the output touches, which a resample draws.
+    pub(crate) out_box: Rect<f64>,
+}
+
+impl BackdropDraw {
+    /// The size of the texture a resample draws: the output's whole pixels.
+    pub(crate) fn out_size(&self) -> (u32, u32) {
+        (self.out_box.width() as u32, self.out_box.height() as u32)
+    }
+
+    /// The sizes of the textures `effect` writes after the copy, in order;
+    /// the composite reads the last.
+    pub(crate) fn target_sizes(&self, effect: BackdropEffect) -> SmallVec<[(u32, u32); 10]> {
+        match effect {
+            BackdropEffect::Blur { sigma, tile_mode } => crate::filters::blur::blur_target_sizes(
+                sigma[0],
+                sigma[1],
+                tile_mode,
+                self.dimensions,
+            ),
+            BackdropEffect::Resample { .. } => std::iter::once(self.out_size()).collect(),
+        }
+    }
+}
+
+impl BackdropGeometry {
+    /// Plans `op` on an attachment of `viewport_size` at `origin`, whose
+    /// texture is `backing` texels (`None` when it cannot back a copy), on a
+    /// device whose textures are at most `max_extent` texels on a side.
+    pub(crate) fn plan(
         op: &BackdropOp,
+        origin: AttachmentOrigin,
         viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: RenderTarget<'_>,
-        snapshots: &mut BackdropSnapshots,
-    ) -> Result<()> {
-        let (root_x, root_y) = (
-            self.attachment_origin.x as f64,
-            self.attachment_origin.y as f64,
-        );
+        backing: Option<(u32, u32)>,
+        max_extent: u32,
+    ) -> Result<BackdropPlan> {
+        let (root_x, root_y) = (origin.x as f64, origin.y as f64);
         let viewport = Rect::from_xywh(
             root_x,
             root_y,
@@ -247,11 +321,11 @@ impl GpuReplay {
             .intersect(&viewport)
             .filter(|rect| !rect.is_empty())
         else {
-            return Ok(());
+            return Ok(BackdropPlan::Skip);
         };
         if let Some(bound) = op.clip.chain.root_bounds()? {
             let Some(cropped) = output.intersect(&bound).filter(|rect| !rect.is_empty()) else {
-                return Ok(());
+                return Ok(BackdropPlan::Skip);
             };
             output = cropped;
         }
@@ -259,37 +333,32 @@ impl GpuReplay {
         // that wrote nothing there captures nothing (ADR-0230).
         if let Some(bound) = op.layer_clip_bounds {
             let Some(cropped) = output.intersect(&bound).filter(|rect| !rect.is_empty()) else {
-                return Ok(());
+                return Ok(BackdropPlan::Skip);
             };
             output = cropped;
         }
         if let Some(scissor) = op.scissor {
             let writes = scissor.bounds();
             let Some(cropped) = output.intersect(&writes).filter(|rect| !rect.is_empty()) else {
-                return Ok(());
+                return Ok(BackdropPlan::Skip);
             };
             output = cropped;
         }
-        let backing = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
-        if backing.dimension() != wgpu::TextureDimension::D2
-            || backing.depth_or_array_layers() != 1
-            || backing.sample_count() != 1
-            || backing.format() != surface_format
-            || !backing.usage().contains(wgpu::TextureUsages::COPY_SRC)
-        {
-            return Err(Error::InvalidRenderTarget {
-                reason: "backdrop requires a matching single-sample COPY_SRC attachment",
-            });
-        }
-        let attachment_size = (backing.width(), backing.height());
+        let Some(attachment_size) = backing else {
+            return Ok(BackdropPlan::Unbacked);
+        };
         // During resize the acquired image can still have the preceding extent.
         // Copy and output use attachment texels; never stretch their correspondence
         // through the painter's newer viewport uniform.
+        let snapshot_extent = (
+            viewport_size.0.min(attachment_size.0),
+            viewport_size.1.min(attachment_size.1),
+        );
         let attachment = Rect::from_xywh(
             root_x,
             root_y,
-            f64::from(viewport_size.0.min(attachment_size.0)),
-            f64::from(viewport_size.1.min(attachment_size.1)),
+            f64::from(snapshot_extent.0),
+            f64::from(snapshot_extent.1),
         );
         // A layer's children draw into it unclipped, and the scene's cull
         // skips a node its composite clip hides: past that clip the filter
@@ -299,32 +368,33 @@ impl GpuReplay {
             None => Some(attachment),
         })
         .filter(|rect| !rect.is_empty()) else {
-            return Ok(());
+            return Ok(BackdropPlan::Skip);
         };
         // A grouped filter reads the backdrop its group captured on this
-        // surface; the first member that writes captures the whole readable
-        // attachment; one that writes nothing has returned above. A partial
-        // frame captures where a full one does because the damage closure
-        // keeps every member of a group it meets inside one rect (ADR-0230).
-        let snapshot = match &op.group {
-            Some(group) => Some(snapshots.capture(
-                group,
-                op.region_pass,
-                backing,
-                (
-                    viewport_size.0.min(attachment_size.0),
-                    viewport_size.1.min(attachment_size.1),
-                ),
-                surface_format,
-                resources,
-                encoder,
-            )?),
-            None => None,
+        // surface; the first member that gets here captures the whole
+        // readable attachment, whether or not it then writes. A partial frame
+        // captures where a full one does because the damage closure keeps
+        // every member of a group it meets inside one rect (ADR-0230).
+        let draw = Self::draw(op, output, readable, (root_x, root_y), max_extent)?;
+        Ok(BackdropPlan::Planned(Self {
+            snapshot_extent,
+            draw,
+        }))
+    }
+
+    /// The copy and output of `op` past its capture point: `output` already
+    /// cut to the attachment, the clips and the scissor, `readable` the
+    /// attachment pixels a copy may read, `root` the attachment origin.
+    fn draw(
+        op: &BackdropOp,
+        output: Rect<f64>,
+        readable: Rect<f64>,
+        (root_x, root_y): (f64, f64),
+        max_extent: u32,
+    ) -> Result<Option<BackdropDraw>> {
+        let Some(mut output) = output.intersect(&readable).filter(|rect| !rect.is_empty()) else {
+            return Ok(None);
         };
-        let Some(cropped) = output.intersect(&readable).filter(|rect| !rect.is_empty()) else {
-            return Ok(());
-        };
-        output = cropped;
         // The backdrop rect each effect reads, its taps per pixel, and the
         // transparent texels its copy keeps past the attachment edge (left,
         // top, right, bottom). A blur reads its kernel halo even outside the
@@ -367,11 +437,11 @@ impl GpuReplay {
                     .intersect(&support)
                     .filter(|rect| !rect.is_empty())
                 else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let back = mapped_bounds(map.inverse(), source);
                 let Some(cropped) = output.intersect(&back).filter(|rect| !rect.is_empty()) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 output = cropped;
                 let shown = mapped_bounds(map, output);
@@ -413,7 +483,7 @@ impl GpuReplay {
             }
         };
         if read.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let left = (read.left() - root_x) as u32;
         let top = (read.top() - root_y) as u32;
@@ -421,7 +491,7 @@ impl GpuReplay {
         let bottom = (read.bottom() - root_y) as u32;
         let dimensions = (right - left, bottom - top);
         if dimensions.0 == 0 || dimensions.1 == 0 {
-            return Ok(());
+            return Ok(None);
         }
         // The copy, with a resample's transparent halo around it.
         let texture_size = (
@@ -436,18 +506,14 @@ impl GpuReplay {
         );
         // The halo can take a copy of a full-size attachment past the
         // device's texture limit.
-        let limit = device.limits().max_texture_dimension_2d;
         let longest = texture_size.0.max(texture_size.1);
-        if longest > limit {
+        if longest > max_extent {
             return Err(Error::PreparedResourceLimit {
                 resource: "backdrop copy dimension",
                 requested: longest as usize,
-                limit: limit as usize,
+                limit: max_extent as usize,
             });
         }
-        let pixels = (texture_size.0 as usize)
-            .checked_mul(texture_size.1 as usize)
-            .ok_or(Error::PreparedResourceOverflow)?;
         // A resample draws into a texture over the whole pixels the output
         // touches, which a magnifier has far more of than texels it copies;
         // its taps run per pixel of that texture.
@@ -457,77 +523,110 @@ impl GpuReplay {
             output.right().ceil(),
             output.bottom().ceil(),
         );
-        let out_size = (out_box.width() as u32, out_box.height() as u32);
+        let draw = BackdropDraw {
+            output,
+            read_origin: (left, top),
+            dimensions,
+            pad,
+            texture_size,
+            taps,
+            out_box,
+        };
         if matches!(op.effect, BackdropEffect::Resample { .. }) {
-            let longest = out_size.0.max(out_size.1);
-            if longest > limit {
+            let (width, height) = draw.out_size();
+            let longest = width.max(height);
+            if longest > max_extent {
                 return Err(Error::PreparedResourceLimit {
                     resource: "backdrop resample dimension",
                     requested: longest as usize,
-                    limit: limit as usize,
+                    limit: max_extent as usize,
                 });
             }
         }
-        let covered = (out_size.0 as usize)
-            .checked_mul(out_size.1 as usize)
-            .ok_or(Error::PreparedResourceOverflow)?;
-        let (effect_work, textures, objects) = match op.effect {
-            // Source, H and V textures (or Dual Kawase mips within the same cap).
-            BackdropEffect::Blur { sigma, tile_mode } => {
-                let (blur_work, subpasses) = crate::filters::blur::blur_sampling_work(
-                    sigma[0],
-                    sigma[1],
-                    tile_mode,
-                    texture_size,
-                )
-                .ok_or(Error::PreparedResourceOverflow)?;
-                let objects = subpasses
-                    .checked_mul(6)
-                    .and_then(|n| n.checked_add(4))
-                    .ok_or(Error::PreparedResourceOverflow)?;
-                (blur_work, pixels.checked_mul(3), objects.max(14))
-            }
-            // The copy and the resampled output.
-            BackdropEffect::Resample { .. } => (
-                covered
-                    .checked_mul(taps)
-                    .ok_or(Error::PreparedResourceOverflow)?,
-                pixels.checked_add(covered),
-                14,
-            ),
+        Ok(Some(draw))
+    }
+}
+
+impl GpuReplay {
+    /// Replays `op` onto `target`, an attachment of `viewport_size`: the
+    /// group snapshot it captures, the copy of the rect it reads, its blur or
+    /// resample and the composite, each into the texture the frame graph
+    /// bound to its stage.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, queue, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
+    )]
+    pub(crate) fn replay_backdrop(
+        &mut self,
+        op: &BackdropOp,
+        viewport_size: (u32, u32),
+        surface_format: wgpu::TextureFormat,
+        device: &Arc<wgpu::Device>,
+        queue: &Arc<wgpu::Queue>,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let backing = backdrop_backing(target, surface_format);
+        let geometry = match BackdropGeometry::plan(
+            op,
+            self.attachment_origin,
+            viewport_size,
+            backing
+                .as_ref()
+                .ok()
+                .map(|texture| (texture.width(), texture.height())),
+            device.limits().max_texture_dimension_2d,
+        )? {
+            BackdropPlan::Skip => return Ok(()),
+            BackdropPlan::Unbacked => return backing.map(|_| ()),
+            BackdropPlan::Planned(geometry) => geometry,
         };
-        resources.admit_effect_work(effect_work)?;
-        let bpp = surface_format.block_copy_size(None).unwrap_or(4) as usize;
-        let bytes = textures
-            .and_then(|texels| texels.checked_mul(bpp))
-            .and_then(|bytes| bytes.checked_add(64))
-            .ok_or(Error::PreparedResourceOverflow)?;
-        // Textures and views, the immutable uniforms, samplers, bindings and
-        // the generated per-pass bind-group layouts.
-        // Pool reuse is charged conservatively per operation; the legacy idle pool is excluded.
-        resources.reserve_prepared(PreparedCost {
-            gpu_bytes: bytes,
-            cpu_bytes: 0,
-            objects,
-        })?;
-        let source = resources.layer_texture_pool_mut().acquire(
-            texture_size.0,
-            texture_size.1,
-            surface_format,
+        let backing = backing?;
+        let attachment_size = (backing.width(), backing.height());
+        let (snapshot, steps) = resources.frame_graph().backdrop(op.stage);
+        let snapshot = match snapshot {
+            Some((step, captures)) if resources.frame_graph().is_scheduled(step) => {
+                let snapshot = resources.frame_graph().target(step);
+                if captures {
+                    capture_snapshot(
+                        backing,
+                        &snapshot,
+                        geometry.snapshot_extent,
+                        surface_format,
+                        resources,
+                        encoder,
+                    )?;
+                }
+                Some(snapshot)
+            }
+            Some(_) | None => None,
+        };
+        let Some(draw) = geometry.draw else {
+            return Ok(());
+        };
+        Self::admit_backdrop(op, &draw, surface_format, resources)?;
+
+        let (root_x, root_y) = (
+            self.attachment_origin.x as f64,
+            self.attachment_origin.y as f64,
         );
+        let (left, top) = draw.read_origin;
+        let (dimensions, pad, texture_size) = (draw.dimensions, draw.pad, draw.texture_size);
+        let steps =
+            steps.expect("BUG: the frame lowering declares the copy of a backdrop that writes");
+        let source = resources.frame_graph().target(steps.copy);
         if pad.iter().any(|&texels| texels > 0) {
-            // A pooled texture holds an earlier frame's texels: clear the
-            // halo to transparent before the copy fills the rest.
+            // The halo outside the copied rect reads transparent: the copy's
+            // first write clears it before the copy fills the rest.
             let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FLUI Backdrop Resample Halo Clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: source.view(),
+                    view: &source.view,
                     resolve_target: None,
                     depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: source.ops,
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -537,7 +636,9 @@ impl GpuReplay {
         }
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: snapshot.unwrap_or(backing),
+                texture: snapshot
+                    .as_ref()
+                    .map_or(backing, |snapshot| &snapshot.texture),
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: left,
@@ -547,7 +648,7 @@ impl GpuReplay {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyTextureInfo {
-                texture: source.texture(),
+                texture: &source.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: pad[0],
@@ -573,38 +674,27 @@ impl GpuReplay {
             root_x + f64::from(left) - f64::from(pad[0]),
             root_y + f64::from(top) - f64::from(pad[1]),
         );
-        // The filtered texture, its device origin and its size: the composite
-        // shows it texel for texel over the output.
-        // The filtered textures, the device origin and size of the last: the
-        // composite shows it texel for texel over the output. The backdrop
-        // binds pooled targets until it is lowered onto the frame graph.
-        let (targets, origin, size): (SmallVec<[PooledTexture; 10]>, _, _) = match op.effect {
+        let frame_graph = resources.frame_graph();
+        let targets: SmallVec<[PassTarget; 10]> = frame_graph
+            .backdrop_effect(steps)
+            .iter()
+            .map(|&step| frame_graph.target(step))
+            .collect();
+        // The device origin and size of the last filtered texture: the
+        // composite shows it texel for texel over the output.
+        let (origin, size) = match op.effect {
             BackdropEffect::Blur { sigma, tile_mode } => {
-                let targets = crate::filters::blur::blur_target_sizes(
-                    sigma[0], sigma[1], tile_mode, dimensions,
-                )
-                .into_iter()
-                .map(|(width, height)| {
-                    resources
-                        .layer_texture_pool_mut()
-                        .acquire(width, height, surface_format)
-                })
-                .collect::<SmallVec<[PooledTexture; 10]>>();
-                let bound = targets
-                    .iter()
-                    .map(PassTarget::pooled)
-                    .collect::<SmallVec<[PassTarget; 10]>>();
                 let (_, uniform_pool, profiler) = resources.frame_graph_parts_mut();
                 crate::filters::blur::apply_blur(
                     sigma[0],
                     sigma[1],
                     tile_mode,
-                    source.view(),
+                    &source.view,
                     read_bounds,
                     self.attachment_origin
                         .offset(i64::from(left), i64::from(top)),
                     dimensions,
-                    &bound,
+                    &targets,
                     crate::filters::blur::BlurEncoder {
                         pipeline: &pipelines.blur,
                         uniform_pool,
@@ -613,24 +703,19 @@ impl GpuReplay {
                         encoder,
                     },
                 );
-                (targets, copy_origin, texture_size)
+                (copy_origin, texture_size)
             }
             BackdropEffect::Resample { map, filter } => {
                 // From a texel of the output box to the device pixel it
                 // covers, through the map, to a texel of the copy.
-                let out_origin = glam::DVec2::new(out_box.left(), out_box.top());
+                let out_origin = glam::DVec2::new(draw.out_box.left(), draw.out_box.top());
                 let texel_map = glam::DAffine2::from_translation(-copy_origin)
                     * map
                     * glam::DAffine2::from_translation(out_origin);
-                let output = resources.layer_texture_pool_mut().acquire(
-                    out_size.0,
-                    out_size.1,
-                    surface_format,
-                );
                 crate::filters::resample::apply_resample(
                     texel_map,
                     filter,
-                    source.view(),
+                    &source.view,
                     texture_size,
                     // The pad already reads transparent past the attachment.
                     Rect::from_xywh(
@@ -639,31 +724,27 @@ impl GpuReplay {
                         f64::from(texture_size.0),
                         f64::from(texture_size.1),
                     ),
-                    &PassTarget::pooled(&output),
+                    &targets[0],
                     &pipelines.resample,
                     resources.uniform_pool_mut(),
                     device,
                     encoder,
                 );
-                (
-                    std::iter::once(output).collect::<SmallVec<[PooledTexture; 10]>>(),
-                    out_origin,
-                    out_size,
-                )
+                (out_origin, draw.out_size())
             }
         };
-        resources.layer_texture_pool_mut().release(source);
+        let output = draw.output;
         let uv = [
             ((output.left() - origin.x) / f64::from(size.0)) as f32,
             ((output.top() - origin.y) / f64::from(size.1)) as f32,
             ((output.right() - origin.x) / f64::from(size.0)) as f32,
             ((output.bottom() - origin.y) / f64::from(size.1)) as f32,
         ];
-        let composited = self.composite_group_texture_mapped(
-            targets
+        self.composite_group_texture_mapped(
+            &targets
                 .last()
                 .expect("BUG: every backdrop effect writes at least one target")
-                .view(),
+                .view,
             crate::replay::GroupCompositeSpec {
                 bounds: output,
                 uv,
@@ -685,90 +766,105 @@ impl GpuReplay {
                 encoder,
             },
             target,
-        );
-        for texture in targets {
-            resources.layer_texture_pool_mut().release(texture);
-        }
-        composited
+        )
     }
-}
 
-/// Backdrops captured for grouped filters within one ordered item list, i.e.
-/// one attachment, and one pass of a partial frame. Dropped with the list, so
-/// a group never reads another surface's pixels or a later reuse of the same
-/// pooled attachment; keyed by pass, because a later pass clears and redraws
-/// its own rect after an earlier pass's capture.
-#[derive(Default)]
-pub(crate) struct BackdropSnapshots {
-    captured: Vec<((flui_layer::BackdropGroupKey, u32), PooledTexture)>,
-}
-
-impl BackdropSnapshots {
-    /// The snapshot of `backing` for `group` in pass `pass`, capturing the
-    /// readable attachment (texels `0..extent`) on the group's first read in
-    /// that pass.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one capture's attachment, extent and format, and the frame resources it is charged to"
-    )]
-    fn capture(
-        &mut self,
-        group: &flui_layer::BackdropGroupKey,
-        pass: u32,
-        backing: &wgpu::Texture,
-        extent: (u32, u32),
-        format: wgpu::TextureFormat,
+    /// Charges the effect work and the textures of `draw` to the frame.
+    fn admit_backdrop(
+        op: &BackdropOp,
+        draw: &BackdropDraw,
+        surface_format: wgpu::TextureFormat,
         resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<&wgpu::Texture> {
-        if let Some(index) = self
-            .captured
-            .iter()
-            .position(|((key, at), _)| key == group && *at == pass)
-        {
-            return Ok(self.captured[index].1.texture());
-        }
-        let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
-        let bytes = (extent.0 as usize)
-            .checked_mul(extent.1 as usize)
-            .and_then(|pixels| pixels.checked_mul(bpp))
+    ) -> Result<()> {
+        let texture_size = draw.texture_size;
+        let pixels = (texture_size.0 as usize)
+            .checked_mul(texture_size.1 as usize)
+            .ok_or(Error::PreparedResourceOverflow)?;
+        let out_size = draw.out_size();
+        let covered = (out_size.0 as usize)
+            .checked_mul(out_size.1 as usize)
+            .ok_or(Error::PreparedResourceOverflow)?;
+        let (effect_work, textures, objects) = match op.effect {
+            // Source, H and V textures (or Dual Kawase mips within the same cap).
+            BackdropEffect::Blur { sigma, tile_mode } => {
+                let (blur_work, subpasses) = crate::filters::blur::blur_sampling_work(
+                    sigma[0],
+                    sigma[1],
+                    tile_mode,
+                    texture_size,
+                )
+                .ok_or(Error::PreparedResourceOverflow)?;
+                let objects = subpasses
+                    .checked_mul(6)
+                    .and_then(|n| n.checked_add(4))
+                    .ok_or(Error::PreparedResourceOverflow)?;
+                (blur_work, pixels.checked_mul(3), objects.max(14))
+            }
+            // The copy and the resampled output.
+            BackdropEffect::Resample { .. } => (
+                covered
+                    .checked_mul(draw.taps)
+                    .ok_or(Error::PreparedResourceOverflow)?,
+                pixels.checked_add(covered),
+                14,
+            ),
+        };
+        resources.admit_effect_work(effect_work)?;
+        let bpp = surface_format.block_copy_size(None).unwrap_or(4) as usize;
+        let bytes = textures
+            .and_then(|texels| texels.checked_mul(bpp))
             .and_then(|bytes| bytes.checked_add(64))
             .ok_or(Error::PreparedResourceOverflow)?;
+        // Textures and views, the immutable uniforms, samplers, bindings and
+        // the generated per-pass bind-group layouts.
         resources.reserve_prepared(PreparedCost {
             gpu_bytes: bytes,
             cpu_bytes: 0,
-            objects: 2,
-        })?;
-        let snapshot = resources
-            .layer_texture_pool_mut()
-            .acquire(extent.0, extent.1, format);
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: backing,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: snapshot.texture(),
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: extent.0,
-                height: extent.1,
-                depth_or_array_layers: 1,
-            },
-        );
-        let index = self.captured.len();
-        self.captured.push(((group.clone(), pass), snapshot));
-        Ok(self.captured[index].1.texture())
+            objects,
+        })
     }
+}
 
-    pub(crate) fn release(&mut self, pool: &mut crate::resources::texture_pool::TexturePool) {
-        for (_, tex) in self.captured.drain(..) {
-            pool.release(tex);
-        }
-    }
+/// Copies the texels `0..extent` of `backing` into a group's `snapshot`,
+/// which every later member of the group in the attachment reads in place of
+/// the attachment.
+fn capture_snapshot(
+    backing: &wgpu::Texture,
+    snapshot: &PassTarget,
+    extent: (u32, u32),
+    format: wgpu::TextureFormat,
+    resources: &mut GpuResources,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
+) -> Result<()> {
+    let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
+    let bytes = (extent.0 as usize)
+        .checked_mul(extent.1 as usize)
+        .and_then(|pixels| pixels.checked_mul(bpp))
+        .and_then(|bytes| bytes.checked_add(64))
+        .ok_or(Error::PreparedResourceOverflow)?;
+    resources.reserve_prepared(PreparedCost {
+        gpu_bytes: bytes,
+        cpu_bytes: 0,
+        objects: 2,
+    })?;
+    encoder.copy_texture_to_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: backing,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture: &snapshot.texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::Extent3d {
+            width: extent.0,
+            height: extent.1,
+            depth_or_array_layers: 1,
+        },
+    );
+    Ok(())
 }

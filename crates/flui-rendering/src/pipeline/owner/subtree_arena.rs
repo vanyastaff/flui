@@ -342,7 +342,7 @@ pub(super) struct SubtreeArena<'tree> {
     /// stays empty in the common all-healthy case.
     layout_successes: RefCell<Vec<flui_foundation::RenderId>>,
     /// The baseline reads of this walk's layouts whose chain crossed a
-    /// relayout boundary (ADR-0430 §2), for the owner's record.
+    /// relayout boundary (ADR-0433 §2), for the owner's record.
     baseline_reads: RefCell<Vec<super::baseline_reads::BaselineRead>>,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
@@ -637,7 +637,7 @@ pub(super) struct ChainLine {
     /// The distance from the top of the box asked to its line.
     pub(super) line: crate::error::RenderResult<Option<f64>>,
     /// Whether a box the read entered is a relayout boundary, so that a
-    /// mark of that box stops before the reader (ADR-0430 §2).
+    /// mark of that box stops before the reader (ADR-0433 §2).
     pub(super) crosses_boundary: bool,
 }
 

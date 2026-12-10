@@ -334,7 +334,7 @@ Flutter's `_RenderOverflowBar`, on purpose:
   earlier one by the whole difference instead of the half its layout centres it by. A bar that
   is a relayout boundary and moves its baseline at an unchanged size lays out the parent that
   read the old one, since that read is a layout dependency
-  ([ADR-0430](../../docs/adr/ADR-0430-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)).
+  ([ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)).
 
 The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
 tolerance, the clamp and a single child
@@ -438,7 +438,7 @@ Wrap selects the highest positioned child baseline, sharing
 `visit_offsets` between committed positioning and dry-baseline queries;
 Theater considers only onstage children and clears its recorded lines when
 none remain. LayoutBuilder's live forwarding does not enable speculative dry
-layout. [ADR-0430](../../docs/adr/ADR-0430-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md) records
+layout. [ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md) records
 the shared contract and FLUI's explicit authored-line policy for Baseline.
 `harness_wrap_reports_its_highest_positioned_baseline`,
 `harness_theater_baselines_follow_only_onstage_children` and
@@ -1341,11 +1341,14 @@ calls it, so an owner that predicts the box shares the one rule. A new image of 
 marks paint alone; a new source size marks layout. An owner that wants the constraints hands the
 object a `DisplayDemand` (ADR-0422 §1): layout writes the folded constraints into it and, when they
 changed, runs the owner's wake once, which schedules nothing of its own. Replacing the demand
-with another record marks layout, so the new one is written at the next layout.
+with another record marks layout, so the new one is written at the next layout. Paint records
+that it ran in the demand, pixels or none, and runs the wake at the first paint (ADR-0431 §2): a
+sliver paints only the children in its visible extent, so the owner reads `painted` as shown.
 `harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it`,
 `harness_image_slices_a_reduced_decode_at_its_scaled_centre`,
 `harness_image_box_size_is_the_box_its_layout_takes` and
-`harness_image_writes_its_folded_constraints_to_its_display_demand` pin them.
+`harness_image_writes_its_folded_constraints_to_its_display_demand` and
+`harness_image_marks_its_display_demand_painted_at_its_first_paint` pin them.
 
 ### Rounded clips hit the shape they paint
 

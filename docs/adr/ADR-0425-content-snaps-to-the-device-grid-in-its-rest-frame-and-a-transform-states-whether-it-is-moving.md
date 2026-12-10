@@ -455,7 +455,7 @@ matrix.
 A moving translation therefore reaches the target in whole device pixels, and those pixels are
 never summed into the rest frame's offset. One function of `Ctm` splits it into whole pixels
 and a fraction, for the recording key, the replay's pixel origin, a paragraph's placement
-(`text.rs:97-98` splits the matrix today) and `fit_edges`: under `Direct` a local coordinate
+on the grid (ADR-0430 §1) and `fit_edges`: under `Direct` a local coordinate
 `x` lands on `carry + whole(rest.offset) + fit(rest.scale × x + fraction(rest.offset))`, so
 the number that is fitted has the same bits in every frame of the motion and for every caller.
 Each box keeps its size, shared edges stay shared, a hard clip moves as a scissor, glyphs keep

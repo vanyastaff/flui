@@ -1,5 +1,5 @@
 //! The baselines a parent's layout read across a relayout boundary
-//! (ADR-0430 §2).
+//! (ADR-0433 §2).
 //!
 //! A layout mark stops at the first relayout boundary, so a box whose
 //! baseline moves at an unchanged size relays out alone, and the parent that

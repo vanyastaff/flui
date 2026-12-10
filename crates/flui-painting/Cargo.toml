@@ -37,6 +37,9 @@ serde = { workspace = true, optional = true, features = ["rc"] }
 image = { workspace = true, optional = true }
 # A decode reduced to a smaller size (`Image::decode_at`, feature `decode`).
 fast_image_resize = { workspace = true, optional = true }
+# BC7, ETC2 and ASTC 4x4 blocks decoded to RGBA8 on the CPU (feature
+# `ktx2-software-decode`).
+texture2ddecoder = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 # Host font discovery (`HostFonts::scan`) and the host locale that picks the
@@ -121,6 +124,12 @@ cupertino-icons = []
 # the decoded size bounded by `MAX_DECODED_IMAGE_BYTES` before any pixel is
 # decoded. The one image decoder: flui-assets and flui-widgets decode through it.
 decode = ["dep:image", "dep:fast_image_resize"]
+
+# ktx2-software-decode: `Ktx2Image::decode_level_rgba8` decodes BC7, ETC2 and
+# ASTC 4x4 too, so every `Ktx2Format` shows on an adapter without the
+# matching block compression (ADR-0431). Off by default: it links a block
+# decoder the release sizes in `perf/size.toml` do not hold.
+ktx2-software-decode = ["dep:texture2ddecoder"]
 
 # testing: opt-in painting test harness (`crate::testing`) — a `record`
 # builder for `DisplayList`s plus diagnostics helpers. Off by default;

@@ -2,7 +2,7 @@
 
 - **Status:** Superseded (2026-12-09)
 - **Date:** 2026-10-16
-- **Superseded-by:** [ADR-0430](ADR-0430-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
+- **Superseded-by:** [ADR-0433](ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
   in full: it restates this record's composition rule and makes a live read a layout dependency
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
 

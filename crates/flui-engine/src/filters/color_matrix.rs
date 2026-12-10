@@ -16,8 +16,8 @@
 //! ## Targets
 //!
 //! The source is bound as a texture and the target is the render attachment
-//! the caller binds: the frame graph for an image filter's pass (ADR-0429),
-//! the layer pool for a layer's filter chain. The two are distinct textures.
+//! the frame graph bound to the pass: an image filter's pass or a step of a
+//! layer's filter chain (ADR-0429). The two are distinct textures.
 
 use std::sync::Arc;
 

@@ -527,15 +527,13 @@ impl GpuResources {
     pub(crate) fn lower_frame(
         &mut self,
         items: &mut [crate::record::command_ir::DrawItem],
-        origin: crate::pixel_space::AttachmentOrigin,
-        size: (u32, u32),
+        root: crate::graph::frame::FrameAttachment,
         format: wgpu::TextureFormat,
         max_extent: u32,
     ) -> Result<(), crate::graph::compile::CompileError> {
         self.frame_graph.lower(
             items,
-            origin,
-            size,
+            root,
             format,
             max_extent,
             &mut self.layer_texture_pool,
