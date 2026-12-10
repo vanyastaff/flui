@@ -11,8 +11,9 @@
 
 - **`flui-cli`**: a desktop `flui run --agent` that rebuilds on saves pipes the app's standard
   error in human mode too and writes it on to the terminal (byte for byte on Unix, line by line
-  on Windows), so the run keeps the tail `app_process` reads. A line over 64 KiB is forwarded,
-  and sent as `run.app.log`, in pieces cut after a whole character.
+  on Windows), so the run keeps the tail `app_process` reads. A line over 64 KiB goes out as
+  several `run.app.log` events, and as several lines on a Windows terminal, each cut after a
+  whole character.
 
 ### Fixed
 

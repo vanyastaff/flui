@@ -1497,9 +1497,12 @@ fn report_exit(exited: &mut AppChild, status: ExitStatus) {
 /// Returns whether a running app was actually stopped.
 fn stop_child(child: Option<&mut AppChild>) -> bool {
     let Some(child) = child else { return false };
-    if let Ok(Some(_)) = child.try_wait() {
-        // It exited since it was last polled: its record still learns how.
-        child.drain_output();
+    if let Ok(Some(status)) = child.try_wait() {
+        // It exited since it was last polled: its record still learns how, without the wait for
+        // its output that a process it left behind could hold for the whole drain.
+        if let Some(record) = &child.record {
+            record.exited(status, Instant::now());
+        }
         return false;
     }
     if let Err(e) = child.kill() {
@@ -2864,7 +2867,7 @@ mod tests {
             Target::Browser(Browser {
                 id: "chrome".to_owned(),
                 name: "Chrome".to_owned(),
-                launch: "chrome".into(),
+                launch: std::path::PathBuf::from("chrome"),
             }),
             Target::Android(AndroidDevice {
                 serial: "emulator-5554".to_owned(),

@@ -86,37 +86,51 @@ struct Lines {
 }
 
 impl Lines {
-    /// Hands each line `bytes` completes to `each`; the rest waits for the next bytes.
+    /// Hands each line `bytes` completes to `each`, and a piece of a line that reaches
+    /// [`MAX_PENDING`] however the reads split it; the rest waits for the next bytes.
     fn push(&mut self, bytes: &[u8], each: &mut impl FnMut(&str)) {
         let mut rest = bytes;
-        while let Some(at) = rest.iter().position(|&byte| byte == b'\n') {
-            self.pending.extend_from_slice(&rest[..at]);
-            if self.cut && matches!(self.pending.as_slice(), [] | [b'\r']) {
-                self.pending.clear();
-            } else {
-                let line = self.pending.strip_suffix(b"\r").unwrap_or(&self.pending);
-                each(&String::from_utf8_lossy(line));
-                self.pending.clear();
+        loop {
+            // A piece leaves at most a partial character and a `\r`, so there is always room.
+            let room = MAX_PENDING - self.pending.len();
+            match rest.iter().position(|&byte| byte == b'\n') {
+                Some(at) if at < room => {
+                    self.pending.extend_from_slice(&rest[..at]);
+                    self.close_line(each);
+                    rest = &rest[at + 1..];
+                }
+                _ if rest.len() >= room => {
+                    self.pending.extend_from_slice(&rest[..room]);
+                    let end = piece_end(&self.pending);
+                    each(&String::from_utf8_lossy(&self.pending[..end]));
+                    self.pending.drain(..end);
+                    self.cut = true;
+                    rest = &rest[room..];
+                }
+                _ => {
+                    self.pending.extend_from_slice(rest);
+                    return;
+                }
             }
-            self.cut = false;
-            rest = &rest[at + 1..];
-        }
-        self.pending.extend_from_slice(rest);
-        if self.pending.len() >= MAX_PENDING {
-            let end = piece_end(&self.pending);
-            each(&String::from_utf8_lossy(&self.pending[..end]));
-            self.pending.drain(..end);
-            self.cut = true;
         }
     }
 
     /// Hands on the last line, which no line ending closed.
     fn finish(&mut self, each: &mut impl FnMut(&str)) {
         if !self.pending.is_empty() {
+            self.close_line(each);
+        }
+    }
+
+    /// Hands on the line `pending` holds, unless it is only the ending of a line already
+    /// handed on in pieces.
+    fn close_line(&mut self, each: &mut impl FnMut(&str)) {
+        if !(self.cut && matches!(self.pending.as_slice(), [] | [b'\r'])) {
             let line = self.pending.strip_suffix(b"\r").unwrap_or(&self.pending);
             each(&String::from_utf8_lossy(line));
-            self.pending.clear();
         }
+        self.pending.clear();
+        self.cut = false;
     }
 }
 
@@ -185,11 +199,14 @@ mod tests {
 
     #[test]
     fn a_piece_ends_after_a_whole_character_and_before_a_carriage_return() {
-        let mut stream = vec![b'x'; MAX_PENDING - 1];
-        stream.extend_from_slice("é and more\n".as_bytes());
-        let seen = split_read(&stream);
-        assert_eq!(seen[0].len(), MAX_PENDING - 1);
-        assert_eq!(seen[1], "é and more");
+        for character in ["é", "€", "😀"] {
+            let before = MAX_PENDING - character.len() + 1;
+            let mut stream = vec![b'x'; before];
+            stream.extend_from_slice(format!("{character} and more\n").as_bytes());
+            let seen = split_read(&stream);
+            assert_eq!(seen[0].len(), before, "{character}");
+            assert_eq!(seen[1], format!("{character} and more"));
+        }
 
         let mut stream = vec![b'x'; MAX_PENDING - 1];
         stream.extend_from_slice(b"\r\nnext\n");
@@ -199,6 +216,34 @@ mod tests {
             2,
             "the line ending after a piece closes no line: {seen:?}"
         );
+        assert_eq!(seen[0].len(), MAX_PENDING - 1, "the piece keeps no `\\r`");
         assert_eq!(seen[1], "next");
+    }
+
+    #[test]
+    fn a_stream_that_ends_after_a_piece_closes_no_empty_line() {
+        let mut stream = vec![b'x'; MAX_PENDING - 1];
+        stream.push(b'\r');
+        assert_eq!(
+            split_read(&stream)
+                .iter()
+                .map(String::len)
+                .collect::<Vec<usize>>(),
+            [MAX_PENDING - 1]
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_cut_however_the_reads_split_it() {
+        let mut stream = vec![b'x'; MAX_PENDING + 2000];
+        stream.push(b'\n');
+        let (first, second) = stream.split_at(60_000);
+        assert_eq!(
+            split(&[first, second])
+                .iter()
+                .map(String::len)
+                .collect::<Vec<usize>>(),
+            [MAX_PENDING, 2000]
+        );
     }
 }

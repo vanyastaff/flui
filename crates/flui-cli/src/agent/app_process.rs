@@ -150,7 +150,18 @@ mod tests {
         assert!(!state.running);
         assert_eq!(state.code, Some(4));
         assert_eq!(state.stderr, ["last words"]);
-        record.exited(exited_with(5), at);
-        assert_eq!(record.state(at).code, Some(4), "the first exit stands");
+    }
+
+    #[test]
+    fn the_first_exit_stands_and_its_time_starts_the_grace() {
+        let processes = AppProcesses::default();
+        let record = processes.started();
+        let at = Instant::now();
+        record.exited(exited_with(4), at);
+        // The loop's reap after the watcher's: a later time and, here, another code.
+        record.exited(exited_with(5), at + OUTPUT_GRACE);
+        let state = record.state(at + OUTPUT_GRACE);
+        assert!(!state.running, "the grace runs from the first exit");
+        assert_eq!(state.code, Some(4));
     }
 }

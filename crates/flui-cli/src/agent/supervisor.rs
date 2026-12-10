@@ -14,8 +14,9 @@
 //! the step that took it failed. A client that goes while its reload runs leaves the reload to
 //! run; only the answer is lost.
 //!
-//! `app.process` is answered at once, to any client, from the [`AppProcesses`] the run's loop
-//! and the app's forwarders keep; an endpoint started without them refuses it `not_supported`.
+//! `app.process` is answered at once, to any client, from the [`AppProcesses`] the run's loop,
+//! the thread that watches the app exit and the app's forwarders keep; an endpoint started without
+//! them refuses it `not_supported`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read as _};
@@ -181,6 +182,20 @@ struct Admission {
     handed: SyncSender<ReloadRequest>,
     /// The app's processes `app.process` reads; none when the run keeps none.
     processes: Option<AppProcesses>,
+}
+
+impl Admission {
+    /// The methods `role` may call here, by wire name, as the table lists them.
+    fn methods(&self, role: ClientRole) -> Vec<&'static str> {
+        let mut methods = Vec::new();
+        if self.processes.is_some() {
+            methods.push(AppProcess::NAME);
+        }
+        if role.may_call(RunReload::EFFECT) {
+            methods.push(RunReload::NAME);
+        }
+        methods
+    }
 }
 
 struct Client {
@@ -368,14 +383,12 @@ impl Client {
             self.service = Service::Ending;
             return;
         }
-        // By wire name, as the table lists them.
         let mut capabilities = Capabilities::default();
-        if admission.processes.is_some() {
-            capabilities.methods.push(AppProcess::NAME.to_owned());
-        }
-        if hello.role.may_call(RunReload::EFFECT) {
-            capabilities.methods.push(RunReload::NAME.to_owned());
-        }
+        capabilities.methods = admission
+            .methods(hello.role)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<String>>();
         self.send(&ServerLine::<Empty>::hello(
             HelloReply::new(PROTOCOL_VERSION).capabilities(capabilities),
         ));
@@ -409,15 +422,21 @@ impl Client {
         admission: &Admission,
     ) -> Option<ErrorObject> {
         if request.method != RunReload::NAME {
-            let serves = if admission.processes.is_some() {
-                format!("`{}` and `{}`", AppProcess::NAME, RunReload::NAME)
+            let serves = admission
+                .methods(role)
+                .iter()
+                .map(|method| format!("`{method}`"))
+                .collect::<Vec<String>>()
+                .join(" and ");
+            let serves = if serves.is_empty() {
+                "nothing this connection may call".to_owned()
             } else {
-                format!("`{}`", RunReload::NAME)
+                format!("{serves} alone")
             };
             return Some(ErrorObject::new(
                 ErrorCode::NotSupported,
                 format!(
-                    "the run endpoint serves {serves} alone; the app's endpoint serves `{}`",
+                    "the run endpoint serves {serves}; the app's endpoint serves `{}`",
                     request.method
                 ),
             ));
