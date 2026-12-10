@@ -155,6 +155,8 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
     path.close();
     let mut builder = SceneBuilder::new();
     let mut canvas = Canvas::new();
+    // A path no analytic shadow fits takes the path shadow's mask and blur.
+    canvas.draw_shadow(&path, Color::BLACK, 2.0);
     for mode in PORTER_DUFF_MODES {
         let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
         canvas.draw_vertices(triangle(), None, None, vec![0, 1, 2], &fill);
@@ -288,7 +290,7 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// the pipelines it leaves to first use, and the twelve of those a 3D scene
 /// draws with.
 const FIRST_SET_PIPELINES: u32 = 36;
-const DEFERRED_PIPELINES: u32 = 111;
+const DEFERRED_PIPELINES: u32 = 114;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
 /// source: the 21 gradient pipelines of the seven replacing and masking

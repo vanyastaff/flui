@@ -1,5 +1,5 @@
-//! Declarative `RenderGraph` DAG for multi-pass offscreen pipelines (`Blur`,
-//! `Scene3d`, `CardScene3d`).
+//! Declarative `RenderGraph` DAG for multi-pass offscreen pipelines (`Blur`, a path
+//! shadow, `Scene3d`, `CardScene3d`).
 //!
 //! Resolves pass execution order (RAW, WAR, and WAW edges), culls dead passes,
 //! folds standalone clear passes into the first geometry pass, synthesizes

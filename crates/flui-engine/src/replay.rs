@@ -638,6 +638,19 @@ impl GpuReplay {
                         );
                         segment_pool.park_ssaa_buffers(op.vertices, op.indices);
                     }
+                    DrawItem::PathShadow(op) => {
+                        let mut ctx = ReplayContext {
+                            viewport_size,
+                            surface_format,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                        };
+                        self.render_path_shadow(&op, &mut ctx, target)?;
+                        segment_pool.park_ssaa_buffers(op.vertices, op.indices);
+                    }
                     DrawItem::ShaderFill(op) => {
                         let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
                         let mut ctx = ReplayContext {
@@ -1237,5 +1250,6 @@ mod composite;
 pub(crate) use composite::GroupCompositeSpec;
 mod flush;
 pub(crate) use flush::TextureBatchDraw;
+pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
 pub(crate) mod ssaa;

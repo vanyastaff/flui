@@ -1133,6 +1133,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Apps that grey out, tint or blur a part of the screen without a backdrop (a disabled section, a sepia photo, a blurred placeholder) · **Parity:** none yet (filters have no row)
 
 - `ColorFilterLayer` and `ImageFilterLayer` are lowered by `flui-engine` (`layers/render.rs`) and a hand-built scene composites them, but no render object pushes either: Flutter's `ColorFiltered` and `ImageFiltered` have no FLUI counterpart. `BackdropFilter` filters what lies behind its child, not the child.
+- What it takes first: `flui-rendering` has no filter paint effect, so a render object cannot push either layer through its paint context. The effect, its ADR, the two render objects and their widgets are planned in the [render-object coverage spec](plans/specs/render-object-coverage/tasks.md).
 - The entry closes when a widget for each pushes its layer over its child, with a readback row per filter.
 
 ### No widget draws a 3D scene

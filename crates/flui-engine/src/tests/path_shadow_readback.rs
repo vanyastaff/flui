@@ -1,0 +1,230 @@
+//! GPU readback of the blurred shadow of a path no analytic instance fits
+//! (`DrawItem::PathShadow`, ADR-0428), against a Gaussian convolution of its
+//! silhouette computed here.
+
+use flui_foundation::geometry::{Point, Rect};
+use flui_layer::SceneBuilder;
+use flui_painting::{
+    Canvas,
+    paint::{Paint, Path},
+    styling::Color,
+};
+
+const SIDE: u32 = 96;
+const ELEVATION: f64 = 4.0;
+/// The fraction of the colour's alpha a shadow is drawn in.
+const SHADOW_ALPHA: f64 = 0.32;
+/// Levels of 255 a pixel may differ from the reference: the first blur pass
+/// and the tile each round to 8 bits, and the composite rounds once more.
+const TOLERANCE: i32 = 3;
+
+/// A ten-point star, concave at every inner vertex, centred off the pixel
+/// grid so no edge passes through a pixel centre.
+fn star() -> Vec<(f64, f64)> {
+    let (cx, cy) = (48.3, 45.7);
+    (0..10)
+        .map(|index| {
+            let radius = if index % 2 == 0 { 22.0 } else { 9.0 };
+            let angle = std::f64::consts::PI * f64::from(index) / 5.0 - std::f64::consts::FRAC_PI_2;
+            (cx + radius * angle.cos(), cy + radius * angle.sin())
+        })
+        .collect()
+}
+
+fn polygon_path(points: &[(f64, f64)]) -> Path {
+    let mut path = Path::new();
+    path.move_to(Point::new(points[0].0, points[0].1));
+    for &(x, y) in &points[1..] {
+        path.line_to(Point::new(x, y));
+    }
+    path.close();
+    path
+}
+
+/// Even-odd point in polygon; the star does not cross itself, so every fill
+/// rule agrees.
+fn contains(points: &[(f64, f64)], x: f64, y: f64) -> bool {
+    let mut inside = false;
+    let mut previous = points[points.len() - 1];
+    for &current in points {
+        if (current.1 > y) != (previous.1 > y)
+            && x < (previous.0 - current.0) * (y - current.1) / (previous.1 - current.1) + current.0
+        {
+            inside = !inside;
+        }
+        previous = current;
+    }
+    inside
+}
+
+/// The red channel of a black shadow of `points` over white: the silhouette
+/// sampled at pixel centres, convolved with a normalized Gaussian of
+/// `sigma = ELEVATION` out to three sigma on each axis, moved half an
+/// elevation down.
+fn reference(points: &[(f64, f64)]) -> Vec<f64> {
+    let side = SIDE as usize;
+    let sigma = ELEVATION;
+    let radius = (3.0 * sigma).ceil() as i64;
+    let weights: Vec<f64> = (-radius..=radius)
+        .map(|tap| (-((tap * tap) as f64) / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let total: f64 = weights.iter().sum();
+    let mask: Vec<f64> = (0..side * side)
+        .map(|index| {
+            let (x, y) = ((index % side) as f64 + 0.5, (index / side) as f64 + 0.5);
+            f64::from(u8::from(contains(points, x, y)))
+        })
+        .collect();
+    let blur = |source: &[f64], step: (i64, i64)| -> Vec<f64> {
+        (0..side * side)
+            .map(|index| {
+                let (x, y) = ((index % side) as i64, (index / side) as i64);
+                (-radius..=radius)
+                    .zip(&weights)
+                    .map(|(tap, weight)| {
+                        let (sx, sy) = (x + tap * step.0, y + tap * step.1);
+                        if (0..i64::from(SIDE)).contains(&sx) && (0..i64::from(SIDE)).contains(&sy)
+                        {
+                            weight * source[sy as usize * side + sx as usize]
+                        } else {
+                            0.0
+                        }
+                    })
+                    .sum::<f64>()
+                    / total
+            })
+            .collect()
+    };
+    let coverage = blur(&blur(&mask, (1, 0)), (0, 1));
+    let shift = (ELEVATION * 0.5) as usize;
+    (0..side * side)
+        .map(|index| {
+            let (x, y) = (index % side, index / side);
+            let covered = if y >= shift {
+                coverage[(y - shift) * side + x]
+            } else {
+                0.0
+            };
+            255.0 * (1.0 - SHADOW_ALPHA * covered)
+        })
+        .collect()
+}
+
+fn render(path: &Path) -> Vec<u8> {
+    let renderer = crate::tests::support::renderer_or_skip().expect("checked by the caller");
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+        &Paint::fill(Color::WHITE),
+    );
+    canvas.draw_shadow(path, Color::BLACK, ELEVATION);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    renderer
+        .render_scene(&builder.build(), (SIDE, SIDE))
+        .expect("render the shadow")
+}
+
+fn red(pixels: &[u8], x: usize, y: usize) -> i32 {
+    i32::from(pixels[(y * SIDE as usize + x) * 4])
+}
+
+/// A non-convex path's shadow is its silhouette blurred by an isotropic
+/// Gaussian: every pixel, in each quadrant around the star, is within
+/// [`TOLERANCE`] of the convolution computed here, and the penumbra reaches
+/// up and left of the star as far as down and right.
+///
+/// Red-check: the path-fill fallback this replaced drew up to eight
+/// unblurred copies shifted down and right, so the upper-left penumbra
+/// stayed white and the comparison failed there.
+#[test]
+fn a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let points = star();
+    let pixels = render(&polygon_path(&points));
+    let expected = reference(&points);
+    let side = SIDE as usize;
+
+    let mut worst = [(0_i32, 0_usize, 0_usize); 4];
+    let mut penumbra = [0_usize; 4];
+    let (cx, cy) = (48, 47);
+    for y in 0..side {
+        for x in 0..side {
+            let quadrant = usize::from(x >= cx) + 2 * usize::from(y >= cy);
+            let want = expected[y * side + x];
+            let error = (red(&pixels, x, y) - want.round() as i32).abs();
+            if error > worst[quadrant].0 {
+                worst[quadrant] = (error, x, y);
+            }
+            if !contains(&points, x as f64 + 0.5, y as f64 + 0.5 - 2.0) && want < 250.0 {
+                penumbra[quadrant] += 1;
+            }
+        }
+    }
+    for (quadrant, (error, x, y)) in worst.into_iter().enumerate() {
+        assert!(
+            error <= TOLERANCE,
+            "quadrant {quadrant}: pixel ({x}, {y}) is {} where the convolution gives {:.1}",
+            red(&pixels, x, y),
+            expected[y * side + x]
+        );
+    }
+    assert!(
+        penumbra.iter().all(|count| *count > 100),
+        "each quadrant holds a penumbra outside the silhouette: {penumbra:?}"
+    );
+}
+
+/// The blurred path and the analytic instance draw one shadow: a rectangle
+/// spelled as four lines, which no analytic instance takes, matches
+/// `Path::rectangle` of the same rectangle within [`TOLERANCE`] beside each
+/// side. Within three sigma of a corner they part by design: `shadow.wgsl`
+/// blurs by the distance to the shape, which darkens a corner's penumbra
+/// past the separable Gaussian the path's blur computes (ADR-0428).
+///
+/// Red-check: change the path shadow's sigma, offset or alpha in
+/// `DrawBatcher::draw_shadow` and the two differ.
+#[test]
+fn a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle() {
+    if crate::tests::support::renderer_or_skip().is_none() {
+        return;
+    }
+    let rect = Rect::from_xywh(28.0, 30.0, 40.0, 30.0);
+    let lines = polygon_path(&[
+        (rect.left(), rect.top()),
+        (rect.right(), rect.top()),
+        (rect.right(), rect.bottom()),
+        (rect.left(), rect.bottom()),
+    ]);
+    assert!(lines.rect_hint().is_none(), "precondition: no analytic fit");
+    let reach = 3.0 * ELEVATION;
+    let blurred = render(&lines);
+    let analytic = render(&Path::rectangle(rect));
+    let side = SIDE as usize;
+    let mut differing = Vec::new();
+    for y in 0..side {
+        for x in 0..side {
+            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            let beside_a_side = (rect.left() + reach..rect.right() - reach).contains(&px)
+                || (rect.top() + 2.0 + reach..rect.bottom() + 2.0 - reach).contains(&py);
+            if !beside_a_side {
+                continue;
+            }
+            let error = (red(&blurred, x, y) - red(&analytic, x, y)).abs();
+            if error > TOLERANCE {
+                differing.push((x, y, red(&blurred, x, y), red(&analytic, x, y)));
+            }
+        }
+    }
+    assert!(
+        differing.is_empty(),
+        "(x, y, blurred, analytic) beyond tolerance: {:?}",
+        &differing[..differing.len().min(12)]
+    );
+    assert!(
+        red(&blurred, 48, 64) < 250,
+        "precondition: the shadow is visible below the rectangle"
+    );
+}

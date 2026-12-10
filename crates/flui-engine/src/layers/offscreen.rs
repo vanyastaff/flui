@@ -560,6 +560,18 @@ impl GpuReplay {
                             )?;
                         }
                     }
+                    DrawItem::PathShadow(op) => {
+                        let mut ctx = crate::replay::ReplayContext {
+                            viewport_size,
+                            surface_format,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                        };
+                        self.render_path_shadow(&op, &mut ctx, offscreen_target)?;
+                    }
                     DrawItem::ShaderFill(op) => {
                         let mut ctx = crate::replay::ReplayContext {
                             viewport_size,
