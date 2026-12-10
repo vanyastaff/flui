@@ -1624,7 +1624,7 @@ fn lazy_pipeline_admission_recovers() {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         let mask = prepare(&pipeline, &mut resources, &mut encoder)
             .expect("valid clip prepares after failed admission");
-        let submission = queue.submit([encoder.finish()]);
+        let submission = queue.submit(encoder.finish());
         device
             .poll(wgpu::PollType::Wait {
                 submission_index: Some(submission),

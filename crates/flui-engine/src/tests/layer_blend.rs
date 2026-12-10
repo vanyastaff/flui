@@ -171,7 +171,7 @@ mod gpu_tests {
         painter
             .render(target, &mut encoder)
             .expect("painter.render must succeed on a GPU-enabled host");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
 
         let readback = readback_pixels(&device, &queue, &surface_texture);
         let expected = oracle_premultiplied(source_color, backdrop_color, BlendMode::Multiply);
@@ -223,7 +223,7 @@ mod gpu_tests {
                 &mut encoder,
             )
             .expect("painter.render must succeed on a GPU-enabled host");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
         readback_pixels(device, queue, &surface_texture)
     }
 

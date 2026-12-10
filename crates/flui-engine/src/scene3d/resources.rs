@@ -77,9 +77,22 @@ pub(crate) struct Scene3dResources {
     pub(super) wboit_accum: Option<CachedAttachment>,
     pub(super) wboit_reveal: Option<CachedAttachment>,
     pub(super) graph: RenderGraph,
-    pub(super) shadow_bgs: Vec<(NonZeroU64, wgpu::BindGroup)>,
-    pub(super) opaque_draws: Vec<(NonZeroU64, bool, wgpu::BindGroup)>,
-    pub(super) blend_draws: Vec<(f64, NonZeroU64, wgpu::BindGroup)>,
+    /// Prepared recordings handed back after they were encoded, so their
+    /// vectors keep their capacity across frames.
+    pub(super) spare_recordings: Vec<super::recording::Scene3dRecording>,
+    /// Live surfaces a prepared recording samples, kept out of the pool until
+    /// that recording is ordered in the frame (ADR-0432).
+    pub(crate) held_live: Vec<crate::resources::texture_pool::PooledTexture>,
+    /// Scratch: the bytes of a run of uniforms before its one queue write.
+    pub(super) uniform_run: Vec<u8>,
+    /// Scratch: each blended draw's squared eye distance and index.
+    pub(super) blend_order: Vec<(f64, usize)>,
+    /// The worker that records prepared scenes beside the replay (ADR-0432).
+    pub(super) encode_worker:
+        crate::frame::encode_worker::EncodeWorker<super::recording::Scene3dRecording>,
+    /// Whether a top-level scene is prepared ahead of the walk and recorded
+    /// on the encode worker; off, every scene records in place.
+    pub(super) parallel_encoding: bool,
     pub(super) opaque_cards: Vec<(bool, wgpu::BindGroup)>,
     pub(super) wboit_cards: Vec<(bool, wgpu::BindGroup)>,
     pub(super) live_textures: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
@@ -124,15 +137,28 @@ impl Scene3dResources {
             wboit_accum: None,
             wboit_reveal: None,
             graph: RenderGraph::default(),
-            shadow_bgs: Vec::new(),
-            opaque_draws: Vec::new(),
-            blend_draws: Vec::new(),
+            spare_recordings: Vec::new(),
+            held_live: Vec::new(),
+            blend_order: Vec::new(),
+            uniform_run: Vec::new(),
+            encode_worker: crate::frame::encode_worker::EncodeWorker::default(),
+            parallel_encoding: true,
             opaque_cards: Vec::new(),
             wboit_cards: Vec::new(),
             live_textures: Vec::new(),
             mat_views: Vec::new(),
             rendered_cards: Vec::new(),
         }
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn set_parallel_encoding(&mut self, enabled: bool) {
+        self.parallel_encoding = enabled;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn worker_recordings(&self) -> u64 {
+        self.encode_worker.recorded()
     }
 
     pub(crate) fn end_frame(&mut self) {
@@ -181,9 +207,9 @@ impl Scene3dResources {
             self.meshes.clear();
             self.total_mesh_bytes = 0;
             self.fallbacks = None;
-            self.shadow_bgs = Vec::new();
-            self.opaque_draws = Vec::new();
-            self.blend_draws = Vec::new();
+            self.spare_recordings = Vec::new();
+            self.blend_order = Vec::new();
+            self.uniform_run = Vec::new();
             self.opaque_cards = Vec::new();
             self.wboit_cards = Vec::new();
             self.live_textures = Vec::new();
@@ -296,10 +322,16 @@ impl Scene3dResources {
         entry.1.clone()
     }
 
-    pub(super) fn get_mesh(&self, id: &NonZeroU64) -> Option<&CachedGpuMesh> {
+    /// The buffers of a resident mesh, cloned for a recording.
+    pub(super) fn mesh_buffers(&self, id: &NonZeroU64) -> Option<super::recording::MeshBuffers> {
         self.meshes
             .get(id)
             .or_else(|| self.frame_overflow_meshes.get(id))
+            .map(|mesh| super::recording::MeshBuffers {
+                vertex: mesh.vertex_buffer.clone(),
+                index: mesh.index_buffer.clone(),
+                index_count: mesh.index_count,
+            })
     }
 
     pub(super) fn ensure_mesh(&mut self, device: &wgpu::Device, mesh: &Mesh3d) {

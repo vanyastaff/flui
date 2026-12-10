@@ -1250,6 +1250,22 @@ impl FramePainter {
         self.pipelines.take_pipeline_builds()
     }
 
+    /// Whether top-level 3D scenes are prepared ahead of the walk and
+    /// recorded on the encode worker (on by default, ADR-0432); off, every
+    /// scene records in place in the frame's one encoder. For comparing the
+    /// two paths' pixels and encode times.
+    #[cfg(feature = "testing")]
+    pub fn set_parallel_encoding(&mut self, enabled: bool) {
+        self.resources.scene3d_mut().set_parallel_encoding(enabled);
+    }
+
+    /// How many scene recordings the encode worker recorded for this painter.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn worker_recordings(&self) -> u64 {
+        self.resources.scene3d().worker_recordings()
+    }
+
     /// Validate and pre-compile `program` into this painter's AOT pipeline set.
     ///
     /// # Errors
@@ -1392,17 +1408,17 @@ impl FramePainter {
             permits.extend(extra_permits);
         }
         let leases = self.resources.take_external_leases();
-        let prepared = match self.domain.prepare_with_external_leases(
-            smallvec::smallvec![encoder.finish()],
-            permits,
-            leases,
-        ) {
-            Ok(prepared) => prepared,
-            Err(err) => {
-                self.resources.pass_profiler_mut().abort_frame();
-                return Err(err.into());
-            }
-        };
+        let prepared =
+            match self
+                .domain
+                .prepare_with_external_leases(encoder.finish(), permits, leases)
+            {
+                Ok(prepared) => prepared,
+                Err(err) => {
+                    self.resources.pass_profiler_mut().abort_frame();
+                    return Err(err.into());
+                }
+            };
         match self.domain.submit(prepared) {
             Ok(idx) => {
                 self.resources.pass_profiler_mut().submitted();

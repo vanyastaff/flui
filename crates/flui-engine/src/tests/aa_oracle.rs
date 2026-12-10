@@ -224,7 +224,7 @@ mod gpu_tests {
                 &mut encoder,
             )
             .expect("painter.render must succeed");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
 
         let pixels = readback_pixels(&device, &queue, &surface_texture);
 
@@ -365,7 +365,7 @@ mod gpu_tests {
                 &mut encoder,
             )
             .expect("painter.render must succeed");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
         let pixels = readback_pixels(&device, &queue, &surface_texture);
 
         let mut wrong = Vec::new();
@@ -440,7 +440,7 @@ mod gpu_tests {
                 &mut encoder,
             )
             .expect("painter.render must succeed");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
         let pixels = readback_pixels(&device, &queue, &surface_texture);
         let boundary = boundary_pixel_indices(|px, py| {
             let (x, y) = device_to_local(px, py);

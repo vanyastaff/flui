@@ -1218,7 +1218,7 @@ mod tests {
         painter
             .render_to_view(&view, &mut encoder)
             .expect("paint swatches");
-        queue.submit([encoder.finish()]);
+        queue.submit(encoder.finish());
 
         let (target, target_view) = crate::tests::support::create_sampleable_target(
             &device,

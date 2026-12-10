@@ -91,7 +91,7 @@ pub(super) fn bench(c: &mut Criterion) {
                     painter
                         .render_to_texture(&texture, &mut encoder)
                         .expect("clip frame");
-                    let submission = queue.submit([encoder.finish()]);
+                    let submission = queue.submit(encoder.finish());
                     device
                         .poll(wgpu::PollType::Wait {
                             submission_index: Some(submission),

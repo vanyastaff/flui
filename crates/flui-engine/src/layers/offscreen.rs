@@ -485,7 +485,7 @@ impl GpuReplay {
                         resources,
                         encoder,
                     };
-                    self.replay_spatial(&mut op, None, &mut ctx, offscreen_target)?;
+                    self.replay_spatial(&mut op, None, None, &mut ctx, offscreen_target)?;
                 }
                 DrawItem::Filter(mut op) => self.replay_filter(
                     &mut op,

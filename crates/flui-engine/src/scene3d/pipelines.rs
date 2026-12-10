@@ -78,7 +78,7 @@ impl Scene3dPipelines {
         });
         let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Scene3d Shadow BGL"),
-            entries: &[uniform_bgl_entry(0, wgpu::ShaderStages::VERTEX)],
+            entries: &[dynamic_uniform_bgl_entry(0, wgpu::ShaderStages::VERTEX)],
         });
         let shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("FLUI Scene3d Shadow PL"),
@@ -147,7 +147,7 @@ impl Scene3dPipelines {
         let pbr_inst_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Scene3d Instance BGL"),
             entries: &[
-                uniform_bgl_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                dynamic_uniform_bgl_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -437,6 +437,25 @@ fn tex2d_bgl_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry
             multisampled: false,
             view_dimension: wgpu::TextureViewDimension::D2,
             sample_type: wgpu::TextureSampleType::Float { filterable },
+        },
+        count: None,
+    }
+}
+
+/// A per-instance uniform: one bind group serves every instance of a pass
+/// (or of a material), each draw passing its element's offset in the frame's
+/// uniform run, so a scene creates no bind group per instance (ADR-0432).
+fn dynamic_uniform_bgl_entry(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: true,
+            min_binding_size: None,
         },
         count: None,
     }

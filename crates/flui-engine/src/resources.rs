@@ -620,6 +620,18 @@ impl GpuResources {
         )
     }
 
+    /// Returns the live surfaces that prepared scenes sample to the layer
+    /// pool: called once the recordings that sample them are ordered before
+    /// any later use of the pool's textures in the frame (ADR-0432). Only
+    /// those held from position `from` on: a scene recorded in place inside
+    /// another's live surface releases its own, never a prepared sibling's.
+    pub(crate) fn release_scene3d_live(&mut self, from: usize) {
+        let from = from.min(self.scene3d.held_live.len());
+        for texture in self.scene3d.held_live.drain(from..) {
+            self.layer_texture_pool.release(texture);
+        }
+    }
+
     pub(crate) fn scene3d(&self) -> &crate::scene3d::Scene3dResources {
         &self.scene3d
     }
@@ -637,15 +649,6 @@ impl GpuResources {
         &mut self,
     ) -> &mut crate::device::pass_profiler::GpuPassProfiler {
         &mut self.pass_profiler
-    }
-
-    pub(crate) fn scene3d_and_profiler_mut(
-        &mut self,
-    ) -> (
-        &mut crate::scene3d::Scene3dResources,
-        &mut crate::device::pass_profiler::GpuPassProfiler,
-    ) {
-        (&mut self.scene3d, &mut self.pass_profiler)
     }
 
     // -------------------------------------------------------------------------
