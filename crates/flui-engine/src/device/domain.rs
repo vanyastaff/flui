@@ -315,7 +315,9 @@ impl Drop for RetirementPermit {
     }
 }
 
-pub(crate) type SubmissionBuffers = smallvec::SmallVec<[wgpu::CommandBuffer; 2]>;
+/// A submission's command buffers in the order the GPU runs them; four inline,
+/// the most a frame with one prepared 3D scene records (ADR-0432).
+pub(crate) type SubmissionBuffers = smallvec::SmallVec<[wgpu::CommandBuffer; 4]>;
 pub(crate) type SubmissionPermits = smallvec::SmallVec<[Arc<PreparedPermit>; 4]>;
 
 #[derive(Debug)]

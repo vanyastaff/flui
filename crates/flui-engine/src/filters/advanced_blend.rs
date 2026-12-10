@@ -740,7 +740,7 @@ mod synthetic_op_tests {
                             depth_or_array_layers: 1,
                         },
                     );
-                    queue.submit(std::iter::once(enc.finish()));
+                    queue.submit(enc.finish());
                 }
 
                 let op = AdvancedBlendOp {
@@ -780,7 +780,7 @@ mod synthetic_op_tests {
                     crate::pixel_space::AttachmentOrigin::ROOT,
                 );
 
-                queue.submit(std::iter::once(encoder.finish()));
+                queue.submit(encoder.finish());
 
                 // Read back result.
                 let pixels =

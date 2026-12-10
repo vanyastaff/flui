@@ -220,7 +220,7 @@ mod gpu_tests {
                 &mut encoder,
             )
             .expect("brightness-on-translucent render must succeed");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
 
         let readback = readback_pixels(&device, &queue, &surface_tex);
 

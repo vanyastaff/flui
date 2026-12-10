@@ -200,7 +200,7 @@ pub(crate) fn clear_target(
             multiview_mask: None,
         });
     }
-    queue.submit(std::iter::once(encoder.finish()));
+    queue.submit(encoder.finish());
 }
 
 /// Reads `width × height` texels back as tightly packed RGBA8 bytes.
@@ -265,7 +265,7 @@ pub(crate) fn readback_texels(
             depth_or_array_layers: 1,
         },
     );
-    let copied = queue.submit(std::iter::once(encoder.finish()));
+    let copied = queue.submit(encoder.finish());
 
     crate::headless::map_for_read(device, staging.slice(..), copied).unwrap_or_else(|error| {
         panic!("the test readback could not map its staging buffer: {error}")

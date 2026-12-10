@@ -529,6 +529,28 @@ impl GpuReplay {
             .expect(
                 "BUG: the frame lowering declares passes that read only earlier passes' textures",
             );
+        // Top-level 3D scenes are prepared now and recorded on the encode
+        // worker while the walk below records the rest (ADR-0432).
+        let mut ahead = crate::scene3d::ScenesAhead::default();
+        let prepared_ahead = self.prepare_scenes_ahead(
+            items,
+            segment_pool,
+            &mut ReplayContext {
+                viewport_size,
+                surface_format,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+            },
+            &mut ahead,
+        );
+        if let Err(error) = prepared_ahead {
+            resources.release_frame_graph();
+            crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
+            return Err(error);
+        }
         // Fold an initial clear into the first `Segment` pass unless a
         // non-segment item runs first or the frame has no items.
         if matches!(initial_load, wgpu::LoadOp::Clear(_))
@@ -554,7 +576,7 @@ impl GpuReplay {
         }
         // Item insertion order determines compositing order, independently of match arm order.
         let loop_res = (|| -> Result<()> {
-            for item in items.drain(..) {
+            for (index, item) in items.drain(..).enumerate() {
                 match item {
                     DrawItem::Backdrop(op) => self.replay_backdrop(
                         &op,
@@ -690,7 +712,14 @@ impl GpuReplay {
                             resources,
                             encoder,
                         };
-                        self.replay_spatial(&mut op, Some(segment_pool), &mut ctx, target)?;
+                        let prepared = ahead.take_prepared(index);
+                        self.replay_spatial(
+                            &mut op,
+                            prepared,
+                            Some(segment_pool),
+                            &mut ctx,
+                            target,
+                        )?;
                     }
                     DrawItem::Filter(mut op) => self.replay_filter(
                         &mut op,
@@ -708,6 +737,7 @@ impl GpuReplay {
             Ok(())
         })();
         resources.release_frame_graph();
+        crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
         loop_res
     }
 

@@ -106,7 +106,7 @@ fn sdr_surface_selection_painter_readback_preserves_swatches_and_blending() {
         painter
             .render_to_view(&view, &mut encoder)
             .expect("paint swatches");
-        queue.submit([encoder.finish()]);
+        queue.submit(encoder.finish());
         let bytes = crate::tests::support::readback_bytes(&device, &queue, &target, size, size);
         for (index, expected) in [
             [18, 18, 18],
@@ -183,7 +183,7 @@ fn readback_rgba_pixel(
             depth_or_array_layers: 1,
         },
     );
-    let copied = queue.submit(std::iter::once(encoder.finish()));
+    let copied = queue.submit(encoder.finish());
 
     crate::headless::map_for_read(device, staging_buffer.slice(..), copied).unwrap_or_else(
         |error| panic!("the test readback could not map its staging buffer: {error}"),
@@ -238,7 +238,7 @@ fn clear_texture(
             multiview_mask: None,
         });
     }
-    queue.submit(std::iter::once(encoder.finish()));
+    queue.submit(encoder.finish());
 }
 
 /// (a) A `Layer::Follower` linked to a `Layer::Leader` under a DIFFERENT
@@ -346,7 +346,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
     painter
         .render(render_target, &mut encoder)
         .expect("painter.render must succeed on a GPU-enabled host");
-    queue.submit(std::iter::once(encoder.finish()));
+    queue.submit(encoder.finish());
 
     // Resolved leader-relative position: branch_a (60,0) + leader local
     // (5,5) = (65,5). Sample a couple pixels inset to dodge edge AA.
@@ -454,7 +454,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
     painter
         .render(render_target, &mut encoder)
         .expect("painter.render must succeed on a GPU-enabled host");
-    queue.submit(std::iter::once(encoder.finish()));
+    queue.submit(encoder.finish());
 
     let pixel = readback_rgba_pixel(&device, &queue, &render_texture, 32, 32);
     // SrcOver combines the coloured shader with the opaque red child;

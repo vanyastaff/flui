@@ -534,7 +534,7 @@ pub(crate) fn readback_texels(
             depth_or_array_layers: 1,
         },
     );
-    let copied = domain.submit(domain.prepare(vec![encoder.finish()], Vec::new())?)?;
+    let copied = domain.submit(domain.prepare(encoder.finish(), Vec::new())?)?;
 
     map_for_read(device, staging.slice(..), copied)?;
 

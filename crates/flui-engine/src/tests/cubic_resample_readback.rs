@@ -332,7 +332,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
             &device,
             &mut encoder,
         );
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
         let raw_out =
             crate::tests::support::readback_texels(&device, &queue, out_tex.texture(), 2, 2, 8);
         let read_f16_px = |px: usize, py: usize| -> [f32; 4] {

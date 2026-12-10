@@ -11,13 +11,45 @@
 //! renderers publish as "draw calls a frame"; they depend on the scene and the
 //! adapter's capabilities, not on the GPU's speed, so a software adapter gives
 //! the same counts a desktop GPU does when both take the same pipeline routes.
+//!
+//! A frame is one ordered list of command buffers ([`FrameCommands`]), submitted
+//! together. [`FrameEncoder::split`] finishes what has been recorded so far
+//! into that list and continues in a fresh encoder; [`FrameEncoder::insert`]
+//! places a buffer another thread recorded at the position a split returned
+//! (ADR-0432). The GPU runs the buffers of one submission in list order, so
+//! a buffer inserted at a split runs after everything recorded before it and
+//! before everything recorded after it.
 
 use std::ops::Range;
 
 pub use flui_foundation::GpuWork;
+use smallvec::SmallVec;
 
 fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
+}
+
+/// The label of the encoder a split continues in.
+const CONTINUED_LABEL: &str = "FLUI Frame Encoder (continued)";
+
+/// A frame's command buffers in submission order: what
+/// [`FrameEncoder::finish`] returns, and what one `queue.submit` takes.
+#[derive(Debug)]
+pub struct FrameCommands(SmallVec<[wgpu::CommandBuffer; 4]>);
+
+impl IntoIterator for FrameCommands {
+    type Item = wgpu::CommandBuffer;
+    type IntoIter = smallvec::IntoIter<[wgpu::CommandBuffer; 4]>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl From<FrameCommands> for crate::device::domain::SubmissionBuffers {
+    fn from(commands: FrameCommands) -> Self {
+        commands.0
+    }
 }
 
 /// A `wgpu::CommandEncoder` that tallies the `GpuWork` recorded into it.
@@ -30,7 +62,11 @@ fn bump(count: &mut u64) {
 )]
 #[derive(Debug)]
 pub struct FrameEncoder {
+    device: wgpu::Device,
     encoder: wgpu::CommandEncoder,
+    /// The buffers finished by splits, in submission order; the live
+    /// `encoder` follows the last of them.
+    finished: SmallVec<[wgpu::CommandBuffer; 4]>,
     work: GpuWork,
 }
 
@@ -46,14 +82,60 @@ impl FrameEncoder {
     #[must_use]
     pub fn new(device: &wgpu::Device, label: Option<&str>) -> Self {
         Self {
+            device: device.clone(),
             encoder: device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label }),
+            finished: SmallVec::new(),
             work: GpuWork::default(),
         }
     }
 
-    /// What has been recorded so far.
+    /// What has been recorded so far, the work of inserted buffers included.
     pub(crate) fn work(&self) -> GpuWork {
         self.work
+    }
+
+    /// How many command buffers [`Self::finish`] would return now: one per
+    /// split or insert, and the live encoder.
+    #[cfg_attr(
+        not(feature = "testing"),
+        expect(dead_code, reason = "read by the integration suite under `testing`")
+    )]
+    #[must_use]
+    pub fn command_buffers(&self) -> usize {
+        self.finished.len() + 1
+    }
+
+    /// Finishes what has been recorded into the list and continues in a
+    /// fresh encoder. Answers the position a buffer inserted now would take:
+    /// after everything recorded so far, before everything recorded next.
+    pub(crate) fn split(&mut self) -> usize {
+        let continued = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some(CONTINUED_LABEL),
+            });
+        let done = std::mem::replace(&mut self.encoder, continued);
+        self.finished.push(done.finish());
+        self.finished.len()
+    }
+
+    /// Places `commands`, whose recording tallied `work`, at `position`, a
+    /// value [`Self::split`] returned, and answers the position after them.
+    /// Inserting each next recording at the position the previous insert
+    /// answered keeps them in the order they were inserted.
+    pub(crate) fn insert(
+        &mut self,
+        position: usize,
+        commands: FrameCommands,
+        work: GpuWork,
+    ) -> usize {
+        let mut at = position.min(self.finished.len());
+        for buffer in commands {
+            self.finished.insert(at, buffer);
+            at += 1;
+        }
+        self.work += work;
+        at
     }
 
     /// Begins the render pass that resolves a clip coverage mask, tallied as a
@@ -118,10 +200,13 @@ impl FrameEncoder {
         &mut self.encoder
     }
 
-    /// Finishes the encoder.
+    /// Finishes the live encoder after the buffers splits and inserts
+    /// placed, and answers the frame's buffers in submission order.
     #[must_use]
-    pub fn finish(self) -> wgpu::CommandBuffer {
-        self.encoder.finish()
+    pub fn finish(self) -> FrameCommands {
+        let mut buffers = self.finished;
+        buffers.push(self.encoder.finish());
+        FrameCommands(buffers)
     }
 }
 

@@ -406,7 +406,7 @@ fn bounded_reused_targets_preserve_pixels() {
         domain
             .submit(
                 domain
-                    .prepare(vec![encoder.finish()], vec![])
+                    .prepare(encoder.finish(), vec![])
                     .expect("prepare clear"),
             )
             .expect("candidate clear submits");

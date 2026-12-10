@@ -149,7 +149,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         painter
             .render_to_view(&view, &mut enc)
             .expect("warmup encode");
-        queue.submit([enc.finish()]);
+        queue.submit(enc.finish());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         painter.finish_frame();
     }
@@ -179,7 +179,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         0,
         "warm frame replay must compile 0 pipelines mid-frame"
     );
-    queue.submit([enc.finish()]);
+    queue.submit(enc.finish());
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 
@@ -361,7 +361,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
         record_scene_version(&mut painter, owner.current()).expect("warmup record");
         let mut enc = FrameEncoder::new(&device, Some("warmup boundary"));
         painter.render_to_view(&view, &mut enc).expect("encode");
-        queue.submit([enc.finish()]);
+        queue.submit(enc.finish());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         painter.finish_frame();
     }
@@ -406,7 +406,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
         record_scene_version(&mut painter, s3d_scene.version()).expect("warmup 3d record");
         let mut enc = FrameEncoder::new(&device, Some("warmup 3d"));
         painter.render_to_view(&view, &mut enc).expect("encode 3d");
-        queue.submit([enc.finish()]);
+        queue.submit(enc.finish());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         painter.finish_frame();
     }
@@ -422,7 +422,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
     );
     let mut enc = FrameEncoder::new(&device, Some("measured 3d"));
     painter.render_to_view(&view, &mut enc).expect("encode 3d");
-    queue.submit([enc.finish()]);
+    queue.submit(enc.finish());
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 }

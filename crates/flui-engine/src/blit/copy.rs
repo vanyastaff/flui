@@ -28,7 +28,7 @@ impl SurfaceBlitter {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&self.device, None);
         let permit = self.encode_presentation(retained, surface, view, output, &mut encoder)?;
         self.domain
-            .submit(self.domain.prepare(vec![encoder.finish()], vec![permit])?)?;
+            .submit(self.domain.prepare(encoder.finish(), vec![permit])?)?;
         Ok(())
     }
 
@@ -286,7 +286,7 @@ impl SurfaceBlitter {
             &mut encoder,
         )?;
         self.domain
-            .submit(self.domain.prepare(vec![encoder.finish()], vec![permit])?)?;
+            .submit(self.domain.prepare(encoder.finish(), vec![permit])?)?;
         Ok(())
     }
 
