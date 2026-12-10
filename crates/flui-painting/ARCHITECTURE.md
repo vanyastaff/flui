@@ -31,7 +31,8 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing.rs` | `record`, the collection and host-scan queries tests read, and `EVERY_BLEND_MODE`, a list a compile-time match keeps complete (`testing` feature) |
+| Test support | `testing.rs`, `testing/colr_font.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and `colrv1_gradient_font`, a generated `COLRv1` face that draws a colour glyph on any host (`testing` feature) |
+| Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
 ---
 

@@ -44,6 +44,10 @@ pub struct HeadlessRenderer {
     /// starts while another is running on the same renderer is refused with
     /// [`Error::FrameAlreadyActive`].
     capture: RefCell<Capture>,
+    /// The adapter the device was made on, read once: it never changes, and
+    /// a read during a capture would otherwise find `capture` borrowed.
+    #[cfg(feature = "testing")]
+    adapter: wgpu::AdapterInfo,
 }
 
 impl std::fmt::Debug for HeadlessRenderer {
@@ -103,6 +107,8 @@ impl HeadlessRenderer {
         // Every capture draws in one format, so its pipelines can be built
         // while the caller prepares the first tree.
         context.warm_pipelines(CAPTURE_FORMAT, crate::pipelines::WarmupScope::FirstFrame);
+        #[cfg(feature = "testing")]
+        let adapter = context.adapter_info();
         Self {
             capture: RefCell::new(Capture {
                 context,
@@ -110,6 +116,8 @@ impl HeadlessRenderer {
                 hdr_slot: None,
                 mint: SlotMint::default(),
             }),
+            #[cfg(feature = "testing")]
+            adapter,
         }
     }
 
@@ -219,6 +227,15 @@ impl HeadlessRenderer {
     /// As [`render_scene`](Self::render_scene).
     pub fn render_layer_tree(&self, tree: &LayerTree, size: (u32, u32)) -> Result<Vec<u8>> {
         self.render_content(&flui_layer::SceneVersion::from_tree(tree), size)
+    }
+
+    /// The adapter this renderer draws on, as wgpu reports it: its name and
+    /// driver info are how a golden names the one adapter its references
+    /// were drawn on (ADR-0400 §6).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter
     }
 
     /// Validate and pre-compile `program` into the renderer's AOT pipeline

@@ -15,6 +15,10 @@
 //! assert_eq!(list.len(), 1);
 //! ```
 
+mod colr_font;
+
+pub use colr_font::colrv1_gradient_font;
+
 use crate::paint::BlendMode;
 use crate::{Canvas, DisplayList, FontCollection, HostFontFeed, HostFonts, TextContext};
 

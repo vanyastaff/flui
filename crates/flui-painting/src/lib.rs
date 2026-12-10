@@ -104,6 +104,10 @@ pub mod typography;
 // `TextPainter` measures on it and paints the same layout's runs.
 pub mod parley_text;
 
+// The pixel metric and the golden store (feature `pixels`, ADR-0400 §6).
+#[cfg(feature = "pixels")]
+pub mod pixels;
+
 // Test harness: `record` (`cfg(test)`, or the `testing` feature).
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
