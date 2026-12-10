@@ -66,7 +66,8 @@ connection gone, or an outcome the tool does not know. No agent serves the metho
 `app.process` (protocol 0.43), effect `read_only`, tier `session` (`control` once ADR-0403 is
 built): the process the run started last, as a `ProcessState { running, code?, signal?, stderr,
 dropped }` whose `stderr` holds the
-last 100 lines of the process's standard error, each cut at 1 KiB, with `dropped` counting the
+last 100 lines of the process's standard error, each cut at 1 KiB (a line over 64 KiB counts as
+one line per 64 KiB piece), with `dropped` counting the
 older ones. It answers after the app crashed and its own endpoint is gone. The run marks the exit
 once it read the app's output to its end, or 2 s after the exit when a process the app left
 behind holds the pipe open, so the panic the app printed is in the tail its exit comes with.

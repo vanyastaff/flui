@@ -316,7 +316,8 @@ process yet, so `restart` is applied as `process_restart`.
 `app_process` is answered there too, so it still answers after the app has
 crashed and its own endpoint is gone. It reads the process the run started
 last: whether it runs, its exit `code` or the `signal` that ended it, and the
-last 100 lines of its standard error (`stderr`, each cut at 1 KiB, with
+last 100 lines of its standard error (`stderr`, each cut at 1 KiB, a line over
+64 KiB counting as one line per piece, with
 `dropped` counting the older lines). The exit is reported once the app's output
 is read to its end, or 2 s after the exit when a process the app left behind
 holds the pipe open. An app the run stops itself, to restart it or as the run

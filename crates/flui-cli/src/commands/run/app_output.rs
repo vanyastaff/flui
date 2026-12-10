@@ -14,12 +14,16 @@
 
 use std::io::{self, Read, Write as _};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use crate::agent::app_process::ProcessRecord;
 use crate::ui;
 
 /// The most bytes of a line kept before it is handed on as a piece.
 const MAX_PENDING: usize = 64 << 10;
+
+/// The most bytes one read of a stream takes.
+const READ_CHUNK: usize = 8 << 10;
 
 /// Where a forwarded stream goes.
 pub(super) struct Sinks {
@@ -51,10 +55,10 @@ pub(super) fn forward<R: Read + Send + 'static>(
                     let _ = writeln!(io::stderr().lock(), "{line}");
                 }
                 if let Some(record) = &sinks.record {
-                    record.line(line);
+                    record.line(line, Instant::now());
                 }
             };
-            let mut chunk = [0_u8; 8 << 10];
+            let mut chunk = [0_u8; READ_CHUNK];
             loop {
                 let read = match reader.read(&mut chunk) {
                     Ok(0) => break,
@@ -159,7 +163,7 @@ mod tests {
     use std::io::{self, Read};
     use std::time::Instant;
 
-    use super::{Lines, MAX_PENDING, Sinks, forward};
+    use super::{Lines, MAX_PENDING, READ_CHUNK, Sinks, forward};
     use crate::agent::app_process::{AppProcesses, exited_with};
 
     fn split(chunks: &[&[u8]]) -> Vec<String> {
@@ -188,7 +192,7 @@ mod tests {
 
     /// Fed in the reader's own chunk size.
     fn split_read(bytes: &[u8]) -> Vec<String> {
-        split(&bytes.chunks(8 << 10).collect::<Vec<&[u8]>>())
+        split(&bytes.chunks(READ_CHUNK).collect::<Vec<&[u8]>>())
     }
 
     #[test]

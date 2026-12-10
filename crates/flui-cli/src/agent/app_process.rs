@@ -59,9 +59,17 @@ struct Record {
 }
 
 impl ProcessRecord {
-    /// Adds a line the process wrote to its standard error.
-    pub(crate) fn line(&self, line: &str) {
-        self.0.lock().state.push_stderr(line);
+    /// Adds a line the process wrote to its standard error, seen `at`, unless the state reads as
+    /// ended by then: an ended state is complete, so a process the app left behind holding the
+    /// pipe adds nothing to it.
+    pub(crate) fn line(&self, line: &str, at: Instant) {
+        let mut record = self.0.lock();
+        let ended = record
+            .exit
+            .is_some_and(|(_, _, exited)| at >= exited + OUTPUT_GRACE);
+        if !ended {
+            record.state.push_stderr(line);
+        }
     }
 
     /// Records that the process's standard error reached its end.
@@ -118,10 +126,11 @@ mod tests {
         assert_eq!(processes.current(), None, "nothing started yet");
 
         let first = processes.started();
-        first.line("first process");
+        let now = Instant::now();
+        first.line("first process", now);
         let second = processes.started();
-        first.line("late line of the first process");
-        second.line("second process");
+        first.line("late line of the first process", now);
+        second.line("second process", now);
 
         let current = processes.current().expect("a process started");
         assert!(current.running);
@@ -144,7 +153,7 @@ mod tests {
 
         let record = processes.started();
         record.exited(exited_with(4), at);
-        record.line("last words");
+        record.line("last words", at);
         record.output_closed();
         let state = record.state(at);
         assert!(!state.running);
@@ -163,5 +172,21 @@ mod tests {
         let state = record.state(at + OUTPUT_GRACE);
         assert!(!state.running, "the grace runs from the first exit");
         assert_eq!(state.code, Some(4));
+    }
+
+    /// An ended state is complete: a line a process the app left behind writes once the grace
+    /// passed is not added, so two reads of the ended state agree.
+    #[test]
+    fn an_ended_state_takes_no_more_lines() {
+        let record = AppProcesses::default().started();
+        let at = Instant::now();
+        record.exited(exited_with(2), at);
+        record.line("within the grace", at);
+        record.line("past the grace", at + OUTPUT_GRACE);
+        let ended = record.state(at + OUTPUT_GRACE);
+        assert!(!ended.running);
+        assert_eq!(ended.stderr, ["within the grace"]);
+        record.line("after the read", at + OUTPUT_GRACE * 2);
+        assert_eq!(record.state(at + OUTPUT_GRACE * 2), ended);
     }
 }

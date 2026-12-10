@@ -436,7 +436,7 @@ impl Client {
             return Some(ErrorObject::new(
                 ErrorCode::NotSupported,
                 format!(
-                    "the run endpoint serves {serves}; the app's endpoint serves `{}`",
+                    "the run endpoint serves {serves}; any other method, `{}` included, goes to the app's endpoint",
                     request.method
                 ),
             ));
@@ -533,8 +533,8 @@ fn process_state(
     let Some(processes) = processes else {
         return refused(
             ErrorCode::NotSupported,
-            "this run starts no process of its own to watch: the app runs on a device or in a \
-             page"
+            "this run starts no process of its own to watch: the app runs on a device, in a \
+             simulator or in a page"
                 .to_owned(),
         );
     };
@@ -892,8 +892,11 @@ mod tests {
         );
 
         let record = processes.started();
-        record.line("thread 'main' panicked at src/main.rs:4:5:");
-        record.line("count overflowed");
+        record.line(
+            "thread 'main' panicked at src/main.rs:4:5:",
+            std::time::Instant::now(),
+        );
+        record.line("count overflowed", std::time::Instant::now());
         writeln!(writer, r#"{{"id":2,"method":"app.process","params":{{}}}}"#).unwrap();
         let running = read_line(&stream);
         assert_eq!(running["result"]["running"], true, "{running}");
