@@ -159,6 +159,7 @@ impl GpuReplay {
                 blend: flui_painting::paint::BlendMode::SrcOver,
                 filters: LayerFilterChain::default(),
                 composite_clip: None,
+                stage: None,
             };
             self.render_layer_to_offscreen(
                 &mut layer,

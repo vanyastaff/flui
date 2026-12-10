@@ -1162,6 +1162,7 @@ impl FramePainter {
                                 blend: layer_blend,
                                 filters: layer_filter,
                                 composite_clip,
+                                stage: None,
                             }));
                     }
                 }

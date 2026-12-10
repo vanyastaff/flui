@@ -285,6 +285,7 @@ impl GpuReplay {
             blend: BlendMode::SrcOver,
             filters: LayerFilterChain::default(),
             composite_clip: None,
+            stage: None,
         };
         let surface =
             ctx.resources

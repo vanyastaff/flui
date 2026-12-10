@@ -2,8 +2,10 @@
 //!
 //! Before replay encodes anything, [`FrameGraph::lower`] walks the recorded
 //! draw order, nested layers, filter inputs and live 3D surfaces included, and
-//! declares the offscreen stages of every `DrawItem::Filter` and
-//! `DrawItem::PathShadow` on one graph: each stage's transients, the passes
+//! declares the offscreen stages of every `DrawItem::Filter`,
+//! `DrawItem::PathShadow`, `DrawItem::OpacityLayer` (its content and its
+//! layer filter chain) and `DrawItem::AdvancedShape` (its foreground) on one
+//! graph: each stage's transients, the passes
 //! that write and read them, and the composite that writes the attachment the
 //! item draws into. One compile then gives every transient its interval in the
 //! frame's pass order and packs them onto pool slots, so the textures of one
@@ -21,8 +23,12 @@ use super::{
     compile::CompileError,
 };
 use crate::{
+    painter::{BackdropGeometry, BackdropPlan},
     pixel_space::AttachmentOrigin,
-    record::command_ir::{DrawItem, FilterOp, ImageFilterPass, PathShadowOp},
+    record::command_ir::{
+        AdvancedShapeOp, BackdropOp, DrawItem, FilterOp, ImageFilterPass, LayerFilter,
+        LayerFilterChain, PathShadowOp, PendingOpacityLayer,
+    },
     replay::{GpuReplay, path_shadow::ShadowTile},
     resources::texture_pool::TexturePool,
     scene3d::{IsolatedSurface, SpatialPayload},
@@ -30,13 +36,6 @@ use crate::{
 
 /// The format of a path shadow's coverage mask and first blur pass.
 pub(crate) const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
-
-/// The attachment operations of a transient pass that no graph scheduled: a
-/// first write over a pooled texture that holds an earlier frame's texels.
-pub(crate) const CLEAR_STORE: wgpu::Operations<wgpu::Color> = wgpu::Operations {
-    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-    store: wgpu::StoreOp::Store,
-};
 
 /// The stages an op was lowered to, in the frame graph that lowered it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,14 +65,32 @@ pub(crate) struct PassTarget {
 }
 
 impl PassTarget {
-    /// A pooled texture written once by a pass outside the frame graph.
+    /// A pooled texture a test writes once outside the frame graph: its pass
+    /// clears the texels an earlier frame left and stores the result.
+    #[cfg(test)]
     pub(crate) fn pooled(texture: &crate::resources::texture_pool::PooledTexture) -> Self {
         Self {
             view: texture.view().clone(),
             texture: texture.texture().clone(),
-            ops: CLEAR_STORE,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
         }
     }
+}
+
+/// The attachment a frame's items draw into at the root of its lowering.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrameAttachment {
+    /// Its first pixel in root space.
+    pub(crate) origin: AttachmentOrigin,
+    /// The viewport the frame draws, in pixels.
+    pub(crate) size: (u32, u32),
+    /// The texels of its texture when a backdrop read can copy from it
+    /// (`replay::backdrop_backing`), which can differ from `size` while a
+    /// surface resizes; `None` when it cannot back a copy.
+    pub(crate) backing: Option<(u32, u32)>,
 }
 
 /// The attachment a run of items draws into while it is lowered.
@@ -82,6 +99,8 @@ struct LowerContext {
     origin: AttachmentOrigin,
     size: (u32, u32),
     attachment: TextureHandle,
+    /// The texels of the attachment's texture a backdrop read copies from.
+    backing: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +117,33 @@ enum StagePlan {
         /// Mask, blur across and blur down, when `tile` is `Some`.
         steps: Range<u32>,
     },
+    Layer {
+        /// The pass the layer's content draws in and its texture.
+        content: Step,
+        /// One step of `steps` per entry of the layer's filter chain.
+        filters: Range<u32>,
+    },
+    Foreground {
+        /// The pass an advanced shape's geometry draws in and its texture.
+        content: Step,
+    },
+    Backdrop {
+        /// The group snapshot the read copies from, and whether this read
+        /// is the one that captures it.
+        snapshot: Option<(Step, bool)>,
+        /// The copy and the effect's targets, when the read writes.
+        steps: Option<BackdropSteps>,
+    },
+}
+
+/// The copy of a backdrop read and the targets its blur or resample writes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackdropSteps {
+    /// The copy of the rect the read samples, from the attachment or the
+    /// group snapshot.
+    pub(crate) copy: Step,
+    /// The range of the frame's steps the effect writes, in order.
+    effect: (u32, u32),
 }
 
 /// The frame's render graph, its lowering plans and its bound textures.
@@ -115,18 +161,23 @@ pub(crate) struct FrameGraph {
     pass_slots: Vec<u32>,
     format: Option<wgpu::TextureFormat>,
     max_extent: u32,
+    /// The group snapshots captured in the attachments being lowered, keyed
+    /// by group and region pass; `snapshot_scope` is where the innermost
+    /// attachment's entries start, since a group never reads another
+    /// attachment's snapshot.
+    snapshots: Vec<(flui_layer::BackdropGroupKey, u32, Step)>,
+    snapshot_scope: usize,
 }
 
 impl FrameGraph {
-    /// Lowers `items`, which draw into an attachment of `size` at `origin` in
-    /// `format`, compiles the frame graph and acquires its slots from `pool`.
+    /// Lowers `items`, which draw into `root` in `format`, compiles the frame
+    /// graph and acquires its slots from `pool`.
     ///
     /// The bindings held from an earlier frame go back to `pool` first.
     pub(crate) fn lower(
         &mut self,
         items: &mut [DrawItem],
-        origin: AttachmentOrigin,
-        size: (u32, u32),
+        root: FrameAttachment,
         format: wgpu::TextureFormat,
         max_extent: u32,
         pool: &mut TexturePool,
@@ -136,9 +187,10 @@ impl FrameGraph {
         builder.items(
             items,
             LowerContext {
-                origin,
-                size,
+                origin: root.origin,
+                size: root.size,
                 attachment,
+                backing: root.backing,
             },
         );
         self.finish(pool)
@@ -157,6 +209,8 @@ impl FrameGraph {
         self.plans.clear();
         self.steps.clear();
         self.chain.clear();
+        self.snapshots.clear();
+        self.snapshot_scope = 0;
         self.format = Some(format);
         self.max_extent = max_extent;
         FrameGraphBuilder { frame: self }
@@ -264,6 +318,52 @@ impl FrameGraph {
         let steps = &self.steps[steps.start as usize..steps.end as usize];
         Some((tile, [steps[0], steps[1], steps[2]]))
     }
+
+    /// The content step of the layer lowered as `stage` and the steps of its
+    /// filter chain, one per filter in the layer's order.
+    pub(crate) fn layer(&self, stage: Option<StageId>) -> (Step, &[Step]) {
+        let StagePlan::Layer { content, filters } = self.plan(stage) else {
+            panic!("BUG: an opacity layer's stage is a layer plan");
+        };
+        (
+            *content,
+            &self.steps[filters.start as usize..filters.end as usize],
+        )
+    }
+
+    /// The group snapshot of the backdrop read lowered as `stage`, with
+    /// whether this read captures it, and its copy and effect steps when it
+    /// writes.
+    pub(crate) fn backdrop(
+        &self,
+        stage: Option<StageId>,
+    ) -> (Option<(Step, bool)>, Option<BackdropSteps>) {
+        let StagePlan::Backdrop { snapshot, steps } = self.plan(stage) else {
+            panic!("BUG: a backdrop op's stage is a backdrop plan");
+        };
+        (*snapshot, *steps)
+    }
+
+    /// The steps the effect of a backdrop read writes, in order.
+    pub(crate) fn backdrop_effect(&self, steps: BackdropSteps) -> &[Step] {
+        &self.steps[steps.effect.0 as usize..steps.effect.1 as usize]
+    }
+
+    /// Whether `step`'s pass survived culling: a group snapshot no later
+    /// read copies from is never scheduled or bound.
+    pub(crate) fn is_scheduled(&self, step: Step) -> bool {
+        self.pass_slots
+            .get(step.pass.0 as usize)
+            .is_some_and(|&slot| slot != u32::MAX)
+    }
+
+    /// The step an advanced shape lowered as `stage` draws its foreground in.
+    pub(crate) fn foreground(&self, stage: Option<StageId>) -> Step {
+        let StagePlan::Foreground { content } = self.plan(stage) else {
+            panic!("BUG: an advanced shape's stage is a foreground plan");
+        };
+        *content
+    }
 }
 
 /// The steps of a lowered filter's passes, one slice per pass.
@@ -326,28 +426,18 @@ impl FrameGraphBuilder<'_> {
         Step { pass, texture }
     }
 
+    /// Lowers the items that draw into the attachment of `context`, whose
+    /// group snapshots no other attachment reads.
     fn items(&mut self, items: &mut [DrawItem], context: LowerContext) {
+        let outer_scope =
+            std::mem::replace(&mut self.frame.snapshot_scope, self.frame.snapshots.len());
         for item in items {
             match item {
+                DrawItem::Backdrop(op) => self.backdrop(op, context),
                 DrawItem::Filter(op) => self.filter(op, context),
                 DrawItem::PathShadow(op) => self.path_shadow(op, context),
-                DrawItem::OpacityLayer(layer) => {
-                    if let Some((origin, size)) = GpuReplay::tight_attachment_bounds(
-                        layer.bounds,
-                        context.origin,
-                        context.size,
-                    ) {
-                        let attachment = self.frame.graph.import_texture("Opacity Layer", true);
-                        self.items(
-                            &mut layer.items,
-                            LowerContext {
-                                origin,
-                                size,
-                                attachment,
-                            },
-                        );
-                    }
-                }
+                DrawItem::OpacityLayer(layer) => self.layer(layer, context),
+                DrawItem::AdvancedShape(op) => self.advanced_shape(op, context),
                 DrawItem::Spatial(op) => {
                     let surfaces = match &mut op.payload {
                         SpatialPayload::Scene3d { live_surfaces, .. } => live_surfaces,
@@ -357,13 +447,77 @@ impl FrameGraphBuilder<'_> {
                         self.surface(surface);
                     }
                 }
-                DrawItem::Segment(_)
-                | DrawItem::Backdrop(_)
-                | DrawItem::AdvancedShape(_)
-                | DrawItem::SsaaPath(_)
-                | DrawItem::ShaderFill(_) => {}
+                DrawItem::Segment(_) | DrawItem::SsaaPath(_) | DrawItem::ShaderFill(_) => {}
             }
         }
+        self.frame.snapshots.truncate(self.frame.snapshot_scope);
+        self.frame.snapshot_scope = outer_scope;
+    }
+
+    /// A backdrop read copies the rect it samples from its attachment, or
+    /// from its group's snapshot of it, into a transient, runs its blur or
+    /// resample into the targets its plan sizes and composites the last into
+    /// the attachment. The first read of a group in an attachment captures
+    /// the snapshot by a copy pass the later reads depend on. A read that
+    /// replay refuses or skips before its capture point declares nothing.
+    fn backdrop(&mut self, op: &mut BackdropOp, context: LowerContext) {
+        op.stage = None;
+        let Ok(BackdropPlan::Planned(geometry)) = BackdropGeometry::plan(
+            op,
+            context.origin,
+            context.size,
+            context.backing,
+            self.frame.max_extent,
+        ) else {
+            return;
+        };
+        let format = self.format();
+        let snapshot = op.group.as_ref().map(|group| {
+            let scope = &self.frame.snapshots[self.frame.snapshot_scope..];
+            if let Some((_, _, step)) = scope
+                .iter()
+                .find(|(key, pass, _)| key == group && *pass == op.region_pass)
+            {
+                return (*step, false);
+            }
+            let texture = self.transient("Backdrop Snapshot", geometry.snapshot_extent, format);
+            let pass = self
+                .frame
+                .graph
+                .add_pass("Backdrop Snapshot", PassKind::Copy, |pass| {
+                    pass.read(context.attachment).write_color(texture, None);
+                });
+            let step = Step { pass, texture };
+            self.frame
+                .snapshots
+                .push((group.clone(), op.region_pass, step));
+            (step, true)
+        });
+        let steps = geometry.draw.map(|draw| {
+            let source = snapshot.map_or(context.attachment, |(step, _)| step.texture);
+            let texture = self.transient("Backdrop Copy", draw.texture_size, format);
+            let pass = self
+                .frame
+                .graph
+                .add_pass("Backdrop Copy", PassKind::Copy, |pass| {
+                    pass.read(source).write_color(texture, None);
+                });
+            let first = self.frame.steps.len() as u32;
+            let mut current = texture;
+            for size in draw.target_sizes(op.effect) {
+                current = self.filter_step("Backdrop Effect", current, size).texture;
+            }
+            self.frame
+                .graph
+                .add_pass("Backdrop Composite", PassKind::Composite, |pass| {
+                    pass.read(current).write_color(context.attachment, None);
+                });
+            BackdropSteps {
+                copy: Step { pass, texture },
+                effect: (first, self.frame.steps.len() as u32),
+            }
+        });
+        op.stage = Some(self.push_plan(StagePlan::Backdrop { snapshot, steps }));
     }
 
     /// A live 2D surface of a 3D scene draws at the root origin into a
@@ -376,8 +530,98 @@ impl FrameGraphBuilder<'_> {
                 origin: AttachmentOrigin::ROOT,
                 size: (surface.width.max(1), surface.height.max(1)),
                 attachment,
+                backing: Some((surface.width.max(1), surface.height.max(1))),
             },
         );
+    }
+
+    /// A layer draws its items into a content transient cut to its bounds,
+    /// runs one filter pass per entry of its chain and composites the last
+    /// texture into the attachment of `context`. A layer whose bounds miss
+    /// the attachment declares nothing: replay skips it before it reads a
+    /// stage.
+    fn layer(&mut self, layer: &mut PendingOpacityLayer, context: LowerContext) {
+        let Some((origin, size)) =
+            GpuReplay::tight_attachment_bounds(layer.bounds, context.origin, context.size)
+        else {
+            layer.stage = None;
+            return;
+        };
+        let content = self.content_step("Layer Content", size);
+        self.items(
+            &mut layer.items,
+            LowerContext {
+                origin,
+                size,
+                attachment: content.texture,
+                backing: Some(size),
+            },
+        );
+        layer.stage = Some(self.layer_chain(content, &layer.filters, size, context.attachment));
+    }
+
+    /// Declares one filter step per entry of `filters` over `content` and the
+    /// composite of the last texture into `attachment`.
+    pub(crate) fn layer_chain(
+        &mut self,
+        content: Step,
+        filters: &LayerFilterChain,
+        size: (u32, u32),
+        attachment: TextureHandle,
+    ) -> StageId {
+        let first = self.frame.steps.len() as u32;
+        let mut current = content.texture;
+        for filter in filters {
+            let label = match filter {
+                LayerFilter::ColorMatrix(_) => "Layer Color Matrix",
+                LayerFilter::Mode { .. } => "Layer Mode Filter",
+                LayerFilter::Gamma(_) => "Layer Gamma",
+            };
+            current = self.filter_step(label, current, size).texture;
+        }
+        self.frame
+            .graph
+            .add_pass("Layer Composite", PassKind::Composite, |pass| {
+                pass.read(current).write_color(attachment, None);
+            });
+        self.push_plan(StagePlan::Layer {
+            content,
+            filters: first..self.frame.steps.len() as u32,
+        })
+    }
+
+    /// An advanced shape draws its geometry into a foreground transient cut
+    /// to its bounds, which the blend composite reads against the attachment
+    /// of `context`.
+    fn advanced_shape(&mut self, op: &mut AdvancedShapeOp, context: LowerContext) {
+        let Some((_, size)) =
+            GpuReplay::tight_attachment_bounds(op.device_bounds, context.origin, context.size)
+        else {
+            op.stage = None;
+            return;
+        };
+        let content = self.content_step("Advanced Shape Foreground", size);
+        self.frame
+            .graph
+            .add_pass("Advanced Blend Composite", PassKind::Composite, |pass| {
+                pass.read(content.texture)
+                    .write_color(context.attachment, None);
+            });
+        op.stage = Some(self.push_plan(StagePlan::Foreground { content }));
+    }
+
+    /// Declares a transient of `size` in the frame format and the 2D pass
+    /// that clears it and draws content into it.
+    fn content_step(&mut self, label: &'static str, size: (u32, u32)) -> Step {
+        let format = self.format();
+        let texture = self.transient(label, size, format);
+        let pass = self
+            .frame
+            .graph
+            .add_pass(label, PassKind::Render2d, |pass| {
+                pass.write_color(texture, Some(wgpu::Color::TRANSPARENT));
+            });
+        Step { pass, texture }
     }
 
     fn filter(&mut self, op: &mut FilterOp, context: LowerContext) {
@@ -398,6 +642,7 @@ impl FrameGraphBuilder<'_> {
                 origin: op.fb_origin,
                 size: op.fb_dim,
                 attachment: input.texture,
+                backing: Some(op.fb_dim),
             },
         );
         op.stage = Some(self.filter_chain(
@@ -411,15 +656,7 @@ impl FrameGraphBuilder<'_> {
 
     /// Declares a filter's input transient and the pass its content draws in.
     pub(crate) fn filter_input(&mut self, fb_dim: (u32, u32)) -> Step {
-        let format = self.format();
-        let texture = self.transient("Filter Input", fb_dim, format);
-        let pass = self
-            .frame
-            .graph
-            .add_pass("Filter Input Pass", PassKind::Render2d, |pass| {
-                pass.write_color(texture, Some(wgpu::Color::TRANSPARENT));
-            });
-        Step { pass, texture }
+        self.content_step("Filter Input", fb_dim)
     }
 
     /// Declares the steps of `passes` over `input` and the composite of the

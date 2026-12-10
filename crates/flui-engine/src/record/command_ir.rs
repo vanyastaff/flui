@@ -1018,6 +1018,9 @@ pub(crate) struct AdvancedShapeOp {
     /// Used by `flush_advanced_layer` for the backdrop-copy region, the `src_uv`
     /// remap, and the damage-straddle guard.
     pub(crate) device_bounds: Rect<f64>,
+    /// The frame graph stage the lowering declared for the foreground
+    /// (ADR-0429); `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }
 
 // ─── SSAA-path op ────────────────────────────────────────────────────────────
@@ -1244,6 +1247,9 @@ pub(crate) struct BackdropOp {
     /// The pass of a partial frame the filter was recorded in
     /// (`FramePainter::begin_region_pass`); `0` in a frame of one pass.
     pub(crate) region_pass: u32,
+    /// The frame graph stages the lowering declared for this op (ADR-0429);
+    /// `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }
 
 // ─── Opacity layer ────────────────────────────────────────────────────────────
@@ -1252,8 +1258,9 @@ pub(crate) struct BackdropOp {
 ///
 /// Created by [`crate::painter::FramePainter::restore_layer`] when opacity < 1.0.
 /// During [`crate::painter::FramePainter::render`], the contained segments are
-/// flushed to a pooled offscreen texture, then that texture is composited onto
-/// the main surface with the layer opacity applied as tint alpha.
+/// flushed into the content transient the frame graph bound to its stage, its
+/// filter chain runs, and the last texture is composited onto
+/// its attachment with the layer opacity applied as tint alpha (ADR-0429).
 // Nested draw payloads are not debug-derived.
 pub(crate) struct PendingOpacityLayer {
     /// Draw items accumulated between save_layer and restore_layer
@@ -1280,7 +1287,8 @@ pub(crate) struct PendingOpacityLayer {
     ///
     /// Forwarded from [`SavedLayer::filters`] at restore time. Empty chain =
     /// plain tint-only composite (the common fast-path). Folded left-to-right
-    /// in `flush_opacity_layer` via ping-pong texture acquire/drop.
+    /// in `flush_opacity_layer`, each filter into the step the frame graph
+    /// bound to it (ADR-0429).
     pub(crate) filters: LayerFilterChain,
     /// The SDF clip applied to this layer's COMPOSITE: a
     /// `Clip::AntiAliasWithSaveLayer` layer's clip, or the clip a
@@ -1290,4 +1298,7 @@ pub(crate) struct PendingOpacityLayer {
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
+    /// The frame graph stages the lowering declared for the layer
+    /// (ADR-0429); `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }

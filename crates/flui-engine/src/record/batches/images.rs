@@ -286,6 +286,7 @@ fn publish(
             segment: content.seal(),
             mode,
             device_bounds,
+            stage: None,
         }));
     } else {
         order.push(DrawItem::Segment(content.seal()));

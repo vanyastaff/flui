@@ -14,7 +14,8 @@ pub use crate::resources::external_textures::{
 /// Warms the frame graph and a `TexturePool` over two frames, then invokes
 /// `measure` with a step closure that lowers a frame's stages (an image
 /// filter's input, its blur, morphology and colour matrix, and a path
-/// shadow's tile), compiles them, materializes the aliased slots and releases
+/// shadow's tile, and a layer's content and its colour matrix and gamma
+/// filters), compiles them, materializes the aliased slots and releases
 /// them (ADR-0429).
 ///
 /// # Panics
@@ -44,6 +45,12 @@ pub fn measure_warm_render_graph<R>(
         },
         ImageFilterPass::ColorMatrix([0.0; 20]),
     ];
+    let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
+        crate::record::command_ir::LayerFilter::ColorMatrix([0.0; 20]),
+        crate::record::command_ir::LayerFilter::Gamma(
+            crate::record::command_ir::GammaDirection::SrgbToLinear,
+        ),
+    ];
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
@@ -59,6 +66,8 @@ pub fn measure_warm_render_graph<R>(
         let input = builder.filter_input((128, 128));
         let _ = builder.shadow_tile(tile, attachment, input.texture());
         let _ = builder.filter_chain(input, &passes, &[], (128, 128), target);
+        let content = builder.filter_input((96, 96));
+        let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
         frame.finish(&mut pool).expect("valid frame graph");
         frame.release(&mut pool);
     };
