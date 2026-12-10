@@ -319,7 +319,7 @@ impl GpuStateStack {
     }
 
     /// Post-multiply the CTM by a Z-axis rotation at rest.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(test)]
     pub(crate) fn rotate(&mut self, angle_radians: f32) {
         #[cfg(debug_assertions)]
         tracing::trace!("GpuStateStack::rotate: angle={}", angle_radians);
