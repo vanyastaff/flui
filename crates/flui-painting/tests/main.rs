@@ -180,6 +180,8 @@ mod foreign_image;
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
+#[path = "golden_store.rs"]
+mod golden_store;
 #[path = "host_faces_oracle.rs"]
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
@@ -1057,6 +1059,58 @@ fn text_paint_attributes_contract() {
             (
                 "a_text_shadow_extent_covers_its_blur",
                 tpa::a_text_shadow_extent_covers_its_blur,
+            ),
+        ],
+    );
+}
+
+/// A golden is held against its reference on the adapter its record names,
+/// within the record's tolerance, and blessed only there (ADR-0400 §6).
+#[test]
+fn golden_store_contract() {
+    use golden_store as gs;
+    run_cases(
+        "golden_store",
+        &[
+            (
+                "a_frame_within_the_tolerance_matches_and_one_beyond_differs",
+                gs::a_frame_within_the_tolerance_matches_and_one_beyond_differs,
+            ),
+            (
+                "an_exact_record_refuses_a_change_of_one",
+                gs::an_exact_record_refuses_a_change_of_one,
+            ),
+            (
+                "a_mismatch_writes_the_actual_expected_and_diff_images",
+                gs::a_mismatch_writes_the_actual_expected_and_diff_images,
+            ),
+            (
+                "a_missing_reference_differs_and_writes_only_the_actual",
+                gs::a_missing_reference_differs_and_writes_only_the_actual,
+            ),
+            (
+                "a_reference_of_another_size_differs",
+                gs::a_reference_of_another_size_differs,
+            ),
+            (
+                "another_adapter_cannot_verify_and_blesses_nothing",
+                gs::another_adapter_cannot_verify_and_blesses_nothing,
+            ),
+            (
+                "a_bless_rewrites_only_a_changed_reference",
+                gs::a_bless_rewrites_only_a_changed_reference,
+            ),
+            (
+                "a_name_or_size_outside_the_rules_is_refused",
+                gs::a_name_or_size_outside_the_rules_is_refused,
+            ),
+            (
+                "a_record_that_is_missing_or_misspelled_is_refused",
+                gs::a_record_that_is_missing_or_misspelled_is_refused,
+            ),
+            (
+                "a_reference_that_does_not_decode_is_an_error",
+                gs::a_reference_that_does_not_decode_is_an_error,
             ),
         ],
     );

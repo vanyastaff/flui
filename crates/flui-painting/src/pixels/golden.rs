@@ -1,0 +1,560 @@
+//! The golden store: a crate's reference frames as lossless RGBA8 PNGs in one
+//! directory, and the `goldens.toml` beside them that names the adapter they
+//! were drawn on and the per-channel tolerance measured for it (ADR-0400 §6).
+//!
+//! ```toml
+//! [adapter]
+//! name = "llvmpipe (LLVM 20.1.2, 256 bits)"
+//! driver_info = "Mesa 25.2.8 (LLVM 20.1.2)"
+//! backend = "vulkan"
+//! rasterizer_threads = 1
+//!
+//! [tolerance]
+//! max_channel_diff = 0
+//! ```
+//!
+//! A frame drawn on any other adapter is [`GoldenOutcome::CannotVerify`],
+//! never a match: a software rasteriser's name carries its compiler's version
+//! and vector width, and its driver info the driver's version, so a moved
+//! rasteriser is told apart from a moved frame. [`GoldenStore::bless`]
+//! refuses such a frame too, so the adapter changes only by an edit of
+//! `goldens.toml` followed by a bless of every image.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::diff::{PixelDiff, try_compare_rgba8};
+
+/// The file beside the images that names their adapter and tolerance.
+const RECORD_FILE: &str = "goldens.toml";
+
+/// The largest side a reference image may have; a decode of a larger one is
+/// refused before it allocates.
+const MAX_SIDE: u32 = 4096;
+
+/// The longest golden name, so a name stays a portable file name with its
+/// `.actual.png` suffix.
+const MAX_NAME_LEN: usize = 96;
+
+/// The adapter a frame was drawn on, as its renderer reports it.
+///
+/// For Mesa's lavapipe, `name` reads `llvmpipe (LLVM <version>, <bits> bits)`
+/// and `driver_info` `Mesa <version> (LLVM <version>)`: the rasteriser's
+/// version, its compiler's version and the vector width it generates code
+/// for. `rasterizer_threads` is the thread count the rasteriser was told to
+/// use (`LP_NUM_THREADS`), `None` when the run did not fix it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterIdentity {
+    name: String,
+    driver_info: String,
+    backend: String,
+    #[serde(default)]
+    rasterizer_threads: Option<u32>,
+}
+
+impl AdapterIdentity {
+    /// An adapter by its reported name, driver info and backend.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        driver_info: impl Into<String>,
+        backend: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            driver_info: driver_info.into(),
+            backend: backend.into(),
+            rasterizer_threads: None,
+        }
+    }
+
+    /// The rasteriser thread count the run fixed, `None` when it fixed none.
+    #[must_use]
+    pub fn rasterizer_threads(mut self, threads: Option<u32>) -> Self {
+        self.rasterizer_threads = threads;
+        self
+    }
+
+    /// The adapter's reported name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The driver's reported version string.
+    #[must_use]
+    pub fn driver_info(&self) -> &str {
+        &self.driver_info
+    }
+}
+
+/// The identity as the body of `goldens.toml`'s `[adapter]` table, so a run
+/// on a new canonical adapter prints the lines its record takes.
+impl std::fmt::Display for AdapterIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "name = {:?}", self.name)?;
+        writeln!(f, "driver_info = {:?}", self.driver_info)?;
+        write!(f, "backend = {:?}", self.backend)?;
+        match self.rasterizer_threads {
+            Some(threads) => write!(f, "\nrasterizer_threads = {threads}"),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    adapter: AdapterIdentity,
+    tolerance: Tolerance,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tolerance {
+    max_channel_diff: u8,
+}
+
+/// One frame to hold against its reference: tightly packed RGBA8, top row
+/// first, named by a file stem of `[a-z0-9_]`.
+#[derive(Clone, Copy, Debug)]
+pub struct GoldenFrame<'a> {
+    name: &'a str,
+    width: u32,
+    height: u32,
+    rgba: &'a [u8],
+}
+
+impl<'a> GoldenFrame<'a> {
+    /// A frame named `name`, `width` x `height` pixels.
+    ///
+    /// # Errors
+    /// [`GoldenError::Name`] for an empty name, one longer than 96 bytes or
+    /// one with a byte outside `[a-z0-9_]`; [`GoldenError::FrameSize`] when
+    /// `rgba` is not `width * height * 4` bytes or a side is 0 or above 4096.
+    pub fn try_new(
+        name: &'a str,
+        width: u32,
+        height: u32,
+        rgba: &'a [u8],
+    ) -> Result<Self, GoldenError> {
+        let valid_name = !name.is_empty()
+            && name.len() <= MAX_NAME_LEN
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+        if !valid_name {
+            return Err(GoldenError::Name(name.to_owned()));
+        }
+        let sides_valid = (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height);
+        // Both sides are at most 4096, so the byte count fits in u64 and usize.
+        let needed = u64::from(width) * u64::from(height) * 4;
+        if !sides_valid || rgba.len() as u64 != needed {
+            return Err(GoldenError::FrameSize {
+                width,
+                height,
+                len: rgba.len(),
+            });
+        }
+        Ok(Self {
+            name,
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    /// The frame's name.
+    #[must_use]
+    pub const fn name(&self) -> &'a str {
+        self.name
+    }
+
+    /// Writes the frame as `<name>.actual.png` into `dir`, creating it: the
+    /// candidate a reader inspects, or takes as the reference of a new
+    /// canonical adapter. Returns the path written.
+    ///
+    /// # Errors
+    /// [`GoldenError::Write`] when the directory or the image cannot be written.
+    pub fn write_actual(&self, dir: &Path) -> Result<PathBuf, GoldenError> {
+        write_actual(dir, self.name, self.rgba, self.width, self.height)
+    }
+}
+
+/// A store could not be read, a reference could not be decoded, or a frame
+/// could not be written.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum GoldenError {
+    /// `goldens.toml` is missing, unreadable or not the record's shape.
+    #[error("the golden record {path} cannot be read: {reason}")]
+    Record {
+        /// The record's path.
+        path: PathBuf,
+        /// Why it cannot be read.
+        reason: String,
+    },
+    /// The name is not a file stem of `[a-z0-9_]`, 1 to 96 bytes long.
+    #[error("the golden name {0:?} is not 1 to 96 bytes of [a-z0-9_]")]
+    Name(String),
+    /// The frame's bytes do not match its sides, or a side is out of range.
+    #[error("a {width}x{height} golden frame cannot hold {len} bytes (sides 1 to 4096, RGBA8)")]
+    FrameSize {
+        /// The width given.
+        width: u32,
+        /// The height given.
+        height: u32,
+        /// The byte count given.
+        len: usize,
+    },
+    /// A reference image exists and does not decode within the limits.
+    #[error("the reference {path} does not decode: {reason}")]
+    Reference {
+        /// The reference's path.
+        path: PathBuf,
+        /// Why it does not decode.
+        reason: String,
+    },
+    /// An image could not be written.
+    #[error("{path} cannot be written: {reason}")]
+    Write {
+        /// The path written to.
+        path: PathBuf,
+        /// Why the write failed.
+        reason: String,
+    },
+}
+
+/// What holding a frame against its reference found.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum GoldenOutcome {
+    /// The frame is within the tolerance of its reference.
+    Matches {
+        /// The largest per-channel difference found, at most the tolerance.
+        max_channel_diff: u8,
+    },
+    /// [`GoldenStore::bless`] wrote the frame as the new reference.
+    Blessed {
+        /// The reference written.
+        path: PathBuf,
+    },
+    /// [`GoldenStore::bless`] found the reference already equal to the frame,
+    /// byte for byte, and left it.
+    Unchanged,
+    /// The frame is missing a reference, differs in size, or differs by more
+    /// than the tolerance.
+    Differs(Box<Mismatch>),
+    /// The frame was drawn on an adapter other than the one the record
+    /// names, so its pixels prove nothing either way.
+    CannotVerify {
+        /// The adapter the record names.
+        named: AdapterIdentity,
+        /// The adapter the frame was drawn on.
+        run: AdapterIdentity,
+    },
+}
+
+/// How a frame differs from its reference.
+#[derive(Debug)]
+enum Difference {
+    Missing,
+    Size { width: u32, height: u32 },
+    Pixels(PixelDiff),
+}
+
+/// A frame that differs from its reference, with both images kept so the
+/// actual, expected and diff images can be written for a reader.
+#[derive(Debug)]
+pub struct Mismatch {
+    name: String,
+    reference: PathBuf,
+    width: u32,
+    height: u32,
+    actual: Vec<u8>,
+    expected: Option<image::RgbaImage>,
+    difference: Difference,
+    tolerance: u8,
+}
+
+impl Mismatch {
+    /// The frame's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The pixel comparison, when the reference exists and has the frame's size.
+    #[must_use]
+    pub fn diff(&self) -> Option<&PixelDiff> {
+        match &self.difference {
+            Difference::Pixels(diff) => Some(diff),
+            Difference::Missing | Difference::Size { .. } => None,
+        }
+    }
+
+    /// Writes `<name>.actual.png`, and where a reference exists
+    /// `<name>.expected.png`, and where both have one size `<name>.diff.png`
+    /// (mismatched pixels magenta over the reference's dimmed luma) into
+    /// `dir`, creating it. Returns the paths written.
+    ///
+    /// # Errors
+    /// [`GoldenError::Write`] for the first image that cannot be written.
+    pub fn write_images(&self, dir: &Path) -> Result<Vec<PathBuf>, GoldenError> {
+        let mut written = Vec::with_capacity(3);
+        written.push(write_actual(
+            dir,
+            &self.name,
+            &self.actual,
+            self.width,
+            self.height,
+        )?);
+        if let Some(expected) = &self.expected {
+            let path = dir.join(format!("{}.expected.png", self.name));
+            write_png(
+                &path,
+                expected.as_raw(),
+                expected.width(),
+                expected.height(),
+            )?;
+            written.push(path);
+        }
+        if let Difference::Pixels(diff) = &self.difference {
+            let path = dir.join(format!("{}.diff.png", self.name));
+            write_png(&path, diff.diff_rgba8(), diff.width(), diff.height())?;
+            written.push(path);
+        }
+        Ok(written)
+    }
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reference = self.reference.display();
+        match &self.difference {
+            Difference::Missing => write!(f, "{} has no reference at {reference}", self.name),
+            Difference::Size { width, height } => write!(
+                f,
+                "{} is {}x{}, its reference {reference} is {width}x{height}",
+                self.name, self.width, self.height
+            ),
+            Difference::Pixels(diff) => write!(
+                f,
+                "{} differs from {reference}: {} of {} pixels beyond {} per channel, \
+                 largest channel difference {}",
+                self.name,
+                diff.mismatched_pixels(),
+                u64::from(self.width) * u64::from(self.height),
+                self.tolerance,
+                diff.max_channel_diff()
+            ),
+        }
+    }
+}
+
+/// A directory of reference frames and the record that names their adapter.
+#[derive(Debug)]
+pub struct GoldenStore {
+    dir: PathBuf,
+    adapter: AdapterIdentity,
+    max_channel_diff: u8,
+}
+
+impl GoldenStore {
+    /// Opens the store in `dir`, reading its `goldens.toml`.
+    ///
+    /// # Errors
+    /// [`GoldenError::Record`] when the record is missing, unreadable, or not
+    /// an `[adapter]` table and a `[tolerance]` table with the fields above.
+    pub fn open(dir: impl Into<PathBuf>) -> Result<Self, GoldenError> {
+        let dir = dir.into();
+        let path = dir.join(RECORD_FILE);
+        let record_error = |reason: String| GoldenError::Record {
+            path: path.clone(),
+            reason,
+        };
+        let text =
+            std::fs::read_to_string(&path).map_err(|error| record_error(error.to_string()))?;
+        let record =
+            toml::from_str::<Record>(&text).map_err(|error| record_error(error.to_string()))?;
+        Ok(Self {
+            dir,
+            adapter: record.adapter,
+            max_channel_diff: record.tolerance.max_channel_diff,
+        })
+    }
+
+    /// The adapter the references were drawn on.
+    #[must_use]
+    pub fn adapter(&self) -> &AdapterIdentity {
+        &self.adapter
+    }
+
+    /// The largest per-channel difference a matching frame may have.
+    #[must_use]
+    pub const fn max_channel_diff(&self) -> u8 {
+        self.max_channel_diff
+    }
+
+    /// Where the reference of the frame named `name` lives.
+    #[must_use]
+    pub fn reference_path(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.png"))
+    }
+
+    /// Holds `frame`, drawn on `run`, against its reference.
+    ///
+    /// # Errors
+    /// [`GoldenError::Reference`] when the reference exists and cannot be read
+    /// or decoded within 4096 pixels a side.
+    pub fn compare(
+        &self,
+        run: &AdapterIdentity,
+        frame: &GoldenFrame<'_>,
+    ) -> Result<GoldenOutcome, GoldenError> {
+        if *run != self.adapter {
+            return Ok(self.cannot_verify(run));
+        }
+        let (reference, expected) = self.read_reference(frame.name)?;
+        let mismatch = |expected, difference| {
+            GoldenOutcome::Differs(Box::new(Mismatch {
+                name: frame.name.to_owned(),
+                reference: reference.clone(),
+                width: frame.width,
+                height: frame.height,
+                actual: frame.rgba.to_vec(),
+                expected,
+                difference,
+                tolerance: self.max_channel_diff,
+            }))
+        };
+        let Some(expected) = expected else {
+            return Ok(mismatch(None, Difference::Missing));
+        };
+        if expected.dimensions() != (frame.width, frame.height) {
+            let (width, height) = expected.dimensions();
+            return Ok(mismatch(Some(expected), Difference::Size { width, height }));
+        }
+        #[expect(
+            clippy::expect_used,
+            reason = "GoldenFrame::try_new and the dimension check above fix both lengths"
+        )]
+        let diff = try_compare_rgba8(
+            frame.rgba,
+            expected.as_raw(),
+            frame.width,
+            frame.height,
+            self.max_channel_diff,
+        )
+        .expect("BUG: GoldenFrame::try_new and the dimension check above fix both lengths");
+        if diff.mismatched_pixels() == 0 {
+            return Ok(GoldenOutcome::Matches {
+                max_channel_diff: diff.max_channel_diff(),
+            });
+        }
+        Ok(mismatch(Some(expected), Difference::Pixels(diff)))
+    }
+
+    /// Writes `frame`, drawn on `run`, as its reference, unless the reference
+    /// already equals it byte for byte. A frame drawn on another adapter is
+    /// [`GoldenOutcome::CannotVerify`] and writes nothing. The image is
+    /// written beside the reference and renamed over it, so an interrupted
+    /// bless leaves the old reference whole.
+    ///
+    /// # Errors
+    /// [`GoldenError::Reference`] as [`Self::compare`]; [`GoldenError::Write`]
+    /// when the image cannot be written or renamed into place.
+    pub fn bless(
+        &self,
+        run: &AdapterIdentity,
+        frame: &GoldenFrame<'_>,
+    ) -> Result<GoldenOutcome, GoldenError> {
+        if *run != self.adapter {
+            return Ok(self.cannot_verify(run));
+        }
+        let (path, expected) = self.read_reference(frame.name)?;
+        let unchanged = expected.is_some_and(|expected| {
+            expected.dimensions() == (frame.width, frame.height) && expected.as_raw() == frame.rgba
+        });
+        if unchanged {
+            return Ok(GoldenOutcome::Unchanged);
+        }
+        let staged = self.dir.join(format!("{}.png.blessing", frame.name));
+        write_png(&staged, frame.rgba, frame.width, frame.height)?;
+        std::fs::rename(&staged, &path).map_err(|error| GoldenError::Write {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+        Ok(GoldenOutcome::Blessed { path })
+    }
+
+    fn cannot_verify(&self, run: &AdapterIdentity) -> GoldenOutcome {
+        GoldenOutcome::CannotVerify {
+            named: self.adapter.clone(),
+            run: run.clone(),
+        }
+    }
+
+    /// The reference's path and its pixels, `None` when it does not exist.
+    fn read_reference(
+        &self,
+        name: &str,
+    ) -> Result<(PathBuf, Option<image::RgbaImage>), GoldenError> {
+        let path = self.reference_path(name);
+        let reference_error = |reason: String| GoldenError::Reference {
+            path: path.clone(),
+            reason,
+        };
+        let mut reader = match image::ImageReader::open(&path) {
+            Ok(reader) => reader,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok((path, None)),
+            Err(error) => return Err(reference_error(error.to_string())),
+        };
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_SIDE);
+        limits.max_image_height = Some(MAX_SIDE);
+        reader.limits(limits);
+        let decoded = reader
+            .with_guessed_format()
+            .map_err(|error| reference_error(error.to_string()))?
+            .decode()
+            .map_err(|error| reference_error(error.to_string()))?;
+        Ok((path, Some(decoded.into_rgba8())))
+    }
+}
+
+/// Encodes `rgba` as a lossless RGBA8 PNG at `path`.
+fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), GoldenError> {
+    image::save_buffer_with_format(
+        path,
+        rgba,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|error| GoldenError::Write {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })
+}
+
+/// Creates `dir` and writes `rgba` as `<name>.actual.png` in it.
+fn write_actual(
+    dir: &Path,
+    name: &str,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<PathBuf, GoldenError> {
+    std::fs::create_dir_all(dir).map_err(|error| GoldenError::Write {
+        path: dir.to_path_buf(),
+        reason: error.to_string(),
+    })?;
+    let path = dir.join(format!("{name}.actual.png"));
+    write_png(&path, rgba, width, height)?;
+    Ok(path)
+}

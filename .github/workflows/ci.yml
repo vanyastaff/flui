@@ -795,7 +795,7 @@ jobs:
           LANE: ${{ needs.plan.outputs.lane }}
         run: |
           set -euo pipefail
-          left_out='group(nested-cargo) | group(trybuild) | binary(perf)'
+          left_out='group(nested-cargo) | group(trybuild) | binary(perf) | binary_id(flui-engine::golden)'
           if [ "$LANE" != full ]; then
             left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^x11_desktop::/))"
           fi
@@ -873,28 +873,63 @@ jobs:
       # the render pipeline and the headless renderer together and are
       # `#[ignore]`d in runs without an adapter. One test at a time: each
       # builds its own `wgpu::Device`, and a software rasterizer serializes
-      # submission.
+      # submission. `FLUI_READBACK_DUMP_DIR` keeps each frame a readback
+      # helper reads, which the upload below takes when a step fails.
       - name: GPU readbacks on Vulkan
         if: matrix.part == 'gpu'
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: vulkan
+          FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/vulkan
         run: |
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --no-default-features --run-ignored all \
             --test facade_it -E 'test(/^(composited_layer_update_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
 
+      # The engine's goldens on the canonical adapter of ADR-0400 §6: lavapipe
+      # on Vulkan with one rasteriser thread and a 256-bit vector width, held
+      # exactly against `crates/flui-engine/tests/goldens/`. A frame that
+      # differs writes its actual, expected and diff images, and a frame drawn
+      # on an adapter other than the one `goldens.toml` names fails
+      # (`FLUI_REQUIRE_GOLDENS`) and writes its actual: the candidate a
+      # re-bless commits when the image moves the rasteriser (docs/testing.md,
+      # "Engine goldens"). It runs after a failed readback step too. CI never
+      # sets `FLUI_BLESS`.
+      - name: Engine goldens on lavapipe
+        if: ${{ !cancelled() && matrix.part == 'gpu' }}
+        env:
+          FLUI_REQUIRE_GOLDENS: "1"
+          WGPU_BACKEND: vulkan
+          LP_NUM_THREADS: "1"
+          LP_NATIVE_VECTOR_WIDTH: "256"
+          FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/goldens
+        run: |
+          cargo nextest run -p flui-engine --features testing --test golden \
+            --locked --no-fail-fast --test-threads 1
+
       - name: GPU readbacks on GL
         if: needs.plan.outputs.lane == 'full' && matrix.part == 'gpu'
         env:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: gl
+          FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/gl
         run: |
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --no-default-features --run-ignored all \
             --test facade_it -E 'test(/^(composited_layer_update_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
+
+      # The frames the readback steps kept and the golden images of a frame
+      # that differed or could not be verified, per step.
+      - name: Upload readback frames and golden images on failure
+        if: failure() && matrix.part == 'gpu'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: readback-frames
+          path: ${{ runner.temp }}/readback-frames
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: cargo build --all-targets (links the examples and benches)
         if: needs.plan.outputs.lane == 'full' && matrix.part == 'native'

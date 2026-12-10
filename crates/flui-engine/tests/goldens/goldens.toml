@@ -1,0 +1,13 @@
+# The adapter the images in this directory were drawn on, and the per-channel
+# tolerance measured for it (ADR-0400 §6). A frame drawn on any other adapter
+# cannot be verified. To move to a new adapter, replace `[adapter]` with the
+# lines the golden run prints for it and bless every image on it, in a change
+# that touches nothing else (docs/testing.md, "Engine goldens").
+[adapter]
+name = "llvmpipe (LLVM 22.1.2, 256 bits)"
+driver_info = "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)"
+backend = "vulkan"
+rasterizer_threads = 1
+
+[tolerance]
+max_channel_diff = 0

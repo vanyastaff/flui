@@ -727,6 +727,12 @@ impl GpuContext {
         self.domain.device().features()
     }
 
+    /// The adapter the device was made on, as wgpu reports it.
+    #[cfg(feature = "testing")]
+    pub(crate) fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.adapter.get_info()
+    }
+
     /// The device's largest 2D texture side, the largest slot it renders.
     pub(crate) fn max_texture_dimension(&self) -> u32 {
         self.domain.device().limits().max_texture_dimension_2d

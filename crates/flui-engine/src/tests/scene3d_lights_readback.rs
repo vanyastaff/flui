@@ -10,9 +10,10 @@ use flui_painting::{
     styling::Color,
 };
 
-use super::{
-    pixel_diff::compare_rgba8,
-    scene3d_readback::{front_orthographic, pixel_at, render_160x100, shaded_channel, unlit},
+use flui_painting::pixels::compare_rgba8;
+
+use super::scene3d_readback::{
+    front_orthographic, pixel_at, render_160x100, shaded_channel, unlit,
 };
 use crate::scene3d::sample_dfg;
 
