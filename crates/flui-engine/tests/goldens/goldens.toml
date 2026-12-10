@@ -4,8 +4,8 @@
 # lines the golden run prints for it and bless every image on it, in a change
 # that touches nothing else (docs/testing.md, "Engine goldens").
 [adapter]
-name = "llvmpipe (LLVM 20.1.2, 256 bits)"
-driver_info = "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)"
+name = "llvmpipe (LLVM 22.1.2, 256 bits)"
+driver_info = "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)"
 backend = "vulkan"
 rasterizer_threads = 1
 

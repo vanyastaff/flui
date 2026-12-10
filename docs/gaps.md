@@ -1262,11 +1262,11 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `android-activity` 0.6.1 (`native_activity/mod.rs:225`) logs "Spurious ALOOPER_POLL_CALLBACK" about sixty times a second on a Galaxy S21 (Android 15, 2026-11-16), enough to wrap the logcat buffer; nothing else was seen to go wrong.
 - The entry closes when the loop no longer leaves a callback the looper reports as spurious, or the crate no longer logs it at that rate, checked in logcat on a device.
 
-### The engine's goldens are blessed on an adapter the CI job does not run
+### The engine's goldens hold on one adapter, and cover part of the engine
 
-> **Environments:** all · **Who it hurts:** Contributors, whose rendering changes the `test` job's `gpu` part cannot hold to the engine's goldens until they are blessed on its adapter · **Parity:** none (a test tier)
+> **Environments:** all · **Who it hurts:** Contributors, whose rendering changes the goldens hold only on the CI image's lavapipe and only for the domains they cover · **Parity:** none (a test tier)
 
-- The references of `crates/flui-engine/tests/goldens/` and the `[adapter]` of its `goldens.toml` were drawn on Ubuntu 24.04's lavapipe (Mesa 25.2.8, LLVM 20.1.2, 256 bits), and the `test` job runs on `ubuntu-26.04`, whose Mesa differs. Until one pull request takes the `readback-frames` artifact's candidates and the `[adapter]` lines that step prints as the references ([testing](testing.md#engine-goldens)), the step `Engine goldens on lavapipe` fails as `CannotVerify`.
+- The references of `crates/flui-engine/tests/goldens/` and the `[adapter]` of its `goldens.toml` are drawn on the `test` job's lavapipe (`ubuntu-26.04`, Mesa 26.2.4, LLVM 22.1.2, 256 bits). A local run on any other Mesa cannot verify them and skips, or fails under `FLUI_REQUIRE_GOLDENS`; a contributor takes new references from the `readback-frames` artifact of a failed run ([testing](testing.md#engine-goldens)).
 - The experiment ADR-0400 §6 sets before the golden target (30 snapshots run 100 times on the CI image and on two processor generations) has not run. The tolerance of 0 rests on two runs equal byte for byte on one Intel Xeon with AVX-512: whether runners of another processor family draw the same bytes on one Mesa version is not measured.
 - The goldens cover SDF cards, the blend modes, the Dual Kawase backdrop blur, distance-field and `COLRv1` text and one PBR scene with weighted blended transparency, on Vulkan alone. Not covered: image draws and image filters other than the blur, colour filters and shader masks, path strokes and dashes, gradients in Oklab, a scene with damage (a partial repaint), and the GL backend. The comparison is exact per channel; no SSIM or other perceptual metric is built, and ADR-0400 §6 weighs a tolerance only as one measured for an adapter.
 
