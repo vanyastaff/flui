@@ -341,9 +341,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// success clears the record).  Filtered at record time so the sink
     /// stays empty in the common all-healthy case.
     layout_successes: RefCell<Vec<flui_foundation::RenderId>>,
-    /// The baseline reads of this walk's layouts whose chain crossed a
-    /// relayout boundary (ADR-0433 §2), for the owner's record.
-    baseline_reads: RefCell<Vec<super::baseline_reads::BaselineRead>>,
+    /// The owner's record of the baseline reads whose chain crossed a
+    /// relayout boundary (ADR-0433 §2), written as each read returns.
+    baseline_reads: &'tree super::baseline_reads::BaselineReads,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -365,6 +365,7 @@ impl<'tree> SubtreeArena<'tree> {
         lease: TreeLease<'tree>,
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
+        baseline_reads: &'tree super::baseline_reads::BaselineReads,
         text: TextLender<'tree>,
     ) -> Self {
         Self {
@@ -381,7 +382,7 @@ impl<'tree> SubtreeArena<'tree> {
             poison_retries: RefCell::new(FxHashSet::default()),
             layout_failures: RefCell::new(Vec::new()),
             layout_successes: RefCell::new(Vec::new()),
-            baseline_reads: RefCell::new(Vec::new()),
+            baseline_reads,
             degradation_events: Cell::new(0),
             _lifetime: PhantomData,
         }
@@ -513,11 +514,6 @@ impl<'tree> SubtreeArena<'tree> {
         std::mem::take(&mut *self.layout_successes.borrow_mut())
     }
 
-    /// Takes the baseline reads recorded during this walk.
-    pub(super) fn take_baseline_reads(&self) -> Vec<super::baseline_reads::BaselineRead> {
-        std::mem::take(&mut *self.baseline_reads.borrow_mut())
-    }
-
     /// Lays out the box node identified by `id` under `constraints`, walking its subtree.
     pub(super) fn layout_child(
         &self,
@@ -533,19 +529,27 @@ impl<'tree> SubtreeArena<'tree> {
     /// The one-stop safe constructor used by [`super::PipelineOwner::layout_dirty_root`]. It takes
     /// the tree's lease and leaves every node unentered. `layout_poison` is the owner's poison
     /// table, borrowed for exactly the walk's lifetime so each recursion level can skip poisoned
-    /// nodes.
+    /// nodes; `baseline_reads` is the owner's record of reads across a boundary, written as each
+    /// read returns.
     pub(super) fn from_tree(
         render_tree: &'tree mut RenderTree,
         id: RenderId,
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
+        baseline_reads: &'tree super::baseline_reads::BaselineReads,
         text: TextLender<'tree>,
     ) -> crate::error::RenderResult<Self> {
         let lease = render_tree.lease();
         if matches!(lease.enter(id), Err(EnterRefusal::Missing)) {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
-        Ok(Self::new(lease, layout_poison, buffers, text))
+        Ok(Self::new(
+            lease,
+            layout_poison,
+            buffers,
+            baseline_reads,
+            text,
+        ))
     }
 }
 
@@ -1133,8 +1137,7 @@ fn layout_subtree_borrowed_impl(
             if read.crosses_boundary {
                 arena
                     .baseline_reads
-                    .borrow_mut()
-                    .push(super::baseline_reads::BaselineRead {
+                    .record(super::baseline_reads::BaselineRead {
                         asked: child_id,
                         baseline,
                         line: super::baseline_reads::ReadLine::of(&read.line),

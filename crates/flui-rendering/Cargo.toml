@@ -42,6 +42,11 @@ path = "tests/transform_allocations.rs"
 name = "trace_allocation"
 path = "tests/trace_allocation.rs"
 
+# Same reason: a counting global allocator.
+[[test]]
+name = "baseline_read_allocations"
+path = "tests/baseline_read_allocations.rs"
+
 # The counted perf scenarios, which hold `perf/baseline/` when
 # `FLUI_PERF_BASELINE` asks (ADR-0396). A target of its own, not a module of
 # `rendering_it`: it installs a counting global allocator and reads the

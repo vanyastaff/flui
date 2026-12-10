@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [list_10k_scroll_warm]
-allocated_bytes = 171193
-allocations = 726
+allocated_bytes = 171449
+allocations = 729
 instructions = 3288002
-reallocations = 64
+reallocations = 66

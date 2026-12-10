@@ -3,7 +3,7 @@
 
 [radio_alone]
 allocations = 61
-bytes = 8551
+bytes = 8574
 elements = 4
 reallocations = 2
 render_nodes = 2

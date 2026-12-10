@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [first_frame_1000_rows]
-allocated_bytes = 6381924
+allocated_bytes = 6398132
 allocations = 6474
 frames_produced = 1
 instructions = 22460280
