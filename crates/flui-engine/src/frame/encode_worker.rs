@@ -20,7 +20,9 @@
 use std::sync::mpsc;
 use std::{marker::PhantomData, num::NonZeroU64};
 
-use flui_foundation::{IdMint, panic::CaughtPanic};
+#[cfg(not(target_arch = "wasm32"))]
+use flui_foundation::IdMint;
+use flui_foundation::panic::CaughtPanic;
 
 use super::encoder::{FrameCommands, FrameEncoder, GpuWork};
 
@@ -74,8 +76,10 @@ struct Running<J> {
 /// Dropped, it closes the worker's queue and waits for the recording in
 /// progress: no recording outlives the painter that dispatched it.
 pub(crate) struct EncodeWorker<J: SideRecording> {
+    #[cfg(not(target_arch = "wasm32"))]
     tickets: IdMint<NonZeroU64>,
     /// Dispatches not yet answered to a join.
+    #[cfg(not(target_arch = "wasm32"))]
     in_flight: usize,
     #[cfg(not(target_arch = "wasm32"))]
     running: Option<Running<J>>,
@@ -91,7 +95,9 @@ pub(crate) struct EncodeWorker<J: SideRecording> {
 impl<J: SideRecording> Default for EncodeWorker<J> {
     fn default() -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             tickets: IdMint::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             in_flight: 0,
             #[cfg(not(target_arch = "wasm32"))]
             running: None,
@@ -120,7 +126,8 @@ impl<J: SideRecording> EncodeWorker<J> {
         target_arch = "wasm32",
         expect(
             clippy::unused_self,
-            reason = "wasm32 runs no worker; the native build reads the state"
+            clippy::needless_pass_by_ref_mut,
+            reason = "wasm32 runs no worker; the native build reads and writes the state"
         )
     )]
     pub(crate) fn dispatch(&mut self, device: &wgpu::Device, recording: J) -> Result<Ticket, J> {
@@ -166,6 +173,14 @@ impl<J: SideRecording> EncodeWorker<J> {
         clippy::needless_pass_by_value,
         reason = "a ticket is moved into its one join, so it cannot be joined twice"
     )]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
+            reason = "wasm32 runs no worker; the native build reads and writes the state"
+        )
+    )]
     pub(crate) fn join(&mut self, ticket: Ticket) -> Result<Recorded<J>, CaughtPanic> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -200,6 +215,14 @@ impl<J: SideRecording> EncodeWorker<J> {
     /// Waits for every answer no join took, and discards them: called as a
     /// frame begins dispatching, when every dispatch in flight belongs to a
     /// frame that unwound before its joins.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
+            reason = "wasm32 runs no worker; the native build reads and writes the state"
+        )
+    )]
     pub(crate) fn discard_unjoined(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         while self.in_flight > 0 {
