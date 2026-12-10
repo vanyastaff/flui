@@ -2856,6 +2856,36 @@ pub(crate) fn execute_scene(
 mod tests {
     use super::env;
 
+    /// The watcher records the exit of a process that nothing else reaps, as while a rebuild
+    /// runs.
+    #[cfg(unix)]
+    #[test]
+    fn the_exit_watcher_records_a_process_nothing_else_reaps() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        use flui_foundation::sync::CrossThreadMutex;
+
+        use crate::agent::app_process::AppProcesses;
+
+        let child = std::process::Command::new("sh")
+            .args(["-c", "exit 3"])
+            .spawn()
+            .expect("sh starts");
+        let record = AppProcesses::default().started();
+        record.output_closed();
+        super::watch_exit(Arc::new(CrossThreadMutex::new(child)), record.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while record.state(Instant::now()).running {
+            assert!(
+                Instant::now() < deadline,
+                "the watcher never recorded the exit"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(record.state(Instant::now()).code, Some(3));
+    }
+
     /// Only an app on this machine is a process of the run's own, whose end `app.process` reads.
     #[test]
     fn only_an_app_on_this_machine_is_a_process_the_run_watches() {

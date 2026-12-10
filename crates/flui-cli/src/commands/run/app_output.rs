@@ -155,7 +155,12 @@ fn piece_end(pending: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lines, MAX_PENDING};
+    use std::collections::VecDeque;
+    use std::io::{self, Read};
+    use std::time::Instant;
+
+    use super::{Lines, MAX_PENDING, Sinks, forward};
+    use crate::agent::app_process::{AppProcesses, exited_with};
 
     fn split(chunks: &[&[u8]]) -> Vec<String> {
         let mut lines = Lines::default();
@@ -261,6 +266,78 @@ mod tests {
                 .map(String::len)
                 .collect::<Vec<usize>>(),
             [MAX_PENDING, 2000]
+        );
+    }
+
+    #[test]
+    fn a_line_that_reaches_the_bound_is_cut_however_its_ending_arrives() {
+        let mut stream = vec![b'x'; MAX_PENDING - 2];
+        // The first two bytes of `€`: the bound falls inside a character the line never ends.
+        stream.extend_from_slice(&[0xE2, 0x82, b'\n']);
+        let expected = [MAX_PENDING - 2, '\u{FFFD}'.len_utf8()];
+        for seen in [split(&[&stream]), split_read(&stream)] {
+            assert_eq!(
+                seen.iter().map(String::len).collect::<Vec<usize>>(),
+                expected,
+                "the same lines whether the ending comes in the bound's read or the next"
+            );
+        }
+    }
+
+    #[test]
+    fn a_piece_goes_out_once_its_bytes_arrive() {
+        let mut lines = Lines::default();
+        let mut seen = Vec::new();
+        lines.push(&vec![b'x'; MAX_PENDING], &mut |line: &str| {
+            seen.push(line.len());
+        });
+        assert_eq!(
+            seen,
+            [MAX_PENDING],
+            "an app that stalls after a long line's first bytes still has them read"
+        );
+    }
+
+    /// The forwarder reads on past an interrupted read, stops at any other error, and closes
+    /// the record's output either way.
+    #[test]
+    fn the_forwarder_retries_an_interrupted_read_and_stops_at_an_error() {
+        struct Reads(VecDeque<io::Result<&'static [u8]>>);
+        impl Read for Reads {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.0.pop_front() {
+                    Some(Ok(bytes)) => {
+                        buf[..bytes.len()].copy_from_slice(bytes);
+                        Ok(bytes.len())
+                    }
+                    Some(Err(error)) => Err(error),
+                    None => Ok(0),
+                }
+            }
+        }
+
+        let record = AppProcesses::default().started();
+        let reads = Reads(VecDeque::from([
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Ok(&b"first\n"[..]),
+            Err(io::Error::other("the pipe broke")),
+            Ok(&b"after the error\n"[..]),
+        ]));
+        let sinks = Sinks {
+            json: false,
+            record: Some(record.clone()),
+        };
+        forward("stderr", reads, sinks)
+            .expect("the forwarder starts")
+            .join()
+            .expect("the forwarder ends without a panic");
+        let now = Instant::now();
+        record.exited(exited_with(0), now);
+        let state = record.state(now);
+        assert_eq!(state.stderr, ["first"]);
+        assert!(
+            !state.running,
+            "the output is closed, so the exit counts at once"
         );
     }
 }
