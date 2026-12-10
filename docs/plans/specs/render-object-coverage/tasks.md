@@ -1506,7 +1506,7 @@ the case where the two part (a line of words that breaks narrower than its maxim
 width: layout 20, intrinsics 40). The spread alignments' gaps are qualified rather than clamped:
 a clamp of the free width at zero changed no row past the tolerance. A baseline-aligned parent
 above a bar that is a relayout boundary lays out again when the bar's baseline moves at an
-unchanged size, since the parent's read is a layout dependency (ADR-0427,
+unchanged size, since the parent's read is a layout dependency (ADR-0428,
 `baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
 
 cargo-gamma was not available, so mutations were applied by hand, one at a time, and the rows
@@ -1898,7 +1898,7 @@ layout, so hit testing and semantics reach the last alternative before paint doe
 ([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
 Under tight constraints the object is a relayout boundary of one size whatever it shows; a new
 choice that moves the baseline still lays out a baseline-aligned parent that read it, since the
-read is a layout dependency (ADR-0427).
+read is a layout dependency (ADR-0428).
 
 The pipeline accepts a mounted child that a layout skips, so no frozen crate changed. A dirty
 child marks its parent, which skips it again, and keeps its flag; `flush_layout` drops a queued

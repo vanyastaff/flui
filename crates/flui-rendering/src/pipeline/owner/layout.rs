@@ -710,7 +710,7 @@ impl PipelineOwner {
         self.pending_retain_bands.extend(pending_retain_bands);
 
         // The lines this walk's layouts read across a relayout boundary,
-        // compared after a later walk below them (ADR-0427 §2).
+        // compared after a later walk below them (ADR-0428 §2).
         self.baseline_reads.record(baseline_reads);
 
         // A node with a failure record that laid out in this walk recovered.

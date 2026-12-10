@@ -1,4 +1,4 @@
-# ADR-0427: A live baseline read is a layout dependency of its reader
+# ADR-0428: A live baseline read is a layout dependency of its reader
 
 - **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-09

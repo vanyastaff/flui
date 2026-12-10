@@ -111,7 +111,7 @@ relayout root's walk the pipeline reads the line again for each recorded box on
 the root's forwarding chain and marks the parent of each box whose line moved,
 so the boundary stops a mark only from readers whose line held
 (`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
-[ADR-0427](../../docs/adr/ADR-0427-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
+[ADR-0428](../../docs/adr/ADR-0428-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
 records the contract and its distinction from multi-child baseline selection.
 The objects harness rows
 `harness_single_child_layouts_preserve_live_and_dry_baselines` and
