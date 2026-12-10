@@ -10,7 +10,7 @@
 //! terminal (`r` reload, `R` restart, `c` clear, `h` help, `q` quit), Ctrl-C,
 //! and the child exiting — and guarantees the child is stopped before the
 //! command returns, whichever of them ends the session. In `--json` mode the
-//! same loop narrates itself as `run.*` events and forwards the app's stdout
+//! same loop narrates itself as `run.*` events and forwards the app's output
 //! line by line as `run.app.log` so a tool driving `flui run` sees everything
 //! on one machine-readable stream.
 
@@ -23,6 +23,7 @@ use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
 /// How long a build waits, before it is handed to the running host, for the host's agent to take
 /// the run's subscription: a host still starting takes it within this.
 const SUBSCRIBE_WAIT: Duration = Duration::from_secs(5);
+use crate::agent::app_process::{AppProcesses, ProcessRecord};
 use crate::agent::supervisor::{ReloadRequest, RunEndpoint};
 use crate::agent::{self, Session};
 use crate::build::web_page::WebPage;
@@ -37,7 +38,6 @@ use flui_protocol::build::Diagnostics;
 use flui_protocol::reload::{
     KeptBody, ProcessFallback, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
 };
-use std::io::BufRead;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -49,6 +49,7 @@ use std::time::{Duration, Instant};
 mod dep_info;
 mod dev_dylib;
 pub(crate) use dev_dylib::image_compile;
+mod app_output;
 mod image_session;
 mod kept_code;
 mod launch;
@@ -298,18 +299,21 @@ fn start_build_reporter(session: &Session) -> CliResult<Option<BuildReporter>> {
     }
 }
 
-/// The run endpoint where `flui mcp` asks this run for reloads (`run.reload`, ADR-0401), named
-/// as `run` in `session`'s file; none, with a warning, when it cannot start: the run goes on
+/// The run endpoint where `flui mcp` asks this run for reloads (`run.reload`, ADR-0401) and, when
+/// the run `watches_process` (an app on this desktop), for the app's process (`app.process`),
+/// named as `run` in `session`'s file; none, with a warning, when it cannot start: the run goes on
 /// without it.
-fn serve_reloads(session: &mut Session) -> CliResult<Option<RunEndpoint>> {
-    let endpoint = match RunEndpoint::start(session.credentials().token.clone()) {
+fn serve_reloads(session: &mut Session, watches_process: bool) -> CliResult<Option<RunEndpoint>> {
+    let processes = watches_process.then(AppProcesses::default);
+    let endpoint = match RunEndpoint::start(session.credentials().token.clone(), processes.clone())
+    {
         Ok(endpoint) => endpoint,
         Err(why) => {
             ui::warning(format!("an agent cannot ask this run for reloads: {why}"))?;
             return Ok(None);
         }
     };
-    if let Err(why) = session.name_run(endpoint.address()) {
+    if let Err(why) = session.name_run(endpoint.address(), processes) {
         ui::warning(format!("an agent cannot ask this run for reloads: {why}"))?;
         return Ok(None);
     }
@@ -411,7 +415,7 @@ fn start_agent_session(
         (agent::Endpoint::Local(_), _) => {}
     }
     let run_endpoint = if serves_reloads {
-        serve_reloads(&mut session)?
+        serve_reloads(&mut session, matches!(target, Target::Host))?
     } else {
         None
     };
@@ -803,7 +807,8 @@ fn run_once(
 
     ui::step("Building and running...")?;
     let interrupted = install_interrupt_flag();
-    let mut child = spawn_child(cmd, "Failed to spawn application")?;
+    // No `app.process`: this run ends with the app, and serves no run endpoint.
+    let mut child = spawn_child(cmd, "Failed to spawn application", None)?;
     announce_started(&child, "Application started");
     loop {
         // The flag first: on a terminal Ctrl-C reaches the whole foreground
@@ -1526,27 +1531,46 @@ fn announce_started(child: &AppChild, what: &str) {
 /// - In `--json` mode both of the app's output streams are piped and
 ///   forwarded line by line as `run.app.log {stream, line}`, so the machine
 ///   stream on stdout stays one object per line and nothing the app says is
-///   lost to a human-only channel. In human mode both are inherited.
-fn spawn_child(mut cmd: Command, context: &str) -> CliResult<AppChild> {
+///   lost to a human-only channel. In human mode both are inherited, except a
+///   standard error the run keeps for `app.process`, which is piped and written
+///   on as it arrives ([`app_output`]).
+/// - With `processes`, the new process becomes the current one there: its
+///   standard error's lines and, once it is reaped, its exit.
+fn spawn_child(
+    mut cmd: Command,
+    context: &str,
+    processes: Option<&AppProcesses>,
+) -> CliResult<AppChild> {
+    let json = ui::is_json();
     cmd.stdin(Stdio::null());
-    if ui::is_json() {
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
+    cmd.stdout(if json {
+        Stdio::piped()
     } else {
-        cmd.stdout(Stdio::inherit());
-        cmd.stderr(Stdio::inherit());
-    }
+        Stdio::inherit()
+    });
+    cmd.stderr(if json || processes.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::inherit()
+    });
     let mut process = cmd.spawn().context(context)?;
+    let record = processes.map(AppProcesses::started);
     let mut forwarders = Vec::new();
     if let Some(stdout) = process.stdout.take() {
-        forwarders.extend(forward_app_stream("stdout", stdout));
+        let sinks = app_output::Sinks { json, record: None };
+        forwarders.extend(app_output::forward("stdout", stdout, sinks));
     }
     if let Some(stderr) = process.stderr.take() {
-        forwarders.extend(forward_app_stream("stderr", stderr));
+        let sinks = app_output::Sinks {
+            json,
+            record: record.clone(),
+        };
+        forwarders.extend(app_output::forward("stderr", stderr, sinks));
     }
     Ok(AppChild {
         process,
         forwarders,
+        record,
     })
 }
 
@@ -1564,14 +1588,21 @@ const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 struct AppChild {
     process: Child,
     forwarders: Vec<std::thread::JoinHandle<()>>,
+    /// Where the run keeps this process's state for `app.process`, when it keeps one.
+    record: Option<ProcessRecord>,
 }
 
 impl AppChild {
     /// Wait, at most [`OUTPUT_DRAIN_TIMEOUT`], until every forwarder has
-    /// emitted the last line of its stream. Call it after the process is
-    /// reaped and before reporting that it exited.
+    /// emitted the last line of its stream, then record the exit of a process
+    /// that was reaped. Call it after the process is reaped and before
+    /// reporting that it exited.
     fn drain_output(&mut self) {
         drain_forwarders(&mut self.forwarders, OUTPUT_DRAIN_TIMEOUT);
+        // `try_wait` answers a reaped process's status again.
+        if let (Some(record), Ok(Some(status))) = (&self.record, self.process.try_wait()) {
+            record.ended(status);
+        }
     }
 }
 
@@ -1600,29 +1631,6 @@ fn drain_forwarders(forwarders: &mut Vec<std::thread::JoinHandle<()>>, timeout: 
             let _ = handle.join();
         }
     }
-}
-
-/// Forward one of the app's output streams as `run.app.log` events.
-///
-/// Returns the forwarding thread, which ends when the stream reaches its end.
-fn forward_app_stream<R: std::io::Read + Send + 'static>(
-    stream: &'static str,
-    reader: R,
-) -> Option<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name(format!("flui-app-{stream}"))
-        .spawn(move || {
-            for line in std::io::BufReader::new(reader).lines() {
-                match line {
-                    Ok(line) => ui::emit(
-                        "run.app.log",
-                        &serde_json::json!({ "stream": stream, "line": line }),
-                    ),
-                    Err(_) => break,
-                }
-            }
-        })
-        .ok()
 }
 
 /// Wait for a child process to exit, with a timeout to prevent infinite blocking.
@@ -2213,7 +2221,7 @@ impl AndroidSession {
         );
         let mut logcat = self.adb();
         logcat.args(["logcat", "--pid", &pid, "-v", "brief"]);
-        let child = spawn_child(logcat, "attach logcat")?;
+        let child = spawn_child(logcat, "attach logcat", None)?;
         announce_started(&child, &format!("{} started (pid {pid})", self.package));
         Ok(child)
     }

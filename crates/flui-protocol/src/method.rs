@@ -457,6 +457,10 @@ macro_rules! __method_table {
     ([$($callback:tt)+] $($prefix:tt)*) => {
         $($callback)+! {
             $($prefix)*
+            /// The application's current or last process, as the run that started it sees it:
+            /// whether it runs, how it ended and the tail of its standard error.
+            AppProcess = "app.process", Supervisor, ReadOnly, Session,
+                $crate::session::Empty => $crate::process::ProcessState;
             /// Accessibility rules over a window's published tree.
             AuditA11y = "audit.a11y", Agent(window), ReadOnly, Audit,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;

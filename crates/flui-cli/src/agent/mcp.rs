@@ -14,9 +14,11 @@
 //! | `flui_motion` | `motion.set` | reads, pauses or steps the animation clock |
 //! | `window_log` | `window.log` | reads a window's log: the failures it contained, panics in views and callbacks, dropped frames |
 //! | `flui_reload` | `run.reload` | rebuilds the app and applies the build, through the `flui run` that started it |
+//! | `app_process` | `app.process` | reads whether the app's process runs, how it ended and the tail of its standard error, through the `flui run` that started it |
 //!
-//! `run.reload` is the run's, not the app's (ADR-0401): it goes to the run endpoint the session
-//! file names, over a connection of its own, which outlives the process a restart replaces.
+//! `run.reload` and `app.process` are the run's, not the app's (ADR-0401): they go to the run
+//! endpoint the session file names, over a connection of its own, which outlives the process a
+//! restart replaces.
 //!
 //! A tool that takes a `window` may leave it out when the app has exactly one.
 //! Each call's parameters are checked against the method's parameter type
@@ -36,8 +38,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_protocol::method::{
-    Addressed, Method, MotionSet, RunReload, SemanticsAct, SemanticsLocate, SemanticsRead,
-    ServedBy, WaitUntil, WindowLog, WindowsList,
+    Addressed, AppProcess, Method, MotionSet, RunReload, SemanticsAct, SemanticsLocate,
+    SemanticsRead, ServedBy, WaitUntil, WindowLog, WindowsList,
 };
 use flui_protocol::session::ClientRole;
 use serde::Serialize;
@@ -74,7 +76,8 @@ edit to the app's sources, flui_reload rebuilds it and says whether the build \
 failed and why. The app keeps running through a panic in a view or a callback: \
 window_log reads what a window contained, with the panic's text and where \
 it happened, so read it when an action or a reload did not do what you \
-expected. A tool's \
+expected. When the app stops answering, app_process reads how its process \
+ended and the last lines it wrote to standard error. A tool's \
 failure carries a stable `code` and a `retry` hint; \
 `busy` and `timeout` with retry `soon` are worth repeating.";
 
@@ -268,6 +271,16 @@ fn tools() -> Value {
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false },
+        },
+        {
+            "name": "app_process",
+            "description": "Read the app's process as the `flui run --agent` that started it sees it, also after the process is gone: `running`, the exit `code` or the `signal` that ended it, and `stderr`, the last lines the process wrote to its standard error (a panic's text and location among them), with `dropped` counting older lines it no longer holds. Read it when the app stops answering, a call fails with a broken connection, or a tool reports that the app is gone: an abort or a panic outside a view ends the process, and window_log with it. A new process the run starts begins a new state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true },
         }
     ])
 }
@@ -331,6 +344,7 @@ fn call_tool(params: &Value, agent: &mut impl Agent) -> Result<Value, (i32, Stri
             let params = picked(args, &["at_least"]);
             checked_send::<RunReload>(agent, params, |_| RELOAD_WAIT)
         }
+        "app_process" => send::<AppProcess>(agent, json!({})),
         other => return Err((-32602, format!("unknown tool: {other}"))),
     };
     Ok(tool_result(outcome))
@@ -732,7 +746,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("a temporary directory");
         let token = "0123456789abcdef0123456789abcdef".to_owned();
-        let endpoint = RunEndpoint::start(token.clone()).expect("the run endpoint");
+        let endpoint = RunEndpoint::start(token.clone(), None).expect("the run endpoint");
         let session = dir.path().join("flui-agent.json");
         let mut credentials = Credentials {
             // Nothing listens here: a call that went to the app would fail to connect.
@@ -882,7 +896,8 @@ mod tests {
                 "flui_wait",
                 "flui_motion",
                 "window_log",
-                "flui_reload"
+                "flui_reload",
+                "app_process"
             ]
         );
 

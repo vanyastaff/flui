@@ -665,14 +665,14 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   refuses leaves its connection ended when the page's end follows in the same
   events, and closes it otherwise; closing a connection the page already ended
   does nothing there. `flui mcp` does not change. The relay and
-  `flui run`'s own endpoint (`agent::supervisor`, `run.reload`) poll their
+  `flui run`'s own endpoint (`agent::supervisor`, `run.reload`, `app.process`) poll their
   clients through `flui_protocol::endpoint::PolledStream` (`agent::listener::polled`),
   the one rule the app's agent and the driver read and write a local endpoint
   by on Windows as on Unix. The WebSocket is
   `tungstenite`'s handshake and framing over a loopback `TcpStream`, no TLS.
   Safari is refused ([The driver agent cannot reach a page in Safari](../../docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)).
-- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC: seven
-  tools, no SDK, so the CLI's graph does not grow) and forwards each call as
+- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC, no
+  SDK, so the CLI's graph does not grow) and forwards each call as
   one protocol method, its parameters checked against the method's parameter
   type before anything is sent. It connects on the first call and reconnects
   once per call, because the app restarts under `flui run`: a request that

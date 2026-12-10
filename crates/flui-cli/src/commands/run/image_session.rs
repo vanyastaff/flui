@@ -528,7 +528,8 @@ impl ImageSession {
         with_registration(&mut cmd, self.register_associations);
         with_asset_root(&mut cmd, &self.project.workspace_root);
         cmd.env(env::HOT_RELOAD, "1");
-        let spawned = spawn_child(cmd, "Failed to start the application")?;
+        let processes = self.agent.as_ref().and_then(Session::processes);
+        let spawned = spawn_child(cmd, "Failed to start the application", processes)?;
         announce_started(&spawned, "Application started");
         *child = Some(spawned);
         self.dylib_unstarted = false;
