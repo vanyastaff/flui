@@ -607,6 +607,13 @@ mod tests {
         }
     }
 
+    fn message(outcome: &Result<Value, Failure>) -> &str {
+        match outcome {
+            Err(Failure::Wire(error)) => error["message"].as_str().unwrap_or_default(),
+            _ => "",
+        }
+    }
+
     /// A reload reaches the loop with the tier it asked for, and its client reads the report
     /// the loop answers with.
     #[test]
@@ -674,6 +681,15 @@ mod tests {
             Connection::connect(&credentials, ClientRole::Driver, WAIT).expect("hello");
         let outcome = driver.request("windows.list", json!({}), WAIT);
         assert_eq!(code(&outcome), Some("not_supported"), "{outcome:?}");
+        assert!(
+            message(&outcome).contains("serves `run.reload` alone"),
+            "{outcome:?}"
+        );
+        let outcome = observer.request("windows.list", json!({}), WAIT);
+        assert!(
+            message(&outcome).contains("serves nothing this connection may call"),
+            "{outcome:?}"
+        );
         let outcome = driver.request("run.reload", json!({ "at_least": "hot" }), WAIT);
         assert_eq!(code(&outcome), Some("invalid_argument"), "{outcome:?}");
 
@@ -894,6 +910,21 @@ mod tests {
                 "stderr": ["thread 'main' panicked at src/main.rs:4:5:", "count overflowed"],
             }),
             "{ended}"
+        );
+
+        let (stream, hello) = greeted(&endpoint, "driver");
+        assert_eq!(
+            hello["hello"]["capabilities"]["methods"],
+            json!(["app.process", "run.reload"])
+        );
+        let mut writer = &stream;
+        writeln!(writer, r#"{{"id":5,"method":"windows.list"}}"#).unwrap();
+        let elsewhere = read_line(&stream);
+        assert!(
+            elsewhere["error"]["message"].as_str().is_some_and(
+                |message| message.contains("serves `app.process` and `run.reload` alone")
+            ),
+            "{elsewhere}"
         );
 
         let (endpoint, _) = serving();
