@@ -313,6 +313,25 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
         .find(|e| e["event"] == "run.app.exit")
         .expect("exit event");
     assert_eq!(exit["code"], 0);
+
+    let human = run(&app).output().expect("CLI");
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let (printed, written) = (
+        String::from_utf8_lossy(&human.stdout),
+        String::from_utf8_lossy(&human.stderr),
+    );
+    assert!(
+        printed.contains("FLUI_ADMISSION_MARKER"),
+        "without `--json` the app's standard output is the run's: {printed}"
+    );
+    assert!(
+        written.contains("FLUI_STDERR_MARKER") && !written.contains("FLUI_ADMISSION_MARKER"),
+        "and its standard error the run's: {written}"
+    );
 }
 
 /// A restart rebuilds beside the running application and replaces it only
