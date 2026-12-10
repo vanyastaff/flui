@@ -4625,7 +4625,7 @@ cancels the press (`a_leave_with_a_button_held_cancels_the_press`); a touch
 frame is one pointer frame (`the_touches_of_a_frame_are_one_pointer_frame`);
 a tablet frame becomes enter, press or move, buttons, lift and leave
 (`a_tablet_frame_is_one_reading_per_change`); a pinch's scale since its
-start becomes each update's own factor
+start becomes each update's own factor, and its scale and rotation one update
 (`a_pinch_is_one_pan_zoom_about_the_cursor`); a swipe's steps sum into its
 travel where the cursor rests (`a_swipe_is_one_gesture_where_the_cursor_rests`);
 a hold rests until it lifts or a gesture starts
@@ -4848,7 +4848,7 @@ touches by touch id (its crossings are no contact), events the server
 emulated (`XIPointerEmulated`: legacy wheel buttons, a touch's pointer)
 dropped, a scroll valuator's change in detents of its increment (fractional
 for a touchpad, unphased), the legacy wheel buttons of a device with no scroll
-valuator whole detents, a pinch one pan-zoom as on Wayland (each update's own
+valuator whole detents, a pinch one pan-zoom as on Wayland (each update one update with its own
 factor and clockwise radians), a swipe one gesture of the finger count the
 server names, its accelerated steps summed into its travel (XInput 2.4 has no
 hold), and a grab's

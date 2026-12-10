@@ -699,3 +699,51 @@ fn every_layout_rests_in_order_and_masks_within_the_item() {
         }
     }
 }
+
+/// Content that reads its item's mask in build, as a card sized to the shown part does, builds
+/// again once the layout has written the mask: the scroll's own notification reaches it before
+/// that layout, with the mask of the frame before.
+#[test]
+fn content_that_reads_its_mask_in_build_settles_on_the_last_layout() {
+    let layout = CarouselLayout::default();
+    let scopes: Scopes = Rc::new(RefCell::new(vec![None; 10]));
+    let built = Rc::new(RefCell::new(vec![None; 10]));
+    let carousel = {
+        let scopes = Rc::clone(&scopes);
+        let built = Rc::clone(&built);
+        Carousel::builder(10, move |_ctx, scope, index| {
+            scopes.borrow_mut()[index] = Some(scope.clone());
+            let scope = scope.clone();
+            let built = Rc::clone(&built);
+            flui_widgets::AnimatedBuilder::new(scope.listenable(), move || {
+                built.borrow_mut()[scope.index()] = scope.mask();
+                ColoredBox::new(Color::rgb(20, 40, 60))
+            })
+        })
+        .item_spacing(SPACING)
+    };
+    let controller = CarouselController::new();
+    let mut t = mount(carousel.layout(layout).controller(controller.clone()));
+    let settled_on_its_mask = |when: &str| {
+        let mut shown = 0;
+        for (index, scope) in scopes.borrow().iter().enumerate() {
+            let Some(mask) = scope.as_ref().and_then(CarouselItemScope::mask) else {
+                continue;
+            };
+            shown += 1;
+            assert_eq!(built.borrow()[index], Some(mask), "{when}: item {index}");
+        }
+        assert!(shown >= 3, "{when}: {shown} items laid out");
+    };
+    t.settle();
+    settled_on_its_mask("mounted");
+
+    controller.jump_to_item(3).expect("no build is running");
+    t.settle();
+    settled_on_its_mask("after a jump");
+
+    t.perform(&fling(300.0, 60.0));
+    t.settle();
+    settled_on_its_mask("after a fling");
+    t.finish();
+}

@@ -347,7 +347,8 @@ and, for a restart, the item whose shape changed), the time from the save to the
 outcome's details: a failure with its reason and the process restart that follows it. A build the
 next one replaced before the process loaded it is reported as applied with the next. A build with
 no outcome within the tool's deadline is handled as a failed restart: the tool applies a process
-restart and says so. When a mechanism knows of code an edit replaced that keeps running, its record
+restart, and its report names the cause (`ProcessFallback`, protocol 0.42, ADR-0401 §1).
+When a mechanism knows of code an edit replaced that keeps running, its record
 says how the report names it.
 
 §6. **The tiers hold on every host that drives `DevReloadHook`.** Where no mechanism loads new

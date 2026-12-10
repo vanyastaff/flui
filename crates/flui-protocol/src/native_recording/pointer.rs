@@ -250,6 +250,14 @@ pub struct Gesture {
     pub phase: GesturePhase,
     /// How much it changed.
     pub delta: GestureDelta,
+    /// Whether the platform reported it and the next gesture reading of its contact as one
+    /// change (a pinch update's scale and rotation), which the window hears as one update.
+    /// Absent when false, so a reader that predates the field reads the row as before.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub with_next: bool,
 }
 
 /// What a reading did.

@@ -265,24 +265,20 @@ pub(crate) struct Live {
 }
 
 pub(crate) struct LiveState {
-    planted: SharedSignal<Planted>,
+    planted: Signal<Planted>,
 }
 
 impl StatefulView for Live {
     type State = LiveState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         LiveState {
-            planted: self.planted.clone(),
+            planted: self.planted.bind(ctx),
         }
     }
 }
 
 impl ViewState<Live> for LiveState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.planted.bind(ctx);
-    }
-
     fn build(&self, _view: &Live, ctx: &dyn BuildContext) -> impl IntoView {
         panel(self.planted.get(ctx))
     }

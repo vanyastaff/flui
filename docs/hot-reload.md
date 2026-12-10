@@ -53,6 +53,37 @@ each outcome, and names the views a reassemble left on the old code with a resta
 What a reassemble cannot carry (a closure a kept value captured, a trait object of the old code, a
 generic view type no parent hands a view) is in ADR-0394's Consequences.
 
+### What a reload cannot keep
+
+A restart retires the application, which drops every `State`, and runs the `#[flui::main]`
+function again in the same process (ADR-0393 §4). The book's
+[first window](../book/src/tutorial/first-app.md#what-a-reload-keeps) shows the first two cases
+with compiled examples:
+
+- **Process-global state set in the entry.** Every dependency outside the reloadable crates (the
+  library and the workspace members it depends on by path, whose statics start over with each
+  image) is in the development dylib, which stays mapped for the whole run, so a global the first
+  run set there is still set when the entry runs again. A call that refuses a second set, such as
+  a `TcpListener::bind(…).expect(…)` whose listener outlives the application, panics in the
+  entry: the restart reports "its entry panicked", and `flui run` replaces the process for that
+  edit and for each later one that restarts. The launcher installs FLUI's log subscriber before
+  the first image's entry runs (`launch` in `flui-app`'s `__entry`), so an entry's
+  `tracing_subscriber::fmt().init()` panics on the first run, and the launcher exits with no
+  application; `try_init` keeps FLUI's subscriber. A resource a `State` holds is dropped before
+  the entry runs again.
+- **Futures.** The body of an `async fn`, an `async` block or an `async` closure is in the shape
+  (ADR-0393 §2), since its future's layout is what it holds across an `.await`: an edit of it
+  restarts, so a future a `State` holds unboxed never meets code that lays it out differently
+  (ADR-0394 §3). A future already running keeps the code of the image that made it until a
+  restart, and the run names the changed bodies it calls when it was written where the run
+  follows calls (ADR-0394 §4).
+- **The author's build.** The dylib, the launcher and every image build in `flui-dev/target`
+  under the project's target directory, for the host triple, with `--cfg flui_dev_reload` after
+  the author's rustflags, so they share no artifact with the author's `cargo build`, and no edit
+  rebuilds its `debug` directory. A run that reloads by process restart (`FLUI_RUN_IMAGES=0`, a
+  library without `#[flui::main]` or that no crate can link, a dylib that cannot be built, a host
+  other than Linux, macOS or Windows) runs `cargo build` beside the app on each edit instead.
+
 A release build has none of this: `flui build --release` and `cargo build --release` link the
 library into the binary, with no dylib, launcher or image.
 

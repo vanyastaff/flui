@@ -24,7 +24,7 @@ use flui_testing::perf::measure;
 use flui_testing::scenario::gesture::{
     Gesture, GestureError, Keys, Pointer, Trackpad, Wheel, tap_at,
 };
-use flui_testing::scenario::{FRAME, HeldPointer, TestError, TestWindow, Tester, find};
+use flui_testing::scenario::{FRAME, HeldPointer, TestError, TestWindow, Tester, find, matcher};
 use flui_testing::widgets::{SharedSignal, lay_out, tight};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, EventContext};
@@ -469,24 +469,20 @@ struct Shown {
 }
 
 struct ShownState {
-    number: SharedSignal<u32>,
+    number: Signal<u32>,
 }
 
 impl StatefulView for Shown {
     type State = ShownState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ShownState {
-            number: self.number.clone(),
+            number: self.number.bind(ctx),
         }
     }
 }
 
 impl ViewState<Shown> for ShownState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.number.bind(ctx);
-    }
-
     fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(self.number.get(ctx).to_string())
     }
@@ -559,24 +555,20 @@ struct Wrapped {
 }
 
 struct WrappedState {
-    width: SharedSignal<u32>,
+    width: Signal<u32>,
 }
 
 impl StatefulView for Wrapped {
     type State = WrappedState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         WrappedState {
-            width: self.width.clone(),
+            width: self.width.bind(ctx),
         }
     }
 }
 
 impl ViewState<Wrapped> for WrappedState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.width.bind(ctx);
-    }
-
     fn build(&self, _view: &Wrapped, ctx: &dyn BuildContext) -> impl IntoView {
         Center::new().child(
             SizedBox::new(f64::from(self.width.get(ctx)), 200.0).child(Text::new(
@@ -775,6 +767,35 @@ fn set_if_changed_writes_only_a_different_value() {
         t.frame().report().build.builds_run > 0,
         "and its reader rebuilds"
     );
+    t.finish();
+}
+
+/// A view that binds the handle again keeps the value the test set: one remounted in place of
+/// the first, and one mounted after the first was taken down.
+#[test]
+fn a_remounted_reader_keeps_the_value_the_test_set() {
+    let number = SharedSignal::new(1);
+    let mut t = Tester::mount(Shown {
+        number: number.clone(),
+    });
+    number.set(5);
+    t.pump();
+    t.expect(&find::text("5"), matcher::exists());
+
+    t.replace_root(Center::new().child(Shown {
+        number: number.clone(),
+    }));
+    t.expect(&find::text("5"), matcher::exists());
+    number.set(7);
+    t.pump();
+    t.expect(&find::text("7"), matcher::exists());
+
+    t.replace_root(SizedBox::new(10.0, 10.0));
+    t.replace_root(Shown {
+        number: number.clone(),
+    });
+    t.expect(&find::text("7"), matcher::exists());
+    assert_eq!(number.value(), 7, "the test reads the new reader's signal");
     t.finish();
 }
 

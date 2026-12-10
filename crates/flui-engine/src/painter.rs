@@ -529,7 +529,7 @@ impl FramePainter {
     }
 
     /// The glyph atlas's misses and evictions since it was made.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn glyph_churn(&self) -> crate::resources::glyph_atlas::GlyphChurn {
         self.glyph_atlas.churn()
     }

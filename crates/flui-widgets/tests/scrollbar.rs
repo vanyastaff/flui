@@ -984,26 +984,22 @@ struct Directed {
 }
 
 struct DirectedState {
-    rtl: SharedSignal<bool>,
+    rtl: Signal<bool>,
 }
 
 impl StatefulView for Directed {
     type State = DirectedState;
 
-    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         DirectedState {
-            rtl: self.rtl.clone(),
+            rtl: self.rtl.bind(ctx),
         }
     }
 }
 
 impl ViewState<Directed> for DirectedState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.rtl.bind(ctx);
-    }
-
     fn build(&self, view: &Directed, ctx: &dyn BuildContext) -> impl IntoView {
-        let direction = if view.rtl.get(ctx) {
+        let direction = if self.rtl.get(ctx) {
             TextDirection::Rtl
         } else {
             TextDirection::Ltr
@@ -1034,24 +1030,20 @@ struct Following {
 }
 
 struct FollowingState {
-    elsewhere: SharedSignal<bool>,
+    elsewhere: Signal<bool>,
 }
 
 impl StatefulView for Following {
     type State = FollowingState;
 
-    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         FollowingState {
-            elsewhere: self.elsewhere.clone(),
+            elsewhere: self.elsewhere.bind(ctx),
         }
     }
 }
 
 impl flui_view::ViewState<Following> for FollowingState {
-    fn init_state(&mut self, ctx: &dyn flui_view::LifecycleContext) {
-        self.elsewhere.bind(ctx);
-    }
-
     fn build(&self, view: &Following, ctx: &dyn BuildContext) -> impl IntoView {
         let bar = shown(view.child.clone());
         if self.elsewhere.get(ctx) {

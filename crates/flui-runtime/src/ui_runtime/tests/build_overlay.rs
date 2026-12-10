@@ -313,6 +313,51 @@ fn the_banner_and_the_performance_overlay_show_apart() {
     }
 }
 
+/// Under the performance overlay and the banner the scene's totals count the pipeline's nodes
+/// alone, and a detached root takes its frame node out of the scene at the next frame, with the
+/// overlays its render object filed: the root slots nothing. Fails if an overlay's node is counted
+/// as the pipeline's, or if a node of the detached root stays published.
+fn the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays() {
+    let (ui_runtime, _log, window) = ui_runtime_at(1.0);
+    ui_runtime.set_performance_overlay(true);
+    let _first = draw(&ui_runtime).expect("the first frame paints");
+    report(&ui_runtime, &window, BuildState::Building).expect("a report is served");
+    let _shown = draw(&ui_runtime).expect("the banner is published");
+    let id = ui_runtime.presentation_id();
+    let pipeline_nodes = || {
+        ui_runtime
+            .presentation_scene_totals_for_test(id)
+            .expect("no frame holds the scene")
+            .pipeline_nodes
+    };
+    let shown = current(&ui_runtime);
+    let [frame, _readout, _banner] = slotted(&shown)[..] else {
+        panic!("frame, readout, banner: {:?}", slotted(&shown));
+    };
+    assert_eq!(
+        pipeline_nodes(),
+        shown.len() - 3,
+        "every node but the root, the readout and the banner is the pipeline's"
+    );
+    assert!(pipeline_nodes() > 0, "the pipeline published its frame");
+
+    ui_runtime.enter(|ui_runtime| {
+        ui_runtime
+            .presentation_widgets_for_test(id)
+            .detach_root_widget();
+    });
+    ui_runtime.request_redraw();
+    let _detached = draw(&ui_runtime);
+    let left = current(&ui_runtime);
+    assert!(
+        left.node(frame).is_none(),
+        "the detached root's frame node is retired"
+    );
+    assert_eq!(slotted(&left), [], "the root slots nothing");
+    assert_eq!(left.len(), 1, "the version holds its root alone");
+    assert_eq!(pipeline_nodes(), 0, "no node of the detached root stays");
+}
+
 /// On a zero, tiny or small surface every clip and recording the banner publishes is finite and
 /// inside the surface. Fails on a negative or non-finite rectangle.
 fn zero_and_tiny_surfaces_publish_finite_geometry() {
@@ -435,6 +480,10 @@ fn build_overlay_matrix() {
             (
                 "the_banner_and_the_performance_overlay_show_apart",
                 the_banner_and_the_performance_overlay_show_apart,
+            ),
+            (
+                "the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays",
+                the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays,
             ),
             (
                 "zero_and_tiny_surfaces_publish_finite_geometry",

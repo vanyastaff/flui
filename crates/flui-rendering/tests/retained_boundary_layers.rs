@@ -244,7 +244,7 @@ pub(crate) fn the_content_of_a_clean_boundary_is_not_repainted() {
 
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 /// A leaf that records how many times it was painted.
@@ -294,6 +294,51 @@ impl flui_rendering::traits::RenderBox for PaintCounter {
     }
 }
 
+/// A leaf whose paint panics while armed: a paint pass that reaches it fails.
+#[derive(Debug)]
+struct PoisonOnDemand(Arc<AtomicBool>);
+
+impl flui_foundation::inspect::Inspect for PoisonOnDemand {
+    fn kind(&self) -> &'static str {
+        "PoisonOnDemand"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for PoisonOnDemand {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Leaf,
+            flui_rendering::parent_data::BoxParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constrain(Size::new(10.0, 10.0)))
+    }
+
+    fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, flui_foundation::Leaf>) {
+        assert!(
+            !self.0.load(Ordering::Relaxed),
+            "PoisonOnDemand: armed, poisoning this paint pass on purpose",
+        );
+    }
+
+    fn hit_test(
+        &self,
+        _ctx: &mut flui_rendering::context::BoxHitTestContext<
+            '_,
+            flui_foundation::Leaf,
+            flui_rendering::parent_data::BoxParentData,
+        >,
+    ) -> bool {
+        false
+    }
+}
 /// Root row → [boundary → opacity → counting leaf, boundary → counting leaf].
 ///
 /// The opacity sits INSIDE a repaint boundary rather than being one: that is
@@ -394,56 +439,6 @@ pub(crate) fn an_alpha_change_updates_the_layer_without_repainting_the_subtree()
 /// alone cannot: without an update queued, the still-queued boundary is in
 /// `dirty_set` and refuses the graft outright.
 pub(crate) fn a_failed_pass_does_not_downgrade_a_real_repaint_to_an_update() {
-    use std::sync::atomic::AtomicBool;
-
-    #[derive(Debug)]
-    struct PoisonOnDemand(Arc<AtomicBool>);
-
-    impl flui_foundation::inspect::Inspect for PoisonOnDemand {
-        fn kind(&self) -> &'static str {
-            "PoisonOnDemand"
-        }
-
-        fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
-    }
-
-    impl flui_rendering::traits::RenderBox for PoisonOnDemand {
-        type Arity = flui_foundation::Leaf;
-        type ParentData = flui_rendering::parent_data::BoxParentData;
-
-        fn perform_layout(
-            &mut self,
-            ctx: &mut flui_rendering::context::BoxLayoutContext<
-                '_,
-                flui_foundation::Leaf,
-                flui_rendering::parent_data::BoxParentData,
-            >,
-        ) -> flui_rendering::RenderResult<Size> {
-            Ok(ctx.constrain(Size::new(10.0, 10.0)))
-        }
-
-        fn paint(
-            &self,
-            _ctx: &mut flui_rendering::context::PaintContext<'_, flui_foundation::Leaf>,
-        ) {
-            assert!(
-                !self.0.load(Ordering::Relaxed),
-                "PoisonOnDemand: armed, poisoning this paint pass on purpose",
-            );
-        }
-
-        fn hit_test(
-            &self,
-            _ctx: &mut flui_rendering::context::BoxHitTestContext<
-                '_,
-                flui_foundation::Leaf,
-                flui_rendering::parent_data::BoxParentData,
-            >,
-        ) -> bool {
-            false
-        }
-    }
-
     let armed = Arc::new(AtomicBool::new(false));
     let painted = Arc::new(AtomicUsize::new(0));
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -663,18 +658,31 @@ enum OwedWithoutRoot {
     StaleRoot,
 }
 
-/// A frame with no root paints nothing, keeps nothing staged for a later
-/// report to commit, and leaves the records it could not bring up to date
-/// forgotten: when the root returns, its first frame repaints the tree with
-/// the change made while it was gone, and the scene holds the nodes a fresh
-/// owner's would.
+/// A frame with no root paints nothing of the tree: it forgets the records it
+/// could not bring up to date and stages the retirement of the frame and the
+/// boundaries they named; applied, that patch leaves the scene's root alone,
+/// so the window shows nothing of the root that left. When the root returns, its first frame repaints the tree with the change
+/// made while it was gone, and the scene holds the nodes a fresh owner's
+/// would.
 pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
     use OwedWithoutRoot::{QueuedPaint, StaleRoot, UnappliedPatch};
     for owed in [UnappliedPatch, QueuedPaint, StaleRoot] {
-        let (mut owner, [_, _, opacity, column, _]) = mount_nested_under_opacity();
+        let (mut owner, [g, p, opacity, column, inner]) = mount_nested_under_opacity();
         let root = owner.root_id().expect("the tree has a root");
         let mut scene = SceneHost::new();
         scene.run_frame(&mut owner).expect("the first frame");
+        let mut published = vec![(
+            "frame",
+            owner
+                .scene_frame_node()
+                .expect("the first frame publishes a frame node"),
+        )];
+        for (label, id) in [("g", g), ("p", p), ("inner", inner)] {
+            let node = owner
+                .boundary_scene_node(id)
+                .expect("the first frame publishes each boundary");
+            published.push((label, node));
+        }
         match owed {
             UnappliedPatch => {
                 set_opacity(&mut owner, opacity, 0.25);
@@ -711,17 +719,32 @@ pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
                 set_opacity(&mut owner, opacity, 0.25);
             }
         }
-        {
-            // A raw writer: `SceneHost` would apply whatever stays staged
-            // and hide it.
-            let mut writer = scene.owner_mut().writer();
-            let painted = owner.run_frame(&mut writer).expect("a frame with no root");
-            assert!(!painted, "{owed:?}: a frame with no root paints nothing");
+        let (painted, applied) = scene.apply(&mut owner, |pipeline, writer| {
+            let painted = pipeline.run_frame(writer);
+            // Read before the host applies what is staged.
+            assert_eq!(
+                pipeline.scene_frame_node(),
+                None,
+                "{owed:?}: no frame is left for the scene's root to slot"
+            );
+            painted
+        });
+        assert!(
+            painted.expect("a frame with no root"),
+            "{owed:?}: a frame with no root stages the retirement of the scene it cannot paint"
+        );
+        assert!(applied, "{owed:?}: the retirement is applied");
+        for (label, node) in &published {
             assert!(
-                !owner.scene_staged(),
-                "{owed:?}: nothing stays staged for a later report to commit"
+                scene.version().node(*node).is_none(),
+                "{owed:?}: the scene still holds the {label} of the root that left"
             );
         }
+        assert_eq!(
+            scene.version().len(),
+            1,
+            "{owed:?}: only the scene's root is left, slotting nothing"
+        );
 
         owner.set_root_id(Some(root));
         let tree = scene
@@ -744,6 +767,105 @@ pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
             nodes_after_first_frame(),
             "{owed:?}: the scene still holds nodes of the forgotten records"
         );
+    }
+}
+
+/// Removing the root takes its frame and every boundary under it out of the
+/// scene at the next frame: the scene's root slots nothing, and no node of
+/// the removed tree stays published.
+pub(crate) fn a_removed_root_takes_its_scene_with_it() {
+    let (mut owner, _) = mount_nested_under_opacity();
+    let root = owner.root_id().expect("the tree has a root");
+    let mut scene = SceneHost::new();
+    scene.run_frame(&mut owner).expect("the first frame");
+    assert!(scene.version().len() > 2, "the tree publishes boundaries");
+
+    owner.remove_render_object(root);
+    scene
+        .run_frame(&mut owner)
+        .expect("the frame after the removal");
+    assert_eq!(owner.scene_frame_node(), None);
+    assert_eq!(
+        scene.version().len(),
+        1,
+        "only the scene's root is left, slotting nothing"
+    );
+    for _ in 0..3 {
+        scene.run_frame(&mut owner).expect("a later frame");
+    }
+    assert_eq!(scene.version().len(), 1, "later frames publish nothing new");
+}
+
+/// A pass that dropped the records for a new pixel ratio and then failed
+/// staged nothing, so the scene still holds the frame and the boundaries the
+/// owner keeps no record of. Removing the root retires them at the next
+/// frame, and the frames after it have nothing left to retire.
+pub(crate) fn a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded() {
+    let armed = Arc::new(AtomicBool::new(false));
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let (root, registry) = tree::mount(
+        &mut owner,
+        box_node(RenderFlex::row())
+            .child(
+                box_node(RenderRepaintBoundary::new())
+                    .label("boundary")
+                    .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+            )
+            .child(box_node(PoisonOnDemand(Arc::clone(&armed)))),
+    );
+    owner.set_root_id(Some(root));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
+    let mut scene = SceneHost::new();
+    scene.run_frame(&mut owner).expect("the first frame");
+    let frame = owner
+        .scene_frame_node()
+        .expect("the first frame publishes a frame node");
+    let boundary = owner
+        .boundary_scene_node(registry.get("boundary").expect("the boundary is labelled"))
+        .expect("the first frame publishes the boundary");
+
+    owner.set_device_pixel_ratio(
+        flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
+    );
+    armed.store(true, Ordering::Relaxed);
+    let (failed, applied) = scene.apply(&mut owner, PipelineOwner::run_frame);
+    assert!(
+        failed.is_err(),
+        "precondition: the armed leaf fails the repaint the new ratio owes"
+    );
+    assert!(!applied, "precondition: the failed pass stages nothing");
+    assert_eq!(
+        owner.scene_frame_node(),
+        None,
+        "precondition: the new ratio dropped the frame record"
+    );
+    assert!(
+        scene.version().node(frame).is_some(),
+        "precondition: the scene still holds the old frame"
+    );
+
+    owner.remove_render_object(root);
+    let (painted, applied) = scene.apply(&mut owner, PipelineOwner::run_frame);
+    painted.expect("the frame after the removal");
+    assert!(
+        applied,
+        "the frame after the removal retires the scene no record names"
+    );
+    for (label, node) in [("frame", frame), ("boundary", boundary)] {
+        assert!(
+            scene.version().node(node).is_none(),
+            "the scene still holds the removed root's {label}"
+        );
+    }
+    assert_eq!(
+        scene.version().len(),
+        1,
+        "only the scene's root is left, slotting nothing"
+    );
+    for _ in 0..3 {
+        let (painted, applied) = scene.apply(&mut owner, PipelineOwner::run_frame);
+        painted.expect("a later frame");
+        assert!(!applied, "a later frame has nothing left to retire");
     }
 }
 

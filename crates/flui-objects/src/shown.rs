@@ -29,10 +29,10 @@
 //!   committed size in a later pass that skips it as poisoned. A pass that the walk reports as
 //!   degraded therefore commits no answer either: the box keeps clipping as `begin` left it until
 //!   it lays out again in a pass that is not degraded. A descendant that recovers below a relayout
-//!   boundary does not lay the box out again, so the clip can outlast the failure
-//!   (`docs/gaps.md`, "A layout that recovers below a relayout boundary leaves the nodes above it
-//!   degraded"). A pass whose size the walk refuses once `perform_layout` returns commits no
-//!   answer either, since the box keeps its old geometry. A box that lays out children it does
+//!   boundary lays the box out again in the frame it recovers in, since the pipeline lays out
+//!   every degraded node above a recovered relayout root. A pass whose size the walk refuses once
+//!   `perform_layout` returns commits no answer either, since the box keeps its old geometry. A
+//!   box that lays out children it does
 //!   not show refuses only a stand-in among the children its answer reads
 //!   ([`OverflowClip::commit_shown`]): an indexed stack, its shown child; a wrap that stops, the
 //!   children its runs read. A hidden child that stays poisoned does not keep the shown ones

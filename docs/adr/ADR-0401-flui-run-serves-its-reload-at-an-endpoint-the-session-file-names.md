@@ -53,11 +53,15 @@ Which process answers a reload, how does a client find it, and what does it answ
 the app and rebuilds it. Protocol 0.31 adds `run.reload { at_least? }`, served by the supervisor,
 effect `destructive` (a restart loses the app's state), tier `session`. `at_least` is the
 cheapest `ReloadTier` (`reassemble`, `restart`, `process_restart`) the reload may apply; absent,
-the run places it. The answer is a `ReloadReport { outcome, elapsed_ms, reason? }`, its outcome
+the run places it. The answer is a `ReloadReport { outcome, elapsed_ms, reason?, fallback? }`,
+its outcome
 `applied { tier, behind?, kept? }` (with the view types a reassemble left on an earlier build's code,
 protocol 0.38, and the changed bodies state the app keeps runs as they were, protocol 0.39, both
 ADR-0394 §4), `unchanged` or `failed(Diagnostics)`, and its reason the `ReloadReason`
-ADR-0393 §5 prints (protocol 0.35). No agent serves the method, and
+ADR-0393 §5 prints (protocol 0.35). Its fallback is the `ProcessFallback` that says why the run
+replaced the process after it handed the running app a build the app did not apply in its process
+(protocol 0.42): no outcome in time, settings a restart left, a failed restart, the agent's
+connection gone, or an outcome the tool does not know. No agent serves the method, and
 `flui-driver` refuses it `not_supported`, naming the run endpoint.
 
 §2. **The run endpoint.** A `flui run --agent` that rebuilds on saves (a desktop application,
@@ -130,8 +134,10 @@ first call after a restart reaches the new app.
 ### Confirmation
 
 - `flui-protocol`'s schema goldens `protocol-0.31.json` (the method, its types and
-  `supervisor`), `protocol-0.34.json` (`unchanged`) and `protocol-0.35.json` (`ReloadReason`),
+  `supervisor`), `protocol-0.34.json` (`unchanged`), `protocol-0.35.json` (`ReloadReason`) and
+  `protocol-0.42.json` (`ProcessFallback`),
   with `a_reload_report_spells_its_reason_and_reads_a_newer_one`,
+  `a_reload_report_names_why_it_replaced_the_process`,
   and `what_ends_the_app_is_destructive_and_reads_never_act`.
 - `flui-cli`'s `a_reload_reaches_the_loop_and_its_client_reads_the_report`,
   `a_reload_the_run_drops_is_answered_shutting_down`,
@@ -141,7 +147,8 @@ first call after a restart reaches the new app.
   `the_loop_holds_a_bounded_number_of_reloads` (§2);
   `a_reload_asks_the_run_with_its_tier_and_waits_for_the_build`,
   `a_reload_goes_to_the_run_the_session_file_names` and
-  `a_request_after_the_app_closed_the_connection_is_unsent` (§4).
+  `a_request_after_the_app_closed_the_connection_is_unsent` (§4);
+  `the_cause_of_a_fallback_restart_reaches_the_report` (§1, `fallback`).
 - `an_agent_reloads_the_app_through_the_run_that_started_it`, end to end: `flui run --agent`
   names the endpoint in the file and in `run.agent.ready`; a `flui_reload` of the build the app
   runs is `unchanged` and leaves it running, with the report the `run.reload` event carries,

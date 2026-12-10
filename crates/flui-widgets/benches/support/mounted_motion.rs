@@ -58,15 +58,15 @@ struct Population {
 }
 
 struct PopulationState {
-    target: SharedSignal<bool>,
+    target: Signal<bool>,
 }
 
 impl StatefulView for Population {
     type State = PopulationState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         PopulationState {
-            target: self.target.clone(),
+            target: self.target.bind(ctx),
         }
     }
 }
@@ -86,10 +86,6 @@ fn cell_bounds(index: usize) -> Rect {
 }
 
 impl ViewState<Population> for PopulationState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.target.bind(ctx);
-    }
-
     fn build(&self, view: &Population, ctx: &dyn BuildContext) -> impl IntoView {
         let target = self.target.get(ctx);
         let children = (0..view.count)

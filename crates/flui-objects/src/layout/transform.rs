@@ -222,7 +222,7 @@ impl RenderTransform {
     /// (ADR-0425 §2).
     ///
     /// A moving translation is carried as a layer and one at rest as a child offset
-    /// ([`transform_owns_layer`]), so a statement that keeps a layer on both sides patches it and
+    /// (`transform_owns_layer`), so a statement that keeps a layer on both sides patches it and
     /// one that crosses repaints.
     pub fn set_motion(&mut self, motion: Motion) -> flui_rendering::RenderUpdateImpact {
         if self.motion == motion {
@@ -444,7 +444,7 @@ impl RenderBox for RenderTransform {
     }
 
     /// Paints the child through the effective transform, or at a plain offset
-    /// with no layer at all when [`transform_owns_layer`] does not carry the
+    /// with no layer at all when `transform_owns_layer` does not carry the
     /// matrix as a layer: a translation at rest, or the identity while moving.
     ///
     /// A compositing layer per `Transform` is not free, and a translation that
@@ -485,7 +485,7 @@ impl RenderBox for RenderTransform {
     /// capture (`RetainedSubtree::effect_slots`), addressable for
     /// `set_transform` and `set_motion` to patch in place instead of
     /// repainting the subtree. See `owns_effect_layer`, which asks the same
-    /// [`transform_owns_layer`] for the setters.
+    /// `transform_owns_layer` for the setters.
     fn paint_effects(&self, size: Size) -> PaintEffects {
         if !self.has_child {
             return PaintEffects::NONE;

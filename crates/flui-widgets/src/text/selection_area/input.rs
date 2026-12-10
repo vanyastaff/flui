@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::rc::{Rc, Weak};
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::{events::PointerEvent, pointer::HitTestBehavior};
@@ -21,6 +22,7 @@ use flui_interaction::{
     },
 };
 use flui_objects::RenderParagraph;
+use flui_painting::TextPainter;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{LineMetrics, TextAffinity, TextPosition};
 use flui_platform::input::capabilities::PointerKindSet;
@@ -29,7 +31,7 @@ use flui_semantics::{DocumentPosition, DocumentSelection};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 
-use super::handles::play_step;
+use super::handles::{play_step, run_direction_at};
 use super::{
     HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel,
     paragraph_beneath,
@@ -188,30 +190,50 @@ impl SelectionModel {
         Some((index, DocumentPosition::new(entry.anchor.clone(), byte)))
     }
 
-    /// Where `side`'s end sits: the middle of its line, in render-root
-    /// coordinates, and the line's height. The start sits on the line after
-    /// it and the end on the line it ends, as the paragraph publishes them.
-    pub(super) fn end_line(&self, side: HandleSide) -> Option<(Offset<f64>, f64)> {
+    /// Runs `f` on the paragraph holding `side`'s end, with its plain text,
+    /// the end's position in it and the paragraph's transform to the render
+    /// root. The start sits on the line after it and the end on the line it
+    /// ends, as the paragraph publishes them, where the highlight ends: on
+    /// the current text's grapheme boundaries.
+    fn with_end<R>(
+        &self,
+        side: HandleSide,
+        f: impl FnOnce(&TextPainter, &str, TextPosition, &Matrix4) -> Option<R>,
+    ) -> Option<R> {
         let ordered = self.ordered();
         let (index, at) = self.end(&ordered, side)?;
         self.with_paragraph(&ordered[index].entry, |paragraph, to_root| {
             let painter = paragraph.painter();
-            // The end sits where the highlight ends, on the current text's
-            // grapheme boundaries.
             let text = painter
                 .text()
                 .map_or_default(flui_painting::typography::InlineSpan::to_plain_text);
             let byte = text_boundaries::grapheme_floor(&text, at.byte());
-            let upstream = side == HandleSide::End;
-            let position = if upstream {
+            let position = if side == HandleSide::End {
                 TextPosition::upstream(byte)
             } else {
                 TextPosition::downstream(byte)
             };
+            f(painter, &text, position, to_root)
+        })
+    }
+
+    /// Where `side`'s end sits: the middle of its line, in render-root
+    /// coordinates, and the line's height.
+    pub(super) fn end_line(&self, side: HandleSide) -> Option<(Offset<f64>, f64)> {
+        self.with_end(side, |painter, _text, position, to_root| {
             let caret = painter.offset_for_caret(position);
-            let height = line_of(&painter.line_metrics(), byte, upstream)?.height;
+            let upstream = position.affinity == TextAffinity::Upstream;
+            let height = line_of(&painter.line_metrics(), position.offset, upstream)?.height;
             let (x, y) = to_root.transform_point(caret.dx, caret.dy + height / 2.0);
             Some((Offset::new(x, y), height))
+        })
+    }
+
+    /// The direction of the run `side`'s end sits in, while it is laid out:
+    /// see [`run_direction_at`].
+    pub(super) fn end_run_direction(&self, side: HandleSide) -> Option<TextDirection> {
+        self.with_end(side, |painter, text, position, _to_root| {
+            run_direction_at(painter, text, position)
         })
     }
 

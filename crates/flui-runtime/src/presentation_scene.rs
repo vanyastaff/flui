@@ -639,12 +639,25 @@ impl SceneSlot {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn totals(&self) -> Result<crate::testing::SceneTotals, SceneLent> {
         let scene = self.scene.borrow();
-        let owner = &scene.as_ref().ok_or(SceneLent)?.owner;
+        let scene = scene.as_ref().ok_or(SceneLent)?;
+        let owner = &scene.owner;
+        let version = owner.current();
+        // The overlays' nodes are the presentation's, kept whatever root the
+        // pipeline has: a count of what the pipeline left leaves them out.
+        let overlay_nodes = [
+            scene.overlay.as_ref().and_then(|shown| shown.node),
+            scene.banner.as_ref().and_then(|shown| shown.node),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|&node| version.node(node).is_some())
+        .count();
         Ok(crate::testing::SceneTotals {
-            version: owner.current().id(),
+            version: version.id(),
             nodes_visited: owner.table_copies() + owner.table_nodes_created(),
             depth_updates: owner.depth_updates(),
             patch_damage: owner.patch_damage(),
+            pipeline_nodes: version.len().saturating_sub(1 + overlay_nodes),
         })
     }
     /// The current version with the damage since the acknowledged one.

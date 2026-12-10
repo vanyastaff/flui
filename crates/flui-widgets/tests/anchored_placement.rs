@@ -267,6 +267,9 @@ impl Floating {
 }
 
 struct FloatingState {
+    anchor: Signal<Rect>,
+    placement: Signal<AnchoredPlacement>,
+    direction: Signal<TextDirection>,
     memory: PlacementMemory,
 }
 
@@ -274,10 +277,10 @@ impl StatefulView for Floating {
     type State = FloatingState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        self.anchor.bind(ctx);
-        self.placement.bind(ctx);
-        self.direction.bind(ctx);
         FloatingState {
+            anchor: self.anchor.bind(ctx),
+            placement: self.placement.bind(ctx),
+            direction: self.direction.bind(ctx),
             memory: PlacementMemory::new(),
         }
     }
@@ -286,10 +289,10 @@ impl StatefulView for Floating {
 impl ViewState<Floating> for FloatingState {
     fn build(&self, view: &Floating, ctx: &dyn BuildContext) -> impl IntoView {
         let layout = AnchoredLayout::new(
-            view.placement.get(ctx),
-            view.anchor.get(ctx),
+            self.placement.get(ctx),
+            self.anchor.get(ctx),
             PlacementArea::of(ctx),
-            view.direction.get(ctx),
+            self.direction.get(ctx),
             self.memory.clone(),
         );
         CustomSingleChildLayout::new(layout).child(

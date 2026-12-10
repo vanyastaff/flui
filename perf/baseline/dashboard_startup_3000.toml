@@ -3,13 +3,13 @@
 # counts, not timings.
 
 [dashboard_startup_3000]
-allocated_bytes = 253721037
-allocations = 748331
-builds_run = 84514
+allocated_bytes = 250161558
+allocations = 748353
+builds_run = 84515
 damage_full = 0
 damage_rects = 0
-elements_mounted = 84510
-elements_rebuilt = 84511
+elements_mounted = 84511
+elements_rebuilt = 84512
 elements_unmounted = 1
 frames_produced = 2
 hit_test_nodes_visited = 0
@@ -17,13 +17,13 @@ instructions = 1673879840
 layers_produced = 9170
 layers_reused = 139
 layout_passes = 2
-layout_roots = 57276
-live_bytes = 147366690
-nodes_laid_out = 57289
-nodes_painted = 57649
+layout_roots = 57277
+live_bytes = 147642515
+nodes_laid_out = 57290
+nodes_painted = 57651
 paragraphs_shaped = 7079
-reallocations = 21299
-render_objects_created = 57274
+reallocations = 21308
+render_objects_created = 57275
 scene_depth_updates = 0
 scene_nodes_visited = 2
 scene_ops = 2

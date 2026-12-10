@@ -178,24 +178,20 @@ struct Toggle {
 }
 
 struct ToggleState {
-    visible: SharedSignal<bool>,
+    visible: Signal<bool>,
 }
 
 impl StatefulView for Toggle {
     type State = ToggleState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ToggleState {
-            visible: self.visible.clone(),
+            visible: self.visible.bind(ctx),
         }
     }
 }
 
 impl ViewState<Toggle> for ToggleState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.visible.bind(ctx);
-    }
-
     fn build(&self, view: &Toggle, ctx: &dyn BuildContext) -> impl IntoView {
         (view.content)(self.visible.get(ctx))
     }

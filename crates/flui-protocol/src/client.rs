@@ -209,9 +209,9 @@ pub struct EndChecks {
     /// Check that every value the test dropped was dropped.
     pub drop_ledger: bool,
     /// Check that nothing is left behind: no timer, ticker or background work, and once the root
-    /// is unmounted no node in the window's element, render or semantics tree (a window that
-    /// runs no frame at the end, being hidden, assembles no semantics, so its semantics tree is
-    /// not read).
+    /// is unmounted no node in the window's element, render or semantics tree or in its retained
+    /// scene, its root and the debug overlays' nodes aside (a window that runs no frame at the
+    /// end, being hidden, assembles no semantics and retires no scene, so neither is read).
     pub left_behind: bool,
 }
 

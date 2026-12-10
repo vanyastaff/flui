@@ -625,7 +625,7 @@ fn wayland_recordings_decode_to_their_host_input() {
     // The compositor the test scripts (`wayland_scripted`): two touch
     // points with a frame per report, a third the compositor takes back, and
     // a touchpad pinch about the cursor, its scale and its turn each a
-    // reading of the gesture's own contact.
+    // reading of the gesture's own contact and one update for each report.
     assert_replays(
         include_str!("wayland_scripted_touch_and_pinch.jsonl"),
         &[
@@ -641,7 +641,6 @@ fn wayland_recordings_decode_to_their_host_input() {
             "enter p1* mouse d1 t=19300197 (40, 30)",
             "device+ d3 trackpad t=19305074",
             "panzoom p5* trackpad d3 start t=19305074 (40, 30)",
-            "panzoom p5* trackpad d3 update scale=1.500 rotation=0.000 t=19305769 (44, 28)",
             "panzoom p5* trackpad d3 update scale=1.500 rotation=0.175 t=19305769 (44, 28)",
             "panzoom p5* trackpad d3 update scale=2.000 rotation=0.175 t=19306491 (44, 28)",
             "panzoom p5* trackpad d3 end t=19306991 (44, 28)",

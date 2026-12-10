@@ -61,10 +61,12 @@ fn teardrop(color: Color, corner: SquareCorner) -> Container {
 }
 
 /// Whether the drop for `info` stands left of its end, pointing up-right:
-/// Flutter's left handle, the start of left-to-right text and the end of
-/// right-to-left text. `None` for a caret.
+/// Flutter's left handle, the start in a left-to-right run and the end in a
+/// right-to-left one. The run is the end's own, as Flutter's
+/// `TextSelectionPoint.direction` is, so the drops of a word read against
+/// its line stand outside it. `None` for a caret.
 fn stands_left(info: &HandleInfo) -> Option<bool> {
-    match (info.side, info.text_direction) {
+    match (info.side, info.direction) {
         (HandleSide::Collapsed, _) => None,
         (HandleSide::Start, TextDirection::Ltr) | (HandleSide::End, TextDirection::Rtl) => {
             Some(true)

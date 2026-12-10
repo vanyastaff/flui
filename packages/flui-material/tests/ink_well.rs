@@ -644,29 +644,23 @@ struct ToggledWell {
 }
 
 struct ToggledWellState {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
-    generation: flui_testing::widgets::SharedSignal<u32>,
-    first: flui_testing::widgets::SharedSignal<bool>,
+    enabled: Signal<bool>,
+    generation: Signal<u32>,
+    first: Signal<bool>,
 }
 
 impl StatefulView for ToggledWell {
     type State = ToggledWellState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ToggledWellState {
-            enabled: self.enabled.clone(),
-            generation: self.generation.clone(),
-            first: self.first.clone(),
+            enabled: self.enabled.bind(ctx),
+            generation: self.generation.bind(ctx),
+            first: self.first.bind(ctx),
         }
     }
 }
 
 impl ViewState<ToggledWell> for ToggledWellState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.enabled.bind(ctx);
-        self.generation.bind(ctx);
-        self.first.bind(ctx);
-    }
-
     fn build(&self, view: &ToggledWell, ctx: &dyn BuildContext) -> impl IntoView {
         let generation = self.generation.get(ctx);
         let [first, second] = &view.states;
@@ -876,26 +870,21 @@ struct RebuiltWell {
 }
 
 struct RebuiltWellState {
-    generation: flui_testing::widgets::SharedSignal<u32>,
-    shown: flui_testing::widgets::SharedSignal<bool>,
+    generation: Signal<u32>,
+    shown: Signal<bool>,
 }
 
 impl StatefulView for RebuiltWell {
     type State = RebuiltWellState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         RebuiltWellState {
-            generation: self.generation.clone(),
-            shown: self.shown.clone(),
+            generation: self.generation.bind(ctx),
+            shown: self.shown.bind(ctx),
         }
     }
 }
 
 impl ViewState<RebuiltWell> for RebuiltWellState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.generation.bind(ctx);
-        self.shown.bind(ctx);
-    }
-
     fn build(&self, view: &RebuiltWell, ctx: &dyn BuildContext) -> impl IntoView {
         let generation = self.generation.get(ctx);
         if !self.shown.get(ctx) {
@@ -925,23 +914,19 @@ struct SwitchedControl {
 }
 
 struct SwitchedControlState {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: Signal<bool>,
 }
 
 impl StatefulView for SwitchedControl {
     type State = SwitchedControlState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         SwitchedControlState {
-            enabled: self.enabled.clone(),
+            enabled: self.enabled.bind(ctx),
         }
     }
 }
 
 impl ViewState<SwitchedControl> for SwitchedControlState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.enabled.bind(ctx);
-    }
-
     fn build(&self, view: &SwitchedControl, ctx: &dyn BuildContext) -> impl IntoView {
         (view.build)(self.enabled.get(ctx))
     }
@@ -1366,23 +1351,19 @@ struct PressesProbe {
 }
 
 struct PressesProbeState {
-    presses: flui_testing::widgets::SharedSignal<Presses>,
+    presses: Signal<Presses>,
 }
 
 impl StatefulView for PressesProbe {
     type State = PressesProbeState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         PressesProbeState {
-            presses: self.presses.clone(),
+            presses: self.presses.bind(ctx),
         }
     }
 }
 
 impl ViewState<PressesProbe> for PressesProbeState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.presses.bind(ctx);
-    }
-
     fn build(&self, view: &PressesProbe, ctx: &dyn BuildContext) -> impl IntoView {
         let presses = self.presses.get(ctx);
         let mut well = InkWell::new().child(labelled(60.0, 40.0));

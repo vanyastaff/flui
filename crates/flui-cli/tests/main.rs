@@ -44,6 +44,8 @@ mod cli_platform;
 mod cli_record;
 #[path = "cli_run.rs"]
 mod cli_run;
+#[path = "cli_skills.rs"]
+mod cli_skills;
 #[path = "cli_test.rs"]
 mod cli_test;
 mod platform_floor;

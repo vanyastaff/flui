@@ -685,22 +685,19 @@ struct Swatch {
 }
 
 struct SwatchState {
-    dark: flui_testing::widgets::SharedSignal<bool>,
+    dark: flui_view::Signal<bool>,
 }
 
 impl StatefulView for Swatch {
     type State = SwatchState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         SwatchState {
-            dark: self.dark.clone(),
+            dark: self.dark.bind(ctx),
         }
     }
 }
 
 impl ViewState<Swatch> for SwatchState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.dark.bind(ctx);
-    }
     fn build(&self, _view: &Swatch, ctx: &dyn BuildContext) -> impl IntoView {
         let shade = if self.dark.get(ctx) { 0 } else { 255 };
         SizedBox::new(40.0, 40.0).child(ColoredBox::new(Color::rgb(shade, shade, shade)))

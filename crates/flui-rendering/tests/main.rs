@@ -16,6 +16,8 @@ mod contract_matrices;
 mod animation_pipeline;
 #[path = "attach_detach_lifecycle.rs"]
 mod attach_detach_lifecycle;
+#[path = "baseline_reads.rs"]
+mod baseline_reads;
 #[path = "box_predictions.rs"]
 mod box_predictions;
 #[path = "cross_protocol_layout.rs"]

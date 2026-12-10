@@ -185,6 +185,11 @@ pub struct GestureReading {
     pub phase: GesturePhase,
     /// The change it makes.
     pub delta: GestureDelta,
+    /// The platform reported this reading and the next one of its gesture as
+    /// one change (a Wayland, X11 or WebKit pinch update's scale and its
+    /// rotation): the window hears both in the next reading's update, never
+    /// a transform with one of them applied.
+    pub with_next: bool,
 }
 
 /// One reading of a touchpad swipe: its finger count, its phase, and the

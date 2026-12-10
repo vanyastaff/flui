@@ -836,6 +836,7 @@ impl RetainedCapture {
 
     /// The capture's glyph atlas misses and evictions since its painter was
     /// made.
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn glyph_churn(&self) -> crate::resources::glyph_atlas::GlyphChurn {
         self.painter.glyph_churn()
     }

@@ -681,24 +681,20 @@ struct Absorbing {
 }
 
 struct AbsorbingState {
-    absorb: SharedSignal<bool>,
+    absorb: Signal<bool>,
 }
 
 impl StatefulView for Absorbing {
     type State = AbsorbingState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         AbsorbingState {
-            absorb: self.absorb.clone(),
+            absorb: self.absorb.bind(ctx),
         }
     }
 }
 
 impl ViewState<Absorbing> for AbsorbingState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.absorb.bind(ctx);
-    }
-
     fn build(&self, view: &Absorbing, ctx: &dyn BuildContext) -> impl IntoView {
         recording(&view.log, view.child.clone()).absorb(self.absorb.get(ctx))
     }
@@ -780,27 +776,23 @@ struct Resized {
 }
 
 struct ResizedState {
-    extent: SharedSignal<f64>,
+    extent: Signal<f64>,
 }
 
 impl StatefulView for Resized {
     type State = ResizedState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ResizedState {
-            extent: self.extent.clone(),
+            extent: self.extent.bind(ctx),
         }
     }
 }
 
 impl ViewState<Resized> for ResizedState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.extent.bind(ctx);
-    }
-
     fn build(&self, view: &Resized, ctx: &dyn BuildContext) -> impl IntoView {
         let log = Rc::clone(&view.log);
-        ScrollListener::new(column(&view.scroll, view.extent.get(ctx))).on_scroll(
+        ScrollListener::new(column(&view.scroll, self.extent.get(ctx))).on_scroll(
             move |_ctx, notification| {
                 log.borrow_mut().push(notification);
                 assert!(
@@ -1193,24 +1185,20 @@ struct Leaving {
 }
 
 struct LeavingState {
-    shown: SharedSignal<bool>,
+    shown: Signal<bool>,
 }
 
 impl StatefulView for Leaving {
     type State = LeavingState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         LeavingState {
-            shown: self.shown.clone(),
+            shown: self.shown.bind(ctx),
         }
     }
 }
 
 impl ViewState<Leaving> for LeavingState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.shown.bind(ctx);
-    }
-
     fn build(&self, view: &Leaving, ctx: &dyn BuildContext) -> impl IntoView {
         let panicking = |log: &Heard, child: BoxedView| {
             let log = Rc::clone(log);
@@ -1473,20 +1461,17 @@ fn a_panic_on_an_end_heard_through_the_activity_does_not_stop_a_disposal() {
         log: Heard,
     }
     struct PairState {
-        both: SharedSignal<bool>,
+        both: Signal<bool>,
     }
     impl StatefulView for Pair {
         type State = PairState;
-        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
             PairState {
-                both: self.both.clone(),
+                both: self.both.bind(ctx),
             }
         }
     }
     impl ViewState<Pair> for PairState {
-        fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-            self.both.bind(ctx);
-        }
         fn build(&self, view: &Pair, ctx: &dyn BuildContext) -> impl IntoView {
             let half = |child: BoxedView| SizedBox::new(SIDE, 150.0).child(child).boxed();
             let first = if self.both.get(ctx) {

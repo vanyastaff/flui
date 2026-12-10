@@ -113,6 +113,11 @@ impl ViewState<EditableText> for EditableTextState {
             }
         }));
 
+        // 4b. Rebuild when the node's eligibility changes with no focus edge:
+        //     an ancestor that bars or reopens focus (a route a popup covers)
+        //     changes what the field's semantics publish.
+        self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
+
         // 5. Attach/detach the IME client on this field's own focus
         //    transitions, through the handle acquired in 1b.
         //    `post_frame_handle()` is acquired here for the same
@@ -446,6 +451,7 @@ impl ViewState<EditableText> for EditableTextState {
                 self.rect_provider_registration.take();
                 self.action_chain_registration.take();
                 self.focus_node = replacement;
+                self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
                 self.key_handler_registration = Some(replacement_key_handler_registration);
                 self.rect_provider_registration = replacement_rect_provider_registration;
                 self.action_chain_registration = replacement_action_chain_registration;
@@ -692,6 +698,7 @@ impl ViewState<EditableText> for EditableTextState {
         // Withdraw the focus-change listener registered in init_state: the
         // owned subscription detaches on its drop.
         drop(self.focus_listening.take());
+        drop(self.eligibility_listening.take());
         // Withdraw the IME focus-change listener registered in init_state.
         drop(self.ime_focus_listening.take());
         self.ime_focus_transition = None;

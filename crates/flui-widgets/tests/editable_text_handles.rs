@@ -1413,7 +1413,7 @@ pub(crate) fn a_fields_handles_take_the_fields_direction_not_the_overlays() {
             .borrow()
             .last()
             .expect("a tap on the field shows its caret handle")
-            .text_direction
+            .direction
     };
     let mut t = Tester::mount_in(app(TextDirection::Rtl), window());
     let line = t
@@ -1465,6 +1465,189 @@ pub(crate) fn a_fields_handles_take_the_fields_direction_not_the_overlays() {
         magnifier.text_direction,
         TextDirection::Rtl,
         "the magnifier"
+    );
+    t.finish();
+}
+
+/// A selection's handles in a field are built for the direction of the run
+/// each end sits in, read from the field's layout, not for the field's own:
+/// a word read against the field's line gives both its ends its direction.
+///
+/// Red-check: build a selection's handles for the field's direction (the
+/// right-to-left word in a left-to-right field gives left-to-right handles).
+pub(crate) fn a_selections_handles_take_the_direction_of_the_run_at_each_end() {
+    use flui_foundation::TextDirection::{self, Ltr, Rtl};
+    use flui_painting::typography::TextPosition;
+    use flui_widgets::Directionality;
+
+    /// The caret in the middle of the field's second word, in the field's
+    /// own coordinates.
+    fn inside_the_middle_word(editable: &RenderEditable) -> Option<Rect<f64>> {
+        let text = editable.plain_text();
+        let start = text.find(' ')? + 1;
+        let end = start + text[start..].find(' ')?;
+        let middle = text.floor_char_boundary(usize::midpoint(start, end));
+        editable.caret_rect_at(TextPosition::downstream(middle))
+    }
+
+    // The field's direction, its text and the direction its middle word
+    // reads in.
+    for (direction, text, word) in [
+        (Ltr, "alpha שלום alpha", Rtl),
+        (Rtl, "שלום alpha שלום", Ltr),
+    ] {
+        let marked = Marked::default();
+        let field = EditableText::new(
+            TextEditingController::with_text(text),
+            FocusNode::with_debug_label("field"),
+        )
+        .text_style(style())
+        .handles(marked.clone())
+        .no_menu();
+        let field = Semantics::new().label("Field").child(field);
+        let page = Column::new((SizedBox::new(400.0, 40.0).child(field),));
+        let app = WidgetsApp::new(Directionality::new(direction, page));
+        let mut t = Tester::mount_in(app, window());
+        let fields = t
+            .frame()
+            .read_all::<RenderEditable, _>(inside_the_middle_word);
+        let [(geometry, Some(caret))] = fields.as_slice() else {
+            panic!("{text:?}: one field lays out its middle word, saw {fields:?}");
+        };
+        let (x, y) = geometry
+            .to_window
+            .expect("the field is placed")
+            .transform_point(caret.center().x, caret.center().y);
+        t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(LogicalPoint::new(x, y))
+                        .down()
+                        .hold(Duration::from_millis(800))
+                        .up(),
+                )
+                .build(),
+        );
+        for _ in 0..4 {
+            t.pump_for(Duration::from_millis(16));
+        }
+        let built = marked.0.borrow().clone();
+        let last: Vec<(HandleSide, TextDirection)> = built
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(|info| (info.side, info.direction))
+            .collect();
+        assert_eq!(
+            last,
+            [(HandleSide::Start, word), (HandleSide::End, word)],
+            "{text:?} in a {direction:?} field"
+        );
+        t.finish();
+    }
+}
+
+/// A handle dragged from a word of one direction into a word of the other
+/// is built for its new run once the drag ends, while the other end keeps
+/// its own: the build a drag's move asks for can run before the field takes
+/// that move, and the line keeps its height, so only the end's new run has
+/// the handles built again after the frame.
+///
+/// Red-check: rebuild shown handles after a relayout only for a new line
+/// height or a toolbar (the end's handle keeps left-to-right).
+pub(crate) fn a_dragged_handle_takes_the_direction_of_the_run_it_moves_into() {
+    use flui_foundation::TextDirection::{Ltr, Rtl};
+    use flui_painting::typography::TextPosition;
+
+    /// The caret after "alpha", where the end of the word selected under
+    /// it sits, in the field's own coordinates.
+    fn after_the_first_word(editable: &RenderEditable) -> Option<Rect<f64>> {
+        editable.caret_rect_at(TextPosition::upstream("alpha".len()))
+    }
+
+    /// The caret in the middle of the Hebrew word.
+    fn inside_the_second_word(editable: &RenderEditable) -> Option<Rect<f64>> {
+        editable.caret_rect_at(TextPosition::downstream("alpha של".len()))
+    }
+
+    /// Where `caret` of the one field is, in the window: its centre, and
+    /// the middle of a handle hanging from its bottom.
+    fn located(t: &mut Tester, caret: fn(&RenderEditable) -> Option<Rect<f64>>) -> (f64, f64) {
+        let fields = t.frame().read_all::<RenderEditable, _>(caret);
+        let [(geometry, Some(caret))] = fields.as_slice() else {
+            panic!("one field lays out the caret, saw {fields:?}");
+        };
+        let to_window = geometry.to_window.expect("the field is placed");
+        let (x, _) = to_window.transform_point(caret.center().x, caret.center().y);
+        let (_, bottom) = to_window.transform_point(caret.left(), caret.bottom());
+        (x, bottom + Scene::HANDLE / 2.0)
+    }
+
+    let marked = Marked::default();
+    let field = EditableText::new(
+        TextEditingController::with_text("alpha שלום"),
+        FocusNode::with_debug_label("field"),
+    )
+    .text_style(style())
+    .handles(marked.clone())
+    .no_menu();
+    let field = Semantics::new().label("Field").child(field);
+    let mut t = Tester::mount_in(
+        WidgetsApp::new(Column::new((SizedBox::new(400.0, 40.0).child(field),))),
+        window(),
+    );
+    let settle = |t: &mut Tester| {
+        for _ in 0..4 {
+            t.pump_for(Duration::from_millis(16));
+        }
+    };
+    let (end_x, handle_y) = located(&mut t, after_the_first_word);
+    let word = LogicalPoint::new(end_x - 10.0, handle_y - Scene::HANDLE);
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(word)
+                    .down()
+                    .hold(Duration::from_millis(800))
+                    .up(),
+            )
+            .build(),
+    );
+    settle(&mut t);
+    let last = |marked: &Marked| -> Vec<(HandleSide, flui_foundation::TextDirection)> {
+        let built = marked.0.borrow();
+        built[built.len() - 2..]
+            .iter()
+            .map(|info| (info.side, info.direction))
+            .collect()
+    };
+    assert_eq!(
+        last(&marked),
+        [(HandleSide::Start, Ltr), (HandleSide::End, Ltr)],
+        "a Latin word's ends"
+    );
+
+    let (into_x, _) = located(&mut t, inside_the_second_word);
+    let from = LogicalPoint::new(end_x, handle_y);
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(from)
+                    .down()
+                    .move_to(
+                        LogicalPoint::new(into_x, handle_y),
+                        Duration::from_millis(192),
+                    )
+                    .up(),
+            )
+            .build(),
+    );
+    settle(&mut t);
+    assert_eq!(
+        last(&marked),
+        [(HandleSide::Start, Ltr), (HandleSide::End, Rtl)],
+        "the end dragged into the Hebrew word"
     );
     t.finish();
 }
