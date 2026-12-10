@@ -165,8 +165,8 @@ impl GpuReplay {
                 f64::from(op.origin_and_x[2]),
                 f64::from(op.axis_y[1]),
             );
-            return self.composite_group_texture_mapped(
-                resolved_1x,
+            let composited = self.composite_group_texture_mapped(
+                resolved_1x.view(),
                 crate::replay::GroupCompositeSpec {
                     bounds,
                     uv: [0.0, 0.0, 1.0, 1.0],
@@ -189,6 +189,8 @@ impl GpuReplay {
                 },
                 target,
             );
+            resources.layer_texture_pool_mut().release(resolved_1x);
+            return composited;
         }
 
         let unclipped = crate::record::clip_chain::ClipChain::default();
@@ -284,8 +286,13 @@ impl GpuReplay {
             filters: LayerFilterChain::default(),
             composite_clip: None,
         };
+        let surface =
+            ctx.resources
+                .layer_texture_pool_mut()
+                .acquire(dim.0, dim.1, ctx.surface_format);
         let out = self.render_layer_to_offscreen(
             &mut layer,
+            RenderTarget::sampleable(surface.view(), surface.texture()),
             dim,
             ctx.surface_format,
             ctx.device,
@@ -300,7 +307,13 @@ impl GpuReplay {
         if let Some(pool) = segment_pool {
             pool.park_segment(layer.final_segment.into_boxed());
         }
-        out
+        match out {
+            Ok(()) => Ok(surface),
+            Err(error) => {
+                ctx.resources.layer_texture_pool_mut().release(surface);
+                Err(error)
+            }
+        }
     }
 }
 

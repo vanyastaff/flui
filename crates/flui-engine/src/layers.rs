@@ -6,6 +6,7 @@
 mod command_renderer;
 pub(crate) mod compositor;
 pub(crate) mod dispatcher;
+mod image_filter;
 pub(crate) mod offscreen;
 mod render;
 pub(crate) mod routing;

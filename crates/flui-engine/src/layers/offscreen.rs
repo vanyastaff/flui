@@ -2,14 +2,14 @@
 //!
 //! This module provides three `GpuReplay` methods:
 //!
-//! - `GpuReplay::render_segment_to_offscreen` — renders a single
-//!   `DrawSegment` into a fresh pooled texture.  Used by the
+//! - `GpuReplay::render_segment_to_offscreen` renders a single
+//!   `DrawSegment` into the destination its caller bound.  Used by the
 //!   `DrawItem::AdvancedShape` arm in `submit` to build the foreground for
 //!   `flush_advanced_layer`.
 //!
-//! - `GpuReplay::render_layer_to_offscreen` — renders all items in a
-//!   `PendingOpacityLayer` (including its `final_segment`) into a pooled
-//!   texture.  Called by `GpuReplay::flush_opacity_layer`.  It flushes the
+//! - `GpuReplay::render_layer_to_offscreen` renders all items in a
+//!   `PendingOpacityLayer` (including its `final_segment`) into the texture
+//!   its caller bound.  Called by `GpuReplay::flush_opacity_layer`.  It flushes the
 //!   layer's full draw-item list (not a single segment), so it keeps its own
 //!   `LoadOp::Clear(TRANSPARENT)` pass rather than delegating to
 //!   `render_segment_to_offscreen`; both paths use the identical
@@ -36,15 +36,14 @@ use crate::error::Result;
 
 use crate::{
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
-    filters::blur::apply_blur,
     filters::color_matrix::apply_color_matrix,
     filters::gamma::apply_gamma,
     filters::mode::apply_mode,
-    filters::morphology::apply_morphology,
     frame::RenderTarget,
+    graph::PassTarget,
     pipelines::set::PipelineSet,
     record::command_ir::{
-        DrawItem, DrawSegment, ImageFilterPass, LayerFilter, LayerFilterChain, PendingOpacityLayer,
+        DrawItem, DrawSegment, LayerFilter, LayerFilterChain, PendingOpacityLayer,
     },
     replay::GpuReplay,
     resources::GpuResources,
@@ -56,74 +55,6 @@ use crate::{
     reason = "the replay methods take device, queue, pipelines, resources and encoder as independent borrows of the frame's GPU state that the caller holds as separate locals"
 )]
 impl GpuReplay {
-    /// Replay in a bounded root-space working domain. Each target binding is
-    /// immutable, so nested effects can change the attachment without changing
-    /// bindings already captured by encoded work. Restore CPU state on refusal.
-    pub(crate) fn render_filter_input(
-        &mut self,
-        op: &mut crate::record::command_ir::FilterOp,
-        _viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<PooledTexture> {
-        resources.admit_foreground_filter(
-            op.fb_dim,
-            surface_format,
-            &op.passes,
-            &op.pass_frames,
-        )?;
-        let previous_depth = self.filter_attachment_depth;
-        self.filter_attachment_depth += 1;
-        let previous_origin = std::mem::replace(&mut self.attachment_origin, op.fb_origin);
-        let previous_size = std::mem::replace(&mut self.uniform_size, op.fb_dim);
-        let previous_binding = self.viewport_bind_group.clone();
-        let result = if op.items.is_empty() {
-            self.render_segment_to_offscreen(
-                &op.input,
-                op.fb_dim,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
-            )
-        } else {
-            let mut layer = PendingOpacityLayer {
-                items: std::mem::take(&mut op.items),
-                final_segment: {
-                    let replacement = op.input.empty_successor();
-                    std::mem::replace(&mut op.input, replacement.seal())
-                },
-                opacity: 1.0,
-                tint_rgb: [1.0; 3],
-                bounds: op.input_support,
-                blend: flui_painting::paint::BlendMode::SrcOver,
-                filters: LayerFilterChain::default(),
-                composite_clip: None,
-            };
-            self.render_layer_to_offscreen(
-                &mut layer,
-                op.fb_dim,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
-            )
-        };
-        self.filter_attachment_depth = previous_depth;
-        self.attachment_origin = previous_origin;
-        self.uniform_size = previous_size;
-        self.viewport_bind_group = previous_binding;
-        result
-    }
-
     /// Computes the integer-aligned intersection of `bounds` with the current
     /// attachment `[origin .. origin + viewport_size]`. Returns `None` when
     /// the intersection is empty.
@@ -185,8 +116,13 @@ impl GpuReplay {
         let previous_origin = std::mem::replace(&mut self.attachment_origin, tight_origin);
         let previous_size = std::mem::replace(&mut self.uniform_size, tight_dim);
         let previous_binding = self.viewport_bind_group.clone();
+        let foreground =
+            resources
+                .layer_texture_pool_mut()
+                .acquire(tight_dim.0, tight_dim.1, surface_format);
         let fg_result = self.render_segment_to_offscreen(
             &op.segment,
+            RenderTarget::sampleable(foreground.view(), foreground.texture()),
             tight_dim,
             surface_format,
             device,
@@ -198,7 +134,6 @@ impl GpuReplay {
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
         self.viewport_bind_group = previous_binding;
-        let foreground = fg_result?;
 
         let att_rect = flui_foundation::geometry::Rect::from_xywh(
             self.attachment_origin.x as f64,
@@ -208,7 +143,7 @@ impl GpuReplay {
         );
         let draw_bounds = op.device_bounds.intersect(&att_rect).unwrap_or(att_rect);
         let blend_op = AdvancedBlendOp {
-            foreground,
+            foreground: foreground.view(),
             foreground_sampling: wgpu::FilterMode::Nearest,
             mode: op.mode,
             device_bounds: draw_bounds,
@@ -224,51 +159,47 @@ impl GpuReplay {
             ],
             clip: None,
         };
-        if let Err(err) = self
-            .prepare_viewport_binding(device, pipelines, resources)
-            .and_then(|()| self.admit_filter_composite(viewport_size, surface_format, resources))
-        {
-            resources
-                .layer_texture_pool_mut()
-                .release(blend_op.foreground);
-            return Err(err);
+        let prepared = fg_result.and_then(|()| {
+            self.prepare_viewport_binding(device, pipelines, resources)
+                .and_then(|()| {
+                    self.admit_filter_composite(viewport_size, surface_format, resources)
+                })
+        });
+        if prepared.is_ok() {
+            flush_advanced_layer(
+                blend_op,
+                backdrop_texture,
+                target_view,
+                surface_format,
+                viewport_size,
+                &pipelines.advanced_blend,
+                resources,
+                device,
+                encoder,
+                Some(&self.viewport_bind_group),
+                self.attachment_origin,
+            );
         }
-        flush_advanced_layer(
-            blend_op,
-            backdrop_texture,
-            target_view,
-            surface_format,
-            viewport_size,
-            &pipelines.advanced_blend,
-            resources,
-            device,
-            encoder,
-            Some(&self.viewport_bind_group),
-            self.attachment_origin,
-        );
-        Ok(())
+        resources.layer_texture_pool_mut().release(foreground);
+        prepared
     }
 
-    /// Render a single [`DrawSegment`] into a fresh pooled offscreen texture.
+    /// Render a single [`DrawSegment`] into `destination`, an attachment of
+    /// `viewport_size` its caller bound.
     ///
     /// This is the primitive building block used by both:
-    /// - [`Self::render_layer_to_offscreen`] (clear pass for the layer texture),
+    /// - `render_filter_input` in `layers/image_filter.rs` (an image filter's input),
     /// - [`GpuReplay::submit`] for [`DrawItem::AdvancedShape`] (foreground texture).
     ///
     /// ## R3 — `LoadOp` correctness
     ///
-    /// The offscreen texture is cleared to `TRANSPARENT` before `flush_segment`
-    /// writes into it.  Only actually-drawn pixels carry non-zero alpha, which
-    /// is required for correct premultiplied compositing in
-    /// `flush_advanced_layer`.
-    ///
-    /// ## Caller contract
-    ///
-    /// The caller composites or otherwise uses the returned [`PooledTexture`],
-    /// then hands it back with `TexturePool::release`: a dropped one is freed.
+    /// The destination is cleared to `TRANSPARENT` in the segment's first
+    /// pass. Only actually-drawn pixels carry non-zero alpha, which is
+    /// required for correct premultiplied compositing.
     pub(crate) fn render_segment_to_offscreen(
         &mut self,
         segment: &DrawSegment,
+        destination: RenderTarget<'_>,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -276,22 +207,11 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<PooledTexture> {
-        let (vp_w, vp_h) = viewport_size;
+    ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
             resources.admit_foreground_target(viewport_size, surface_format, 1)?;
         }
-
-        // Acquire a full-viewport pooled texture for the foreground.
-        let offscreen = resources
-            .layer_texture_pool_mut()
-            .acquire(vp_w, vp_h, surface_format);
-        let offscreen_view = offscreen.view();
-
-        // Render the segment into the offscreen texture, owning the initial
-        // transparent clear in its first pass (R3) rather than opening a
-        // separate empty clear-only render pass.
-        if let Err(err) = self.flush_segment(
+        self.flush_segment(
             segment,
             viewport_size,
             device,
@@ -299,14 +219,9 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
-            RenderTarget::sampleable(offscreen_view, offscreen.texture()),
+            destination,
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        ) {
-            resources.layer_texture_pool_mut().release(offscreen);
-            return Err(err);
-        }
-
-        Ok(offscreen)
+        )
     }
 
     /// Compose the supersample tile mapping into analytic clips. Foreground
@@ -392,18 +307,14 @@ impl GpuReplay {
 
     /// Render a pending opacity layer's content to a pooled offscreen texture.
     ///
-    /// Acquires an offscreen texture from the pool, clears it to transparent,
-    /// then flushes all items in `layer` (including the `final_segment`) to that
-    /// texture.  Returns the acquired [`PooledTexture`]; the caller is responsible
-    /// for compositing it onto the parent target and dropping it (which returns it
-    /// to the pool).
+    /// Clears `offscreen_target`, an attachment of `viewport_size` its caller
+    /// bound, to transparent, then flushes all items in `layer` (including the
+    /// `final_segment`) to it.
     ///
-    /// ## Caller contract
-    ///
-    /// The caller (`flush_opacity_layer`) must composite the returned texture onto
-    /// the parent surface, then hand it back with `TexturePool::release`: a
-    /// dropped texture is freed rather than pooled, and one never composited
-    /// leaves a blank opacity layer.
+    /// The target is sampleable, so a nested advanced-blend layer or
+    /// `AdvancedShape` can dst-read it as its backdrop: the pool and the frame
+    /// graph make every texture with `TEXTURE_BINDING | COPY_SRC |
+    /// RENDER_ATTACHMENT`.
     ///
     /// ## R3 — `LoadOp` correctness
     ///
@@ -417,6 +328,7 @@ impl GpuReplay {
     pub(crate) fn render_layer_to_offscreen(
         &mut self,
         layer: &mut PendingOpacityLayer,
+        offscreen_target: RenderTarget<'_>,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -424,17 +336,10 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<PooledTexture> {
-        let (vp_w, vp_h) = viewport_size;
+    ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
             resources.admit_foreground_target(viewport_size, surface_format, 1)?;
         }
-
-        // Acquire a pooled offscreen texture for the layer's content.
-        let offscreen = resources
-            .layer_texture_pool_mut()
-            .acquire(vp_w, vp_h, surface_format);
-        let offscreen_view = offscreen.view();
 
         // R3: Clear the offscreen target to fully transparent BEFORE drawing
         // any layer content. When the first item is a `DrawItem::Segment`, it
@@ -446,7 +351,7 @@ impl GpuReplay {
             let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opacity Layer Clear Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: offscreen_view,
+                    view: offscreen_target.view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
@@ -465,12 +370,6 @@ impl GpuReplay {
         // Flush all inner draw items to the offscreen texture.
         // R1: arm order is preserved (Segment / Backdrop / OpacityLayer
         //     / AdvancedShape).
-        //
-        // Use `sampleable` so a nested advanced-blend OpacityLayer or
-        // AdvancedShape can dst-read this offscreen as its backdrop.
-        // The pool allocates offscreen textures with TEXTURE_BINDING | COPY_SRC |
-        // RENDER_ATTACHMENT so `sampleable` is always valid here.
-        let offscreen_target = RenderTarget::sampleable(offscreen_view, offscreen.texture());
         // This offscreen is its own attachment: groups capture it afresh.
         let mut snapshots = crate::painter::BackdropSnapshots::default();
         let loop_res = (|| -> Result<()> {
@@ -582,11 +481,7 @@ impl GpuReplay {
                             resources,
                             encoder,
                         };
-                        self.replay_shader_fill(
-                            &op,
-                            &mut ctx,
-                            RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
-                        )?;
+                        self.replay_shader_fill(&op, &mut ctx, offscreen_target)?;
                     }
                     DrawItem::Spatial(mut op) => {
                         let mut ctx = crate::replay::ReplayContext {
@@ -598,77 +493,19 @@ impl GpuReplay {
                             resources,
                             encoder,
                         };
-                        self.replay_spatial(
-                            &mut op,
-                            None,
-                            &mut ctx,
-                            RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
-                        )?;
+                        self.replay_spatial(&mut op, None, &mut ctx, offscreen_target)?;
                     }
-                    DrawItem::Filter(mut op) => {
-                        let content_tex = self.render_filter_input(
-                            &mut op,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        )?;
-                        let filtered_tex = apply_image_filter_passes(
-                            &op.passes,
-                            &op.pass_frames,
-                            content_tex,
-                            op.input_support,
-                            op.fb_origin,
-                            op.fb_dim,
-                            surface_format,
-                            pipelines,
-                            resources,
-                            device,
-                            queue,
-                            encoder,
-                        )?;
-                        let out_fb = op.output_fb();
-                        let dst_rect = op.output_support;
-                        let uv = [
-                            ((dst_rect.left() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0))
-                                as f32,
-                            ((dst_rect.top() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1))
-                                as f32,
-                            ((dst_rect.right() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0))
-                                as f32,
-                            ((dst_rect.bottom() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1))
-                                as f32,
-                        ];
-                        self.composite_group_texture(
-                            filtered_tex,
-                            dst_rect,
-                            uv,
-                            wgpu::FilterMode::Nearest,
-                            1.0,
-                            [1.0; 3],
-                            flui_painting::paint::BlendMode::SrcOver,
-                            op.composite_clip.as_ref(),
-                            &op.input,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            offscreen_target,
-                            None,
-                        )?;
-                        tracing::trace!(
-                            passes = op.passes.len(),
-                            fb_origin = ?op.fb_origin,
-                            fb_dim = ?op.fb_dim,
-                            "GpuReplay: image-filter composited onto layer offscreen (grown-bounds)"
-                        );
-                    }
+                    DrawItem::Filter(mut op) => self.replay_filter(
+                        &mut op,
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        offscreen_target,
+                    )?,
                     DrawItem::SsaaPath(op) => {
                         self.render_ssaa_path(
                             &op,
@@ -706,12 +543,7 @@ impl GpuReplay {
             Ok(())
         })();
         snapshots.release(resources.layer_texture_pool_mut());
-        if let Err(err) = loop_res {
-            resources.layer_texture_pool_mut().release(offscreen);
-            return Err(err);
-        }
-
-        Ok(offscreen)
+        loop_res
     }
 
     // =========================================================================
@@ -770,8 +602,13 @@ impl GpuReplay {
         let previous_origin = std::mem::replace(&mut self.attachment_origin, tight_origin);
         let previous_size = std::mem::replace(&mut self.uniform_size, tight_dim);
         let previous_binding = self.viewport_bind_group.clone();
+        let layer_tex =
+            resources
+                .layer_texture_pool_mut()
+                .acquire(tight_dim.0, tight_dim.1, surface_format);
         let layer_tex_result = self.render_layer_to_offscreen(
             &mut layer,
+            RenderTarget::sampleable(layer_tex.view(), layer_tex.texture()),
             tight_dim,
             surface_format,
             device,
@@ -783,7 +620,10 @@ impl GpuReplay {
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
         self.viewport_bind_group = previous_binding;
-        let layer_tex = layer_tex_result?;
+        if let Err(err) = layer_tex_result {
+            resources.layer_texture_pool_mut().release(layer_tex);
+            return Err(err);
+        }
 
         if self.filter_attachment_depth != 0 && !layer.filters.is_empty() {
             let filter_res = (|| -> Result<()> {
@@ -848,8 +688,8 @@ impl GpuReplay {
             (local_bounds.right() / f64::from(tight_dim.0)) as f32,
             (local_bounds.bottom() / f64::from(tight_dim.1)) as f32,
         ];
-        self.composite_group_texture(
-            offscreen,
+        let composited = self.composite_group_texture(
+            offscreen.view(),
             composite_bounds,
             uv,
             wgpu::FilterMode::Nearest,
@@ -867,7 +707,9 @@ impl GpuReplay {
             encoder,
             main_target,
             None,
-        )
+        );
+        resources.layer_texture_pool_mut().release(offscreen);
+        composited
     }
 }
 
@@ -912,16 +754,21 @@ fn fold_layer_filter_chain(
         let next = match filter {
             LayerFilter::ColorMatrix(matrix_values) => {
                 tracing::trace!("fold_layer_filter_chain: applying ColorMatrix pass");
+                let next = resources.layer_texture_pool_mut().acquire(
+                    viewport_size.0,
+                    viewport_size.1,
+                    surface_format,
+                );
                 apply_color_matrix(
                     *matrix_values,
-                    &acc,
-                    viewport_size,
-                    surface_format,
+                    acc.view(),
+                    &PassTarget::pooled(&next),
                     &pipelines.color_matrix,
-                    resources,
+                    resources.uniform_pool_mut(),
                     device,
                     encoder,
-                )
+                );
+                next
             }
             LayerFilter::Mode { color, blend_mode } => {
                 tracing::trace!(
@@ -961,195 +808,4 @@ fn fold_layer_filter_chain(
         resources.layer_texture_pool_mut().release(prev);
     }
     acc
-}
-
-// ─── Image-filter pass chain fold (DrawItem::Filter) ─────────────────────────
-
-/// Apply a chain of [`ImageFilterPass`]es to `input_tex`, returning the result.
-///
-/// Folds the chain for [`DrawItem::Filter`] replay. Each arm acquires a fresh
-/// destination texture sized to `fb_dim` (the integer-aligned grown bounds),
-/// renders the pass, and releases the prior `acc` to the pool:
-/// the bounded ping-pong discipline, identical to `fold_layer_filter_chain`.
-///
-/// The match has **no `_ =>` catch-all**: a new `LayerFilter` variant fails to
-/// compile until it has an arm.
-///
-/// ## Parameters shared across all arms
-///
-/// - `input_support` — AABB of the content in physical pixels; used by the
-///   morphology/blur passes to compute the decal UV guard (samples outside
-///   `input_support` return the neutral element rather than the clamped edge texel).
-/// - `fb_origin` — integer-aligned top-left of the offscreen frame in device pixels.
-///   Used by blur/morph to rebase `input_support` into `fb`-local UV coordinates
-///   (`content_rect_uv = (input_support - fb_origin) / fb_dim`).
-/// - `fb_dim` — integer dimensions of the intermediate textures; all pool acquires
-///   use this size, and the `texture_size` uniform in blur/morph shaders is set to
-///   `fb_dim` (the denominator must be integer fb_dim, not float
-///   `grown.width()`).
-/// - `viewport_size`, `surface_format`, `pipelines`, `resources`, `device`,
-///   `encoder` — GPU context forwarded unchanged to every GPU pass arm.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "GPU pass fold threads device/encoder/pipeline/resources to every arm; \
-              a context struct would add indirection without a semantic boundary"
-)]
-pub(crate) fn apply_image_filter_passes(
-    passes: &[ImageFilterPass],
-    pass_frames: &[crate::record::command_ir::FilterFrame],
-    input_tex: PooledTexture,
-    input_support: flui_foundation::geometry::Rect<f64>,
-    fb_origin: AttachmentOrigin,
-    fb_dim: (u32, u32),
-    surface_format: wgpu::TextureFormat,
-    pipelines: &PipelineSet,
-    resources: &mut GpuResources,
-    device: &Arc<wgpu::Device>,
-    queue: &Arc<wgpu::Queue>,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
-) -> Result<PooledTexture> {
-    // Each pass consumes the preceding intermediate support, not the original
-    // source bounds. Stationary epochs keep one `(cur_origin, cur_dim)` frame;
-    // `Resample` passes transition to the post-transform stage frame.
-    let mut cur_origin = fb_origin;
-    let mut cur_dim = fb_dim;
-    let mut support = input_support;
-    // Fold left-to-right; `acc` owns the current intermediate texture.
-    let mut acc = input_tex;
-    for (idx, pass) in passes.iter().enumerate() {
-        let next_fb =
-            pass_frames
-                .get(idx)
-                .copied()
-                .unwrap_or(crate::record::command_ir::FilterFrame {
-                    origin: cur_origin,
-                    dim: cur_dim,
-                });
-        if !matches!(pass, ImageFilterPass::Identity) {
-            let next = match pass {
-                ImageFilterPass::Identity => {
-                    unreachable!("BUG: an Identity pass is skipped by the guard above")
-                }
-
-                ImageFilterPass::Morph { radius, op } => apply_morphology(
-                    *radius,
-                    *op,
-                    &acc,
-                    support,
-                    cur_origin,
-                    cur_dim,
-                    surface_format,
-                    &pipelines.morphology,
-                    resources,
-                    device,
-                    encoder,
-                ),
-
-                ImageFilterPass::Blur {
-                    sigma_x,
-                    sigma_y,
-                    tile_mode,
-                } => apply_blur(
-                    *sigma_x,
-                    *sigma_y,
-                    *tile_mode,
-                    &acc,
-                    support,
-                    cur_origin,
-                    cur_dim,
-                    surface_format,
-                    &pipelines.blur,
-                    resources,
-                    device,
-                    encoder,
-                ),
-
-                ImageFilterPass::Lut(lut) => crate::filters::lut::apply_lut(
-                    lut,
-                    &acc,
-                    cur_dim,
-                    surface_format,
-                    &pipelines.lut,
-                    crate::filters::lut::LutGpuEnv {
-                        resources,
-                        device,
-                        queue,
-                        encoder,
-                    },
-                ),
-
-                ImageFilterPass::ColorMatrix(matrix) => apply_color_matrix(
-                    *matrix,
-                    &acc,
-                    cur_dim,
-                    surface_format,
-                    &pipelines.color_matrix,
-                    resources,
-                    device,
-                    encoder,
-                ),
-
-                ImageFilterPass::Resample { map, filter } => {
-                    let src_origin = glam::DVec2::new(cur_origin.x as f64, cur_origin.y as f64);
-                    let dst_origin =
-                        glam::DVec2::new(next_fb.origin.x as f64, next_fb.origin.y as f64);
-                    let texel_map = glam::DAffine2::from_translation(-src_origin)
-                        * *map
-                        * glam::DAffine2::from_translation(dst_origin);
-                    let reach = filter.reach();
-                    let decal = flui_foundation::geometry::Rect::from_ltrb(
-                        support.left() - src_origin.x - reach,
-                        support.top() - src_origin.y - reach,
-                        support.right() - src_origin.x + reach,
-                        support.bottom() - src_origin.y + reach,
-                    );
-                    crate::filters::resample::apply_resample(
-                        texel_map,
-                        *filter,
-                        &acc,
-                        cur_dim,
-                        decal,
-                        next_fb.dim,
-                        surface_format,
-                        &pipelines.resample,
-                        resources,
-                        device,
-                        encoder,
-                    )
-                }
-            };
-            let prev = std::mem::replace(&mut acc, next);
-            resources.layer_texture_pool_mut().release(prev);
-        }
-        cur_origin = next_fb.origin;
-        cur_dim = next_fb.dim;
-        let frame = flui_foundation::geometry::Rect::from_xywh(
-            cur_origin.x as f64,
-            cur_origin.y as f64,
-            f64::from(cur_dim.0),
-            f64::from(cur_dim.1),
-        );
-        support = if support.is_empty() {
-            flui_foundation::geometry::Rect::ZERO
-        } else {
-            match pass.output_support(support) {
-                Ok(out) => out.intersect(&frame).unwrap_or_default(),
-                Err(err) => {
-                    resources.layer_texture_pool_mut().release(acc);
-                    return Err(err.into());
-                }
-            }
-        };
-        if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
-            || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
-            || matches!(
-                pass,
-                ImageFilterPass::Blur { tile_mode, .. }
-                    if *tile_mode != flui_painting::paint::TileMode::Decal
-            )
-        {
-            support = frame;
-        }
-    }
-    Ok(acc)
 }

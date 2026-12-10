@@ -23,15 +23,6 @@ pub(crate) enum PassKind {
     Filter,
     /// Layer, coverage, or presentation composite pass.
     Composite,
-    /// Texture-to-texture copy or snapshot pass.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "exercised by RenderGraph backdrop-copy schedule compiler contracts"
-        )
-    )]
-    Copy,
 }
 
 /// Descriptor for a transient virtual attachment allocated by the graph.

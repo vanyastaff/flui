@@ -193,8 +193,9 @@ pub(crate) enum ImageFilterSpec {
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
-/// Adding a new variant requires adding a match arm in
-/// `apply_image_filter_passes`, enforced by the compiler (no `_` catch-all).
+/// Adding a new variant requires a match arm in `apply_image_filter_passes`
+/// (`layers/image_filter.rs`) and in `FrameGraphBuilder::filter_chain`
+/// (`graph/frame.rs`), which declares its targets; neither has a `_` arm.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
     /// Passthrough: render the input segment and copy it through unchanged.
@@ -334,6 +335,9 @@ pub(crate) struct FilterOp {
     pub(crate) fb_origin: AttachmentOrigin,
     /// Exact initial input attachment dimensions, bounded and admitted before texture acquisition.
     pub(crate) fb_dim: (u32, u32),
+    /// The frame graph stages the lowering declared for this op (ADR-0429);
+    /// `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }
 
 impl FilterOp {

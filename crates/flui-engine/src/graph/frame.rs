@@ -1,0 +1,576 @@
+//! The frame's one `RenderGraph` (ADR-0429).
+//!
+//! Before replay encodes anything, [`FrameGraph::lower`] walks the recorded
+//! draw order, nested layers, filter inputs and live 3D surfaces included, and
+//! declares the offscreen stages of every `DrawItem::Filter` and
+//! `DrawItem::PathShadow` on one graph: each stage's transients, the passes
+//! that write and read them, and the composite that writes the attachment the
+//! item draws into. One compile then gives every transient its interval in the
+//! frame's pass order and packs them onto pool slots, so the textures of one
+//! item reuse those of an earlier item, and one materialize acquires the slots.
+//!
+//! The lowering writes a [`StageId`] into each op it lowered; replay finds the
+//! op's textures and attachment operations through it and encodes the passes
+//! in declaration order, the order the schedule keeps. The bindings go back to
+//! the pool once the frame's replay returns, on every exit.
+
+use std::ops::Range;
+
+use super::{
+    PassId, PassKind, RenderGraph, TextureHandle, TransientBindings, TransientTextureDesc,
+    compile::CompileError,
+};
+use crate::{
+    pixel_space::AttachmentOrigin,
+    record::command_ir::{DrawItem, FilterOp, ImageFilterPass, PathShadowOp},
+    replay::{GpuReplay, path_shadow::ShadowTile},
+    resources::texture_pool::TexturePool,
+    scene3d::{IsolatedSurface, SpatialPayload},
+};
+
+/// The format of a path shadow's coverage mask and first blur pass.
+pub(crate) const COVERAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// The attachment operations of a transient pass that no graph scheduled: a
+/// first write over a pooled texture that holds an earlier frame's texels.
+pub(crate) const CLEAR_STORE: wgpu::Operations<wgpu::Color> = wgpu::Operations {
+    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+    store: wgpu::StoreOp::Store,
+};
+
+/// The stages an op was lowered to, in the frame graph that lowered it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StageId(u32);
+
+/// One pass of a stage and the texture it writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Step {
+    pass: PassId,
+    texture: TextureHandle,
+}
+
+impl Step {
+    /// The texture this step's pass writes.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn texture(self) -> TextureHandle {
+        self.texture
+    }
+}
+
+/// A texture a pass writes and the operations the schedule gave the write.
+#[derive(Clone, Debug)]
+pub(crate) struct PassTarget {
+    pub(crate) view: wgpu::TextureView,
+    pub(crate) texture: wgpu::Texture,
+    pub(crate) ops: wgpu::Operations<wgpu::Color>,
+}
+
+impl PassTarget {
+    /// A pooled texture written once by a pass outside the frame graph.
+    pub(crate) fn pooled(texture: &crate::resources::texture_pool::PooledTexture) -> Self {
+        Self {
+            view: texture.view().clone(),
+            texture: texture.texture().clone(),
+            ops: CLEAR_STORE,
+        }
+    }
+}
+
+/// The attachment a run of items draws into while it is lowered.
+#[derive(Clone, Copy, Debug)]
+struct LowerContext {
+    origin: AttachmentOrigin,
+    size: (u32, u32),
+    attachment: TextureHandle,
+}
+
+#[derive(Clone, Debug)]
+enum StagePlan {
+    Filter {
+        input: Step,
+        /// One range of `steps` per entry of the op's `passes`.
+        chain: Range<u32>,
+    },
+    PathShadow {
+        /// The attachment origin and size the tile was cut by.
+        attachment: (AttachmentOrigin, (u32, u32)),
+        tile: Option<ShadowTile>,
+        /// Mask, blur across and blur down, when `tile` is `Some`.
+        steps: Range<u32>,
+    },
+}
+
+/// The frame's render graph, its lowering plans and its bound textures.
+///
+/// Every `Vec` keeps its capacity across frames, so lowering, compiling and
+/// materializing a warm frame allocate nothing.
+#[derive(Default, Debug)]
+pub(crate) struct FrameGraph {
+    graph: RenderGraph,
+    bindings: TransientBindings,
+    plans: Vec<StagePlan>,
+    steps: Vec<Step>,
+    chain: Vec<Range<u32>>,
+    /// `PassId` to its index in the compiled schedule; `u32::MAX` when culled.
+    pass_slots: Vec<u32>,
+    format: Option<wgpu::TextureFormat>,
+    max_extent: u32,
+}
+
+impl FrameGraph {
+    /// Lowers `items`, which draw into an attachment of `size` at `origin` in
+    /// `format`, compiles the frame graph and acquires its slots from `pool`.
+    ///
+    /// The bindings held from an earlier frame go back to `pool` first.
+    pub(crate) fn lower(
+        &mut self,
+        items: &mut [DrawItem],
+        origin: AttachmentOrigin,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+        max_extent: u32,
+        pool: &mut TexturePool,
+    ) -> Result<(), CompileError> {
+        let mut builder = self.begin(format, max_extent, pool);
+        let attachment = builder.frame.graph.import_texture("Frame Attachment", true);
+        builder.items(
+            items,
+            LowerContext {
+                origin,
+                size,
+                attachment,
+            },
+        );
+        self.finish(pool)
+    }
+
+    /// Clears the previous frame's graph and plans and returns the builder
+    /// that declares this frame's stages.
+    pub(crate) fn begin(
+        &mut self,
+        format: wgpu::TextureFormat,
+        max_extent: u32,
+        pool: &mut TexturePool,
+    ) -> FrameGraphBuilder<'_> {
+        self.bindings.release(pool);
+        self.graph.reset();
+        self.plans.clear();
+        self.steps.clear();
+        self.chain.clear();
+        self.format = Some(format);
+        self.max_extent = max_extent;
+        FrameGraphBuilder { frame: self }
+    }
+
+    /// Compiles the declared stages and acquires the aliased slots from `pool`.
+    pub(crate) fn finish(&mut self, pool: &mut TexturePool) -> Result<(), CompileError> {
+        self.graph.compile()?;
+        let (textures, schedule) = self.graph.textures_and_schedule();
+        self.pass_slots.clear();
+        self.pass_slots.resize(self.graph.pass_count(), u32::MAX);
+        for (index, pass) in schedule.passes.iter().enumerate() {
+            self.pass_slots[pass.id.0 as usize] = index as u32;
+        }
+        self.bindings.materialize(textures, schedule, pool);
+        Ok(())
+    }
+
+    /// Returns every bound texture to `pool`.
+    pub(crate) fn release(&mut self, pool: &mut TexturePool) {
+        self.bindings.release(pool);
+    }
+
+    /// Holds `texture` as a bound texture of the frame, as a replay that
+    /// unwound before the frame's release leaves it.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn hold(&mut self, texture: crate::resources::texture_pool::PooledTexture) {
+        self.bindings.hold(texture);
+    }
+
+    /// The compiled graph, for tests that read its schedule and aliasing.
+    #[cfg(test)]
+    pub(crate) fn graph(&self) -> &RenderGraph {
+        &self.graph
+    }
+
+    fn plan(&self, stage: Option<StageId>) -> &StagePlan {
+        let stage = stage.expect("BUG: replay meets only ops the frame lowering reached");
+        &self.plans[stage.0 as usize]
+    }
+
+    /// The texture `step` writes and the operations its pass was scheduled
+    /// with.
+    pub(crate) fn target(&self, step: Step) -> PassTarget {
+        let texture = self
+            .bindings
+            .get(step.texture)
+            .expect("BUG: every transient a lowered stage writes is materialized");
+        let slot = self.pass_slots[step.pass.0 as usize];
+        let (_, schedule) = self.graph.textures_and_schedule();
+        let attachment = schedule
+            .passes
+            .get(slot as usize)
+            .and_then(|pass| pass.color_attachments.first())
+            .expect("BUG: a lowered stage's pass reaches an exported attachment");
+        PassTarget {
+            view: texture.view().clone(),
+            texture: texture.texture().clone(),
+            ops: wgpu::Operations {
+                load: attachment.load,
+                store: attachment.store,
+            },
+        }
+    }
+
+    /// The input pass of the filter lowered as `stage` and the steps of each
+    /// of its passes, in the op's order.
+    pub(crate) fn filter(&self, stage: Option<StageId>) -> (Step, FilterSteps<'_>) {
+        let StagePlan::Filter { input, chain } = self.plan(stage) else {
+            panic!("BUG: a filter op's stage is a filter plan");
+        };
+        let ranges = &self.chain[chain.start as usize..chain.end as usize];
+        (
+            *input,
+            FilterSteps {
+                steps: &self.steps,
+                ranges,
+            },
+        )
+    }
+
+    /// The tile of the path shadow lowered as `stage` and its mask, blur
+    /// across and blur down steps; `None` when no pixel of it shows.
+    ///
+    /// Replay passes the attachment it draws into: the lowering cut the tile
+    /// by the one it tracked, and the two are the same attachment.
+    pub(crate) fn path_shadow(
+        &self,
+        stage: Option<StageId>,
+        attachment: (AttachmentOrigin, (u32, u32)),
+    ) -> Option<(ShadowTile, [Step; 3])> {
+        let StagePlan::PathShadow {
+            attachment: lowered,
+            tile,
+            steps,
+        } = self.plan(stage)
+        else {
+            panic!("BUG: a path shadow op's stage is a path shadow plan");
+        };
+        assert_eq!(
+            *lowered, attachment,
+            "BUG: the frame lowering tracks the attachment replay draws a path shadow into"
+        );
+        let tile = (*tile)?;
+        let steps = &self.steps[steps.start as usize..steps.end as usize];
+        Some((tile, [steps[0], steps[1], steps[2]]))
+    }
+}
+
+/// The steps of a lowered filter's passes, one slice per pass.
+pub(crate) struct FilterSteps<'a> {
+    steps: &'a [Step],
+    ranges: &'a [Range<u32>],
+}
+
+impl FilterSteps<'_> {
+    /// The steps of the op's pass at `index`: none for an identity pass.
+    pub(crate) fn pass(&self, index: usize) -> &[Step] {
+        let range = &self.ranges[index];
+        &self.steps[range.start as usize..range.end as usize]
+    }
+}
+
+/// Declares one frame's stages on its [`FrameGraph`]: the lowering pass.
+pub(crate) struct FrameGraphBuilder<'a> {
+    frame: &'a mut FrameGraph,
+}
+
+impl FrameGraphBuilder<'_> {
+    fn format(&self) -> wgpu::TextureFormat {
+        self.frame
+            .format
+            .expect("BUG: a builder exists only after FrameGraph::begin sets the format")
+    }
+
+    fn transient(
+        &mut self,
+        label: &'static str,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> TextureHandle {
+        self.frame.graph.create_transient(
+            label,
+            TransientTextureDesc {
+                width: size.0.max(1),
+                height: size.1.max(1),
+                format,
+                sample_count: 1,
+            },
+        )
+    }
+
+    /// One filter pass reading `source` into a new transient of `size`.
+    fn filter_step(
+        &mut self,
+        label: &'static str,
+        source: TextureHandle,
+        size: (u32, u32),
+    ) -> Step {
+        let format = self.format();
+        let texture = self.transient(label, size, format);
+        let pass = self.frame.graph.add_pass(label, PassKind::Filter, |pass| {
+            pass.read(source)
+                .write_color(texture, Some(wgpu::Color::TRANSPARENT));
+        });
+        self.frame.steps.push(Step { pass, texture });
+        Step { pass, texture }
+    }
+
+    fn items(&mut self, items: &mut [DrawItem], context: LowerContext) {
+        for item in items {
+            match item {
+                DrawItem::Filter(op) => self.filter(op, context),
+                DrawItem::PathShadow(op) => self.path_shadow(op, context),
+                DrawItem::OpacityLayer(layer) => {
+                    if let Some((origin, size)) = GpuReplay::tight_attachment_bounds(
+                        layer.bounds,
+                        context.origin,
+                        context.size,
+                    ) {
+                        let attachment = self.frame.graph.import_texture("Opacity Layer", true);
+                        self.items(
+                            &mut layer.items,
+                            LowerContext {
+                                origin,
+                                size,
+                                attachment,
+                            },
+                        );
+                    }
+                }
+                DrawItem::Spatial(op) => {
+                    let surfaces = match &mut op.payload {
+                        SpatialPayload::Scene3d { live_surfaces, .. } => live_surfaces,
+                        SpatialPayload::CardScene3d { card_surfaces, .. } => card_surfaces,
+                    };
+                    for surface in surfaces.iter_mut().flatten() {
+                        self.surface(surface);
+                    }
+                }
+                DrawItem::Segment(_)
+                | DrawItem::Backdrop(_)
+                | DrawItem::AdvancedShape(_)
+                | DrawItem::SsaaPath(_)
+                | DrawItem::ShaderFill(_) => {}
+            }
+        }
+    }
+
+    /// A live 2D surface of a 3D scene draws at the root origin into a
+    /// texture of its own size.
+    fn surface(&mut self, surface: &mut IsolatedSurface) {
+        let attachment = self.frame.graph.import_texture("Live Surface", true);
+        self.items(
+            &mut surface.items,
+            LowerContext {
+                origin: AttachmentOrigin::ROOT,
+                size: (surface.width.max(1), surface.height.max(1)),
+                attachment,
+            },
+        );
+    }
+
+    fn filter(&mut self, op: &mut FilterOp, context: LowerContext) {
+        // Admission refuses a filter whose frame is empty or past the
+        // device's texture limit before replay reads its stages; declaring
+        // its textures would acquire them first.
+        let max_extent = self.frame.max_extent;
+        let fits = |(width, height): (u32, u32)| {
+            width != 0 && height != 0 && width.max(height) <= max_extent
+        };
+        if !fits(op.fb_dim) || !op.pass_frames.iter().all(|frame| fits(frame.dim)) {
+            return;
+        }
+        let input = self.filter_input(op.fb_dim);
+        self.items(
+            &mut op.items,
+            LowerContext {
+                origin: op.fb_origin,
+                size: op.fb_dim,
+                attachment: input.texture,
+            },
+        );
+        op.stage = Some(self.filter_chain(
+            input,
+            &op.passes,
+            &op.pass_frames,
+            op.fb_dim,
+            context.attachment,
+        ));
+    }
+
+    /// Declares a filter's input transient and the pass its content draws in.
+    pub(crate) fn filter_input(&mut self, fb_dim: (u32, u32)) -> Step {
+        let format = self.format();
+        let texture = self.transient("Filter Input", fb_dim, format);
+        let pass = self
+            .frame
+            .graph
+            .add_pass("Filter Input Pass", PassKind::Render2d, |pass| {
+                pass.write_color(texture, Some(wgpu::Color::TRANSPARENT));
+            });
+        Step { pass, texture }
+    }
+
+    /// Declares the steps of `passes` over `input` and the composite of the
+    /// last into `attachment`.
+    pub(crate) fn filter_chain(
+        &mut self,
+        input: Step,
+        passes: &[ImageFilterPass],
+        pass_frames: &[crate::record::command_ir::FilterFrame],
+        fb_dim: (u32, u32),
+        attachment: TextureHandle,
+    ) -> StageId {
+        let chain_start = self.frame.chain.len() as u32;
+        let mut current = input.texture;
+        let mut dim = fb_dim;
+        for (index, pass) in passes.iter().enumerate() {
+            let first = self.frame.steps.len() as u32;
+            let next_dim = pass_frames.get(index).map_or(dim, |frame| frame.dim);
+            match pass {
+                ImageFilterPass::Identity => {}
+                ImageFilterPass::Blur {
+                    sigma_x,
+                    sigma_y,
+                    tile_mode,
+                } => {
+                    for size in
+                        crate::filters::blur::blur_target_sizes(*sigma_x, *sigma_y, *tile_mode, dim)
+                    {
+                        current = self.filter_step("Blur", current, size).texture;
+                    }
+                }
+                ImageFilterPass::Morph { .. } => {
+                    current = self.filter_step("Morphology H", current, dim).texture;
+                    current = self.filter_step("Morphology V", current, dim).texture;
+                }
+                ImageFilterPass::Lut(_) => {
+                    current = self.filter_step("Color LUT", current, dim).texture;
+                }
+                ImageFilterPass::ColorMatrix(_) => {
+                    current = self.filter_step("Color Matrix", current, dim).texture;
+                }
+                ImageFilterPass::Resample { .. } => {
+                    current = self.filter_step("Resample", current, next_dim).texture;
+                }
+            }
+            self.frame.chain.push(first..self.frame.steps.len() as u32);
+            dim = next_dim;
+        }
+        self.frame
+            .graph
+            .add_pass("Filter Composite", PassKind::Composite, |pass| {
+                pass.read(current).write_color(attachment, None);
+            });
+        self.push_plan(StagePlan::Filter {
+            input,
+            chain: chain_start..self.frame.chain.len() as u32,
+        })
+    }
+
+    fn path_shadow(&mut self, op: &mut PathShadowOp, context: LowerContext) {
+        let tile =
+            ShadowTile::visible_tile(op, context.origin, context.size, self.frame.max_extent);
+        op.stage = Some(self.shadow_tile(tile, (context.origin, context.size), context.attachment));
+    }
+
+    /// Declares a path shadow's mask, its two blur passes into the tile and
+    /// the tinted composite into `attachment`.
+    pub(crate) fn shadow_tile(
+        &mut self,
+        tile: Option<ShadowTile>,
+        cut_by: (AttachmentOrigin, (u32, u32)),
+        attachment: TextureHandle,
+    ) -> StageId {
+        let first = self.frame.steps.len() as u32;
+        if let Some(tile) = tile {
+            let mask = self.transient("Path Shadow Mask", tile.extent, COVERAGE_FORMAT);
+            let mask_pass =
+                self.frame
+                    .graph
+                    .add_pass("Path Shadow Mask Pass", PassKind::Render2d, |pass| {
+                        pass.write_color(mask, Some(wgpu::Color::TRANSPARENT));
+                    });
+            self.frame.steps.push(Step {
+                pass: mask_pass,
+                texture: mask,
+            });
+            let across = self.transient("Path Shadow Blur Across", tile.extent, COVERAGE_FORMAT);
+            let across_pass = self.frame.graph.add_pass(
+                "Path Shadow Blur Across Pass",
+                PassKind::Filter,
+                |pass| {
+                    pass.read(mask)
+                        .write_color(across, Some(wgpu::Color::TRANSPARENT));
+                },
+            );
+            self.frame.steps.push(Step {
+                pass: across_pass,
+                texture: across,
+            });
+            let down = self.filter_step("Path Shadow Blur Down Pass", across, tile.extent);
+            self.frame
+                .graph
+                .add_pass("Path Shadow Composite", PassKind::Composite, |pass| {
+                    pass.read(down.texture).write_color(attachment, None);
+                });
+        }
+        self.push_plan(StagePlan::PathShadow {
+            attachment: cut_by,
+            tile,
+            steps: first..self.frame.steps.len() as u32,
+        })
+    }
+
+    /// Imports an attachment the frame graph does not own.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn import_attachment(&mut self, label: &'static str) -> TextureHandle {
+        self.frame.graph.import_texture(label, true)
+    }
+
+    fn push_plan(&mut self, plan: StagePlan) -> StageId {
+        let id = StageId(self.frame.plans.len() as u32);
+        self.frame.plans.push(plan);
+        id
+    }
+}
+
+/// Bytes of the transient textures a compiled graph declares, each in its own
+/// allocation, and of the physical slots its aliasing binds them to:
+/// `(declared, aliased)`.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn transient_bytes(graph: &RenderGraph) -> (u64, u64) {
+    use super::node::TextureBacking;
+    let (textures, schedule) = graph.textures_and_schedule();
+    let bytes = |desc: &TransientTextureDesc| {
+        let texel = u64::from(desc.format.block_copy_size(None).unwrap_or(4));
+        u64::from(desc.width) * u64::from(desc.height) * texel * u64::from(desc.sample_count)
+    };
+    let mut declared = 0;
+    let mut slots: smallvec::SmallVec<[(usize, u64); 16]> = smallvec::SmallVec::new();
+    for interval in &schedule.transients {
+        let TextureBacking::Transient(desc) = textures[interval.texture.0 as usize].kind else {
+            continue;
+        };
+        declared += bytes(&desc);
+        if !slots
+            .iter()
+            .any(|(slot, _)| *slot == interval.physical_slot)
+        {
+            slots.push((interval.physical_slot, bytes(&desc)));
+        }
+    }
+    (declared, slots.iter().map(|(_, bytes)| bytes).sum())
+}

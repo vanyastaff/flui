@@ -316,16 +316,19 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         let map = glam::DAffine2::from_cols_array(&[1.0, 0.0, 0.0, 4.0, 2.25, -0.5]);
         let mut encoder =
             crate::frame::encoder::FrameEncoder::new(&device, Some("f16 cubic clamp test"));
-        let out_tex = crate::filters::resample::apply_resample(
+        let out_tex =
+            resources
+                .layer_texture_pool_mut()
+                .acquire(2, 2, wgpu::TextureFormat::Rgba16Float);
+        crate::filters::resample::apply_resample(
             map,
             crate::filters::resample::ResampleFilter::Cubic(CubicResampler::CATMULL_ROM),
-            &src_tex,
+            src_tex.view(),
             (8, 8),
             Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-            (2, 2),
-            wgpu::TextureFormat::Rgba16Float,
+            &crate::graph::PassTarget::pooled(&out_tex),
             &pipeline,
-            &mut resources,
+            resources.uniform_pool_mut(),
             &device,
             &mut encoder,
         );

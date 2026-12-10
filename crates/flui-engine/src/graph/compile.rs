@@ -1,4 +1,4 @@
-//! Topological sort, dead-pass culling, clear folding, and TBDR load/store synthesis.
+//! Declaration-order scheduling, dead-pass culling, clear folding, and TBDR load/store synthesis.
 
 use smallvec::SmallVec;
 
@@ -11,7 +11,8 @@ use super::node::{
 pub(crate) enum CompileError {
     /// A virtual texture handle referenced by a pass does not exist in the graph.
     InvalidTexture(TextureHandle),
-    /// Pass read/write dependencies contain a cycle.
+    /// A pass reads a texture it also writes, the one cycle a graph whose
+    /// edges point from an earlier pass to a later one can hold.
     CycleDetected,
 }
 
@@ -32,7 +33,7 @@ pub(crate) struct CompiledDepthAttachment {
     pub(crate) store: wgpu::StoreOp,
 }
 
-/// One scheduled pass in topological execution order after culling and merging.
+/// One scheduled pass, in declaration order, after culling and clear folding.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CompiledPass {
     pub(crate) id: PassId,
@@ -60,7 +61,6 @@ pub(crate) struct CompileScratch {
     last_readers: Vec<SmallVec<[usize; 4]>>,
     edges: Vec<SmallVec<[usize; 4]>>,
     reverse_edges: Vec<SmallVec<[usize; 4]>>,
-    in_degree: Vec<u32>,
     live_pass: Vec<bool>,
     folded_clear: Vec<bool>,
     pending_clear: Vec<Option<wgpu::Color>>,
@@ -137,14 +137,11 @@ pub(crate) fn compile_graph(
         list.clear();
     }
     scratch.reverse_edges.resize_with(pass_count, SmallVec::new);
-    scratch.in_degree.clear();
-    scratch.in_degree.resize(pass_count, 0);
 
     let add_edge = |from: usize, to: usize, scratch: &mut CompileScratch| {
         if from != to && !scratch.edges[from].contains(&to) {
             scratch.edges[from].push(to);
             scratch.reverse_edges[to].push(from);
-            scratch.in_degree[to] += 1;
         }
     };
 
@@ -230,45 +227,19 @@ pub(crate) fn compile_graph(
         }
     }
 
-    scratch.in_degree.fill(0);
-    for from in 0..pass_count {
-        if !scratch.live_pass[from] {
-            continue;
-        }
-        for &to in &scratch.edges[from] {
-            if scratch.live_pass[to] {
-                scratch.in_degree[to] += 1;
-            }
-        }
-    }
-
-    let live_total = scratch.live_pass.iter().filter(|&&live| live).count();
-    scratch.queue.clear();
-    for (idx, &live) in scratch.live_pass.iter().enumerate() {
-        if live && scratch.in_degree[idx] == 0 {
-            scratch.queue.push(idx);
-        }
-    }
-
+    // Every edge runs from an earlier pass to a later one (a pass's reads and
+    // writes are matched against what the passes before it declared), so the
+    // declaration order is a topological order. The schedule keeps it: replay
+    // encodes passes in the order the lowering declared them, and liveness,
+    // aliasing and load/store synthesis below hold for that order.
     scratch.topo_order.clear();
-    let mut cursor = 0;
-    while cursor < scratch.queue.len() {
-        let node = scratch.queue[cursor];
-        cursor += 1;
-        scratch.topo_order.push(node);
-        for &succ in &scratch.edges[node] {
-            if scratch.live_pass[succ] {
-                scratch.in_degree[succ] -= 1;
-                if scratch.in_degree[succ] == 0 {
-                    scratch.queue.push(succ);
-                }
-            }
-        }
-    }
-
-    if scratch.topo_order.len() != live_total {
-        return Err(CompileError::CycleDetected);
-    }
+    scratch.topo_order.extend(
+        scratch
+            .live_pass
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &live)| live.then_some(idx)),
+    );
 
     scratch.folded_clear.clear();
     scratch.folded_clear.resize(pass_count, false);

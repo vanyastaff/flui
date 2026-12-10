@@ -1,19 +1,22 @@
-//! Declarative `RenderGraph` DAG for multi-pass offscreen pipelines (`Blur`, a path
-//! shadow, `Scene3d`, `CardScene3d`).
+//! Declarative `RenderGraph` DAG for the frame's offscreen passes (ADR-0429,
+//! ADR-0414).
 //!
-//! Resolves pass execution order (RAW, WAR, and WAW edges), culls dead passes,
-//! folds standalone clear passes into the first geometry pass, synthesizes
-//! `StoreOp::Discard` for transient TBDR attachments after their final consumer,
-//! and aliases non-overlapping transient textures onto shared physical
-//! [`crate::resources::texture_pool::PooledTexture`] slots.
+//! Schedules passes in declaration order (RAW, WAR, and WAW edges only point
+//! forward), culls dead passes, folds standalone clear passes into the first
+//! geometry pass, synthesizes `StoreOp::Discard` for transient TBDR attachments
+//! after their final consumer, and aliases non-overlapping transient textures
+//! onto shared physical [`crate::resources::texture_pool::PooledTexture`]
+//! slots. [`FrameGraph`] lowers a frame's draw order onto one such graph.
 
 pub(crate) mod compile;
+pub(crate) mod frame;
 pub(crate) mod node;
 pub(crate) mod transient;
 
 #[cfg(test)]
 use compile::CompileError;
 pub(crate) use compile::{CompiledPass, Schedule};
+pub(crate) use frame::{FrameGraph, PassTarget};
 pub(crate) use node::{
     ColorWriteDecl, DepthWriteDecl, PassId, PassKind, PassNode, TextureBacking, TextureHandle,
     TextureNode, TransientTextureDesc,
@@ -96,7 +99,7 @@ impl RenderGraph {
         id
     }
 
-    /// Compile the recorded DAG into a topologically sorted, culled, merged schedule.
+    /// Compile the recorded DAG into a culled, clear-folded schedule in declaration order.
     pub(crate) fn compile(&mut self) -> Result<&Schedule, compile::CompileError> {
         compile::compile_graph(
             &self.textures,
@@ -105,6 +108,18 @@ impl RenderGraph {
             &mut self.schedule,
         )?;
         Ok(&self.schedule)
+    }
+
+    /// Number of passes declared since the last [`Self::reset`].
+    pub(crate) fn pass_count(&self) -> usize {
+        self.passes.len()
+    }
+
+    /// The declared pass `id`, for tests that compare its reads against the
+    /// compiled schedule.
+    #[cfg(test)]
+    pub(crate) fn pass(&self, id: PassId) -> &PassNode {
+        &self.passes[id.0 as usize]
     }
 
     /// Borrow the virtual texture table and compiled schedule simultaneously.
@@ -249,7 +264,7 @@ mod tests {
         let clear = graph.add_pass("frame_clear", PassKind::ClearOnly, |b| {
             b.write_color(surface, Some(wgpu::Color::WHITE));
         });
-        let copy = graph.add_pass("backdrop_copy", PassKind::Copy, |b| {
+        let copy = graph.add_pass("backdrop_copy", PassKind::Filter, |b| {
             b.read(surface).write_color(snapshot, None);
         });
         let composite = graph.add_pass("backdrop_composite", PassKind::Composite, |b| {
@@ -318,14 +333,19 @@ mod tests {
             sample_count: 1,
         };
 
+        let msaa_desc = TransientTextureDesc {
+            sample_count: 4,
+            ..desc
+        };
         let t0 = graph.create_transient("filter_stage_0", desc);
         let t1 = graph.create_transient("filter_stage_1", desc);
         let t2 = graph.create_transient("filter_stage_2", desc);
         let t3 = graph.create_transient("filter_stage_3", desc);
         let depth = graph.create_transient("scene_3d_depth", depth_desc);
+        let msaa = graph.create_transient("scene_3d_msaa", msaa_desc);
 
         graph.add_pass("scene_3d", PassKind::Render3d, |b| {
-            b.write_color(t0, Some(wgpu::Color::TRANSPARENT))
+            b.write_msaa_color(msaa, t0, Some(wgpu::Color::TRANSPARENT))
                 .write_depth(depth, Some(1.0));
         });
         graph.add_pass("blur_h1", PassKind::Filter, |b| {
@@ -348,11 +368,18 @@ mod tests {
             .depth_attachment
             .expect("depth attachment present");
         assert_eq!(depth_att.store, wgpu::StoreOp::Discard);
+        let msaa_att = schedule.passes[0].color_attachments[0];
+        assert_eq!(msaa_att.target, msaa);
+        assert_eq!(
+            msaa_att.store,
+            wgpu::StoreOp::Discard,
+            "an MSAA target resolved in its pass is not written back"
+        );
 
         let color_slots: std::collections::BTreeSet<usize> = schedule
             .transients
             .iter()
-            .filter(|i| i.texture != depth)
+            .filter(|i| i.texture != depth && i.texture != msaa)
             .map(|i| i.physical_slot)
             .collect();
         assert_eq!(
