@@ -446,7 +446,8 @@ impl RasterHost {
 
     /// The deadline `address`'s own frame serves, which its frame's dirty
     /// gate counts and the loop wakes for while its frames run
-    /// ([`wake_deadline`](Self::wake_deadline)): the device's next turn,
+    /// ([`wake_deadline`](Self::wake_deadline)): the device's next turn and
+    /// an inline executor's next tick ([`track_tick_at`](Self::track_tick_at)),
     /// which any window's turn runs, and the next attempt at the surface
     /// this window is owed. Another window's surface deadline is that
     /// window's: counted here, it would render this window on every wake
@@ -464,9 +465,14 @@ impl RasterHost {
         if self.executor_died() {
             return None;
         }
+        // An inline executor's next tick is the executor's, as its device's rebuild is: any
+        // window's turn draws it.
         super::super::host::merge_wake_deadlines(
-            self.device_retry_at(),
-            self.surface_retry_at_for(address),
+            super::super::host::merge_wake_deadlines(
+                self.device_retry_at(),
+                self.surface_retry_at_for(address),
+            ),
+            self.track_tick_at(),
         )
     }
 

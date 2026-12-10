@@ -621,6 +621,13 @@ until the next frame; the harness flushes the queue after each event, through
 the same dispatch code the frame would run, so a test observes a move
 immediately.
 
+The host stands in for the raster side's motion tracks (ADR-0439): the sink keeps the cadence
+the presented frame stated (`HeadlessSink::cadence`), and after each pump, once the tick of that
+cadence at the clock's reading reaches the frame's `tracks_settle_at`, the host hands that tick
+to `UiRuntime::settle_tracks` for every open window, once per scene version, as a raster host
+hands on its executor's report. `Frame::shown_at` is that tick, and `Frame::transforms` reads
+each tracked layer at it.
+
 ### Logical render roots follow reconciliation
 
 `LaidOut::root`, `current_root` and render-type traversal resolve the caller's

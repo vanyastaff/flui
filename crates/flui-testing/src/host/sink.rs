@@ -45,6 +45,11 @@ pub struct HeadlessSink {
     pub(super) next_raster: Option<flui_foundation::RasterCounters>,
     /// What the frame presented last reports, until the UI runtime takes it.
     reported_raster: Option<flui_foundation::RasterCounters>,
+    /// The cadence the frame presented last was stated on (ADR-0439 §3), as a raster host
+    /// builds its snapshot with it.
+    cadence: Option<flui_layer::TrackCadence>,
+    /// The version whose tracks the sink last reported settled, so each is reported once.
+    settled: Option<flui_layer::SceneVersionId>,
 }
 
 /// Why a [`HeadlessSink`] leaves a frame unshown, as a real surface does:
@@ -111,6 +116,8 @@ impl HeadlessSink {
             textures: TextureUpdates::default(),
             next_raster: None,
             reported_raster: None,
+            cadence: None,
+            settled: None,
         }
     }
 
@@ -175,6 +182,33 @@ impl HeadlessSink {
         self.submits
     }
 
+    /// The cadence the frame presented last was stated on (ADR-0439 §3): its frame's time on
+    /// the host's clock, then every refresh interval of its window's display. `None` before a
+    /// frame is presented.
+    #[must_use]
+    pub fn cadence(&self) -> Option<flui_layer::TrackCadence> {
+        self.cadence
+    }
+
+    /// The tick at which the frame presented last shows every track settled, the first time
+    /// the clock reading `now` reaches it, as a raster executor reports a scene come to rest
+    /// once (ADR-0439 §6): the tick of the frame's cadence at or before `now`, once that tick
+    /// is at or past the time the version's last track settles. `None` for a version with no
+    /// track or no cadence, one still moving at `now`, and one already reported.
+    pub(super) fn take_tracks_settled(
+        &mut self,
+        now: flui_layer::TrackTime,
+    ) -> Option<flui_layer::TrackTime> {
+        let (version, _) = self.last.as_ref()?;
+        let settles = version.tracks_settle_at()?;
+        let tick = self.cadence?.tick_at_or_before(now);
+        if tick < settles || self.settled == Some(version.id()) {
+            return None;
+        }
+        self.settled = Some(version.id());
+        Some(tick)
+    }
+
     /// The texture frames and retirements the frame presented last took
     /// from the registry, as a raster host applies them before it draws:
     /// the newest frame of each texture fed since the frame before.
@@ -210,6 +244,7 @@ impl FrameSink for HeadlessSink {
         } else {
             self.unclaimed = Some(lineage);
         }
+        self.cadence = publication.cadence;
         self.last = Some((publication.scene, OnceCell::new()));
         self.submits = self.submits.saturating_add(1);
         if self.presented.len() == PRESENTED_KEPT {

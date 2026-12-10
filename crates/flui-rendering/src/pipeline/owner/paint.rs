@@ -23,6 +23,7 @@ mod kept_chunks;
 mod reach;
 mod records;
 mod scratch;
+mod settled_tracks;
 
 pub(super) use child_order::ChildPaintOrder;
 use child_order::{PaintedChild, PaintedChildren};

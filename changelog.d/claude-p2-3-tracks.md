@@ -25,5 +25,3 @@
   `PointerKind`; a `PointerKind` converts, and reads every track at rest.
 - **`TransformLayer::is_identity`** is false for a tracked layer whose resting matrix is the
   identity.
-- **A tracked layer in an application** is drawn at rest: no host states a cadence yet
-  ([gaps](/docs/gaps.md#accepted-adr-sections-not-built-yet)).

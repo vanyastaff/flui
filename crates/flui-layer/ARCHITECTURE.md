@@ -339,6 +339,12 @@ followed by `Link::Everywhere`, so nothing under it is culled by the resting mat
 index of tracked nodes a patch maintains. Tests: `motion_tracks` and
 `sampling_a_track_allocates_nothing` (`tests/track.rs`).
 
+`try_scaled` restates a track in another unit, its rest distance included, as a slide stated in
+fractions of a box is drawn in the box's pixels (`a_scaled_track_draws_its_motion_in_the_new_unit`).
+The cadence a scene's tracks are sampled on travels with the frame: the presentation sets
+`ScenePublication::cadence`, `SceneOwner::publication` leaves it `None`, and a host copies it onto
+the `SceneSnapshot` it hands the raster side.
+
 ### Deleted, with the reason
 
 `LayerHandle<T>` (no engine-layer lifecycle exists here); `LayerBounds` trait

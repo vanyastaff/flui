@@ -641,6 +641,19 @@ paints 3 here.
 `harness_animated_transform_states_its_motion` and
 `harness_a_moving_translation_owns_a_layer`.
 
+**Track:** `RenderAnimatedTransform::set_track` states a slide's or a translation's whole
+motion over the animation's value, in that value's units (ADR-0439 §2): fractions of the node's
+size for a slide, its `dx` mirrored under right-to-left, logical pixels for a translation. The
+node keeps the stated track and draws a copy in logical pixels at the size and pixel ratio of its
+last layout, at rest within half a device pixel (`TransformTrack::try_scaled`). While a drawn
+track exists the node owns a layer over its sample, stated `Moving`, whatever the sample's class
+short of degenerate; `hit_test_transform(size, at)` answers the drawn track at the query's time
+over the sample's matrix, and `apply_paint_transform` the one at rest. `track_settled` drops the
+drawn copy once the track rests at the reported time on the sample itself (a track that rests
+away from it stays drawn, or dropping it would move the child) and keeps the stated one, so the
+widget stating the same track again changes nothing. A scale or a rotation takes no track.
+flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
+
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket
 precedes each user read; an outgoing reading or delivery cannot overwrite a

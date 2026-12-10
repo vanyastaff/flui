@@ -475,7 +475,7 @@ impl HeadlessHost {
     }
 
     /// The clock's reading on the event timeline.
-    pub(super) fn event_now(&self) -> flui_platform::EventTime {
+    pub(crate) fn event_now(&self) -> flui_platform::EventTime {
         flui_platform::EventTime::from_nanos(
             u64::try_from(self.clock.elapsed().as_nanos())
                 .expect("BUG: a headless test's virtual time fits the event timeline"),

@@ -227,6 +227,22 @@ impl CubicBezierTrack {
         Self::try_continuing_from(self.curve, start, self.duration, from, to)
     }
 
+    /// This track with its values and its carried velocity multiplied by `factor`.
+    pub(super) fn try_scaled(&self, factor: f64) -> Result<Self, TrackError> {
+        let mut track = Self::try_new(
+            self.curve,
+            self.start,
+            self.duration,
+            self.from * factor,
+            self.to * factor,
+        )?;
+        track.carry = self.carry * factor;
+        if !track.carry.is_finite() {
+            return Err(TrackError::NonFinite);
+        }
+        Ok(track)
+    }
+
     /// The value and its velocity at `at`.
     #[must_use]
     pub fn evaluate(&self, at: TrackTime) -> TrackSample {

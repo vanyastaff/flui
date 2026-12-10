@@ -139,6 +139,10 @@ struct Placed {
     /// The working vectors of a texture frame's damage, kept between
     /// frames.
     texture_damage: flui_layer::TextureDamageScratch,
+    /// The next tick an inline executor draws a moving scene at, as its last turn answered:
+    /// the owner turns it again by then (ADR-0439 §3). `None` while no track moves, after a
+    /// turn that panicked, and for a raster thread.
+    next_tick: Option<flui_layer::TrackTime>,
 }
 
 /// The executor as the owner holds it in each placement (ADR-0305 §10).
@@ -155,13 +159,14 @@ enum Executor {
 impl Executor {
     /// Turn an inline executor; a raster thread turns on its own, rung by
     /// every send.
-    fn turn(&mut self) {
+    ///
+    /// Answers the next tick an inline executor draws a moving scene at, `None` while no track
+    /// moves and for a raster thread, which waits for its ticks itself (ADR-0439 §3).
+    fn turn(&mut self) -> Option<flui_layer::TrackTime> {
         match self {
-            Self::Inline(executor) => {
-                let _outcome = executor.step();
-            }
+            Self::Inline(executor) => executor.step().next_tick,
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Threaded(_) => {}
+            Self::Threaded(_) => None,
         }
     }
 
@@ -430,7 +435,29 @@ impl Placed {
             retries_sent: 0,
             retries_unadopted: 0,
             texture_damage: flui_layer::TextureDamageScratch::default(),
+            next_tick: None,
         }
+    }
+
+    /// Turn the executor and keep the next tick it answers. The tick is cleared first, so a
+    /// turn that panics leaves no past tick to wake the loop for again and again.
+    fn turn_executor(&mut self) {
+        self.next_tick = None;
+        self.next_tick = self.executor.turn();
+    }
+}
+
+impl RasterHost {
+    /// When the owner turns an inline executor again to draw a moving scene's next tick
+    /// (ADR-0439 §3): the tick on the executor's clock, the system clock its placement gives
+    /// it. `None` while no track moves, and for a raster thread, which draws its ticks
+    /// itself. The loop wakes for it and the wake's dirty gate counts it, so the frame's turn
+    /// draws the tick ([`Self::before_frame`]).
+    pub(crate) fn track_tick_at(&self) -> Option<Instant> {
+        let tick = self.placed.as_ref()?.next_tick?;
+        let epoch = flui_foundation::MonotonicClock::epoch(&flui_foundation::SystemClock);
+        // A tick past what an instant holds is never due.
+        epoch.checked_add(std::time::Duration::from_nanos(tick.as_nanos()))
     }
 }
 

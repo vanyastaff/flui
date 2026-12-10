@@ -946,6 +946,18 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         let _ = handle;
     }
 
+    /// The raster side drew the scene this node's paint effects stated a track in with every
+    /// track settled at `at` (ADR-0439 §6): a node that keeps a track past its settle time
+    /// drops it here, so its layer is a plain one again and the raster side stops evaluating
+    /// it, and answers the marks that takes. Called by
+    /// [`PipelineOwner::settle_tracks`](crate::pipeline::PipelineOwner::settle_tracks) for each
+    /// node whose layer in the retained scene carries a track settled at `at`, and only for
+    /// those. Default: nothing to drop, [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE).
+    fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
+        let _ = at;
+        crate::RenderUpdateImpact::NONE
+    }
+
     /// Tears down whatever [`Self::attach`] subscribed to, before this
     /// render object leaves the tree.
     ///

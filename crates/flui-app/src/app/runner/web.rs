@@ -286,6 +286,13 @@ impl WebFrameDriver {
         // frame of new content to be acted on.
         self.start_rebuild_if_owed(&liveness);
         let gpu_loss = &self.gpu_loss;
+        // A moving scene's next tick is drawn by this animation frame's turn of the executor
+        // (ADR-0439 §3), so a tick owed makes the frame run.
+        let tick_owed = self
+            .raster
+            .host
+            .try_read(|host| host.track_tick_at().is_some())
+            .unwrap_or(false);
         let action = ui_runtime.enter(|ui_runtime| {
             // A rebuilt context draws on a canvas that starts empty.
             if gpu_loss.take_repaint_owed() {
@@ -300,7 +307,7 @@ impl WebFrameDriver {
             let inbox_redraw = ui_runtime.drain_owner_inbox();
 
             let has_pending = ui_runtime.has_pending_work();
-            let dirty = inbox_redraw || ui_runtime.needs_redraw() || has_pending;
+            let dirty = inbox_redraw || ui_runtime.needs_redraw() || has_pending || tick_owed;
             let scheduler = ui_runtime.scheduler();
             wake_action(
                 ui_runtime.runs_frames(),

@@ -176,6 +176,27 @@ impl<T: MotionValue + 'static> ImplicitMotion<T> {
         self.owner.value()
     }
 
+    /// The displayed value's component velocities per second, zero at rest.
+    pub(crate) fn velocity(&self) -> T::Vector {
+        self.owner.velocity()
+    }
+
+    /// Hold `value` at once, ending the run: for a widget whose motion the raster side
+    /// draws from a track over the held value. Returns whether the value was admitted.
+    pub(crate) fn snap(&mut self, value: T) -> bool {
+        match self.owner.snap_to(value) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    label = self.label,
+                    "implicit snap refused; retaining the published run"
+                );
+                false
+            }
+        }
+    }
+
     /// The target the current run moves toward.
     pub(crate) fn target(&self) -> &T {
         self.owner.target()

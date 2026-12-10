@@ -1265,6 +1265,7 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
                         },
                         transform_hit_tests: true,
                         text_direction: TextDirection::Ltr,
+                        track: None,
                         child: Child::some(child.clone()),
                     },
                 ),

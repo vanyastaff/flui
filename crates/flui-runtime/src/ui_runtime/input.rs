@@ -782,7 +782,9 @@ impl UiRuntime {
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
         let mut result = flui_interaction::pointer::HitTestResult::new();
-        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, kind) {
+        // An OS drag event names no time: the tracks are read at the tick of now.
+        let query = presentation.pointer_hit_query(kind, None);
+        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, query) {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
                     hit_panic.record(payload);
@@ -880,6 +882,13 @@ impl UiRuntime {
         // sizes its minimum target for this kind of contact (ADR-0212 §4).
         let kind = flui_interaction::events::PointerEventExt::pointer_kind(pointer_event)
             .unwrap_or(flui_interaction::events::PointerKind::Unknown);
+        // A down, a hover, a move or a wheel is hit where the frame on screen at its time drew
+        // each moving node: the tick of the presentation's cadence at the event's time
+        // (ADR-0439 §4).
+        let query = presentation.pointer_hit_query(
+            kind,
+            flui_interaction::events::PointerEventExt::time(pointer_event),
+        );
         // A press decides the input modality before anything it reaches can
         // move focus: focus a click moves is not shown.
         let mut modality_panic = FirstPanic::new();
@@ -905,19 +914,22 @@ impl UiRuntime {
                             flui_foundation::geometry::Offset::new(position.dx, position.dy);
                         // An embedded surface's positions are local to the subtree it
                         // shows, so the surface names the tree walked.
-                        let mut cut =
-                            match presentation.hit_test_surface(surface, &mut result, offset, kind)
-                            {
-                                ViewHitTest::Answered { panic } => {
-                                    let cut = panic.is_some();
-                                    hit_panic = panic;
-                                    cut
-                                }
-                                ViewHitTest::TreeBusy => {
-                                    tracing::debug!("pointer hit test found the render tree busy");
-                                    return DownHit::Unanswered;
-                                }
-                            };
+                        let mut cut = match presentation.hit_test_surface(
+                            surface,
+                            &mut result,
+                            offset,
+                            query,
+                        ) {
+                            ViewHitTest::Answered { panic } => {
+                                let cut = panic.is_some();
+                                hit_panic = panic;
+                                cut
+                            }
+                            ViewHitTest::TreeBusy => {
+                                tracing::debug!("pointer hit test found the render tree busy");
+                                return DownHit::Unanswered;
+                            }
+                        };
                         if !result.is_empty() {
                             tracing::debug!(hits = result.len(), "Hit test found targets");
                         }

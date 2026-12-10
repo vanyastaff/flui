@@ -204,6 +204,24 @@ impl MotionTrack {
         }
     }
 
+    /// The same motion with every value and velocity multiplied by `factor`, at rest within
+    /// `rest_distance` of its scaled rest: a track stated in one unit (a fraction of a size)
+    /// drawn in another (logical pixels). A spring's settle time is computed again for
+    /// `rest_distance`; a curve's is its duration and stays.
+    ///
+    /// # Errors
+    /// [`TrackError::NonFinite`] for a factor or a scaled value that is not finite, and as
+    /// [`SpringTrack::try_released`] for the rest distance of a spring.
+    pub fn try_scaled(&self, factor: f64, rest_distance: f64) -> Result<Self, TrackError> {
+        if !factor.is_finite() {
+            return Err(TrackError::NonFinite);
+        }
+        match self {
+            Self::Spring(track) => track.try_scaled(factor, rest_distance).map(Self::Spring),
+            Self::CubicBezier(track) => track.try_scaled(factor).map(Self::CubicBezier),
+        }
+    }
+
     /// The track that takes this one's place at `at` and goes to `to`: it starts from this
     /// track's value and velocity at `at`, so neither jumps (ADR-0439 §3), and keeps this
     /// one's spring or curve.
@@ -292,6 +310,19 @@ impl TransformTrack {
     #[must_use]
     pub fn is_settled(&self, at: TrackTime) -> bool {
         at >= self.settles_at()
+    }
+
+    /// This translation with its x axis multiplied by `sx` and its y axis by `sy`, each at
+    /// rest within `rest_distance` ([`MotionTrack::try_scaled`]): a slide stated in fractions
+    /// of a box, drawn in the box's logical pixels.
+    ///
+    /// # Errors
+    /// As [`MotionTrack::try_scaled`], for either axis.
+    pub fn try_scaled(&self, sx: f64, sy: f64, rest_distance: f64) -> Result<Self, TrackError> {
+        Ok(Self {
+            x: self.x.try_scaled(sx, rest_distance)?,
+            y: self.y.try_scaled(sy, rest_distance)?,
+        })
     }
 
     /// The track that takes this one's place at `at` and goes to `to`, each axis from its

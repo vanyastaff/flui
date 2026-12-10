@@ -678,6 +678,10 @@ fn motion_tracks() {
                 t::a_bezier_track_follows_its_curve,
             ),
             (
+                "a_scaled_track_draws_its_motion_in_the_new_unit",
+                t::a_scaled_track_draws_its_motion_in_the_new_unit,
+            ),
+            (
                 "a_refused_track_names_its_reason",
                 t::a_refused_track_names_its_reason,
             ),

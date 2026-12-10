@@ -303,16 +303,19 @@ impl RenderingBinding {
 impl RenderingBinding {
     /// Hit tests at `position` in this binding's render tree.
     ///
-    /// `kind` is the pointer asking, whose minimum target expanded hit areas
-    /// follow. The answer says whether the tree could be asked at all; see
-    /// [`ViewHitTest`].
+    /// `query` names the pointer asking, whose minimum target expanded hit
+    /// areas follow, and the time every track on the path is read at; a
+    /// [`PointerKind`](flui_interaction::events::PointerKind) alone reads them
+    /// at rest (ADR-0439 §4). The answer says whether the tree could be asked
+    /// at all; see [`ViewHitTest`].
     pub fn hit_test(
         &self,
         result: &mut HitTestResult,
         position: Offset,
-        kind: flui_interaction::events::PointerKind,
+        query: impl Into<flui_rendering::pipeline::HitQuery>,
     ) -> ViewHitTest {
-        self.contained_walk(|owner| owner.hit_test(position, kind, result))
+        let query = query.into();
+        self.contained_walk(|owner| owner.hit_test(position, query, result))
     }
 
     /// [`hit_test`](Self::hit_test) of the subtree under `root`, at
@@ -328,9 +331,10 @@ impl RenderingBinding {
         result: &mut HitTestResult,
         root: flui_foundation::RenderId,
         position: Offset,
-        kind: flui_interaction::events::PointerKind,
+        query: impl Into<flui_rendering::pipeline::HitQuery>,
     ) -> ViewHitTest {
-        self.contained_walk(|owner| owner.hit_test_from(root, position, kind, result))
+        let query = query.into();
+        self.contained_walk(|owner| owner.hit_test_from(root, position, query, result))
     }
 
     /// The render ancestors of `root` that carry hit metadata, nearest first, with their
