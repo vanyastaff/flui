@@ -229,6 +229,8 @@ mod raw_button;
 mod routable_derive;
 #[path = "router.rs"]
 mod router;
+#[path = "scene3d_view.rs"]
+mod scene3d_view;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
 #[path = "scroll.rs"]
@@ -330,6 +332,8 @@ mod text_store_kit;
 mod toolbar_items;
 #[path = "toolbar_pages.rs"]
 mod toolbar_pages;
+#[path = "transform_3d.rs"]
+mod transform_3d;
 #[path = "transition_route.rs"]
 mod transition_route;
 #[expect(

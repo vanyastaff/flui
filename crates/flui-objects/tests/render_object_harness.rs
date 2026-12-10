@@ -44,6 +44,7 @@
 //! | `RenderClipRect` | `harness_clip_rect_*` | yes | — | — | yes | — |
 //! | `RenderClipRRect` | `harness_clip_rrect_*` | yes | — | — | yes | — |
 //! | `RenderTexture` | `harness_texture_*` | yes | yes | yes | yes | another texture repaints |
+//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh |
 //! | `RenderAnnotatedRegion` | `harness_annotated_region_*` | yes | yes | yes | yes | scene lookup |
 //! | `RenderClipRSuperellipse` | `harness_clip_rsuperellipse_*` | yes | yes | yes | yes | drawn-curve hit test |
 //! | `RenderClipOval` | `harness_clip_oval_*` | yes | — | — | yes | — |
@@ -280,6 +281,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderCustomPaint",
     "RenderImage",
     "RenderTexture",
+    "RenderScene3dView",
     "RenderParagraph",
     "RenderIcon",
     "RenderEditable",
@@ -1979,6 +1981,68 @@ fn harness_texture_fills_its_box_and_repaints_on_another_texture() {
         flui_rendering::RenderUpdateImpact::PAINT
     );
 }
+/// A unit cube at the origin seen from four units in front, filling the middle of any square
+/// viewport and leaving its corners empty.
+fn cube_scene() -> flui_painting::scene3d::Scene3d {
+    use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+    use flui_painting::styling::Color;
+
+    Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    ))
+    .with_instance(MeshInstance3d::new(
+        Mesh3d::cube(1.0),
+        PbrMaterial::from_color(Color::BLUE, 0.5),
+        Matrix4::identity(),
+    ))
+}
+
+/// A scene view fills the largest box its constraints allow (the smallest on an unbounded axis),
+/// draws its scene over that box, is hit over the cube and not over the empty corner, and
+/// repaints only when it is given another scene.
+fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
+    let run = RenderTester::mount(box_node(RenderScene3dView::new(cube_scene())))
+        .with_constraints(loose(200.0))
+        .run_frame();
+    assert_eq!(run.box_geometry(run.root()), Size::new(200.0, 200.0));
+    assert_eq!(
+        run.draw_list()
+            .count(|op| matches!(op, DrawOp::Spatial { dst, .. } if *dst == Rect::from_ltrb(0.0, 0.0, 200.0, 200.0))),
+        1,
+        "{:#?}",
+        run.draw_list()
+    );
+    assert!(
+        run.hit(100.0, 100.0).contains(&run.root()),
+        "the middle of the view is the cube"
+    );
+    assert!(
+        !run.hit(4.0, 4.0).contains(&run.root()),
+        "the corner of the view shows no mesh, so it is not hit"
+    );
+
+    let unbounded = RenderTester::mount(box_node(RenderScene3dView::new(cube_scene())))
+        .with_constraints(BoxConstraints::new(10.0, f64::INFINITY, 20.0, 30.0))
+        .run_layout();
+    assert_eq!(
+        unbounded.box_geometry(unbounded.root()),
+        Size::new(10.0, 30.0)
+    );
+
+    let scene = cube_scene();
+    let mut view = RenderScene3dView::new(scene.clone());
+    assert_eq!(
+        view.set_scene(scene),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_eq!(
+        view.set_scene(cube_scene().with_clear_color(flui_painting::styling::Color::RED)),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
+}
+
 fn harness_image_paints_placeholder_frame() {
     let run = RenderTester::mount(box_node(RenderImage::new(
         Size::new(50.0, 50.0),
@@ -15923,6 +15987,10 @@ fn family_text_and_image() {
             (
                 "texture_fills_its_box_and_repaints_on_another_texture",
                 harness_texture_fills_its_box_and_repaints_on_another_texture,
+            ),
+            (
+                "scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh",
+                harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh,
             ),
             (
                 "image_placement_slices_and_repeats_in_logical_units",

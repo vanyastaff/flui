@@ -10,7 +10,7 @@
 //!
 //! # Organization
 //!
-//! Objects are grouped into six domain families:
+//! Objects are grouped into seven domain families:
 //!
 //! - `layout` — sizing, padding, alignment, baseline, aspect ratio, flex, wrap, overflow bar,
 //!   first that fits, flow, list body, stack, indexed stack, theater, table, grid, transform,
@@ -25,6 +25,7 @@
 //!   metadata)
 //! - `text` — [`RenderEditable`], [`RenderIcon`], [`RenderParagraph`]
 //! - `image`: [`RenderImage`] and the [`DisplayDemand`] its layout writes, [`RenderTexture`]
+//! - `scene3d`: [`RenderScene3dView`], a 3D scene over its box, hit where a mesh is
 //! - `sliver` — the `RenderSliver*` objects other than [`RenderSliverSubtreeAnchor`], and
 //!   [`RenderViewport`] and [`RenderShrinkWrappingViewport`] (the Box viewports that drive them)
 //!
@@ -47,6 +48,7 @@ mod interaction;
 mod layout;
 mod opacity_sample;
 mod proxy;
+mod scene3d;
 mod shimmer;
 mod shown;
 mod sliver;
@@ -115,6 +117,9 @@ pub use text::{
 
 // --- flat re-exports (image) ---
 pub use image::{DisplayDemand, RenderImage, RenderTexture};
+
+// --- flat re-exports (scene3d) ---
+pub use scene3d::RenderScene3dView;
 
 // --- flat re-exports (sliver) ---
 pub use sliver::{
