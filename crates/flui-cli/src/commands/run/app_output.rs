@@ -138,8 +138,9 @@ impl Lines {
 /// character whose last bytes have not arrived yet.
 fn piece_end(pending: &[u8]) -> usize {
     let end = pending.len() - usize::from(pending.ends_with(b"\r"));
-    // The lead byte of the last character starts at most three bytes before the end.
-    let lead = (end.saturating_sub(4)..end)
+    // An unfinished character's lead byte sits at most three bytes before the end; with no
+    // lead byte among the last three, the last character is whole.
+    let lead = (end.saturating_sub(3)..end)
         .rev()
         .find(|&at| pending[at] & 0b1100_0000 != 0b1000_0000);
     let Some(lead) = lead else { return end };
@@ -147,7 +148,7 @@ fn piece_end(pending: &[u8]) -> usize {
         0xC0..=0xDF => 2,
         0xE0..=0xEF => 3,
         0xF0..=0xF7 => 4,
-        _ => 1,
+        _ => return end,
     };
     if lead + width > end { lead } else { end }
 }
@@ -199,14 +200,30 @@ mod tests {
 
     #[test]
     fn a_piece_ends_after_a_whole_character_and_before_a_carriage_return() {
+        // The bound falls after `arrived` bytes of the character: a whole one stays in the
+        // piece, an unfinished one opens the next.
         for character in ["é", "€", "😀"] {
-            let before = MAX_PENDING - character.len() + 1;
-            let mut stream = vec![b'x'; before];
-            stream.extend_from_slice(format!("{character} and more\n").as_bytes());
-            let seen = split_read(&stream);
-            assert_eq!(seen[0].len(), before, "{character}");
-            assert_eq!(seen[1], format!("{character} and more"));
+            for arrived in 1..=character.len() {
+                let before = MAX_PENDING - arrived;
+                let mut stream = vec![b'x'; before];
+                stream.extend_from_slice(format!("{character} and more\n").as_bytes());
+                let seen = split_read(&stream);
+                let (piece, rest) = if arrived == character.len() {
+                    (MAX_PENDING, " and more".to_owned())
+                } else {
+                    (before, format!("{character} and more"))
+                };
+                assert_eq!(seen[0].len(), piece, "{character} after {arrived} bytes");
+                assert_eq!(seen[1], rest, "{character} after {arrived} bytes");
+            }
         }
+        let mut stream = vec![b'x'; MAX_PENDING];
+        stream.extend_from_slice(b"y\n");
+        assert_eq!(
+            split_read(&stream)[0].len(),
+            MAX_PENDING,
+            "an ASCII byte ends a piece"
+        );
 
         let mut stream = vec![b'x'; MAX_PENDING - 1];
         stream.extend_from_slice(b"\r\nnext\n");

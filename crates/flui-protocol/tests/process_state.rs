@@ -27,8 +27,15 @@ fn a_long_line_is_cut_at_a_character_boundary() {
     assert_eq!(kept.len(), MAX_LINE_BYTES - 1);
     assert!(line.starts_with(kept.as_str()));
 
+    state.push_stderr(&"x".repeat(MAX_LINE_BYTES + 5));
+    assert_eq!(
+        state.stderr[1].len(),
+        MAX_LINE_BYTES,
+        "an ASCII line keeps the whole bound"
+    );
+
     state.push_stderr("short");
-    assert_eq!(state.stderr[1], "short");
+    assert_eq!(state.stderr[2], "short");
 }
 
 #[test]
