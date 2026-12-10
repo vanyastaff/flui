@@ -149,7 +149,9 @@ pub struct PbrMaterial {
     pub metallic_roughness_texture: Option<Image>,
     /// Optional tangent-space normal map (`RGB`).
     pub normal_texture: Option<Image>,
-    /// Whether this material blends translucently over background geometry.
+    /// Whether this material is translucent: its instances composite over the
+    /// opaque geometry through weighted blended order-independent
+    /// transparency, so their order in the scene does not change the frame.
     pub alpha_blend: bool,
     /// Whether back-facing triangles are rendered (`true`) or culled (`false`).
     pub double_sided: bool,

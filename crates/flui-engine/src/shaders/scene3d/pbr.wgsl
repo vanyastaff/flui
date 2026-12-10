@@ -1,5 +1,7 @@
 // Cook-Torrance GGX metallic-roughness PBR shader with 4-tap PCF directional
 // shadows, tangent-space normal mapping, hemisphere IBL, and ACES tone mapping.
+// Each draw covers a batch of instances; a mesh instance's transform and
+// material factors arrive as per-instance vertex attributes (ADR-0433).
 
 const PI: f32 = 3.141592653589793;
 
@@ -18,18 +20,6 @@ struct Scene3dUniforms {
     light_colors: array<vec4<f32>, 4>,
 }
 
-struct Instance3dUniforms {
-    model: mat4x4<f32>,
-    normal_col0: vec4<f32>,
-    normal_col1: vec4<f32>,
-    normal_col2: vec4<f32>,
-    base_color: vec4<f32>,
-    // x = metallic, y = roughness, z = has_normal_map, w = base_tex_srgb
-    pbr_params: vec4<f32>,
-    // xyz = linear emissive, w = has_mr_map
-    emissive: vec4<f32>,
-}
-
 @group(0) @binding(0)
 var<uniform> scene_u: Scene3dUniforms;
 @group(0) @binding(1)
@@ -38,14 +28,12 @@ var shadow_map: texture_depth_2d;
 var shadow_sampler: sampler_comparison;
 
 @group(1) @binding(0)
-var<uniform> inst_u: Instance3dUniforms;
-@group(1) @binding(1)
 var mat_sampler: sampler;
-@group(1) @binding(2)
+@group(1) @binding(1)
 var base_color_tex: texture_2d<f32>;
-@group(1) @binding(3)
+@group(1) @binding(2)
 var mr_tex: texture_2d<f32>;
-@group(1) @binding(4)
+@group(1) @binding(3)
 var normal_tex: texture_2d<f32>;
 
 struct VertexIn {
@@ -55,12 +43,31 @@ struct VertexIn {
     @location(3) uv: vec2<f32>,
 }
 
+// One `MeshInstance` (`scene3d/uniforms.rs`), stepped per instance.
+struct InstanceIn {
+    @location(4) model_col0: vec4<f32>,
+    @location(5) model_col1: vec4<f32>,
+    @location(6) model_col2: vec4<f32>,
+    @location(7) model_col3: vec4<f32>,
+    @location(8) normal_col0: vec4<f32>,
+    @location(9) normal_col1: vec4<f32>,
+    @location(10) normal_col2: vec4<f32>,
+    @location(11) base_color: vec4<f32>,
+    // x = metallic, y = roughness, z = has_normal_map, w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
+    @location(12) pbr_params: vec4<f32>,
+    // xyz = linear emissive, w = has_mr_map
+    @location(13) emissive: vec4<f32>,
+}
+
 struct VertexOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) world_tangent: vec4<f32>,
     @location(3) uv: vec2<f32>,
+    @location(4) @interpolate(flat) base_color: vec4<f32>,
+    @location(5) @interpolate(flat) pbr_params: vec4<f32>,
+    @location(6) @interpolate(flat) emissive: vec4<f32>,
 }
 
 fn srgbChannelToLinear(c: f32) -> f32 {
@@ -145,42 +152,48 @@ fn sampleShadowPcf(world_pos: vec3<f32>, nDotL: f32) -> f32 {
 }
 
 @vertex
-fn vs_main(in: VertexIn) -> VertexOut {
+fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     var out: VertexOut;
-    let world4 = inst_u.model * vec4<f32>(in.position, 1.0);
+    let model = mat4x4<f32>(instance.model_col0, instance.model_col1, instance.model_col2, instance.model_col3);
+    let world4 = model * vec4<f32>(in.position, 1.0);
     out.clip_pos = scene_u.view_proj * world4;
     let inv_w = select(1.0, 1.0 / world4.w, abs(world4.w) > 1e-6);
     out.world_pos = world4.xyz * inv_w;
 
     let nmat = mat3x3<f32>(
-        inst_u.normal_col0.xyz,
-        inst_u.normal_col1.xyz,
-        inst_u.normal_col2.xyz,
+        instance.normal_col0.xyz,
+        instance.normal_col1.xyz,
+        instance.normal_col2.xyz,
     );
     out.world_normal = safeNormalize(nmat * in.normal, vec3<f32>(0.0, 0.0, 1.0));
-    let wt = safeNormalize((inst_u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
+    let wt = safeNormalize((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
     out.world_tangent = vec4<f32>(wt, in.tangent.w);
     out.uv = in.uv;
+    out.base_color = instance.base_color;
+    out.pbr_params = instance.pbr_params;
+    out.emissive = instance.emissive;
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+// Shades a fragment and answers its premultiplied, output-encoded colour.
+// The three texture samples come first, before any branch on a per-fragment
+// value, so their implicit derivatives are taken in uniform control flow.
+fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let raw_tex = textureSample(base_color_tex, mat_sampler, in.uv);
     let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
     let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
 
-    let straight_tex = select(raw_tex.rgb, raw_tex.rgb / max(raw_tex.a, 1e-5), inst_u.pbr_params.w > 1.5);
-    let tex_linear = select(straight_tex, srgbToLinear(straight_tex), inst_u.pbr_params.w > 0.5);
-    let base_linear = srgbToLinear(inst_u.base_color.rgb) * tex_linear;
-    let alpha = clamp(inst_u.base_color.a * raw_tex.a, 0.0, 1.0);
+    let straight_tex = select(raw_tex.rgb, raw_tex.rgb / max(raw_tex.a, 1e-5), in.pbr_params.w > 1.5);
+    let tex_linear = select(straight_tex, srgbToLinear(straight_tex), in.pbr_params.w > 0.5);
+    let base_linear = srgbToLinear(in.base_color.rgb) * tex_linear;
+    let alpha = clamp(in.base_color.a * raw_tex.a, 0.0, 1.0);
     if (alpha <= 1e-4) {
         discard;
     }
 
-    var metallic = inst_u.pbr_params.x;
-    var perceptual_roughness = inst_u.pbr_params.y;
-    if (inst_u.emissive.w > 0.5) {
+    var metallic = in.pbr_params.x;
+    var perceptual_roughness = in.pbr_params.y;
+    if (in.emissive.w > 0.5) {
         perceptual_roughness = clamp(perceptual_roughness * mr_sample.g, 0.04, 1.0);
         metallic = clamp(metallic * mr_sample.b, 0.0, 1.0);
     }
@@ -190,7 +203,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     if (!is_front) {
         n = -n;
     }
-    if (inst_u.pbr_params.z > 0.5) {
+    if (in.pbr_params.z > 0.5) {
         let ortho_fallback = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
         let t = safeNormalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho_fallback);
         let b = cross(n, t) * in.world_tangent.w;
@@ -204,7 +217,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     let f0 = mix(vec3<f32>(0.04), base_linear, metallic);
     let diffuse_color = base_linear * (1.0 - metallic);
 
-    var radiance = inst_u.emissive.xyz;
+    var radiance = in.emissive.xyz;
     let light_count = u32(scene_u.env_ground.w);
 
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
@@ -257,4 +270,31 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         encoded = linearToSrgb(acesFilmic(radiance));
     }
     return vec4<f32>(encoded * alpha, alpha);
+}
+
+@fragment
+fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    return shadePremultiplied(in, is_front);
+}
+
+struct WboitOut {
+    @location(0) accum: vec4<f32>,
+    @location(1) reveal: f32,
+}
+
+// A translucent instance's contribution to weighted blended order-independent
+// transparency (McGuire and Bavoil 2013), with the depth weight the
+// projective cards use, so the result does not depend on draw order.
+@fragment
+fn fs_wboit(in: VertexOut, @builtin(front_facing) is_front: bool) -> WboitOut {
+    let pm = shadePremultiplied(in, is_front);
+    let z = clamp(in.clip_pos.z, 0.0, 1.0);
+    let one_minus_z = 1.0 - z * 0.9;
+    let z_factor = one_minus_z * one_minus_z * one_minus_z;
+    let weight = clamp(max(pm.a, 0.01) * 40.0 * z_factor, 1e-2, 3e2);
+
+    var out: WboitOut;
+    out.accum = vec4<f32>(pm.rgb * weight, pm.a * weight);
+    out.reveal = pm.a;
+    return out;
 }

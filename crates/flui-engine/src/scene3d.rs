@@ -5,7 +5,10 @@
 //! on first 3D draw and cached for the lifetime of [`PipelineSet`].
 
 mod ahead;
+mod batches;
+mod bindings;
 mod cards;
+mod frame_data;
 mod pbr;
 mod pipelines;
 mod record;

@@ -1,0 +1,199 @@
+//! A scene's mesh instances grouped into batches that each draw with one
+//! `draw_indexed` (ADR-0433).
+//!
+//! Instances that share a mesh, a material binding, a face mode and a blend
+//! class form one batch, and the batches are laid out in key order: a
+//! batch's instances sit contiguous in the scene's instance array, and every
+//! batch of one mesh is adjacent, so the shadow pass, which reads the model
+//! matrix alone, draws each mesh once over the run of its batches. The
+//! batcher's vectors and tables keep their capacity across frames.
+
+use std::{num::NonZeroU64, ops::Range};
+
+use rustc_hash::FxHashMap;
+
+use super::bindings::MaterialBinding;
+
+/// What instances of one batch share. The derived order is the layout
+/// order: mesh first, so a mesh's batches are adjacent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct BatchKey {
+    pub(super) mesh: NonZeroU64,
+    /// Drawn into the WBOIT targets rather than the colour target.
+    pub(super) translucent: bool,
+    /// The index of the batch's binding in [`InstanceBatcher::materials`].
+    pub(super) material: u32,
+    /// Back faces drawn; translucent batches always draw them.
+    pub(super) double_sided: bool,
+}
+
+struct Batch {
+    key: BatchKey,
+    /// Instances in the batch.
+    count: u32,
+    /// The batch's first position in the instance array, once arranged.
+    first: u32,
+    /// Instances placed so far.
+    placed: u32,
+}
+
+/// An instance the scene draws no batch for: its mesh is not resident.
+const SKIPPED: u32 = u32::MAX;
+
+/// Groups a scene's instances, then gives each its position in the
+/// instance array: [`Self::push`] or [`Self::skip`] once per instance in
+/// scene order, [`Self::arrange`], then [`Self::place`] once per instance
+/// in the same order.
+#[derive(Default)]
+pub(super) struct InstanceBatcher {
+    material_index: FxHashMap<MaterialBinding, u32>,
+    materials: Vec<MaterialBinding>,
+    batch_index: FxHashMap<BatchKey, u32>,
+    batches: Vec<Batch>,
+    /// Batch indices in key order.
+    order: Vec<u32>,
+    /// Each instance's batch, in scene order, or `SKIPPED`.
+    instance_batch: Vec<u32>,
+}
+
+impl InstanceBatcher {
+    /// Forgets the previous scene, keeping every capacity.
+    pub(super) fn clear(&mut self) {
+        self.material_index.clear();
+        self.materials.clear();
+        self.batch_index.clear();
+        self.batches.clear();
+        self.order.clear();
+        self.instance_batch.clear();
+    }
+
+    /// The index of `binding` among the scene's distinct material bindings.
+    pub(super) fn material(&mut self, binding: MaterialBinding) -> u32 {
+        let next = u32::try_from(self.materials.len()).expect(
+            "BUG: a scene's materials are bounded by its instance count, far below u32::MAX",
+        );
+        let index = *self.material_index.entry(binding.clone()).or_insert(next);
+        if index == next {
+            self.materials.push(binding);
+        }
+        index
+    }
+
+    /// The scene's distinct material bindings, by index.
+    pub(super) fn materials(&self) -> &[MaterialBinding] {
+        &self.materials
+    }
+
+    /// Adds the next instance to the batch of `key`.
+    pub(super) fn push(&mut self, key: BatchKey) {
+        let next = u32::try_from(self.batches.len())
+            .expect("BUG: a scene's batches are bounded by its instance count, far below u32::MAX");
+        let index = *self.batch_index.entry(key).or_insert(next);
+        if index == next {
+            self.batches.push(Batch {
+                key,
+                count: 0,
+                first: 0,
+                placed: 0,
+            });
+        }
+        let batch = &mut self.batches[index as usize];
+        batch.count += 1;
+        self.instance_batch.push(index);
+    }
+
+    /// Records that the next instance draws in no batch.
+    pub(super) fn skip(&mut self) {
+        self.instance_batch.push(SKIPPED);
+    }
+
+    /// Orders the batches by key and gives each its first position. Answers
+    /// how many instances the batches hold.
+    pub(super) fn arrange(&mut self) -> u32 {
+        self.order.clear();
+        let count = u32::try_from(self.batches.len())
+            .expect("BUG: a scene's batches are bounded by its instance count, far below u32::MAX");
+        self.order.extend(0..count);
+        let batches = &self.batches;
+        self.order
+            .sort_unstable_by_key(|&index| batches[index as usize].key);
+        let mut next = 0_u32;
+        for &index in &self.order {
+            let batch = &mut self.batches[index as usize];
+            batch.first = next;
+            batch.placed = 0;
+            next += batch.count;
+        }
+        next
+    }
+
+    /// The position in the instance array of instance `instance` (its index
+    /// in scene order), or `None` for a skipped one. Each instance is placed
+    /// once, after [`Self::arrange`].
+    pub(super) fn place(&mut self, instance: usize) -> Option<u32> {
+        let index = *self.instance_batch.get(instance)?;
+        let batch = self.batches.get_mut(index as usize)?;
+        debug_assert!(
+            batch.placed < batch.count,
+            "BUG: an instance is placed once"
+        );
+        let position = batch.first + batch.placed;
+        batch.placed += 1;
+        Some(position)
+    }
+
+    /// The batches in layout order, each with its range of positions.
+    pub(super) fn batches(&self) -> impl Iterator<Item = (BatchKey, Range<u32>)> + '_ {
+        self.order.iter().map(|&index| {
+            let batch = &self.batches[index as usize];
+            (batch.key, batch.first..batch.first + batch.count)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(mesh: u64, material: u32, translucent: bool) -> BatchKey {
+        BatchKey {
+            mesh: NonZeroU64::new(mesh).expect("a test mesh id is non-zero"),
+            translucent,
+            material,
+            double_sided: false,
+        }
+    }
+
+    /// Interleaved instances of two meshes and two blend classes land in
+    /// contiguous ranges, mesh by mesh, each in scene order within its batch.
+    #[test]
+    fn interleaved_instances_are_placed_contiguous_per_batch_and_mesh() {
+        let mut batcher = InstanceBatcher::default();
+        let keys = [
+            key(2, 0, false),
+            key(1, 0, false),
+            key(2, 0, true),
+            key(1, 0, false),
+            key(2, 0, false),
+        ];
+        for k in keys {
+            batcher.push(k);
+        }
+        batcher.skip();
+        assert_eq!(batcher.arrange(), 5);
+        let positions: Vec<Option<u32>> = (0..6).map(|i| batcher.place(i)).collect();
+        assert_eq!(
+            positions,
+            [Some(2), Some(0), Some(4), Some(1), Some(3), None]
+        );
+        let batches: Vec<(BatchKey, Range<u32>)> = batcher.batches().collect();
+        assert_eq!(
+            batches,
+            [
+                (key(1, 0, false), 0..2),
+                (key(2, 0, false), 2..4),
+                (key(2, 0, true), 4..5),
+            ]
+        );
+    }
+}

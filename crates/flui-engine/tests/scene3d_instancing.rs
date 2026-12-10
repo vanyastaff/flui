@@ -1,0 +1,118 @@
+//! A `Scene3d` draws the instances of one mesh and one material as one
+//! instanced draw per pass, from bind groups it keeps across frames
+//! (ADR-0433).
+
+use flui_engine::{
+    testing::{FrameEncoder, FramePainter, record_scene_version},
+    wgpu,
+};
+use flui_foundation::{
+    GpuWork,
+    geometry::{Matrix4, Rect},
+};
+use flui_layer::SceneBuilder;
+use flui_painting::{
+    Canvas,
+    scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+    styling::Color,
+};
+
+use super::parallel_encoding::{Gpu, gpu_or_skip, painter};
+
+/// `count` copies of one cube on a 40-wide grid, lit by a sun that casts
+/// shadows, every copy with the same material.
+fn identical_cubes(count: usize) -> flui_layer::Scene {
+    let camera = Camera3d::perspective([0.0, 3.0, 4.0], [0.0, 0.0, 0.0], 50.0_f64.to_radians());
+    let sun = DirectionalLight3d::new([-0.3, -0.9, -0.3], [1.0, 1.0, 1.0], 3.0).shadows(true);
+    let cube = Mesh3d::cube(0.04);
+    let material = PbrMaterial::from_color(Color::rgb(200, 140, 60), 0.5);
+    let mut scene = Scene3d::new(camera).with_lights(vec![sun]);
+    for index in 0..count {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a grid index far below f64's integer range"
+        )]
+        let (x, z) = (
+            (index % 40) as f64 * 0.06 - 1.2,
+            (index / 40) as f64 * 0.06 - 0.75,
+        );
+        scene = scene.with_instance(MeshInstance3d::new(
+            cube.clone(),
+            material.clone(),
+            Matrix4::translation(x, 0.0, z),
+        ));
+    }
+    let mut canvas = Canvas::new();
+    canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 256.0, 256.0), scene);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    builder.build()
+}
+
+/// The work one frame of `scene` encodes, and the bind groups its scenes
+/// created.
+fn frame(gpu: &Gpu, painter: &mut FramePainter, scene: &flui_layer::Scene) -> (GpuWork, u64) {
+    let groups_before = painter.scene3d_bind_groups_created();
+    painter.begin_frame().expect("frame begins");
+    record_scene_version(painter, scene.version()).expect("scene records");
+    let mut encoder = FrameEncoder::new(&gpu.device, Some("instancing frame"));
+    painter
+        .render_to_view(&gpu.view, &mut encoder)
+        .expect("frame encodes");
+    let work = encoder.work();
+    gpu.queue.submit(encoder.finish());
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    painter.finish_frame();
+    (work, painter.scene3d_bind_groups_created() - groups_before)
+}
+
+/// A thousand copies of one cube draw in one call in the shadow pass and one
+/// in the colour pass: the frame draws two calls more than a frame of the
+/// same scene with no instance, and as many as a frame of one copy. The
+/// first frame creates the shadow, scene and material groups; a warm frame
+/// creates none.
+///
+/// Red-check: give every instance a batch of its own in
+/// `InstanceBatcher::push` and the thousand-cube frame draws about 2 000
+/// calls more; drop the cache lookup in `BindGroupCache::material` and the
+/// warm frame creates a group.
+#[test]
+fn a_thousand_identical_meshes_draw_once_per_pass_from_kept_bind_groups() {
+    let Some(gpu) = gpu_or_skip() else {
+        return;
+    };
+    let mut thousand_painter = painter(&gpu);
+    let thousand = identical_cubes(1000);
+    let (_, cold_groups) = frame(&gpu, &mut thousand_painter, &thousand);
+    assert_eq!(
+        cold_groups, 3,
+        "a cold frame creates the shadow, scene and material groups"
+    );
+    let (thousand_work, warm_groups) = frame(&gpu, &mut thousand_painter, &thousand);
+    assert_eq!(warm_groups, 0, "a warm frame creates no bind group");
+
+    let mut one_painter = painter(&gpu);
+    let one = identical_cubes(1);
+    let _ = frame(&gpu, &mut one_painter, &one);
+    let (one_work, _) = frame(&gpu, &mut one_painter, &one);
+
+    let mut empty_painter = painter(&gpu);
+    let empty = identical_cubes(0);
+    let _ = frame(&gpu, &mut empty_painter, &empty);
+    let (empty_work, _) = frame(&gpu, &mut empty_painter, &empty);
+
+    assert_eq!(
+        thousand_work, one_work,
+        "a thousand copies encode what one copy encodes"
+    );
+    assert_eq!(
+        thousand_work.draws,
+        empty_work.draws + 2,
+        "one shadow draw and one colour draw for every copy: {thousand_work:?} against {empty_work:?}"
+    );
+    assert_eq!(
+        thousand_work.render_passes,
+        empty_work.render_passes + 1,
+        "the shadow pass is the one pass a scene with instances adds"
+    );
+}

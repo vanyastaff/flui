@@ -269,3 +269,211 @@ fn scene3d_exceeding_mesh_cache_cap_in_one_frame_keeps_earlier_meshes_alive() {
         "overflow mesh #259 must also render in the same frame: {right:?}"
     );
 }
+
+/// An orthographic camera on the z axis whose view spans `[-1.6, 1.6]` by
+/// `[-1, 1]` in a 160 by 100 viewport: 50 pixels per world unit.
+fn front_orthographic() -> Camera3d {
+    Camera3d {
+        eye: [0.0, 0.0, 2.0],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection3d::Orthographic {
+            half_height: 1.0,
+            z_near: 0.1,
+            z_far: 10.0,
+        },
+    }
+}
+
+/// `scene` drawn over the whole of a 160 by 100 frame.
+fn render_160x100(renderer: &crate::headless::HeadlessRenderer, scene: Scene3d) -> Vec<u8> {
+    let mut canvas = Canvas::new();
+    canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 160.0, 100.0), scene);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    renderer
+        .render_scene(&builder.build(), (160, 100))
+        .expect("the scene renders")
+}
+
+/// A scene lit by nothing, so an instance shows its emissive radiance.
+fn unlit(camera: Camera3d) -> Scene3d {
+    Scene3d::new(camera)
+        .with_lights(Vec::new())
+        .with_environment(EnvironmentLight3d::new([0.0; 3], [0.0; 3], 0.0))
+        .with_clear_color(Color::BLACK)
+}
+
+/// The 8-bit channel the PBR shader writes to an `Rgba8Unorm` target for a
+/// linear radiance: ACES filmic tone mapping, then the sRGB transfer.
+fn shaded_channel(radiance: f32) -> f32 {
+    let v = radiance.max(0.0);
+    let toned = ((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)).clamp(0.0, 1.0);
+    let encoded = if toned <= 0.003_130_8 {
+        toned * 12.92
+    } else {
+        1.055 * toned.powf(1.0 / 2.4) - 0.055
+    };
+    encoded * 255.0
+}
+
+/// A thousand instances on a 40 by 25 grid, two batches interleaved (back
+/// faces culled and drawn alternate), each instance's emissive colour set by
+/// its column and row. Drawn from one shared mesh, the batches cover a
+/// thousand instances each from their range of the instance buffer; drawn
+/// from a thousand meshes, every batch is one instance. Both frames are equal
+/// byte for byte, and every cell shows its own colour.
+///
+/// Red-check: bind the instance buffer from the region's first instance for
+/// every batch in `Scene3dRecording::draw` (drop `positions.start` from
+/// `start`) and the second batch draws the first batch's instances, so the
+/// cells of odd parity show their neighbours' colours.
+#[test]
+fn a_thousand_instances_of_one_mesh_draw_what_a_thousand_meshes_draw() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let grid = |shared: Option<&Mesh3d>| {
+        let mut scene = unlit(front_orthographic());
+        for row in 0..25_u16 {
+            for column in 0..40_u16 {
+                let mesh = shared.cloned().unwrap_or_else(|| Mesh3d::quad(0.05, 0.05));
+                let material = PbrMaterial::from_color(Color::BLACK, 1.0)
+                    .emissive([f32::from(column) / 39.0, f32::from(row) / 24.0, 0.25])
+                    .double_sided((row + column) % 2 == 1);
+                scene = scene.with_instance(MeshInstance3d::new(
+                    mesh,
+                    material,
+                    Matrix4::translation(
+                        -1.6 + 0.08 * (f64::from(column) + 0.5),
+                        1.0 - 0.08 * (f64::from(row) + 0.5),
+                        0.0,
+                    ),
+                ));
+            }
+        }
+        scene
+    };
+    let shared_mesh = Mesh3d::quad(0.05, 0.05);
+    let instanced = render_160x100(&renderer, grid(Some(&shared_mesh)));
+    let separate = render_160x100(&renderer, grid(None));
+
+    let diff = compare_rgba8(&instanced, &separate, 160, 100, 0);
+    assert_eq!(
+        diff.mismatched_pixels(),
+        0,
+        "one instanced mesh draws what a thousand meshes draw"
+    );
+    for row in 0..25_u16 {
+        for column in 0..40_u16 {
+            let pixel = pixel_at(
+                &instanced,
+                160,
+                u32::from(column) * 4 + 2,
+                u32::from(row) * 4 + 2,
+            );
+            let expected = [
+                shaded_channel(f32::from(column) / 39.0),
+                shaded_channel(f32::from(row) / 24.0),
+                shaded_channel(0.25),
+            ];
+            for (channel, want) in expected.iter().enumerate() {
+                assert!(
+                    (f32::from(pixel[channel]) - want).abs() <= 2.0,
+                    "cell ({column}, {row}) channel {channel}: {pixel:?} against {expected:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        pixel_at(&instanced, 160, 0, 0),
+        [0, 0, 0, 255],
+        "the gap between cells shows the clear colour"
+    );
+}
+
+/// Two translucent quads overlap in front of nothing, and an opaque quad
+/// stands in front of part of both. Drawn in either order, at 1x and at 4x,
+/// the frames are equal byte for byte: WBOIT sums the translucent
+/// contributions, so the order does not reach the result. Where the two
+/// overlap at nearly one depth they weigh alike, so red and blue come out
+/// within a few levels of each other, where back-to-front blending gives the
+/// front one twice the weight of the one behind; where the opaque quad stands
+/// in front, it hides both.
+///
+/// Red-check: route translucent batches into `opaque_batches` in
+/// `prepare_scene3d` and the overlap takes one colour and the two orders
+/// differ; clear the depth in the accum pass (`write_depth(depth_id,
+/// Some(1.0))`) and the translucent quads show through the opaque one.
+#[test]
+fn translucent_meshes_composite_through_wboit_whatever_their_order() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let translucent = |emissive: [f32; 3]| {
+        let mut material = PbrMaterial::from_color(Color::BLACK, 1.0)
+            .emissive(emissive)
+            .alpha_blend(true);
+        material.base_color[3] = 0.5;
+        material
+    };
+    let red = MeshInstance3d::new(
+        Mesh3d::quad(1.2, 1.2),
+        translucent([1.0, 0.0, 0.0]),
+        Matrix4::translation(-0.3, 0.0, 0.02),
+    );
+    let blue = MeshInstance3d::new(
+        Mesh3d::quad(1.2, 1.2),
+        translucent([0.0, 0.0, 1.0]),
+        Matrix4::translation(0.3, 0.0, 0.0),
+    );
+    let green = MeshInstance3d::new(
+        Mesh3d::quad(0.6, 0.4),
+        PbrMaterial::from_color(Color::BLACK, 1.0).emissive([0.0, 1.0, 0.0]),
+        Matrix4::translation(0.0, -0.4, 0.1),
+    );
+    let scene = |order: [&MeshInstance3d; 3], samples: u32| {
+        order
+            .into_iter()
+            .fold(unlit(front_orthographic()), |scene, instance| {
+                scene.with_instance(instance.clone())
+            })
+            .with_msaa_samples(samples)
+    };
+    let full = shaded_channel(1.0);
+    for samples in [1, 4] {
+        let forward = render_160x100(&renderer, scene([&red, &blue, &green], samples));
+        let backward = render_160x100(&renderer, scene([&green, &blue, &red], samples));
+        let diff = compare_rgba8(&forward, &backward, 160, 100, 0);
+        assert_eq!(
+            diff.mismatched_pixels(),
+            0,
+            "{samples}x: the two orders draw the same pixels"
+        );
+
+        // The overlap, x in [-0.3, 0.3], above the opaque quad.
+        let overlap = pixel_at(&forward, 160, 80, 30);
+        assert!(
+            (i16::from(overlap[0]) - i16::from(overlap[2])).abs() <= 4,
+            "{samples}x: the overlap weighs red and blue alike: {overlap:?}"
+        );
+        // Each covers 0.75 of the pixel between them, half of it its own.
+        let expected = full * 0.375;
+        assert!(
+            (f32::from(overlap[0]) - expected).abs() <= 4.0 && overlap[1] == 0,
+            "{samples}x: the overlap holds half of each at 0.75 coverage, {expected}: {overlap:?}"
+        );
+        // Red alone, at half coverage.
+        let red_only = pixel_at(&forward, 160, 45, 30);
+        assert!(
+            (f32::from(red_only[0]) - full * 0.5).abs() <= 3.0 && red_only[2] == 0,
+            "{samples}x: red alone shows at half coverage: {red_only:?}"
+        );
+        // The opaque quad, in front of both.
+        let occluded = pixel_at(&forward, 160, 80, 70);
+        assert!(
+            occluded[0] == 0 && occluded[2] == 0 && (f32::from(occluded[1]) - full).abs() <= 2.0,
+            "{samples}x: the opaque quad hides the translucent ones behind it: {occluded:?}"
+        );
+    }
+}

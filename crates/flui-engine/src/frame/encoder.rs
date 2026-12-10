@@ -90,7 +90,8 @@ impl FrameEncoder {
     }
 
     /// What has been recorded so far, the work of inserted buffers included.
-    pub(crate) fn work(&self) -> GpuWork {
+    #[must_use]
+    pub fn work(&self) -> GpuWork {
         self.work
     }
 

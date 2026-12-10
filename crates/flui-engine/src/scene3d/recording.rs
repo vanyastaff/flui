@@ -1,23 +1,23 @@
-//! A `Scene3d`'s shadow and PBR passes as an owned recording, encoded on the
-//! encode worker or on the replaying thread (ADR-0432).
+//! A `Scene3d`'s passes as an owned recording, encoded on the encode worker
+//! or on the replaying thread (ADR-0432).
 //!
 //! The replaying thread prepares everything that needs the painter's state
-//! (the scene's graph compiled, meshes resident, material views resolved,
-//! uniforms written into the frame's ring, attachments sized, timestamp
-//! slots taken) and fills a [`Scene3dRecording`] with clones of the handles.
-//! [`Scene3dRecording::record`] then creates the bind groups and encodes the
-//! passes in the order the scene's compiled schedule gave, reading nothing
-//! else.
+//! (the scene's graph compiled, meshes resident, instances batched and
+//! written into the frame buffer, bind groups taken from the cache,
+//! attachments sized, timestamp slots taken) and fills a
+//! [`Scene3dRecording`] with clones of the handles. [`Scene3dRecording::record`]
+//! then encodes the passes in the order the scene's compiled schedule gave,
+//! creating nothing and reading nothing else: each batch is one
+//! `draw_indexed` over its range of the instance buffer (ADR-0433).
 
-use crate::{
-    frame::{encode_worker::SideRecording, encoder::FrameEncoder},
-    resources::uniform_pool::UniformSlice,
+use std::ops::Range;
+
+use crate::frame::{
+    encode_worker::SideRecording,
+    encoder::{CountedPass, FrameEncoder},
 };
-/// The bytes a shadow draw binds of its run element.
-const SHADOW_UNIFORMS_SIZE: u64 = std::mem::size_of::<super::uniforms::ShadowUniforms>() as u64;
-/// The bytes a PBR draw binds of its run element.
-const INSTANCE_UNIFORMS_SIZE: u64 =
-    std::mem::size_of::<super::uniforms::Instance3dUniforms>() as u64;
+
+use super::uniforms::MESH_INSTANCE_SIZE;
 
 /// A mesh's buffers, cloned from the scene cache for one frame.
 pub(super) struct MeshBuffers {
@@ -26,30 +26,21 @@ pub(super) struct MeshBuffers {
     pub(super) index_count: u32,
 }
 
-/// One instance drawn into the shadow map.
-pub(super) struct ShadowDraw {
+/// Instances of one mesh drawn into the shadow map: every batch of the mesh.
+pub(super) struct ShadowBatch {
     pub(super) mesh: MeshBuffers,
-    /// The draw's uniforms: an offset into its kind's run in the recording.
-    pub(super) uniform_offset: u64,
+    /// Positions in the scene's instance array.
+    pub(super) instances: Range<u32>,
 }
 
-/// One instance drawn by the PBR pass.
-pub(super) struct PbrDraw {
+/// Instances of one mesh and one material drawn by the PBR or WBOIT pass.
+pub(super) struct MeshBatch {
     pub(super) mesh: MeshBuffers,
+    /// The batch's group in [`Scene3dRecording::material_groups`].
+    pub(super) material: u32,
     pub(super) double_sided: bool,
-    /// The draw's uniforms: an offset into the PBR run of the recording.
-    pub(super) uniform_offset: u64,
-    /// The draw's index in [`Scene3dRecording::materials`].
-    pub(super) material: usize,
-}
-
-/// The views a material binds; instances that bind the same three views
-/// share one bind group.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) struct MaterialBinding {
-    pub(super) base: wgpu::TextureView,
-    pub(super) metallic_roughness: wgpu::TextureView,
-    pub(super) normal: wgpu::TextureView,
+    /// Positions in the scene's instance array.
+    pub(super) instances: Range<u32>,
 }
 
 /// The timestamp slots the pass profiler gave a pass.
@@ -77,40 +68,76 @@ impl TimestampSlots {
     }
 }
 
+/// A colour attachment: the MSAA target when `resolve` is set, the
+/// single-sampled target otherwise.
+pub(super) struct ColorTarget {
+    pub(super) view: wgpu::TextureView,
+    pub(super) resolve: Option<wgpu::TextureView>,
+    pub(super) ops: wgpu::Operations<wgpu::Color>,
+}
+
+impl ColorTarget {
+    fn attachment(&self) -> wgpu::RenderPassColorAttachment<'_> {
+        wgpu::RenderPassColorAttachment {
+            view: &self.view,
+            resolve_target: self.resolve.as_ref(),
+            depth_slice: None,
+            ops: self.ops,
+        }
+    }
+}
+
+/// The scene's depth attachment as one pass uses it.
+pub(super) struct DepthTarget {
+    pub(super) view: wgpu::TextureView,
+    pub(super) ops: wgpu::Operations<f32>,
+}
+
+impl DepthTarget {
+    fn attachment(&self) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+        wgpu::RenderPassDepthStencilAttachment {
+            view: &self.view,
+            depth_ops: Some(self.ops),
+            stencil_ops: None,
+        }
+    }
+}
+
 /// The directional light's depth-only pass.
 pub(super) struct ShadowPass {
     pub(super) label: &'static str,
-    pub(super) depth: wgpu::TextureView,
-    pub(super) depth_ops: wgpu::Operations<f32>,
+    pub(super) depth: DepthTarget,
     pub(super) pipeline: wgpu::RenderPipeline,
-    pub(super) layout: wgpu::BindGroupLayout,
     pub(super) timestamps: Option<TimestampSlots>,
 }
 
-/// The PBR pipelines of the pass's sample count.
-pub(super) struct PbrPipelines {
-    pub(super) cull: wgpu::RenderPipeline,
-    pub(super) twosided: wgpu::RenderPipeline,
-    pub(super) blend: wgpu::RenderPipeline,
-}
-
-/// The lit colour pass: opaque instances, then blended ones back to front.
+/// The lit colour pass of the opaque batches.
 pub(super) struct PbrPass {
     pub(super) label: &'static str,
-    /// The colour attachment: the MSAA target when `resolve` is set, the
-    /// resolved output otherwise.
-    pub(super) color: wgpu::TextureView,
-    pub(super) resolve: Option<wgpu::TextureView>,
-    pub(super) color_ops: wgpu::Operations<wgpu::Color>,
-    pub(super) depth: wgpu::TextureView,
-    pub(super) depth_ops: wgpu::Operations<f32>,
-    pub(super) pipelines: PbrPipelines,
-    pub(super) scene_layout: wgpu::BindGroupLayout,
-    pub(super) scene_uniforms: UniformSlice,
-    pub(super) shadow_view: wgpu::TextureView,
-    pub(super) shadow_sampler: wgpu::Sampler,
-    pub(super) instance_layout: wgpu::BindGroupLayout,
-    pub(super) material_sampler: wgpu::Sampler,
+    pub(super) color: ColorTarget,
+    pub(super) depth: DepthTarget,
+    pub(super) cull: wgpu::RenderPipeline,
+    pub(super) twosided: wgpu::RenderPipeline,
+    pub(super) timestamps: Option<TimestampSlots>,
+}
+
+/// The translucent batches into the WBOIT accumulation and revealage
+/// targets, depth-tested against the opaque batches.
+pub(super) struct WboitAccumPass {
+    pub(super) label: &'static str,
+    pub(super) accum: ColorTarget,
+    pub(super) reveal: ColorTarget,
+    pub(super) depth: DepthTarget,
+    pub(super) pipeline: wgpu::RenderPipeline,
+    pub(super) timestamps: Option<TimestampSlots>,
+}
+
+/// The WBOIT targets composited over the resolved colour.
+pub(super) struct WboitResolvePass {
+    pub(super) label: &'static str,
+    pub(super) color: ColorTarget,
+    pub(super) pipeline: wgpu::RenderPipeline,
+    pub(super) group: wgpu::BindGroup,
     pub(super) timestamps: Option<TimestampSlots>,
 }
 
@@ -118,6 +145,8 @@ pub(super) struct PbrPass {
 pub(super) enum Scene3dPass {
     Shadow(ShadowPass),
     Pbr(Box<PbrPass>),
+    WboitAccum(Box<WboitAccumPass>),
+    WboitResolve(Box<WboitResolvePass>),
 }
 
 /// A prepared `Scene3d` whose passes have not been encoded yet. Its vectors
@@ -125,194 +154,162 @@ pub(super) enum Scene3dPass {
 /// fills it, and gets it back once it is recorded.
 #[derive(Default)]
 pub(crate) struct Scene3dRecording {
-    pub(super) passes: smallvec::SmallVec<[Scene3dPass; 2]>,
-    pub(super) shadow_draws: Vec<ShadowDraw>,
-    pub(super) opaque_draws: Vec<PbrDraw>,
-    /// Blended instances, already sorted back to front.
-    pub(super) blend_draws: Vec<PbrDraw>,
-    /// The shadow draws' uniforms, written as one run.
-    pub(super) shadow_uniforms: Option<UniformSlice>,
-    /// The distinct materials the PBR draws bind.
-    pub(super) materials: Vec<MaterialBinding>,
-    /// Scratch: each material's index in `materials`.
-    pub(super) material_index: rustc_hash::FxHashMap<MaterialBinding, usize>,
-    /// Scratch: one bind group per material, created as the pass records.
-    pub(super) material_bind_groups: Vec<wgpu::BindGroup>,
-    /// The PBR draws' uniforms, written as one run.
-    pub(super) instance_uniforms: Option<UniformSlice>,
+    pub(super) passes: smallvec::SmallVec<[Scene3dPass; 4]>,
+    /// The frame buffer holding the scene's region.
+    pub(super) frame_buffer: Option<wgpu::Buffer>,
+    /// The region's first byte: the dynamic offset of the scene uniforms.
+    pub(super) scene_offset: u32,
+    /// The byte of the region where the instance array starts.
+    pub(super) instance_offset: u64,
+    pub(super) shadow_group: Option<wgpu::BindGroup>,
+    pub(super) scene_group: Option<wgpu::BindGroup>,
+    /// One group per distinct material binding, by material index.
+    pub(super) material_groups: Vec<wgpu::BindGroup>,
+    pub(super) shadow_batches: Vec<ShadowBatch>,
+    pub(super) opaque_batches: Vec<MeshBatch>,
+    pub(super) translucent_batches: Vec<MeshBatch>,
 }
 
 impl Scene3dRecording {
     /// Drops the handles it holds, keeping the vectors' capacity.
     pub(super) fn clear(&mut self) {
         self.passes.clear();
-        self.shadow_draws.clear();
-        self.opaque_draws.clear();
-        self.blend_draws.clear();
-        self.shadow_uniforms = None;
-        self.instance_uniforms = None;
-        self.materials.clear();
-        self.material_index.clear();
-        self.material_bind_groups.clear();
+        self.frame_buffer = None;
+        self.scene_offset = 0;
+        self.instance_offset = 0;
+        self.shadow_group = None;
+        self.scene_group = None;
+        self.material_groups.clear();
+        self.shadow_batches.clear();
+        self.opaque_batches.clear();
+        self.translucent_batches.clear();
     }
 
-    fn record_shadow(&self, device: &wgpu::Device, pass: &ShadowPass, encoder: &mut FrameEncoder) {
+    fn record_shadow(&self, pass: &ShadowPass, encoder: &mut FrameEncoder) {
         let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(pass.label),
             color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &pass.depth,
-                depth_ops: Some(pass.depth_ops),
-                stencil_ops: None,
-            }),
+            depth_stencil_attachment: Some(pass.depth.attachment()),
             timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
         render.set_pipeline(&pass.pipeline);
-        let Some(run) = self.shadow_uniforms.as_ref() else {
+        let (Some(buffer), Some(group)) = (&self.frame_buffer, &self.shadow_group) else {
             return;
         };
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("FLUI Scene3d Shadow BG"),
-            layout: &pass.layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: run.element(0, SHADOW_UNIFORMS_SIZE),
-            }],
-        });
-        for draw in &self.shadow_draws {
-            render.set_bind_group(0, &bind_group, &[dynamic_offset(draw.uniform_offset)]);
-            draw_mesh(&mut render, &draw.mesh);
+        render.set_bind_group(0, group, &[self.scene_offset]);
+        for batch in &self.shadow_batches {
+            self.draw(&mut render, buffer, &batch.mesh, &batch.instances);
         }
     }
 
-    fn record_pbr(&mut self, device: &wgpu::Device, pass: &PbrPass, encoder: &mut FrameEncoder) {
-        let scene_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("FLUI Scene3d Scene BG"),
-            layout: &pass.scene_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: pass.scene_uniforms.as_binding_resource(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&pass.shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&pass.shadow_sampler),
-                },
-            ],
-        });
-        self.material_bind_groups.clear();
-        if let Some(run) = self.instance_uniforms.as_ref() {
-            for material in &self.materials {
-                self.material_bind_groups
-                    .push(material_bind_group(device, pass, run, material));
-            }
-        }
+    fn record_pbr(&self, pass: &PbrPass, encoder: &mut FrameEncoder) {
         let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(pass.label),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &pass.color,
-                resolve_target: pass.resolve.as_ref(),
-                depth_slice: None,
-                ops: pass.color_ops,
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &pass.depth,
-                depth_ops: Some(pass.depth_ops),
-                stencil_ops: None,
-            }),
+            color_attachments: &[Some(pass.color.attachment())],
+            depth_stencil_attachment: Some(pass.depth.attachment()),
             timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        render.set_bind_group(0, &scene_bind_group, &[]);
-        for draw in &self.opaque_draws {
-            render.set_pipeline(if draw.double_sided {
-                &pass.pipelines.twosided
+        self.draw_batches(&mut render, &self.opaque_batches, |batch| {
+            if batch.double_sided {
+                &pass.twosided
             } else {
-                &pass.pipelines.cull
-            });
-            render.set_bind_group(
-                1,
-                &self.material_bind_groups[draw.material],
-                &[dynamic_offset(draw.uniform_offset)],
-            );
-            draw_mesh(&mut render, &draw.mesh);
-        }
-        if !self.blend_draws.is_empty() {
-            render.set_pipeline(&pass.pipelines.blend);
-            for draw in &self.blend_draws {
-                render.set_bind_group(
-                    1,
-                    &self.material_bind_groups[draw.material],
-                    &[dynamic_offset(draw.uniform_offset)],
-                );
-                draw_mesh(&mut render, &draw.mesh);
+                &pass.cull
             }
+        });
+    }
+
+    fn record_wboit_accum(&self, pass: &WboitAccumPass, encoder: &mut FrameEncoder) {
+        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(pass.label),
+            color_attachments: &[
+                Some(pass.accum.attachment()),
+                Some(pass.reveal.attachment()),
+            ],
+            depth_stencil_attachment: Some(pass.depth.attachment()),
+            timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.draw_batches(&mut render, &self.translucent_batches, |_| &pass.pipeline);
+    }
+
+    fn record_wboit_resolve(pass: &WboitResolvePass, encoder: &mut FrameEncoder) {
+        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(pass.label),
+            color_attachments: &[Some(pass.color.attachment())],
+            depth_stencil_attachment: None,
+            timestamp_writes: pass.timestamps.as_ref().map(TimestampSlots::writes),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render.set_pipeline(&pass.pipeline);
+        render.set_bind_group(0, &pass.group, &[]);
+        render.draw(0..3, 0..1);
+    }
+
+    /// Binds the scene group, then draws each batch, setting a pipeline or a
+    /// material group only where it differs from the batch before.
+    fn draw_batches<'p>(
+        &self,
+        render: &mut CountedPass<'_>,
+        batches: &[MeshBatch],
+        pipeline_of: impl Fn(&MeshBatch) -> &'p wgpu::RenderPipeline,
+    ) {
+        let (Some(buffer), Some(scene_group)) = (&self.frame_buffer, &self.scene_group) else {
+            return;
+        };
+        render.set_bind_group(0, scene_group, &[self.scene_offset]);
+        let mut bound_pipeline: Option<&wgpu::RenderPipeline> = None;
+        let mut bound_material: Option<u32> = None;
+        for batch in batches {
+            let pipeline = pipeline_of(batch);
+            if bound_pipeline != Some(pipeline) {
+                render.set_pipeline(pipeline);
+                bound_pipeline = Some(pipeline);
+            }
+            if bound_material != Some(batch.material) {
+                render.set_bind_group(1, &self.material_groups[batch.material as usize], &[]);
+                bound_material = Some(batch.material);
+            }
+            self.draw(render, buffer, &batch.mesh, &batch.instances);
         }
+    }
+
+    /// One `draw_indexed` of `mesh` over the instances at `positions`: the
+    /// instance buffer is bound from the first of them, so the draw's
+    /// instance range starts at zero on every backend.
+    fn draw(
+        &self,
+        render: &mut CountedPass<'_>,
+        buffer: &wgpu::Buffer,
+        mesh: &MeshBuffers,
+        positions: &Range<u32>,
+    ) {
+        let start = self.instance_offset + u64::from(positions.start) * MESH_INSTANCE_SIZE;
+        let end = self.instance_offset + u64::from(positions.end) * MESH_INSTANCE_SIZE;
+        render.set_vertex_buffer(0, mesh.vertex.slice(..));
+        render.set_vertex_buffer(1, buffer.slice(start..end));
+        render.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
+        render.draw_indexed(0..mesh.index_count, 0, 0..positions.end - positions.start);
     }
 }
 
 impl SideRecording for Scene3dRecording {
-    fn record(&mut self, device: &wgpu::Device, encoder: &mut FrameEncoder) {
+    fn record(&mut self, _device: &wgpu::Device, encoder: &mut FrameEncoder) {
         let passes = std::mem::take(&mut self.passes);
         for pass in &passes {
             match pass {
-                Scene3dPass::Shadow(shadow) => self.record_shadow(device, shadow, encoder),
-                Scene3dPass::Pbr(pbr) => self.record_pbr(device, pbr, encoder),
+                Scene3dPass::Shadow(shadow) => self.record_shadow(shadow, encoder),
+                Scene3dPass::Pbr(pbr) => self.record_pbr(pbr, encoder),
+                Scene3dPass::WboitAccum(accum) => self.record_wboit_accum(accum, encoder),
+                Scene3dPass::WboitResolve(resolve) => Self::record_wboit_resolve(resolve, encoder),
             }
         }
         self.passes = passes;
         self.clear();
     }
-}
-
-/// An element offset as the dynamic offset `set_bind_group` takes.
-fn dynamic_offset(offset: u64) -> u32 {
-    u32::try_from(offset).expect("BUG: a frame's uniform run is far below 4 GiB")
-}
-
-fn material_bind_group(
-    device: &wgpu::Device,
-    pass: &PbrPass,
-    run: &UniformSlice,
-    material: &MaterialBinding,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("FLUI Scene3d Material BG"),
-        layout: &pass.instance_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: run.element(0, INSTANCE_UNIFORMS_SIZE),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(&pass.material_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(&material.base),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(&material.metallic_roughness),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::TextureView(&material.normal),
-            },
-        ],
-    })
-}
-
-fn draw_mesh(render: &mut crate::frame::encoder::CountedPass<'_>, mesh: &MeshBuffers) {
-    render.set_vertex_buffer(0, mesh.vertex.slice(..));
-    render.set_index_buffer(mesh.index.slice(..), wgpu::IndexFormat::Uint32);
-    render.draw_indexed(0..mesh.index_count, 0, 0..1);
 }

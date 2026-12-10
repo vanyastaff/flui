@@ -22,14 +22,14 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const MESHES: usize = 600;
 const CARDS: u32 = 16;
 
-struct Gpu {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
+pub(crate) struct Gpu {
+    pub(crate) device: Arc<wgpu::Device>,
+    pub(crate) queue: Arc<wgpu::Queue>,
     target: wgpu::Texture,
-    view: wgpu::TextureView,
+    pub(crate) view: wgpu::TextureView,
 }
 
-fn gpu_or_skip() -> Option<Gpu> {
+pub(crate) fn gpu_or_skip() -> Option<Gpu> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -74,7 +74,7 @@ fn gpu_or_skip() -> Option<Gpu> {
     })
 }
 
-fn painter(gpu: &Gpu) -> FramePainter {
+pub(crate) fn painter(gpu: &Gpu) -> FramePainter {
     FramePainter::with_shared_device(
         Arc::clone(&gpu.device),
         Arc::clone(&gpu.queue),

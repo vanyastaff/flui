@@ -1,11 +1,14 @@
-//! `3D-in-2D` Cook-Torrance GGX PBR + directional PCF shadow-map execution,
-//! scheduled through `RenderGraph`.
+//! `3D-in-2D` Cook-Torrance GGX PBR + directional PCF shadow-map execution
+//! with instanced batches and WBOIT translucency, scheduled through
+//! `RenderGraph`.
 
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc};
 
 use bytemuck::bytes_of;
 use flui_foundation::geometry::Matrix4;
-use flui_painting::scene3d::{DirectionalLight3d, Scene3d, SurfaceContent};
+use flui_painting::scene3d::{
+    DirectionalLight3d, MeshInstance3d, PbrMaterial, Scene3d, SurfaceContent,
+};
 use smallvec::SmallVec;
 
 use crate::{
@@ -13,18 +16,22 @@ use crate::{
     graph::{CompiledPass, PassKind, TransientTextureDesc},
     pipelines::set::PipelineSet,
     replay::GpuReplay,
-    resources::{GpuResources, uniform_pool::push_run_element},
+    resources::GpuResources,
 };
 
 use super::{
     DEPTH_FORMAT, IsolatedSurface, PreparedScene3d, SHADOW_MAP_SIZE, SpatialViewport,
+    WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT,
+    batches::BatchKey,
+    bindings::{GroupLayouts, MaterialBinding},
+    frame_data::FrameData,
     load_material_image,
     recording::{
-        MaterialBinding, PbrDraw, PbrPass, PbrPipelines, Scene3dPass, ShadowDraw, ShadowPass,
-        TimestampSlots,
+        ColorTarget, DepthTarget, MeshBatch, PbrPass, Scene3dPass, ShadowBatch, ShadowPass,
+        TimestampSlots, WboitAccumPass, WboitResolvePass,
     },
-    resources::{AttachmentKey, MaterialViews, Scene3dResources},
-    uniforms::{Instance3dUniforms, Scene3dUniforms, ShadowUniforms},
+    resources::{AttachmentKey, CachedAttachment, MaterialViews, Scene3dResources},
+    uniforms::{MESH_INSTANCE_SIZE, MeshInstance, SCENE_UNIFORMS_STRIDE, Scene3dUniforms},
 };
 
 impl GpuReplay {
@@ -118,26 +125,39 @@ impl GpuReplay {
             });
         };
 
-        let samples = if scene.msaa_samples() >= 4 && pipes_3d.pbr_msaa4.is_some() {
-            4
-        } else {
-            1
-        };
+        // Instances past what one region of the frame buffer holds are not
+        // drawn; every device holds hundreds of thousands.
+        let max_instances = usize::try_from(
+            FrameData::max_region(device).saturating_sub(SCENE_UNIFORMS_STRIDE)
+                / MESH_INSTANCE_SIZE,
+        )
+        .unwrap_or(usize::MAX);
+        let instances = &scene.instances()[..scene.instances().len().min(max_instances)];
+        let has_translucent = instances.iter().any(|inst| is_translucent(&inst.material));
+        // Translucent instances draw at 4x only where the WBOIT targets
+        // multisample too; otherwise the whole scene draws at 1x.
+        let msaa_set = pipes_3d
+            .pbr_msaa4
+            .as_ref()
+            .filter(|set| scene.msaa_samples() >= 4 && (!has_translucent || set.wboit.is_some()));
+        let samples = if msaa_set.is_some() { 4 } else { 1 };
+        let pbr_set = msaa_set.unwrap_or(&pipes_3d.pbr_1x);
         let aspect = if logical_size.1 > 1e-4 {
             logical_size.0 / logical_size.1
         } else {
             f64::from(vp_w) / f64::from(vp_h)
         };
 
-        // Step 2: Declare and compile the 3D pass DAG in `RenderGraph` (`Shadow` -> `PBR`).
+        // Step 2: Declare and compile the 3D pass DAG in `RenderGraph`
+        // (`Shadow` -> `PBR` -> `WBOIT Accum` -> `WBOIT Resolve`).
         let shadow_light = scene
             .lights()
             .iter()
             .enumerate()
             .find(|(_, l)| l.casts_shadows && l.intensity > 0.0);
-        let has_shadow = shadow_light.is_some() && !scene.instances().is_empty();
+        let has_shadow = shadow_light.is_some() && !instances.is_empty();
 
-        let (shadow_pass_id, pbr_pass_id, scheduled_passes) = {
+        let (shadow_pass_id, pbr_pass_id, accum_pass_id, resolve_pass_id, scheduled_passes) = {
             let graph = &mut resources.scene3d_mut().graph;
             graph.reset();
             let out_tex = graph.import_texture("Scene3d Resolved Output", true);
@@ -204,17 +224,77 @@ impl GpuReplay {
                     b.write_depth(depth_id, Some(1.0));
                 })
             };
+            let (mut accum_pass_id, mut resolve_pass_id) = (None, None);
+            if has_translucent {
+                let wboit_desc = |format, sample_count| TransientTextureDesc {
+                    width: vp_w,
+                    height: vp_h,
+                    format,
+                    sample_count,
+                };
+                let accum = graph
+                    .create_transient("Scene3d WBOIT Accum", wboit_desc(WBOIT_ACCUM_FORMAT, 1));
+                let reveal = graph
+                    .create_transient("Scene3d WBOIT Reveal", wboit_desc(WBOIT_REVEAL_FORMAT, 1));
+                let msaa_targets = (samples == 4).then(|| {
+                    (
+                        graph.create_transient(
+                            "Scene3d WBOIT Accum 4x",
+                            wboit_desc(WBOIT_ACCUM_FORMAT, 4),
+                        ),
+                        graph.create_transient(
+                            "Scene3d WBOIT Reveal 4x",
+                            wboit_desc(WBOIT_REVEAL_FORMAT, 4),
+                        ),
+                    )
+                });
+                accum_pass_id = Some(graph.add_pass(
+                    "Scene3d WBOIT Accum Pass",
+                    PassKind::Render3d,
+                    |b| {
+                        for &gid in &live_graph_ids {
+                            b.read(gid);
+                        }
+                        if let Some(sid) = shadow_id {
+                            b.read(sid);
+                        }
+                        if let Some((accum_msaa, reveal_msaa)) = msaa_targets {
+                            b.write_msaa_color(accum_msaa, accum, Some(wgpu::Color::TRANSPARENT));
+                            b.write_msaa_color(reveal_msaa, reveal, Some(wgpu::Color::WHITE));
+                        } else {
+                            b.write_color(accum, Some(wgpu::Color::TRANSPARENT));
+                            b.write_color(reveal, Some(wgpu::Color::WHITE));
+                        }
+                        // The opaque batches' depth, tested and not written.
+                        b.write_depth(depth_id, None);
+                    },
+                ));
+                resolve_pass_id =
+                    Some(
+                        graph.add_pass("Scene3d WBOIT Resolve Pass", PassKind::Composite, |b| {
+                            b.read(accum);
+                            b.read(reveal);
+                            b.write_color(out_tex, None);
+                        }),
+                    );
+            }
             let schedule = graph
                 .compile()
                 .expect("BUG: Scene3d RenderGraph is acyclic");
-            let passes: SmallVec<[CompiledPass; 2]> = schedule.passes.iter().cloned().collect();
-            (shadow_pass_id, pbr_pass_id, passes)
+            let passes: SmallVec<[CompiledPass; 4]> = schedule.passes.iter().cloned().collect();
+            (
+                shadow_pass_id,
+                pbr_pass_id,
+                accum_pass_id,
+                resolve_pass_id,
+                passes,
+            )
         };
 
         // Step 3: Ensure all mesh buffers, material textures, and mipmaps are resident.
         let mut mat_views = std::mem::take(&mut resources.scene3d_mut().mat_views);
         mat_views.clear();
-        for (idx, inst) in scene.instances().iter().enumerate() {
+        for (idx, inst) in instances.iter().enumerate() {
             let (base_view, is_live_premul) = match &inst.material.base_color_texture {
                 Some(SurfaceContent::Image(img)) => (load_material_image(resources, img), false),
                 Some(SurfaceContent::Picture { .. }) => (
@@ -251,7 +331,7 @@ impl GpuReplay {
             .texture_cache_mut()
             .encode_pending_mipmaps(encoder);
 
-        for inst in scene.instances() {
+        for inst in instances {
             resources.scene3d_mut().ensure_mesh(device, &inst.mesh);
         }
 
@@ -274,37 +354,7 @@ impl GpuReplay {
             compute_directional_shadow_vp(scene, l)
         });
 
-        let mut recording = resources
-            .scene3d_mut()
-            .spare_recordings
-            .pop()
-            .unwrap_or_default();
-        recording.clear();
-        // Each kind of uniform is written as one run: one queue write per
-        // kind, where a write per instance costs wgpu a staging buffer each.
-        let mut uniform_run = std::mem::take(&mut resources.scene3d_mut().uniform_run);
-        uniform_run.clear();
-        if has_shadow {
-            for inst in scene.instances() {
-                let u = ShadowUniforms {
-                    light_view_proj: light_vp.to_cols_array_f32(),
-                    model: inst.transform.to_cols_array_f32(),
-                };
-                let uniform_offset = push_run_element(&mut uniform_run, bytes_of(&u));
-                if let Some(mesh) = resources.scene3d().mesh_buffers(&inst.mesh.id()) {
-                    recording.shadow_draws.push(ShadowDraw {
-                        mesh,
-                        uniform_offset,
-                    });
-                }
-            }
-        }
-        if !uniform_run.is_empty() {
-            recording.shadow_uniforms = Some(resources.uniform_pool_mut().alloc(&uniform_run));
-            uniform_run.clear();
-        }
-
-        // Step 4: Write the scene and per-instance PBR uniforms.
+        // Step 4: The scene uniforms.
         let vp_mat = scene.camera().view_projection_matrix(aspect);
         let eye = scene.camera().eye;
         let env = scene.environment();
@@ -357,208 +407,337 @@ impl GpuReplay {
             light_dirs,
             light_colors,
         };
-        let scene_uniforms = resources.uniform_pool_mut().alloc(bytes_of(&scene_u));
 
-        let mut blend_order = std::mem::take(&mut resources.scene3d_mut().blend_order);
-        blend_order.clear();
-        for (idx, inst) in scene.instances().iter().enumerate() {
-            let MaterialViews {
-                base: ref base_v,
-                is_live_premul,
-                metallic_roughness: ref mr_v,
-                normal: ref nrm_v,
-            } = mat_views[idx];
-            let normal_cols = normal_matrix_cols(&inst.transform);
-            let base_tex_mode = if is_live_premul {
-                2.0
-            } else if base_v.is_some() {
-                1.0
-            } else {
-                0.0
-            };
-            let inst_u = Instance3dUniforms {
-                model: inst.transform.to_cols_array_f32(),
-                normal_col0: normal_cols[0],
-                normal_col1: normal_cols[1],
-                normal_col2: normal_cols[2],
-                base_color: inst.material.base_color,
-                pbr_params: [
-                    inst.material.metallic,
-                    inst.material.roughness,
-                    if nrm_v.is_some() { 1.0 } else { 0.0 },
-                    base_tex_mode,
-                ],
-                emissive: [
-                    inst.material.emissive[0],
-                    inst.material.emissive[1],
-                    inst.material.emissive[2],
-                    if mr_v.is_some() { 1.0 } else { 0.0 },
-                ],
-            };
-            let uniform_offset = push_run_element(&mut uniform_run, bytes_of(&inst_u));
-            let Some(mesh) = resources.scene3d().mesh_buffers(&inst.mesh.id()) else {
+        // Step 5: Batch the instances and write the scene's region of the
+        // frame buffer: its uniforms, then its instances in batch order.
+        let mut recording = resources
+            .scene3d_mut()
+            .spare_recordings
+            .pop()
+            .unwrap_or_default();
+        recording.clear();
+        let s3d = resources.scene3d_mut();
+        let frame = s3d.current_frame();
+        let mut batcher = std::mem::take(&mut s3d.batcher);
+        batcher.clear();
+        for (inst, views) in instances.iter().zip(&mat_views) {
+            if !s3d.has_mesh(&inst.mesh.id()) {
+                batcher.skip();
+                continue;
+            }
+            let material = batcher.material(MaterialBinding {
+                base: views.base.clone().unwrap_or_else(|| white_fallback.clone()),
+                metallic_roughness: views
+                    .metallic_roughness
+                    .clone()
+                    .unwrap_or_else(|| mr_fallback.clone()),
+                normal: views.normal.clone().unwrap_or_else(|| nrm_fallback.clone()),
+            });
+            let translucent = is_translucent(&inst.material);
+            batcher.push(BatchKey {
+                mesh: inst.mesh.id(),
+                translucent,
+                material,
+                double_sided: inst.material.double_sided && !translucent,
+            });
+        }
+        let placed = batcher.arrange();
+        let mut region = std::mem::take(&mut s3d.region_bytes);
+        region.clear();
+        region.extend_from_slice(bytes_of(&scene_u));
+        region.resize(
+            region_index(SCENE_UNIFORMS_STRIDE + u64::from(placed) * MESH_INSTANCE_SIZE),
+            0,
+        );
+        for (idx, (inst, views)) in instances.iter().zip(&mat_views).enumerate() {
+            let Some(position) = batcher.place(idx) else {
                 continue;
             };
-            let binding = MaterialBinding {
-                base: base_v.clone().unwrap_or_else(|| white_fallback.clone()),
-                metallic_roughness: mr_v.clone().unwrap_or_else(|| mr_fallback.clone()),
-                normal: nrm_v.clone().unwrap_or_else(|| nrm_fallback.clone()),
-            };
-            // Instances that bind the same views share a bind group.
-            let next = recording.materials.len();
-            let material = *recording
-                .material_index
-                .entry(binding.clone())
-                .or_insert(next);
-            if material == next {
-                recording.materials.push(binding);
-            }
-            let draw = PbrDraw {
-                mesh,
-                double_sided: inst.material.double_sided,
-                uniform_offset,
-                material,
-            };
-            if inst.material.alpha_blend || inst.material.base_color[3] < 0.999 {
-                let c = inst.transform.transform_point3([0.0, 0.0, 0.0]);
-                let d2 =
-                    (c[0] - eye[0]).powi(2) + (c[1] - eye[1]).powi(2) + (c[2] - eye[2]).powi(2);
-                blend_order.push((d2, recording.blend_draws.len()));
-                recording.blend_draws.push(draw);
-            } else {
-                recording.opaque_draws.push(draw);
-            }
+            let at = region_index(SCENE_UNIFORMS_STRIDE + u64::from(position) * MESH_INSTANCE_SIZE);
+            region[at..at + std::mem::size_of::<MeshInstance>()]
+                .copy_from_slice(bytes_of(&mesh_instance(inst, views)));
         }
-        if !uniform_run.is_empty() {
-            recording.instance_uniforms = Some(resources.uniform_pool_mut().alloc(&uniform_run));
-            uniform_run.clear();
-        }
-        // Back to front: the permutation is applied in place, so the draws
-        // keep their vector and its capacity.
-        blend_order.sort_by(|a, b| b.0.total_cmp(&a.0));
-        apply_blend_order(&blend_order, &mut recording.blend_draws);
+        let written = s3d.frame_data.write(device, queue, &region);
+        recording.scene_offset = u32::try_from(written.offset)
+            .expect("BUG: the frame buffer is at most u32::MAX bytes, so a region offset fits");
+        recording.instance_offset = written.offset + SCENE_UNIFORMS_STRIDE;
 
-        // Step 5: Fill the passes in the compiled schedule's order.
+        // Step 6: Take the bind groups from the cache and fill the batches.
+        let layouts = GroupLayouts {
+            shadow: &pipes_3d.shadow_bgl,
+            scene: &pipes_3d.pbr_scene_bgl,
+            material: &pipes_3d.pbr_material_bgl,
+            wboit_resolve: &pipes_3d.wboit_resolve_bgl,
+            shadow_sampler: &s3d.shadow_sampler,
+            material_sampler: &s3d.linear_repeat_sampler,
+        };
+        if has_shadow {
+            recording.shadow_group =
+                Some(s3d.bind_groups.shadow(device, &layouts, &written.buffer));
+        }
+        recording.scene_group =
+            Some(
+                s3d.bind_groups
+                    .scene(device, &layouts, &written.buffer, &shadow_view_for_scene),
+            );
+        for material in batcher.materials() {
+            recording
+                .material_groups
+                .push(s3d.bind_groups.material(device, &layouts, material, frame));
+        }
+        let mut shadow_mesh: Option<NonZeroU64> = None;
+        for (key, positions) in batcher.batches() {
+            let mesh_buffers = || {
+                s3d.mesh_buffers(&key.mesh)
+                    .expect("BUG: a batched mesh was resident when it was batched")
+            };
+            if has_shadow {
+                // A mesh's batches are adjacent, so its instances form one run.
+                if shadow_mesh == Some(key.mesh) {
+                    if let Some(last) = recording.shadow_batches.last_mut() {
+                        last.instances.end = positions.end;
+                    }
+                } else {
+                    recording.shadow_batches.push(ShadowBatch {
+                        mesh: mesh_buffers(),
+                        instances: positions.clone(),
+                    });
+                    shadow_mesh = Some(key.mesh);
+                }
+            }
+            let batch = MeshBatch {
+                mesh: mesh_buffers(),
+                material: key.material,
+                double_sided: key.double_sided,
+                instances: positions,
+            };
+            if key.translucent {
+                recording.translucent_batches.push(batch);
+            } else {
+                recording.opaque_batches.push(batch);
+            }
+        }
+        recording.frame_buffer = Some(written.buffer);
+        s3d.batcher = batcher;
+        s3d.region_bytes = region;
+
+        // Step 7: The attachments, then the passes in the compiled schedule's order.
         let resolved = resources
             .layer_texture_pool_mut()
             .acquire(vp_w, vp_h, surface_format);
-        let shadow_sampler = resources.scene3d().shadow_sampler.clone();
-        let material_sampler = resources.scene3d().linear_repeat_sampler.clone();
-
-        for compiled_pass in &scheduled_passes {
-            if Some(compiled_pass.id) == shadow_pass_id {
-                let depth_att = compiled_pass
-                    .depth_attachment
-                    .expect("BUG: shadow pass declares depth attachment");
-                let timestamps = TimestampSlots::from_writes(
-                    resources
-                        .pass_profiler_mut()
-                        .pass_writes(compiled_pass.label),
-                );
-                recording.passes.push(Scene3dPass::Shadow(ShadowPass {
-                    label: compiled_pass.label,
-                    depth: shadow_view_for_scene.clone(),
-                    depth_ops: wgpu::Operations {
-                        load: depth_att.load,
-                        store: depth_att.store,
-                    },
-                    pipeline: pipes_3d.shadow_pipeline.clone(),
-                    layout: pipes_3d.shadow_bgl.clone(),
-                    timestamps,
-                }));
-            } else if compiled_pass.id == pbr_pass_id {
-                let color_decl = compiled_pass.color_attachments[0];
-                let depth_decl = compiled_pass
-                    .depth_attachment
-                    .expect("BUG: PBR pass declares depth attachment");
-                let timestamps = TimestampSlots::from_writes(
-                    resources
-                        .pass_profiler_mut()
-                        .pass_writes(compiled_pass.label),
-                );
-                let s3d = resources.scene3d_mut();
-                let frame = s3d.current_frame();
-                let depth_view = Scene3dResources::ensure_attachment(
-                    &mut s3d.depth_attachment,
+        let (depth_view, msaa_view, wboit_views) = {
+            let s3d = resources.scene3d_mut();
+            let frame = s3d.current_frame();
+            let attachment = |slot: &mut Option<CachedAttachment>,
+                              label: &'static str,
+                              format: wgpu::TextureFormat,
+                              samples: u32,
+                              bindable: bool| {
+                Scene3dResources::ensure_attachment(
+                    slot,
                     device,
-                    "FLUI Scene3d Depth Attachment",
+                    label,
                     AttachmentKey {
                         width: vp_w,
                         height: vp_h,
-                        format: DEPTH_FORMAT,
+                        format,
                         samples,
                     },
-                    false,
+                    bindable,
                     frame,
                 )
-                .clone();
-                let msaa_view = color_decl.resolve_target.map(|_| {
-                    Scene3dResources::ensure_attachment(
-                        &mut s3d.msaa_color,
-                        device,
-                        "FLUI Scene3d MSAA 4x Attachment",
-                        AttachmentKey {
-                            width: vp_w,
-                            height: vp_h,
-                            format: surface_format,
-                            samples: 4,
-                        },
-                        false,
-                        frame,
+                .clone()
+            };
+            let depth_view = attachment(
+                &mut s3d.depth_attachment,
+                "FLUI Scene3d Depth Attachment",
+                DEPTH_FORMAT,
+                samples,
+                false,
+            );
+            let msaa_view = (samples == 4).then(|| {
+                attachment(
+                    &mut s3d.msaa_color,
+                    "FLUI Scene3d MSAA 4x Attachment",
+                    surface_format,
+                    4,
+                    false,
+                )
+            });
+            let wboit_views = has_translucent.then(|| {
+                let accum = attachment(
+                    &mut s3d.wboit_accum,
+                    "FLUI WBOIT Accum Attachment",
+                    WBOIT_ACCUM_FORMAT,
+                    1,
+                    true,
+                );
+                let reveal = attachment(
+                    &mut s3d.wboit_reveal,
+                    "FLUI WBOIT Reveal Attachment",
+                    WBOIT_REVEAL_FORMAT,
+                    1,
+                    true,
+                );
+                let msaa = (samples == 4).then(|| {
+                    (
+                        attachment(
+                            &mut s3d.wboit_accum_msaa,
+                            "FLUI WBOIT Accum 4x Attachment",
+                            WBOIT_ACCUM_FORMAT,
+                            4,
+                            false,
+                        ),
+                        attachment(
+                            &mut s3d.wboit_reveal_msaa,
+                            "FLUI WBOIT Reveal 4x Attachment",
+                            WBOIT_REVEAL_FORMAT,
+                            4,
+                            false,
+                        ),
                     )
-                    .clone()
                 });
-                let (color, resolve) = match msaa_view {
-                    Some(msaa) => (msaa, Some(resolved.view().clone())),
-                    None => (resolved.view().clone(), None),
+                let layouts = GroupLayouts {
+                    shadow: &pipes_3d.shadow_bgl,
+                    scene: &pipes_3d.pbr_scene_bgl,
+                    material: &pipes_3d.pbr_material_bgl,
+                    wboit_resolve: &pipes_3d.wboit_resolve_bgl,
+                    shadow_sampler: &s3d.shadow_sampler,
+                    material_sampler: &s3d.linear_repeat_sampler,
                 };
-                let pipelines = match pipes_3d.pbr_msaa4.as_ref().filter(|_| samples == 4) {
-                    Some(msaa) => PbrPipelines {
-                        cull: msaa.cull.clone(),
-                        twosided: msaa.twosided.clone(),
-                        blend: msaa.blend.clone(),
+                let group = s3d
+                    .bind_groups
+                    .wboit_resolve(device, &layouts, &accum, &reveal);
+                WboitViews {
+                    accum,
+                    reveal,
+                    msaa,
+                    group,
+                }
+            });
+            (depth_view, msaa_view, wboit_views)
+        };
+
+        for compiled_pass in &scheduled_passes {
+            let timestamps = TimestampSlots::from_writes(
+                resources
+                    .pass_profiler_mut()
+                    .pass_writes(compiled_pass.label),
+            );
+            let depth_target = || {
+                let decl = compiled_pass
+                    .depth_attachment
+                    .expect("BUG: a scene's 3D pass declares a depth attachment");
+                wgpu::Operations {
+                    load: decl.load,
+                    store: decl.store,
+                }
+            };
+            let color_ops = |index: usize| {
+                let decl = compiled_pass.color_attachments[index];
+                wgpu::Operations {
+                    load: decl.load,
+                    store: decl.store,
+                }
+            };
+            if Some(compiled_pass.id) == shadow_pass_id {
+                recording.passes.push(Scene3dPass::Shadow(ShadowPass {
+                    label: compiled_pass.label,
+                    depth: DepthTarget {
+                        view: shadow_view_for_scene.clone(),
+                        ops: depth_target(),
                     },
-                    None => PbrPipelines {
-                        cull: pipes_3d.pbr_1x_cull.clone(),
-                        twosided: pipes_3d.pbr_1x_twosided.clone(),
-                        blend: pipes_3d.pbr_1x_blend.clone(),
-                    },
+                    pipeline: pipes_3d.shadow_pipeline.clone(),
+                    timestamps,
+                }));
+            } else if compiled_pass.id == pbr_pass_id {
+                let (view, resolve) = match &msaa_view {
+                    Some(msaa) => (msaa.clone(), Some(resolved.view().clone())),
+                    None => (resolved.view().clone(), None),
                 };
                 recording.passes.push(Scene3dPass::Pbr(Box::new(PbrPass {
                     label: compiled_pass.label,
-                    color,
-                    resolve,
-                    color_ops: wgpu::Operations {
-                        load: color_decl.load,
-                        store: color_decl.store,
+                    color: ColorTarget {
+                        view,
+                        resolve,
+                        ops: color_ops(0),
                     },
-                    depth: depth_view,
-                    depth_ops: wgpu::Operations {
-                        load: depth_decl.load,
-                        store: depth_decl.store,
+                    depth: DepthTarget {
+                        view: depth_view.clone(),
+                        ops: depth_target(),
                     },
-                    pipelines,
-                    scene_layout: pipes_3d.pbr_scene_bgl.clone(),
-                    scene_uniforms: scene_uniforms.clone(),
-                    shadow_view: shadow_view_for_scene.clone(),
-                    shadow_sampler: shadow_sampler.clone(),
-                    instance_layout: pipes_3d.pbr_inst_bgl.clone(),
-                    material_sampler: material_sampler.clone(),
+                    cull: pbr_set.cull.clone(),
+                    twosided: pbr_set.twosided.clone(),
                     timestamps,
                 })));
+            } else if Some(compiled_pass.id) == accum_pass_id {
+                let views = wboit_views
+                    .as_ref()
+                    .expect("BUG: the WBOIT views exist when the accum pass does");
+                let target = |single: &wgpu::TextureView,
+                              multi: Option<&wgpu::TextureView>,
+                              ops| match multi {
+                    Some(multi) => ColorTarget {
+                        view: multi.clone(),
+                        resolve: Some(single.clone()),
+                        ops,
+                    },
+                    None => ColorTarget {
+                        view: single.clone(),
+                        resolve: None,
+                        ops,
+                    },
+                };
+                recording
+                    .passes
+                    .push(Scene3dPass::WboitAccum(Box::new(WboitAccumPass {
+                        label: compiled_pass.label,
+                        accum: target(
+                            &views.accum,
+                            views.msaa.as_ref().map(|(accum, _)| accum),
+                            color_ops(0),
+                        ),
+                        reveal: target(
+                            &views.reveal,
+                            views.msaa.as_ref().map(|(_, reveal)| reveal),
+                            color_ops(1),
+                        ),
+                        depth: DepthTarget {
+                            view: depth_view.clone(),
+                            ops: depth_target(),
+                        },
+                        pipeline: pbr_set.wboit.clone().expect(
+                            "BUG: a scene with translucent instances draws at a sample count with a WBOIT pipeline",
+                        ),
+                        timestamps,
+                    })));
+            } else if Some(compiled_pass.id) == resolve_pass_id {
+                let views = wboit_views
+                    .as_ref()
+                    .expect("BUG: the WBOIT views exist when the resolve pass does");
+                recording
+                    .passes
+                    .push(Scene3dPass::WboitResolve(Box::new(WboitResolvePass {
+                        label: compiled_pass.label,
+                        color: ColorTarget {
+                            view: resolved.view().clone(),
+                            resolve: None,
+                            ops: color_ops(0),
+                        },
+                        pipeline: pipes_3d.wboit_resolve_pipeline.clone(),
+                        group: views.group.clone(),
+                        timestamps,
+                    })));
             }
         }
 
         mat_views.clear();
-        blend_order.clear();
         {
             // The live surfaces stay out of the pool until the recording that
             // samples them is ordered in the frame (ADR-0432).
             let s3d = resources.scene3d_mut();
             s3d.held_live.extend(live_textures.drain(..).flatten());
             s3d.mat_views = mat_views;
-            s3d.blend_order = blend_order;
-            s3d.uniform_run = uniform_run;
             s3d.live_textures = live_textures;
         }
         Ok(PreparedScene3d {
@@ -568,16 +747,59 @@ impl GpuReplay {
     }
 }
 
-/// Reorders `draws` so the draw at `order[i].1` comes `i`-th, in place.
-fn apply_blend_order(order: &[(f64, usize)], draws: &mut [PbrDraw]) {
-    for i in 0..order.len() {
-        // Positions before `i` are final; the draw `order[i]` names was
-        // moved by one of their swaps to where its own entry points.
-        let mut source = order[i].1;
-        while source < i {
-            source = order[source].1;
-        }
-        draws.swap(i, source);
+/// The WBOIT targets of a scene with translucent instances: the
+/// single-sampled targets the resolve pass reads, the 4x targets that
+/// resolve into them in a multisampled scene, and the resolve group.
+struct WboitViews {
+    accum: wgpu::TextureView,
+    reveal: wgpu::TextureView,
+    msaa: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    group: wgpu::BindGroup,
+}
+
+/// Whether an instance of `material` composites through WBOIT: it blends,
+/// or its base colour is not opaque.
+fn is_translucent(material: &PbrMaterial) -> bool {
+    material.alpha_blend || material.base_color[3] < 0.999
+}
+
+/// A byte position in a region, which is bounded by `FrameData::max_region`.
+fn region_index(bytes: u64) -> usize {
+    usize::try_from(bytes).expect("BUG: a region is bounded by the buffer size limit")
+}
+
+/// The per-instance vertex data of `inst`, whose material resolved to `views`.
+fn mesh_instance(inst: &MeshInstance3d, views: &MaterialViews) -> MeshInstance {
+    let normal_cols = normal_matrix_cols(&inst.transform);
+    let base_tex_mode = if views.is_live_premul {
+        2.0
+    } else if views.base.is_some() {
+        1.0
+    } else {
+        0.0
+    };
+    MeshInstance {
+        model: inst.transform.to_cols_array_f32(),
+        normal_col0: normal_cols[0],
+        normal_col1: normal_cols[1],
+        normal_col2: normal_cols[2],
+        base_color: inst.material.base_color,
+        pbr_params: [
+            inst.material.metallic,
+            inst.material.roughness,
+            if views.normal.is_some() { 1.0 } else { 0.0 },
+            base_tex_mode,
+        ],
+        emissive: [
+            inst.material.emissive[0],
+            inst.material.emissive[1],
+            inst.material.emissive[2],
+            if views.metallic_roughness.is_some() {
+                1.0
+            } else {
+                0.0
+            },
+        ],
     }
 }
 
