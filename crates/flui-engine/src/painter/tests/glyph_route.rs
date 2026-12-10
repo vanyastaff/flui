@@ -53,11 +53,15 @@ fn recorded(
     let paragraph = paragraph(size);
     let mut instances = Vec::new();
     render_to_rgba(&device, &queue, 128, wgpu::Color::WHITE, |painter| {
+        let depth = painter.state.depth();
         painter.save();
         set_up(painter);
         painter.draw_paragraph(&paragraph, position, Color::BLACK);
         instances = painter.current_glyph_instances().to_vec();
-        painter.restore();
+        // A transform layer opens its own save, which the set-up leaves open.
+        while painter.state.depth() > depth {
+            painter.restore();
+        }
     });
     instances
 }
@@ -106,7 +110,7 @@ fn each_run_takes_the_route_its_transform_and_size_give_it() {
     ];
     for (row, size, layer, field) in rows {
         let instances = recorded(size, Point::new(4.0, 4.0), |painter| {
-            painter.transform_layer(&layer);
+            painter.open_transform_layer(&layer);
         });
         assert!(!instances.is_empty(), "{row}: the paragraph records glyphs");
         assert!(
@@ -124,7 +128,7 @@ fn each_run_takes_the_route_its_transform_and_size_give_it() {
 #[test]
 fn a_field_glyph_outside_the_scissor_records_no_instance() {
     let spin = |painter: &mut FramePainter| {
-        painter.transform_layer(&TransformLayer::moving(Matrix4::rotation_z(0.3)));
+        painter.open_transform_layer(&TransformLayer::moving(Matrix4::rotation_z(0.3)));
     };
     // The clip is installed before the rotation, so the scissor is the
     // device rectangle (0, 0)..(32, 32).

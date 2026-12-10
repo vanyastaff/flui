@@ -1,4 +1,4 @@
-//! Pipeline for the affine resample pass.
+//! Pipeline for the resample pass.
 //!
 //! [`ResamplePipeline`] owns the `wgpu::RenderPipeline` that
 //! [`super::apply_resample`] draws with, built for one target format.
@@ -9,15 +9,15 @@
 //!
 //! | Binding | Stage | Type              | Content                        |
 //! |---------|-------|-------------------|--------------------------------|
-//! | 0       | FS    | Uniform buffer    | `ResampleUniforms` (64 bytes)  |
+//! | 0       | FS    | Uniform buffer    | `ResampleUniforms` (80 bytes)  |
 //! | 1       | FS    | 2D float texture  | Source (premultiplied RGBA)    |
 //! | 2       | FS    | Filtering sampler | Nearest or linear, clamped     |
 
 use super::generated::resample;
 
-/// The generated `ResampleUniforms` is the 64 bytes `resample.wgsl` declares.
+/// The generated `ResampleUniforms` is the 80 bytes `resample.wgsl` declares.
 const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
-    assert!(std::mem::size_of::<resample::ResampleUniforms>() == 64);
+    assert!(std::mem::size_of::<resample::ResampleUniforms>() == 80);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, linear) == 0);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, translate) == 16);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, source_size) == 24);
@@ -25,6 +25,7 @@ const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
     assert!(std::mem::offset_of!(resample::ResampleUniforms, cubic_bc) == 48);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, mode) == 56);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, pad) == 60);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, projective) == 64);
 };
 
 /// Render pipeline for the resample pass.

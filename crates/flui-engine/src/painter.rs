@@ -1453,6 +1453,8 @@ mod backdrop;
 pub(crate) use backdrop::{BackdropGeometry, BackdropPlan, backdrop_backing};
 mod draw;
 mod layer;
+mod projective;
+pub(crate) use projective::TransformScope;
 mod transform_clip;
 
 // ─── Shared growth helper ─────────────────────────────────────────────────────

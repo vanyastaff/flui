@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (owner-approved roadmap step P2.2, 2026-12-10)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-10: the GPU engine draws a transform layer with a perspective row (ADR-0437), so the Consequences no longer limit the card to the headless and test hosts
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   (how a frame records its `Scene3d`), [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   and [ADR-0435](ADR-0435-a-scene3d-shades-eight-punctual-lights-in-one-forward-loop-and-its-environment-as-sh9-radiance-through-a-precomputed-dfg-table.md)
@@ -69,9 +70,10 @@ For §1, the tilted card:
    Compose `graphicsLayer`, SwiftUI `rotation3DEffect`, Flutter's `Transform` with entry (3, 2)).
    - Good, because the subtree stays live: layers, caret, input method and semantics are those of
      the flat tree, and hit testing already inverts the painted matrix.
-   - Good, because it adds no render object and no per-frame offscreen.
-   - Bad, because the GPU engine must draw 2D content under a projective matrix, which it refuses
-     today (Consequences).
+   - Good, because it adds no render object, and a turn without a camera draws with no offscreen.
+   - Bad, because the GPU engine draws 2D content under a perspective row through an offscreen of
+     the subtree composited by a projective resample (ADR-0437): the picture is resampled, not
+     rasterized in perspective (Consequences).
 2. **The subtree painted into a `SurfacePicture` on a `Card3d`** of a `CardScene3d`.
    - Good, because the engine already draws projected cards with depth testing and WBOIT.
    - Bad, because the picture is a capture: composited layers, a platform view, the caret and the
@@ -179,13 +181,13 @@ own and name no upstream type (ADR-0089 §2). `Transform3d` and `Scene3dView` ar
 ### Consequences
 
 - Good, because a tilted card is the flat card: a text field on it edits and a button presses,
-  with no capture and no offscreen.
+  with no capture: hit testing and input read the live tree.
 - Good, because a scene view composes with what lies behind it: an empty background hits nothing.
-- Bad, because the GPU engine refuses a frame whose transform has a perspective row or turns about
-  X or Y (`ValidatedAffine::try_new` records `UnsupportedTransform`), so a `Transform3d` with a
-  camera or a turn about X or Y draws on the headless and test hosts only until the engine draws a projective
-  transform layer; `docs/gaps.md` ("A projective transform refuses the GPU frame") states what that
-  takes.
+- Bad, because under a camera the GPU engine draws the card's subtree into an offscreen each frame
+  and composites it through a per-fragment projective resample (ADR-0437), so text on a card
+  magnified past twice its size softens; a turn about X or Y without a camera flattens onto the
+  plane and draws through the 2D pipelines. `docs/gaps.md` ("A canvas transform with a perspective
+  row draws nothing") states what is left.
 - Bad, because `Scene3dView` clones its scene into the tap callback on each layout; a `Scene3d`
   shares its meshes, so the copy is the instance list.
 - Neutral, because `CardScene3d` stays a canvas value with no widget: live content tilts through

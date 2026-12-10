@@ -38,7 +38,10 @@ pub enum GeometryError {
         /// The failed operation.
         context: &'static str,
     },
-    /// The current renderer admits only two-dimensional affine transforms.
+    /// A transform with a depth term or a perspective row reached affine
+    /// validation. The painter flattens such a matrix to its plane or lowers it
+    /// through a projective group before it is installed (ADR-0437), so this is
+    /// the refusal of a path that skipped that step.
     #[error("only two-dimensional affine transforms are supported")]
     UnsupportedTransform,
     /// An invertible transform could not produce a finite inverse.

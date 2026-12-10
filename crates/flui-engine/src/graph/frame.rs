@@ -698,7 +698,7 @@ impl FrameGraphBuilder<'_> {
                 ImageFilterPass::ColorMatrix(_) => {
                     current = self.filter_step("Color Matrix", current, dim).texture;
                 }
-                ImageFilterPass::Resample { .. } => {
+                ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
                     current = self.filter_step("Resample", current, next_dim).texture;
                 }
             }

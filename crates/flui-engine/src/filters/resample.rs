@@ -1,12 +1,14 @@
-//! Affine resample: a texture seen through an affine map, read nearest,
-//! bilinearly, or through a separable 16-tap Mitchell-Netravali bicubic filter,
-//! into a target its caller binds.
+//! Resample: a texture seen through an affine or projective map, read
+//! nearest, bilinearly, or through a separable 16-tap Mitchell-Netravali
+//! bicubic filter, into a target its caller binds.
 //!
-//! [`apply_resample`] is the pass a transform image filter lowers to. Each
-//! output texel shows the source at the map of its centre, so rotation,
-//! shear and scale need no special case. Past the source's edge the sampler
-//! clamps, and past a decal rect the caller gives it reads transparent
-//! black.
+//! [`apply_resample`] is the pass a transform image filter and a transform
+//! layer with a perspective row lower to (ADR-0437). Each output texel shows
+//! the source at the map of its centre, divided by its homogeneous coordinate,
+//! so rotation, shear, scale and perspective need no special case and the
+//! perspective is exact per fragment. Past the source's edge the sampler
+//! clamps, past a decal rect the caller gives it, and at or behind the camera
+//! plane (nearer than `homography::W_MIN`), it reads transparent black.
 
 use std::sync::Arc;
 
@@ -19,20 +21,26 @@ pub(crate) use pipeline::ResamplePipeline;
 use crate::{error::GeometryError, graph::PassTarget, resources::uniform_pool::UniformPool};
 
 mod generated;
+mod homography;
 mod pipeline;
+
+pub(crate) use homography::Homography;
 
 use generated::resample;
 
 /// `source` (of `source_size` texels) resampled into `target`: the output
-/// texel whose centre is `p` shows the source at `map · p`, both in texels
-/// from each texture's top-left corner, read through `filter`. A point
-/// outside `decal` (source texels) reads transparent black.
+/// texel whose centre is `p` shows the source at `(X, Y) / Z`, where
+/// `(X, Y, Z) = map · (p, 1)`, both in texels from each texture's top-left
+/// corner, read through `filter`. A point outside `decal` (source texels), or
+/// whose `Z` is not positive or exceeds `1 / W_MIN` (a point at or behind the
+/// camera plane, [`Homography`]), reads transparent black. An affine map has
+/// `Z = 1` everywhere.
 #[expect(
     clippy::too_many_arguments,
     reason = "GPU pass functions require device/encoder/pipeline/resources plus the operation inputs"
 )]
 pub(crate) fn apply_resample(
-    map: glam::DAffine2,
+    map: glam::DMat3,
     filter: ResampleFilter,
     source: &wgpu::TextureView,
     source_size: (u32, u32),
@@ -43,14 +51,19 @@ pub(crate) fn apply_resample(
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) {
-    let [xx, yx, xy, yy, x0, y0] = map.to_cols_array();
+    let (x_axis, y_axis, origin) = (map.x_axis, map.y_axis, map.z_axis);
     let (mode, cubic_bc) = match filter {
         ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
         ResampleFilter::Cubic(cubic) => (1_u32, [cubic.b(), cubic.c()]),
     };
     let uniform = resample::ResampleUniforms::new(
-        [xx as f32, xy as f32, yx as f32, yy as f32],
-        [x0 as f32, y0 as f32],
+        [
+            x_axis.x as f32,
+            y_axis.x as f32,
+            x_axis.y as f32,
+            y_axis.y as f32,
+        ],
+        [origin.x as f32, origin.y as f32],
         [source_size.0 as f32, source_size.1 as f32],
         [
             decal.left() as f32,
@@ -61,6 +74,12 @@ pub(crate) fn apply_resample(
         cubic_bc,
         mode,
         0,
+        [
+            x_axis.z as f32,
+            y_axis.z as f32,
+            origin.z as f32,
+            homography::W_MIN as f32,
+        ],
     );
     let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
     let sampler = match filter.filter_mode() {

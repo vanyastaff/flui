@@ -713,7 +713,7 @@ impl GpuReplay {
                     * map
                     * glam::DAffine2::from_translation(out_origin);
                 crate::filters::resample::apply_resample(
-                    texel_map,
+                    glam::DMat3::from(texel_map),
                     filter,
                     &source.view,
                     texture_size,

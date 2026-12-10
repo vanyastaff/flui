@@ -40,6 +40,11 @@ pub(crate) struct LayerDispatcher<'frame> {
     /// the open and records it in the same call, so a push cannot open a layer
     /// it did not record or record one it did not open.
     clip_frames: Vec<ClipFrame>,
+    /// One entry per offset or transform push that is open, innermost last:
+    /// what [`LayerStateStack::pop_transform`], which takes no argument,
+    /// closes. A transform layer with a perspective row opens an image-filter
+    /// group beside its save (ADR-0437), so the pop cannot be a bare restore.
+    transform_scopes: Vec<crate::painter::TransformScope>,
     /// How many times a command's transform was compared with the installed
     /// one by value, which a test reads to see the address test answer first.
     #[cfg(test)]
@@ -84,6 +89,7 @@ impl<'frame> LayerDispatcher<'frame> {
             painter,
             active_transform: None,
             clip_frames: Vec::new(),
+            transform_scopes: Vec::new(),
             #[cfg(test)]
             value_comparisons: std::cell::Cell::new(0),
         }
@@ -850,17 +856,26 @@ impl LayerStateStack for LayerDispatcher<'_> {
         self.flush_active_transform();
         self.painter.save();
         self.painter.translate(offset);
+        self.transform_scopes
+            .push(crate::painter::TransformScope::Saved);
     }
 
     fn push_transform(&mut self, transform: &TransformLayer) {
         self.flush_active_transform();
-        self.painter.save();
-        self.painter.transform_layer(transform);
+        let scope = self.painter.open_transform_layer(transform);
+        self.transform_scopes.push(scope);
     }
 
     fn pop_transform(&mut self) {
         self.flush_active_transform();
-        self.painter.restore();
+        match self.transform_scopes.pop() {
+            Some(scope) => self.painter.close_transform_layer(scope),
+            None => {
+                // Without a matching push the painter's own restore reports
+                // the underflow and leaves its state as it is.
+                self.painter.restore();
+            }
+        }
     }
 
     fn push_opacity(&mut self, alpha: f32) {

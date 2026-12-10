@@ -14,6 +14,7 @@ pub(crate) mod effects;
 pub(crate) mod instancing;
 pub(crate) mod path_cache;
 pub(crate) mod pixel_shift;
+pub(crate) mod plane_map;
 mod recency;
 pub(crate) mod state_stack;
 mod tallied_map;
