@@ -279,7 +279,13 @@ fn context_and_slot() -> Option<(GpuContext, SlotId, SlotMint)> {
 
 fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
     context
-        .render(slot, drawn_frame(), scene, full())
+        .render(
+            slot,
+            drawn_frame(),
+            scene,
+            full(),
+            flui_layer::TrackTime::REST,
+        )
         .expect("the slot draws");
     context.slot_counters(slot).pipeline_builds
 }
@@ -487,7 +493,15 @@ fn lose_the_library(context: &mut GpuContext, slot: SlotId) {
     context.panic_in_next_frame();
     context.panic_in_next_cleanup();
     let mut caught = flui_foundation::panic::FirstPanic::new();
-    caught.contain(|| context.render(slot, drawn_frame(), &plain_scene(), full()));
+    caught.contain(|| {
+        context.render(
+            slot,
+            drawn_frame(),
+            &plain_scene(),
+            full(),
+            flui_layer::TrackTime::REST,
+        )
+    });
     flui_foundation::panic::discard_payload(
         caught.into_payload().expect("the frame's panic is resumed"),
     );

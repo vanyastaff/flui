@@ -612,6 +612,15 @@ both sides is a composited-layer update, a crossing marks paint, and no layer on
 either side marks nothing. The engine reads the matrix alone until the grid
 change; the motion moves no pixel yet.
 
+**Track:** `RenderTransform::set_track` states a translation the raster side animates
+(ADR-0439 §2). A tracked transform owns a layer, `TransformLayer::tracked` over its matrix,
+stated `Moving`; a change of track on a layer that stays is a composited-layer update, and a
+track that brings or removes the layer marks paint. `hit_test_transform(size, at)` answers the track's
+translation at the query's time over the matrix, and `apply_paint_transform` the one at rest.
+`harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits the node within half a pixel
+of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
+rest.
+
 **Choice:** `RenderAnimatedTransform` reads its source's value and
 `is_animating()` as one sample under one generation ticket, and reports every
 finite, invertible, non-identity matrix, pure translations included, through

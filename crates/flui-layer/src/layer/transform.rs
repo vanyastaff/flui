@@ -1,7 +1,11 @@
 //! `TransformLayer`: transforms its subtree by a 4×4 matrix, and states whether the matrix is
 //! moving (ADR-0425 §2).
 
+use std::sync::Arc;
+
 use flui_foundation::geometry::{Matrix4, Point};
+
+use crate::track::{TrackTime, TransformTrack};
 
 /// Whether a transform is part of the frame its content snaps in (ADR-0425 §2).
 ///
@@ -44,7 +48,11 @@ impl Motion {
 /// [`moving`](Self::moving) each state the motion, and the named shapes
 /// ([`identity`](Self::identity), [`translation`](Self::translation),
 /// [`rotation`](Self::rotation), [`scale`](Self::scale)) are at rest.
-/// Equality compares the motion with the matrix.
+/// Equality compares the motion and the track with the matrix.
+///
+/// A layer stated with [`tracked`](Self::tracked) carries the whole motion of its translation
+/// (ADR-0439 §2): its matrix is the one it comes to rest at, and [`sample`](Self::sample)
+/// answers the matrix it shows at a time.
 ///
 /// # Performance
 ///
@@ -74,10 +82,14 @@ pub struct TransformLayer {
     transform: Matrix4,
     /// Whether a run or a gesture is changing `transform`.
     motion: Motion,
+    /// The translation's motion, for a layer whose matrix is where that motion rests. Shared:
+    /// a clone of the layer points at the same track.
+    track: Option<Arc<TransformTrack>>,
 }
 
-/// The motion adds one word to the matrix (ADR-0425, "Targets").
-const _: () = assert!(size_of::<TransformLayer>() <= size_of::<Matrix4>() + 8);
+/// The motion and the track each add one word to the matrix (ADR-0425 and ADR-0439,
+/// "Targets").
+const _: () = assert!(size_of::<TransformLayer>() <= size_of::<Matrix4>() + 16);
 
 impl TransformLayer {
     /// Transforms the subtree by `transform`, which holds its value.
@@ -87,6 +99,7 @@ impl TransformLayer {
         Self {
             transform,
             motion: Motion::AtRest,
+            track: None,
         }
     }
 
@@ -97,6 +110,49 @@ impl TransformLayer {
         Self {
             transform,
             motion: Motion::Moving,
+            track: None,
+        }
+    }
+
+    /// Transforms the subtree by `base` moved along `track`, a translation in the layer's
+    /// parent's space (ADR-0439 §2). The layer's [`transform`](Self::transform) is the matrix
+    /// it comes to rest at, `base` translated by the track's resting offset, and its
+    /// [`motion`](Self::motion) is moving; [`sample`](Self::sample) answers both at a time. A
+    /// track given as an `Arc` is shared, so a render object states the one it holds again
+    /// without allocating.
+    #[must_use]
+    pub fn tracked(base: Matrix4, track: impl Into<Arc<TransformTrack>>) -> Self {
+        let track = Into::<Arc<TransformTrack>>::into(track);
+        let rest = track.rest();
+        Self {
+            transform: Matrix4::translation(rest.dx, rest.dy, 0.0) * base,
+            motion: Motion::Moving,
+            track: Some(track),
+        }
+    }
+
+    /// The track the layer's translation follows, `None` for a layer that states its matrix
+    /// alone.
+    #[inline]
+    #[must_use]
+    pub fn track(&self) -> Option<&TransformTrack> {
+        self.track.as_deref()
+    }
+
+    /// The matrix the layer shows at `at` and whether it is moving then: the one read both
+    /// the raster side, at a tick, and the hit test, at an event's time, take (ADR-0439 §2).
+    /// A tracked layer is moving until its track settles and at rest on its resting matrix
+    /// from then on; any other layer answers what it states, at every time. No allocation.
+    #[must_use]
+    pub fn sample(&self, at: TrackTime) -> (Matrix4, Motion) {
+        match &self.track {
+            None => (self.transform, self.motion),
+            Some(track) if track.is_settled(at) => (self.transform, Motion::AtRest),
+            Some(track) => {
+                let (offset, rest) = (track.offset_at(at), track.rest());
+                let ahead = Matrix4::translation(offset.dx - rest.dx, offset.dy - rest.dy, 0.0);
+                (ahead * self.transform, Motion::Moving)
+            }
         }
     }
 
@@ -142,11 +198,12 @@ impl TransformLayer {
         self.motion
     }
 
-    /// Whether the matrix is the identity (the engine pushes no transform for it).
+    /// Whether the layer is the identity at every time: its matrix is, and no track moves it
+    /// (the engine pushes no transform for it).
     #[inline]
     #[must_use]
     pub fn is_identity(&self) -> bool {
-        self.transform.is_identity()
+        self.track.is_none() && self.transform.is_identity()
     }
 
     /// `point` mapped through the matrix.
@@ -157,7 +214,8 @@ impl TransformLayer {
         Point::new(x, y)
     }
 
-    /// The inverse, with this layer's motion; `None` when the matrix is singular.
+    /// The inverse of the matrix, with this layer's motion and no track; `None` when the
+    /// matrix is singular.
     #[inline]
     #[must_use]
     pub fn try_inverse(&self) -> Option<TransformLayer> {
@@ -165,6 +223,7 @@ impl TransformLayer {
         Some(Self {
             transform: inverse,
             motion: self.motion,
+            track: None,
         })
     }
 }

@@ -284,6 +284,7 @@ impl SceneOwner {
             links: Table::default(),
             textures: Table::default(),
             filtered: Table::default(),
+            tracked: Table::default(),
             retired_total: 0,
         })
     }

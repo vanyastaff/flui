@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    PipelineOwner,
+    HitQuery, PipelineOwner,
     hit_slop::{HitWalk, expanded_probes},
     subtree_arena::ensure_stack,
 };
@@ -36,8 +36,11 @@ impl PipelineOwner {
     /// the visual path only if no other interactive target, no content in
     /// another composited layer and no pointer barrier was hit visually
     /// (`hit_slop` module docs). A tree without slop pays one `None` hook call
-    /// per visited box. `kind` is the pointer asking: an expanded area sizes its
+    /// per visited box. `query` names the pointer asking: an expanded area sizes its
     /// minimum target for that kind of pointer (ADR-0207 §6, ADR-0212).
+    /// The query also names the time the walk reads tracks at: a node whose transform
+    /// follows one is hit where the track puts it then (ADR-0439 §4), and a query made from a
+    /// [`PointerKind`](flui_interaction::events::PointerKind) alone reads every track at rest.
     ///
     /// # Panics
     ///
@@ -50,13 +53,13 @@ impl PipelineOwner {
     pub fn hit_test(
         &self,
         position: Offset,
-        kind: flui_interaction::events::PointerKind,
+        query: impl Into<HitQuery>,
         result: &mut flui_interaction::pointer::HitTestResult,
     ) -> bool {
         let Some(root_id) = self.root_id else {
             return false;
         };
-        self.hit_test_walk(root_id, position, kind, result)
+        self.hit_test_walk(root_id, position, Into::<HitQuery>::into(query), result)
     }
 
     /// [`hit_test`](Self::hit_test) of the subtree under `root`, at `position`
@@ -83,13 +86,13 @@ impl PipelineOwner {
         &self,
         root_id: RenderId,
         position: Offset,
-        kind: flui_interaction::events::PointerKind,
+        query: impl Into<HitQuery>,
         result: &mut flui_interaction::pointer::HitTestResult,
     ) -> bool {
         if !self.shows(root_id) {
             return false;
         }
-        self.hit_test_walk(root_id, position, kind, result)
+        self.hit_test_walk(root_id, position, Into::<HitQuery>::into(query), result)
     }
 
     /// Whether `id` is a box node the window shows: its ancestors end at the
@@ -143,11 +146,11 @@ impl PipelineOwner {
         &self,
         root_id: RenderId,
         position: Offset,
-        kind: flui_interaction::events::PointerKind,
+        query: HitQuery,
         result: &mut flui_interaction::pointer::HitTestResult,
     ) -> bool {
         let base = result.len();
-        let mut walk = HitWalk::visual(kind);
+        let mut walk = HitWalk::visual(query);
         let mut hit = self.hit_test_subtree(root_id, position, result, &mut walk);
         if walk.has_candidates() {
             hit = self
@@ -249,7 +252,7 @@ impl PipelineOwner {
         // and maps the position, so the node's `hit_test` receives its
         // position already in the transformed (child) space and no object
         // re-derives or re-inverts its own matrix.
-        let hit_transform = render_object.hit_test_transform(own_size);
+        let hit_transform = render_object.hit_test_transform(own_size, walk.time());
         // A resolved follower offset rides the SAME transform-stack
         // lifecycle as `hit_test_transform` (flui-rendering ARCHITECTURE.md, follower hit-testing) — the same
         // translation the paint/GPU path applies via

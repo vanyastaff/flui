@@ -1,7 +1,7 @@
 //! Mapping of recorded effect scopes and clips onto `flui-layer` layers, and the effect entries a
 //! node pushed in a content.
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
     ClipSuperellipseLayer, Effect, EntryIndex, LeaderLayer, MeshSurfaceLayer, OpacityLayer,
@@ -52,7 +52,15 @@ pub(super) fn own_effect_layers(
     if let Some(clip) = effects.clip {
         layers.extend(Some(clip_layer(clip, origin)));
     }
-    if let Some(transform) = effects.transform {
+    if let Some(track) = effects.track {
+        // The translation the track states is in the parent's space, so it commutes with the
+        // conjugation by `origin`: the layer is the conjugated matrix moved along the track
+        // (ADR-0439 §2).
+        let base = effects.transform.map_or(Matrix4::IDENTITY, |transform| {
+            conjugate(*transform.matrix(), origin)
+        });
+        layers.extend(Some(Effect::from(TransformLayer::tracked(base, track))));
+    } else if let Some(transform) = effects.transform {
         // Same math and same reason as the per-child `PushTransform` fragment
         // op (RenderFlow and friends).
         layers.extend(Some(Effect::from(transform_layer(transform, origin))));

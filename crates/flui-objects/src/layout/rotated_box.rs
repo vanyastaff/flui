@@ -235,7 +235,7 @@ impl RenderBox for RenderRotatedBox {
         )))
     }
 
-    fn hit_test_transform(&self, size: Size) -> Option<Matrix4> {
+    fn hit_test_transform(&self, size: Size, _at: flui_layer::TrackTime) -> Option<Matrix4> {
         // Same matrix as paint; the pipeline uses hit_test_transform to push
         // an accumulated-transform entry onto the HitTestResult.
         if !self.has_child {

@@ -903,7 +903,7 @@ impl PipelineOwner {
         let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_node.paint_raw(recorder, text, child_ids.len());
             let effects = render_node.paint_effects();
-            let transforms = effects.transform.is_some();
+            let transforms = effects.transform.is_some() || effects.track.is_some();
             own_effect_layers(effects, origin, own_effects);
             transforms
         }));

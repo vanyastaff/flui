@@ -13,7 +13,7 @@ use flui_foundation::{
     geometry::DeviceSize,
     panic::{FirstPanic, discard_payload},
 };
-use flui_layer::SceneSnapshot;
+use flui_layer::{SceneSnapshot, TrackSettled};
 use parking_lot::{Mutex, MutexGuard};
 
 use flui_platform::DisplayColor;
@@ -144,6 +144,9 @@ pub(crate) struct InboxState {
     /// Whether a panic of the slot was held since its last settlement and
     /// the owner has not taken it.
     pub(crate) panicked: bool,
+    /// The frame and the tick the slot drew its last moving track at rest at, not taken by the
+    /// owner yet (ADR-0439 §6). A later one replaces it: the owner reads where the screen stands.
+    pub(crate) track_settled: Option<TrackSettled>,
 }
 
 /// A slot's inbox, shared by its owner and the executor.
@@ -180,6 +183,7 @@ impl SlotInbox {
                 phase: SlotPhase::Attaching,
                 failure: None,
                 panicked: false,
+                track_settled: None,
             }),
         }
     }

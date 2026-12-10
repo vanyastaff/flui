@@ -35,6 +35,9 @@
 //! - [`Scene`] and [`SceneSnapshot`] / [`DamageRegion`]: the version the
 //!   raster side draws and the per-frame package that crosses the raster
 //!   boundary.
+//! - [`MotionTrack`] and [`TransformTrack`]: a transform or an opacity layer's whole motion as
+//!   a pure function of time (ADR-0439), which the raster side samples at each tick of a
+//!   [`TrackCadence`] and the hit test at an event's time.
 //! - `testing::inspect` (feature `testing`): structural walkers for tests.
 //!
 //! ## Design
@@ -77,6 +80,7 @@ mod scene_snapshot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod texture_registry;
+mod track;
 mod tree;
 
 pub use compositor::SceneBuilder;
@@ -103,6 +107,10 @@ pub use scene::{
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
+};
+pub use track::{
+    CubicBezier, CubicBezierTrack, MotionTrack, Spring, SpringTrack, TrackCadence, TrackError,
+    TrackSample, TrackSettled, TrackTime, TransformTrack,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

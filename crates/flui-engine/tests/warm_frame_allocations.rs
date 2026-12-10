@@ -577,3 +577,100 @@ fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
         "a warm frame allocates what the frame before it allocated"
     );
 }
+
+/// A tick of a tracked scene asks nothing of the heap (ADR-0439 §3): the executor reads the
+/// clock, finds the cadence's newest tick and hands the retained scene to the backend, whose
+/// records the test gave room first. 120 ticks are one second of a 120 Hz display.
+///
+/// The painter's own draw is held by the tests above; a tracked layer adds one evaluation of
+/// its track to it, which flui-layer's `sampling_a_track_allocates_nothing` holds.
+#[test]
+fn a_track_tick_allocates_nothing() {
+    let _guard = HEAP_LOCK.lock();
+    use std::{rc::Rc, time::Duration};
+
+    use flui_engine::{
+        RasterExecutor,
+        executor::{FrameOutcome, RasterCommand, SendOutcome, SlotConfig, SlotTarget},
+        testing::ScriptedSlots,
+    };
+    use flui_foundation::{
+        FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, UiRuntimeId,
+        geometry::{DeviceSize, Matrix4},
+    };
+    use flui_layer::{
+        DamageRegion, Layer, LayerTree, MotionTrack, Scene, SceneSnapshot, Spring, SpringTrack,
+        TrackCadence, TrackTime, TransformLayer, TransformTrack,
+    };
+
+    const INTERVAL: Duration = Duration::from_nanos(8_333_333);
+    const TICKS: usize = 120;
+
+    let clock = ManualClock::new();
+    let backend = ScriptedSlots::new();
+    let (mut executor, sender) =
+        RasterExecutor::new(backend.clone(), Rc::new(clock.clone()), || {}, || {});
+    let slot = sender.mint_slot().expect("a slot id is left");
+    let address = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(1),
+        presentation_id: PresentationId::new(1),
+    };
+    let receipt = sender
+        .send(RasterCommand::Attach {
+            slot,
+            address,
+            target: SlotTarget::Offscreen {
+                size: DeviceSize::new(8, 8),
+                format: flui_engine::wgpu::TextureFormat::Rgba8Unorm,
+            },
+            config: SlotConfig::new(),
+        })
+        .expect("the attach is accepted");
+    let SendOutcome::Configured(generation) = receipt else {
+        panic!("a positive size configures the slot: {receipt:?}");
+    };
+
+    // A spring slow enough to move through every tick counted: it settles after 7 s.
+    let start = TrackTime::now(&clock);
+    let spring = Spring::try_with_damping_ratio(1.0, 1.0, 1.0).expect("a spring");
+    let axis = |to: f64| {
+        MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, to, 0.5).expect("an axis"))
+    };
+    let track = TransformTrack::translation(axis(120.0), axis(0.0));
+    assert!(track.settles_at() > start.saturating_add(INTERVAL * 200));
+    let scene = Scene::new(LayerTree::new(Layer::Transform(TransformLayer::tracked(
+        Matrix4::IDENTITY,
+        track,
+    ))));
+    let snapshot = SceneSnapshot::new(
+        FrameStamp::new(address, FrameEpoch::ZERO.next(), generation),
+        DamageRegion::Unchanged,
+        scene,
+    )
+    .cadence(TrackCadence::try_new(start, INTERVAL).expect("a cadence"));
+    let _receipt = sender
+        .send(RasterCommand::Frame { slot, snapshot })
+        .expect("the frame is accepted");
+    let _ = executor.step();
+    let mut settled: Vec<FrameOutcome> = Vec::new();
+    assert_eq!(sender.drain_outcomes(slot, &mut settled), 1);
+    backend.reserve_renders(TICKS + 8);
+    // One tick outside the count, so anything a first tick sets up is set up.
+    clock.advance(INTERVAL);
+    assert_eq!(executor.step().ticks, 1);
+
+    let (heap, drawn) = HeapCounts::during(|| {
+        let mut drawn = 0;
+        for _ in 0..TICKS {
+            clock.advance(INTERVAL);
+            drawn += executor.step().ticks;
+        }
+        drawn
+    });
+    assert_eq!(drawn, TICKS, "every refresh drew a tick");
+    assert_eq!(
+        (heap.allocations, heap.reallocations),
+        (0, 0),
+        "{TICKS} ticks asked the heap for {heap:?}"
+    );
+}

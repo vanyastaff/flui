@@ -238,8 +238,8 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Transform
 /// such as `Src` or `DstOver` composites its whole region with its own
 /// factors, and neither is what painting the children straight onto the
 /// parent does.
-fn opacity_is_identity(layer: &OpacityLayer) -> bool {
-    layer.is_opaque() && layer.blend() == flui_painting::paint::BlendMode::SrcOver
+fn opacity_is_identity(alpha: f64, layer: &OpacityLayer) -> bool {
+    alpha >= 1.0 && layer.blend() == flui_painting::paint::BlendMode::SrcOver
 }
 
 impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for OpacityLayer {
@@ -252,14 +252,20 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for OpacityLa
         if self.has_offset() {
             renderer.push_offset(self.offset());
         }
-        if !opacity_is_identity(self) {
-            renderer.push_opacity_blend(self.alpha() as f32, self.blend());
+        // The alpha at this frame's tick: a tracked layer's sample, any other layer's own
+        // (ADR-0439 §2). `render` and `cleanup` of one frame read the same tick.
+        let alpha = self.alpha_at(renderer.track_time());
+        if !opacity_is_identity(alpha, self) {
+            renderer.push_opacity_blend(alpha as f32, self.blend());
         }
     }
 
     fn cleanup(&self, renderer: &mut R) {
         // Pop in reverse order: first opacity, then offset.
-        if !opacity_is_identity(self) {
+        // The alpha at this frame's tick: a tracked layer's sample, any other layer's own
+        // (ADR-0439 §2). `render` and `cleanup` of one frame read the same tick.
+        let alpha = self.alpha_at(renderer.track_time());
+        if !opacity_is_identity(alpha, self) {
             renderer.pop_opacity();
         }
         if self.has_offset() {

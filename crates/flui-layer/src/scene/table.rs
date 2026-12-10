@@ -322,7 +322,7 @@ impl<T: Clone> Table<T> {
 
     /// Every `(key, value)` in key order.
     pub(crate) fn iter(&self) -> Iter<'_, T> {
-        let mut stack = Vec::with_capacity(self.height as usize);
+        let mut stack = SmallVec::new();
         if let Some(root) = self.root.as_ref() {
             stack.push((root, 0usize, 0u64));
         }
@@ -450,11 +450,16 @@ fn remove_in<T: Clone>(
     }
 }
 
+/// Levels an [`Iter`] walks without the heap: keys below 2^38, which every table of slots and
+/// minted ids stays under. A scene asked at each raster tick when its tracks settle walks one
+/// (ADR-0439, "Targets").
+const ITER_INLINE_LEVELS: usize = 8;
+
 /// The ordered walk of a [`Table`].
 pub(crate) struct Iter<'a, T> {
     /// Per level from the root: the node, the next child to visit and the key
     /// prefix the node covers.
-    stack: Vec<(&'a Node<T>, usize, u64)>,
+    stack: SmallVec<[(&'a Node<T>, usize, u64); ITER_INLINE_LEVELS]>,
 }
 
 impl<'a, T> Iterator for Iter<'a, T> {

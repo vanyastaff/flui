@@ -104,6 +104,13 @@ pub struct PaintEffects {
     /// applies no transform layer. Its motion is the one the node's driver
     /// states (ADR-0425 §2).
     pub transform: Option<PaintTransform>,
+
+    /// The track the node's transform follows: a translation in the node's parent's space,
+    /// applied over [`Self::transform`] or, without one, alone (ADR-0439 §2). The scene
+    /// carries it on the node's transform layer, which the raster side samples at each tick;
+    /// the node answers the same track from `hit_test_transform`. Shared, so stating it
+    /// again on a repaint allocates nothing.
+    pub track: Option<std::sync::Arc<flui_layer::TransformTrack>>,
 }
 
 impl PaintEffects {
@@ -113,6 +120,7 @@ impl PaintEffects {
         opacity: None,
         clip: None,
         transform: None,
+        track: None,
     };
 
     /// Returns `self` with [`Self::opacity`] set.

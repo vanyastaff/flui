@@ -842,6 +842,7 @@ impl flui_rendering::traits::RenderBox for PanickingHitLeaf {
     fn hit_test_transform(
         &self,
         _size: flui_foundation::geometry::Size,
+        _at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
         Some(flui_foundation::geometry::Matrix4::scaling(2.0, 3.0, 1.0))
     }
@@ -1421,6 +1422,7 @@ impl flui_rendering::traits::RenderBox for RefusedHitLeaf {
     fn hit_test_transform(
         &self,
         _size: flui_foundation::geometry::Size,
+        _at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
         self.transform
     }

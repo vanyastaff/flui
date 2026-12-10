@@ -787,7 +787,7 @@ impl RenderBox for RenderContainer {
         *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
     }
 
-    fn hit_test_transform(&self, _size: Size) -> Option<Matrix4> {
+    fn hit_test_transform(&self, _size: Size, _at: flui_layer::TrackTime) -> Option<Matrix4> {
         self.transform
     }
 

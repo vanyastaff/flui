@@ -1679,6 +1679,26 @@ compiling at that match instead of falling into a default that drops owed work.
 Each carries its `#[expect(clippy::exhaustive_enums, reason = "…")]`.
 
 
+### 23. A slot draws a moving scene again at each tick of its cadence ([ADR-0439 §3, §5](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md))
+
+`RasterBackend::render` takes the time its scene's tracks are sampled at. The painter holds it
+for the frame (`FramePainter::sample_tracks_at`); `open_transform_layer` lowers
+`TransformLayer::sample` at it and an opacity layer `alpha_at`, in `render` and `cleanup` alike.
+A reader that names no time, the headless renderer and a lent scene, samples at
+`TrackTime::REST`.
+
+A frame that carries a cadence and a track is drawn at the cadence's newest tick at or before the
+executor's clock. While a track still moves there the slot keeps the frame
+(`executor/tracks.rs`, `TrackedScene`) and `RasterExecutor::step` draws it again at each newer
+tick, in full (`FullReason::TrackSampled`), with no frame from the owner; a raster thread waits
+for a ring or the next tick, whichever is first. A tick writes no settlement. The kept frame is
+dropped, and the ticks end, when the last track settles (the slot's record then holds a
+`TrackSettled`), when the owner's next frame is taken, when the slot is hidden or configured
+again, and when a tick's render fails or panics, which leaves the failure in the slot's record.
+Dropping it loses nothing: the owner's next frame draws the same tracks at its own tick. Tests:
+`tests/tracks.rs`, `a_track_tick_allocates_nothing` and
+`a_tracked_layer_is_drawn_at_its_tracks_value_at_the_sampled_time`.
+
 ### Reflected and scaled primitive bounds remain local
 
 The baked rectangle fast path requires a positive axis-aligned scale. Reflections

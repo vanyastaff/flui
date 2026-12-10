@@ -15,9 +15,10 @@ use flui_animation::{
 use flui_foundation::geometry::{Matrix4, Rect, Size};
 use flui_layer::Layer;
 use flui_objects::{
-    RenderAnimatedTransform, RenderColoredBox, RenderContainer, RenderFlex, RenderRepaintBoundary,
-    RenderTransform, TransformMotion,
+    RenderAlign, RenderAnimatedTransform, RenderColoredBox, RenderContainer, RenderFlex,
+    RenderRepaintBoundary, RenderTransform, TransformMotion,
 };
+use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
@@ -457,4 +458,144 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
             "{name}: the identity has no layer to state"
         );
     }
+}
+
+/// A transform that states a track (ADR-0439 §2, §4) paints one layer that carries it, and a
+/// hit test that names a time finds the child where the layer's sample at that time draws it,
+/// to within half a pixel on each edge: mid-flight, at the start and at rest. A track that
+/// replaces a moving one patches the layer and keeps the place the child is hit at.
+pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::PointerKind;
+    use flui_interaction::pointer::HitTestResult;
+    use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
+    use flui_rendering::pipeline::HitQuery;
+    use flui_rendering::testing::Probe;
+
+    fn set_track(run: &mut FrameRun, track: Option<TransformTrack>) -> RenderUpdateImpact {
+        let impact = Cell::new(RenderUpdateImpact::NONE);
+        let id = run.only::<RenderTransform>().expect("one transform").render;
+        update_render_object::<RenderTransform>(run.owner_mut(), id, |node| {
+            impact.set(node.set_track(track));
+            impact.get()
+        });
+        impact.get()
+    }
+    /// The one transform layer of the last frame.
+    fn layer(run: &FrameRun) -> flui_layer::TransformLayer {
+        let layers: Vec<flui_layer::TransformLayer> = run.layer_tree().map_or_default(|tree| {
+            tree.iter()
+                .filter_map(|(_, node)| match node.layer() {
+                    Layer::Transform(layer) => Some(layer.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<flui_layer::TransformLayer>>()
+        });
+        assert_eq!(layers.len(), 1, "one transform layer");
+        layers[0].clone()
+    }
+    /// Whether a touch at `(x, 20)` that asks about `at` reaches the button.
+    fn hits(run: &FrameRun, x: f64, at: TrackTime) -> bool {
+        let mut result = HitTestResult::new();
+        run.owner().hit_test(
+            Offset::new(x, 20.0),
+            HitQuery::at(PointerKind::Touch, at),
+            &mut result,
+        );
+        let button = run.id("button");
+        result.path().iter().any(|entry| entry.target == button)
+    }
+
+    let mut run = mounted(
+        // The aligner is five buttons wide, so the button stays inside its ancestors' boxes
+        // along the whole flight: a position outside a box never reaches its children.
+        box_node(RenderTransform::new(Matrix4::IDENTITY)).child(
+            box_node(RenderAlign::new(Alignment::TOP_LEFT).with_width_factor(5.0))
+                .child(box_node(RenderColoredBox::red(CHILD.width, CHILD.height)).label("button")),
+        ),
+    );
+    assert!(layer_motions(&run).is_empty(), "the identity owns no layer");
+
+    let start = TrackTime::from_nanos(2_000_000_000);
+    let spring = Spring::try_with_damping_ratio(1.0, 900.0, 1.0).expect("a spring");
+    let axis = |to: f64| {
+        MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, to, 0.25).expect("an axis"))
+    };
+    let track = TransformTrack::translation(axis(120.0), axis(0.0));
+    let impact = set_track(&mut run, Some(track));
+    assert_eq!(
+        impact,
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY,
+        "a first track brings the layer"
+    );
+    assert_eq!(set_track(&mut run, Some(track)), RenderUpdateImpact::NONE);
+    pump(&mut run);
+    let tracked = layer(&run);
+    assert_eq!(tracked.track(), Some(&track));
+    assert_eq!(tracked.motion(), Motion::Moving);
+
+    let mid = start.saturating_add(Duration::from_millis(60));
+    for (at, name) in [
+        (start, "at the start"),
+        (mid, "mid-flight"),
+        (track.settles_at(), "at rest"),
+        (TrackTime::REST, "with no time named"),
+    ] {
+        // Where the raster side draws the button's left edge at that tick.
+        let (matrix, _motion) = tracked.sample(at);
+        let (left, _) = matrix.transform_point(0.0, 0.0);
+        assert!(hits(&run, left + 0.5, at), "{name}: inside the left edge");
+        assert!(!hits(&run, left - 0.5, at), "{name}: outside the left edge");
+        assert!(
+            hits(&run, left + CHILD.width - 0.5, at),
+            "{name}: inside the right edge"
+        );
+        assert!(
+            !hits(&run, left + CHILD.width + 0.5, at),
+            "{name}: outside the right edge"
+        );
+    }
+    let (matrix, _motion) = tracked.sample(mid);
+    let (drawn, _) = matrix.transform_point(0.0, 0.0);
+    assert!(drawn > 41.0 && drawn < 79.0, "mid-flight at {drawn}");
+    // A query that names no time reads the track at rest, where the button is not yet.
+    let mut resting = HitTestResult::new();
+    run.owner().hit_test(
+        Offset::new(drawn + 20.0, 20.0),
+        PointerKind::Touch,
+        &mut resting,
+    );
+    let button = run.id("button");
+    assert!(
+        !resting.path().iter().any(|entry| entry.target == button),
+        "the resting button stands at 120"
+    );
+
+    // Turned back mid-flight: the layer is patched, and at the switch the button is hit where
+    // it was drawn under the track it replaces.
+    let back = track
+        .try_retarget(mid, Offset::new(0.0, 0.0))
+        .expect("a retarget");
+    assert_eq!(
+        set_track(&mut run, Some(back)),
+        RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS_GEOMETRY
+    );
+    assert!(
+        pump(&mut run) <= PATCH_REPAINTS,
+        "a retarget patches the layer"
+    );
+    assert_eq!(layer(&run).track(), Some(&back));
+    assert!(hits(&run, drawn + 0.5, mid) && !hits(&run, drawn - 0.5, mid));
+    assert!(
+        hits(&run, 0.5, TrackTime::REST),
+        "it comes back to rest at 0"
+    );
+
+    // Without a track the identity paints with no layer again.
+    assert_eq!(
+        set_track(&mut run, None),
+        RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS_GEOMETRY
+    );
+    pump(&mut run);
+    assert!(layer_motions(&run).is_empty(), "no track, no layer");
 }

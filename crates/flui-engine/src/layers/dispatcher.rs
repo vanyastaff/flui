@@ -866,6 +866,10 @@ impl LayerStateStack for LayerDispatcher<'_> {
         self.transform_scopes.push(scope);
     }
 
+    fn track_time(&self) -> flui_layer::TrackTime {
+        self.painter.track_time()
+    }
+
     fn pop_transform(&mut self) {
         self.flush_active_transform();
         match self.transform_scopes.pop() {

@@ -20,6 +20,7 @@ Citations below name symbols, not line numbers.
 | `LayerLink`, `LeaderLayer`, `FollowerLayer`, `LeaderClip` | [`src/link.rs`](src/link.rs) `LayerLink`; `SceneVersion::follower_transform` resolves a follower (`src/scene/geometry.rs`), and `resolve_follower_transform` over a hand-built tree (`src/tree/follower.rs`, feature `testing`) is its oracle; `leader.rs`; `follower.rs` | The leader index lives on the tree, not on the link (decision 2); the anchor math lives on the follower layer (decision 4). |
 | `AnnotatedRegionLayer` | `annotated_region.rs` | Carries an `AnnotationValue`; written by `RenderAnnotatedRegion`, read by `SceneVersion::find_annotation`, whose oracle over a hand-built tree is `LayerTree::find_annotations` (`src/tree/annotations.rs`, feature `testing`); see [Producers](#producers). |
 | `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId`, which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
+| `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
 | `Scene` | [`src/scene.rs`](src/scene.rs) `Scene` | One `SceneVersion`; `Scene::new` converts a hand-built `LayerTree` (decision 6). |
 | Retained scene | [`src/scene/`](src/scene/) `SceneOwner`, `SceneVersion`, `BoundaryContent`, `SceneOp` | A persistent version changed by typed patches (decision 9), which `flui-rendering`'s paint writes; what ADR-0304 still owes is its item of [`docs/gaps.md`](../../docs/gaps.md). |
@@ -318,6 +319,25 @@ a repaint writes into a reclaimed chunk and never into a held one
 content and never into a held one (`a_repaint_builds_into_the_content_the_owner_reclaimed`), and a
 refused update drops none of its layers while the writer borrows the owner
 (`a_refused_effect_update_drops_its_layers_outside_the_writer`).
+
+### 10. A motion track is a value in the layer it moves ([ADR-0439 §1, §2, §6](../../docs/adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md))
+
+`src/track.rs` holds an animation as a function of time: `MotionTrack` (`SpringTrack`,
+`CubicBezierTrack`), `TransformTrack` and the clock they are read on, `TrackTime`, nanoseconds
+from `MonotonicClock::epoch()` as an input event's time is. A track is `Copy`, holds no clock and
+no interior state, and `evaluate` is a closed form that allocates nothing. Its settle time is
+computed when it is built and stored: from `settles_at` on, `evaluate` answers the target with
+zero velocity exactly, so every reader agrees on when a track rests without a message.
+`TrackTime::REST` is the end of the timeline, where every track is at its target.
+
+`TransformLayer::tracked` and `OpacityLayer::tracked` carry a track. A tracked transform's stored
+matrix is its matrix at rest, so a reader that names no time (`transform()`, bounds, a follower's
+link) sees the resting place; `sample(at)` and `alpha_at(at)` are the value at a time, and the one
+function the painter and the hit test both call. In the scene's geometry a tracked transform is
+followed by `Link::Everywhere`, so nothing under it is culled by the resting matrix, and
+`SceneVersion::tracks_settle_at` is the latest settle time of the version's tracks, kept by the
+index of tracked nodes a patch maintains. Tests: `motion_tracks` and
+`sampling_a_track_allocates_nothing` (`tests/track.rs`).
 
 ### Deleted, with the reason
 

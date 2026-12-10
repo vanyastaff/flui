@@ -600,7 +600,13 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        if let Some(effect) = self.paint_effects(size).transform {
+        let effects = self.paint_effects(size);
+        // A track is read at rest: a coordinate query names no time (ADR-0439 §4).
+        if let Some(track) = &effects.track {
+            let rest = track.rest();
+            *transform *= flui_foundation::geometry::Matrix4::translation(rest.dx, rest.dy, 0.0);
+        }
+        if let Some(effect) = effects.transform {
             *transform *= *effect.matrix();
         }
         *transform *=
@@ -616,12 +622,16 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// in the transformed space and never inverts the matrix itself. A
     /// matrix without an admitted inverse, or one whose plane the position's
     /// ray misses, refuses the subtree before `hit_test` runs (ADR-0113).
-    /// Default: `None` (no transform — uses identity).
+    /// `at` is the time the hit test asks about ([`HitQuery`](crate::pipeline::HitQuery)): a node
+    /// whose matrix follows a track answers the matrix the track gives then (ADR-0439 §4), and
+    /// any other ignores it.
+    /// Default: `None` (no transform, the identity).
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        let _ = size;
+        let _ = (size, at);
         None
     }
 
