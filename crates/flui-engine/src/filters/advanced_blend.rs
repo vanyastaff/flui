@@ -35,12 +35,11 @@ mod pipeline;
 /// All inputs for one advanced-blend composite operation.
 ///
 /// The `foreground` texture holds the layer's content pre-rendered into an
-/// offscreen target (premultiplied RGBA).  Ownership is transferred in so the
-/// texture outlives the render pass that reads it; the composite hands it back
-/// with [`TexturePool::release`](crate::resources::texture_pool::TexturePool::release).
-pub(crate) struct AdvancedBlendOp {
+/// offscreen target (premultiplied RGBA). The caller owns it and keeps it
+/// alive until the encoder that reads it is submitted.
+pub(crate) struct AdvancedBlendOp<'a> {
     /// Pre-rendered foreground layer content (premultiplied RGBA).
-    pub(crate) foreground: PooledTexture,
+    pub(crate) foreground: &'a wgpu::TextureView,
     /// How the foreground is read between texels: `Nearest` for a
     /// pixel-aligned layer, `Linear` for a backdrop resampled through a
     /// transform, whose texels the output does not align with.
@@ -183,14 +182,14 @@ pub(crate) fn copy_backdrop_region(
 /// 2. Build the per-draw bind group (uniform + foreground + backdrop + sampler).
 /// 3. Issue one render pass over `op.device_bounds` with `LoadOp::Load` (preserving
 ///    existing surface content outside the blend region).
-/// 4. Pooled textures (foreground, backdrop copy) go back to the pool through
-///    `TexturePool::release`; one dropped instead is freed, not pooled.
+/// 4. The backdrop copy goes back to the pool through `TexturePool::release`;
+///    the foreground stays its caller's.
 #[expect(
     clippy::too_many_arguments,
     reason = "device, encoder, pipeline and resources are independent borrows of the frame's GPU state that the caller holds as separate locals"
 )]
 pub(crate) fn flush_advanced_layer(
-    mut op: AdvancedBlendOp,
+    mut op: AdvancedBlendOp<'_>,
     surface_texture: &wgpu::Texture,
     surface_view: &wgpu::TextureView,
     surface_format: wgpu::TextureFormat,
@@ -229,7 +228,6 @@ pub(crate) fn flush_advanced_layer(
             bounds = ?op.device_bounds,
             "Advanced blend: skipping off-screen layer"
         );
-        resources.layer_texture_pool_mut().release(op.foreground);
         return;
     };
 
@@ -285,7 +283,7 @@ pub(crate) fn flush_advanced_layer(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(op.foreground.view()),
+                resource: wgpu::BindingResource::TextureView(op.foreground),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
@@ -329,9 +327,7 @@ pub(crate) fn flush_advanced_layer(
         // 6 vertices synthesised in the VS from @builtin(vertex_index) — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }
-    let pool = resources.layer_texture_pool_mut();
-    pool.release(op.foreground);
-    pool.release(backdrop.texture);
+    resources.layer_texture_pool_mut().release(backdrop.texture);
 }
 
 // ── Synthetic-op GPU gate ─────────────────────────────────────────────────────
@@ -718,7 +714,7 @@ mod synthetic_op_tests {
                 let surface_view =
                     surface_texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-                // Build a fresh foreground pooled texture for each mode (consumed by op).
+                // Build a fresh foreground pooled texture for each mode.
                 let fg_this_mode = pool.acquire(TARGET_W, TARGET_H, TEST_FORMAT);
                 {
                     let mut enc = crate::frame::encoder::FrameEncoder::new(
@@ -748,7 +744,7 @@ mod synthetic_op_tests {
                 }
 
                 let op = AdvancedBlendOp {
-                    foreground: fg_this_mode,
+                    foreground: fg_this_mode.view(),
                     foreground_sampling: wgpu::FilterMode::Nearest,
                     mode,
                     device_bounds: Rect::from_xywh(

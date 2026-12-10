@@ -3078,10 +3078,13 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
         row(
             "two shadows and an arc",
             |canvas| {
-                let mut path = Path::new();
-                path.add_rect(Rect::from_xywh(4.0, 4.0, 20.0, 12.0));
-                canvas.draw_shadow(&path, Color::BLACK, 4.0);
-                // A rounded rect takes the analytic shadow instance.
+                // A rectangle and a rounded rect each take the analytic
+                // shadow instance, which a moved chunk shifts.
+                canvas.draw_shadow(
+                    &Path::rectangle(Rect::from_xywh(4.0, 4.0, 20.0, 12.0)),
+                    Color::BLACK,
+                    4.0,
+                );
                 let rounded = Path::from_rrect(RRect::from_rect_and_radius(
                     Rect::from_xywh(4.0, 24.0, 20.0, 12.0),
                     Radius::circular(3.0),
@@ -3218,6 +3221,22 @@ fn a_chunk_moved_by_whole_pixels_hits_the_recording_cache() {
                 text,
                 (10.0, 20.0),
                 (10.5, 20.0),
+            )
+        },
+        // A path no analytic shadow fits is a draw item of its own, which
+        // seals the segment the cache captures from, so its chunk records
+        // again, as a chunk holding any other draw item does (ADR-0428).
+        MoveRow {
+            hits: false,
+            ..row(
+                "a blurred path shadow",
+                |canvas| {
+                    let mut path = Path::new();
+                    path.add_rect(Rect::from_xywh(4.0, 4.0, 20.0, 12.0));
+                    canvas.draw_shadow(&path, Color::BLACK, 4.0);
+                },
+                (10.0, 20.0),
+                (14.0, 27.0),
             )
         },
     ];

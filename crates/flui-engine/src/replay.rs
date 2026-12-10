@@ -36,7 +36,6 @@ use crate::error::Result;
 
 use crate::{
     frame::RenderTarget,
-    layers::offscreen::apply_image_filter_passes,
     pipelines::set::PipelineSet,
     pixel_space::AttachmentOrigin,
     record::command_ir::{DrawItem, DrawSegment},
@@ -511,6 +510,20 @@ impl GpuReplay {
         // Recording is complete, so the atlas' pages are final for this
         // submit; every segment flushed below binds them.
         self.glyph_bind_group = Some(glyphs.bind_group().clone());
+        // Declare every offscreen stage of the frame on one render graph and
+        // bind its aliased transients before any of them is encoded
+        // (ADR-0429). They go back to the pool below, on every exit.
+        resources
+            .lower_frame(
+                items,
+                self.attachment_origin,
+                viewport_size,
+                surface_format,
+                device.limits().max_texture_dimension_2d,
+            )
+            .expect(
+                "BUG: the frame lowering declares passes that read only earlier passes' textures",
+            );
         // Fold an initial clear into the first `Segment` pass unless a
         // non-segment item runs first or the frame has no items.
         if matches!(initial_load, wgpu::LoadOp::Clear(_))
@@ -638,6 +651,19 @@ impl GpuReplay {
                         );
                         segment_pool.park_ssaa_buffers(op.vertices, op.indices);
                     }
+                    DrawItem::PathShadow(op) => {
+                        let mut ctx = ReplayContext {
+                            viewport_size,
+                            surface_format,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                        };
+                        self.render_path_shadow(&op, &mut ctx, target)?;
+                        segment_pool.park_ssaa_buffers(op.vertices, op.indices);
+                    }
                     DrawItem::ShaderFill(op) => {
                         let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
                         let mut ctx = ReplayContext {
@@ -664,78 +690,23 @@ impl GpuReplay {
                         };
                         self.replay_spatial(&mut op, Some(segment_pool), &mut ctx, target)?;
                     }
-                    DrawItem::Filter(mut op) => {
-                        let content_tex = self.render_filter_input(
-                            &mut op,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        )?;
-                        let filtered_tex = apply_image_filter_passes(
-                            &op.passes,
-                            &op.pass_frames,
-                            content_tex,
-                            op.input_support,
-                            op.fb_origin,
-                            op.fb_dim,
-                            surface_format,
-                            pipelines,
-                            resources,
-                            device,
-                            queue,
-                            encoder,
-                        )?;
-                        let out_fb = op.output_fb();
-                        let dst_rect = op.output_support;
-                        let uv = [
-                            ((dst_rect.left() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0))
-                                as f32,
-                            ((dst_rect.top() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1))
-                                as f32,
-                            ((dst_rect.right() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0))
-                                as f32,
-                            ((dst_rect.bottom() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1))
-                                as f32,
-                        ];
-                        self.composite_group_texture(
-                            filtered_tex,
-                            dst_rect,
-                            uv,
-                            wgpu::FilterMode::Nearest,
-                            1.0,
-                            [1.0; 3],
-                            flui_painting::paint::BlendMode::SrcOver,
-                            op.composite_clip.as_ref(),
-                            &op.input,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            target,
-                            None,
-                        )?;
-                        tracing::trace!(
-                            source_support = ?op.source_support,
-                            input_support = ?op.input_support,
-                            required_input_bounds = ?op.required_input_bounds,
-                            fb_origin = ?op.fb_origin,
-                            fb_dim = ?op.fb_dim,
-                            pass_count = op.passes.len(),
-                            "GpuReplay: image filter composited"
-                        );
-                    }
+                    DrawItem::Filter(mut op) => self.replay_filter(
+                        &mut op,
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        target,
+                    )?,
                 }
             }
             Ok(())
         })();
         snapshots.release(resources.layer_texture_pool_mut());
+        resources.release_frame_graph();
         loop_res
     }
 
@@ -1139,8 +1110,8 @@ impl GpuReplay {
                 (!op.clip.is_unclipped()).then(|| crate::record::command_ir::GroupClip {
                     chain: op.clip.clone(),
                 });
-            self.composite_group_texture_mapped(
-                pooled,
+            let composited = self.composite_group_texture_mapped(
+                pooled.view(),
                 crate::replay::composite::GroupCompositeSpec {
                     bounds: tile_bounds,
                     uv,
@@ -1162,7 +1133,9 @@ impl GpuReplay {
                     encoder,
                 },
                 target,
-            )?;
+            );
+            resources.layer_texture_pool_mut().release(pooled);
+            composited?;
         }
         Ok(())
     }
@@ -1237,5 +1210,6 @@ mod composite;
 pub(crate) use composite::GroupCompositeSpec;
 mod flush;
 pub(crate) use flush::TextureBatchDraw;
+pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
 pub(crate) mod ssaa;

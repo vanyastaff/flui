@@ -15,14 +15,7 @@ pub(crate) struct PassId(pub(crate) u32);
 pub(crate) enum PassKind {
     /// Standalone background clear candidate for folding into the next draw pass.
     ClearOnly,
-    /// 2D vector, instanced quad, glyph, or cached-image pass.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "exercised by RenderGraph schedule compiler contracts"
-        )
-    )]
+    /// 2D vector, instanced quad, glyph, cached-image or coverage-mask pass.
     Render2d,
     /// 3D perspective mesh or 2D-in-3D depth-tested pass.
     Render3d,
@@ -30,15 +23,6 @@ pub(crate) enum PassKind {
     Filter,
     /// Layer, coverage, or presentation composite pass.
     Composite,
-    /// Texture-to-texture copy or snapshot pass.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "exercised by RenderGraph backdrop-copy schedule compiler contracts"
-        )
-    )]
-    Copy,
 }
 
 /// Descriptor for a transient virtual attachment allocated by the graph.

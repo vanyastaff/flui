@@ -168,12 +168,13 @@ fn line_width(paint: &crate::paint::Paint) -> f64 {
 }
 
 /// How many elevations a shadow's ink reaches past its path. The GPU's
-/// analytic shadow (`flui-engine`'s `try_draw_analytic_box_shadow`) blurs with
-/// a sigma of one elevation out to three sigma, around a copy of the shape
-/// offset half an elevation down, both scaled by the transform's largest
-/// basis scale and applied the same on both axes; the path-fill fallback
-/// shifts by at most one elevation and does not blur. The reach is therefore
-/// a [`DamageExtent::Bounded`] spread, not a growth of the path's rect.
+/// shadow, the analytic instance (`flui-engine`'s
+/// `try_draw_analytic_box_shadow`) and the blurred path alike (ADR-0428),
+/// blurs with a sigma of one elevation out to three sigma, around a copy of
+/// the shape offset half an elevation down, both scaled by the transform's
+/// largest basis scale and applied the same on both axes. The reach is
+/// therefore a [`DamageExtent::Bounded`] spread, not a growth of the path's
+/// rect.
 const SHADOW_REACH: f64 = 3.5;
 
 impl DrawOp {

@@ -6,6 +6,7 @@ use flui_painting::paint::BlendMode;
 use super::FramePainter;
 
 mod command_transform;
+mod frame_graph;
 mod image_boundary;
 mod solid_shader;
 mod vertex_alpha;

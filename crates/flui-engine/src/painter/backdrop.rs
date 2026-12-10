@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, ImageFilter, ImageSampling, ImageTransform};
+use smallvec::SmallVec;
 
 use super::FramePainter;
 use crate::{
@@ -10,6 +11,7 @@ use crate::{
     error::{Error, GeometryError, Result},
     filters::resample::{ResampleFilter, mapped_bounds},
     frame::RenderTarget,
+    graph::PassTarget,
     pipelines::set::PipelineSet,
     record::clip_chain::ClipOp,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
@@ -573,26 +575,46 @@ impl GpuReplay {
         );
         // The filtered texture, its device origin and its size: the composite
         // shows it texel for texel over the output.
-        let (filtered, origin, size) = match op.effect {
-            BackdropEffect::Blur { sigma, tile_mode } => (
+        // The filtered textures, the device origin and size of the last: the
+        // composite shows it texel for texel over the output. The backdrop
+        // binds pooled targets until it is lowered onto the frame graph.
+        let (targets, origin, size): (SmallVec<[PooledTexture; 10]>, _, _) = match op.effect {
+            BackdropEffect::Blur { sigma, tile_mode } => {
+                let targets = crate::filters::blur::blur_target_sizes(
+                    sigma[0], sigma[1], tile_mode, dimensions,
+                )
+                .into_iter()
+                .map(|(width, height)| {
+                    resources
+                        .layer_texture_pool_mut()
+                        .acquire(width, height, surface_format)
+                })
+                .collect::<SmallVec<[PooledTexture; 10]>>();
+                let bound = targets
+                    .iter()
+                    .map(PassTarget::pooled)
+                    .collect::<SmallVec<[PassTarget; 10]>>();
+                let (_, uniform_pool, profiler) = resources.frame_graph_parts_mut();
                 crate::filters::blur::apply_blur(
                     sigma[0],
                     sigma[1],
                     tile_mode,
-                    &source,
+                    source.view(),
                     read_bounds,
                     self.attachment_origin
                         .offset(i64::from(left), i64::from(top)),
                     dimensions,
-                    surface_format,
-                    &pipelines.blur,
-                    resources,
-                    device,
-                    encoder,
-                ),
-                copy_origin,
-                texture_size,
-            ),
+                    &bound,
+                    crate::filters::blur::BlurEncoder {
+                        pipeline: &pipelines.blur,
+                        uniform_pool,
+                        profiler,
+                        device,
+                        encoder,
+                    },
+                );
+                (targets, copy_origin, texture_size)
+            }
             BackdropEffect::Resample { map, filter } => {
                 // From a texel of the output box to the device pixel it
                 // covers, through the map, to a texel of the copy.
@@ -600,26 +622,31 @@ impl GpuReplay {
                 let texel_map = glam::DAffine2::from_translation(-copy_origin)
                     * map
                     * glam::DAffine2::from_translation(out_origin);
-                (
-                    crate::filters::resample::apply_resample(
-                        texel_map,
-                        filter,
-                        &source,
-                        texture_size,
-                        // The pad already reads transparent past the attachment.
-                        Rect::from_xywh(
-                            0.0,
-                            0.0,
-                            f64::from(texture_size.0),
-                            f64::from(texture_size.1),
-                        ),
-                        out_size,
-                        surface_format,
-                        &pipelines.resample,
-                        resources,
-                        device,
-                        encoder,
+                let output = resources.layer_texture_pool_mut().acquire(
+                    out_size.0,
+                    out_size.1,
+                    surface_format,
+                );
+                crate::filters::resample::apply_resample(
+                    texel_map,
+                    filter,
+                    source.view(),
+                    texture_size,
+                    // The pad already reads transparent past the attachment.
+                    Rect::from_xywh(
+                        0.0,
+                        0.0,
+                        f64::from(texture_size.0),
+                        f64::from(texture_size.1),
                     ),
+                    &PassTarget::pooled(&output),
+                    &pipelines.resample,
+                    resources.uniform_pool_mut(),
+                    device,
+                    encoder,
+                );
+                (
+                    std::iter::once(output).collect::<SmallVec<[PooledTexture; 10]>>(),
                     out_origin,
                     out_size,
                 )
@@ -632,8 +659,11 @@ impl GpuReplay {
             ((output.right() - origin.x) / f64::from(size.0)) as f32,
             ((output.bottom() - origin.y) / f64::from(size.1)) as f32,
         ];
-        self.composite_group_texture_mapped(
-            filtered,
+        let composited = self.composite_group_texture_mapped(
+            targets
+                .last()
+                .expect("BUG: every backdrop effect writes at least one target")
+                .view(),
             crate::replay::GroupCompositeSpec {
                 bounds: output,
                 uv,
@@ -655,7 +685,11 @@ impl GpuReplay {
                 encoder,
             },
             target,
-        )
+        );
+        for texture in targets {
+            resources.layer_texture_pool_mut().release(texture);
+        }
+        composited
     }
 }
 

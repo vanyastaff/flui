@@ -93,7 +93,7 @@ visible?
 
 Chosen option: 3, with option 1's count as its first section, because it is the only one that
 meets the first, second and eighth drivers together: the first frame waits for 36 pipelines as
-before, the other 111 are built while the application builds and shows its first frames, and a
+before, the other 114 are built while the application builds and shows its first frames, and a
 draw that outruns the worker is still drawn, by a build the frame makes and reports. The key
 space is small enough to build whole: 2.4 s of one background thread on lavapipe, where the first
 set takes 0.34 s (More information). Options 7 and 8 would shrink what option 3 builds or holds;
@@ -203,14 +203,14 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   for, and none is cancelled.
 - **The closed key space is one list.** `PipelineSet::deferred` names every pipeline a frame can
   ask a set for that `new` leaves to first use, narrowed by the rules the frame path draws by: the
-  clip masks, the isolation pipelines and their composite, the image-shader cache, the shape, the
+  clip masks, the path shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader cache, the shape, the
   texture composite and the gradients under each fixed-function blend mode (`PORTER_DUFF_MODES`,
   `Plus` first), an image shader under the modes whose partial coverage folds into the source
   alpha, the 3D pipelines, and last the filtered image, isolated and under the twelve modes other
   than `SrcOver` and `Plus`, which costs more than half of the list's time and is the rarest
   drawn. A gradient under a mode that needs the portable compositor is drawn isolated, so the list
   holds no pipeline for it. On a device that can isolate, filter and blend from two sources the
-  list is 97 entries and 111 pipelines; where the device blends from one source it is 76 and 90.
+  list is 98 entries and 114 pipelines; where the device blends from one source it is 77 and 93.
   A frame and the worker build an entry through the same builder, so the two cannot disagree on a
   pipeline's state. The order of the list is a judgement: no run of an application has recorded
   which pipelines its first seconds draw (option 4).
@@ -294,8 +294,8 @@ Failure paths:
 - Good, because a frame is served whatever path gave its slot a surface: the frame orders for
   itself, and a library or a set the context lost comes back from the worker.
 - Bad, because a window's context holds every keyed pipeline of its format where it held the
-  first set and what it drew: 145 with the library's downsampler on a device that isolates,
-  filters and blends from two sources, 124 where it blends from one. The driver memory of
+  first set and what it drew: 148 with the library's downsampler on a device that isolates,
+  filters and blends from two sources, 127 where it blends from one. The driver memory of
   pipelines never drawn is not measured on any hardware driver, there is no bound on it, and
   nothing lets a keyed pipeline go: a critical memory trim lets go the presentation pipelines
   and an application's program pipelines only (option 8; `docs/gaps.md`).
@@ -545,7 +545,7 @@ measure to take if a hardware driver's memory for the key space proves high (`do
 
 - Measured on lavapipe (Mesa's software Vulkan, 4 cores, 2026-12-08), each pipeline created once
   on a fresh device with dual-source blending, one sample: a format's first set, then 33 pipelines, took
-  0.34 s, with the image cache's downsampler 34. What the set leaves to first use is 111
+  0.34 s, with the image cache's downsampler 34. What the set left to first use, before the path shadow's three pipelines (ADR-0428) joined it, was 111
   pipelines in 97 list entries and 2.4 s: the thirteen filtered image composites take 1.27 s
   (about 100 ms each) and the filtered image isolation 0.16 s, the longest single entry; the 36
   gradients take 0.53 s, the 12 pipelines of a 3D scene 0.07 s as one entry, and the other 49

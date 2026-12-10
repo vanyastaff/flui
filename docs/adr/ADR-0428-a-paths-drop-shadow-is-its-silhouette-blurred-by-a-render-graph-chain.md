@@ -1,0 +1,172 @@
+# ADR-0428: A path's drop shadow is its silhouette blurred by a render-graph chain
+
+- **Status:** Accepted (owner-approved roadmap step P1.3, 2026-12-09)
+- **Date:** 2026-12-09
+- **Superseded-by:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) for §2 the graph the passes join (the frame graph) and the tile (a transient of that graph)
+- **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md) (the
+  `RenderGraph` that schedules, aliases and discards the chain's passes),
+  [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (the
+  chain's three pipelines join the worker's list, none is built on a warm frame)
+- **Sources:** `google/skia` main, read 2026-12-10: `src/utils/SkShadowUtils.cpp`
+  (`kConcaveBlurOnly_ShadowFlag`, the blur fallback) and `src/utils/SkShadowTessellator.cpp`;
+  `flutter/flutter@b568f332e548921f4e5eefffa3c5996711e2ed60` ("New optimized general convex path
+  shadow algorithm", #178370: Impeller's `shadow_path_geometry.cc` and its unit tests);
+  `linebender/vello`, `vello_common`'s `blurred_rounded_rect.rs`
+
+## Context and problem statement
+
+`Canvas::draw_shadow(path, color, elevation)` reaches `flui-engine` as `DrawOp::Shadow`. A
+rectangle, oval, rounded rectangle or rounded superellipse is one analytic instance of
+`shadow.wgsl`: a Gaussian of `sigma = elevation` (device-scaled), moved half an elevation down, in
+32% of the colour's alpha. Every other path, a star, a notched card, a speech bubble, a glyph
+outline, was drawn as up to eight unblurred copies of its fill, each moved further down and right
+with less alpha. That shadow has hard edges, no penumbra above or left of the shape, a different
+alpha and a different reach from the analytic one, so one shape drawn two ways casts two shadows.
+
+Scope: `flui-engine` (`record/batches/paths.rs`, `record/command_ir.rs`, `replay/path_shadow.rs`,
+`shaders/effects/path_shadow.wgsl`, `pipelines/set.rs`). How does a path no analytic instance fits
+cast the shadow the analytic instance casts?
+
+## Decision drivers
+
+- The same shadow as the analytic instance: one sigma, offset and alpha, isotropic, within 3
+  levels of 255 of the separable Gaussian of the silhouette.
+- Any path: concave, self-intersecting, with holes, under any 2D affine transform.
+- The frame path builds no pipeline (ADR-0420) and a warm frame allocates nothing on the CPU
+  (`warm_frame_allocations`).
+- GPU memory and bandwidth bounded by what shows, not by the path or the blur: a clipped or
+  off-screen shadow costs what its visible part costs, and a wide blur stays a bounded number of
+  taps per pixel.
+- One owner for transient textures: the render graph's pool, aliasing and `StoreOp::Discard`.
+
+## Considered options
+
+1. Keep the shifted copies.
+2. A tessellated umbra and penumbra mesh, as Skia's `SkShadowTessellator` and Impeller's convex
+   path shadow (#178370) build, with the blur only where the mesh does not apply.
+3. The whole shadow through the existing image filter: fill the path into a full-viewport
+   `Rgba8` layer and run `DrawItem::Filter` with a blur pass.
+4. A coverage chain on the render graph: the silhouette into an `R8Unorm` mask tile, two passes of
+   a separable Gaussian, a tinted composite at the offset.
+
+## Decision
+
+Chosen option: 4, because it is the only one that draws every path with the analytic instance's
+Gaussian while its cost follows what shows: option 2 covers convex paths only, which both of its
+sources fall back to a blur for, and option 3 spends four bytes per pixel of the whole viewport on
+one channel of coverage.
+
+### §1 Recording
+
+```rust
+// crates/flui-engine/src/record/command_ir.rs
+pub(crate) struct PathShadowOp {
+    pub(crate) vertices: BudgetVec<Vertex>,   // the silhouette's triangles, device pixels
+    pub(crate) indices: BudgetVec<u32>,
+    pub(crate) device_bounds: Rect<f64>,
+    pub(crate) sigma: f32,                    // elevation × the transform's largest basis scale
+    pub(crate) offset: [f32; 2],              // (0, sigma / 2)
+    pub(crate) color: [f32; 4],               // the colour at 32% of its alpha
+    pub(crate) scissor: ScissorRect,
+    pub(crate) clip: Option<GroupClip>,
+    pub(crate) attachment_to_root: [f64; 6],
+    pub(crate) record_error: Option<RecordError>,
+}
+pub(crate) enum DrawItem { /* … */ PathShadow(PathShadowOp), /* … */ }
+```
+
+`DrawBatcher::draw_shadow` tries the analytic instance first. Any other path is tessellated once
+at the transform's scale into the segment pool's recycled buffers, on the frame's budget, and the
+segment is sealed so the shadow keeps its place in paint order. A chunk holding one is not kept by
+the recording cache, as no chunk that opens a draw item of its own is.
+
+### §2 Replay
+
+`GpuReplay::render_path_shadow` plans a `ShadowTile`: the shadow's bounds grown by its reach
+(`ceil(3 sigma) + 1`) and cut by the attachment and the scissor, moved back to the silhouette and
+padded by the reach again, so every tap of a visible pixel lies in the tile and a texel past it is
+zero. A sigma above `MAX_SIGMA_TEXELS` (8) runs at a coarser texel, a whole number of device
+pixels, as does a tile past the device's texture limit, so a pass takes at most 49 taps. On the
+filter `RenderGraph`:
+
+| Pass | Kind | Reads | Writes |
+|---|---|---|---|
+| mask | `Render2d` | the silhouette's triangles | `R8Unorm` transient |
+| blur across | `Filter` | mask | `R8Unorm` transient |
+| blur down | `Filter` | blur across | the tile (imported, exported) |
+
+The two transients come from the layer pool and alias; the graph gives each write its load and
+store. The tile holds premultiplied white times coverage, and `composite_group_texture_mapped`
+draws it at the offset, tinted by the colour, under the recorded clip and scissor.
+
+### §3 Pipelines
+
+`PathShadowPipeline` (the mask and both blurs, three pipelines of one module) is the deferred entry
+`DeferredPipeline::PathShadow`, second in the worker's list after the clip masks. A frame that
+outruns the worker builds it through `PipelineDevice::on_frame` and counts it.
+
+### Consequences
+
+- Good, because a concave path casts the analytic instance's shadow: the same sigma, offset,
+  alpha, and reach in every direction, so `DrawOp::Shadow`'s damage spread (3.5 elevations)
+  covers it unchanged.
+- Good, because the textures are a tile of what shows, one byte per texel for the two passes the
+  composite does not read, and a wide blur costs a bounded number of taps.
+- Good, because a warm frame allocates nothing and builds no pipeline: the buffers are recycled,
+  the transients pooled, and the pipelines prebuilt.
+- Bad, because a path shadow is three passes and a composite where the copies were one batch, and
+  its chunk is recorded again each frame. No frame time has been measured on any device.
+- Bad, because the mask is rasterized without anti-aliasing: below a sigma of about half a pixel
+  its edge shows the pixel grid.
+- Neutral, because within three sigma of a convex corner the analytic instance, which blurs by the
+  distance to the shape, is darker than this separable Gaussian by up to six levels of 255; the
+  separable result is the exact convolution.
+
+### Confirmation
+
+- `tests::path_shadow_readback::a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant`:
+  a ten-point star's shadow, read back, is within 3 levels of a convolution computed in the test in
+  each quadrant, with a penumbra in each; the shifted copies fail it above and left of the star.
+- `tests::path_shadow_readback::a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle`:
+  beside each side, the blurred rectangle matches the analytic one within 3 levels.
+- `replay::path_shadow::tests`: the tile's padding, cut, refusal of non-finite input and coarser
+  texel.
+- `warm_frame_allocations` records a path shadow and asserts no allocation and no pipeline build;
+  `building_every_deferred_pipeline_leaves_none_to_build` and the warm-up tests count the entry.
+
+## Pros and cons of the options
+
+### 1. Keep the shifted copies
+
+- Good, because it is one tessellated batch and its chunk is kept by the recording cache.
+- Bad, because it is not a blur: hard edges, no penumbra above or left, and an alpha and a reach
+  the analytic instance does not share.
+
+### 2. A tessellated umbra and penumbra mesh
+
+- Good, because it is one draw of a mesh with no offscreen target, which Skia and Impeller choose
+  for convex paths.
+- Bad, because both stop at convexity: Impeller's `ShadowPathGeometry` refuses a non-convex path
+  and its test expects the blur-filter fallback, and Skia blurs a concave path
+  (`kConcaveBlurOnly_ShadowFlag`, "All else has failed, draw with blur"). Option 4 is needed for
+  those paths either way; the mesh would be a second form for the convex ones.
+
+### 3. Through the existing image filter
+
+- Good, because it adds no pipeline: the layer, the blur and the composite exist.
+- Bad, because the layer is the whole viewport in the target's format, four bytes per pixel for one
+  channel of coverage, and the blur filter's pyramid answers for a large sigma with a different
+  kernel from the analytic instance's Gaussian.
+
+### 4. A coverage chain on the render graph
+
+- Good, because it draws any path, its textures are a tile of one channel, and the graph owns their
+  lifetime.
+- Bad, because it adds three pipelines and four passes per shadow.
+
+## More information
+
+- Vello draws a blurred rounded rectangle analytically (`blurred_rounded_rect.rs`) and has no
+  blurred arbitrary path; it is the analytic instance's counterpart, not this one's.
+- The cost per shadow is three render passes and a composite over a tile of the shadow's visible
+  part plus `2 × (ceil(3 sigma) + 1)` texels on each axis; no device has timed it.

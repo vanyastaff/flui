@@ -50,6 +50,8 @@ mod mipmap_readback;
 #[cfg(feature = "testing")]
 mod morphology_filter;
 #[cfg(feature = "testing")]
+mod path_shadow_readback;
+#[cfg(feature = "testing")]
 mod pixel_diff;
 #[cfg(feature = "testing")]
 mod rsuperellipse_readback;

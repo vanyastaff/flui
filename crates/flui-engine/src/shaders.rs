@@ -347,6 +347,9 @@ shader_texts! {
     /// Presentation blit with conversion to the surface's gamut and transfer
     /// function (`blit::transform`).
     PRESENT_TRANSFORM = wgsl_source!("effects/present_transform.wgsl");
+    /// A path shadow's silhouette mask, separable Gaussian and tinted tile
+    /// (`replay::path_shadow`).
+    PATH_SHADOW = wgsl_source!("effects/path_shadow.wgsl");
     /// Separable Gaussian and Dual Kawase blur (`filters::blur`).
     BLUR = wgsl_source!("effects/blur.wgsl");
     /// 1D per-channel RGBA8 lookup table filter (`filters::lut`).

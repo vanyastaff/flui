@@ -11,58 +11,56 @@ pub use crate::resources::external_textures::{
     ExternalTextureEntry, ExternalTextureRegistry,
 };
 
-/// Warms a multi-pass `RenderGraph`, `TransientBindings`, and `TexturePool` over
-/// two frames, then invokes `measure` with a step closure that resets, builds,
-/// compiles, materializes, and releases the graph.
+/// Warms the frame graph and a `TexturePool` over two frames, then invokes
+/// `measure` with a step closure that lowers a frame's stages (an image
+/// filter's input, its blur, morphology and colour matrix, and a path
+/// shadow's tile), compiles them, materializes the aliased slots and releases
+/// them (ADR-0429).
 ///
 /// # Panics
-/// Panics if the fixed 3-pass acyclic benchmark DAG fails to compile.
+/// Panics if the lowered frame graph fails to compile.
 pub fn measure_warm_render_graph<R>(
     device: &Arc<wgpu::Device>,
     measure: impl FnOnce(&mut dyn FnMut()) -> R,
 ) -> R {
-    use crate::graph::{PassKind, RenderGraph, TransientBindings, TransientTextureDesc};
+    use crate::graph::FrameGraph;
+    use crate::pixel_space::AttachmentOrigin;
+    use crate::record::command_ir::{ImageFilterPass, MorphOp};
+    use crate::replay::path_shadow::ShadowTile;
     use crate::resources::texture_pool::TexturePool;
+    use flui_foundation::geometry::Rect;
 
-    let mut graph = RenderGraph::default();
-    let mut bindings = TransientBindings::default();
+    let mut frame = FrameGraph::default();
     let mut pool = TexturePool::with_capacity(Arc::clone(device), 8);
+    let passes = [
+        ImageFilterPass::Blur {
+            sigma_x: 4.0,
+            sigma_y: 4.0,
+            tile_mode: flui_painting::paint::TileMode::Decal,
+        },
+        ImageFilterPass::Morph {
+            radius: 2.0,
+            op: MorphOp::Dilate,
+        },
+        ImageFilterPass::ColorMatrix([0.0; 20]),
+    ];
+    let attachment = (AttachmentOrigin::ROOT, (256, 256));
+    let tile = ShadowTile::plan(
+        Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
+        4.0,
+        [0.0, 2.0],
+        Rect::from_ltrb(0.0, 0.0, 256.0, 256.0),
+        8192,
+    );
 
     let mut step = || {
-        graph.reset();
-        let target = graph.import_texture("target", true);
-        let ping = graph.create_transient(
-            "ping",
-            TransientTextureDesc {
-                width: 128,
-                height: 128,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                sample_count: 1,
-            },
-        );
-        let pong = graph.create_transient(
-            "pong",
-            TransientTextureDesc {
-                width: 64,
-                height: 64,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                sample_count: 1,
-            },
-        );
-        graph.add_pass("seed", PassKind::Filter, |b| {
-            b.write_color(ping, Some(wgpu::Color::BLACK));
-        });
-        graph.add_pass("downsample", PassKind::Filter, |b| {
-            b.read(ping).write_color(pong, Some(wgpu::Color::BLACK));
-        });
-        graph.add_pass("composite", PassKind::Composite, |b| {
-            b.read(pong).write_color(target, None);
-        });
-
-        let _ = graph.compile().expect("valid DAG");
-        let (textures, schedule) = graph.textures_and_schedule();
-        bindings.materialize(textures, schedule, &mut pool);
-        bindings.release(&mut pool);
+        let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192, &mut pool);
+        let target = builder.import_attachment("target");
+        let input = builder.filter_input((128, 128));
+        let _ = builder.shadow_tile(tile, attachment, input.texture());
+        let _ = builder.filter_chain(input, &passes, &[], (128, 128), target);
+        frame.finish(&mut pool).expect("valid frame graph");
+        frame.release(&mut pool);
     };
 
     step();
