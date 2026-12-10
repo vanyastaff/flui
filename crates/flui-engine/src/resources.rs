@@ -275,6 +275,12 @@ impl GpuResources {
                     (pass_pixels.checked_mul(taps).ok_or_else(overflow)?, 2)
                 }
                 ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (pass_pixels, 1),
+                ImageFilterPass::Projective(pass) => (
+                    pass_pixels
+                        .checked_mul(pass.filter.taps())
+                        .ok_or_else(overflow)?,
+                    1,
+                ),
                 ImageFilterPass::Resample { filter, .. } => (
                     pass_pixels
                         .checked_mul(filter.taps())

@@ -1,0 +1,176 @@
+//! A transform as the plane under it is mapped (ADR-0437).
+//!
+//! An affine map of the plane (a planar matrix, or one whose depth terms only
+//! move points off the plane) concatenates onto the transform in force. A
+//! transform layer with a perspective row records its subtree into an
+//! image-filter group, drawn under the transform outside the layer, and the
+//! group composites through a [`ImageFilterPass::Projective`] pass: each output
+//! pixel shows the input point the inverse projection sends it to, divided by
+//! its camera depth, and nothing at or behind the camera plane. A command whose
+//! own matrix has a perspective row draws nothing (`docs/gaps.md`, "A canvas
+//! transform with a perspective row draws nothing").
+
+use flui_foundation::geometry::{Matrix4, Rect};
+use flui_layer::Motion;
+use glam::{DMat3, DVec2};
+
+use super::FramePainter;
+use crate::{
+    filters::resample::{Homography, ResampleFilter},
+    record::{
+        clip_geometry::ValidatedAffine,
+        command_ir::{ImageFilterPass, ImageFilterSpec, ProjectivePass},
+        plane_map::PlaneMap,
+    },
+};
+
+/// The most a projective layer's subtree is supersampled: the factor its input
+/// is drawn at over the transform outside the layer, chosen from the largest
+/// magnification the projection shows. Past it the near edge of a card turned
+/// steeply toward the camera is upsampled bilinearly.
+pub(crate) const MAX_SUPERSAMPLE: f64 = 2.0;
+
+/// What opening a transform layer did, which closing it undoes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TransformScope {
+    /// A save, closed by a restore.
+    Saved,
+    /// A save and an image-filter group, closed by the group's restore and
+    /// then the restore.
+    Projected,
+}
+
+/// A matrix that maps the plane onto a point: what draws under it is empty.
+fn collapse() -> Matrix4 {
+    Matrix4::scaling(0.0, 0.0, 1.0)
+}
+
+/// The 3x3 homogeneous form of a planar 4x4 matrix.
+fn planar(matrix: glam::DMat4) -> DMat3 {
+    let m = matrix.to_cols_array();
+    DMat3::from_cols(
+        glam::DVec3::new(m[0], m[1], 0.0),
+        glam::DVec3::new(m[4], m[5], 0.0),
+        glam::DVec3::new(m[12], m[13], 1.0),
+    )
+}
+
+/// The planar 4x4 matrix of an affine 3x3 one.
+fn spatial(matrix: DMat3) -> Matrix4 {
+    let [x_x, x_y, _, y_x, y_y, _, t_x, t_y, _] = matrix.to_cols_array();
+    Matrix4 {
+        m: [
+            x_x, x_y, 0.0, 0.0, y_x, y_y, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, t_x, t_y, 0.0, 1.0,
+        ],
+    }
+}
+
+impl FramePainter {
+    /// Concatenate a command's matrix at rest onto the current transform, as
+    /// `Canvas::transform` states it: the plane's affine map, so skew and a
+    /// turn about X or Y without a camera are kept and a non-finite result is
+    /// refused through the frame recording error. A matrix with a perspective
+    /// row collapses the transform, so the draws under it are empty and the
+    /// rest of the frame records.
+    pub(crate) fn transform(&mut self, matrix: &Matrix4) {
+        match PlaneMap::of(matrix) {
+            PlaneMap::Affine(planar) => self.state.concat(&planar, Motion::AtRest),
+            PlaneMap::Projective(_) => {
+                tracing::debug!(
+                    "FramePainter::transform: a command matrix with a perspective row draws nothing"
+                );
+                self.state.concat(&collapse(), Motion::AtRest);
+            }
+        }
+        self.validate_current_transform();
+    }
+
+    /// Open what a transform layer's matrix asks for, with the motion it
+    /// states (ADR-0425 §3), and answer what [`Self::close_transform_layer`]
+    /// closes.
+    pub(crate) fn open_transform_layer(
+        &mut self,
+        layer: &flui_layer::TransformLayer,
+    ) -> TransformScope {
+        self.save();
+        match PlaneMap::of(layer.transform()) {
+            PlaneMap::Affine(planar) => {
+                self.state.concat(&planar, layer.motion());
+                self.validate_current_transform();
+                TransformScope::Saved
+            }
+            PlaneMap::Projective(plane) => self.open_projection(plane),
+        }
+    }
+
+    /// Close what [`Self::open_transform_layer`] opened.
+    pub(crate) fn close_transform_layer(&mut self, scope: TransformScope) {
+        if scope == TransformScope::Projected {
+            self.restore_layer();
+        }
+        self.restore();
+    }
+
+    /// Open the image-filter group a layer whose plane map `plane` has a
+    /// perspective row lowers to, and draw its subtree under the transform
+    /// outside the layer, supersampled about the layer's origin.
+    fn open_projection(&mut self, plane: DMat3) -> TransformScope {
+        let ctm = glam::DMat4::from_cols_array(&self.state.current_transform_matrix().m);
+        let parent = match ValidatedAffine::try_new(ctm) {
+            Ok(parent) => parent,
+            Err(error) => {
+                self.current_segment
+                    .budget
+                    .record_error(crate::record::command_ir::RecordError::Geometry(error));
+                return TransformScope::Saved;
+            }
+        };
+        // Nothing under a singular transform draws, projected or not.
+        if parent.is_empty() {
+            return TransformScope::Saved;
+        }
+        let device = planar(parent.matrix());
+        // From the subtree as the parent draws it to where the camera shows it.
+        let Some(projection) = Homography::try_new(device * plane * device.inverse()) else {
+            // The plane folds onto a line (a card seen edge on): nothing shows.
+            self.state.concat(&collapse(), Motion::AtRest);
+            return TransformScope::Saved;
+        };
+        let pivot = device.transform_point2(DVec2::ZERO);
+        let shown = self.clip_bounds();
+        let scale = projection.largest_scale(shown).clamp(1.0, MAX_SUPERSAMPLE);
+        let supersample = DMat3::from_translation(pivot)
+            * DMat3::from_scale(DVec2::splat(scale))
+            * DMat3::from_translation(-pivot);
+        let Some(map) = Homography::try_new(projection.to_output() * supersample.inverse()) else {
+            self.state.concat(&collapse(), Motion::AtRest);
+            return TransformScope::Saved;
+        };
+        // A filter frame of the device's texture limit at most, about the
+        // layer's origin, with room for the frame's grid alignment.
+        let half = f64::from(self.device.limits().max_texture_dimension_2d) / 2.0 - 8.0;
+        let input_limit = Rect::from_ltrb(
+            pivot.x - half,
+            pivot.y - half,
+            pivot.x + half,
+            pivot.y + half,
+        );
+        self.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![
+            ImageFilterPass::Projective(Box::new(ProjectivePass {
+                map,
+                filter: ResampleFilter::Linear,
+                input_limit,
+            }))
+        ]));
+        if scale > 1.0 {
+            // The subtree draws under `supersample · parent`, the parent's
+            // transform followed by the scale about the pivot.
+            self.state.concat(
+                &spatial(device.inverse() * supersample * device),
+                Motion::AtRest,
+            );
+            self.validate_current_transform();
+        }
+        TransformScope::Projected
+    }
+}

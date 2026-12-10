@@ -5,7 +5,7 @@ use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
 use super::{DrawItem, GroupClip, SealedSegment};
-use crate::filters::resample::ResampleFilter;
+use crate::filters::resample::{Homography, ResampleFilter};
 
 /// Direction of the sRGB gamma transfer function.
 ///
@@ -278,6 +278,25 @@ pub(crate) enum ImageFilterPass {
         /// How the input is read between texels.
         filter: ResampleFilter,
     },
+    /// The input seen through a camera: a transform layer with a perspective
+    /// row (ADR-0437). Moves its support as [`Self::Resample`] does, through a
+    /// projective map whose bounds are cut at the camera plane.
+    Projective(Box<ProjectivePass>),
+}
+
+/// The pass a transform layer with a perspective row lowers to (ADR-0437).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProjectivePass {
+    /// From an output point to the input point it shows, in root device
+    /// pixels: the subtree as the transform outside the layer draws it, scaled
+    /// by the supersampling the painter chose.
+    pub(crate) map: Homography,
+    /// How the input is read between texels.
+    pub(crate) filter: ResampleFilter,
+    /// The input this pass may read, in root device pixels: a square of the
+    /// device's texture limit about the layer's origin, so the preimage of an
+    /// output near the plane's horizon never asks for a texture past it.
+    pub(crate) input_limit: Rect<f64>,
 }
 
 /// Root-space integer origin and texel dimensions of one working framebuffer stage
@@ -422,7 +441,9 @@ impl ImageFilterPass {
                 Ok((0, 0))
             }
             // A resample or LUT has no spatial kernel.
-            Self::Identity | Self::Resample { .. } | Self::Lut(_) => Ok((0, 0)),
+            Self::Identity | Self::Resample { .. } | Self::Projective(_) | Self::Lut(_) => {
+                Ok((0, 0))
+            }
         }
     }
 
@@ -431,6 +452,10 @@ impl ImageFilterPass {
         &self,
         input: Rect<f64>,
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
+        if let Self::Projective(pass) = self {
+            let reach = pass.filter.reach();
+            return Ok(pass.map.output_bounds(input.inflate(reach, reach)));
+        }
         if let Self::Resample { map, filter } = self {
             let reach = filter.reach();
             return Ok(crate::filters::resample::mapped_bounds(
@@ -447,6 +472,15 @@ impl ImageFilterPass {
         &self,
         output: Rect<f64>,
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
+        if let Self::Projective(pass) = self {
+            let shown = pass
+                .map
+                .input_bounds(output)
+                .intersect(&pass.input_limit)
+                .filter(|shown| !shown.is_empty());
+            let reach = pass.filter.reach();
+            return Ok(shown.map_or(Rect::ZERO, |shown| shown.inflate(reach, reach)));
+        }
         if let Self::Resample { map, filter } = self {
             let reach = filter.reach();
             return Ok(crate::filters::resample::mapped_bounds(*map, output).inflate(reach, reach));

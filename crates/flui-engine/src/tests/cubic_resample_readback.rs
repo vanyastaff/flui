@@ -321,7 +321,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
                 .layer_texture_pool_mut()
                 .acquire(2, 2, wgpu::TextureFormat::Rgba16Float);
         crate::filters::resample::apply_resample(
-            map,
+            glam::DMat3::from(map),
             crate::filters::resample::ResampleFilter::Cubic(CubicResampler::CATMULL_ROM),
             src_tex.view(),
             (8, 8),

@@ -28,10 +28,10 @@ use crate::Directionality;
 /// Flutter's `Transform` and CSS's default `backface-visibility: visible` do.
 ///
 /// A point of the child at or behind the camera (`z >= d`, a child wider than twice the distance
-/// turned far enough) is hit by no pointer: the inverse refuses `w <= 0`. The GPU engine does not
-/// yet draw a transform with a perspective row or a turn about X or Y: such a frame is refused
-/// (`docs/gaps.md`, "A projective transform refuses the GPU frame"), so until that entry closes
-/// the widget draws on the headless and test hosts only.
+/// turned far enough) is hit by no pointer: the inverse refuses `w <= 0`, and the GPU engine cuts
+/// the drawing at the camera plane. Under a camera the GPU draws the child into an offscreen and
+/// composites it through a projective resample (ADR-0437); a turn without one flattens onto the
+/// plane and draws directly.
 #[derive(Clone, Debug)]
 pub struct Transform3d {
     rotation_x: f64,

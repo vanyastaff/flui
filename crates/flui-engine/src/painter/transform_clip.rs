@@ -17,7 +17,7 @@ use super::FramePainter;
     )
 )]
 impl FramePainter {
-    fn validate_current_transform(&mut self) {
+    pub(super) fn validate_current_transform(&mut self) {
         if let Err(error) = crate::record::clip_geometry::ValidatedAffine::try_new(
             glam::DMat4::from_cols_array(&self.state.current_transform_matrix().m),
         ) {
@@ -105,22 +105,6 @@ impl FramePainter {
         {
             self.validate_current_transform();
         }
-    }
-
-    /// Concatenate an arbitrary matrix at rest onto the current transform: the whole
-    /// matrix, so skew is retained. Perspective and non-finite results are rejected
-    /// through the frame recording error. Equivalent to `Canvas::transform`.
-    pub(crate) fn transform(&mut self, matrix: &flui_foundation::geometry::Matrix4) {
-        self.state.concat(matrix, flui_layer::Motion::AtRest);
-        self.validate_current_transform();
-    }
-
-    /// Concatenate a transform layer's matrix with the motion it states, which
-    /// decides the grid content edges fit in under it (ADR-0425 §3). Validated
-    /// as [`Self::transform`] is.
-    pub(crate) fn transform_layer(&mut self, layer: &flui_layer::TransformLayer) {
-        self.state.concat(layer.transform(), layer.motion());
-        self.validate_current_transform();
     }
 
     /// Concatenate a clockwise rotation onto the current transform.

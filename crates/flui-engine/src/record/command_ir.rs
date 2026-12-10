@@ -29,7 +29,7 @@ mod filter;
 
 pub(crate) use filter::{
     FilterFrame, FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter,
-    LayerFilterChain, MorphOp,
+    LayerFilterChain, MorphOp, ProjectivePass,
 };
 
 /// A recorded scissor: `None` for no active clip, which is the whole attachment.

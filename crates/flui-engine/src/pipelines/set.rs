@@ -220,7 +220,8 @@ pub(crate) struct PipelineSet {
     /// every `apply_morphology` call for this painter.
     pub(crate) morphology: MorphologyPipeline,
 
-    /// Affine resample pipeline a transform image filter lowers to.
+    /// Resample pipeline a transform image filter and a transform layer with
+    /// a perspective row (ADR-0437) lower to.
     pub(crate) resample: ResamplePipeline,
 
     // ── ColorFilter::Mode blend pipeline ─────────────────────────────────────

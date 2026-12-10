@@ -187,9 +187,10 @@ impl GpuReplay {
     ///   morphology and blur passes decal samples outside it to the neutral
     ///   element rather than the clamped edge texel.
     /// - `op.fb_origin` and `op.fb_dim`: the integer-aligned frame of the
-    ///   input; a stationary pass's targets share it, and a `Resample`
-    ///   moves to the frame `op.pass_frames` gives it. The `texture_size`
-    ///   uniform of blur and morphology is the integer frame size.
+    ///   input; a stationary pass's targets share it, and a `Resample` or
+    ///   `Projective` pass moves to the frame `op.pass_frames` gives it. The
+    ///   `texture_size` uniform of blur and morphology is the integer frame
+    ///   size.
     ///
     /// The match has no `_ =>` arm: a new pass kind fails to compile until it
     /// has one.
@@ -279,6 +280,30 @@ impl GpuReplay {
                     device,
                     encoder,
                 ),
+                ImageFilterPass::Projective(pass) => {
+                    let src_origin = glam::DVec2::new(cur_origin.x as f64, cur_origin.y as f64);
+                    let dst_origin =
+                        glam::DVec2::new(next_fb.origin.x as f64, next_fb.origin.y as f64);
+                    let reach = pass.filter.reach();
+                    let decal = Rect::from_ltrb(
+                        support.left() - src_origin.x - reach,
+                        support.top() - src_origin.y - reach,
+                        support.right() - src_origin.x + reach,
+                        support.bottom() - src_origin.y + reach,
+                    );
+                    apply_resample(
+                        pass.map.texel_map(src_origin, dst_origin),
+                        pass.filter,
+                        &acc.view,
+                        cur_dim,
+                        decal,
+                        &targets[0],
+                        &pipelines.resample,
+                        resources.uniform_pool_mut(),
+                        device,
+                        encoder,
+                    );
+                }
                 ImageFilterPass::Resample { map, filter } => {
                     let src_origin = glam::DVec2::new(cur_origin.x as f64, cur_origin.y as f64);
                     let dst_origin =
@@ -294,7 +319,7 @@ impl GpuReplay {
                         support.bottom() - src_origin.y + reach,
                     );
                     apply_resample(
-                        texel_map,
+                        glam::DMat3::from(texel_map),
                         *filter,
                         &acc.view,
                         cur_dim,

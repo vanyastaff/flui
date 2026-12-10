@@ -392,7 +392,10 @@ impl FramePainter {
             let mut first_fb: Option<FilterFrame> = None;
             let mut epoch_start = 0usize;
             for (idx, pass) in passes.iter().enumerate() {
-                if matches!(pass, ImageFilterPass::Resample { .. }) {
+                if matches!(
+                    pass,
+                    ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_)
+                ) {
                     let Some(fb) = epoch_fb(epoch_start, idx)? else {
                         return Ok(None);
                     };

@@ -366,7 +366,7 @@ shader_texts! {
     );
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
-    /// A source resampled through an affine map (`filters::resample`).
+    /// A source resampled through an affine or projective map (`filters::resample`).
     RESAMPLE = wgsl_source!("effects/resample.wgsl");
     /// Advanced blend-mode composite (`filters::advanced_blend`).
     ADVANCED_BLEND = composed_wgsl!("advanced_blend");
