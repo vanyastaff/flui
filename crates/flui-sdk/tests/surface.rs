@@ -3,7 +3,8 @@
 //! The list pins the package imports, plus `painting::DrawOp`,
 //! which the design systems' paint tests read, `painting::Shadow` and
 //! `painting::BlurSigma`, which a text style's shadows and the op a
-//! paragraph's shadow records name (ADR-0309), the four decoration types
+//! paragraph's shadow records name (ADR-0309), `painting::scene3d`, the 3D scene a
+//! `Scene3dView` paints (ADR-0436 §4), the four decoration types
 //! `TextStyle::decoration` names (ADR-0310), `view::dev_reload`, the
 //! hook `flui-hot-reload`'s host drivers implement (ADR-0311 §1), and
 //! `view::dev_agent`, the hook a package's development tool implements
@@ -128,6 +129,8 @@ mod measured {
     };
     use flui_sdk::painting::typography::{FontWeight as _, TextStyle as _};
     use flui_sdk::painting::{Canvas as _, DrawOp as _};
+    // The 3D scene a `Scene3dView` paints and picks from (ADR-0436 §4).
+    use flui_sdk::painting::scene3d::{Camera3d as _, Mesh3d as _, Scene3d as _, SceneHit as _};
     // The shapes the Material 3 Expressive loading indicators morph between.
     use flui_sdk::painting::paint::{
         Morph as _, PathCommand as _, RoundedPolygon as _, material_shapes as _,
@@ -416,6 +419,8 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::SemanticsRegion) -> flui_sdk::painting::SemanticsRegion = |x| x;
     let _: fn(flui::painting::SemanticsRegionKey) -> flui_sdk::painting::SemanticsRegionKey = |x| x;
     let _: fn(flui::painting::DrawOp) -> flui_sdk::painting::DrawOp = |x| x;
+    let _: fn(flui::painting::scene3d::Scene3d) -> flui_sdk::painting::scene3d::Scene3d = |x| x;
+    let _: fn(flui::painting::scene3d::SceneHit) -> flui_sdk::painting::scene3d::SceneHit = |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
     let _: fn(flui::painting::styling::Shadow) -> flui_sdk::painting::styling::Shadow = |x| x;
     let _: fn(
@@ -662,7 +667,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
         "pub use flui_painting::TextSizing;",
-        "pub use flui_painting::{paint, styling, typography};",
+        "pub use flui_painting::{paint, scene3d, styling, typography};",
         "pub use flui_platform::AdmissionError;",
         "pub use flui_platform::Availability;",
         "pub use flui_platform::Brightness;",

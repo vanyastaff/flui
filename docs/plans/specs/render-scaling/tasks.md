@@ -375,8 +375,8 @@ is accepted before designing further») остаётся: эти работы в
   KTX2, Dual Kawase; запись тёплого кадра без аллокаций
   (`warm_frame_allocations::warm_rect_gradient_text_record_allocates_nothing`).
 - **Остаток:** нет. Цепочку частичных замен ADR-0092 свёл ADR-0416 (#3551); производственный
-  вызов `scene3d` (`Canvas::draw_scene3d` и `draw_card_scene3d` зовут только тесты и бенчи)
-  записан пунктом `docs/gaps.md` «No widget draws a 3D scene»; `Unit` → `CoordinateSpace` дошло
+  вызов `Canvas::draw_scene3d` делает `RenderScene3dView` (ADR-0436),
+  а `draw_card_scene3d` зовут только тесты и бенчи; `Unit` → `CoordinateSpace` дошло
   до `docs/extending.md` и ADR-0098 (#3546).
 
 ### RS23. Бикубическая выборка, внутренние тени, RSuperellipse, SDF-линии (#3498)

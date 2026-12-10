@@ -1391,6 +1391,16 @@ and `perf_a_texture_frame_republishes_the_held_version` in flui-widgets. It is n
 repaint boundary; the `Texture` widget puts one above it, so the texture is composited in
 a layer of its own.
 
+### A scene view is hit only where its raycast meets a mesh
+
+`RenderScene3dView` fills the largest box its constraints allow, as `RenderTexture` does, and
+paints its `Scene3d` over that box with `Canvas::draw_scene3d`, repainting only for an unequal
+scene. Its `hit_test` answers `Scene3d::raycast` at the position in that box, so the scene's empty
+background hits nothing and a pointer there reaches what lies behind; `size_for` and `pick` are
+the sizing and the raycast the `Scene3dView` widget's tap callback uses, so a pick reads the
+viewport the paint does (ADR-0436 §2). Pinned by
+`harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh`.
+
 ### Assistive activation is a semantics action of the detector, not a handler object
 
 Flutter's `RenderSemanticsGestureHandler`, which a `GestureDetector` builds around its child,
