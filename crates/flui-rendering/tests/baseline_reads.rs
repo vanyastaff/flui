@@ -28,6 +28,8 @@ struct BaselineAligner {
     tight: bool,
     /// The kind of baseline it reads.
     kind: TextBaseline,
+    /// Whether it reads the baseline at all; one that does not places its child at the top.
+    reads: bool,
 }
 
 impl flui_foundation::inspect::Inspect for BaselineAligner {
@@ -53,9 +55,12 @@ impl RenderBox for BaselineAligner {
             BoxConstraints::loose(side)
         };
         ctx.layout_child(0, child)?;
-        let baseline = ctx
-            .child_distance_to_actual_baseline(0, self.kind)?
-            .unwrap_or(SIDE);
+        let baseline = if self.reads {
+            ctx.child_distance_to_actual_baseline(0, self.kind)?
+                .unwrap_or(SIDE)
+        } else {
+            LINE
+        };
         ctx.position_child(0, Offset::new(0.0, LINE - baseline));
         Ok(ctx.constraints().constrain(Size::new(SIDE, LINE + SIDE)))
     }
@@ -148,9 +153,13 @@ pub(crate) fn a_baseline_moved_below_a_relayout_boundary_moves_its_reader() {
             leaf
         };
         let mut run = RenderTester::mount(
-            box_node(BaselineAligner { tight, kind })
-                .label("aligner")
-                .child(child),
+            box_node(BaselineAligner {
+                tight,
+                kind,
+                reads: true,
+            })
+            .label("aligner")
+            .child(child),
         )
         .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
         .run_frame();
@@ -224,6 +233,21 @@ pub(crate) fn a_baseline_moved_below_a_relayout_boundary_moves_its_reader() {
             run.owner().counters().since(before).nodes_laid_out,
             1,
             "a line that held leaves the aligner alone ({case})"
+        );
+
+        // An aligner that stops reading keeps the record of its last read, which can lay it out
+        // once more; that layout takes the record, so a later move leaves it alone.
+        run.update::<BaselineAligner>(aligner, |aligner| aligner.reads = false);
+        run.pump();
+        run.update::<MovableBaseline>(leaf, |leaf| leaf.baseline = 25.0);
+        run.pump();
+        let before = run.owner().counters();
+        run.update::<MovableBaseline>(leaf, |leaf| leaf.baseline = 30.0);
+        run.pump();
+        assert_eq!(
+            run.owner().counters().since(before).nodes_laid_out,
+            1,
+            "a move after the record was taken lays out the leaf alone ({case})"
         );
     }
 }
