@@ -279,6 +279,12 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
     ] {
         assert!(names.contains(&expected), "missing {expected} in {names:?}");
     }
+    let last_log = names.iter().rposition(|name| *name == "run.app.log");
+    let exit_at = names.iter().position(|name| *name == "run.app.exit");
+    assert!(
+        last_log < exit_at,
+        "the app's last lines are forwarded before its exit: {names:?}"
+    );
     let logs: Vec<(&str, &str)> = events
         .iter()
         .filter(|e| e["event"] == "run.app.log")

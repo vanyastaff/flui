@@ -862,6 +862,12 @@ mod tests {
         let unstarted = read_line(&stream);
         assert_eq!(unstarted["error"]["code"], "not_found", "{unstarted}");
         assert_eq!(unstarted["error"]["retry"], "when_appears", "{unstarted}");
+        assert!(
+            unstarted["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("has not started the app")),
+            "the refusal says why: {unstarted}"
+        );
         writeln!(writer, r#"{{"id":9,"method":"app.process","params":5}}"#).unwrap();
         let malformed = read_line(&stream);
         assert_eq!(
@@ -900,6 +906,12 @@ mod tests {
         writeln!(writer, r#"{{"id":4,"method":"app.process"}}"#).unwrap();
         let refused = read_line(&stream);
         assert_eq!(refused["error"]["code"], "not_supported", "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("starts no process of its own")),
+            "the refusal says why: {refused}"
+        );
     }
 
     /// A line that is not a request is answered by the id it carries, so its client is not left

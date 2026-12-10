@@ -593,6 +593,10 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
                 forwarded,
                 "the run forwards the app's standard error: {printed}"
             );
+            assert!(
+                !written.contains("fixture panicked on purpose"),
+                "with `--json` the app's standard error is only in events: {written}"
+            );
         } else {
             assert!(
                 written.contains("fixture panicked on purpose\n"),
