@@ -12,12 +12,12 @@ use flui_interaction::events::{
     ScrollDelta, ScrollEvent, make_move_event_for_id, pointer::ScrollUnit,
 };
 use flui_interaction::pointer::{
-    InteractionDispatchHandle, InteractionLane, MouseRegionCallbacks, MouseRegionTarget,
-    MouseTracker, MouseTrackerAnnotation, PointerMotionKind,
+    HitRevision, InteractionDispatchHandle, InteractionLane, MouseRegionCallbacks,
+    MouseRegionTarget, MouseTracker, MouseTrackerAnnotation, PointerMotionKind,
 };
 use flui_interaction::{
     events::{Cursor, CursorIcon},
-    ids::{DeviceId, PointerId},
+    ids::{DeviceId, InputSurface, PointerId},
     pointer::{EventPropagation, HitTestEntry, HitTestResult},
 };
 use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase, PanZoomTransform, PenTool};
@@ -2170,6 +2170,165 @@ fn transformed_entry_receives_local_samples_and_deltas() {
             (
                 "scroll target delta localized",
                 scroll_target_delta_is_localized_as_a_vector,
+            ),
+        ],
+    );
+}
+
+/// Probes counted, answering `answer`: the refresh's hit test.
+fn counting_probe(
+    probes: &Cell<u32>,
+    answer: HitTestResult,
+) -> impl Fn(InputSurface, Offset, PointerKind) -> HitTestResult {
+    move |_, _, _| {
+        probes.set(probes.get() + 1);
+        answer.clone()
+    }
+}
+
+/// A refresh told the revision it last ran under, with no source moved since,
+/// hit-tests nobody and changes no hover; another revision, or none, probes
+/// every device again.
+fn a_refresh_under_its_last_revision_probes_nobody() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let over = path(&[(1, region)]);
+    let probes = Cell::new(0);
+    let first = HitRevision::new(4);
+
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &over,
+        );
+        tracker.refresh_devices(Some(first), counting_probe(&probes, over.clone()));
+        assert_eq!(probes.get(), 1, "the move since the last refresh is probed");
+        tracker.refresh_devices(Some(first), counting_probe(&probes, HitTestResult::new()));
+        assert_eq!(probes.get(), 1, "an unchanged revision probes nobody");
+        assert_eq!(take(&log), ["enter row 2"], "and the hover stands");
+
+        tracker.refresh_devices(None, counting_probe(&probes, over.clone()));
+        tracker.refresh_devices(None, counting_probe(&probes, over.clone()));
+        assert_eq!(
+            probes.get(),
+            3,
+            "no revision promises nothing: every refresh probes"
+        );
+
+        tracker.refresh_devices(Some(first), counting_probe(&probes, over.clone()));
+        tracker.refresh_devices(
+            Some(HitRevision::new(5)),
+            counting_probe(&probes, HitTestResult::new()),
+        );
+    });
+    assert_eq!(probes.get(), 5, "a new revision probes again");
+    assert_eq!(take(&log), ["exit row 2"], "and follows what moved");
+}
+
+/// A move between two refreshes under one revision makes the second probe: the
+/// move's own hit test may have read a tree the frame no longer held.
+fn a_move_since_the_last_refresh_is_probed_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let over = path(&[(1, region)]);
+    let probes = Cell::new(0);
+    let revision = Some(HitRevision::new(9));
+    let at = Offset::new(10.0, 10.0);
+
+    lane.enter(|| {
+        tracker.refresh_devices(revision, counting_probe(&probes, over.clone()));
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, at, 1),
+            PointerMotionKind::Hover,
+            &HitTestResult::new(),
+        );
+        tracker.refresh_devices(revision, counting_probe(&probes, over.clone()));
+    });
+    assert_eq!(probes.get(), 1, "the device that moved in is probed once");
+    assert_eq!(
+        take(&log),
+        ["enter row 2"],
+        "the refresh corrects a move that read no tree"
+    );
+}
+
+/// A refresh whose hit test failed is run again under the same revision, so
+/// the failed device's hover is retried.
+fn a_failed_refresh_is_run_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let revision = Some(HitRevision::new(1));
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &HitTestResult::new(),
+        );
+    });
+    catch_unwind(AssertUnwindSafe(|| {
+        lane.enter(|| tracker.refresh_devices(revision, |_, _, _| panic!("hit test failed")));
+    }))
+    .expect_err("the hit-test panic resumes after the refresh");
+
+    let over = path(&[(1, region)]);
+    lane.enter(|| tracker.refresh_devices(revision, |_, _, _| over.clone()));
+    assert_eq!(take(&log), ["enter row 2"], "the failed device is retried");
+}
+
+/// Registering or dropping an annotation makes the next refresh probe: a
+/// dropped region still on the path is entered again, as before.
+fn an_annotation_change_is_probed_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let over = path(&[(1, region)]);
+    let revision = Some(HitRevision::new(2));
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &over,
+        );
+        tracker.refresh_devices(revision, |_, _, _| over.clone());
+        tracker.unregister_annotation(RenderId::new(1));
+        tracker.refresh_devices(revision, |_, _, _| over.clone());
+    });
+    assert_eq!(
+        take(&log),
+        ["enter row 2", "enter row 2"],
+        "the dropped region is entered again on the next refresh"
+    );
+}
+
+#[test]
+fn a_refresh_holds_while_its_revision_does() {
+    run_rows(
+        "refresh revision",
+        &[
+            (
+                "an unchanged revision probes nobody",
+                a_refresh_under_its_last_revision_probes_nobody,
+            ),
+            (
+                "a move since the last refresh is probed",
+                a_move_since_the_last_refresh_is_probed_again,
+            ),
+            ("a failed refresh runs again", a_failed_refresh_is_run_again),
+            (
+                "an annotation change is probed",
+                an_annotation_change_is_probed_again,
             ),
         ],
     );

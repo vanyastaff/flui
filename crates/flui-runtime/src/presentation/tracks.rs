@@ -39,13 +39,19 @@ impl PresentationState {
         kind: PointerKind,
         event_time: Option<flui_platform::EventTime>,
     ) -> HitQuery {
+        HitQuery::at(kind, self.hit_time(event_time))
+    }
+
+    /// The time a hit test of an event that happened at `event_time`, or now, reads tracks
+    /// at: the time of [`Self::pointer_hit_query`].
+    pub(crate) fn hit_time(&self, event_time: Option<flui_platform::EventTime>) -> TrackTime {
         let Some(cadence) = self.track_cadence.get() else {
-            return HitQuery::from(kind);
+            return TrackTime::REST;
         };
         let at = event_time.map_or_else(
             || TrackTime::now(self.clock().source()),
             |time| TrackTime::from_nanos(time.as_nanos()),
         );
-        HitQuery::at(kind, cadence.tick_at_or_before(at))
+        cadence.tick_at_or_before(at)
     }
 }

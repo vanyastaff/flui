@@ -303,6 +303,15 @@ pub struct PipelineOwner {
     /// reported after it and a child left out is not reported.
     last_child_paint_orders: FxHashMap<RenderId, paint::ChildPaintOrder>,
 
+    /// How many times what the hit-test walk reads beside the tree changed: the root slot,
+    /// the child paint orders a paint pass committed, and the follower tables an applied
+    /// scene refilled. Joined with the tree's own revision in [`Self::hit_revision`].
+    hit_records_revision: u64,
+
+    /// When the last track of the scene last applied comes to rest, `None` when it states
+    /// none (ADR-0439 §4): until then a hit test's answer depends on the time it asks about.
+    tracks_settle_at: Option<flui_layer::TrackTime>,
+
     /// The live [`LeaderWatch`]es of this pipeline, checked against each
     /// layer tree paint commits. Shared with the [`PipelineCell`], which
     /// registers them without checking the owner out.

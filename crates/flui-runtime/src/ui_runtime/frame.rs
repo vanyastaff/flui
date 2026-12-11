@@ -1365,15 +1365,21 @@ impl UiRuntime {
     }
 
     /// Re-hit-tests `presentation`'s stationary pointing devices against its committed tree, so
-    /// hover follows what the screen shows. Returns the first panic of a hit test or of the
-    /// refresh, after the refresh ran.
+    /// hover follows what the screen shows. A frame that changed nothing a hit test reads, under
+    /// pointers that have not moved since the last refresh, hit-tests none of them: the tracker
+    /// is told the tree's revision. Returns the first panic of a hit test or of the refresh,
+    /// after the refresh ran.
     pub(super) fn refresh_hover_of(presentation: &PresentationState) -> FirstPanic {
         let hit_panic = std::cell::Cell::new(FirstPanic::new());
         // Hover refresh runs contained so the frame's obligations run; its
         // failure follows the hit tests' own.
         let mut refresh = FirstPanic::new();
         refresh.contain(|| {
-            presentation.gestures().mouse_tracker().update_all_devices(
+            // Read at now, before the probes below read their tracks at now or later: a track
+            // at rest then is at rest for every probe.
+            let revision = presentation.hit_revision(presentation.hit_time(None));
+            presentation.gestures().mouse_tracker().refresh_devices(
+                revision,
                 |surface, position, kind| {
                     let mut result = flui_interaction::pointer::HitTestResult::new();
                     // A committed frame has published its layout, so the

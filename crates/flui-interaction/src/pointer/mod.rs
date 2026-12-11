@@ -12,6 +12,7 @@
 //! [`crate::binding::GestureBinding`] retains pointer hit routes resolved by
 //! [`InteractionLane`].
 
+mod hit_revision;
 mod hit_test;
 pub(crate) mod interaction_lane;
 pub(crate) mod mouse_tracker;
@@ -22,6 +23,7 @@ mod sampling_clock;
 mod tap_region;
 mod wheel_preferences;
 
+pub use hit_revision::HitRevision;
 pub use hit_test::{
     CursorRequest, EventPropagation, FirstClickTarget, HitMetadata, HitTestBehavior, HitTestEntry,
     HitTestResult, RenderId, TransformGuard,

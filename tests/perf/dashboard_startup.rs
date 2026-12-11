@@ -72,7 +72,7 @@ fn perf_the_dashboard_starts_over_3000_orders() {
 
 /// Holds one frame of the settled dashboard over `rows` orders, a mouse
 /// resting over the table, to `scenario`'s file, and asserts that it builds,
-/// lays out, paints and publishes nothing.
+/// lays out, paints, publishes and hit-tests nothing.
 fn hold_idle(scenario: &str, rows: u32) {
     let mut t = settled(rows);
     let at = middle_of_the_table(&mut t);
@@ -96,6 +96,10 @@ fn hold_idle(scenario: &str, rows: u32) {
     assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");
     assert_eq!(report.pipeline.nodes_painted, 0, "nothing is painted");
     assert_eq!(report.pipeline.scene_ops, 0, "nothing is published");
+    assert_eq!(
+        report.probes.hit_test_nodes_visited, 0,
+        "the resting mouse is not hit-tested again: nothing it reads changed"
+    );
     t.finish();
 }
 

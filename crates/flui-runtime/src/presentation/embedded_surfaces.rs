@@ -11,7 +11,8 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_interaction::ids::{EmbeddedSurfaceId, InputSurface};
-use flui_interaction::pointer::HitTestResult;
+use flui_interaction::pointer::{HitRevision, HitTestResult};
+use flui_layer::TrackTime;
 use flui_rendering::pipeline::HitQuery;
 
 use super::PresentationState;
@@ -30,7 +31,7 @@ impl PresentationState {
         let InputSurface::Embedded(id) = surface else {
             unreachable!("BUG: the gesture binding mints only embedded surfaces")
         };
-        self.embedded_roots.borrow_mut().insert(id, root);
+        self.embedded_roots_mut().insert(id, root);
         Ok(surface)
     }
 
@@ -49,7 +50,7 @@ impl PresentationState {
             return Err(EmbedSurfaceError::UnboundSurface(surface));
         }
         self.check_surface_root(root)?;
-        if let Some(bound) = self.embedded_roots.borrow_mut().get_mut(&surface) {
+        if let Some(bound) = self.embedded_roots_mut().get_mut(&surface) {
             *bound = root;
         }
         Ok(())
@@ -60,7 +61,29 @@ impl PresentationState {
     /// caller then ends what the surface had open
     /// ([`Self::end_surface_input`]).
     pub(crate) fn release_surface(&self, surface: EmbeddedSurfaceId) -> bool {
-        self.embedded_roots.borrow_mut().remove(&surface).is_some()
+        self.embedded_roots_mut().remove(&surface).is_some()
+    }
+
+    /// The surfaces' roots, borrowed for writing: every change counts toward
+    /// [`Self::hit_revision`].
+    fn embedded_roots_mut(
+        &self,
+    ) -> std::cell::RefMut<'_, rustc_hash::FxHashMap<EmbeddedSurfaceId, RenderId>> {
+        self.embedded_roots_revision
+            .set(self.embedded_roots_revision.get() + 1);
+        self.embedded_roots.borrow_mut()
+    }
+
+    /// The [`HitRevision`] of what [`Self::hit_test_surface`] reads for a query about the time
+    /// `at`, on every surface: the tree's ([`PipelineOwner::hit_revision`](flui_rendering::pipeline::PipelineOwner::hit_revision))
+    /// joined with the surfaces' roots. `None` when the tree cannot be read now, as its hit
+    /// tests would find it, or while a track moves at `at`.
+    pub(crate) fn hit_revision(&self, at: TrackTime) -> Option<HitRevision> {
+        let tree = self
+            .renderer()
+            .root_pipeline_owner()
+            .try_with_layout(|owner| owner.hit_revision(at))??;
+        Some(tree.join(HitRevision::new(self.embedded_roots_revision.get())))
     }
 
     /// Whether `surface` shows a subtree of this presentation's tree.
