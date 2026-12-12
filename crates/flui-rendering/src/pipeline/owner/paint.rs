@@ -203,6 +203,9 @@ impl PipelineOwner {
         // there is no root to paint from, which correctly makes every queued
         // entry unreached.
         let mut walked = false;
+        // The contents to paint again next frame, which placed a boundary by a
+        // reach it no longer has (ADR-0411 §5).
+        let mut repaint_next: SmallVec<[RenderId; 2]> = SmallVec::new();
         if let Some(root_id) = self.root_id
             && let Some(root) = self.render_tree.get(root_id)
         {
@@ -252,6 +255,10 @@ impl PipelineOwner {
                     self.counters.layers_reused += counts.layers_reused;
                     self.counters.scene_ops += staged.ops;
                     tracing::debug!(ops = staged.ops, "run_paint: patch staged");
+                    let mut staged = staged;
+                    for id in work.reach_moved.drain(..) {
+                        self.settle_reach(&mut staged, id, root_id, &mut repaint_next);
+                    }
                     self.staged_scene = Some(staged);
 
                     // The requests the patch serves are satisfied once the frame
@@ -344,6 +351,9 @@ impl PipelineOwner {
         );
 
         self.unrecorded_paint = false;
+        for id in repaint_next {
+            self.mark_needs_paint(id);
+        }
         Ok(())
     }
 
@@ -366,6 +376,7 @@ impl PipelineOwner {
         // Served once every repaint above has staged the placements it may
         // move them by.
         let mut settled_later: SmallVec<[RenderId; 4]> = SmallVec::new();
+        self.unsettle_over_queued(composer);
         for queued in self.scheduler.nodes_needing_paint() {
             let id = queued.id;
             if !self.boundary_records.contains_key(&id) {
@@ -389,6 +400,69 @@ impl PipelineOwner {
             self.serve_alone(composer, id, inputs)?;
         }
         Ok(())
+    }
+
+    /// Settles what the boundary `id`, served alone, changed by reaching elsewhere
+    /// (ADR-0411 §5): the reach of every record above it is stale, and the first content up
+    /// the chain that placed one of them under a clip is painted again next frame, to place
+    /// it by its reach as it is.
+    fn settle_reach(
+        &self,
+        staged: &mut StagedScene,
+        id: RenderId,
+        root_id: RenderId,
+        repaint_next: &mut SmallVec<[RenderId; 2]>,
+    ) {
+        let placed_of = |staged: &StagedScene, id: RenderId| match staged.records.get(&id) {
+            // Left out after it was served: nothing slots it.
+            Some(None) => None,
+            Some(Some(Refreshed::Repainted(record))) => Some(record.placed),
+            Some(Some(Refreshed::Patched { placed, .. })) => Some(*placed),
+            None => staged
+                .placed
+                .get(&id)
+                .copied()
+                .or_else(|| self.boundary_records.get(&id).map(|record| record.placed)),
+        };
+        let mut settled = false;
+        let mut at = id;
+        while let Some(placed) = placed_of(staged, at) {
+            if placed.clipped && !settled {
+                settled = true;
+                repaint_next.push(placed.parent.unwrap_or(root_id));
+            }
+            let Some(parent) = placed.parent else {
+                break;
+            };
+            staged.reach_stale.push(parent);
+            at = parent;
+        }
+    }
+
+    /// Readies the reaches the queue may change (ADR-0411 §5): a queued boundary's content may
+    /// reach elsewhere once served, and with it every content that slots it, so the reaches
+    /// kept over it are forgotten, and the boundaries its record chain names are unsettled:
+    /// one a clip would hide by the reach it kept is painted again before it is left out.
+    fn unsettle_over_queued(&self, composer: &mut FragmentComposer<'_, '_, '_>) {
+        for queued in self.scheduler.nodes_needing_paint() {
+            let mut at = Some(queued.id);
+            while let Some(node) = at {
+                composer.work.reach.forget(node);
+                at = self.render_tree.parent(node);
+            }
+            let mut parent = self
+                .boundary_records
+                .get(&queued.id)
+                .and_then(|record| record.placed.parent);
+            while let Some(id) = parent
+                && composer.work.unsettled.insert(id)
+            {
+                parent = self
+                    .boundary_records
+                    .get(&id)
+                    .and_then(|record| record.placed.parent);
+            }
+        }
     }
 
     /// Paints the frame node's content: the device-pixel-ratio layer over the
@@ -426,8 +500,10 @@ impl PipelineOwner {
                 Offset::ZERO,
                 Some(Offset::ZERO),
                 None,
+                (Cull::Open, Edge::at(self.device_pixel_ratio())),
                 inputs,
             )
+            .map(drop)
         } else {
             self.paint_subtree(
                 composer,
@@ -558,8 +634,16 @@ impl PipelineOwner {
         let region_anchor = self
             .inherited_anchor(composer, id)
             .map(|anchor| anchor.rebased(placement));
-        let fresh = self.refresh_boundary(composer, id, Some(record), region_anchor, inputs)?;
+        let fresh =
+            self.refresh_boundary(composer, id, Some(record), region_anchor, false, inputs)?;
         if let Some(fresh) = fresh {
+            // The content that slots it placed it by the reach its record kept, and keeps
+            // that placement until it is painted again (ADR-0411 §5).
+            if let Refreshed::Repainted(repainted) = &fresh
+                && repainted.reach != record.reach
+            {
+                composer.work.reach_moved.push(id);
+            }
             composer.stage_record(id, fresh);
         }
         Ok(())
@@ -1111,16 +1195,16 @@ impl PipelineOwner {
                 // overrides it explicitly.
                 let child_offset = offset_override.unwrap_or_else(|| child_node.offset());
                 if child_node.is_repaint_boundary() {
-                    self.place_boundary(
+                    // Left out when a clip open here hides its content whole (ADR-0411 §5).
+                    reach.add(self.place_boundary(
                         composer,
                         child_id,
                         origin,
                         offset_override,
                         anchor,
+                        (cull, edge),
                         inputs,
-                    )?;
-                    // Its content is repainted without this walk.
-                    reach.add(Reach::Pinned);
+                    )?);
                 } else {
                     let child_origin = origin + child_offset;
                     // What a clip open here hides whole is left out of
@@ -1160,16 +1244,24 @@ impl PipelineOwner {
                         },
                         inputs,
                     )?;
-                    let painted = if mark.is_some() {
-                        composer.work.reach.keep(child_id, child_origin, painted)
-                    } else {
-                        painted
+                    let painted = match mark {
+                        Some(mark) => {
+                            let kept = composer.work.reach.keep(child_id, child_origin, painted);
+                            if !kept.hidden_by(cull, edge) {
+                                kept
+                            } else if composer.may_leave_out(&mark) {
+                                composer.leave_out(mark);
+                                kept
+                            } else {
+                                // It slotted a boundary that a clip open
+                                // below it lets show: it stays, and is
+                                // painted again each time to learn so.
+                                composer.work.reach.forget(child_id);
+                                Reach::Pinned
+                            }
+                        }
+                        None => painted,
                     };
-                    if let Some(mark) = mark
-                        && painted.hidden_by(cull, edge)
-                    {
-                        composer.leave_out(mark);
-                    }
                     reach.add(painted);
                 }
             }
@@ -1220,10 +1312,17 @@ impl PipelineOwner {
     /// Places the repaint boundary `child_id` in the content the composer is
     /// building: serves it (paints it afresh, patches its composited layers,
     /// or leaves it as it is), slots its node there, and places the node
-    /// where the walk put it.
+    /// where the walk put it. Returns how far its content reaches there.
     ///
     /// `origin` is the parent's accumulated origin in the current layer space
-    /// and `anchor` the paint-anchor frame in force at the parent.
+    /// and `anchor` the paint-anchor frame in force at the parent. A boundary
+    /// whose content the clips open there (`clips`) hide whole is served and
+    /// left out: it is not slotted, and the pass takes back what serving it
+    /// did (ADR-0411 §5).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the slot's values a walk hands a child, as paint_subtree's PaintSite carries them"
+    )]
     fn place_boundary(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
@@ -1231,13 +1330,26 @@ impl PipelineOwner {
         origin: Offset,
         offset_override: Option<Offset>,
         anchor: Option<AnchorFrame>,
+        clips: (Cull, Edge),
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<()> {
+    ) -> crate::error::RenderResult<Reach> {
         ensure_stack(|| {
-            self.place_boundary_impl(composer, child_id, origin, offset_override, anchor, inputs)
+            self.place_boundary_impl(
+                composer,
+                child_id,
+                origin,
+                offset_override,
+                anchor,
+                clips,
+                inputs,
+            )
         })
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the slot's values a walk hands a child, as paint_subtree's PaintSite carries them"
+    )]
     fn place_boundary_impl(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
@@ -1245,10 +1357,11 @@ impl PipelineOwner {
         origin: Offset,
         offset_override: Option<Offset>,
         anchor: Option<AnchorFrame>,
+        (cull, edge): (Cull, Edge),
         inputs: &PaintInputs<'_>,
-    ) -> crate::error::RenderResult<()> {
+    ) -> crate::error::RenderResult<Reach> {
         let Some(child_node) = self.render_tree.get(child_id) else {
-            return Ok(());
+            return Ok(Reach::Nothing);
         };
         let computed = origin + offset_override.unwrap_or_else(|| child_node.offset());
         let committed = self.boundary_records.get(&child_id);
@@ -1276,11 +1389,27 @@ impl PipelineOwner {
             )
         };
         let region_anchor = anchor.map(|frame| frame.rebased(placement));
+        let served = composer.serve_mark();
         let node = if composer.served(child_id) {
             composer.node_of(self, child_id)
         } else {
-            let refreshed =
-                self.refresh_boundary(composer, child_id, committed, region_anchor, inputs)?;
+            // A record whose reach a boundary below it moved is painted
+            // again to learn it. One whose reach the clips here hide may be
+            // moved by a boundary below it that is queued: it is painted
+            // again before it is left out.
+            let unsettled = committed.is_some_and(|record| {
+                record.reach_stale
+                    || composer.work.unsettled.contains(&child_id)
+                        && record.reach.moved_by(placement).hidden_by(cull, edge)
+            });
+            let refreshed = self.refresh_boundary(
+                composer,
+                child_id,
+                committed,
+                region_anchor,
+                unsettled,
+                inputs,
+            )?;
             let node = match &refreshed {
                 Some(Refreshed::Repainted(fresh)) => Some(fresh.node),
                 Some(Refreshed::Patched { .. }) | None => committed.map(|record| record.node),
@@ -1290,9 +1419,16 @@ impl PipelineOwner {
             }
             node
         };
+        let reach = composer.boundary_reach(self, child_id).moved_by(placement);
+        if reach.hidden_by(cull, edge) {
+            composer.take_back(self, served);
+            return Ok(reach);
+        }
         let Some(node) = node else {
-            debug_assert!(false, "BUG: a served boundary has a node");
-            return Ok(());
+            // Served earlier in the pass and left out there: a boundary
+            // painted at two places of a content is slotted at neither
+            // when a clip hid it at the first.
+            return Ok(reach);
         };
         let placed = Placed {
             origin,
@@ -1303,6 +1439,7 @@ impl PipelineOwner {
             slot_anchor: anchor.filter(|frame| frame.local),
             parent: composer.current_boundary(),
             placement,
+            clipped: cull != Cull::Open,
         };
         composer.slot(child_id, node);
         let before = committed.filter(|record| record.node == node);
@@ -1312,7 +1449,7 @@ impl PipelineOwner {
         if before.is_none_or(|record| record.placed != placed) {
             composer.stage_placed(child_id, placed);
         }
-        Ok(())
+        Ok(reach)
     }
 
     /// What `id`'s content becomes this frame: a fresh record when it is
@@ -1329,6 +1466,7 @@ impl PipelineOwner {
         id: RenderId,
         committed: Option<&BoundaryRecord>,
         region_anchor: Option<AnchorFrame>,
+        repaint: bool,
         inputs: &PaintInputs<'_>,
     ) -> crate::error::RenderResult<Option<Refreshed>> {
         composer.mark_served(id);
@@ -1337,7 +1475,7 @@ impl PipelineOwner {
         }
         let update_targets = inputs.layer_updates.get(&id);
         let kept = committed.filter(|record| {
-            !(record.stale || update_targets.is_none() && inputs.dirty_set.contains(&id))
+            !(repaint || record.stale || update_targets.is_none() && inputs.dirty_set.contains(&id))
         });
         if let Some(record) = kept {
             let Some(targets) = update_targets else {
@@ -1389,16 +1527,14 @@ impl PipelineOwner {
             .filter(|record| !record.stale)
             .map(|record| &record.content);
         composer.begin_boundary(Some(id), previous);
-        let painted = self
-            .paint_subtree(
-                composer,
-                id,
-                PaintSite::root(region_anchor, Edge::at(self.device_pixel_ratio())),
-                inputs,
-            )
-            .map(drop);
+        let painted = self.paint_subtree(
+            composer,
+            id,
+            PaintSite::root(region_anchor, Edge::at(self.device_pixel_ratio())),
+            inputs,
+        );
         let build = composer.end_boundary();
-        painted?;
+        let reach = painted?;
         let node = match committed {
             Some(record) => record.node,
             None => composer.mint_node(),
@@ -1406,6 +1542,7 @@ impl PipelineOwner {
         let fresh = build.into_record(
             node,
             committed.map_or(Placed::UNPLACED, |record| record.placed),
+            reach,
             composer.effect_slot_pool(),
         );
         composer.publish(node, Arc::clone(&fresh.content));

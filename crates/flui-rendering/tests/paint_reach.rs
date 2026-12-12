@@ -366,6 +366,13 @@ impl Stage {
         });
     }
 
+    fn set_sunk(&mut self, strip: usize, sunk: f64) {
+        update_render_object::<Strip>(&mut self.owner, self.strips[strip], |strip| {
+            strip.sunk = sunk;
+            RenderUpdateImpact::PAINT
+        });
+    }
+
     fn set_rise(&mut self, strip: usize, rise: f64) {
         update_render_object::<Strip>(&mut self.owner, self.strips[strip], |strip| {
             strip.rise = rise;
@@ -496,41 +503,182 @@ pub(crate) fn a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reache
     );
 }
 
-/// A repaint boundary holds a layer the scene keeps whatever its pixels do, so a hidden one
-/// is still composed.
-pub(crate) fn a_hidden_repaint_boundary_keeps_its_layer() {
-    let mut stage = Stage::mount(Window::new(), |i, strip| {
-        if i == 4 {
-            box_node(RenderRepaintBoundary::new()).child(strip)
-        } else {
-            strip
-        }
-    });
-    let tree = stage
-        .scene
-        .run_frame(&mut stage.owner)
-        .expect("the frame succeeds")
-        .expect("the frame paints");
-    let offsets = inspect::layer_structure_with_depth(&tree)
-        .iter()
-        .filter(|(_, kind)| *kind == "Offset")
-        .count();
+/// Wraps the last strip in a repaint boundary.
+fn last_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
+    if i == STRIPS - 1 {
+        box_node(RenderRepaintBoundary::new()).child(strip)
+    } else {
+        strip
+    }
+}
+
+/// Wraps the third strip, the one the window's clip cuts in half, in a repaint boundary.
+fn cut_in_a_boundary(i: usize, strip: TreeNode) -> TreeNode {
+    if i == 2 {
+        box_node(RenderRepaintBoundary::new()).child(strip)
+    } else {
+        strip
+    }
+}
+
+/// A repaint boundary a clip hides is left out with its layer, like any hidden child, and a
+/// scroll that brings it in places it again. Each scene is the one a first paint gives.
+pub(crate) fn a_hidden_repaint_boundary_is_left_out_with_its_layer() {
+    let mut stage = Stage::mount(Window::new(), last_in_a_boundary);
+    let tree = stage.tree();
     assert_eq!(
-        offsets,
-        2,
-        "the root's layer and the hidden boundary's: {:?}",
+        layers_of(&tree, "Offset"),
+        1,
+        "only the root's layer: {:?}",
         inspect::layer_structure_with_depth(&tree),
     );
     assert_eq!(
         pictures(&tree),
-        vec![
-            strip_at(0, 0.0),
-            strip_at(1, 0.0),
-            strip_at(2, 0.0),
-            strip_at(0, 0.0),
-        ],
-        "strip 3 is left out; the boundary's strip is painted in the boundary's own space",
+        vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)],
     );
+
+    stage.update_window(|window| window.scroll = 45.0);
+    let tree = stage.tree();
+    assert_eq!(layers_of(&tree, "Offset"), 2, "the boundary is in view");
+    let scrolled = pictures(&tree);
+    assert_eq!(
+        scrolled,
+        vec![strip_at(2, 45.0), strip_at(3, 45.0), strip_at(0, 0.0)],
+        "the boundary's strip is painted in the boundary's own space",
+    );
+    let mut first = Stage::mount(
+        Window {
+            scroll: 45.0,
+            ..Window::new()
+        },
+        last_in_a_boundary,
+    );
+    assert_eq!(scrolled, first.frame());
+
+    stage.update_window(|window| window.scroll = 0.0);
+    let tree = stage.tree();
+    assert_eq!(
+        layers_of(&tree, "Offset"),
+        1,
+        "scrolled back, it is left out again"
+    );
+    assert_eq!(
+        pictures(&tree),
+        vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)],
+    );
+}
+
+/// A change inside a repaint boundary that was left out is painted by the window above it,
+/// since the boundary has no layer to serve it in: the strip is painted, and it joins the
+/// scene once its ink reaches the clip.
+pub(crate) fn a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent() {
+    let mut stage = Stage::mount(Window::new(), last_in_a_boundary);
+    let _ = stage.frame();
+
+    // Strip 4 is at 80..100: rising 10 px it still draws below the clip.
+    stage.set_rise(4, 10.0);
+    assert_eq!(
+        stage.frame(),
+        vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)],
+    );
+    assert_eq!(
+        stage.paints(),
+        vec![2, 2, 2, 1, 2],
+        "the mark reached the window, which painted the changed strip and skipped the clean one",
+    );
+
+    // Rising 40 px it draws from 40, inside the clip.
+    stage.set_rise(4, 40.0);
+    let tree = stage.tree();
+    assert_eq!(
+        layers_of(&tree, "Offset"),
+        2,
+        "the boundary joins the scene"
+    );
+    let mut first = Stage::mount(Window::new(), last_in_a_boundary);
+    first.set_rise(4, 40.0);
+    assert_eq!(pictures(&tree), first.frame());
+}
+
+/// A boundary served alone whose ink leaves the clip it sits under has its parent painted
+/// on the next frame, which leaves it out; and one whose ink comes back is placed again.
+pub(crate) fn a_boundary_whose_ink_leaves_the_clip_is_left_out_by_the_next_frame() {
+    let mut stage = Stage::mount(Window::new(), cut_in_a_boundary);
+    let _ = stage.frame();
+    let wakes = stage.wakes();
+
+    // Strip 2 is at 40..60; sunk 20 px it draws at 60..80, below the clip.
+    stage.set_sunk(2, 20.0);
+    let _ = stage.frame();
+    assert!(
+        stage.wakes() > wakes,
+        "the paint that moved the boundary's reach asks for the next frame",
+    );
+    let tree = stage.tree();
+    let mut first = Stage::mount(Window::new(), cut_in_a_boundary);
+    first.set_sunk(2, 20.0);
+    let expected = first.tree();
+    assert_eq!(pictures(&tree), pictures(&expected));
+    assert_eq!(
+        layers_of(&tree, "Offset"),
+        1,
+        "the window's repaint left the boundary out: {:?}",
+        inspect::layer_structure_with_depth(&tree),
+    );
+
+    // Back at 40..60, the change walks up to the window, which places the boundary again.
+    stage.set_sunk(2, 0.0);
+    let tree = stage.tree();
+    assert_eq!(layers_of(&tree, "Offset"), 2);
+    let mut first = Stage::mount(Window::new(), cut_in_a_boundary);
+    assert_eq!(pictures(&tree), first.frame());
+}
+
+/// A window that repaints in the frame a boundary under it changes places the boundary by
+/// the reach of its new paint, not of its last one, so the scene is the one a first paint of
+/// the same state gives whichever way the two moves cross.
+pub(crate) fn a_boundary_that_changes_with_its_parent_is_placed_by_its_new_reach() {
+    // (scroll, sunk): the scroll alone would keep the boundary in view and the sinking
+    // alone would hide it, or the other way round.
+    for (scroll, sunk) in [(15.0, 30.0), (15.0, 0.0), (-15.0, 20.0), (25.0, -30.0)] {
+        let mut stage = Stage::mount(Window::new(), cut_in_a_boundary);
+        let _ = stage.frame();
+        stage.update_window(|window| window.scroll = scroll);
+        stage.set_sunk(2, sunk);
+        let tree = stage.tree();
+
+        let mut first = Stage::mount(
+            Window {
+                scroll,
+                ..Window::new()
+            },
+            cut_in_a_boundary,
+        );
+        first.set_sunk(2, sunk);
+        let expected = first.tree();
+        assert_eq!(
+            pictures(&tree),
+            pictures(&expected),
+            "scroll {scroll}, sunk {sunk}",
+        );
+        assert_eq!(
+            layers_of(&tree, "Offset"),
+            layers_of(&expected, "Offset"),
+            "scroll {scroll}, sunk {sunk}",
+        );
+        // A frame the change asked for, if any, keeps that scene.
+        if let Some(settled) = stage
+            .scene
+            .run_frame(&mut stage.owner)
+            .expect("the frame succeeds")
+        {
+            assert_eq!(
+                pictures(&settled),
+                pictures(&expected),
+                "scroll {scroll}, sunk {sunk}",
+            );
+        }
+    }
 }
 
 /// Only a clip that bounds the content's own space hides: under `Clip::None` and under a
@@ -762,10 +910,15 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
 /// An outer window over an inner one and one strip, 60 px apart; the inner one holds the
 /// first five strips.
 fn nested(outer: Window, inner: Window) -> Stage {
+    nested_with(outer, inner, |_, strip| strip)
+}
+
+/// [`nested`], with inner strip `i` given by `strip(i, node)`.
+fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> TreeNode) -> Stage {
     let mut strips = Strips::default();
     let mut inner = box_node(inner).label("inner");
-    for _ in 0..STRIPS {
-        inner = inner.child(strips.next());
+    for i in 0..STRIPS {
+        inner = inner.child(strip(i, strips.next()));
     }
     let root = box_node(Window {
         pitch: 60.0,
@@ -810,6 +963,66 @@ pub(crate) fn a_clipped_subtree_reaches_as_far_as_its_clip() {
         1,
         "{:?}",
         inspect::layer_structure_with_depth(&tree),
+    );
+}
+
+/// A row that holds a repaint boundary is left out whole once an outer clip hides it, the
+/// boundary's layer with it, and painted again with the boundary when a scroll brings it
+/// back: the scroll view's case, a hidden row of a list whose rows hold boundaries.
+pub(crate) fn a_hidden_row_that_holds_a_repaint_boundary_is_left_out_whole() {
+    let first_in_a_boundary = |i: usize, strip: TreeNode| {
+        if i == 0 {
+            box_node(RenderRepaintBoundary::new()).child(strip)
+        } else {
+            strip
+        }
+    };
+    let mut stage = nested_with(Window::new(), Window::new(), first_in_a_boundary);
+    let tree = stage.tree();
+    assert_eq!(
+        layers_of(&tree, "Offset"),
+        2,
+        "the row's boundary is in view"
+    );
+
+    stage.update_window(|window| window.scroll = 60.0);
+    let tree = stage.tree();
+    assert_eq!(pictures(&tree), vec![strip_at(0, 0.0)]);
+    assert_eq!(
+        (layers_of(&tree, "Offset"), layers_of(&tree, "ClipRect")),
+        (1, 1),
+        "the inner window is left out with its clip and its boundary: {:?}",
+        inspect::layer_structure_with_depth(&tree),
+    );
+    let mut first = nested_with(
+        Window {
+            scroll: 60.0,
+            ..Window::new()
+        },
+        Window::new(),
+        first_in_a_boundary,
+    );
+    assert_eq!(pictures(&tree), first.frame());
+
+    let paints = stage.paints();
+    stage.owner.mark_needs_paint(stage.window);
+    let _ = stage.frame();
+    assert_eq!(
+        stage.paints(),
+        paints,
+        "a repaint of the outer window skips the row"
+    );
+
+    stage.update_window(|window| window.scroll = 0.0);
+    let tree = stage.tree();
+    assert_eq!(
+        layers_of(&tree, "Offset"),
+        2,
+        "scrolled back, the boundary is placed again"
+    );
+    assert_eq!(
+        pictures(&tree),
+        vec![strip_at(0, 0.0), strip_at(1, 0.0), strip_at(2, 0.0)],
     );
 }
 
@@ -957,9 +1170,10 @@ pub(crate) fn a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_chi
     );
 }
 
-/// What the scene reads besides pixels pins the subtree that holds it: a repaint boundary
-/// under a hidden child keeps its layer, a hidden strip that read its paint anchor stays,
-/// and a strip that starts to fill its canvas is no longer skipped as the hidden rect it was.
+/// What the scene reads besides pixels pins the subtree that holds it: a hidden strip that
+/// read its paint anchor stays, and a strip that starts to fill its canvas is no longer
+/// skipped as the hidden rect it was. A repaint boundary is not such a thing: under a hidden
+/// child it is left out with the child, layers and all, and a scroll brings both back.
 pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
     let mut stage = Stage::mount(Window::new(), |i, strip| {
         if i == 4 {
@@ -971,9 +1185,17 @@ pub(crate) fn a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it() {
     });
     let tree = stage.tree();
     assert_eq!(
-        layers_of(&tree, "Offset"),
-        2,
-        "the root's layer and the hidden boundary's: {:?}",
+        (layers_of(&tree, "Offset"), layers_of(&tree, "Opacity")),
+        (1, 0),
+        "the hidden row is left out with the boundary under it: {:?}",
+        inspect::layer_structure_with_depth(&tree),
+    );
+    stage.update_window(|window| window.scroll = 45.0);
+    let tree = stage.tree();
+    assert_eq!(
+        (layers_of(&tree, "Offset"), layers_of(&tree, "Opacity")),
+        (2, 1),
+        "scrolled into view, the row and its boundary are placed: {:?}",
         inspect::layer_structure_with_depth(&tree),
     );
 

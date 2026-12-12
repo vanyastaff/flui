@@ -86,8 +86,8 @@ pub(super) enum Reach {
     /// under a transform.
     Unbounded,
     /// The subtree holds something the scene reads besides its pixels, or that changes
-    /// without a mark for paint above it: a repaint boundary, a leader or a follower, an
-    /// annotation, a paint that read its anchor. It is painted whatever the clips are.
+    /// without a mark for paint above it: a leader or a follower, an annotation, a paint
+    /// that read its anchor. It is painted whatever the clips are.
     Pinned,
 }
 
@@ -124,6 +124,15 @@ impl Reach {
             Self::Nothing | Self::Pinned => self,
             Self::Unbounded => Self::Within(clip),
             Self::Within(rect) => rect.intersect(&clip).map_or(Self::Nothing, Self::Within),
+        }
+    }
+
+    /// The reach of ink painted at the origin of a space, in a space that space's origin
+    /// sits at `offset` in: a repaint boundary's content reach at its placement.
+    pub(super) fn moved_by(self, offset: Offset) -> Self {
+        match self {
+            Self::Within(rect) => Self::Within(rect.translate_offset(offset)),
+            Self::Nothing | Self::Unbounded | Self::Pinned => self,
         }
     }
 
