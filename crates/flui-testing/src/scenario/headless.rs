@@ -249,6 +249,45 @@ impl Headless<Unobserved> {
 }
 
 impl<S> Headless<S> {
+    /// The host's own list of causes (`HeadlessHost::unsettled`), both halves of it, waited
+    /// on by pumping frames of at most [`FRAME`] until it is empty or exactly `limit` of the
+    /// virtual clock has passed, as [`VirtualClock::advance`] steps. A zero `limit` runs no
+    /// frame and answers what is running now.
+    ///
+    /// The wait has no [`WaitEnd::Idle`] end: no agent answers for the window, so background
+    /// work the test holds (the one cause only the test clears) waits out `limit` and is named
+    /// as what did not settle.
+    fn settle_on_host(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
+        let host = self.host.as_mut().ok_or_else(ended)?;
+        let before = host.sink().submits();
+        let mut left = limit;
+        let mut outcome = WaitOutcome::default();
+        outcome.scope = SettleScope::Complete;
+        outcome.end = loop {
+            let unsettled = host.unsettled();
+            if unsettled.is_empty() {
+                break WaitEnd::Satisfied;
+            }
+            if left.is_zero() {
+                outcome.unsettled = unsettled.causes().cloned().collect();
+                break WaitEnd::Unsatisfied;
+            }
+            let step = left.min(FRAME);
+            let _ = host.pump(step);
+            left -= step;
+        };
+        outcome.frames = host.sink().submits().saturating_sub(before);
+        Ok(outcome)
+    }
+
+    /// Whether the application closed the window the connection drives: its agent answers
+    /// nothing about it, and its trees are gone with its presentation.
+    fn window_closed(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|host| host.is_closed(host.primary_window()))
+    }
+
     /// The ledger the end of the test checks: every sentinel planted from it must have been
     /// dropped once the root is unmounted and what it held released.
     pub(crate) fn ledger(&self) -> &DropLedger {
@@ -593,15 +632,22 @@ impl Connection for Headless<Observed> {
         // in one is held, and the unmount and the lease's release still run. The audit answers
         // without a frame.
         let mut first = FirstPanic::new();
+        // A window the application closed, before the end or in the settle's own frames, has
+        // no agent to answer and no tree to audit: the settle goes on over the host's own list,
+        // which still holds the application's timers and background work, and the audit has
+        // nothing to read.
         if checks.settle {
             // A cause that repeats keeps the frame at the limit: the checks after it read that
             // frame, and what the unmount does not clear fails `left_behind`.
-            let waited = first.contain(|| self.wait(&Condition::Settled, SETTLE_LIMIT));
+            let waited = first.contain(|| match self.wait(&Condition::Settled, SETTLE_LIMIT) {
+                Err(_) if self.window_closed() => self.settle_on_host(SETTLE_LIMIT),
+                waited => waited,
+            });
             if let Some(check) = settle_check(waited) {
                 unpassed.extend(UnpassedCheck::try_from_check(check));
             }
         }
-        if !checks.audit.is_empty() {
+        if !checks.audit.is_empty() && !self.window_closed() {
             audit(self, &checks.audit, &mut unpassed);
         }
         let lease = self.attached.lease.take();
@@ -625,35 +671,9 @@ impl Ends for Headless<Unobserved> {
         Headless::reading(self)
     }
 
-    /// The host's own list of causes (`HeadlessHost::unsettled`), both halves of it, waited
-    /// on by pumping frames of at most [`FRAME`] until it is empty or exactly `limit` of the
-    /// virtual clock has passed, as [`VirtualClock::advance`] steps. A zero `limit` runs no
-    /// frame and answers what is running now.
-    ///
-    /// The wait has no [`WaitEnd::Idle`] end: on a host the one cause only the test clears is
-    /// background work the test holds (a wait an agent parked is no cause), and this target
-    /// has no agent and no hold of its background work.
+    /// The host's own list of causes, waited on as [`Headless::settle_on_host`] waits.
     fn settle(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
-        let host = self.host.as_mut().ok_or_else(ended)?;
-        let before = host.sink().submits();
-        let mut left = limit;
-        let mut outcome = WaitOutcome::default();
-        outcome.scope = SettleScope::Complete;
-        outcome.end = loop {
-            let unsettled = host.unsettled();
-            if unsettled.is_empty() {
-                break WaitEnd::Satisfied;
-            }
-            if left.is_zero() {
-                outcome.unsettled = unsettled.causes().cloned().collect();
-                break WaitEnd::Unsatisfied;
-            }
-            let step = left.min(FRAME);
-            let _ = host.pump(step);
-            left -= step;
-        };
-        outcome.frames = host.sink().submits().saturating_sub(before);
-        Ok(outcome)
+        self.settle_on_host(limit)
     }
 
     /// `actions` lowered into host input once ([`flui_runtime::input_lowering::host_input`])
@@ -730,6 +750,9 @@ impl<S> VirtualClock for Headless<S> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use flui_protocol::report::Outcome;
     use flui_widgets::Text;
 
@@ -772,6 +795,122 @@ mod tests {
             ["the window's trees hold nodes once the root is unmounted: render objects 1"],
             "{report:?}"
         );
+    }
+
+    /// What [`WindowKeeper`] took from the window it is built in.
+    #[derive(Default)]
+    struct Kept {
+        window: Option<flui_view::WindowHandle>,
+        background: Option<flui_view::background::Background>,
+    }
+
+    /// Keeps the handle of the window it is built in and the application's background work,
+    /// so the test closes that window and queues work as the application would.
+    #[derive(Clone, flui_view::StatefulView)]
+    struct WindowKeeper(Rc<RefCell<Kept>>);
+
+    struct WindowKept;
+
+    impl flui_view::StatefulView for WindowKeeper {
+        type State = WindowKept;
+
+        fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+            let mut kept = self.0.borrow_mut();
+            kept.window = ctx.window();
+            kept.background = flui_view::LifecycleContextExt::capability::<
+                flui_view::background::BackgroundCapability,
+            >(ctx)
+            .ok();
+            WindowKept
+        }
+    }
+
+    impl flui_view::ViewState<WindowKeeper> for WindowKept {
+        fn build(
+            &self,
+            _view: &WindowKeeper,
+            _ctx: &dyn flui_view::BuildContext,
+        ) -> impl flui_view::IntoView {
+            Text::new("open")
+        }
+    }
+
+    /// A mounted [`WindowKeeper`] whose window the application closed while a second window
+    /// keeps the runtime running, and what it kept.
+    fn closed_while_another_stays_open(
+        before_close: impl FnOnce(&mut crate::host::HeadlessHost, &Kept),
+    ) -> (Headless<super::Observed>, Rc<RefCell<Kept>>) {
+        let kept = Rc::new(RefCell::new(Kept::default()));
+        let mut connection =
+            Headless::mount(WindowKeeper(Rc::clone(&kept)), &TestWindow::default());
+        let host = connection
+            .host
+            .as_mut()
+            .expect("a mounted window has a host");
+        let _other = host.open_window(crate::host::HeadlessWindow::new(10, 10));
+        before_close(host, &kept.borrow());
+        kept.borrow()
+            .window
+            .clone()
+            .expect("the view was built in a window")
+            .request_close()
+            .expect("the window is open");
+        let _ = host.pump(super::FRAME);
+        assert!(
+            host.is_closed(host.primary_window()) && host.try_ui_runtime().is_some(),
+            "the test's window closed and the runtime runs on for the other"
+        );
+        (connection, kept)
+    }
+
+    /// The application closed the test's window while another of its windows stays open, so
+    /// the runtime runs on without the presentation the test drove: the end settles, finds that
+    /// window's trees gone and passes, reading nothing of the closed presentation.
+    #[test]
+    fn a_test_whose_window_the_application_closed_ends_clean_while_another_stays_open() {
+        let (connection, _kept) = closed_while_another_stays_open(|_, _| {});
+        let window = connection.window_id();
+        Tester::over(connection, window)
+            .try_finish()
+            .expect("the end of a test whose window closed passes");
+    }
+
+    /// Work the application left pending fails the end's settle even once the test's window
+    /// closed: the settle over the host's own list still waits on it and names it.
+    #[test]
+    fn work_left_pending_fails_the_settle_of_a_test_whose_window_closed() {
+        let mut task = None;
+        let (connection, _kept) = closed_while_another_stays_open(|host, kept| {
+            host.hold_background();
+            let background = kept
+                .background
+                .as_ref()
+                .expect("the host runs background work");
+            task = Some(background.compute(|| 1));
+        });
+        let window = connection.window_id();
+        let report = Tester::over(connection, window)
+            .try_finish()
+            .expect_err("the held work fails the end");
+        let settle: Vec<String> = report
+            .unpassed
+            .iter()
+            .map(flui_protocol::report::UnpassedCheck::check)
+            .filter(|check| check.name == "settle")
+            .filter_map(|check| match &check.outcome {
+                Outcome::Failed { reason } => Some(reason.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            settle,
+            [format!(
+                "the application did not settle within {:?}",
+                super::SETTLE_LIMIT
+            )],
+            "{report:?}"
+        );
+        drop(task);
     }
 
     /// The counts read each of the window's three trees and its retained scene: a mounted window

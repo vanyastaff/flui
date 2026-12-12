@@ -248,14 +248,20 @@ Its frame driver is `HeadlessHost`, which pumps a
   way. A panic of the application's code as the root unmounts (a `Drop` of
   its state) is held while the lease is still released and its turns run;
   the checks after it are not made, what the checks before it found is
-  written, and the panic is resumed as the test's failure. Tests:
+  written, and the panic is resumed as the test's failure. A window the
+  application closed itself has no agent to answer and no tree to audit: its
+  end settles on the host's own list of causes, skips the audit and finds its
+  trees empty, so such a test ends with `finish`. Tests:
   `a_caught_panic_then_drop_skips_the_end_checks`,
   `an_error_through_the_question_mark_then_drop_skips_the_end_checks`,
   `an_expected_error_dropped_before_a_leaked_ticker_reports_the_ticker`,
   `a_test_that_ends_holding_a_key_passes_its_end_checks`,
   `a_kept_error_skips_the_end_checks_only_when_the_tester_drops`,
   `finish_unchecked_writes_a_soft_failure_left_unraised`,
-  `a_panic_as_the_root_unmounts_still_releases_and_keeps_the_audit`.
+  `a_panic_as_the_root_unmounts_still_releases_and_keeps_the_audit`,
+  `a_pump_after_the_last_window_closed_runs_no_frame_and_reports_none`,
+  `a_test_whose_window_the_application_closed_ends_clean_while_another_stays_open`,
+  `work_left_pending_fails_the_settle_of_a_test_whose_window_closed`.
 - **A clock the test moves is a bound.** `pump`, `pump_for`, `settle`,
   `try_settle` and `freeze_at` exist on a `Tester<C>` whose target is a
   `VirtualClock` (`src/scenario/clock.rs`), as `Headless` is, so a
