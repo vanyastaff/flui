@@ -112,7 +112,7 @@ impl Record {
     /// composition and runs that code, and later versions of the layout
     /// reassemble.
     #[cfg_attr(
-        target_os = "ios",
+        all(target_os = "ios", not(test)),
         expect(dead_code, reason = "only the desktop runner restarts in the process")
     )]
     pub(super) fn composed_from(&mut self, layout: LayoutEpoch) {
