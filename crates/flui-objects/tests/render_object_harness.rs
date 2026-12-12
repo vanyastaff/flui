@@ -67,7 +67,7 @@
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMetadata` | `harness_metadata_*` | yes | - | - | yes | - |
-//! | `RenderFlex` | `harness_flex_*` | yes | — | — | yes | queries, baseline |
+//! | `RenderFlex` | `harness_flex_*` | yes | yes | no | yes | queries, baseline |
 //! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
 //! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
@@ -168,6 +168,8 @@ mod child_sized_header;
 mod configuration;
 #[path = "harness/first_that_fits.rs"]
 mod first_that_fits;
+#[path = "harness/flex_hit.rs"]
+mod flex_hit;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
 #[path = "harness/frame_contracts.rs"]
@@ -14161,6 +14163,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     configuration,
     first_that_fits,
+    flex_hit,
     flutter_corpus,
     frame_contracts,
     grid,
@@ -17305,6 +17308,31 @@ fn family_overflow_bar() {
             (
                 "overflow_bar_describes_its_configuration",
                 overflow_bar::harness_overflow_bar_describes_its_configuration,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_flex_hit() {
+    run_family(
+        "flex_hit",
+        &[
+            (
+                "flex_hit_search_matches_the_linear_scan",
+                flex_hit::harness_flex_hit_search_matches_the_linear_scan,
+            ),
+            (
+                "flex_hit_with_negative_spacing_tests_every_child",
+                flex_hit::harness_flex_hit_with_negative_spacing_tests_every_child,
+            ),
+            (
+                "flex_hit_reaches_a_child_moved_out_of_its_slot",
+                flex_hit::harness_flex_hit_reaches_a_child_moved_out_of_its_slot,
+            ),
+            (
+                "flex_hit_after_a_reorder_tests_every_child",
+                flex_hit::harness_flex_hit_after_a_reorder_tests_every_child,
             ),
         ],
     );

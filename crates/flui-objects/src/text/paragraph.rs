@@ -723,6 +723,10 @@ impl RenderBox for RenderParagraph {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     /// A paragraph that publishes its selection's ends pushes leader layers.
     fn always_needs_compositing(&self) -> bool {
         self.publishes_handles()

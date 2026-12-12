@@ -293,6 +293,26 @@ baseline use the same positioned-child calculation.
 axes and RTL, while `vertical_direction_updates_mounted_flex_children` covers
 the widget configuration path and updates without remounting.
 
+### A flex searches its children's rects when they stay in their sizes
+
+`RenderFlex::hit_test` calls `hit_test_children_in_sequence` along its main axis when its spacing
+is not negative: `compute_child_offsets` clamps the free space, so alignment only adds space
+between children, and each child starts after the one before it in index order or, for `Rtl` or
+`Up`, in reverse. With negative spacing (or NaN) the children overlap and it tests them from the
+last, as before. The search runs only while every child declares
+`RenderBox::HIT_TEST_STAYS_IN_SIZE`
+([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
+`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderPadding`,
+`RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`, `RenderParagraph`,
+`RenderRepaintBoundary` and `RenderOpacity` declare it: each one's `hit_test` misses outside its
+size before anything else, and none has a hit-test transform or an expanded hit area. A type that
+is hit outside its size on purpose (`RenderTransform`, `RenderFractionalTranslation`,
+`RenderRotatedBox`, `RenderAnimatedTransform`, a follower, `RenderContainer` with a transform,
+`RenderHitSlop`) must not declare it. `RenderListBody`, `RenderWrap`, `RenderGrid`, `RenderTable`
+and the slivers still test every child. The rows of
+[`tests/harness/flex_hit.rs`](tests/harness/flex_hit.rs) compare the search with a scan at every
+axis, direction, alignment and spacing, and pin the fallbacks.
+
 ### An overflow bar decides its form once, and its intrinsic heights estimate it
 
 `RenderOverflowBar` lays each child out once under its constraints loosened, so no child is

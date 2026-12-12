@@ -54,7 +54,7 @@
 //! ```
 
 use flui_foundation::Arity;
-use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
+use flui_foundation::geometry::{Axis, Matrix4, Offset, Rect, Size};
 
 use crate::{
     parent_data::ParentData,
@@ -448,6 +448,40 @@ impl<A: Arity, PD: ParentData> HitTestContext<'_, BoxProtocol, A, PD> {
         self.with_offset(offset, |ctx| {
             ctx.inner.hit_test_child(index, local_position)
         })
+    }
+
+    /// Tests the children at their laid-out offsets, topmost (highest index)
+    /// first, for a parent whose last layout placed them one after another
+    /// along `axis`, in index order or its reverse, none overlapping the next
+    /// (a row or a column without negative spacing). Returns whether a child
+    /// was hit, as testing each child from the last with
+    /// [`hit_test_child_at_layout_offset`](Self::hit_test_child_at_layout_offset)
+    /// does.
+    ///
+    /// When the walk lends the children's laid-out rects, because each child
+    /// is hit only inside its own size (`RenderBox::HIT_TEST_STAYS_IN_SIZE`)
+    /// and this node has not been marked for layout since it placed them, a
+    /// binary search over the rects finds the child under the position, and
+    /// only a child whose rect holds it is entered: O(log n) rect reads and
+    /// O(1) children entered (ADR-0440). Otherwise, and when a child the search
+    /// reads has no rect, every child is tested in turn. A parent that keeps the
+    /// order gets the same hits either way. The search reads the direction
+    /// from the first and last rects, so a reversed row or column passes
+    /// nothing more.
+    pub fn hit_test_children_in_sequence(&mut self, axis: Axis) -> bool {
+        let position = *self.inner.position();
+        match self
+            .inner
+            .child_rects()
+            .children_under(self.child_count, axis, position)
+        {
+            Some(under) => under
+                .into_iter()
+                .any(|index| self.hit_test_child_at_layout_offset(index)),
+            None => (0..self.child_count)
+                .rev()
+                .any(|index| self.hit_test_child_at_layout_offset(index)),
+        }
     }
 }
 

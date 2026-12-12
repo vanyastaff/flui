@@ -1254,6 +1254,29 @@ adds its own entry.
 cursor reaches the window. A test that asserted a write landed in a structure nobody read could not fail
 for a reason a user would notice, so none exists.
 
+### A parent whose children stay in their sizes searches their rects
+
+**Rule:** [ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md).
+A box type that is hit only inside its laid-out size declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`.
+The walk holds it to that before it asks anything of the node: a position outside the size misses,
+and a debug build asserts the node has no hit-test transform, follower shift or expanded area.
+`LentChildren::commit_placement` records on the parent whether every child it placed this pass
+declares (`RenderFlags::CHILDREN_STAY_IN_SIZE`); while that holds and the parent is not marked for
+layout, the walk lends its hit-test context the children's committed rects (`ChildRects`, through
+`RenderObject::hit_test_raw_with_child_rects`), and
+`BoxHitTestContext::hit_test_children_in_sequence(axis)` finds the child under the position by a
+binary search and enters only it. Without the rects it tests every child from the last, so a parent
+that calls it gets the same hits either way.
+
+**Why the walk enforces it:** a parent that skips children relies on a promise about each child's
+`hit_test`, which the compiler cannot check. The gate makes a broken promise a miss outside the
+size, the one place the search assumes nothing is hit, instead of a wrong child elsewhere.
+
+**Pinned:** `a_node_that_stays_in_its_size_is_not_hit_outside_it`,
+`a_declaring_node_with_a_hit_transform_is_a_debug_assertion` and
+`a_hit_test_counts_the_nodes_it_enters` (`hit_test_matrix`); the flex rows of
+`crates/flui-objects/tests/harness/flex_hit.rs`.
+
 ### Lazy-sliver scroll correction keeps the first visible item stationary
 
 **Rule:** [ADR-0051](../../docs/adr/ADR-0051-anchor-stationary-scroll-correction.md).

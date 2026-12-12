@@ -632,31 +632,60 @@ fn nodes_visited(owner: &PipelineOwner, x: f64, y: f64) -> u64 {
     owner.probes().since(before).hit_test_nodes_visited
 }
 
-/// A hit test counts each node it enters: a row tests its children from the
-/// last painted, so a hit on the last of ten children enters the row and that
-/// child, a hit on the first enters the row and all ten, and a point past the
-/// children enters them all and hits none. Each of the row's insertions
-/// counts as one render object created.
-///
-/// Fails if the walk counts a node it does not enter, misses the children it
-/// does, or counts the hit test as a whole rather than per node; or if an
-/// insertion path does not count the node it inserts.
-pub(crate) fn a_hit_test_counts_the_nodes_it_enters() {
+/// A row of ten 10x10 children, the tenth being `last`, laid out in a
+/// 200x200 loose box.
+fn row_of_ten(last: BoxedRenderObject) -> PipelineOwner {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let created = owner.probes();
     let row = owner.insert(Box::new(RenderFlex::row()) as BoxedRenderObject);
-    for child in 0..10 {
+    for child in 0..9 {
         owner
             .insert_child_render_object(row, Box::new(RenderColoredBox::red(10.0, 10.0)))
             .unwrap_or_else(|| panic!("child {child} inserted"));
     }
+    owner
+        .insert_child_render_object(row, last)
+        .expect("last child inserted");
     assert_eq!(
         owner.probes().since(created).render_objects_created,
         11,
         "the row and its ten children"
     );
-    let owner = laid_out(owner, row);
+    laid_out(owner, row)
+}
 
+/// A hit test counts each node it enters. A row whose children all stay in
+/// their sizes searches their laid-out rects and enters only the child under
+/// the point (ADR-0440): a hit on the last child or the first enters the row
+/// and that child, and a point past the children enters the row alone. With
+/// one child that does not declare it, the row tests its children from the
+/// last painted: a hit on the first enters the row and all ten, and a point
+/// past the children enters them all and hits none. Each of the row's
+/// insertions counts as one render object created.
+///
+/// Fails if the walk counts a node it does not enter, misses the children it
+/// does, or counts the hit test as a whole rather than per node; if the row
+/// enters children its search rules out, or searches when one child has not
+/// declared; or if an insertion path does not count the node it inserts.
+pub(crate) fn a_hit_test_counts_the_nodes_it_enters() {
+    let owner = row_of_ten(Box::new(RenderColoredBox::red(10.0, 10.0)));
+    assert_eq!(
+        nodes_visited(&owner, 95.0, 5.0),
+        2,
+        "the row and its last child"
+    );
+    assert_eq!(
+        nodes_visited(&owner, 5.0, 5.0),
+        2,
+        "the row and its first child"
+    );
+    assert_eq!(
+        nodes_visited(&owner, 150.0, 5.0),
+        1,
+        "a miss past the children enters the row alone"
+    );
+
+    let owner = row_of_ten(Box::new(flui_objects::RenderSizedBox::fixed(10.0, 10.0)));
     assert_eq!(
         nodes_visited(&owner, 95.0, 5.0),
         2,
@@ -1570,4 +1599,130 @@ pub(crate) fn the_hit_revision_moves_only_with_what_a_hit_test_reads() {
 
     owner.set_root_id(None);
     assert_ne!(revision(&owner), Some(removed), "a cleared root");
+}
+
+// ============================================================================
+// A node that declares it stays in its size (ADR-0440)
+// ============================================================================
+
+/// A 40x40 leaf that declares it is hit only inside its size, then claims
+/// every point its `hit_test` is asked about.
+#[derive(Debug)]
+struct ClaimsEverywhere;
+
+impl flui_foundation::inspect::Inspect for ClaimsEverywhere {
+    fn kind(&self) -> &'static str {
+        "ClaimsEverywhere"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for ClaimsEverywhere {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx
+            .constraints()
+            .constrain(flui_foundation::geometry::Size::new(40.0, 40.0)))
+    }
+
+    fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, Self::Arity>) {}
+
+    fn hit_test(
+        &self,
+        _ctx: &mut flui_rendering::context::BoxHitTestContext<'_, Self::Arity, Self::ParentData>,
+    ) -> bool {
+        true
+    }
+}
+
+/// A 40x40 leaf that declares it is hit only inside its size and still
+/// scales its hit test, which reaches outside the size.
+#[derive(Debug)]
+struct DeclaresButTransforms;
+
+impl flui_foundation::inspect::Inspect for DeclaresButTransforms {
+    fn kind(&self) -> &'static str {
+        "DeclaresButTransforms"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for DeclaresButTransforms {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx
+            .constraints()
+            .constrain(flui_foundation::geometry::Size::new(40.0, 40.0)))
+    }
+
+    fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, Self::Arity>) {}
+
+    fn hit_test_transform(
+        &self,
+        _size: flui_foundation::geometry::Size,
+        _at: flui_layer::TrackTime,
+    ) -> Option<flui_foundation::geometry::Matrix4> {
+        Some(flui_foundation::geometry::Matrix4::scaling(0.5, 0.5, 1.0))
+    }
+}
+
+/// The walk holds a node that declares `HIT_TEST_STAYS_IN_SIZE` to its size
+/// before its `hit_test` is asked: a point outside the size is a miss even
+/// when the node's `hit_test` would claim it, and a point inside is a hit. A
+/// parent searching its children's rects counts on that.
+///
+/// Fails if the walk asks a declaring node's `hit_test` about a point
+/// outside its size, or rejects one inside it.
+pub(crate) fn a_node_that_stays_in_its_size_is_not_hit_outside_it() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let leaf = owner.insert(Box::new(ClaimsEverywhere) as BoxedRenderObject);
+    let owner = laid_out(owner, leaf);
+
+    assert_eq!(hits(&owner, 10.0, 10.0), vec![leaf], "inside its size");
+    for (x, y) in [(40.0, 10.0), (10.0, 40.0), (-0.5, 10.0), (100.0, 100.0)] {
+        assert!(
+            hits(&owner, x, y).is_empty(),
+            "({x},{y}) is outside the 40x40 size"
+        );
+    }
+}
+
+/// A node that declares `HIT_TEST_STAYS_IN_SIZE` and has a hit-test
+/// transform breaks the declaration, and a debug build says so at the walk.
+/// A release build leaves it to the walk's size gate.
+///
+/// Fails if a debug build lets the contradiction through silently.
+pub(crate) fn a_declaring_node_with_a_hit_transform_is_a_debug_assertion() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let leaf = owner.insert(Box::new(DeclaresButTransforms) as BoxedRenderObject);
+    let owner = laid_out(owner, leaf);
+
+    let (path, panic) = contained_hit_path(&owner, 10.0, 10.0);
+    if cfg!(debug_assertions) {
+        let message = panic.expect("a debug build asserts against the contradiction");
+        assert!(
+            message.contains("HIT_TEST_STAYS_IN_SIZE"),
+            "unexpected panic: {message}"
+        );
+        assert!(path.is_empty(), "the failed node is a miss");
+    } else {
+        assert_eq!(panic, None, "a release build does not assert");
+        assert_eq!(path.len(), 1, "the leaf is hit inside its size");
+    }
 }
