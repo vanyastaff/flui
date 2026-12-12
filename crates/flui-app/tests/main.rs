@@ -137,6 +137,11 @@ fn capability_registration() {
                 capability_registration::a_conflicting_launch_fails_run_app_before_the_platform_starts
                     as fn(),
             ),
+            (
+                "capability_registration::a_plugin_panic_before_the_loop_is_the_runs_panic",
+                capability_registration::a_plugin_panic_before_the_loop_is_the_runs_panic
+                    as fn(),
+            ),
         ],
     );
 }

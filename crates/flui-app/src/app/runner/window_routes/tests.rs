@@ -215,6 +215,100 @@ fn a_failed_frame_is_answered_and_not_terminal() {
     );
 }
 
+/// A route that sets its successor and then panics is displaced, and
+/// destroyed under containment: a capture whose drop panics too leaves the
+/// route's own failure the one the window holds, and the successor is reached.
+///
+/// If reverted: drop the displaced route plainly and the capture's panic
+/// replaces the route's.
+fn a_displaced_route_is_destroyed_under_containment() {
+    struct FailsOnDrop;
+    impl Drop for FailsOnDrop {
+        fn drop(&mut self) {
+            panic!("the capture fails");
+        }
+    }
+
+    let routes = WindowRoutes::new();
+    let successor = Rc::new(Cell::new(false));
+    let reached = Rc::clone(&successor);
+    let weak = Rc::downgrade(&routes);
+    let capture = FailsOnDrop;
+    routes.route_state_changed(move || {
+        let _held = &capture;
+        let reached = Rc::clone(&reached);
+        weak.upgrade()
+            .expect("live routes")
+            .route_state_changed(move || reached.set(true));
+        panic!("the route fails");
+    });
+    routes.state_changed();
+    let held = super::super::terminal::take_terminal().expect("the route's panic is held");
+    assert_eq!(
+        flui_foundation::panic::payload_text(held.as_ref()),
+        Some("the route fails"),
+        "the displaced route's drop replaced its failure"
+    );
+    routes.state_changed();
+    assert!(successor.get(), "the successor set before the panic lost");
+}
+
+/// A frame route that panics is answered `Failed` and stays off the loop's
+/// terminal failure even when its diagnostic panics too, here a subscriber
+/// failing on the error event.
+///
+/// If reverted: emit the diagnostic outside containment and the
+/// subscriber's panic escapes the frame's answer.
+fn a_failed_frame_is_answered_when_its_diagnostic_panics() {
+    use crate::app::window_test_support::PanicsOnEvent;
+
+    let routes = WindowRoutes::new();
+    routes.route_frame_requested(|_| panic!("the frame fails"));
+    let events = std::sync::Arc::default();
+    let answer =
+        tracing::subscriber::with_default(PanicsOnEvent(std::sync::Arc::clone(&events)), || {
+            routes.frame_requested(FrameRequest::new(EventTime::from_nanos(1)))
+        });
+    assert_eq!(answer, FrameOutcome::Failed);
+    assert_eq!(
+        events.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the failed frame was logged"
+    );
+    assert!(
+        super::super::terminal::take_terminal().is_none(),
+        "a failed frame ended the loop"
+    );
+}
+
+/// A second terminal failure, refused because the loop holds the first, is
+/// logged under containment: a subscriber that panics on that log leaves
+/// the first failure the one the loop resumes.
+///
+/// If reverted: log the refused failure outside containment and the
+/// subscriber's panic escapes the window's handler.
+fn a_refused_terminal_failure_is_logged_under_containment() {
+    use crate::app::window_test_support::PanicsOnEvent;
+
+    let routes = WindowRoutes::new();
+    routes.route_state_changed(|| panic!("the first route fails"));
+    routes.route_surface_changed(|_| panic!("the second route fails"));
+    routes.state_changed();
+    let events = std::sync::Arc::default();
+    tracing::subscriber::with_default(PanicsOnEvent(std::sync::Arc::clone(&events)), || {
+        routes.surface_changed(SurfaceChange::Release);
+    });
+    assert!(
+        events.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "the refused failure was logged"
+    );
+    let held = super::super::terminal::take_terminal().expect("the first panic is held");
+    assert_eq!(
+        flui_foundation::panic::payload_text(held.as_ref()),
+        Some("the first route fails")
+    );
+}
+
 #[test]
 fn window_routes_contract() {
     let rows: &[(&str, fn())] = &[
@@ -241,6 +335,18 @@ fn window_routes_contract() {
         (
             "a failed frame is answered and not terminal",
             a_failed_frame_is_answered_and_not_terminal,
+        ),
+        (
+            "a displaced route is destroyed under containment",
+            a_displaced_route_is_destroyed_under_containment,
+        ),
+        (
+            "a failed frame is answered when its diagnostic panics",
+            a_failed_frame_is_answered_when_its_diagnostic_panics,
+        ),
+        (
+            "a refused terminal failure is logged under containment",
+            a_refused_terminal_failure_is_logged_under_containment,
         ),
     ];
     let failed: Vec<_> = rows
