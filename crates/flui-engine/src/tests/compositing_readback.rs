@@ -595,6 +595,13 @@ fn optimized_fxc_tessellated_clip_readback() {
         );
         crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLUE);
         let mut canvas = Canvas::new();
+        if clip_case >= 2 {
+            // Off the device grid, so the antialiased clip's edge at 16.5 keeps the half
+            // coverage of column 16, where on the grid it fits to a pixel boundary
+            // (ADR-0425 §4). The shear moves `y` by a ten-thousandth of `x`: every vertical
+            // edge stays in place, as `coverage_blend_readback`'s `off_the_grid` keeps them.
+            canvas.skew(0.0, 1e-4);
+        }
         if clip_case != 0 {
             let left = if clip_case == 1 { 16.0 } else { 16.5 };
             canvas.clip_rsuperellipse_with(
