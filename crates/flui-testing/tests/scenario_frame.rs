@@ -953,10 +953,11 @@ impl ViewState<WindowKeeper> for WindowKept {
 }
 
 /// A pump after the application closed its last window runs no frame and reports none: the
-/// frame in which the window closes and every pump after it return, they do not panic.
+/// frame in which the window closes and every pump after it return, they do not panic, and the
+/// test ends clean.
 ///
-/// Fails if a pump reads the retired runtime, or if the report of a frame with no window keeps
-/// an earlier frame's counts.
+/// Fails if a pump reads the retired runtime, if the report of a frame with no window keeps
+/// an earlier frame's counts, or if the end asks the closed window's agent to settle or audit.
 #[test]
 fn a_pump_after_the_last_window_closed_runs_no_frame_and_reports_none() {
     let kept = Rc::new(std::cell::RefCell::new(None));
@@ -975,7 +976,7 @@ fn a_pump_after_the_last_window_closed_runs_no_frame_and_reports_none() {
     );
     t.pump_for(Duration::from_millis(50));
     assert_eq!(t.frame().report(), &FrameReport::default());
-    t.finish_unchecked("the application closed its window");
+    t.finish();
 }
 
 /// Each draw command is placed in the window through every layer above it: an opacity layer and
