@@ -627,6 +627,44 @@ fn a_deferred_frame_holds_the_next_version_until_it_ends() {
     assert_eq!(hook.applied(), [], "each once");
 }
 
+/// A restart builds every UI runtime anew (ADR-0394 §4): a version whose outcome a deferred frame
+/// still owed is reported with what the other windows left behind, before the restart's own.
+#[cfg(not(target_os = "ios"))]
+fn a_restart_reports_the_outcome_a_deferred_frame_owed_first() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    for (ui_runtime, handle) in [(&a, &handle_a), (&b, &handle_b)] {
+        frame_boundary(handle, ui_runtime);
+        drain(ui_runtime);
+    }
+    hook.applied();
+
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    // a reassembles; its gate defers the frame, so its outcome stays owed.
+    a.enter(|ui_runtime| handle_a.poll_and_apply(ui_runtime));
+    frame_boundary(&handle_b, &b);
+    hook.then(ReloadEvent::Loaded(version(2, 3)));
+    frame_boundary(&handle_b, &b);
+    assert_eq!(hook.applied(), [], "a's frame still owes the version");
+    let due = reload
+        .take_restart_due()
+        .expect("another layout is a due restart");
+
+    reload.restarted(due, Unapplied::default());
+    assert_eq!(
+        hook.applied(),
+        [
+            Applied::Reassembled(version(1, 2)),
+            Applied::Restarted(version(2, 3))
+        ],
+        "the restart settles what a's frame owed, and reports it first"
+    );
+    a.enter(|ui_runtime| handle_a.report_owed(ui_runtime));
+    assert_eq!(hook.applied(), [], "a owes nothing after the restart");
+}
+
 /// A raise whose turn wake panics has raised all the same (ADR-0394 §2, ADR-0281): the restart
 /// is due before the wake runs, the wake's panic reaches the loop's caller, and the reassemble's
 /// outcome is still owed and reported once.
@@ -1372,6 +1410,10 @@ fn dev_reload_restart_matrix() {
             (
                 "a_deferred_frame_holds_the_next_version_until_it_ends",
                 a_deferred_frame_holds_the_next_version_until_it_ends as fn(),
+            ),
+            (
+                "a_restart_reports_the_outcome_a_deferred_frame_owed_first",
+                a_restart_reports_the_outcome_a_deferred_frame_owed_first as fn(),
             ),
             (
                 "a_panicking_reassemble_is_recorded_before_it_is_raised",

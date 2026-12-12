@@ -455,6 +455,49 @@ mod tests {
         );
     }
 
+    /// A version settles on its own: a later one no UI runtime adds to is reported while an
+    /// earlier one still waits for a deferred frame, which then settles it.
+    #[test]
+    fn a_later_version_settles_before_an_earlier_one_a_frame_still_owes() {
+        let (a, b) = (runtime(1), runtime(2));
+        let mut record = Record::default();
+        record.mounted(a);
+        record.mounted(b);
+        assert_eq!(
+            record.walk_owed(runtime(9)),
+            None,
+            "an unknown UI runtime owes nothing"
+        );
+        let _ = record.report(ReloadEvent::Loaded(version(1, 1)));
+        reassemble_and_report(&mut record, a, &[]);
+        reassemble_and_report(&mut record, b, &[]);
+        assert_eq!(record.take_settled(), [settled(version(1, 1), &[])]);
+
+        let _ = record.report(ReloadEvent::Loaded(version(1, 2)));
+        let Due::Reassemble(second) = record.due(a) else {
+            panic!("a owes the version");
+        };
+        // a's frame is deferred: it owes the outcome and has not walked.
+        record.reassembled(a, second);
+        reassemble_and_report(&mut record, b, &["Second"]);
+        let _ = record.report(ReloadEvent::Loaded(version(1, 3)));
+        reassemble_and_report(&mut record, b, &["Third"]);
+        assert_eq!(record.take_settled(), [], "a will reassemble to the third");
+
+        let _ = record.report(ReloadEvent::Loaded(version(2, 4)));
+        assert_eq!(
+            record.take_settled(),
+            [settled(version(1, 3), &["Third"])],
+            "no UI runtime reassembles across layouts, and a owes the second"
+        );
+        assert_eq!(record.walk_owed(a), Some(second));
+        record.reported(a, second, &["First"]);
+        assert_eq!(
+            record.take_settled(),
+            [settled(second, &["Second", "First"])]
+        );
+    }
+
     /// A UI runtime whose walk was lost (it panicked) owes its version for good: the version's
     /// outcome waits, and is dropped once that UI runtime reassembles to a later one.
     #[test]
