@@ -19,10 +19,10 @@ use crate::fixture::compile_fixture;
 /// `MARK` names and an adopter table of one entry, for the view named `VIEW`. The entry has the
 /// layout of `AdopterEntry`, two pointers whose all-zero form is empty; its adopter is never
 /// called, so a plain `fn()` stands in for it.
-const IMAGE: &str = r#"
+const IMAGE: &str = r##"
 #[unsafe(no_mangle)]
 pub extern "Rust" fn flui_image_entry() {
-    std::fs::write("MARK", b"ran").expect("the entry marks that it ran");
+    std::fs::write(r#"MARK"#, b"ran").expect("the entry marks that it ran");
 }
 
 #[repr(C)]
@@ -40,7 +40,7 @@ static TABLE: [Entry; 1] = [Entry(Some(view), Some(adopt))];
 pub extern "Rust" fn flui_image_adopters() -> &'static [Entry] {
     &TABLE
 }
-"#;
+"##;
 
 fn version(revision: u64) -> CodeVersion {
     CodeVersion::new(

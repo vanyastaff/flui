@@ -2216,6 +2216,7 @@ dependencies = [
 name = "flui-hot-reload-lifecycle-fixture"
 version = "0.2.0-dev"
 dependencies = [
+ "flui-foundation",
  "flui-hot-reload",
  "flui-view",
 ]

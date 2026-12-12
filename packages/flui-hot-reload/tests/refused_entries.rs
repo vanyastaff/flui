@@ -44,7 +44,7 @@ pub extern "C" fn flui_scene_build(_width: f64, _height: f64) -> *mut std::ffi::
     std::ptr::null_mut()
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn flui_scene_free(_ptr: *mut std::ffi::c_void) {}
+pub unsafe extern "C" fn flui_scene_drop(_ptr: *mut std::ffi::c_void) {}
 #[unsafe(no_mangle)]
 pub extern "C" fn flui_scene_abi_token() -> u64 { TOKEN }
 "#,
@@ -54,6 +54,64 @@ pub extern "C" fn flui_scene_abi_token() -> u64 { TOKEN }
     #[expect(unsafe_code, reason = "`build_scene` is an `unsafe fn`")]
     let scene = unsafe { plugin.build_scene(64.0, 64.0) };
     assert!(scene.is_none(), "a null answer is a skipped frame");
+    drop(scene);
+    plugin.unload();
+}
+
+/// `PluginScene::drop` hands the exact non-null pointer `flui_scene_build`
+/// returned back to the plugin image's `flui_scene_drop`.
+#[test]
+fn dropping_a_plugin_scene_returns_the_pointer_to_the_plugin_drop_entry() {
+    let directory = FixtureDirectory::new("drop_handoff");
+    let marker = directory.path().join("dropped.bin");
+    let library = compile_fixture(
+        directory.path(),
+        "drop_handoff",
+        &r##"
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+
+#[repr(align(64))]
+struct StandIn([u8; 256]);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_scene_build(_width: f64, _height: f64) -> *mut std::ffi::c_void {
+    let ptr = Box::into_raw(Box::new(StandIn([0; 256]))).cast::<std::ffi::c_void>();
+    ALLOCATED.store(ptr as usize, Ordering::SeqCst);
+    ptr
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn flui_scene_drop(ptr: *mut std::ffi::c_void) {
+    let expected = ALLOCATED.swap(0, Ordering::SeqCst);
+    assert_ne!(expected, 0, "build must precede drop");
+    assert_eq!(ptr as usize, expected, "drop must receive the pointer build returned");
+    unsafe {
+        drop(Box::from_raw(ptr.cast::<StandIn>()));
+    }
+    std::fs::write(r#"MARKER"#, b"dropped").expect("record plugin-side drop");
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_scene_abi_token() -> u64 { TOKEN }
+"##
+        .replace("MARKER", &marker.to_string_lossy()),
+    );
+    let plugin = flui_hot_reload::ScenePlugin::load(&library).expect("the drop fixture loads");
+    // SAFETY: `scene` is never dereferenced as a `Scene` here, only dropped so
+    // `PluginScene::drop` hands the opaque box back to `flui_scene_drop`.
+    #[expect(unsafe_code, reason = "`build_scene` is an `unsafe fn`")]
+    let scene = unsafe { plugin.build_scene(64.0, 64.0) }.expect("non-null stand-in scene");
+    assert!(
+        !marker.exists(),
+        "the plugin box lives while `PluginScene` lives"
+    );
+    drop(scene);
+    assert!(
+        marker.exists(),
+        "`PluginScene::drop` called `flui_scene_drop` in the plugin"
+    );
     plugin.unload();
 }
 
@@ -112,9 +170,9 @@ pub extern "C" fn flui_scene_abi_token() -> u64 { 1 }
         Err(LoadError::AbiMismatch { plugin: 1, .. })
     ));
 
-    let unfreeable = compile_fixture(
+    let undroppable = compile_fixture(
         directory.path(),
-        "unfreeable",
+        "undroppable",
         r#"
 #[unsafe(no_mangle)]
 pub extern "C" fn flui_scene_build(_width: f64, _height: f64) -> *mut std::ffi::c_void {
@@ -125,7 +183,32 @@ pub extern "C" fn flui_scene_abi_token() -> u64 { TOKEN }
 "#,
     );
     assert!(matches!(
-        ScenePlugin::load(&unfreeable),
-        Err(LoadError::MissingSymbol { symbol, .. }) if symbol == "flui_scene_free"
+        ScenePlugin::load(&undroppable),
+        Err(LoadError::MissingSymbol { symbol, .. }) if symbol == "flui_scene_drop"
+    ));
+
+    let undroppable_app = compile_fixture(
+        directory.path(),
+        "undroppable_app",
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_app_build(_width: f64, _height: f64) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_app_abi_token() -> u64 { TOKEN }
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_scene_build(_width: f64, _height: f64) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn flui_scene_drop(_ptr: *mut std::ffi::c_void) {}
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_scene_abi_token() -> u64 { TOKEN }
+"#,
+    );
+    assert!(matches!(
+        ScenePlugin::load(&undroppable_app),
+        Err(LoadError::MissingSymbol { symbol, .. }) if symbol == "flui_app_drop"
     ));
 }

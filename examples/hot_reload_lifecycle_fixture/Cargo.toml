@@ -15,6 +15,9 @@ name = "flui_hot_reload_lifecycle_fixture"
 flui-hot-reload = { workspace = true, features = ["app-plugin"] }
 flui-view = { workspace = true }
 
+[dev-dependencies]
+flui-foundation = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true
 

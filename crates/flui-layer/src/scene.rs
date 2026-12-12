@@ -30,9 +30,9 @@ use crate::tree::LayerTree;
 /// ([`Scene::new`]), so the raster side walks one form. Nothing is mutable
 /// from here: there is no `&mut` path back to the version. It is moved by
 /// value across the raster boundary (inside a
-/// [`SceneSnapshot`](crate::SceneSnapshot)) and through `flui-hot-reload`'s
-/// plugin ABI, whose compatibility token folds in this type's size and
-/// alignment.
+/// [`SceneSnapshot`](crate::SceneSnapshot)), and borrowed in place across
+/// `flui-hot-reload`'s plugin ABI, whose compatibility token folds in this
+/// type's size and alignment.
 ///
 /// ```rust
 /// use flui_layer::{Layer, LayerTree, OffsetLayer, Scene};
