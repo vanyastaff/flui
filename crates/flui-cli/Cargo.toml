@@ -171,11 +171,17 @@ rustix = { version = "1.1", default-features = false, features = [
 ] }
 
 # `SetHandleInformation`: the CLI's own stdio handles are made
-# non-inheritable at startup (see `proc::keep_own_stdio_private`), the one
-# `unsafe` call in the crate; std has no safe way to do it. `widestring` spells
-# the DACL of the pipe `flui run --agent` serves a page's app on.
+# non-inheritable at startup (see `proc::keep_own_stdio_private`), and
+# `CreateFileW` opens a session's staged credentials file with a DACL granting
+# the current user alone (`agent::write_private`). `widestring` spells the SDDL
+# of that file and of the pipe `flui run --agent` serves a page's app on.
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+] }
 widestring = { workspace = true }
 
 [dev-dependencies]

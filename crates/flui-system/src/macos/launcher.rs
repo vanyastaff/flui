@@ -12,7 +12,9 @@
 //! the file every link the open followed led to) must pass the floor
 //! (`runs_when_opened`), must not be a Unix executable, and must not be an
 //! application bundle, as Launch Services' `NSURLIsApplicationKey` says;
-//! only then is that final path handed on. A path is handed to Foundation
+//! the URL is resolved to a file reference URL while `verify_opened_at_path`
+//! confirms `final_path` still names the open descriptor's inode, and that
+//! reference URL is handed on before the descriptor closes. A path is handed to Foundation
 //! as the file system's bytes, so a name that is not UTF-8 names its file.
 //! Every request runs as a work item off the main thread
 //! (`apple::queue`, bounded by `off_owner`), since each touches the file system or asks Launch
@@ -131,6 +133,36 @@ pub(super) fn open_for_judging(path: &Path) -> Result<(std::fs::File, OpenedType
     }
 }
 
+/// Confirm that `final_path` on disk still names the inode `file` holds,
+/// without having been swapped, unlinked or replaced by a link since
+/// `held_before` was read from `file`.
+///
+/// Compiled where the crate links libc: on macOS, and for the model's test
+/// on Linux.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn verify_opened_at_path(
+    file: &std::fs::File,
+    held_before: &std::fs::Metadata,
+    final_path: &Path,
+) -> Result<(), LaunchError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let io_error = |error: &std::io::Error| path_error(crate::apple::io_code(error));
+    let at_path = std::fs::symlink_metadata(final_path).map_err(|error| io_error(&error))?;
+    let held_after = file.metadata().map_err(|error| io_error(&error))?;
+    let same_inode = at_path.dev() == held_before.dev() && at_path.ino() == held_before.ino();
+    let unchanged_links = held_after.dev() == held_before.dev()
+        && held_after.ino() == held_before.ino()
+        && held_after.nlink() == held_before.nlink()
+        && held_after.ctime() == held_before.ctime()
+        && held_after.ctime_nsec() == held_before.ctime_nsec();
+    if same_inode && unchanged_links {
+        Ok(())
+    } else {
+        Err(LaunchError::NotADocument)
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) use appkit::MacLauncher;
 
@@ -153,7 +185,9 @@ mod appkit {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSArray, NSFileManager, NSNumber, NSString, NSURL};
 
-    use super::{OpenedKind, OpenedType, judge, open_for_judging, path_error};
+    use super::{
+        OpenedKind, OpenedType, judge, open_for_judging, path_error, verify_opened_at_path,
+    };
     use crate::apple::ErrorCode;
     use crate::apple::{PATH_MAX, error_code, file_url};
     use crate::off_owner::OffOwner;
@@ -224,16 +258,26 @@ mod appkit {
             .is_some_and(|value| value.boolValue())
     }
 
-    /// Open the document at `path`: open it, judge what was opened, and
-    /// hand on its final path while the file is still open.
+    /// Open the document at `path`: open it, pin a file reference URL for the
+    /// descriptor's inode while verifying `final_path` still names that inode,
+    /// judge what was opened, and hand on the reference URL before closing the
+    /// descriptor.
     fn open_document(path: &Path) -> LaunchResult {
         let (file, opened) = open_for_judging(path)?;
+        let held_before = file
+            .metadata()
+            .map_err(|error| path_error(crate::apple::io_code(&error)))?;
         let final_path = final_path(&file)?;
         if !is_local_path(&final_path) {
             return Err(LaunchError::NotLocal);
         }
         let folder = opened == OpenedType::Folder;
-        let url = file_url(&final_path, folder).ok_or(LaunchError::NotFound)?;
+        let path_url = file_url(&final_path, folder).ok_or(LaunchError::NotFound)?;
+        let url = path_url.fileReferenceURL().unwrap_or(path_url);
+        verify_opened_at_path(&file, &held_before, &final_path)?;
+        if final_path(&file)? != final_path {
+            return Err(LaunchError::NotADocument);
+        }
         let kind = match opened {
             OpenedType::Regular { executable } => OpenedKind::Regular { executable },
             OpenedType::Folder => OpenedKind::Folder {
@@ -318,7 +362,7 @@ mod tests {
         use std::os::unix::fs::OpenOptionsExt as _;
         use std::time::Duration;
 
-        use super::{OpenedType, open_for_judging};
+        use super::{OpenedType, open_for_judging, verify_opened_at_path};
 
         let folder = std::env::temp_dir().join(format!("flui-pipe-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
@@ -380,6 +424,30 @@ mod tests {
             open_for_judging(&folder).map(|(_, opened)| opened),
             Ok(OpenedType::Folder)
         );
+
+        let (held, _) = open_for_judging(&document).expect("document opens");
+        let held_before = held.metadata().expect("held metadata");
+        assert_eq!(
+            verify_opened_at_path(&held, &held_before, &document),
+            Ok(())
+        );
+
+        // Replacing the path with a symlink to the moved document or with
+        // another file is caught before anything is handed to Launch Services.
+        let moved = folder.join("moved.txt");
+        std::fs::rename(&document, &moved).expect("document moved");
+        std::os::unix::fs::symlink(&moved, &document).expect("symlink planted");
+        assert_eq!(
+            verify_opened_at_path(&held, &held_before, &document),
+            Err(LaunchError::NotADocument)
+        );
+        std::fs::remove_file(&document).expect("symlink removed");
+        std::fs::write(&document, b"other").expect("replacement written");
+        assert_eq!(
+            verify_opened_at_path(&held, &held_before, &document),
+            Err(LaunchError::NotADocument)
+        );
+        drop(held);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

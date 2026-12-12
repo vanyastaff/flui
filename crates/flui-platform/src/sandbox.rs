@@ -465,27 +465,47 @@ impl Context<'_> {
         let (head, rest) = entry
             .split_once('/')
             .map_or((entry, None), |(head, rest)| (head, Some(rest)));
-        let under = |base: PathBuf| match rest {
-            Some(rest) if !rest.is_empty() => base.join(rest),
-            _ => base,
-        };
         match head {
             "host" if rest.is_none() => Some(PathBuf::from("/")),
             "host-os" if rest.is_none() => Some(PathBuf::from("/run/host")),
             "host-etc" if rest.is_none() => Some(PathBuf::from("/run/host/etc")),
             "home" if rest.is_none() => self.home.map(Path::to_path_buf),
-            "~" => self.home.map(|home| under(home.to_path_buf())),
+            "~" => self
+                .home
+                .and_then(|home| join_subpath(home.to_path_buf(), rest)),
             "" => Some(PathBuf::from(entry)),
-            "xdg-run" => self.runtime.map(|run| under(run.to_path_buf())),
+            "xdg-run" => self
+                .runtime
+                .and_then(|run| join_subpath(run.to_path_buf(), rest)),
             _ => {
                 let name = head.strip_prefix("xdg-")?;
                 if let Some((_, folder)) = HOME_FOLDERS.iter().find(|(key, _)| *key == name) {
-                    return self.home.map(|home| under(home.join(folder)));
+                    return self
+                        .home
+                        .and_then(|home| join_subpath(home.join(folder), rest));
                 }
-                (self.user_dir)(UserFolder::of_entry(name)?).map(under)
+                (self.user_dir)(UserFolder::of_entry(name)?).and_then(|dir| join_subpath(dir, rest))
             }
         }
     }
+}
+
+/// Join a manifest entry's subpath `rest` under `base`, refusing any subpath
+/// that resets the root (`~//`, `~//etc`), names `.` or `..`, or carries a
+/// non-normal path component.
+fn join_subpath(base: PathBuf, rest: Option<&str>) -> Option<PathBuf> {
+    let Some(rest) = rest else {
+        return Some(base);
+    };
+    // `Path::components` drops non-leading `.` (`"Projects/."` yields only `Normal("Projects")`).
+    if rest.split('/').any(|segment| segment == ".")
+        || !Path::new(rest)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(base.join(rest))
 }
 
 #[cfg(test)]
@@ -700,6 +720,56 @@ mod tests {
             ["home", "/media/a;b", r"/srv/c\d", "~/with space"]
         );
         assert_eq!(key_file_list(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_manifests_relative_entries_never_leave_their_base() {
+        let home = absolute("ann");
+        let runtime = absolute("run");
+        let documents = home.join("Dokumente");
+        let env = environment(vec![
+            ("HOME", home.clone().into_os_string()),
+            ("XDG_RUNTIME_DIR", runtime.clone().into_os_string()),
+        ]);
+        let user_dir =
+            |folder: UserFolder| (folder == UserFolder::Documents).then(|| documents.clone());
+        let text = "[Context]\nfilesystems=\
+                    ~;\
+                    ~/;\
+                    ~/Projects:rw;\
+                    xdg-documents/Notes:ro;\
+                    xdg-config/app:create;\
+                    xdg-run/pipewire-0;\
+                    ~//;\
+                    ~//etc;\
+                    ~/../escape;\
+                    ~/a/../b;\
+                    ~/.;\
+                    ~/./here;\
+                    ~/Projects/.;\
+                    xdg-documents//etc:ro;\
+                    xdg-documents/../escape;\
+                    xdg-config//etc;\
+                    xdg-run//etc;\n";
+        let Confinement::Flatpak(sandbox) = Confinement::detect(
+            &env,
+            &FlatpakInfo::Present(text.to_owned()),
+            &no_home,
+            &user_dir,
+        ) else {
+            panic!("a Flatpak");
+        };
+        assert_eq!(
+            sandbox.filesystems,
+            [
+                home.clone(),
+                home.clone(),
+                home.join("Projects"),
+                documents.join("Notes"),
+                home.join(".config").join("app"),
+                runtime.join("pipewire-0"),
+            ]
+        );
     }
 
     /// A manifest's entries are Linux paths: the table runs where they are

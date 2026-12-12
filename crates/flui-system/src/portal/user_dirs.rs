@@ -117,7 +117,7 @@ fn locate(dir: UserDir, environment: &Environment) -> UserDirResult {
         .filter(|config| config.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
     let named = match read_bounded(&config.join("user-dirs.dirs")) {
-        Ok(Some(text)) => named(&text, key, &home),
+        Ok(Some(bytes)) => named(&bytes, key, &home),
         Ok(None) => None,
         Err(failure) => return Err(failure.into()),
     };
@@ -147,14 +147,35 @@ fn key(dir: UserDir) -> Option<&'static str> {
     })
 }
 
-/// The text of `path`, `None` when it does not exist; at most
-/// [`MAX_FILE_LEN`] bytes, a larger file failing as malformed.
-fn read_bounded(path: &Path) -> Result<Option<String>, SystemFailure> {
-    let file = match std::fs::File::open(path) {
+/// The bytes of the regular file at `path`, `None` when it does not exist; at
+/// most [`MAX_FILE_LEN`] bytes, a non-regular node or a larger file failing as
+/// malformed without blocking on a FIFO or device.
+fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, SystemFailure> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let examined = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(SystemFailure::Os(error.raw_os_error().unwrap_or(libc::EIO))),
+    };
+    if !examined.is_file() || examined.len() > MAX_FILE_LEN {
+        return Err(SystemFailure::MalformedAnswer);
+    }
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+    {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(SystemFailure::Os(error.raw_os_error().unwrap_or(libc::EIO))),
     };
+    let held = file
+        .metadata()
+        .map_err(|error| SystemFailure::Os(error.raw_os_error().unwrap_or(libc::EIO)))?;
+    if !held.is_file() || held.len() > MAX_FILE_LEN {
+        return Err(SystemFailure::MalformedAnswer);
+    }
     let mut bytes = Vec::new();
     file.take(MAX_FILE_LEN + 1)
         .read_to_end(&mut bytes)
@@ -162,44 +183,72 @@ fn read_bounded(path: &Path) -> Result<Option<String>, SystemFailure> {
     if u64::try_from(bytes.len()).is_ok_and(|len| len > MAX_FILE_LEN) {
         return Err(SystemFailure::MalformedAnswer);
     }
-    // A folder is a path, and the file's paths are UTF-8 as its writer
-    // writes them; one that is not names no folder.
-    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    Ok(Some(bytes))
 }
 
-/// The folder `text` names under `key`: the last line `KEY="value"`, its
-/// value `$HOME`, `$HOME/…` or an absolute path, with `\` escaping the next
-/// character, as `xdg-user-dirs` writes and GLib reads it. A value of any
-/// other form names nothing.
-fn named(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
-    text.lines().rev().find_map(|line| {
-        let line = line.trim_start();
-        let rest = line.strip_prefix(key)?.trim_start();
-        let rest = rest.strip_prefix('=')?.trim_start();
-        let quoted = rest.strip_prefix('"')?;
+/// The folder `bytes` names under `key`: the last line `KEY="value"`, its
+/// value UTF-8 and naming `$HOME`, `$HOME/…` or a plain absolute path, with
+/// `\` escaping the next character, as `xdg-user-dirs` writes and GLib reads
+/// it. A value that is not UTF-8, climbs, resets the root or takes any other
+/// form names nothing.
+fn named(bytes: &[u8], key: &str, home: &Path) -> Option<PathBuf> {
+    bytes.split(|&byte| byte == b'\n').rev().find_map(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line).trim_ascii_start();
+        let rest = line.strip_prefix(key.as_bytes())?.trim_ascii_start();
+        let rest = rest.strip_prefix(b"=")?.trim_ascii_start();
+        let raw = rest.strip_prefix(b"\"")?;
+        let mut escaped = false;
+        let mut end = None;
+        for (index, &byte) in raw.iter().enumerate() {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                end = Some(index);
+                break;
+            }
+        }
+        let quoted = std::str::from_utf8(&raw[..end?]).ok()?;
         let mut value = String::new();
         let mut characters = quoted.chars();
-        loop {
-            match characters.next()? {
-                '"' => break,
-                '\\' => value.push(characters.next()?),
-                character => value.push(character),
+        for character in characters.by_ref() {
+            if character == '\\' {
+                value.push(characters.next()?);
+            } else {
+                value.push(character);
             }
         }
         folder(&value, home)
     })
 }
 
-/// The folder a value names: relative to `home` after `$HOME`, or absolute.
+/// The folder a value names: relative to `home` after `$HOME`, or a plain
+/// absolute path.
 fn folder(value: &str, home: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
     if let Some(relative) = value.strip_prefix("$HOME") {
         return match relative.strip_prefix('/') {
-            Some(relative) => Some(home.join(relative)),
+            Some(relative) => {
+                if relative.split('/').any(|segment| segment == ".")
+                    || !Path::new(relative)
+                        .components()
+                        .all(|component| matches!(component, Component::Normal(_)))
+                {
+                    return None;
+                }
+                Some(home.join(relative))
+            }
             None if relative.is_empty() => Some(home.to_path_buf()),
             None => None,
         };
     }
-    value.starts_with('/').then(|| PathBuf::from(value))
+    if !value.starts_with('/') || value.split('/').any(|segment| segment == ".") {
+        return None;
+    }
+    let path = PathBuf::from(value);
+    flui_platform::sandbox::is_plain(&path).then_some(path)
 }
 
 #[cfg(test)]
@@ -212,24 +261,86 @@ mod tests {
     #[test]
     fn a_line_names_its_folder_under_home_or_absolute() {
         let home = Path::new("/home/ann");
-        let text = "# written by xdg-user-dirs-update\n\
+        let mut text = b"# written by xdg-user-dirs-update \xff\n\
                     XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n\
                     XDG_MUSIC_DIR=\"/mnt/music\"\n\
                     XDG_VIDEOS_DIR=\"$HOME/My \\\"Videos\\\"\"\n\
                     XDG_DOWNLOAD_DIR=\"$HOME/Incoming\"\n\
                     XDG_TEMPLATES_DIR=\"relative\"\n\
-                    XDG_PICTURES_DIR=\"$HOMEPICS\"\n";
-        let cases: [(&str, Option<&str>); 5] = [
+                    XDG_PICTURES_DIR=\"$HOMEPICS\"\n\
+                    XDG_DOCUMENTS_DIR=\"$HOME//etc\"\n\
+                    XDG_PUBLICSHARE_DIR=\"$HOME/../etc\"\n\
+                    XDG_DESKTOP_DIR=\"/mnt/../etc\"\n"
+            .to_vec();
+        text.extend_from_slice(b"XDG_INVALID_UTF8=\"$HOME/M\xffsic\"\n");
+        let cases: [(&str, Option<&str>); 9] = [
             // The last line of a key wins.
             ("XDG_DOWNLOAD_DIR", Some("/home/ann/Incoming")),
             ("XDG_MUSIC_DIR", Some("/mnt/music")),
             ("XDG_VIDEOS_DIR", Some("/home/ann/My \"Videos\"")),
             ("XDG_TEMPLATES_DIR", None),
             ("XDG_PICTURES_DIR", None),
+            ("XDG_DOCUMENTS_DIR", None),
+            ("XDG_PUBLICSHARE_DIR", None),
+            ("XDG_DESKTOP_DIR", None),
+            ("XDG_INVALID_UTF8", None),
         ];
         for (key, folder) in cases {
-            assert_eq!(named(text, key, home), folder.map(PathBuf::from), "{key}");
+            assert_eq!(named(&text, key, home), folder.map(PathBuf::from), "{key}");
         }
+    }
+
+    #[test]
+    fn a_fifo_user_dirs_file_is_refused_without_opening() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::time::Duration;
+
+        use flui_platform::SystemFailure;
+
+        use crate::user_dirs::UserDirError;
+
+        let directory =
+            std::env::temp_dir().join(format!("flui-user-dirs-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("a scratch folder");
+        let fifo = directory.join("user-dirs.dirs");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "the pipe was made");
+
+        let (let_through, writer_opened) = std::sync::mpsc::channel();
+        let written = fifo.clone();
+        let writer = std::thread::spawn(move || {
+            let opened = std::fs::OpenOptions::new().write(true).open(&written);
+            let _ = let_through.send(());
+            drop(opened);
+        });
+        std::thread::sleep(Duration::from_millis(150));
+
+        let environment = Environment {
+            home: Some(PathBuf::from("/home/ann")),
+            config_home: Some(directory.clone()),
+        };
+        assert_eq!(
+            locate(UserDir::Music, &environment),
+            Err(UserDirError::Failed(SystemFailure::MalformedAnswer))
+        );
+        assert_eq!(
+            writer_opened.recv_timeout(Duration::from_millis(200)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "reading user-dirs.dirs must not open a FIFO"
+        );
+
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .expect("unblock writer");
+        writer.join().expect("writer exits");
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

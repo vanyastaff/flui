@@ -27,20 +27,50 @@ pub(crate) fn polled(stream: Stream) -> io::Result<PolledStream<Stream>> {
 /// directory, or a pipe whose DACL grants the current user alone.
 #[cfg(unix)]
 pub(crate) fn bind(endpoint: &str) -> io::Result<Listener> {
-    ListenerOptions::new()
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    use std::path::Path;
+
+    let path = Path::new(endpoint);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let owner = rustix::process::geteuid().as_raw();
+    let refused = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the socket's directory must be a real 0700 directory owned by the current user",
+        )
+    };
+    let before = std::fs::symlink_metadata(parent)?;
+    if !before.is_dir() || before.uid() != owner || before.mode() & 0o077 != 0 {
+        return Err(refused());
+    }
+    let listener = ListenerOptions::new()
         .name(name(endpoint)?)
         .nonblocking(ListenerNonblockingMode::Both)
-        .create_sync()
+        .create_sync()?;
+    let after = std::fs::symlink_metadata(parent)?;
+    let socket = std::fs::symlink_metadata(path)?;
+    if !after.is_dir()
+        || after.dev() != before.dev()
+        || after.ino() != before.ino()
+        || after.uid() != owner
+        || after.mode() & 0o077 != 0
+        || !socket.file_type().is_socket()
+        || socket.uid() != owner
+    {
+        drop(listener);
+        return Err(refused());
+    }
+    Ok(listener)
 }
 
 #[cfg(windows)]
 pub(crate) fn bind(endpoint: &str) -> io::Result<Listener> {
     use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
-    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
 
-    let sddl = widestring::U16CString::from_str(format!("D:P(A;;GA;;;{})", current_user_sid()?))
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let descriptor = SecurityDescriptor::deserialize(&sddl)?;
+    let descriptor = current_user_security_descriptor()?;
     ListenerOptions::new()
         .name(name(endpoint)?)
         .nonblocking(ListenerNonblockingMode::Both)
@@ -48,17 +78,37 @@ pub(crate) fn bind(endpoint: &str) -> io::Result<Listener> {
         .create_sync()
 }
 
+/// A Windows security descriptor with a protected DACL granting the current user all access and
+/// nobody else any.
+#[cfg(windows)]
+pub(super) fn current_user_security_descriptor()
+-> io::Result<interprocess::os::windows::security_descriptor::SecurityDescriptor> {
+    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+
+    let sddl = widestring::U16CString::from_str(format!("D:P(A;;GA;;;{})", current_user_sid()?))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    SecurityDescriptor::deserialize(&sddl)
+}
+
 /// The current user's SID, as `whoami` gives it: the user is named by SID rather than as the
 /// pipe's owner, which is the Administrators group for an elevated process.
 #[cfg(windows)]
-fn current_user_sid() -> io::Result<String> {
+pub(super) fn current_user_sid() -> io::Result<String> {
+    use std::sync::OnceLock;
+
+    static SID: OnceLock<String> = OnceLock::new();
+    if let Some(sid) = SID.get() {
+        return Ok(sid.clone());
+    }
     let output = crate::proc::output_with_timeout(
         std::process::Command::new("whoami").arg("/user"),
         Duration::from_secs(10),
     )?;
-    sid_in_whoami(&String::from_utf8_lossy(&output.stdout))
+    let sid = sid_in_whoami(&String::from_utf8_lossy(&output.stdout))
         .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("`whoami /user` named no SID"))
+        .ok_or_else(|| io::Error::other("`whoami /user` named no SID"))?;
+    let _ = SID.set(sid.clone());
+    Ok(sid)
 }
 
 /// The SID in `whoami /user`'s table, whose last row is `machine\user  S-1-5-21-…`. The headings
@@ -164,5 +214,30 @@ mod tests {
             read.extend_from_slice(&chunk[..count]);
         }
         assert_eq!(read, reply, "the client reads the reply whole and in order");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bind_refuses_a_shared_or_symlinked_directory_without_creating_the_socket() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let shared = tempfile::tempdir().expect("shared dir");
+        std::fs::set_permissions(shared.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("mode set");
+        let shared_sock = shared.path().join("run.sock");
+        let err = bind(shared_sock.to_str().expect("utf-8")).expect_err("0755 refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!shared_sock.exists());
+
+        let private = tempfile::tempdir().expect("private dir");
+        std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("mode set");
+        let outer = tempfile::tempdir().expect("outer dir");
+        let link = outer.path().join("linked");
+        std::os::unix::fs::symlink(private.path(), &link).expect("symlink");
+        let linked_sock = link.join("run.sock");
+        let err = bind(linked_sock.to_str().expect("utf-8")).expect_err("symlink refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!private.path().join("run.sock").exists());
     }
 }
