@@ -1504,3 +1504,70 @@ pub(crate) fn nonfinite_context_transform_refuses_before_hit_and_preserves_sibli
         true,
     );
 }
+
+/// The hit revision names what a hit test reads (issue #3589): a frame that
+/// changes nothing and a hit test itself leave it, and a repaint, the scene it
+/// applies, a layout, a new root and a removed node each move it, so a resting
+/// mouse is hit-tested again only after one of them.
+///
+/// Red-check: leave the slab's writes uncounted, and the removed node
+/// keeps the revision; leave the root change uncounted, and the cleared
+/// root keeps it; leave the paint pass or the applied scene uncounted, and
+/// the repaint before its scene is applied, or the scene, keeps it.
+pub(crate) fn the_hit_revision_moves_only_with_what_a_hit_test_reads() {
+    use flui_foundation::geometry::Size;
+    use flui_layer::TrackTime;
+    use flui_objects::RenderRepaintBoundary;
+    use flui_rendering::constraints::BoxConstraints;
+    use flui_rendering::testing::{box_node, tree};
+
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let (root, registry) = tree::mount(
+        &mut owner,
+        box_node(RenderRepaintBoundary::new()).child(
+            box_node(RenderPadding::all(5.0))
+                .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("leaf")),
+        ),
+    );
+    owner.set_root_id(Some(root));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
+    let mut scene = SceneHost::new();
+    scene.run_frame(&mut owner).expect("frame");
+    let revision = |owner: &PipelineOwner| owner.hit_revision(TrackTime::REST);
+    let settled = revision(&owner).expect("no track moves in this tree");
+
+    let _ = scene.run_frame(&mut owner).expect("an idle frame");
+    assert_eq!(
+        revision(&owner),
+        Some(settled),
+        "a frame that changes nothing"
+    );
+    let leaf = registry.get("leaf").expect("labelled");
+    assert_eq!(hits(&owner, 10.0, 10.0).first(), Some(&leaf));
+    assert_eq!(revision(&owner), Some(settled), "a hit test only reads");
+
+    // A repaint moves it once its pass commits, before its scene is applied, and again as the
+    // scene is applied: a hit test reads the paint orders, then the records placed with it.
+    owner.mark_needs_paint(leaf);
+    let (painted, _) = scene.drive(&mut owner, |owner, writer| {
+        owner.run_frame(writer).expect("a repaint");
+        revision(owner).expect("settled")
+    });
+    assert_ne!(painted, settled, "a committed paint pass");
+    let repainted = revision(&owner).expect("settled");
+    assert_ne!(repainted, painted, "the scene a repaint applied");
+
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(150.0, 150.0))));
+    let _ = scene
+        .run_frame(&mut owner)
+        .expect("a frame laying out anew");
+    let laid_out = revision(&owner).expect("settled");
+    assert_ne!(laid_out, repainted, "a layout under new constraints");
+
+    owner.remove_render_object(leaf);
+    let removed = revision(&owner).expect("settled");
+    assert_ne!(removed, laid_out, "a removed node, before any frame");
+
+    owner.set_root_id(None);
+    assert_ne!(revision(&owner), Some(removed), "a cleared root");
+}

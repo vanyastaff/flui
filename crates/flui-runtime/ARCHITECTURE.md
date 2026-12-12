@@ -659,6 +659,11 @@ root's coordinates. A device a window leave swept is not probed until its next
 motion, and a surface that is rebound or released has no devices left to
 probe: the end of its input exits what they hovered and forgets them
 (`rebinding_or_releasing_a_surface_ends_what_it_had_open`).
+The refresh is told the presentation's hit revision at the time its hit tests read tracks
+(`PipelineOwner::hit_revision`), so after a frame that changed nothing a resting pointer is not
+probed. A surface's binding is not part of that revision, since a rebind or a release already
+ended its devices' hover. A refresh whose hit test failed, panicked in a render object or found
+the tree unreadable is forgotten, and the next frame probes again.
 
 The public `flui-testing` rows
 `a_secondary_contact_move_is_delivered_by_the_next_frame`,

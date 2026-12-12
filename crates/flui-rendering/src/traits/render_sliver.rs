@@ -284,6 +284,9 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     /// Dispatches children first, then [`Self::hit_test_self`]. The pipeline owns
     /// the geometry/cross-axis gate and appends the sliver's hit entry
     /// when this method returns `true`.
+    ///
+    /// As with [`RenderBox::hit_test`](crate::traits::RenderBox::hit_test), it reads
+    /// state kept outside the tree only if a change to it marks layout or paint.
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Self::Arity, Self::ParentData>) -> bool {
         self.hit_test_children(ctx) || self.hit_test_self(ctx.main_axis(), ctx.cross_axis())
     }

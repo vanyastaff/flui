@@ -263,8 +263,15 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   failure resumes. Replaced and departed captures retire outside the tracker
   borrow (ADR-0281). Annotations are kept per surface, since two
   surfaces' trees may reuse a render id. The refresh after a frame
-  (`update_all_devices`) probes every surface's sources inside the window,
-  each through the hit test of its own surface. A source that leaves (its own
+  (`refresh_devices`) probes every surface's sources inside the window,
+  each through the hit test of its own surface. It is told the
+  [`HitRevision`](../src/pointer/hit_revision.rs) of what those hit tests
+  read; under the revision of the last refresh that probed, with no motion,
+  annotation change or failed hit test since and no publication owed for a
+  cursor a device owns, it probes nobody, so an idle frame costs no hit
+  test. A refresh whose hit tests answered only in part is forgotten
+  (`forget_refresh`), and the next
+  one probes again. A source that leaves (its own
   `Leave`, its device removed) exits what it hovered and is forgotten; a
   window leave keeps sources for their return. Either way the regions no
   source still hovers are released after the exits run.

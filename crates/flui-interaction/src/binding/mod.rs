@@ -815,7 +815,7 @@ impl GestureBinding {
     /// and the cursor holds; moves only record where each source went, and
     /// the first refresh after the latch ends hit-tests there. A frame driver
     /// skips its ambient hover refresh
-    /// ([`MouseTracker::update_all_devices`]) while this holds.
+    /// ([`MouseTracker::refresh_devices`]) while this holds.
     #[must_use]
     pub fn is_hover_frozen(&self) -> bool {
         self.arena

@@ -276,6 +276,10 @@ fn hit_test_matrix() {
             crate::hit_test_pipeline::a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it,
         ),
         (
+            "hit_test_pipeline::the_hit_revision_moves_only_with_what_a_hit_test_reads",
+            crate::hit_test_pipeline::the_hit_revision_moves_only_with_what_a_hit_test_reads,
+        ),
+        (
             "hit_test_pipeline::transform_child_hits_through_inverse_matrix",
             crate::hit_test_pipeline::transform_child_hits_through_inverse_matrix,
         ),

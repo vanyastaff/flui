@@ -280,6 +280,9 @@ impl PipelineOwner {
                     let tree = &self.render_tree;
                     self.last_child_paint_orders
                         .retain(|render_id, _| tree.get(*render_id).is_some());
+                    // The orders the hit-test walk skips unpainted children by, and whatever
+                    // a render object's paint left for its hit test, changed.
+                    self.hit_records_revision += 1;
                     walked = true;
                 }
                 Err(e) => {

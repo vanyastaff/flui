@@ -3,6 +3,7 @@
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset};
+use flui_interaction::pointer::HitRevision;
 
 use crate::{
     constraints::{SliverConstraints, SliverGeometry},
@@ -17,6 +18,32 @@ use super::{
 };
 
 impl PipelineOwner {
+    /// The [`HitRevision`] of what [`hit_test`](Self::hit_test) and
+    /// [`hit_test_from`](Self::hit_test_from) read, for a query about the time `at`:
+    /// while it holds, a walk from the same position for the same kind of pointer answers
+    /// the same, so a resting pointer need not be hit-tested again.
+    ///
+    /// It counts every write to the render tree (each edit, each layout, each track a node
+    /// was told came to rest), each change of the root slot, each paint pass's committed
+    /// child paint orders and each applied scene's follower tables. `None` while a track of
+    /// the scene last applied still moves at `at`: the walk reads it at that time, so its
+    /// answer changes with time alone (ADR-0439 §4).
+    ///
+    /// A render object whose hit test reads state the tree does not hold marks itself when
+    /// that state changes, as it must for paint: the layout or paint that follows counts.
+    #[must_use]
+    pub fn hit_revision(&self, at: flui_layer::TrackTime) -> Option<HitRevision> {
+        if self.tracks_settle_at.is_some_and(|settles| at < settles) {
+            return None;
+        }
+        let tree = self.render_tree.revision();
+        // Two counts that only grow: their sum grows whenever either does and holds only
+        // while both do. It wraps rather than overflows, which no count of writes reaches.
+        Some(HitRevision::new(
+            tree.wrapping_add(self.hit_records_revision),
+        ))
+    }
+
     /// Hit-tests the render tree at `position` (root-local
     /// coordinates), appending leaf-first entries to `result`.
     ///

@@ -1,5 +1,5 @@
 //! An embedded surface shows a subtree of its presentation's render tree:
-//! its pointer input, and the hover refresh after each frame, hit-test that
+//! its pointer input, and the hover refresh after a frame when it probes, hit-test that
 //! subtree from its root, in the root's local coordinates (ADR-0207 §5).
 
 use std::cell::{Cell, RefCell};
@@ -227,7 +227,8 @@ pub(crate) fn a_press_on_an_embedded_surface_hits_the_subtree_it_shows() {
 }
 
 /// A still mouse over a region on an embedded surface exits it once a frame
-/// moves the region from under it, with no motion in between.
+/// moves the region from under it, with no motion in between, after a frame
+/// that moved nothing.
 pub(crate) fn a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_away() {
     let (ui_runtime, id, shift, log) = scene_runtime();
     let (_, subtree_root) = listener_roots(&ui_runtime, id);
@@ -258,6 +259,10 @@ pub(crate) fn a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_
         ["enter"],
         "the mouse hovers the region"
     );
+    // A frame that moves nothing leaves the hover, and records the revision the next frame's
+    // shift moves past (issue #3589).
+    ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
+    assert_eq!(*log.hover.borrow(), ["enter"], "an idle frame keeps it");
 
     let (tx, rx) = mpsc::channel::<Result<(), SignalError>>();
     ui_runtime

@@ -1287,6 +1287,27 @@ builds (a one-sided child edge, a stale child id, flags cleared behind the queue
 re-derived which nodes to mark, and the batch child sync and the single-parent sync marked
 differently by hand.
 
+### A hit test is asked again only when what it reads has moved
+
+**Rule:** a pointer that has not moved is hit-tested again after a frame only when the tree it
+reads could answer differently.
+
+**Choice:** `PipelineOwner::hit_revision(at)` names what a hit test reads, as one
+`flui_interaction::pointer::HitRevision`: the render tree's own count, which every exclusive
+borrow of its slab moves, plus the owner's count, which a root change, a committed paint pass
+and an applied scene (the transforms a follower and a track read) move. It is `None` while a
+track still moves at `at`, so a revision is never reused for an answer that time alone changes;
+a presentation that cannot read its tree refreshes with none.
+`MouseTracker::refresh_devices` skips its probes under the revision of the last refresh that
+probed. A render object whose hit test reads state kept outside the tree marks layout or paint
+when that state changes (`RenderBox::hit_test`).
+`the_hit_revision_moves_only_with_what_a_hit_test_reads` pins each count;
+`a_refresh_holds_while_its_revision_does` pins the skip.
+
+**Alternatives:** probing every device after every frame, the form this replaces, which made an
+idle frame walk the tree once per resting pointer; and a count kept by each render object,
+which every reader of the path would have had to sum and every new kind of hit state to join.
+
 ### Render-tree storage uses a `NodeSlab` with generational `RenderId` keys
 
 **Rule:** state only the owner thread touches is not shared through `Arc<Mutex<_>>` trees (`AGENTS.md`, "Current forms"); a tree is an arena addressed by generational ids ([ADR-0252](../../docs/adr/ADR-0252-layout-walk-leases-nodes-on-demand.md); ID offset and generation rules in [`docs/architecture.md`](../../docs/architecture.md)).

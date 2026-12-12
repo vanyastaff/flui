@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use flui_interaction::events::PointerKind;
+use flui_interaction::pointer::HitRevision;
 use flui_layer::{ScenePublication, TrackCadence, TrackTime};
 use flui_rendering::pipeline::HitQuery;
 
@@ -39,13 +40,33 @@ impl PresentationState {
         kind: PointerKind,
         event_time: Option<flui_platform::EventTime>,
     ) -> HitQuery {
+        HitQuery::at(kind, self.hit_time(event_time))
+    }
+
+    /// The time a hit test of an event that happened at `event_time`, or now, reads tracks
+    /// at: the time of [`Self::pointer_hit_query`].
+    pub(crate) fn hit_time(&self, event_time: Option<flui_platform::EventTime>) -> TrackTime {
         let Some(cadence) = self.track_cadence.get() else {
-            return HitQuery::from(kind);
+            return TrackTime::REST;
         };
         let at = event_time.map_or_else(
             || TrackTime::now(self.clock().source()),
             |time| TrackTime::from_nanos(time.as_nanos()),
         );
-        HitQuery::at(kind, cadence.tick_at_or_before(at))
+        cadence.tick_at_or_before(at)
+    }
+
+    /// The [`HitRevision`] of what [`Self::hit_test_surface`] reads for a query about the time
+    /// `at`, on every surface: the tree's
+    /// ([`PipelineOwner::hit_revision`](flui_rendering::pipeline::PipelineOwner::hit_revision)).
+    /// `None` when the tree cannot be read now, as its hit tests would find it, or while a
+    /// track moves at `at`.
+    ///
+    /// A surface's binding is not counted: rebinding or releasing a surface ends the hover of
+    /// its devices ([`Self::end_surface_input`]), and only their next motion probes again.
+    pub(crate) fn hit_revision(&self, at: TrackTime) -> Option<HitRevision> {
+        self.renderer()
+            .root_pipeline_owner()
+            .try_with_layout(|owner| owner.hit_revision(at))?
     }
 }

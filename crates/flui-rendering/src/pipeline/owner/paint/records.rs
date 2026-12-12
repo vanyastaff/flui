@@ -260,6 +260,9 @@ impl PipelineOwner {
         // algorithm for pixels and hit-tests.
         self.last_follower_transforms.clear();
         self.last_hidden_follower_ids.clear();
+        self.hit_records_revision += 1;
+        // The tracks a hit test reads at the time it asks about (ADR-0439 §4).
+        self.tracks_settle_at = version.tracks_settle_at();
         let frame_followers = self.scene_frame.iter().flat_map(|frame| {
             frame
                 .followers

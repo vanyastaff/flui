@@ -103,6 +103,9 @@ impl PipelineOwner {
     /// Points the root slot at `id`. A root that leaves the slot leaves no mark on the
     /// semantics nodes it built, so the next semantics pass is told to assemble afresh.
     pub(super) fn replace_root_id(&mut self, id: Option<RenderId>) {
+        if id != self.root_id {
+            self.hit_records_revision += 1;
+        }
         if self.root_id.is_some() && id != self.root_id {
             self.semantics_root_vacated = true;
         }

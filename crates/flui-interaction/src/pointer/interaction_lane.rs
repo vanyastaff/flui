@@ -1911,7 +1911,7 @@ impl InteractionDispatchHandle {
     /// appears in a fresh hit test. Removing only this lane's own map entry
     /// leaves that cached clone's callbacks intact, so a stationary
     /// device's next postframe recheck
-    /// ([`MouseTracker::update_all_devices`](super::MouseTracker::update_all_devices))
+    /// ([`MouseTracker::refresh_devices`](super::MouseTracker::refresh_devices))
     /// would still invoke the unmounted region's `on_exit` — the spurious
     /// exit a detached region must never produce. Overwriting the shared
     /// cell's contents here is the invalidation: every remaining holder of the `Rc`,
