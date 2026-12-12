@@ -771,6 +771,38 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().was_placed_by(parent, parent_generation))
     }
 
+    /// Whether this node's render object is hit only inside its own laid-out
+    /// size (`RenderObject::hit_test_stays_in_size`), which the hit-test walk
+    /// holds it to (ADR-0440).
+    #[inline]
+    pub(crate) fn hit_test_stays_in_size(&self) -> bool {
+        with_entry!(self, entry => entry.render_object().hit_test_stays_in_size())
+    }
+
+    /// Records whether every child of this node was laid out by the layout
+    /// being committed and is hit only inside its own size
+    /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`).
+    #[inline]
+    pub(crate) fn set_children_stay_in_size(&self, stay: bool) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => if stay {
+            entry.state().flags().set(RenderFlags::CHILDREN_STAY_IN_SIZE);
+        } else {
+            entry.state().flags().remove(RenderFlags::CHILDREN_STAY_IN_SIZE);
+        });
+    }
+
+    /// Whether this node's last committed layout laid out every child and
+    /// each is hit only inside its own size. It describes that layout, so a
+    /// reader checks [`Self::needs_layout`] too.
+    #[inline]
+    pub(crate) fn children_stay_in_size(&self) -> bool {
+        with_entry!(self, entry => entry
+            .state()
+            .flags()
+            .contains(crate::storage::flags::RenderFlags::CHILDREN_STAY_IN_SIZE))
+    }
+
     /// Returns the size for Box protocol nodes (None for Sliver nodes).
     pub fn size(&self) -> Option<flui_foundation::geometry::Size> {
         match self {

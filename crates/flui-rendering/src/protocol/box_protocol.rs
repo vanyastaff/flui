@@ -1541,6 +1541,8 @@ pub struct RawBoxHitTestContext<'ctx, A: Arity, P: ParentData> {
     /// Live recursion into the pipeline's hit-test walk. `None` in
     /// leaf test fixtures — child tests then report a miss.
     child_callback: Option<HitTestChildCallback<'ctx>>,
+    /// The laid-out rects of the children, when the walk lends them (ADR-0440).
+    child_rects: super::ChildRects<'ctx>,
     /// Inline for the one or two levels a hit visit pushes, so a
     /// transformed child costs no allocation.
     transform_stack: smallvec::SmallVec<[Matrix4; 2]>,
@@ -1572,6 +1574,7 @@ impl<'ctx, A: Arity, P: ParentData> RawBoxHitTestContext<'ctx, A, P> {
             position,
             result: BoxHitTestResult::new(),
             child_callback: None,
+            child_rects: super::ChildRects::NONE,
             transform_stack: smallvec::SmallVec::new(),
             composed_transform: Matrix4::IDENTITY,
             _phantom: std::marker::PhantomData,
@@ -1586,10 +1589,24 @@ impl<'ctx, A: Arity, P: ParentData> RawBoxHitTestContext<'ctx, A, P> {
             position,
             result: BoxHitTestResult::new(),
             child_callback: Some(callback),
+            child_rects: super::ChildRects::NONE,
             transform_stack: smallvec::SmallVec::new(),
             composed_transform: Matrix4::IDENTITY,
             _phantom: std::marker::PhantomData,
         }
+    }
+
+    /// Gives the context the laid-out rects of the children the walk lends
+    /// (ADR-0440).
+    #[must_use]
+    pub(crate) fn with_child_rects(mut self, child_rects: super::ChildRects<'ctx>) -> Self {
+        self.child_rects = child_rects;
+        self
+    }
+
+    /// The laid-out rects of the children the walk lent.
+    pub(crate) fn child_rects(&self) -> super::ChildRects<'ctx> {
+        self.child_rects
     }
 
     /// Returns the current accumulated transform.

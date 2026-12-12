@@ -2,7 +2,7 @@
 
 use flui_foundation::TextDirection;
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Axis, Offset, Size};
 
 use crate::VerticalDirection;
 
@@ -837,6 +837,10 @@ impl RenderBox for RenderFlex {
     type Arity = Variable;
     type ParentData = FlexParentData;
 
+    /// `hit_test` misses outside the size before anything else, and the type
+    /// has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, FlexParentData>,
@@ -1154,13 +1158,20 @@ impl RenderBox for RenderFlex {
             return false;
         }
 
-        // Test children in reverse order (top-most first)
-        for i in (0..self.child_count).rev() {
-            if ctx.hit_test_child_at_layout_offset(i) {
-                return true;
-            }
+        // Spacing that is not negative (and not NaN) leaves each child after
+        // the one before it along the main axis, the order the search reads
+        // (ADR-0440); the space alignment adds between them is never negative,
+        // since `compute_child_offsets` clamps the free space. Negative spacing
+        // pulls children over each other, and they are tested from the last.
+        if self.spacing >= 0.0 {
+            let axis = match self.direction {
+                FlexDirection::Horizontal => Axis::Horizontal,
+                FlexDirection::Vertical => Axis::Vertical,
+            };
+            return ctx.hit_test_children_in_sequence(axis);
         }
-
-        false
+        (0..self.child_count)
+            .rev()
+            .any(|index| ctx.hit_test_child_at_layout_offset(index))
     }
 }

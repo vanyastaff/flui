@@ -161,18 +161,30 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     /// The generation advances here, beside the stamps: advancing it at layout entry lets an
     /// early return in between (a protocol error, a poisoned descendant) move the parent forward
     /// while stamping nobody, which unplaces every child and stops the whole subtree painting.
+    ///
+    /// The same loop records whether every child was laid out and is hit only inside its own
+    /// size (`RenderFlags::CHILDREN_STAY_IN_SIZE`), so the hit-test walk lends the parent its
+    /// children's rects without reading each child at hit time (ADR-0440).
     fn commit_placement(&self, frame: &LayoutFrame<'_, '_>) {
         let generation = frame.node().advance_layout_generation();
+        let mut children_stay_in_size = true;
         for state in self.states.iter() {
             let Ok(entered) = self.arena.lease.enter(state.child()) else {
+                children_stay_in_size = false;
                 continue;
             };
             let node = entered.node();
             node.set_offset(state.offset());
             if state.laid_out_this_pass() {
                 node.set_placed_by(frame.id(), generation);
+                children_stay_in_size &= node.hit_test_stays_in_size();
+            } else {
+                children_stay_in_size = false;
             }
         }
+        frame
+            .node()
+            .set_children_stay_in_size(children_stay_in_size);
     }
 }
 

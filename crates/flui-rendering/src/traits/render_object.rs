@@ -323,6 +323,36 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         ) -> bool,
     ) -> HitTestOutcome;
 
+    /// [`hit_test_raw`](Self::hit_test_raw), with the laid-out rects of this
+    /// node's children that the walk lends.
+    ///
+    /// A seam between the walk and the box protocol's typed hit test, not a
+    /// method to implement or call: `RenderBox` types reach the rects through
+    /// `BoxHitTestContext::hit_test_children_in_sequence`.
+    ///
+    /// The box walk calls this method. `child_rects` answers a child's rect
+    /// only while each child of this node is hit inside it (ADR-0440); the box
+    /// protocol hands it to its typed context, whose
+    /// `hit_test_children_in_sequence` searches it. The default ignores it and
+    /// calls [`hit_test_raw`](Self::hit_test_raw), so an object that implements
+    /// the raw method alone keeps its behaviour.
+    #[doc(hidden)]
+    fn hit_test_raw_with_child_rects(
+        &self,
+        position: P::Position,
+        child_count: usize,
+        size: flui_foundation::geometry::Size,
+        child_rects: crate::protocol::ChildRects<'_>,
+        hit_child: &mut dyn FnMut(
+            usize,
+            Option<P::Position>,
+            Option<flui_foundation::geometry::Matrix4>,
+        ) -> bool,
+    ) -> HitTestOutcome {
+        let _ = child_rects;
+        self.hit_test_raw(position, child_count, size, hit_child)
+    }
+
     // ========================================================================
     // Intrinsic / Dry Queries
     // ========================================================================
@@ -649,6 +679,25 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ) -> Option<flui_foundation::geometry::Rect> {
         let _ = (size, kind);
         None
+    }
+
+    /// Whether this node is hit only inside its own laid-out size.
+    ///
+    /// The hit-test walk holds a node that answers `true` to it: a position
+    /// outside the node's size misses before its transform, its expanded area
+    /// or its `hit_test` is asked, so nothing below it is hit there either. A
+    /// parent whose children all answer `true` finds the child under a
+    /// position from their laid-out rects
+    /// ([`hit_test_raw_with_child_rects`](Self::hit_test_raw_with_child_rects),
+    /// ADR-0440). A debug build asserts that such a node has no
+    /// [`hit_test_transform`](Self::hit_test_transform) and no
+    /// [`hit_slop_area`](Self::hit_slop_area). Typed render objects answer
+    /// through `RenderBox::HIT_TEST_STAYS_IN_SIZE`, so the answer is a property
+    /// of the type. A parent's layout records its children's answers, so an
+    /// implementor whose answer changes marks its parent for layout when it
+    /// does. Default: `false`.
+    fn hit_test_stays_in_size(&self) -> bool {
+        false
     }
 
     /// Whether a hit on this node keeps the position from every expanded hit

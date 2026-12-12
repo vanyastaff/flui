@@ -1254,6 +1254,31 @@ adds its own entry.
 cursor reaches the window. A test that asserted a write landed in a structure nobody read could not fail
 for a reason a user would notice, so none exists.
 
+### A parent whose children stay in their sizes searches their rects
+
+**Rule:** [ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md).
+A box type that is hit only inside its laid-out size declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`.
+The walk holds it to that before it asks anything of the node: a position outside the size misses,
+and a debug build asserts the node has no hit-test transform, follower shift or expanded area.
+`LentChildren::commit_placement` records on the parent whether every child it placed this pass
+declares (`RenderFlags::CHILDREN_STAY_IN_SIZE`); while that holds and the parent is not marked for
+layout, the walk lends its hit-test context the children's committed rects (`ChildRects`, through
+`RenderObject::hit_test_raw_with_child_rects`), and
+`BoxHitTestContext::hit_test_children_in_sequence(axis)` finds the child under the position by a
+binary search and enters only it. Without the rects it tests every child from the last, so a parent
+that calls it gets the same hits either way.
+
+**Why the walk enforces it:** a parent that skips children relies on a promise about each child's
+`hit_test`, which the compiler cannot check. The gate makes a broken promise a miss outside the
+size, the one place the search assumes nothing is hit, instead of a wrong child elsewhere.
+
+**Pinned:** `a_node_that_stays_in_its_size_is_not_hit_outside_it`,
+`a_declaring_node_with_a_hit_transform_is_a_debug_assertion` and
+`a_hit_test_counts_the_nodes_it_enters` (`hit_test_matrix`); the flex rows of
+`crates/flui-objects/tests/harness/flex_hit.rs`, which compare the search with the scan in 864
+configurations, and pin the flag cleared by a layout that places a child that does not declare and
+the debug assertion against children searched out of sequence.
+
 ### Lazy-sliver scroll correction keeps the first visible item stationary
 
 **Rule:** [ADR-0051](../../docs/adr/ADR-0051-anchor-stationary-scroll-correction.md).
@@ -1978,7 +2003,7 @@ control, checking published extents and the cached items' committed geometry.
 The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but the damage, depth, mount, creation, hit-test and shaping ones moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.
 
-`PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds two totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`). `PipelineCounters` does not carry them.
+`PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds three totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`); and `hit_test_child_rects_read`, bumped where `ChildRects` reads a child's rect for a parent's search (ADR-0440), which a node count cannot see because a search enters only the child under the position however many rects it reads (`harness_flex_hit_search_matches_the_linear_scan`). `PipelineCounters` does not carry them.
 
 ## Thread safety
 

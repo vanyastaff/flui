@@ -62,7 +62,8 @@ bitflags! {
     /// Bit 13: NEEDS_COMPOSITED_LAYER_UPDATE
     /// Bit 14: LAID_OUT_SINCE_PAINT
     /// Bit 15: PAINT_CHANGED
-    /// Bits 16-31: Reserved for future use
+    /// Bit 16: CHILDREN_STAY_IN_SIZE
+    /// Bits 17-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -212,6 +213,16 @@ bitflags! {
         /// descendant of a node carrying it is not clean, so it keeps a chunk
         /// only when its run draws as the previous one (ADR-0304 §2).
         const PAINT_CHANGED = 1 << 15;
+
+        /// Every child of this node was laid out by its last layout and is hit
+        /// only inside its own laid-out size (`RenderBox::HIT_TEST_STAYS_IN_SIZE`).
+        ///
+        /// Written by the layout walk when it commits the node's placement of
+        /// its children, and read by the hit-test walk, which lends a node
+        /// carrying it its children's laid-out rects (ADR-0440). It describes
+        /// the last layout, so it holds only while the node is not marked for
+        /// layout.
+        const CHILDREN_STAY_IN_SIZE = 1 << 16;
     }
 }
 

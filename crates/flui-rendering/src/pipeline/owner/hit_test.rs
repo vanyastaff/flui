@@ -258,6 +258,38 @@ impl PipelineOwner {
             .geometry()
             .unwrap_or(flui_foundation::geometry::Size::ZERO);
 
+        // A node that declares it is hit only inside its size is held to it
+        // here, before its transform, its expanded area or its `hit_test` is
+        // asked, so neither it nor anything below it is hit outside its size.
+        // A parent counts on that when it searches its children's rects
+        // instead of entering each (ADR-0440); `ChildRects` decides with the
+        // same subtraction and comparisons, so the two agree on every edge.
+        let stays_in_size = render_object.hit_test_stays_in_size();
+        if stays_in_size
+            && !(position.dx >= 0.0
+                && position.dx < own_size.width
+                && position.dy >= 0.0
+                && position.dy < own_size.height)
+        {
+            return false;
+        }
+        // Lent while every child declares it and this node has not been
+        // marked for layout since it placed them: a membership edit or a
+        // reorder marks it, so a stale child list is tested child by child.
+        let child_rects = if node.children_stay_in_size() && !node.needs_layout() {
+            let rects = crate::protocol::ChildRects::lent(
+                &self.render_tree,
+                id,
+                parent_generation,
+                children,
+            );
+            #[cfg(any(test, feature = "testing"))]
+            let rects = rects.counted_by(&self.probes);
+            rects
+        } else {
+            crate::protocol::ChildRects::NONE
+        };
+
         // Push the node's hit-test transform onto the HitTestResult
         // stack BEFORE recursing, so child entries captured during
         // hit_test_raw see the correct accumulated transform. The
@@ -294,6 +326,17 @@ impl PipelineOwner {
         // the WALK rather than the object: `RenderFollowerLayer::hit_test`
         // stays a plain structural forward (flui-rendering ARCHITECTURE.md, follower hit-testing).
         let slop_area = render_object.hit_slop_area(own_size, walk.kind());
+        // The size gate above tests the position this node's parent handed
+        // down; a transform, a follower's shift or an expanded area would
+        // move it or widen it after the gate, so a type that declares it has
+        // none of them.
+        debug_assert!(
+            !stays_in_size
+                || (hit_transform.is_none() && follower_transform.is_none() && slop_area.is_none()),
+            "BUG: {} declares RenderBox::HIT_TEST_STAYS_IN_SIZE but has a hit-test transform, a \
+             follower shift or an expanded hit area, which hit outside its size (ADR-0440)",
+            render_object.kind()
+        );
 
         let hit_node = |result: &mut flui_interaction::pointer::HitTestResult,
                         walk: &mut HitWalk,
@@ -383,8 +426,13 @@ impl PipelineOwner {
                 }
             };
 
-            let hit =
-                render_object.hit_test_raw(position, children.len(), own_size, &mut hit_child);
+            let hit = render_object.hit_test_raw_with_child_rects(
+                position,
+                children.len(),
+                own_size,
+                child_rects,
+                &mut hit_child,
+            );
             let joins_below =
                 !hit.add_self && render_object.joins_hits_below() && result.len() > entries_before;
             if hit.add_self || joins_below {

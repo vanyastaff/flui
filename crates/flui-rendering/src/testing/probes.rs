@@ -1,5 +1,6 @@
-//! Work a pipeline does that only a test reads: the render objects it takes into its tree and
-//! the nodes its hit tests walk, as totals since the owner was made.
+//! Work a pipeline does that only a test reads: the render objects it takes into its tree, the
+//! nodes its hit tests walk and the children's rects their searches read, as totals since the
+//! owner was made.
 //!
 //! [`PipelineCounters`](crate::pipeline::PipelineCounters) counts the four phases of a frame in
 //! every build. These totals are test support: they exist only under the `testing` feature, so a
@@ -24,6 +25,12 @@ pub struct PipelineProbes {
     /// of a resting pointer's hover check after a frame, and of a hit-slop retry each count the
     /// nodes they enter.
     pub hit_test_nodes_visited: u64,
+    /// Reads of a child's laid-out rect by a parent's search while hit-testing
+    /// ([`BoxHitTestContext::hit_test_children_in_sequence`](crate::context::BoxHitTestContext::hit_test_children_in_sequence),
+    /// ADR-0440), a rect read twice counting twice. A search makes O(log n) of them. The node
+    /// count cannot show this: a search that read every rect would still enter only the child
+    /// under the position.
+    pub hit_test_child_rects_read: u64,
 }
 
 impl PipelineProbes {
@@ -37,6 +44,9 @@ impl PipelineProbes {
             hit_test_nodes_visited: self
                 .hit_test_nodes_visited
                 .saturating_sub(before.hit_test_nodes_visited),
+            hit_test_child_rects_read: self
+                .hit_test_child_rects_read
+                .saturating_sub(before.hit_test_child_rects_read),
         }
     }
 }
@@ -47,6 +57,7 @@ impl PipelineProbes {
 pub(crate) struct ProbeTotals {
     render_objects_created: Cell<u64>,
     hit_test_nodes_visited: Cell<u64>,
+    hit_test_child_rects_read: Cell<u64>,
 }
 
 impl ProbeTotals {
@@ -60,10 +71,16 @@ impl ProbeTotals {
         bump(&self.hit_test_nodes_visited);
     }
 
+    /// A parent's hit-test search read one child's laid-out rect.
+    pub(crate) fn hit_test_child_rect_read(&self) {
+        bump(&self.hit_test_child_rects_read);
+    }
+
     fn read(&self) -> PipelineProbes {
         PipelineProbes {
             render_objects_created: self.render_objects_created.get(),
             hit_test_nodes_visited: self.hit_test_nodes_visited.get(),
+            hit_test_child_rects_read: self.hit_test_child_rects_read.get(),
         }
     }
 }

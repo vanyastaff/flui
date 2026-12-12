@@ -256,6 +256,14 @@ fn hit_test_matrix() {
             crate::hit_test_pipeline::a_hit_test_counts_the_nodes_it_enters,
         ),
         (
+            "hit_test_pipeline::a_node_that_stays_in_its_size_is_not_hit_outside_it",
+            crate::hit_test_pipeline::a_node_that_stays_in_its_size_is_not_hit_outside_it,
+        ),
+        (
+            "hit_test_pipeline::a_declaring_node_with_a_hit_transform_is_a_debug_assertion",
+            crate::hit_test_pipeline::a_declaring_node_with_a_hit_transform_is_a_debug_assertion,
+        ),
+        (
             "hit_test_pipeline::padding_child_hits_leaf_first_at_laid_out_offset",
             crate::hit_test_pipeline::padding_child_hits_leaf_first_at_laid_out_offset,
         ),
