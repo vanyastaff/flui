@@ -47,7 +47,7 @@ impl CallbackTarget {
     fn invoked(&self) {
         let _ = self
             .pending
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current < MAX_PENDING_BACKS).then_some(current + 1)
             });
         if let Some(signal) = self.signal.upgrade() {
@@ -230,7 +230,7 @@ impl AndroidSystemNavigation {
     pub(super) fn deliver_pending(&self, delivery: &WindowDelivery) {
         while self
             .pending
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 count.checked_sub(1)
             })
             .is_ok()
@@ -317,13 +317,12 @@ fn reconcile_on_main_thread(
             match step {
                 BackRegistrationStep::NoChange => break,
                 BackRegistrationStep::Register => {
-                    let proxy = match existing_proxy {
-                        Some(proxy) => proxy,
-                        None => {
-                            let built = Arc::new(build_proxy(env, activity, target)?);
-                            shared.lock().proxy = Some(Arc::clone(&built));
-                            built
-                        }
+                    let proxy = if let Some(proxy) = existing_proxy {
+                        proxy
+                    } else {
+                        let built = Arc::new(build_proxy(env, activity, target)?);
+                        shared.lock().proxy = Some(Arc::clone(&built));
+                        built
                     };
                     let dispatcher = env
                         .as_cast::<ActivityApi33<'_>>(activity)?
