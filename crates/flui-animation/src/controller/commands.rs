@@ -232,6 +232,8 @@ impl AnimationController {
     ///
     /// This phase does not prove endpoint arrival or successful completion.
     /// Frame drivers query [`Animation::is_animating`](crate::Animation::is_animating) for run ownership.
+    /// Stopping a run notifies value listeners with the value unchanged, so a
+    /// reader of `is_animating()` hears that the run ended (ADR-0425 §2).
     ///
     /// Cancels the active run's [`AnimationRunFuture`] with
     /// [`RunCanceled`](crate::RunCanceled),
@@ -541,8 +543,8 @@ impl AnimationController {
     /// `forward_from(x)`/`reverse_from(x)` apply `from` —
     /// comparing against the post-`from` value here would miss a jump
     /// (`forward_from(1.0)` from `0.3` would report no value change).
-    /// Value listeners fire only when `entry_value` actually differs from
-    /// where this settle lands.
+    /// Value listeners fire when `entry_value` differs from where this settle
+    /// lands, or when the settle ends the run it displaced (ADR-0425 §2).
     ///
     /// `curve` is the trivial run's own: it retires with that run, never
     /// before the run's outcome commits, so its destructor cannot displace it.
@@ -764,9 +766,9 @@ impl AnimationController {
             &mut retired,
         );
 
-        // The value is set directly, without notifying listeners — the
-        // value-at-the-call jump is real but reported on the run's first
-        // tick, not synchronously here.
+        // The value is set directly and passes `Unchanged`: a repeat from rest
+        // notifies for its new run, and one that displaces a run reports the
+        // jump on the run's first tick.
         let status = inner.status;
         self.deliver_transition(
             status,

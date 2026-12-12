@@ -536,7 +536,18 @@ impl SpringDescription {
         }
     }
 
-    pub(crate) const fn damping_ratio(self) -> f64 {
+    /// The undamped angular frequency `ω = sqrt(stiffness / mass)`, in radians per second:
+    /// with [`damping_ratio`](Self::damping_ratio), the whole spring, as a motion track on
+    /// the raster side restates it (ADR-0439 §2).
+    #[must_use]
+    pub const fn natural_frequency(self) -> f64 {
+        self.omega
+    }
+
+    /// The damping ratio `ζ`: below 1 the spring overshoots, at 1 it reaches rest fastest
+    /// without overshoot, above 1 it creeps.
+    #[must_use]
+    pub const fn damping_ratio(self) -> f64 {
         self.zeta
     }
 

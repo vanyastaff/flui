@@ -191,6 +191,19 @@ where
         crate::protocol::ErasedBoxLayoutContext::descendant_layout_degraded(&self.inner)
     }
 
+    /// The presentation's device pixel ratio, for a border or stroke width
+    /// this node resolves in layout (ADR-0425 §5), so the inset it lays a
+    /// child out at and the band it paints are one number. Reading it records
+    /// the node: a change of ratio lays the node out again and drops the dry
+    /// layouts and intrinsics cached from the read. A context the production
+    /// walk did not build answers [`DevicePixelRatio::ONE`].
+    ///
+    /// [`DevicePixelRatio::ONE`]: flui_foundation::geometry::DevicePixelRatio::ONE
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        crate::protocol::ErasedBoxLayoutContext::device_pixel_ratio(&self.inner)
+    }
+
     /// The text context to measure with: the UI runtime's, lent through the
     /// pipeline for as long as the returned [`TextContextMut`](crate::TextContextMut)
     /// lives.

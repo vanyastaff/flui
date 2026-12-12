@@ -23,11 +23,12 @@ mod kept_chunks;
 mod reach;
 mod records;
 mod scratch;
+mod settled_tracks;
 
 pub(super) use child_order::ChildPaintOrder;
 use child_order::{PaintedChild, PaintedChildren};
 use composer::{FragmentComposer, PaintOutcome};
-use effect_layers::{conjugate, own_effect_layers, scope_layer};
+use effect_layers::{own_effect_layers, scope_layer};
 use kept_chunks::PaintedSlots;
 use reach::{Cull, Edge, Reach, ScopeReach};
 pub(super) use records::{BoundaryRecord, FrameRecord, StagedScene};
@@ -58,7 +59,9 @@ impl PipelineOwner {
     /// applies the patch and reports the version with
     /// [`scene_applied`](PipelineOwner::scene_applied); a patch never
     /// reported, a renewed lineage, a new pixel ratio or a pass with no root
-    /// to walk makes the next pass with a root repaint from it.
+    /// to walk makes the next pass with a root repaint from it. A pass with no
+    /// root stages the retirement of every node of the scene the owner still
+    /// holds, so a removed root takes its frame and boundaries with it.
     ///
     /// # Errors
     ///
@@ -94,16 +97,12 @@ impl PipelineOwner {
                     .scene_frame
                     .as_ref()
                     .is_none_or(|frame| frame.node.lineage() != writer.current().id().lineage()));
-        if !self.scheduler.has_paint_work() && !owed {
-            // A patch still staged here was built for a root that is gone
-            // (`owed` holds whenever a root and a staged patch coexist). It
-            // describes nothing this frame publishes, so a later report must
-            // not commit it; the records it was built against are forgotten
-            // with it, and the next root repaints from scratch.
-            if let Some(staged) = self.staged_scene.take() {
-                self.discard_staged(staged, writer);
-                self.forget_scene();
-            }
+        // A root that left the tree leaves its frame and boundaries published,
+        // and no later paint reaches them: this pass retires them.
+        let scene_without_root = self.is_rootless() && self.holds_a_scene(writer.current());
+        // No patch is staged past this return: one staged with a root is
+        // `owed`, one staged without is `scene_without_root`.
+        if !self.scheduler.has_paint_work() && !owed && !scene_without_root {
             return Ok(());
         }
 
@@ -174,11 +173,12 @@ impl PipelineOwner {
         // A pass with no root to walk drops what is queued (the residue scan
         // below), so the records stop describing the tree: forgotten, they
         // make the next root's first pass repaint from scratch, with every
-        // change made while the root was gone.
-        let rootless = self
-            .root_id
-            .is_none_or(|root| self.render_tree.get(root).is_none());
-        if ratio_changed || unapplied || renewed || rootless {
+        // change made while the root was gone. The nodes they named are
+        // retired, so the window shows nothing of the root that left.
+        if self.is_rootless() {
+            self.retire_scene_without_root(writer);
+            self.retained_pixel_ratio = self.device_pixel_ratio();
+        } else if ratio_changed || unapplied || renewed {
             self.forget_scene();
             self.retained_pixel_ratio = self.device_pixel_ratio();
         }
@@ -280,6 +280,9 @@ impl PipelineOwner {
                     let tree = &self.render_tree;
                     self.last_child_paint_orders
                         .retain(|render_id, _| tree.get(*render_id).is_some());
+                    // The orders the hit-test walk skips unpainted children by, and whatever
+                    // a render object's paint left for its hit test, changed.
+                    self.hit_records_revision += 1;
                     walked = true;
                 }
                 Err(e) => {
@@ -402,7 +405,7 @@ impl PipelineOwner {
             if self.device_pixel_ratio() == flui_foundation::geometry::DevicePixelRatio::ONE {
                 Effect::from(OffsetLayer::zero())
             } else {
-                Effect::from(TransformLayer::new(
+                Effect::from(TransformLayer::at_rest(
                     flui_foundation::geometry::Matrix4::scaling(
                         self.device_pixel_ratio().get(),
                         self.device_pixel_ratio().get(),
@@ -759,8 +762,9 @@ impl PipelineOwner {
         render_node.set_was_repaint_boundary(is_repaint_boundary);
 
         // Read before the flags clear: a node that owes no paint work and is
-        // painted where it was may keep the recordings of the chunks it paints
-        // again (ADR-0304 §2). Layout marks paint on its dirty roots and
+        // painted where it was keeps the recordings of the chunks it paints
+        // again unread; any other keeps one only when its run draws as the
+        // previous one (ADR-0304 §2). Layout marks paint on its dirty roots and
         // boundaries alone, so a node that laid out owes paint too. Both flags
         // are taken here, on every node reached, so they speak of what
         // happened since this paint; either one may have moved the node's
@@ -773,8 +777,8 @@ impl PipelineOwner {
             || render_node.needs_composited_layer_update();
         // An update of the node's own effects can bring or take a transform,
         // which opens or closes the cull below it (ADR-0411 §2) and with that
-        // where a parent of several children cuts its runs: the chunks below
-        // are recorded again, as below a node that moved its children.
+        // where a parent of several children cuts its runs: the paints below
+        // are not clean, as below a node that moved its children.
         let may_have_moved_children =
             laid_out || paint_changed || render_node.needs_composited_layer_update();
 
@@ -893,6 +897,7 @@ impl PipelineOwner {
             self.text.cell(),
             &self.text_measurers,
             &self.text_sizing,
+            crate::pipeline::RatioLender::new(self.device_pixel_ratio.get(), &self.ratio_readers),
         )
         .source(node_id);
         #[expect(
@@ -902,7 +907,7 @@ impl PipelineOwner {
         let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_node.paint_raw(recorder, text, child_ids.len());
             let effects = render_node.paint_effects();
-            let transforms = effects.transform.is_some();
+            let transforms = effects.transform.is_some() || effects.track.is_some();
             own_effect_layers(effects, origin, own_effects);
             transforms
         }));
@@ -985,14 +990,20 @@ impl PipelineOwner {
                 break;
             };
             let op = std::mem::replace(slot, FragmentOp::Pop);
-            match op {
+            // A child marker falls through to the loop below, the rest
+            // replay here.
+            let (slots, offset_override) = match op {
                 FragmentOp::Run(list) => {
                     reach.add(Reach::of_run(list.damage_extent()));
                     composer.append_run(&visit, list);
+                    continue;
                 }
                 // Ink that does not move with the node is not bounded by where
                 // the node is: the subtree is painted at every place it is put.
-                FragmentOp::Unplaced => reach.add(Reach::Unbounded),
+                FragmentOp::Unplaced => {
+                    reach.add(Reach::Unbounded);
+                    continue;
+                }
                 FragmentOp::Push(scope) => {
                     let inside = ScopeReach::of(&scope, origin);
                     scopes.push((
@@ -1016,8 +1027,9 @@ impl PipelineOwner {
                     if is_follower {
                         composer.record_follower_correlation(node_id, layer_id, origin);
                     }
+                    continue;
                 }
-                FragmentOp::PushTransform(matrix) => {
+                FragmentOp::PushTransform(transform) => {
                     scopes.push((
                         std::mem::replace(&mut reach, Reach::Nothing),
                         cull,
@@ -1025,12 +1037,13 @@ impl PipelineOwner {
                         ScopeReach::Transformed,
                     ));
                     cull = Cull::Open;
-                    edge = edge.under(&matrix);
+                    edge = edge.under(transform.matrix());
                     scope_opacity.push(1.0);
                     composer.push_layer(
                         node_id,
-                        Effect::from(TransformLayer::new(conjugate(matrix, origin))),
+                        Effect::from(effect_layers::transform_layer(transform, origin)),
                     );
+                    continue;
                 }
                 FragmentOp::Pop => {
                     if let Some((outside, outer_cull, outer_edge, scope)) = scopes.pop() {
@@ -1042,122 +1055,122 @@ impl PipelineOwner {
                     }
                     scope_opacity.pop();
                     composer.pop_layer();
+                    continue;
                 }
-                FragmentOp::Child {
+                FragmentOp::Children(slots) => (slots, None),
+                FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
+            };
+            for index in slots {
+                // A second paint of a child in the content is not where
+                // its first one was, and neither is its subtree's.
+                let repeated = painted_slots.paint(
+                    &mut composer.work.painted_slots,
+                    child_ids.len(),
+                    painted_children.slots(),
                     index,
-                    offset_override,
-                } => {
-                    // A second paint of a child in the content is not where
-                    // its first one was, and neither is its subtree's.
-                    let repeated = painted_slots.paint(
-                        &mut composer.work.painted_slots,
-                        child_ids.len(),
-                        painted_children.slots(),
-                        index,
-                    );
-                    painted_children.push(PaintedChild {
-                        slot: index,
-                        opacity: scope_opacity.iter().product(),
-                    });
-                    let Some(&child_id) = child_ids.get(index) else {
-                        debug_assert!(
-                            false,
-                            "fragment child marker {index} out of range ({} children) — \
+                );
+                painted_children.push(PaintedChild {
+                    slot: index,
+                    opacity: scope_opacity.iter().product(),
+                });
+                let Some(&child_id) = child_ids.get(index) else {
+                    debug_assert!(
+                        false,
+                        "fragment child marker {index} out of range ({} children) — \
                              PaintContext bounds-checks markers, so a mismatch means the \
                              tree changed during paint",
-                            child_ids.len(),
-                        );
-                        continue;
-                    };
-                    let Some(child_node) = self.render_tree.get(child_id) else {
-                        continue;
-                    };
-                    // Skip a child this pass did not lay out. Its committed
-                    // offset describes a pass that no longer holds — a lazy
-                    // sliver's out-of-band resident is the case that makes it
-                    // visible — and painting it there puts content where
-                    // nothing is. `parent_generation` is the parent's current
-                    // layout generation; a child it laid out was stamped with
-                    // that value at the layout commit.
-                    //
-                    // Hit-test and semantics read the same stamp — see
-                    // `RenderState::placed_generation`.
-                    if !child_node.was_placed_by(node_id, parent_generation) {
-                        continue;
-                    }
-                    if child_node
-                        .as_sliver()
-                        .and_then(|entry| entry.state().geometry())
-                        .is_some_and(|geometry| !geometry.visible)
+                        child_ids.len(),
+                    );
+                    continue;
+                };
+                let Some(child_node) = self.render_tree.get(child_id) else {
+                    continue;
+                };
+                // Skip a child this pass did not lay out. Its committed
+                // offset describes a pass that no longer holds (a lazy
+                // sliver's out-of-band resident is the case that makes it
+                // visible), and painting it there puts content where
+                // nothing is. `parent_generation` is the parent's current
+                // layout generation; a child it laid out was stamped with
+                // that value at the layout commit.
+                //
+                // Hit-test and semantics read the same stamp: see
+                // `RenderState::placed_generation`.
+                if !child_node.was_placed_by(node_id, parent_generation) {
+                    continue;
+                }
+                if child_node
+                    .as_sliver()
+                    .and_then(|entry| entry.state().geometry())
+                    .is_some_and(|geometry| !geometry.visible)
+                {
+                    continue;
+                }
+                // Authoritative child position: RenderState.offset,
+                // committed by the layout walk; paint_child_at
+                // overrides it explicitly.
+                let child_offset = offset_override.unwrap_or_else(|| child_node.offset());
+                if child_node.is_repaint_boundary() {
+                    self.place_boundary(
+                        composer,
+                        child_id,
+                        origin,
+                        offset_override,
+                        anchor,
+                        inputs,
+                    )?;
+                    // Its content is repainted without this walk.
+                    reach.add(Reach::Pinned);
+                } else {
+                    let child_origin = origin + child_offset;
+                    // What a clip open here hides whole is left out of
+                    // the content (ADR-0411), whether the child is
+                    // painted to learn it or drew the same last time: a
+                    // child that owes no paint work draws what it drew
+                    // then, moved to where it is now. The mark seals this
+                    // node's open run on both paths, so its chunks do
+                    // not depend on which one was taken.
+                    let mark = (leaves_out && cull != Cull::Open).then(|| composer.mark());
+                    if mark.is_some()
+                        && !child_node.owes_paint_work()
+                        && let Some(hidden) =
+                            composer
+                                .work
+                                .reach
+                                .hidden(child_id, child_origin, cull, edge)
                     {
+                        reach.add(hidden);
                         continue;
                     }
-                    // Authoritative child position: RenderState.offset,
-                    // committed by the layout walk; paint_child_at
-                    // overrides it explicitly.
-                    let child_offset = offset_override.unwrap_or_else(|| child_node.offset());
-                    if child_node.is_repaint_boundary() {
-                        self.place_boundary(
-                            composer,
-                            child_id,
-                            origin,
-                            offset_override,
+                    // Forgotten under every parent: a reach kept while the
+                    // parent had several children is not the reach of a
+                    // paint made while the child was its only one.
+                    composer.work.reach.forget(child_id);
+                    // Inline children paint in the parent's layer space,
+                    // origin baked in, into pictures of their own.
+                    let painted = self.paint_subtree(
+                        composer,
+                        child_id,
+                        PaintSite {
+                            origin: child_origin,
                             anchor,
-                            inputs,
-                        )?;
-                        // Its content is repainted without this walk.
-                        reach.add(Reach::Pinned);
+                            placed_as_before: children_placed_as_before && !repeated,
+                            cull,
+                            edge,
+                        },
+                        inputs,
+                    )?;
+                    let painted = if mark.is_some() {
+                        composer.work.reach.keep(child_id, child_origin, painted)
                     } else {
-                        let child_origin = origin + child_offset;
-                        // What a clip open here hides whole is left out of
-                        // the content (ADR-0411), whether the child is
-                        // painted to learn it or drew the same last time: a
-                        // child that owes no paint work draws what it drew
-                        // then, moved to where it is now. The mark seals this
-                        // node's open run on both paths, so its chunks do
-                        // not depend on which one was taken.
-                        let mark = (leaves_out && cull != Cull::Open).then(|| composer.mark());
-                        if mark.is_some()
-                            && !child_node.owes_paint_work()
-                            && let Some(hidden) =
-                                composer
-                                    .work
-                                    .reach
-                                    .hidden(child_id, child_origin, cull, edge)
-                        {
-                            reach.add(hidden);
-                            continue;
-                        }
-                        // Forgotten under every parent: a reach kept while the
-                        // parent had several children is not the reach of a
-                        // paint made while the child was its only one.
-                        composer.work.reach.forget(child_id);
-                        // Inline children paint in the parent's layer space,
-                        // origin baked in, into pictures of their own.
-                        let painted = self.paint_subtree(
-                            composer,
-                            child_id,
-                            PaintSite {
-                                origin: child_origin,
-                                anchor,
-                                placed_as_before: children_placed_as_before && !repeated,
-                                cull,
-                                edge,
-                            },
-                            inputs,
-                        )?;
-                        let painted = if mark.is_some() {
-                            composer.work.reach.keep(child_id, child_origin, painted)
-                        } else {
-                            painted
-                        };
-                        if let Some(mark) = mark
-                            && painted.hidden_by(cull, edge)
-                        {
-                            composer.leave_out(mark);
-                        }
-                        reach.add(painted);
+                        painted
+                    };
+                    if let Some(mark) = mark
+                        && painted.hidden_by(cull, edge)
+                    {
+                        composer.leave_out(mark);
                     }
+                    reach.add(painted);
                 }
             }
         }

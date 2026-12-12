@@ -8,8 +8,8 @@ use std::{
     sync::Arc,
 };
 
-use flui_foundation::SemanticsId;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{RenderId, SemanticsId};
 use flui_protocol::tree::TreeRevision;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -111,10 +111,16 @@ pub enum SemanticsActionError {
 /// borrow, and only then invoke or retire the snapshot. Reentrant handlers and
 /// callback destructors can therefore reach the same owner without overlapping
 /// a tree borrow.
+///
+/// A presentation resolves and invokes through one door,
+/// `PresentationState::dispatch_semantics_action` in `flui-runtime`, which tells
+/// the window's tap regions of an activation between the two steps
+/// (ADR-0424 §6); [`invoke`](Self::invoke) is a disallowed method anywhere else.
 #[must_use = "resolved semantics actions must be invoked or intentionally dropped"]
 pub struct SemanticsActionInvocation {
     node_id: AccessibilityNodeId,
     action: SemanticsAction,
+    render_object: Option<RenderId>,
     delivery: Option<ActionDelivery>,
 }
 
@@ -160,6 +166,7 @@ impl std::fmt::Debug for SemanticsActionInvocation {
             .debug_struct("SemanticsActionInvocation")
             .field("node_id", &self.node_id)
             .field("action", &self.action)
+            .field("render_object", &self.render_object)
             .field("delivery", &"<resolved callbacks>")
             .finish()
     }
@@ -178,6 +185,15 @@ impl SemanticsActionInvocation {
     #[must_use]
     pub const fn action(&self) -> SemanticsAction {
         self.action
+    }
+
+    /// The render object of the node the action was resolved on: the one that formed the
+    /// boundary node, or the host of a region node. `None` for an unbound node, which no tap
+    /// region classifies.
+    #[inline]
+    #[must_use]
+    pub const fn render_object(&self) -> Option<RenderId> {
+        self.render_object
     }
 
     /// Invoke the cloned handler.
@@ -1254,6 +1270,9 @@ impl SemanticsOwner {
             .ok_or(SemanticsActionError::SemanticsUnavailable)?;
 
         let (target_id, node) = self.locate(root, request.node_id)?;
+        let render_object = node
+            .source_render_id()
+            .or_else(|| node.hosted_region().map(|(host, _)| host));
         let not_found = SemanticsActionError::NodeNotFound {
             node_id: request.node_id,
         };
@@ -1335,6 +1354,7 @@ impl SemanticsOwner {
                         return Ok(SemanticsActionInvocation {
                             node_id: request.node_id,
                             action: requested,
+                            render_object,
                             delivery: Some(ActionDelivery::Reveal { path, steps }),
                         });
                     }
@@ -1425,6 +1445,7 @@ impl SemanticsOwner {
         Ok(SemanticsActionInvocation {
             node_id: request.node_id,
             action: routed,
+            render_object,
             delivery: Some(ActionDelivery::Direct { call, handler }),
         })
     }

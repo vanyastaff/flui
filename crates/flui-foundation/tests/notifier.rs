@@ -1189,3 +1189,52 @@ fn an_observer_of_a_channel_without_listeners_runs_in_the_rounds_custody() {
     assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"capture"));
     drop(failure);
 }
+
+/// A joined subscription owns both registrations on every exit: dropping or
+/// detaching it withdraws both, forgetting it keeps both, and a withdrawal
+/// whose capture panics still withdraws the other half before the first
+/// failure resumes.
+#[test]
+fn a_joined_subscription_owns_both_registrations() {
+    let first = ChangeNotifier::new();
+    let second = ChangeNotifier::new();
+    let joined = |first: &ChangeNotifier, second: &ChangeNotifier| {
+        Subscription::joined(first.listen(Rc::new(|| {})), second.listen(Rc::new(|| {})))
+    };
+
+    drop(joined(&first, &second));
+    assert!(!first.has_listeners() && !second.has_listeners(), "drop");
+
+    joined(&first, &second).detach();
+    assert!(!first.has_listeners() && !second.has_listeners(), "detach");
+
+    joined(&first, &second).forget();
+    assert!(first.has_listeners() && second.has_listeners(), "forget");
+
+    let first = ChangeNotifier::new();
+    let second = ChangeNotifier::new();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let bomb = Bomb {
+        drops: Arc::clone(&drops),
+        message: "first withdrawal failure",
+    };
+    let pair = Subscription::joined(
+        first.listen(Rc::new(move || {
+            let _ = &bomb;
+        })),
+        second.listen(Rc::new(|| {})),
+    );
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(pair)))
+        .expect_err("the first withdrawal's failure resumes");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*failure),
+        Some("first withdrawal failure")
+    );
+    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert!(!first.has_listeners(), "the failing half was withdrawn");
+    assert!(
+        !second.has_listeners(),
+        "the other half was withdrawn after the failure"
+    );
+}

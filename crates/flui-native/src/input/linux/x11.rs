@@ -29,7 +29,7 @@
 //! - **A pinch is one pan-zoom.** XInput 2.4 reports a touchpad pinch's scale
 //!   since it began and its rotation since the last update, as Wayland's
 //!   `pointer-gestures` does; each update's own factor and clockwise radians
-//!   are assembled about the cursor.
+//!   are assembled about the cursor, and reach the window as one update.
 //! - **A swipe is a gesture.** XInput 2.4 reports a touchpad swipe of its
 //!   finger count with the fingers' accelerated step since the last event;
 //!   the steps are summed into the travel since the swipe began. XInput has

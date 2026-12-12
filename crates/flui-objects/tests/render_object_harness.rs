@@ -44,6 +44,7 @@
 //! | `RenderClipRect` | `harness_clip_rect_*` | yes | — | — | yes | — |
 //! | `RenderClipRRect` | `harness_clip_rrect_*` | yes | — | — | yes | — |
 //! | `RenderTexture` | `harness_texture_*` | yes | yes | yes | yes | another texture repaints |
+//! | `RenderScene3dView` | `harness_scene3d_view_*` | yes | yes | yes | yes | another scene repaints, hit only on a mesh, a bound child entered at its surface point |
 //! | `RenderAnnotatedRegion` | `harness_annotated_region_*` | yes | yes | yes | yes | scene lookup |
 //! | `RenderClipRSuperellipse` | `harness_clip_rsuperellipse_*` | yes | yes | yes | yes | drawn-curve hit test |
 //! | `RenderClipOval` | `harness_clip_oval_*` | yes | — | — | yes | — |
@@ -66,7 +67,7 @@
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMetadata` | `harness_metadata_*` | yes | - | - | yes | - |
-//! | `RenderFlex` | `harness_flex_*` | yes | — | — | yes | queries, baseline |
+//! | `RenderFlex` | `harness_flex_*` | yes | yes | - | yes | queries, baseline |
 //! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
 //! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
@@ -81,6 +82,8 @@
 //! | `RenderIgnorePointer` | `harness_ignore_pointer_*` | yes | yes | — | yes | — |
 //! | `RenderInputRegion` | `harness_input_regions*` | yes | yes | — | yes | input regions |
 //! | `RenderPressPassThrough` | `harness_press_pass_through_*`, `harness_input_regions_cut_*` | yes | yes | — | yes | input regions |
+//! | `RenderTapRegion` | `harness_tap_region_*` | no | yes | no | no | attach/detach identity |
+//! | `RenderTapRegionScope` | `harness_tap_region_scope_*` | no | yes | no | no | hit metadata |
 //! | `RenderIgnoreBaseline` | `harness_ignore_baseline_*` | yes | yes | — | yes | baseline hidden |
 //! | `RenderListener` | `harness_listener_*` | yes | yes | — | yes | — |
 //! | `RenderMouseRegion` | `harness_mouse_region_*` | yes | yes | — | yes | cursor/annotation |
@@ -165,6 +168,8 @@ mod child_sized_header;
 mod configuration;
 #[path = "harness/first_that_fits.rs"]
 mod first_that_fits;
+#[path = "harness/flex_hit.rs"]
+mod flex_hit;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
 #[path = "harness/frame_contracts.rs"]
@@ -195,8 +200,12 @@ mod sliver_pass_through;
 mod sliver_testing;
 #[path = "harness/sticky_rows.rs"]
 mod sticky_rows;
+#[path = "harness/tap_region.rs"]
+mod tap_region;
 #[path = "harness/toolbar_pages.rs"]
 mod toolbar_pages;
+#[path = "harness/transform_motion.rs"]
+mod transform_motion;
 #[path = "harness/tree_sliver.rs"]
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
@@ -274,6 +283,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderCustomPaint",
     "RenderImage",
     "RenderTexture",
+    "RenderScene3dView",
     "RenderParagraph",
     "RenderIcon",
     "RenderEditable",
@@ -342,6 +352,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderHitSlop",
     "RenderInputRegion",
     "RenderPressPassThrough",
+    "RenderTapRegion",
+    "RenderTapRegionScope",
     "RenderIgnorePointer",
     "RenderIgnoreBaseline",
     "RenderListener",
@@ -1971,6 +1983,172 @@ fn harness_texture_fills_its_box_and_repaints_on_another_texture() {
         flui_rendering::RenderUpdateImpact::PAINT
     );
 }
+/// A unit cube at the origin seen from four units in front, filling the middle of any square
+/// viewport and leaving its corners empty.
+fn cube_scene() -> flui_painting::scene3d::Scene3d {
+    use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+    use flui_painting::styling::Color;
+
+    Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 0.0],
+        std::f64::consts::FRAC_PI_4,
+    ))
+    .with_instance(MeshInstance3d::new(
+        Mesh3d::cube(1.0),
+        PbrMaterial::from_color(Color::BLUE, 0.5),
+        Matrix4::identity(),
+    ))
+}
+
+/// A scene view fills the largest box its constraints allow (the smallest on an unbounded axis),
+/// draws its scene over that box, is hit over the cube and not over the empty corner, and
+/// repaints only when it is given another scene.
+fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
+    let run = RenderTester::mount(box_node(RenderScene3dView::new(cube_scene())))
+        .with_constraints(loose(200.0))
+        .run_frame();
+    assert_eq!(run.box_geometry(run.root()), Size::new(200.0, 200.0));
+    assert_eq!(
+        run.draw_list()
+            .count(|op| matches!(op, DrawOp::Spatial { dst, .. } if *dst == Rect::from_ltrb(0.0, 0.0, 200.0, 200.0))),
+        1,
+        "{:#?}",
+        run.draw_list()
+    );
+    assert!(
+        run.hit(100.0, 100.0).contains(&run.root()),
+        "the middle of the view is the cube"
+    );
+    assert!(
+        !run.hit(4.0, 4.0).contains(&run.root()),
+        "the corner of the view shows no mesh, so it is not hit"
+    );
+
+    let unbounded = RenderTester::mount(box_node(RenderScene3dView::new(cube_scene())))
+        .with_constraints(BoxConstraints::new(10.0, f64::INFINITY, 20.0, 30.0))
+        .run_layout();
+    assert_eq!(
+        unbounded.box_geometry(unbounded.root()),
+        Size::new(10.0, 30.0)
+    );
+
+    let scene = cube_scene();
+    let mut view = RenderScene3dView::new(scene.clone());
+    assert_eq!(
+        view.set_scene(scene),
+        flui_rendering::RenderUpdateImpact::NONE
+    );
+    assert_eq!(
+        view.set_scene(cube_scene().with_clear_color(flui_painting::styling::Color::RED)),
+        flui_rendering::RenderUpdateImpact::PAINT
+    );
+}
+
+/// A scene view with a surface binding lays its child out tight at the binding's size, paints
+/// it under a mesh surface layer (so it is no draw of the window) before the scene, and enters
+/// it where a hit on the bound instance lands on its surface: at `uv * size`, through the
+/// transform the hit entry records. A hit on the scene's background enters nothing.
+fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
+    use flui_layer::Layer;
+    use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, SurfaceContent};
+
+    let surface = Size::new(120.0, 60.0);
+    let run = RenderTester::mount(
+        box_node(RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)))
+            .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let child = run
+        .hit(100.0, 100.0)
+        .into_iter()
+        .find(|id| *id != run.root())
+        .expect("a hit on the cube's face enters the child");
+    assert_eq!(
+        run.box_geometry(child),
+        surface,
+        "laid out at the binding's size"
+    );
+    let tree = run.layer_tree().expect("a painted frame");
+    assert_eq!(
+        tree.iter()
+            .filter(|(_, node)| matches!(node.layer(), Layer::MeshSurface(_)))
+            .count(),
+        1,
+        "the child is painted under one mesh surface"
+    );
+    assert_eq!(
+        run.draw_list()
+            .count(|op| matches!(op, DrawOp::Rect { .. })),
+        0,
+        "the child's fill is drawn on the mesh, not in the window: {:#?}",
+        run.draw_list()
+    );
+
+    // An off-centre point of the front face, so the mapping is not the identity at the centre.
+    let (x, y) = (88.0, 112.0);
+    let hit = cube_scene()
+        .with_layer_surface(0, LayerSurface::new(MeshSurfaceId::mint(), surface))
+        .raycast(Point::new(x, y), Rect::from_ltrb(0.0, 0.0, 200.0, 200.0))
+        .expect("the point is on the cube");
+    let expected = hit.surface_2d_point.expect("a layer surface maps the hit");
+    assert!(
+        (expected.x - f64::from(hit.uv[0]) * surface.width).abs() < 1e-9
+            && (expected.y - f64::from(hit.uv[1]) * surface.height).abs() < 1e-9,
+        "the surface point is uv times the size"
+    );
+    let path = run.hit_with_transforms(x, y);
+    let (_, transform) = path
+        .iter()
+        .find(|(id, _)| *id == child)
+        .expect("the child is on the hit path");
+    let local = flui_rendering::testing::inspect::localize_hit_point(
+        transform.expect("a recorded transform"),
+        x,
+        y,
+    )
+    .expect("an invertible transform");
+    assert!(
+        (local.dx - expected.x).abs() < 1e-6 && (local.dy - expected.y).abs() < 1e-6,
+        "the child receives the pointer at its surface point: {local:?} vs {expected:?}"
+    );
+    assert!(
+        run.hit(4.0, 4.0).is_empty(),
+        "the empty corner enters neither the view nor its child"
+    );
+
+    // The painted instance names the surface while a child is laid out on it, and keeps its own
+    // texture under a binding with no child, which no walk would record.
+    let surface_texture = |run: &flui_rendering::testing::FrameRun| {
+        run.draw_list()
+            .iter()
+            .find_map(|command| match &command.op {
+                DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+                    flui_painting::SpatialPlacement::Scene3d(scene) => {
+                        Some(scene.instances()[0].material.base_color_texture.clone())
+                    }
+                    flui_painting::SpatialPlacement::CardScene3d(_) => None,
+                },
+                _ => None,
+            })
+            .expect("the view draws its scene")
+    };
+    assert!(
+        matches!(surface_texture(&run), Some(SurfaceContent::Layer(bound)) if bound.size == surface),
+        "the painted cube samples the child's surface"
+    );
+    let childless = RenderTester::mount(box_node(
+        RenderScene3dView::new(cube_scene()).binding(SurfaceBinding::new(0, surface)),
+    ))
+    .with_constraints(loose(200.0))
+    .run_frame();
+    assert!(
+        surface_texture(&childless).is_none(),
+        "a binding with no child leaves the cube's own texture"
+    );
+}
+
 fn harness_image_paints_placeholder_frame() {
     let run = RenderTester::mount(box_node(RenderImage::new(
         Size::new(50.0, 50.0),
@@ -3904,6 +4082,139 @@ fn harness_container_childless_fills_bounded_and_collapses_unbounded() {
     assert_eq!(half.box_geometry(half.root()), Size::new(300.0, 0.0),);
 }
 
+/// A container whose decoration has a border, with a padding of 2, over a 20 by 10 child.
+fn bordered_container() -> TreeNode {
+    let border =
+        flui_painting::styling::Border::all(BorderSide::new(Color::BLUE, 1.0, BorderStyle::Solid));
+    box_node(
+        RenderContainer::new()
+            .with_decoration(BoxDecoration::new().set_border(Some(border)))
+            .with_padding(EdgeInsets::all(2.0)),
+    )
+    .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("child"))
+}
+
+fn device_pixel_ratio(ratio: f64) -> flui_foundation::geometry::DevicePixelRatio {
+    flui_foundation::geometry::DevicePixelRatio::try_new(ratio).expect("a ratio in range")
+}
+
+/// A decoration border's widths are the container's padding, each resolved at the
+/// presentation's ratio (ADR-0425 §5): a border of one logical pixel insets the child by one
+/// logical pixel at a ratio of 1 and by one device pixel at 1.5, 1.75 and 2.0's two, in
+/// layout, in a dry layout and in the intrinsics alike, so the child meets the inner edge of
+/// the band the container paints.
+fn harness_container_insets_its_child_by_its_resolved_border() {
+    let mut run = RenderTester::mount(bordered_container())
+        .with_constraints(loose(200.0))
+        .run_frame();
+    assert_eq!(run.offset(run.id("child")), Offset::new(3.0, 3.0));
+    assert_eq!(run.box_geometry(run.root()), Size::new(26.0, 16.0));
+    for (ratio, device_width) in [(1.25, 1.0), (1.5, 1.0), (1.75, 1.0), (2.0, 2.0)] {
+        run.owner_mut()
+            .set_device_pixel_ratio(device_pixel_ratio(ratio));
+        run.pump();
+        let inset = 2.0 + device_width / ratio;
+        let child = run.offset(run.id("child"));
+        assert!(
+            (child.dx - inset).abs() < 1e-9 && (child.dy - inset).abs() < 1e-9,
+            "ratio {ratio}: the child sits at {child:?}, inside a band of {device_width} device pixels"
+        );
+        let size = run.box_geometry(run.root());
+        assert!(
+            (size.width - (20.0 + 2.0 * inset)).abs() < 1e-9
+                && (size.height - (10.0 + 2.0 * inset)).abs() < 1e-9,
+            "ratio {ratio}: the container is {size:?}"
+        );
+        let root = run.root();
+        let child_id = run.id("child");
+        let owner = run.owner_mut();
+        assert_eq!(
+            owner
+                .box_dry_layout(root, loose(200.0))
+                .expect("a dry layout"),
+            size,
+            "ratio {ratio}: the dry layout"
+        );
+        let child_width = owner
+            .box_intrinsic_dimension(
+                child_id,
+                flui_rendering::storage::IntrinsicDimension::MaxWidth,
+                f64::INFINITY,
+            )
+            .expect("the child's intrinsic width");
+        let width = owner
+            .box_intrinsic_dimension(
+                root,
+                flui_rendering::storage::IntrinsicDimension::MaxWidth,
+                f64::INFINITY,
+            )
+            .expect("the container's intrinsic width");
+        assert!(
+            (width - (child_width + 2.0 * inset)).abs() < 1e-9,
+            "ratio {ratio}: the intrinsic width {width} over a child of {child_width}"
+        );
+    }
+}
+
+/// A change of ratio lays out again the nodes that read it in layout, and the dry layouts and
+/// intrinsics cached from the read go with it; a node that did not read it stays clean
+/// (ADR-0425 §5).
+fn harness_a_ratio_change_lays_out_the_nodes_that_read_it() {
+    let mut run = RenderTester::mount(bordered_container())
+        .with_constraints(loose(200.0))
+        .run_frame();
+    let root = run.root();
+    let owner = run.owner_mut();
+    let dry_at_one = owner
+        .box_dry_layout(root, loose(200.0))
+        .expect("a dry layout");
+    let intrinsic_at_one = owner
+        .box_intrinsic_dimension(
+            root,
+            flui_rendering::storage::IntrinsicDimension::MinHeight,
+            200.0,
+        )
+        .expect("an intrinsic height");
+    owner.set_device_pixel_ratio(device_pixel_ratio(1.5));
+    assert!(
+        owner.has_dirty_nodes(),
+        "a container that resolved its border in layout is marked for layout"
+    );
+    assert_ne!(
+        owner
+            .box_dry_layout(root, loose(200.0))
+            .expect("a dry layout"),
+        dry_at_one,
+        "the dry layout cached at a ratio of 1 is dropped"
+    );
+    let intrinsic_at_one_and_a_half = owner
+        .box_intrinsic_dimension(
+            root,
+            flui_rendering::storage::IntrinsicDimension::MinHeight,
+            200.0,
+        )
+        .expect("an intrinsic height");
+    assert!(
+        (intrinsic_at_one_and_a_half - intrinsic_at_one).abs() > 0.1,
+        "the intrinsic cached at a ratio of 1 is dropped: {intrinsic_at_one} then \
+         {intrinsic_at_one_and_a_half}"
+    );
+
+    let mut plain = RenderTester::mount(
+        box_node(RenderContainer::new().with_padding(EdgeInsets::all(2.0)))
+            .child(box_node(RenderColoredBox::green(20.0, 10.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    plain
+        .owner_mut()
+        .set_device_pixel_ratio(device_pixel_ratio(1.5));
+    assert!(
+        !plain.owner().has_dirty_nodes(),
+        "a container with no border reads no ratio and stays clean"
+    );
+}
+
 /// A matrix change that keeps the container's `TransformLayer` patches it;
 /// one that makes or removes the layer (none, a translation painted as an
 /// offset, a matrix that collapses or is not finite) repaints. A childless
@@ -4830,6 +5141,9 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
     );
     controller.forward().expect("actual transform run");
     controller.tick_at(Duration::ZERO);
+    // The start of the run states a moving layer (ADR-0425 §2): serve that
+    // update before the completion's first wake is made to fail.
+    run.pump();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     run.owner_mut().set_on_need_visual_update(move || {
         assert!(
@@ -9674,6 +9988,57 @@ fn harness_sliver_carousel_geometry_and_frames() {
     assert_has_committed_geometry(tree.find_by_kind("RenderSliverCarousel").unique().unwrap());
 }
 
+/// The record's listeners hear a layout that changed it, after the record is
+/// written, and not a layout that wrote the same frames again.
+fn harness_sliver_carousel_frames_listeners_hear_each_changed_layout() {
+    let frames = CarouselItemFrames::new();
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = std::rc::Rc::clone(&heard);
+    let reader = frames.clone();
+    let _listening = frames.listen(std::rc::Rc::new(move || {
+        log.borrow_mut()
+            .push(reader.mask(0).map(|mask| mask.width()));
+    }));
+    let config =
+        |extent: f64| CarouselConfig::new(CarouselLayout::uncontained(extent).unwrap(), 0.0);
+    let mut sliver =
+        sliver_node(RenderSliverCarousel::new(config(100.0), 3, frames)).label("carousel");
+    for index in 0..3 {
+        sliver = sliver.child(
+            box_node(RenderColoredBox::red(10.0, 10.0))
+                .label(["item0", "item1", "item2"][index])
+                .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
+                    SliverMultiBoxAdaptorParentData::new(index),
+                )),
+        );
+    }
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::new(AxisDirection::LeftToRight))
+            .label("viewport")
+            .child(sliver),
+    )
+    .with_size(Size::new(300.0, 100.0))
+    .run_layout();
+    assert_eq!(*heard.borrow(), [Some(100.0)], "the first layout");
+
+    let carousel = run.id("carousel");
+    run.update::<RenderSliverCarousel>(carousel, |sliver| {
+        let _ = sliver.set_config(config(100.0));
+    });
+    run.relayout();
+    assert_eq!(*heard.borrow(), [Some(100.0)], "the same frames again");
+
+    run.update::<RenderSliverCarousel>(carousel, |sliver| {
+        let _ = sliver.set_config(config(150.0));
+    });
+    run.relayout();
+    assert_eq!(
+        *heard.borrow(),
+        [Some(100.0), Some(150.0)],
+        "wider items, read once the record is written"
+    );
+}
+
 // ── RenderSliverGrid ─────────────────────────────────────────────────────────
 
 // The two former stale-out-of-band `hit_test`/`paint` pins
@@ -12517,7 +12882,7 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
                 DrawOp::Rect { .. },
                 DrawOp::Rect { .. },
                 DrawOp::Rect { .. },
-                DrawOp::Path { .. },
+                DrawOp::Line { .. },
                 DrawOp::DRRect { .. },
             ]
         ),
@@ -13798,6 +14163,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     child_sized_header,
     configuration,
     first_that_fits,
+    flex_hit,
     flutter_corpus,
     frame_contracts,
     grid,
@@ -13813,7 +14179,9 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_pass_through,
     sliver_testing,
     sticky_rows,
+    tap_region,
     toolbar_pages,
+    transform_motion,
     tree_sliver,
     varied_extent,
     wrap_overflow
@@ -15691,6 +16059,14 @@ fn family_content_paint() {
                 harness_container_childless_fills_bounded_and_collapses_unbounded,
             ),
             (
+                "container_insets_its_child_by_its_resolved_border",
+                harness_container_insets_its_child_by_its_resolved_border,
+            ),
+            (
+                "a_ratio_change_lays_out_the_nodes_that_read_it",
+                harness_a_ratio_change_lays_out_the_nodes_that_read_it,
+            ),
+            (
                 "container_singular_transform_paints_and_hits_nothing",
                 harness_container_singular_transform_paints_and_hits_nothing,
             ),
@@ -15718,6 +16094,14 @@ fn family_text_and_image() {
             (
                 "texture_fills_its_box_and_repaints_on_another_texture",
                 harness_texture_fills_its_box_and_repaints_on_another_texture,
+            ),
+            (
+                "scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh",
+                harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh,
+            ),
+            (
+                "scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface",
+                harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface,
             ),
             (
                 "image_placement_slices_and_repeats_in_logical_units",
@@ -15847,6 +16231,18 @@ fn family_clips_and_effects() {
             (
                 "animated_transform_tick_dirty_marking",
                 harness_animated_transform_tick_dirty_marking,
+            ),
+            (
+                "animated_transform_states_its_motion",
+                transform_motion::harness_animated_transform_states_its_motion,
+            ),
+            (
+                "a_moving_translation_owns_a_layer",
+                transform_motion::harness_a_moving_translation_owns_a_layer,
+            ),
+            (
+                "a_tracked_transform_is_hit_where_its_track_puts_it",
+                transform_motion::harness_a_tracked_transform_is_hit_where_its_track_puts_it,
             ),
             (
                 "animated_transform_translates_by_logical_pixels",
@@ -16463,6 +16859,10 @@ fn family_image_paint() {
                 image_paint::harness_image_writes_its_folded_constraints_to_its_display_demand,
             ),
             (
+                "image_marks_its_display_demand_painted_at_its_first_paint",
+                image_paint::harness_image_marks_its_display_demand_painted_at_its_first_paint,
+            ),
+            (
                 "image_source_size_and_display_demand_mark_layout_only_on_a_change",
                 image_paint::harness_image_source_size_and_display_demand_mark_layout_only_on_a_change,
             ),
@@ -16908,6 +17308,43 @@ fn family_overflow_bar() {
             (
                 "overflow_bar_describes_its_configuration",
                 overflow_bar::harness_overflow_bar_describes_its_configuration,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_flex_hit() {
+    run_family(
+        "flex_hit",
+        &[
+            (
+                "flex_hit_search_matches_the_linear_scan",
+                flex_hit::harness_flex_hit_search_matches_the_linear_scan,
+            ),
+            (
+                "flex_hit_with_negative_spacing_tests_every_child",
+                flex_hit::harness_flex_hit_with_negative_spacing_tests_every_child,
+            ),
+            (
+                "flex_hit_reaches_a_child_moved_out_of_its_slot",
+                flex_hit::harness_flex_hit_reaches_a_child_moved_out_of_its_slot,
+            ),
+            (
+                "flex_hit_after_a_reorder_tests_every_child",
+                flex_hit::harness_flex_hit_after_a_reorder_tests_every_child,
+            ),
+            (
+                "flex_hit_stops_searching_once_a_child_stops_declaring",
+                flex_hit::harness_flex_hit_stops_searching_once_a_child_stops_declaring,
+            ),
+            (
+                "flex_hit_search_out_of_sequence_is_a_debug_assertion",
+                flex_hit::harness_flex_hit_search_out_of_sequence_is_a_debug_assertion,
+            ),
+            (
+                "flex_hit_raw_tests_each_child_from_the_last",
+                flex_hit::harness_flex_hit_raw_tests_each_child_from_the_last,
             ),
         ],
     );
@@ -17452,6 +17889,10 @@ fn family_animation() {
 fn family_sliver_lists() {
     run_family("sliver_lists", &[
         ("sliver_carousel_geometry_and_frames", harness_sliver_carousel_geometry_and_frames),
+        (
+            "sliver_carousel_frames_listeners_hear_each_changed_layout",
+            harness_sliver_carousel_frames_listeners_hear_each_changed_layout,
+        ),
         ("sliver_fixed_extent_list_geometry", harness_sliver_fixed_extent_list_geometry),
         ("sliver_list_seeded_residents_laid_out_at_expected_offsets", harness_sliver_list_seeded_residents_laid_out_at_expected_offsets),
         ("lazy_slivers_keep_a_pinned_child_out_of_band", harness_lazy_slivers_keep_a_pinned_child_out_of_band),
@@ -17763,6 +18204,23 @@ fn harness_editable_direction_relays_out_and_describes_again() {
     assert_eq!(
         editable.set_text_direction(TextDirection::Rtl),
         flui_rendering::RenderUpdateImpact::NONE,
+    );
+}
+
+#[test]
+fn family_tap_region() {
+    run_family(
+        "tap_region",
+        &[
+            (
+                "tap_region_marks_its_hit_entry_and_joins_the_hits_below",
+                tap_region::harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below,
+            ),
+            (
+                "tap_region_scope_marks_its_hit_entry",
+                tap_region::harness_tap_region_scope_marks_its_hit_entry,
+            ),
+        ],
     );
 }
 

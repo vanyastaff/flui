@@ -134,40 +134,46 @@ pub fn a_selection_shows_material_drops_pointing_at_its_ends() {
             "alpha beta gamma",
         ),
         (ThemeData::dark, TextDirection::Rtl, "אלפא בטא גמא"),
+        // A word read against its line: each drop stands on the side its
+        // end's run puts outside the word, not the line's.
+        (ThemeData::light, TextDirection::Ltr, "alpha בטא alpha"),
+        (ThemeData::dark, TextDirection::Rtl, "אלפא beta אלפא"),
     ] {
         let mut selected = select_a_word(theme(), direction, words);
         let (drops, word) = (selected.drops(), selected.highlight());
         let [left, right] = drops.as_slice() else {
-            panic!("{direction:?}: a word selected by touch shows two drops, saw {drops:?}");
+            panic!(
+                "{words:?} read {direction:?}: a word selected by touch shows two drops, saw {drops:?}"
+            );
         };
         for drop in [left, right] {
             assert_eq!(
                 (drop.rect.width(), drop.rect.height()),
                 (22.0, 22.0),
-                "{direction:?}: a drop is Flutter's 22 px handle: {drop:?}"
+                "{words:?} read {direction:?}: a drop is Flutter's 22 px handle: {drop:?}"
             );
             assert_eq!(
                 drop.bottom_radius, 11.0,
-                "{direction:?}: a drop is round but for its square corner: {drop:?}"
+                "{words:?} read {direction:?}: a drop is round but for its square corner: {drop:?}"
             );
             assert!(
                 (drop.rect.top() - word.bottom()).abs() < 0.5,
-                "{direction:?}: a drop hangs from the bottom of the word {word:?}: {drop:?}"
+                "{words:?} read {direction:?}: a drop hangs from the bottom of the word {word:?}: {drop:?}"
             );
         }
         assert!(
             left.square_top_right && !left.square_top_left,
-            "{direction:?}: the left drop points up-right at its end: {left:?}"
+            "{words:?} read {direction:?}: the left drop points up-right at its end: {left:?}"
         );
         assert!(
             right.square_top_left && !right.square_top_right,
-            "{direction:?}: the right drop points up-left at its end: {right:?}"
+            "{words:?} read {direction:?}: the right drop points up-left at its end: {right:?}"
         );
         // Each square corner is on one of the word's ends, the drop outside it.
         assert!(
             (left.rect.right() - word.left()).abs() < 0.5
                 && (right.rect.left() - word.right()).abs() < 0.5,
-            "{direction:?}: the corners sit on the ends of {word:?}: {left:?} {right:?}"
+            "{words:?} read {direction:?}: the corners sit on the ends of {word:?}: {left:?} {right:?}"
         );
         selected.t.finish();
     }
@@ -284,4 +290,73 @@ pub fn a_caret_shows_a_material_drop_pointing_up() {
         "the caret's drop rises 4 px into the line: centre {centre:?}, line {line:?}"
     );
     t.finish();
+}
+
+/// The bounds of the middle word of `editable`'s text, in its own
+/// coordinates.
+fn middle_word(editable: &RenderEditable) -> Option<Rect> {
+    let text = editable.plain_text();
+    let start = text.find(' ')? + 1;
+    let end = start + text[start..].find(' ')?;
+    editable.local_rect_for_range(start..end)
+}
+
+pub fn a_field_selection_shows_material_drops_outside_a_word_read_against_its_line() {
+    // A word read against the field's line: each drop stands on the side its
+    // end's run puts outside the word, not the field's.
+    for (direction, words) in [
+        (TextDirection::Ltr, "alpha בטא alpha"),
+        (TextDirection::Rtl, "אלפא beta אלפא"),
+    ] {
+        let theme = ThemeData::light();
+        let primary = theme.color_scheme.primary;
+        let field =
+            TextField::new(TextEditingController::with_text(words)).decoration(InputDecoration {
+                label_text: Some("Name".to_owned()),
+                ..InputDecoration::default()
+            });
+        let mut t = Tester::mount_in(
+            MaterialApp::new(Directionality::new(direction, Center::new().child(field)))
+                .theme(theme),
+            TestWindow::new(WindowSpec::new(400, 300).platform(TargetPlatform::Android)),
+        );
+        let fields = t.frame().read_all::<RenderEditable, _>(middle_word);
+        let [(geometry, Some(local))] = fields.as_slice() else {
+            panic!("{words:?}: one field lays out its middle word, saw {fields:?}");
+        };
+        let word = geometry
+            .to_window
+            .expect("the field is placed")
+            .transform_rect(local);
+        let middle = LogicalPoint::new(word.center().x, word.center().y);
+        t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::touch(middle)
+                        .down()
+                        .hold(Duration::from_millis(800))
+                        .up(),
+                )
+                .build(),
+        );
+        for _ in 0..4 {
+            t.pump_for(Duration::from_millis(16));
+        }
+        let drops = drops(&mut t, primary);
+        let [left, right] = drops.as_slice() else {
+            panic!("{words:?}: a word selected by touch shows two drops, saw {drops:?}");
+        };
+        assert!(
+            left.square_top_right && right.square_top_left,
+            "{words:?} read {direction:?}: the left drop points up-right and the right one \
+             up-left: {left:?} {right:?}"
+        );
+        assert!(
+            (left.rect.right() - word.left()).abs() < 0.5
+                && (right.rect.left() - word.right()).abs() < 0.5,
+            "{words:?} read {direction:?}: the corners sit on the ends of {word:?}, the drops \
+             outside it: {left:?} {right:?}"
+        );
+        t.finish();
+    }
 }

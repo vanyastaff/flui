@@ -29,6 +29,7 @@ pub(crate) mod raw_gesture_detector;
 pub(crate) mod recognizer_attachment;
 mod shortcuts;
 mod system_gesture_exclusion;
+mod tap_region;
 mod transformation_controller;
 mod visibility;
 mod visibility_gate;
@@ -76,6 +77,7 @@ pub use shortcuts::{
     Shortcuts, ShortcutsState, SingleActivator,
 };
 pub use system_gesture_exclusion::SystemGestureExclusion;
+pub use tap_region::{TapRegion, TapRegionScope, TapRegionState};
 pub use transformation_controller::TransformationController;
 pub use visibility::Visibility;
 pub use visibility_gate::VisibilityGate;

@@ -28,12 +28,14 @@ mod gesture_settings;
 mod interactive_viewer;
 mod keyboard_focus;
 mod keyboard_modifiers;
+mod motion_tracks;
 mod nested_scroll;
 mod pointer_vocabulary;
 mod refresh_indicator;
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
+mod transform_motion;
 
 #[path = "absorb_pointer.rs"]
 mod absorb_pointer;
@@ -228,6 +230,8 @@ mod raw_button;
 mod routable_derive;
 #[path = "router.rs"]
 mod router;
+#[path = "scene3d_view.rs"]
+mod scene3d_view;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
 #[path = "scroll.rs"]
@@ -311,6 +315,8 @@ mod symbol_effect;
 mod system_gesture_exclusion;
 #[path = "table.rs"]
 mod table;
+#[path = "tap_region.rs"]
+mod tap_region;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -327,6 +333,8 @@ mod text_store_kit;
 mod toolbar_items;
 #[path = "toolbar_pages.rs"]
 mod toolbar_pages;
+#[path = "transform_3d.rs"]
+mod transform_3d;
 #[path = "transition_route.rs"]
 mod transition_route;
 #[expect(

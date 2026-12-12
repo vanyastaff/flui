@@ -28,7 +28,7 @@ const SURFACE: (u32, u32) = (1920, 1080);
 
 fn scene(root: &ContentToken, tokens: &[ContentToken]) -> StampedTree {
     let mut tree = StampedTree::new(
-        LayerNode::new(Layer::from(TransformLayer::new(Matrix4::scaling(
+        LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::scaling(
             2.0, 2.0, 1.0,
         ))))
         .with_boundary(RenderId::new(1), root.clone()),

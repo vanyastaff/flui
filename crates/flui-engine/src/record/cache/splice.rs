@@ -195,7 +195,17 @@ impl DrawSegment {
                     .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
             );
         }
-        extend_moved(&mut self.budget, &mut self.arc_batch.instances, arcs, shift);
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.arc_batch
+                .instances
+                .extend_from_slice(&mut self.budget, arcs);
+        } else {
+            self.arc_batch.instances.extend(
+                &mut self.budget,
+                arcs.iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
         extend_moved(
             &mut self.budget,
             &mut self.shadow_batch.instances,

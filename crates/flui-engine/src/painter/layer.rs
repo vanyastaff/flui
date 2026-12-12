@@ -392,7 +392,10 @@ impl FramePainter {
             let mut first_fb: Option<FilterFrame> = None;
             let mut epoch_start = 0usize;
             for (idx, pass) in passes.iter().enumerate() {
-                if matches!(pass, ImageFilterPass::Resample { .. }) {
+                if matches!(
+                    pass,
+                    ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_)
+                ) {
                     let Some(fb) = epoch_fb(epoch_start, idx)? else {
                         return Ok(None);
                     };
@@ -434,6 +437,7 @@ impl FramePainter {
                 output_support,
                 fb_origin,
                 fb_dim,
+                stage: None,
             }))
         })();
         match planned {
@@ -579,7 +583,7 @@ impl FramePainter {
         // `center_radius[2]` is always 1.0 for arcs (radius folded into transform),
         // so multiplying is a safe no-op that keeps the two loops structurally uniform.
         for instance in &segment.arc_batch.instances {
-            let [center_x, center_y, _, _] = instance.transform_translate;
+            let [center_x, center_y] = instance.transform_translate;
             let [a, b, c, d] = instance.transform;
             let radius_factor = instance.center_radius[2];
             let half_x = radius_factor * (a.abs() + c.abs());
@@ -1161,6 +1165,7 @@ impl FramePainter {
                                 blend: layer_blend,
                                 filters: layer_filter,
                                 composite_clip,
+                                stage: None,
                             }));
                     }
                 }

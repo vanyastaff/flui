@@ -1128,9 +1128,9 @@ pub const EXIT_CODE_HUNG: i32 = 124;
 /// [`EXIT_WATCHDOG`] later. Dropping it ends the watch.
 ///
 /// Before it ends the process it logs the last exit step that ended and
-/// writes the flush registry itself, from its own thread, for a second: the
-/// registry is shared across threads and runs no application code
-/// (ADR-0259 §5).
+/// writes the flush registry itself, from its own thread, for
+/// [`WATCHDOG_FLUSH`]: the registry is shared across threads and runs no
+/// application code (ADR-0259 §5).
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub(super) struct ExitWatchdog {
     // Dropped with the watchdog: its thread sees the channel close and ends.
@@ -1166,11 +1166,7 @@ impl ExitWatchdog {
                     );
                 });
                 if let Some(flush) = flush
-                    && let Err(payload) = flui_foundation::panic::catch(|| {
-                        flush.flush_within(
-                            std::time::Instant::now() + std::time::Duration::from_secs(1),
-                        )
-                    })
+                    && let Err(payload) = flui_foundation::panic::catch(|| watchdog_flush(&flush))
                 {
                     drop(payload);
                 }
@@ -1189,6 +1185,19 @@ impl ExitWatchdog {
     pub(super) fn reached(&self, step: TeardownStep) {
         *self.reached.lock() = Some(step);
     }
+}
+
+/// How long the exit watchdog writes the flush registry before it ends the
+/// process: a write still unanswered then is abandoned, so a hung storage
+/// cannot hold a hung exit open.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+const WATCHDOG_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The exit watchdog's last write of the flush registry, bounded by
+/// [`WATCHDOG_FLUSH`] from now.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+fn watchdog_flush(flush: &flui_view::__runtime::FlushHost) -> flui_view::__runtime::FlushReport {
+    flush.flush_within(std::time::Instant::now() + WATCHDOG_FLUSH)
 }
 
 /// Shut down and drop every hosted UI runtime, leaving an empty host in the

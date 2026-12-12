@@ -6,6 +6,7 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_layer::{BoundaryContent, Effect, EntryIndex, SceneNodeId};
+use flui_painting::CommandValues;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -68,6 +69,7 @@ impl PaintScratch {
         recycle_vec(&mut composer.own_effects);
         recycle_vec(&mut composer.painted_slots);
         composer.chunk_index.recycle(KEPT_CAPACITY);
+        composer.command_values.shrink_to(KEPT_VALUE_BYTES);
         let peak = std::mem::take(&mut composer.fragment_peak);
         let kept = composer.fragment_room.after_pass(peak);
         let ops = composer.recorder.0.ops_mut();
@@ -123,6 +125,10 @@ impl EffectSlotPool {
 /// The most entries a collection [`PaintScratch`] keeps between passes may
 /// have room for.
 const KEPT_CAPACITY: usize = 1024;
+
+/// The bytes of command values a pass keeps room for between passes: a
+/// paragraph of a few thousand glyphs is compared without allocating.
+const KEPT_VALUE_BYTES: usize = 64 * 1024;
 
 /// The most emptied effect-slot lists [`EffectSlotPool`] keeps.
 const KEPT_EFFECT_SLOT_LISTS: usize = 256;
@@ -266,6 +272,9 @@ pub(super) struct ComposerScratch {
     /// The previous chunks of the open contents that were looked up out of
     /// order.
     pub(super) chunk_index: ChunkIndex,
+    /// The room a run that is not clean reads its commands into, to compare
+    /// the previous chunk's with.
+    pub(super) command_values: CommandValues,
     /// What each child of a clipped parent with several drew when it was last painted,
     /// kept from pass to pass. A reach is forgotten before its child is painted and kept
     /// after. A pass that fails or unwinds leaves none at all: its walk cleared paint flags
@@ -315,6 +324,7 @@ impl ComposerScratch {
         self.own_effects.clear();
         self.painted_slots.clear();
         self.chunk_index.recycle(KEPT_CAPACITY);
+        self.command_values.shrink_to(KEPT_VALUE_BYTES);
     }
 }
 

@@ -611,6 +611,7 @@ fn focus_actions_and_shortcuts() {
             ("focus::an_adopted_external_node_ignores_the_old_elements_focus_action", crate::focus::an_adopted_external_node_ignores_the_old_elements_focus_action as fn()),
             ("focus::a_superseded_focus_takes_its_record_and_callbacks_when_disposed", crate::focus::a_superseded_focus_takes_its_record_and_callbacks_when_disposed as fn()),
             ("focus::a_focus_keeps_its_subtree_when_it_stops_being_focusable", crate::focus::a_focus_keeps_its_subtree_when_it_stops_being_focusable as fn()),
+            ("focus::a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_it", crate::focus::a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_it as fn()),
             ("focus::the_first_focus_gain_does_not_rebuild_the_app_under_a_drag", crate::focus::the_first_focus_gain_does_not_rebuild_the_app_under_a_drag as fn()),
             ("focus::a_failing_frame_request_still_delivers_every_focus_edge", crate::focus::a_failing_frame_request_still_delivers_every_focus_edge as fn()),
             ("focus::a_refused_node_replacement_is_made_by_the_next_rebuild", crate::focus::a_refused_node_replacement_is_made_by_the_next_rebuild as fn()),
@@ -823,6 +824,8 @@ fn editable_text_handles() {
         &[
             ("editable_text_handles::a_tap_shows_a_caret_handle_that_a_drag_moves", crate::editable_text_handles::a_tap_shows_a_caret_handle_that_a_drag_moves as fn()),
             ("editable_text_handles::a_fields_handles_take_the_fields_direction_not_the_overlays", crate::editable_text_handles::a_fields_handles_take_the_fields_direction_not_the_overlays as fn()),
+            ("editable_text_handles::a_selections_handles_take_the_direction_of_the_run_at_each_end", crate::editable_text_handles::a_selections_handles_take_the_direction_of_the_run_at_each_end),
+            ("editable_text_handles::a_dragged_handle_takes_the_direction_of_the_run_it_moves_into", crate::editable_text_handles::a_dragged_handle_takes_the_direction_of_the_run_it_moves_into),
             ("editable_text_handles::a_caret_handle_follows_the_field_or_its_default", crate::editable_text_handles::a_caret_handle_follows_the_field_or_its_default),
             ("editable_text_handles::a_caret_handle_hides_after_its_timeout", crate::editable_text_handles::a_caret_handle_hides_after_its_timeout),
             ("editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends", crate::editable_text_handles::a_long_press_selects_a_word_whose_handles_move_its_ends),
@@ -955,6 +958,8 @@ fn selection_area_handles() {
             ("selection_area_handles::a_failing_wake_while_the_handles_follow_still_commits", crate::selection_area_handles::a_failing_wake_while_the_handles_follow_still_commits),
             ("selection_area_handles::a_failing_primary_release_still_takes_the_handles_away", crate::selection_area_handles::a_failing_primary_release_still_takes_the_handles_away),
             ("selection_area_handles::shown_handles_rebuild_with_a_new_direction", crate::selection_area_handles::shown_handles_rebuild_with_a_new_direction),
+            ("selection_area_handles::each_handle_takes_the_direction_of_the_run_at_its_end", crate::selection_area_handles::each_handle_takes_the_direction_of_the_run_at_its_end),
+            ("selection_area_handles::shown_handles_follow_the_direction_of_their_runs_laid_out_anew", crate::selection_area_handles::shown_handles_follow_the_direction_of_their_runs_laid_out_anew),
             ("selection_area_handles::a_handle_released_past_its_last_move_ends_there", crate::selection_area_handles::a_handle_released_past_its_last_move_ends_there),
             ("selection_area_handles::shown_handles_follow_their_text_laid_out_anew", crate::selection_area_handles::shown_handles_follow_their_text_laid_out_anew),
             ("selection_area_handles::an_end_inside_a_new_cluster_sits_where_the_highlight_ends", crate::selection_area_handles::an_end_inside_a_new_cluster_sits_where_the_highlight_ends),
@@ -1487,6 +1492,7 @@ fn animation_and_visibility() {
             ("dismissible::dismissible_slides_without_rebuilding_per_frame", crate::dismissible::dismissible_slides_without_rebuilding_per_frame as fn()),
             ("dismissible::dismissal_updates_follow_owner_lifetime", crate::dismissible::dismissal_updates_follow_owner_lifetime as fn()),
             ("dismissible::a_dismissible_collapses_its_laid_out_size", crate::dismissible::a_dismissible_collapses_its_laid_out_size as fn()),
+            ("dismissible::a_resize_is_reported_for_each_advance_of_the_collapse", crate::dismissible::a_resize_is_reported_for_each_advance_of_the_collapse as fn()),
             ("dismissible::resize_delivery_keeps_accepted_ticks_before_completion", crate::dismissible::resize_delivery_keeps_accepted_ticks_before_completion as fn()),
             ("dismissible::a_dismissible_goes_out_only_where_its_direction_and_threshold_allow", crate::dismissible::a_dismissible_goes_out_only_where_its_direction_and_threshold_allow),
             ("dismissible::a_direction_contains_the_sides_it_allows", crate::dismissible::a_direction_contains_the_sides_it_allows),
@@ -1963,6 +1969,7 @@ fn nested_scroll_channel_anchored_drag() {
         "nested_scroll_channel_anchored_drag",
         &[
             ("anchored_drag::anchored_drag_stays_bounded_under_every_platform_convention", crate::anchored_drag::anchored_drag_stays_bounded_under_every_platform_convention as fn()),
+            ("anchored_drag::a_drag_released_on_its_anchor_comes_to_rest_with_no_write", crate::anchored_drag::a_drag_released_on_its_anchor_comes_to_rest_with_no_write),
             ("swipe_actions::swipe_actions_reveal_settle_and_perform_a_tapped_action", crate::swipe_actions::swipe_actions_reveal_settle_and_perform_a_tapped_action),
             ("swipe_actions::swipe_actions_full_swipe_performs_the_first_action_on_release", crate::swipe_actions::swipe_actions_full_swipe_performs_the_first_action_on_release),
             ("swipe_actions::swipe_actions_mirror_right_to_left", crate::swipe_actions::swipe_actions_mirror_right_to_left),
@@ -2330,6 +2337,48 @@ fn scrollbar() {
             (
                 "scrollbar::a_shown_thumb_without_a_scroll_view_fails_loudly",
                 crate::scrollbar::a_shown_thumb_without_a_scroll_view_fails_loudly,
+            ),
+        ],
+    );
+}
+
+/// The motion each driver's transform states (ADR-0425 §2).
+#[test]
+fn transform_motion() {
+    run_cases(
+        "transform_motion",
+        &[
+            (
+                "transform_motion::a_rebuilt_transform_comes_to_rest_with_its_run",
+                crate::transform_motion::a_rebuilt_transform_comes_to_rest_with_its_run as fn(),
+            ),
+            (
+                "transform_motion::a_source_disposed_mid_run_leaves_no_moving_layer",
+                crate::transform_motion::a_source_disposed_mid_run_leaves_no_moving_layer,
+            ),
+        ],
+    );
+}
+
+/// A spring an implicit widget draws as a motion track (ADR-0439 §2): hit where it is drawn,
+/// restated without a jump, and told when it settles.
+#[test]
+fn motion_tracks() {
+    run_cases(
+        "motion_tracks",
+        &[
+            (
+                "motion_tracks::a_tap_mid_flight_hits_the_button_where_its_track_draws_it",
+                crate::motion_tracks::a_tap_mid_flight_hits_the_button_where_its_track_draws_it
+                    as fn(),
+            ),
+            (
+                "motion_tracks::the_settle_report_reaches_the_render_object_that_stated_the_track",
+                crate::motion_tracks::the_settle_report_reaches_the_render_object_that_stated_the_track,
+            ),
+            (
+                "motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity",
+                crate::motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity,
             ),
         ],
     );

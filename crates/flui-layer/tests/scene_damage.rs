@@ -13,8 +13,8 @@ use flui_layer::{
     ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry, EntryAddress,
     EntryIndex, FollowerLayer, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
     LayerTree, LeaderClip, LeaderLayer, OffsetLayer, OpacityLayer, PictureLayer, Placement, Region,
-    SceneNodeId, SceneOp, SceneOwner, SceneVersion, StampedNode, StampedTree, SubtreeCull,
-    SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
+    SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer, StampedNode, StampedTree,
+    SubtreeCull, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{BlendMode, Clip, ImageFilter, ImageSampling, ImageTransform};
 use flui_painting::styling::Color;
@@ -681,7 +681,7 @@ pub(crate) fn a_filter_under_a_shrinking_ancestor_damages_its_device_kernel() {
     writer.push(publish(filtered, content.finish()));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(TransformLayer::new(
+        Effect::from(TransformLayer::at_rest(
             Matrix4::translation(-10.0, 100.0, 0.0) * Matrix4::scaling(0.01, 0.01, 1.0),
         )),
         RenderId::new(2),
@@ -768,7 +768,7 @@ pub(crate) fn a_clip_over_a_shrunk_filter_keeps_its_device_kernel() {
         0,
     );
     content.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(0.01, 0.01, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
         RenderId::new(1),
         1,
     );
@@ -819,7 +819,7 @@ pub(crate) fn a_clip_over_a_shrunk_slotted_filter_keeps_its_device_kernel() {
         0,
     );
     clipped.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(0.01, 0.01, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
         RenderId::new(1),
         1,
     );
@@ -1032,7 +1032,7 @@ pub(crate) fn nested_filter_kernels_add_along_the_chain() {
         writer.push(publish(filtered, content.finish()));
         let mut top = BoundaryContent::builder();
         top.push_effect(
-            Effect::from(TransformLayer::new(Matrix4::scaling(0.01, 0.01, 1.0))),
+            Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.01, 0.01, 1.0))),
             RenderId::new(2),
             0,
         );
@@ -1439,10 +1439,14 @@ fn effect(rng: &mut Rng) -> Effect {
         0 => Effect::from(OpacityLayer::new([0.3, 0.6, 1.0][rng.below(3)])),
         1 => {
             let scale = [0.5, 1.0, 2.0][rng.below(3)];
-            Effect::from(TransformLayer::new(
-                Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
-                    * Matrix4::scaling(scale, scale, 1.0),
-            ))
+            let matrix = Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
+                * Matrix4::scaling(scale, scale, 1.0);
+            // A moving translation carries a pixel (ADR-0425 §3).
+            Effect::from(if rng.below(2) == 0 {
+                TransformLayer::at_rest(matrix)
+            } else {
+                TransformLayer::moving(matrix)
+            })
         }
         2 => Effect::from(ClipRectLayer::hard_edge(rng.rect())),
         _ => Effect::from(BackdropFilterLayer::new(
@@ -1786,7 +1790,7 @@ fn bake(tree: &StampedTree, from: LayerId, baked: &mut StampedTree, to: LayerId)
         let node = tree.get(child).expect("a child of the tree");
         let layer = match node.layer() {
             Layer::Follower(_) => match resolve_follower_transform(tree, child) {
-                Some(transform) => Some(Layer::from(TransformLayer::new(transform))),
+                Some(transform) => Some(Layer::from(TransformLayer::at_rest(transform))),
                 None => continue,
             },
             _ => None,
@@ -2150,7 +2154,7 @@ fn content_clip_repaint(
         let mut content = BoundaryContent::builder();
         if let Some(transform) = transform {
             content.push_effect(
-                Effect::from(TransformLayer::new(transform)),
+                Effect::from(TransformLayer::at_rest(transform)),
                 RenderId::new(3),
                 0,
             );
@@ -2315,7 +2319,7 @@ pub(crate) fn a_follower_over_a_content_clip_takes_the_scale_it_resolves_to() {
     writer.push(publish(follower, following.finish()));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(scale, scale, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
         RenderId::new(3),
         0,
     );
@@ -2368,7 +2372,7 @@ pub(crate) fn a_child_under_a_content_clip_grows_its_parent_by_the_pixel_it_shar
     writer.push(publish(child, content));
     let mut held = BoundaryContent::builder();
     held.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(0.5, 0.5, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0))),
         RenderId::new(3),
         0,
     );
@@ -2464,7 +2468,7 @@ pub(crate) fn a_moved_clip_in_a_nodes_own_content_damages_the_pixel_it_shared() 
             let mut top = BoundaryContent::builder();
             for (index, &scale) in ancestors.iter().enumerate() {
                 top.push_effect(
-                    Effect::from(TransformLayer::new(Matrix4::scaling(scale, scale, 1.0))),
+                    Effect::from(TransformLayer::at_rest(Matrix4::scaling(scale, scale, 1.0))),
                     RenderId::new(3 + index),
                     0,
                 );
@@ -2605,7 +2609,7 @@ pub(crate) fn an_ancestor_scale_below_1_still_loses_the_pixel_a_content_clip_sha
     writer.push(publish(holder, content.finish()));
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(TransformLayer::new(Matrix4::scaling(0.5, 0.5, 1.0))),
+        Effect::from(TransformLayer::at_rest(Matrix4::scaling(0.5, 0.5, 1.0))),
         RenderId::new(3),
         0,
     );
@@ -2658,7 +2662,7 @@ fn long_content(rng: &mut Rng) -> SceneOwner {
         match rng.below(40) {
             0 if open < 3 => {
                 let layer = match rng.below(3) {
-                    0 => Effect::from(TransformLayer::new(
+                    0 => Effect::from(TransformLayer::at_rest(
                         Matrix4::translation(rng.coord(200) - 100.0, rng.coord(200) - 100.0, 0.0)
                             * Matrix4::rotation_z(rng.coord(100) / 100.0),
                     )),
@@ -2774,7 +2778,7 @@ pub(crate) fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
         let mut content = BoundaryContent::builder();
         if under_effect {
             content.push_effect(
-                Effect::from(TransformLayer::new(Matrix4::translation(
+                Effect::from(TransformLayer::at_rest(Matrix4::translation(
                     offset, offset, 0.0,
                 ))),
                 RenderId::new(1),
@@ -2832,4 +2836,229 @@ pub(crate) fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
             "under {under_effect}: the chunk the run stopped at is not tested again"
         );
     }
+}
+
+/// The root's content: one red box under a transform `layer`, the box
+/// `chunk` shared by every content this builds.
+fn under_transform(layer: TransformLayer, chunk: &Arc<Chunk>) -> BoundaryContent {
+    let mut content = BoundaryContent::builder();
+    content.push_effect(Effect::from(layer), RenderId::new(1), 0);
+    content.chunk(Arc::clone(chunk));
+    content.pop_effect();
+    content.finish()
+}
+
+/// A patch that changes only a transform's motion is one damage: the scope's
+/// footprint with the pixel a moving translation carries, whichever way the
+/// motion flips (ADR-0425 §3, §7).
+pub(crate) fn a_motion_flip_damages_the_scope_once() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let boxed = chunk(2, version, Rect::from_xywh(0.0, 0.0, 40.0, 20.0));
+    let matrix = Matrix4::translation(10.25, 20.5, 0.0);
+    writer.push(publish(
+        root,
+        under_transform(TransformLayer::at_rest(matrix), &boxed),
+    ));
+    owner
+        .apply(SURFACE)
+        .expect("a box under a settled translation");
+
+    // The box lands on [10.25, 20.5, 50.25, 40.5]; moving, a pixel more on
+    // every side, which covers where it was at rest.
+    let carried = vec![covering(9.25, 19.5, 51.25, 41.5)];
+    let mut writer = owner.writer();
+    writer.push(publish(
+        root,
+        under_transform(TransformLayer::moving(matrix), &boxed),
+    ));
+    owner
+        .apply(SURFACE)
+        .expect("the translation starts to move");
+    assert_eq!(rects(owner.patch_damage()), carried, "the flip to moving");
+
+    let mut writer = owner.writer();
+    writer.push(publish(
+        root,
+        under_transform(TransformLayer::at_rest(matrix), &boxed),
+    ));
+    owner.apply(SURFACE).expect("the translation comes to rest");
+    assert_eq!(rects(owner.patch_damage()), carried, "the flip to rest");
+}
+
+/// Under a moving translation every footprint the scene maps out grows by the
+/// device pixel the engine carries it by: a chunk of the content inside the
+/// layer, a child boundary placed under it, and that child repainted alone,
+/// and the cull keeps the child for that pixel (ADR-0425 §3).
+pub(crate) fn a_moving_link_adds_a_pixel_to_every_footprint_below_it() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let child = writer.mint_node();
+    let leaf = |writer: &mut flui_layer::SceneWriter<'_>| {
+        let version = writer.next_content_version().expect("a version");
+        let mut content = BoundaryContent::builder();
+        content.chunk(chunk(3, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+        content.finish()
+    };
+    let top = |writer: &mut flui_layer::SceneWriter<'_>, mask: Rect<f64>| {
+        let version = writer.next_content_version().expect("a version");
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(TransformLayer::moving(Matrix4::translation(
+                10.25, 30.5, 0.0,
+            ))),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 20.0, 20.0)));
+        // A clip inside the moving scope that starts where the child's box
+        // does: it is carried with the box, so it keeps the carried pixel.
+        content.push_effect(
+            Effect::from(ClipRectLayer::new(
+                Rect::from_xywh(100.0, 0.0, 200.0, 10.0),
+                Clip::HardEdge,
+            )),
+            RenderId::new(4),
+            0,
+        );
+        content.slot(child);
+        content.pop_effect();
+        // A shader mask inside it changes its own bounds, carried too.
+        content.push_effect(
+            Effect::from(ShaderMaskLayer::new(
+                flui_painting::paint::Shader::solid(Color::WHITE),
+                BlendMode::SrcOver,
+                mask,
+            )),
+            RenderId::new(5),
+            0,
+        );
+        content.chunk(chunk(6, version, Rect::from_xywh(300.0, 0.0, 1.0, 1.0)));
+        content.pop_effect();
+        content.pop_effect();
+        content.finish()
+    };
+    let content = leaf(&mut writer);
+    writer.push(publish(child, content));
+    let content = top(&mut writer, Rect::from_xywh(300.0, 0.0, 50.0, 50.0));
+    writer.push(publish(root, content));
+    writer.push(place(child, 100.0, 0.0));
+    owner
+        .apply(SURFACE)
+        .expect("a box and a child under a moving translation");
+
+    // The child's box lands on [110.25, 30.5, 120.25, 40.5], covered by
+    // [110, 30, 121, 41]; the carried pixel reaches column 109.
+    assert!(
+        owner
+            .current()
+            .subtree_cull(Rect::from_ltrb(109.0, 35.0, 110.0, 36.0))
+            .meets(child),
+        "the cull keeps the child for the carried pixel"
+    );
+
+    let mut writer = owner.writer();
+    let content = top(&mut writer, Rect::from_xywh(300.0, 0.0, 50.0, 50.0));
+    writer.push(publish(root, content));
+    owner
+        .apply(SURFACE)
+        .expect("the content inside the layer repaints");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(9.25, 29.5, 31.25, 51.5)),
+        "the content's chunk: {damage:?}"
+    );
+    assert!(
+        covered(&damage, covering(309.25, 29.5, 361.25, 81.5)),
+        "the shader mask's bounds: {damage:?}"
+    );
+
+    // The mask's bounds change: the effect damages its old and new extent,
+    // each carried.
+    let mut writer = owner.writer();
+    let content = top(&mut writer, Rect::from_xywh(300.0, 0.0, 60.0, 50.0));
+    writer.push(publish(root, content));
+    owner.apply(SURFACE).expect("the shader mask grows");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(309.25, 29.5, 371.25, 81.5)),
+        "the shader mask's extent: {damage:?}"
+    );
+
+    let mut writer = owner.writer();
+    let content = leaf(&mut writer);
+    writer.push(publish(child, content));
+    owner.apply(SURFACE).expect("the child repaints alone");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(109.25, 29.5, 121.25, 41.5)),
+        "the slotted child: {damage:?}"
+    );
+
+    let mut writer = owner.writer();
+    writer.push(place(child, 190.0, 0.0));
+    owner.apply(SURFACE).expect("the child moves");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(109.25, 29.5, 121.25, 41.5)),
+        "the placement it leaves: {damage:?}"
+    );
+    assert!(
+        covered(&damage, covering(199.25, 29.5, 211.25, 41.5)),
+        "the placement it comes to: {damage:?}"
+    );
+}
+
+/// A repaint inside a mesh surface damages the whole viewport the scene showing it is drawn
+/// over, and nothing outside it: the subtree can show anywhere on the mesh, and is not drawn at
+/// its place in the boundary's space (ADR-0438). The child here is laid out across the
+/// viewport's right edge and repaints a corner square inside it.
+pub(crate) fn a_repaint_inside_a_mesh_surface_damages_its_viewport() {
+    let viewport = Rect::from_xywh(100.0, 100.0, 200.0, 150.0);
+    let bounds = Rect::from_xywh(100.0, 100.0, 400.0, 80.0);
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let child = writer.mint_node();
+    let version = writer.next_content_version().expect("a version");
+    let mut leaf = BoundaryContent::builder();
+    leaf.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+    writer.push(publish(child, leaf.finish()));
+    let mut top = BoundaryContent::builder();
+    top.push_effect(
+        Effect::from(flui_layer::MeshSurfaceLayer::new(
+            flui_painting::scene3d::MeshSurfaceId::mint(),
+            bounds,
+            viewport,
+        )),
+        RenderId::new(1),
+        0,
+    );
+    top.slot(child);
+    top.pop_effect();
+    writer.push(publish(root, top.finish()));
+    writer.push(place(child, 100.0, 100.0));
+    owner.apply(SURFACE).expect("a child under a mesh surface");
+
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let mut leaf = BoundaryContent::builder();
+    leaf.chunk(chunk(2, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+    writer.push(publish(child, leaf.finish()));
+    owner.apply(SURFACE).expect("the child repaints");
+    let damage = rects(owner.patch_damage());
+    assert!(
+        covered(&damage, covering(100.0, 100.0, 300.0, 250.0)),
+        "the whole viewport: {damage:?}"
+    );
+    assert!(
+        damage.iter().all(|rect| rect.left() >= 99
+            && rect.top() >= 99
+            && rect.right() <= 301
+            && rect.bottom() <= 251),
+        "nothing outside the viewport: {damage:?}"
+    );
 }

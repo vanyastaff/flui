@@ -111,6 +111,9 @@ impl ViewState<InteractiveViewer> for InteractiveViewerState {
         let callbacks = core.callbacks.replace(ViewerCallbacks::of(view));
         drop(callbacks);
         let controller = core.controller.replace(view.controller.clone());
+        if !old.controller.ptr_eq(&view.controller) {
+            core.changes.follow(&view.controller);
+        }
         drop(controller);
         if !old.controller.ptr_eq(&view.controller)
             || outgoing.boundary_margin != incoming.boundary_margin
@@ -127,6 +130,7 @@ impl ViewState<InteractiveViewer> for InteractiveViewerState {
 
     fn dispose(&mut self) {
         self.core.fling.close();
+        self.core.changes.close();
         self.core.leaf.retire();
         self.controller.dispose();
     }
@@ -183,7 +187,7 @@ pub(crate) fn zoom_keys(platform: TargetPlatform) -> Vec<(SingleActivator, ZoomI
 
 impl InteractiveViewerState {
     /// The transformed, clipped and recognized child, rebuilt whenever the
-    /// transform changes.
+    /// transform or its motion changes (`TransformChanges`).
     #[expect(
         clippy::too_many_lines,
         reason = "one gesture-wiring closure set; splitting it fragments the capture set"
@@ -196,7 +200,7 @@ impl InteractiveViewerState {
         let clip_behavior = view.clip_behavior;
         let alignment = view.alignment;
         let child = view.child.clone();
-        let listenable = core.controller().listenable();
+        let listenable = core.changes.listenable();
 
         AnimatedBuilder::new(listenable, move || {
             let config = core.config.get();
@@ -210,6 +214,8 @@ impl InteractiveViewerState {
                 // scene shows.
                 core.fling.stop(ScrollEndReason::Preempted);
                 core.catch_stretch();
+                // The gesture holds the transform until its end or cancel.
+                core.changes.set_held(true);
                 core.gesture.reset();
                 core.gesture
                     .pan_start_local
@@ -304,6 +310,8 @@ impl InteractiveViewerState {
             let end_post_frame = post_frame.clone();
             let on_end = move |ctx: &mut EventContext<'_>, details: ScaleEndDetails| {
                 let core = &end_core;
+                // Released: a fling started below states its own motion.
+                core.changes.set_held(false);
                 let config = core.config.get();
                 let velocity = core.lock(details.focal_fling_velocity().pixels_per_second);
                 core.gesture.reset();
@@ -367,6 +375,7 @@ impl InteractiveViewerState {
             let cancel_post_frame = post_frame.clone();
             let on_cancel = move |ctx: &mut EventContext<'_>| {
                 let core = &cancel_core;
+                core.changes.set_held(false);
                 core.fling.stop(ScrollEndReason::Cancelled);
                 core.gesture.reset();
                 core.gesture.native.set(false);
@@ -471,7 +480,7 @@ impl InteractiveViewerState {
                 })
             };
 
-            let mut transform = Transform::new(matrix);
+            let mut transform = Transform::new(matrix).motion(core.transform_motion());
             if let Some(inner_child) = child.clone().into_inner() {
                 transform = transform.child(AnchoredBox::new(core.anchor.clone(), inner_child));
             }

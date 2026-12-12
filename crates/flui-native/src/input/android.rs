@@ -1060,6 +1060,7 @@ pub(crate) mod motion {
                             component: GestureComponent::Scale,
                             phase,
                             delta,
+                            with_next: false,
                         }),
                         ReadingTime::epoch(event.time),
                     )

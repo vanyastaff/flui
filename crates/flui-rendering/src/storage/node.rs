@@ -125,6 +125,13 @@ impl RenderNode {
         with_entry!(self, entry => entry.render_object_mut().reassemble());
     }
 
+    /// The scene this node's paint effects stated a track in was drawn with every track settled
+    /// at `at` (ADR-0439 §6): dispatches to [`RenderObject::track_settled`] on the underlying
+    /// object and answers the marks it returns.
+    pub(crate) fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
+        with_entry!(self, entry => entry.render_object_mut().track_settled(at))
+    }
+
     /// Tree-lifecycle hook (ADR-0013): hands the freshly-inserted render
     /// object a self-dirty handle bound to its own node.
     ///
@@ -762,6 +769,38 @@ impl RenderNode {
     #[inline]
     pub fn was_placed_by(&self, parent: flui_foundation::RenderId, parent_generation: u64) -> bool {
         with_entry!(self, entry => entry.state().was_placed_by(parent, parent_generation))
+    }
+
+    /// Whether this node's render object is hit only inside its own laid-out
+    /// size (`RenderObject::hit_test_stays_in_size`), which the hit-test walk
+    /// holds it to (ADR-0440).
+    #[inline]
+    pub(crate) fn hit_test_stays_in_size(&self) -> bool {
+        with_entry!(self, entry => entry.render_object().hit_test_stays_in_size())
+    }
+
+    /// Records whether every child of this node was laid out by the layout
+    /// being committed and is hit only inside its own size
+    /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`).
+    #[inline]
+    pub(crate) fn set_children_stay_in_size(&self, stay: bool) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => if stay {
+            entry.state().flags().set(RenderFlags::CHILDREN_STAY_IN_SIZE);
+        } else {
+            entry.state().flags().remove(RenderFlags::CHILDREN_STAY_IN_SIZE);
+        });
+    }
+
+    /// Whether this node's last committed layout laid out every child and
+    /// each is hit only inside its own size. It describes that layout, so a
+    /// reader checks [`Self::needs_layout`] too.
+    #[inline]
+    pub(crate) fn children_stay_in_size(&self) -> bool {
+        with_entry!(self, entry => entry
+            .state()
+            .flags()
+            .contains(crate::storage::flags::RenderFlags::CHILDREN_STAY_IN_SIZE))
     }
 
     /// Returns the size for Box protocol nodes (None for Sliver nodes).

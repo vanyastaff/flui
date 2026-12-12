@@ -897,26 +897,22 @@ impl View for Rebuilding {
 }
 
 struct RebuildingState {
-    max_scale: SharedSignal<f64>,
+    max_scale: Signal<f64>,
 }
 
 impl StatefulView for Rebuilding {
     type State = RebuildingState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> RebuildingState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> RebuildingState {
         RebuildingState {
-            max_scale: self.max_scale.clone(),
+            max_scale: self.max_scale.bind(ctx),
         }
     }
 }
 
 impl ViewState<Rebuilding> for RebuildingState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.max_scale.bind(ctx);
-    }
-
     fn build(&self, view: &Rebuilding, ctx: &dyn BuildContext) -> impl IntoView {
-        let (signal, updates) = (self.max_scale.clone(), Rc::clone(&view.updates));
+        let (signal, updates) = (self.max_scale, Rc::clone(&view.updates));
         NestedScroll::new(
             view.probe.connection(),
             InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
@@ -925,7 +921,7 @@ impl ViewState<Rebuilding> for RebuildingState {
                 .boundary_margin(EdgeInsets::all(f64::INFINITY))
                 .on_interaction_update(move |ctx, _details| {
                     *updates.borrow_mut() += 1;
-                    signal.set_in(ctx, 2.0 + f64::from(*updates.borrow()))
+                    signal.set(ctx, 2.0 + f64::from(*updates.borrow()))
                 }),
         )
     }

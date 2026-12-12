@@ -1,8 +1,8 @@
 //! The toolbar a touch shows over a selection, as a field or an area puts it
 //! in the overlay beside its handles: laid out in the overlay's space,
-//! centred between the selection's two ends over it, or under it, clear of
-//! the end's handle, while there is no room above, and pinned to the start's
-//! leader so it moves with the selection.
+//! centred between the selection's two ends over it, or under it, at the
+//! depth of the end's handle, while there is no room above, and pinned to
+//! the start's leader so it moves with the selection.
 
 use std::rc::Rc;
 
@@ -31,9 +31,10 @@ use crate::{
 /// How far the toolbar stands off the line it goes over, and off the
 /// overlay's edges.
 const TOOLBAR_GAP: f64 = 8.0;
-/// How far under the line a toolbar flipped below it stands, clear of the
-/// handle there.
-const TOOLBAR_BELOW_GAP: f64 = 32.0;
+/// How far under the line a toolbar flipped below it stands: Flutter's
+/// `kToolbarContentDistanceBelow`, a Material handle's 22 px less 2
+/// (`material/text_selection_toolbar.dart:95`).
+const TOOLBAR_BELOW_GAP: f64 = 20.0;
 
 /// What a toolbar is placed against, in the overlay's space: `over` (the top
 /// middle of the start's line) and `under` (the bottom middle of
@@ -115,7 +116,7 @@ pub(crate) fn toolbar(
         .collect::<Rc<[MenuItem]>>();
     let ToolbarAnchors { over, under, room } = anchors;
     // The anchor spans the selection's lines and, under the end's line, the
-    // handle hanging there, which a toolbar under the selection stays clear of.
+    // handle hanging there, which a toolbar under the selection stands at.
     let anchor = Rect::from_points(
         Point::new(over.dx, over.dy),
         Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),

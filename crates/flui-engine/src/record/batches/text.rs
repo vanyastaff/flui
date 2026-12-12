@@ -2,18 +2,22 @@
 //!
 //! A paragraph reaches the batcher already shaped ([`ShapedParagraph`],
 //! ADR-0065, ADR-0416 §4); recording it is handing each run's face to the
-//! atlas's rasterizer, placing each glyph in device pixels, fetching (or
-//! rasterising) its bitmap through the [`TextAtlas`], and pushing one quad
-//! per inked glyph into the segment's glyph batch — with the paint state
-//! every other batch gets: the layer opacity, the active scissor run, and
-//! the SDF clip, so a rounded clip rounds text exactly as it rounds the
-//! rect behind it.
+//! atlas's rasterizer, routing the run to hinted masks or canonical distance
+//! fields (`route`, ADR-0430), placing each glyph in device pixels,
+//! fetching (or rasterising) its bitmap through the [`TextAtlas`], and
+//! pushing one quad per inked glyph into the segment's glyph batch, with the
+//! paint state every other batch gets: the layer opacity, the active scissor
+//! run, and the SDF clip, so a rounded clip rounds text exactly as it rounds
+//! the rect behind it.
+
+mod route;
 
 use flui_foundation::geometry::Point;
 use flui_painting::ShapedParagraph;
 use flui_painting::glyphs::{GlyphContent, GlyphKey, SubpixelBin};
 use flui_painting::styling::Color;
 
+use self::route::{GlyphRoute, ParagraphRoute, field_quad_bounds};
 use super::DrawBatcher;
 use crate::{
     record::command_ir::{DrawItem, DrawRun, DrawSegment},
@@ -26,13 +30,16 @@ impl DrawBatcher {
     /// Records `paragraph` with its top-left at `position` (local pixels)
     /// under the painter's current state.
     ///
-    /// Under a uniform CTM (device-pixel ratio, integer or fractional
-    /// translation) glyphs are rasterised at `font_size * max_scale` and
-    /// snapped to the device pixel grid with quarter-pixel `SubpixelBin`
-    /// hinting. Under a rotated, sheared, or non-uniform CTM, vector glyphs
-    /// switch to canonical 3-channel MSDF slots (`MSDF_CANONICAL_SIZE`) placed
-    /// at exact floating-point coordinates so smooth rotation, zoom, and 3D
-    /// projection neither shimmer nor thrash the atlas.
+    /// Each run takes the route [`ParagraphRoute::for_run`] gives it. On the
+    /// device grid of a frame at rest and uniformly scaled, a run whose
+    /// device size is at most 64 pixels per em is rasterised at
+    /// `font_size × scale` as hinted masks, snapped to the device grid with
+    /// quarter-pixel `SubpixelBin`s. Under a moving scale or rotation, a
+    /// rotated, sheared or non-uniform transform, or above that size, vector
+    /// glyphs are canonical 3-channel MSDF slots (`MSDF_CANONICAL_SIZE`)
+    /// placed at exact floating-point coordinates, so a zoom or a spin asks
+    /// the atlas for the same keys on every frame. A colour glyph keeps its
+    /// colour image on either route.
     ///
     /// `color` paints every glyph whose run carries no span colour; a span
     /// colour wins. Both are scaled by `opacity`. A [`GlyphInk::Silhouette`]
@@ -42,9 +49,10 @@ impl DrawBatcher {
     /// A run whose face the rasterizer cannot register (its blob holds no
     /// face at the run's index) is not drawn; the rest of the paragraph is.
     ///
-    /// Under [`GlyphCull::Scissor`], glyphs whose quad lies entirely outside
-    /// the active scissor are not recorded; a fully clipped paragraph costs
-    /// its placement walk and nothing on the GPU.
+    /// Under [`GlyphCull::Scissor`], glyphs whose quad (on the field route,
+    /// the device box of the mapped quad) lies entirely outside the active
+    /// scissor are not recorded; a fully clipped paragraph costs its
+    /// placement walk and nothing on the GPU.
     #[expect(
         clippy::too_many_arguments,
         reason = "borrow-seam design: segment/draw_order/state/atlas are disjoint FramePainter fields"
@@ -65,7 +73,6 @@ impl DrawBatcher {
             return;
         }
 
-        let scale = state.max_scale();
         let scissor = state.current_scissor();
         // The scissor a glyph outside of which is left out: the active one,
         // or none while the chunk is captured, whose recording is culled
@@ -74,38 +81,13 @@ impl DrawBatcher {
             GlyphCull::Scissor => scissor,
             GlyphCull::None => None,
         };
-        let origin = state.apply_transform(position);
-        // Uniform: the linear part is `scale × I` (up to float noise), so the
-        // raster space IS device space and glyphs snap to the device grid.
-        // Otherwise the quads carry `linear / scale` and the paragraph's
-        // device origin, and the raster-space origin is zero.
-        let placement = match non_uniform_linear(state, scale) {
-            None => Placement::Uniform,
-            Some(linear_logical) => Placement::Affine {
-                linear_logical,
-                origin: [(origin.x as f32), (origin.y as f32)],
-            },
-        };
-        // On the device grid, the paragraph's top-left is the translation's
-        // whole pixels plus the rest: the translation's fraction plus the
-        // linear part's image of `position`. Neither adds the whole pixels
-        // first, so a chunk recorded at one whole pixel and replayed at
-        // another places its glyphs from the same bits (ADR-0304 §9).
-        let (whole, offset) = match placement {
-            Placement::Uniform => {
-                let m = state.current_transform_matrix().m;
-                let (whole_x, fraction_x) = crate::record::pixel_shift::split_translation(m[12]);
-                let (whole_y, fraction_y) = crate::record::pixel_shift::split_translation(m[13]);
-                (
-                    (whole_x, whole_y),
-                    (
-                        m[0] * position.x + m[4] * position.y + fraction_x,
-                        m[1] * position.x + m[5] * position.y + fraction_y,
-                    ),
-                )
-            }
-            Placement::Affine { .. } => ((0.0, 0.0), (0.0, 0.0)),
-        };
+        // On the device grid, the paragraph's top-left is the frame's whole
+        // pixels plus the rest: the rest frame's fraction plus the scaled
+        // `position`. Neither adds the whole pixels first, so a chunk
+        // recorded at one whole pixel and replayed at another, and a carried
+        // translation in every frame of its motion, place glyphs from the
+        // same bits (ADR-0304 §9, ADR-0425 §3).
+        let route = ParagraphRoute::of(state, position);
 
         let default_rgba = if opacity < 1.0 {
             color
@@ -127,8 +109,12 @@ impl DrawBatcher {
                     continue;
                 }
             };
-            match placement {
-                Placement::Uniform => {
+            match route.for_run(run.font_size()) {
+                GlyphRoute::Grid {
+                    scale,
+                    whole,
+                    offset,
+                } => {
                     for glyph in run.placed_glyphs(key, whole, offset, scale) {
                         let Some(slot) = atlas.slot(glyph.key) else {
                             continue;
@@ -136,6 +122,9 @@ impl DrawBatcher {
                         if slot.is_empty() {
                             continue;
                         }
+                        // A grid key asks for no distance field, so its slot
+                        // is a mask or a colour image.
+                        debug_assert_ne!(slot.kind, GlyphSlotKind::Msdf);
                         // A representable placed origin can have bitmap bearings
                         // outside i32. Keep the quad wide until scissor exclusion.
                         let x = i64::from(glyph.x) + i64::from(slot.left);
@@ -146,20 +135,12 @@ impl DrawBatcher {
                         }
 
                         let fill_rgba = resolve_fill_rgba(ink, glyph.color, opacity, default_rgba);
-                        let mut instance = match slot.kind {
-                            GlyphSlotKind::Msdf => GlyphInstance::with_msdf(
-                                [x as f32, y as f32, w as f32, h as f32],
-                                slot.texel,
-                                GlyphContent::MSDF_PX_RANGE,
-                                fill_rgba,
-                            ),
-                            GlyphSlotKind::Mask | GlyphSlotKind::Color => GlyphInstance::with_rgba(
-                                [x as f32, y as f32, w as f32, h as f32],
-                                slot.texel,
-                                slot.kind.uses_color_page(),
-                                fill_rgba,
-                            ),
-                        };
+                        let mut instance = GlyphInstance::with_rgba(
+                            [x as f32, y as f32, w as f32, h as f32],
+                            slot.texel,
+                            slot.kind.uses_color_page(),
+                            fill_rgba,
+                        );
                         if ink == GlyphInk::Silhouette {
                             instance = instance.silhouette(slot.kind == GlyphSlotKind::Color);
                         }
@@ -172,10 +153,7 @@ impl DrawBatcher {
                             .add_budgeted(&mut segment.budget, instance);
                     }
                 }
-                Placement::Affine {
-                    linear_logical,
-                    origin,
-                } => {
+                GlyphRoute::Field { linear, origin } => {
                     let font_size = run.font_size();
                     if !font_size.is_finite() || font_size <= 0.0 {
                         continue;
@@ -183,7 +161,7 @@ impl DrawBatcher {
                     let msdf_size = GlyphContent::MSDF_CANONICAL_SIZE;
                     let ratio = font_size / msdf_size;
                     let inv_ratio = msdf_size / font_size;
-                    let affine_linear = linear_logical.map(|v| v * ratio);
+                    let affine_linear = linear.map(|v| v * ratio);
                     let run_color = run.color();
                     let synthesis = run.synthesis();
                     let baseline = run.baseline();
@@ -207,6 +185,15 @@ impl DrawBatcher {
                         let local_x = glyph.x.mul_add(inv_ratio, slot.left as f32);
                         let local_y = (baseline + glyph.dy).mul_add(inv_ratio, -(slot.top as f32));
                         let dst_rect = [local_x, local_y, slot.size[0] as f32, slot.size[1] as f32];
+                        // The device box of the mapped quad: a glyph a
+                        // rotation or zoom carries out of the scissor costs
+                        // no instance, as a grid glyph outside it does not.
+                        if let Some((x, y, w, h)) =
+                            field_quad_bounds(affine_linear, origin, dst_rect)
+                            && outside_scissor(cull, x, y, w, h)
+                        {
+                            continue;
+                        }
                         let fill_rgba = resolve_fill_rgba(ink, run_color, opacity, default_rgba);
                         let mut instance = match slot.kind {
                             GlyphSlotKind::Msdf => GlyphInstance::with_msdf(
@@ -270,16 +257,6 @@ pub(crate) enum GlyphCull {
     None,
 }
 
-/// How a paragraph's quads are placed: see [`DrawBatcher::draw_paragraph`].
-#[derive(Clone, Copy)]
-enum Placement {
-    Uniform,
-    Affine {
-        linear_logical: [f32; 4],
-        origin: [f32; 2],
-    },
-}
-
 #[inline]
 fn resolve_fill_rgba(
     ink: GlyphInk,
@@ -297,23 +274,6 @@ fn resolve_fill_rgba(
         },
         GlyphInk::Silhouette => default_rgba,
     }
-}
-
-/// `None` when the CTM's linear part is `scale * I` (a uniform scale, which
-/// is what the device-pixel ratio and every plain translation produce);
-/// otherwise the CTM's logical-to-device 2x2 linear part, column-major.
-fn non_uniform_linear(state: &GpuStateStack, scale: f32) -> Option<[f32; 4]> {
-    let m = state.current_transform();
-    let linear = [m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y];
-    let uniform = [scale, 0.0, 0.0, scale];
-    let is_uniform = linear
-        .iter()
-        .zip(uniform)
-        .all(|(a, b)| (a - b).abs() <= 1e-4 * scale.max(1.0));
-    if is_uniform || scale <= 0.0 {
-        return None;
-    }
-    Some(linear)
 }
 
 /// Whether a `w × h` quad at `(x, y)` shares no pixel with `scissor`.

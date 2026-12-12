@@ -534,6 +534,7 @@ impl FrameProtocol {
             bind_group_binds = recorded.gpu.bind_group_binds,
             draws = recorded.gpu.draws,
             texture_copies = recorded.gpu.texture_copies,
+            clip_masks = recorded.gpu.clip_masks,
             "frame submitted"
         );
         *self.counters.get_or_insert_default() += recorded;

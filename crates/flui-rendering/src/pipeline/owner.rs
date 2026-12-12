@@ -4,6 +4,7 @@
 //! phase-specific impls. Calling `run_paint` on `<Idle>` is a compile error:
 //! `tests/compile_fail/paint_from_idle.rs` pins the diagnostic.
 
+mod baseline_reads;
 mod subtree_arena;
 
 mod actions;
@@ -14,6 +15,7 @@ mod construction;
 mod counters;
 mod dirty_marks;
 mod geometry;
+mod hit_query;
 mod hit_slop;
 mod hit_test;
 mod input_regions;
@@ -40,6 +42,7 @@ mod tree_edit;
 
 pub use cell::{PipelineCell, WeakPipelineCell};
 pub use counters::PipelineCounters;
+pub use hit_query::HitQuery;
 pub(crate) use leader_watch::LeaderWatches;
 pub use leader_watch::{LeaderGeometry, LeaderWatch};
 pub use pass::FramePass;
@@ -51,6 +54,8 @@ pub use relocation::{
     DetachedRenderSubtrees, ReleaseDetachedRenderSubtreesError,
     ReleaseDetachedRenderSubtreesFailure,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use semantics::{SemanticsAssembly, SemanticsAssemblyKind};
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
 use std::cell::Cell;
@@ -145,7 +150,12 @@ pub struct PipelineOwner {
 
     /// The nodes that measured through `text` since the font collection
     /// last changed: the ones [`Self::apply_font_change`] lays out again.
-    text_measurers: crate::pipeline::TextMeasurers,
+    text_measurers: crate::pipeline::NodeRecord,
+
+    /// The nodes whose layout, dry layout or intrinsics read the device pixel
+    /// ratio (ADR-0425 §5): the ones [`Self::set_device_pixel_ratio`] marks for
+    /// layout when the ratio changes. A node stays recorded while it lives.
+    ratio_readers: crate::pipeline::NodeRecord,
     text_sizing: flui_painting::TextSizing,
 
     /// The font collection's generation this pipeline last applied; a
@@ -188,6 +198,11 @@ pub struct PipelineOwner {
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
 
+    /// The baselines parents' layouts read across a relayout boundary, which
+    /// a relayout root's walk compares to mark the reader of a moved line
+    /// (ADR-0433 §2). See [`baseline_reads::BaselineReads`].
+    baseline_reads: baseline_reads::BaselineReads,
+
     /// Child-list buffers every layout walk checks out per node and gives
     /// back, so a settled frame lays out without allocating them.
     layout_buffers: subtree_arena::LayoutBuffers,
@@ -208,6 +223,10 @@ pub struct PipelineOwner {
     /// assembles the tree afresh and empties it: the removed subtree leaves no mark behind.
     /// The pass clears it.
     semantics_root_vacated: bool,
+
+    /// What the last semantics pass assembled and committed, for a test that holds its cost.
+    #[cfg(any(test, feature = "testing"))]
+    last_semantics_assembly: Option<semantics::SemanticsAssembly>,
 
     /// Whether semantics are enabled.
     semantics_enabled: bool,
@@ -284,6 +303,15 @@ pub struct PipelineOwner {
     /// reported after it and a child left out is not reported.
     last_child_paint_orders: FxHashMap<RenderId, paint::ChildPaintOrder>,
 
+    /// How many times what the hit-test walk reads beside the tree changed: the root slot,
+    /// the child paint orders a paint pass committed, and the follower tables an applied
+    /// scene refilled. Joined with the tree's own revision in [`Self::hit_revision`].
+    hit_records_revision: u64,
+
+    /// When the last track of the scene last applied comes to rest, `None` when it states
+    /// none (ADR-0439 §4): until then a hit test's answer depends on the time it asks about.
+    tracks_settle_at: Option<flui_layer::TrackTime>,
+
     /// The live [`LeaderWatch`]es of this pipeline, checked against each
     /// layer tree paint commits. Shared with the [`PipelineCell`], which
     /// registers them without checking the owner out.
@@ -315,8 +343,9 @@ pub struct PipelineOwner {
 
     /// Nodes of a scene the owner dropped its records of while keeping the
     /// lineage (a new pixel ratio, a staged patch never applied, a pass with
-    /// no root to walk): the next
-    /// patch retires each one still in the version it patches.
+    /// no root to walk): the next patch that publishes a frame, or the pass
+    /// with no root that retires the scene, retires each one still in the
+    /// version it patches, and its report clears the list.
     abandoned_nodes: Vec<flui_layer::SceneNodeId>,
     /// Nodes of removed boundaries, retired by the paint that republishes
     /// the parent that named them; a removal after a paint pass, and the

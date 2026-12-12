@@ -1,0 +1,233 @@
+//! A contact's down: the hit test, the refusals, the admission with its tap record, and the
+//! order the route, the regions and the arena hear it in (ADR-0424 §3).
+
+use std::rc::Rc;
+
+use flui_platform::input::pointer::PointerPress;
+
+use super::{
+    GestureBinding, MAX_SIMULTANEOUS_POINTERS, first_click_route, keep_only,
+    pointer_sequences::{CachedPointerRoute, PointerSequence},
+    tap_contact::{TapContact, TapEnd},
+};
+use crate::{
+    containment::{FirstPanic, catch, caught, keep_first},
+    events::{PointerEvent, PointerEventExt},
+    ids::{InputSurface, PointerId},
+    pointer::{DownHit, HitTestResult, PointerEventResampler, pointer_capture::ContactCapture},
+};
+
+impl GestureBinding {
+    /// Arms `down` (`event`) on `surface`.
+    ///
+    /// After the hit test and the refusals: `admit` commits the route with its tap record
+    /// (a route the pointer already had is ended first), the binding joins the contact as a
+    /// hold when a live consuming region is outside, the route's targets hear the down, the
+    /// hold latch is read, the regions hear `Down`, and the arena closes for the pointer
+    /// unless the contact ended meanwhile.
+    pub(super) fn arm_down<F>(
+        &self,
+        surface: InputSurface,
+        event: &PointerEvent,
+        down: &PointerPress,
+        pointer_id: PointerId,
+        hit_test_fn: F,
+    ) where
+        F: FnOnce(flui_foundation::geometry::Offset<f64>) -> DownHit,
+    {
+        let mut first_panic = FirstPanic::new();
+        let has_superseded_sequence = self.contacts.contains(pointer_id)
+            || self.moves.contains_pointer(pointer_id)
+            || self.arena.arena().has_active(pointer_id);
+        if has_superseded_sequence {
+            let cleanup = self.supersede(pointer_id);
+            keep_first(&mut first_panic, cleanup, "superseded pointer teardown");
+        }
+        let position = event
+            .position()
+            .expect("BUG: Down carries a checked position");
+        let mut hit_test_fn = Some(hit_test_fn);
+        // The record is built here, in the closure that ran the hit test: nothing runs
+        // between the walk and the liveness reads, and every later step sees the path
+        // after the record took the marks of the whole of it.
+        let mut hit_test =
+            |first_panic: &mut FirstPanic| -> (HitTestResult, Option<Rc<TapContact>>) {
+                let hit_test_fn = hit_test_fn
+                    .take()
+                    .expect("BUG: a Down hit-tests its position once");
+                match catch(|| hit_test_fn(position)) {
+                    Ok(DownHit::Unanswered) => (HitTestResult::new(), None),
+                    Ok(DownHit::Answered {
+                        path,
+                        enclosing,
+                        cut,
+                    }) => {
+                        let record = TapContact::build(
+                            &self.tap_regions,
+                            (&path, &enclosing, cut),
+                            (down.pointer.kind, down.buttons(), position),
+                            || {
+                                self.default_profiles
+                                    .snapshot()
+                                    .for_kind(down.pointer.kind)
+                                    .clone()
+                            },
+                            first_panic,
+                        );
+                        let retired = caught(|| drop(enclosing));
+                        keep_first(first_panic, retired, "embedded surface hit metadata");
+                        (path, record)
+                    }
+                    Err(panic) => {
+                        keep_first(first_panic, panic, "pointer Down hit test");
+                        let lifecycle = caught(|| self.arena.arena().close(pointer_id));
+                        keep_first(
+                            first_panic,
+                            lifecycle,
+                            "pointer Down arena close after failed hit test",
+                        );
+                        std::mem::take(first_panic)
+                            .into_caught()
+                            .expect("BUG: the hit test's panic is held")
+                            .raise();
+                    }
+                }
+            };
+        // A first click is decided by its hit path before it takes anything: a click no
+        // first-click box holds only brought the window forward, so it evicts no contact at
+        // the cap, spends no sequence identity, reaches no target or region and has its tail
+        // refused. One a box holds reaches only the box's subtree, and is classified from
+        // the whole path.
+        let first_click_path = if down.is_first_click() {
+            let (mut result, record) = hit_test(&mut first_panic);
+            let Some(route) = first_click_route(&result) else {
+                self.contacts.refuse(pointer_id);
+                drop(record);
+                drop(result);
+                tracing::debug!(
+                    ?pointer_id,
+                    "a first click whose hit path holds no first-click box only activated its window"
+                );
+                first_panic.resume();
+                return;
+            };
+            keep_only(&mut result, route, &mut first_panic);
+            Some((result, record))
+        } else {
+            None
+        };
+        // Minted before hit testing: an exhausted binding refuses the contact before any
+        // target or region sees it, and never reissues an id.
+        let Ok(sequence) = self.sequences.next().map(PointerSequence) else {
+            self.contacts.refuse(pointer_id);
+            tracing::warn!(
+                ?pointer_id,
+                "dropping Down: input sequence identities are exhausted"
+            );
+            first_panic.resume();
+            return;
+        };
+        // A backend that never reuses pointer ids leaves a contact behind for every Up it
+        // lost: at the cap, the oldest is one of those, and gives way to the contact pressed
+        // now.
+        if self.contacts.len() >= MAX_SIMULTANEOUS_POINTERS
+            && let Some(oldest) = self.contacts.oldest()
+        {
+            tracing::warn!(
+                pointer_id = ?oldest.pointer.id,
+                "simultaneous-pointer cap reached: cancelling the oldest contact"
+            );
+            // The cancellation's callbacks cannot admit a contact for the pointer this Down
+            // is admitting: it would be replaced below without its terminal.
+            let _incoming = self.contacts.try_retire(pointer_id);
+            let cleanup = self.supersede(oldest.pointer.id);
+            keep_first(
+                &mut first_panic,
+                cleanup,
+                "oldest contact at the pointer cap",
+            );
+        }
+
+        // The cancellation's callbacks may have admitted contacts of their own; then this
+        // Down finds no room, and its record, which no region heard, owes nothing.
+        let active = self.contacts.len();
+        if active >= MAX_SIMULTANEOUS_POINTERS {
+            self.contacts.refuse(pointer_id);
+            tracing::warn!(
+                ?pointer_id,
+                active,
+                "dropping Down: simultaneous-pointer cap reached"
+            );
+            first_panic.resume();
+            return;
+        }
+        self.publish_contact_sequence(pointer_id, sequence.0, surface);
+
+        let (result, tap) = match first_click_path {
+            Some(found) => found,
+            None => hit_test(&mut first_panic),
+        };
+
+        let token = Self::resolve_route(&result);
+        // Hit entries contain inert target identities and transforms; the resolved token
+        // owns the actual admitted handler route.
+        drop(result);
+        let capture = ContactCapture::new(
+            down.pointer,
+            sequence.0.get(),
+            self.capture_wake.borrow().clone(),
+        );
+        let resampler = PointerEventResampler::new(pointer_id);
+        if self.is_resampling_enabled() {
+            resampler.start_tracking();
+        }
+        // 1. `admit`. A route a callback earlier in this arm admitted for the pointer
+        //    ends here, and the regions that heard its down hear its cancel.
+        let replaced = self.contacts.admit(
+            pointer_id,
+            CachedPointerRoute {
+                token: token.clone(),
+                sequence,
+                surface,
+                capture,
+                resampler,
+                pointer: down.pointer,
+                time: down.sample.time,
+                tap: tap.clone(),
+            },
+        );
+        if let Some(replaced) = replaced {
+            let (route, owed) = replaced.end(TapEnd::Cancel);
+            if let Some(owed) = owed {
+                owed.tell(&mut first_panic);
+            }
+            let dropped = caught(|| drop(route));
+            keep_first(&mut first_panic, dropped, "replaced pointer route drop");
+        }
+        // 2. The hold, before any target hears the down.
+        if let Some(tap) = tap.as_ref() {
+            tap.join_hold(self.arena.arena(), pointer_id, &mut first_panic);
+        }
+        // 3. The route's dispatch of the down.
+        let delivered = self.dispatch_event(event, token.as_ref());
+        keep_first(&mut first_panic, delivered, "pointer Down dispatch");
+        if let Some(tap) = tap.as_ref() {
+            // 4. The hold latch: every hold has joined, and the arena has not closed.
+            if !tap.is_ended() {
+                tap.latch_hold(self.arena.arena(), pointer_id);
+            }
+            // 5. The regions hear `Down`, each only while the record is open.
+            tap.deliver_down(|| self.close.withholds_delivery(), &mut first_panic);
+            // 6. A contact that ended in step 3 or 5 had its terminal run for its targets
+            //    and its arena by whatever ended it; the pointer may name another contact.
+            if tap.is_ended() {
+                first_panic.resume();
+                return;
+            }
+        }
+        // 7. The arena's close for the pointer.
+        let lifecycle = caught(|| self.arena.arena().close(pointer_id));
+        keep_first(&mut first_panic, lifecycle, "pointer Down arena close");
+        first_panic.resume();
+    }
+}

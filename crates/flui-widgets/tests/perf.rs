@@ -100,22 +100,19 @@ struct Label {
 }
 
 struct LabelState {
-    text: SharedSignal<String>,
+    text: Signal<String>,
 }
 
 impl StatefulView for Label {
     type State = LabelState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         LabelState {
-            text: self.text.clone(),
+            text: self.text.bind(ctx),
         }
     }
 }
 
 impl ViewState<Label> for LabelState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.text.bind(ctx);
-    }
     fn build(&self, _view: &Label, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(self.text.get(ctx))
     }
@@ -218,15 +215,15 @@ fn counter(report: &FrameReport, name: &str) -> u64 {
         .expect("a known counter name")
 }
 
-/// A full reassemble — every element rebuilt and every render object
-/// re-laid-out and repainted, with semantics on — touches every phase, so
-/// every counter moves but these: the retained-layer one, the full-damage
-/// one, which only a frame with no base on screen moves, the depth one,
-/// which only a reparented boundary moves, the mount and creation ones, since
-/// a reassemble keeps every element and render object, the hit-test one, since
-/// it delivers no input, and the shaping one, since every paragraph is laid
-/// out again from the shape cache. Removing any other increment site fails
-/// here.
+/// A full reassemble (every element rebuilt and every render object laid
+/// out and repainted, with semantics on) touches every phase, so every
+/// counter moves but these: the damage ones, since the repaint records what
+/// was on screen and its chunks are kept (the full one moves only on a frame
+/// with no base on screen), the depth one, which only a reparented boundary
+/// moves, the mount and creation ones, since a reassemble keeps every element
+/// and render object, the hit-test one, since it delivers no input, and the
+/// shaping one, since every paragraph is laid out again from the shape cache.
+/// Removing any other increment site fails here.
 #[test]
 fn perf_counters_are_live_on_a_full_reassemble() {
     let mut app = mount();
@@ -238,7 +235,7 @@ fn perf_counters_are_live_on_a_full_reassemble() {
     for (name, value) in report.counters() {
         if matches!(
             name,
-            "layers_reused"
+            "damage_rects"
                 | "damage_full"
                 | "scene_depth_updates"
                 | "elements_mounted"
@@ -563,7 +560,8 @@ fn label_change_cost(buttons: usize, warm: bool) -> (FrameReport, Cost) {
 /// tolerance when `perf.yml`'s `perf-gates` counts them (`Baselines::hold_scaling`). A
 /// frame that clears a table the mount grew, or walks the tree to collect
 /// something only a few nodes report, fails the last while every counter of
-/// its work stays put.
+/// its work stays put. Each frame, the label's shaping included, allocates at
+/// most [`LABEL_CHANGE_ALLOCATIONS_PER_FRAME`] times on either tree.
 #[test]
 fn perf_scaling_a_label_change_costs_the_same_on_any_tree_size() {
     let [small_rows, large_rows] = SCALING_ROWS;
@@ -573,7 +571,20 @@ fn perf_scaling_a_label_change_costs_the_same_on_any_tree_size() {
         ("label_change_small", &small_work.counters(), &small),
         ("label_change_large", &large_work.counters(), &large),
     );
+    let budget = LABEL_CHANGE_ALLOCATIONS_PER_FRAME * SCALING_FRAMES as u64;
+    for (rows, cost) in [(small_rows, &small), (large_rows, &large)] {
+        let allocations = cost.heap().allocations;
+        assert!(
+            allocations <= budget,
+            "a label change over {rows} rows allocates {allocations} times in \
+             {SCALING_FRAMES} frames, over the budget of {budget}"
+        );
+    }
 }
+
+/// The allocations a frame that changes one label may make: its shaping, the
+/// shaped paragraph it paints, and the frame around them.
+const LABEL_CHANGE_ALLOCATIONS_PER_FRAME: u64 = 40;
 
 /// A label toggling between two strings the text context has kept: each
 /// change shares a kept layout instead of shaping (flui-painting's shape
@@ -599,16 +610,16 @@ struct RebuiltButtons {
 }
 
 struct RebuiltButtonsState {
-    generation: SharedSignal<u32>,
+    generation: Signal<u32>,
     /// One controller per button, kept across rebuilds.
     controllers: Vec<flui_widgets::WidgetStatesController>,
 }
 
 impl StatefulView for RebuiltButtons {
     type State = RebuiltButtonsState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         RebuiltButtonsState {
-            generation: self.generation.clone(),
+            generation: self.generation.bind(ctx),
             controllers: (0..REBUILT_BUTTONS)
                 .map(|_| flui_widgets::WidgetStatesController::default())
                 .collect(),
@@ -617,9 +628,6 @@ impl StatefulView for RebuiltButtons {
 }
 
 impl ViewState<RebuiltButtons> for RebuiltButtonsState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.generation.bind(ctx);
-    }
     fn build(&self, _view: &RebuiltButtons, ctx: &dyn BuildContext) -> impl IntoView {
         let _generation = self.generation.get(ctx);
         let rows: Vec<_> = self
@@ -741,22 +749,19 @@ struct FilteredRows {
 }
 
 struct FilteredRowsState {
-    edited: SharedSignal<bool>,
+    edited: Signal<bool>,
 }
 
 impl StatefulView for FilteredRows {
     type State = FilteredRowsState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         FilteredRowsState {
-            edited: self.edited.clone(),
+            edited: self.edited.bind(ctx),
         }
     }
 }
 
 impl ViewState<FilteredRows> for FilteredRowsState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.edited.bind(ctx);
-    }
     fn build(&self, view: &FilteredRows, ctx: &dyn BuildContext) -> impl IntoView {
         let edited = self.edited.get(ctx);
         let mut ids: Vec<u32> = (0..FILTER_ROWS).collect();
@@ -948,22 +953,19 @@ struct Caret {
 }
 
 struct CaretState {
-    shown: SharedSignal<bool>,
+    shown: Signal<bool>,
 }
 
 impl StatefulView for Caret {
     type State = CaretState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         CaretState {
-            shown: self.shown.clone(),
+            shown: self.shown.bind(ctx),
         }
     }
 }
 
 impl ViewState<Caret> for CaretState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.shown.bind(ctx);
-    }
     fn build(&self, _view: &Caret, ctx: &dyn BuildContext) -> impl IntoView {
         let color = if self.shown.get(ctx) {
             Color::rgb(0, 0, 0)
@@ -1137,6 +1139,14 @@ fn perf_a_not_shown_retry_republishes_the_held_version() {
     );
     laid.enable_semantics();
     // The lazy band lands a frame after the mount's paint.
+    for _ in 0..3 {
+        laid.pump_for(FRAME);
+    }
+    // A shown change first: the scene owner reclaims the chunk it replaced
+    // only when the version that held it retires, two frames on, and its first
+    // reclaim grows the buffer it collects chunks in, which the retry would
+    // otherwise count.
+    label.set(String::from("shown"));
     for _ in 0..3 {
         laid.pump_for(FRAME);
     }
@@ -1569,22 +1579,19 @@ struct Fade {
 }
 
 struct FadeState {
-    shown: SharedSignal<bool>,
+    shown: Signal<bool>,
 }
 
 impl StatefulView for Fade {
     type State = FadeState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         FadeState {
-            shown: self.shown.clone(),
+            shown: self.shown.bind(ctx),
         }
     }
 }
 
 impl ViewState<Fade> for FadeState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.shown.bind(ctx);
-    }
     fn build(&self, _view: &Fade, ctx: &dyn BuildContext) -> impl IntoView {
         let opacity = if self.shown.get(ctx) { 1.0 } else { 0.0 };
         flui_widgets::AnimatedOpacity::new(opacity).child(
@@ -1867,22 +1874,19 @@ struct LoadingSlot {
 }
 
 struct LoadingSlotState {
-    loading: SharedSignal<bool>,
+    loading: Signal<bool>,
 }
 
 impl StatefulView for LoadingSlot {
     type State = LoadingSlotState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         LoadingSlotState {
-            loading: self.loading.clone(),
+            loading: self.loading.bind(ctx),
         }
     }
 }
 
 impl ViewState<LoadingSlot> for LoadingSlotState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.loading.bind(ctx);
-    }
     fn build(&self, _view: &LoadingSlot, ctx: &dyn BuildContext) -> impl IntoView {
         if self.loading.get(ctx) {
             Spinner.boxed()
@@ -2231,4 +2235,96 @@ fn perf_a_varied_extent_list_asks_every_extent_in_one_layout() {
         rows_built <= window_rows,
         "the frame builds only its window: {rows_built} rows"
     );
+}
+
+/// Rows in a column over a background, with no repaint boundary below the
+/// window's root: one row's shade follows a signal, as a hover shades a row.
+#[derive(Clone, StatelessView)]
+struct UnboundedRows {
+    shaded: SharedSignal<bool>,
+}
+
+/// The row of [`UnboundedRows`] whose shade follows the signal.
+#[derive(Clone, StatefulView)]
+struct ShadedRow {
+    shaded: SharedSignal<bool>,
+}
+
+struct ShadedRowState {
+    shaded: Signal<bool>,
+}
+
+impl StatefulView for ShadedRow {
+    type State = ShadedRowState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        ShadedRowState {
+            shaded: self.shaded.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<ShadedRow> for ShadedRowState {
+    fn build(&self, _view: &ShadedRow, ctx: &dyn BuildContext) -> impl IntoView {
+        let shade = if self.shaded.get(ctx) {
+            HOVERED
+        } else {
+            RESTING
+        };
+        SizedBox::new(WIDTH, ROW_HEIGHT).child(ColoredBox::new(shade))
+    }
+}
+
+/// Rows of [`UnboundedRows`].
+const UNBOUNDED_ROWS: usize = 20;
+
+impl StatelessView for UnboundedRows {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows: Vec<BoxedView> = (0..UNBOUNDED_ROWS)
+            .map(|row| {
+                if row == UNBOUNDED_ROWS / 2 {
+                    ShadedRow {
+                        shaded: self.shaded.clone(),
+                    }
+                    .boxed()
+                } else {
+                    SizedBox::new(WIDTH, ROW_HEIGHT)
+                        .child(ColoredBox::new(RESTING))
+                        .boxed()
+                }
+            })
+            .collect();
+        ColoredBox::new(Color::rgb(250, 250, 250)).child(Column::new(rows))
+    }
+}
+
+/// A change of one row in a window with no repaint boundary below its root
+/// records that row again and keeps every other chunk, the background its
+/// mark walked through included, so the frame damages the row and not the
+/// window (ADR-0304 §2).
+#[test]
+fn perf_a_change_in_a_window_without_boundaries_damages_only_its_row() {
+    let shaded = SharedSignal::new(false);
+    let mut t = Tester::mount_unobserved(
+        UnboundedRows {
+            shaded: shaded.clone(),
+        },
+        TestWindow::default(),
+    );
+    t.pump();
+    shaded.set(true);
+    t.pump();
+    let report = t.frame().report().clone();
+    t.finish();
+    assert_eq!(counter(&report, "frames_produced"), 1, "{report:#?}");
+    assert_eq!(
+        counter(&report, "layers_produced"),
+        1,
+        "only the shaded row records again: {report:#?}"
+    );
+    assert!(
+        counter(&report, "layers_reused") >= UNBOUNDED_ROWS as u64,
+        "every other row and the background keep their chunks: {report:#?}"
+    );
+    assert_eq!(counter(&report, "damage_full"), 0, "{report:#?}");
+    assert_eq!(counter(&report, "damage_rects"), 1, "{report:#?}");
 }

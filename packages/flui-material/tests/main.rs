@@ -560,6 +560,10 @@ fn text_input_contracts() {
             selection_handles::a_caret_shows_a_material_drop_pointing_up,
         ),
         (
+            "selection_handles::a field selection shows material drops outside a word read against its line",
+            selection_handles::a_field_selection_shows_material_drops_outside_a_word_read_against_its_line,
+        ),
+        (
             "selection_toolbar::the toolbar is a card in the android menu colours",
             selection_toolbar::the_toolbar_is_a_card_in_the_android_menu_colours,
         ),
@@ -961,6 +965,10 @@ fn surface_contracts() {
         (
             "divider::widget color override wins over the divider theme",
             divider::widget_color_override_wins_over_the_divider_theme,
+        ),
+        (
+            "divider::the line is a border side as wide as the box is high",
+            divider::the_line_is_a_border_side_as_wide_as_the_box_is_high,
         ),
     ]);
 }

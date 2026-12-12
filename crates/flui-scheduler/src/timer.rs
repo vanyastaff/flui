@@ -138,6 +138,14 @@ impl TimerHandle {
         self.clock.now()
     }
 
+    /// The UI runtime's clock itself: its epoch is the one input event times
+    /// and the times of a scene's motion tracks count from (ADR-0207 §2,
+    /// ADR-0439 §1), so a widget that starts a track reads its start here.
+    #[must_use]
+    pub fn clock(&self) -> &ClockSource {
+        &self.clock
+    }
+
     /// A future that resolves once `duration` has passed on the UI runtime's
     /// clock, counted from now.
     pub fn sleep(&self, duration: Duration) -> Sleep {

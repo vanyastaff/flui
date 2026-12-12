@@ -41,6 +41,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     single_pass_dec.paint(
         &mut sp_canvas,
         Rect::from_xywh(16.0, 16.0, 64.0, 64.0),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         DecorationPaintOptions::default(),
     );
     let mut sp_builder = SceneBuilder::new();
@@ -104,6 +105,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
         dec.paint(
             &mut c,
             Rect::from_xywh(16.0, 16.0, 64.0, 64.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             DecorationPaintOptions::default(),
         );
         let mut b = SceneBuilder::new();
@@ -158,6 +160,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     bordered_asym.paint(
         &mut c_asym,
         Rect::from_xywh(16.0, 16.0, 64.0, 64.0),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         DecorationPaintOptions::default(),
     );
     let mut b_asym = SceneBuilder::new();
@@ -201,6 +204,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     rot_dec.paint(
         &mut c_rot,
         Rect::from_xywh(-24.0, -24.0, 48.0, 48.0),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         DecorationPaintOptions::default(),
     );
     c_rot.restore();
@@ -277,6 +281,7 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     circle_dec.paint(
         &mut c2,
         Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
+        flui_foundation::geometry::DevicePixelRatio::ONE,
         DecorationPaintOptions::default(),
     );
     let mut b2 = SceneBuilder::new();

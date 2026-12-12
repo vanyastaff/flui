@@ -203,7 +203,7 @@ impl RasterHost {
         // attaching (a refusal, a panic) detaches it before it is answered,
         // so no executor slot outlives its window unnamed.
         let mut caught = FirstPanic::new();
-        let _turned = caught.contain(|| placed.executor.turn());
+        let _turned = caught.contain(|| placed.turn_executor());
         // A raster thread attaches on its own turn: the owner waits for its
         // answer, so a window the thread refuses is refused here as it is
         // inline. A thread that dies or does not answer within the deadline
@@ -253,7 +253,7 @@ impl RasterHost {
         if let Some(error) = refusal {
             match placed.sender.send(RasterCommand::Detach { slot }) {
                 Ok(_) => {
-                    let _turned = caught.contain(|| placed.executor.turn());
+                    let _turned = caught.contain(|| placed.turn_executor());
                 }
                 Err(send) => {
                     tracing::warn!(error = %send, "raster host: a refused slot's detach was refused");
@@ -464,7 +464,7 @@ impl RasterHost {
         if let Some(placed) = self.placed.as_mut() {
             // A frame still waiting in a slot's inbox hands its texture
             // frames to the backend in this turn, so they are kept below.
-            let _turned = caught.contain(|| placed.executor.turn());
+            let _turned = caught.contain(|| placed.turn_executor());
             // The registry hands a frame over once, so the images the context
             // kept are what the next one draws until their producers submit
             // again; images carried here that no frame took yet are newer.
@@ -583,7 +583,7 @@ impl RasterHost {
                 target: Arc::clone(&slot.surface_target),
             });
         }
-        let _turned = caught.contain(|| placed.executor.turn());
+        let _turned = caught.contain(|| placed.turn_executor());
     }
 
     /// Trim the GPU memory behind every slot, holding a panic of the turn in
@@ -599,7 +599,7 @@ impl RasterHost {
         if let Err(error) = placed.sender.send(RasterCommand::Trim(level)) {
             tracing::warn!(%error, "raster host: a memory trim was refused");
         }
-        let _turned = caught.contain(|| placed.executor.turn());
+        let _turned = caught.contain(|| placed.turn_executor());
     }
 
     /// Release `address`'s slot and its GPU target.

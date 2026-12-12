@@ -155,7 +155,7 @@ mod gpu_tests {
                 &mut encoder,
             )
             .expect("dilate render must succeed");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
 
         let pixels = readback_pixels(&device, &queue, &surface_tex);
         let surface_width = SURFACE_WIDTH as usize;

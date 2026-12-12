@@ -94,9 +94,10 @@ pub(super) struct PaintVisit {
     /// Which paint of the pass it is.
     id: u64,
     owner: RenderId,
-    /// Whether its chunks may keep their recordings (ADR-0304 §2): the
+    /// Whether its chunks keep their recordings unread (ADR-0304 §2): the
     /// render object owes no paint work, is painted where it was, and read
-    /// no paint anchor.
+    /// no paint anchor. A chunk of any other paint is kept when its run
+    /// draws as the previous one does.
     clean: bool,
 }
 
@@ -143,8 +144,8 @@ pub(super) struct FragmentComposer<'w, 'o, 's> {
     /// Nodes painted and layers created or kept this pass, folded into the
     /// owner's `PipelineCounters` by `run_paint` on the commit path only.
     pub(super) counts: PaintCounts,
-    /// Whether a chunk whose render object owes no paint work may keep its
-    /// recording: false on a pass after one that did not commit.
+    /// Whether the previous content may lend a chunk to this pass, by flags or
+    /// by comparison: false on a pass after one that did not commit.
     keep_chunks: bool,
     /// The id the next paint of a render object takes.
     next_visit: u64,
@@ -181,7 +182,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     }
 
     /// Starts `owner`'s paint into the innermost content, `clean` when its
-    /// chunks may keep their recordings.
+    /// chunks keep their recordings by its flags alone; any other paint keeps a
+    /// chunk only when its run draws as the previous one.
     pub(super) fn begin_visit(&mut self, owner: RenderId, clean: bool) -> PaintVisit {
         let id = self.next_visit;
         self.next_visit = id
@@ -391,12 +393,18 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             .or_default()
             .1;
         let lineage = self.writer.current().id().lineage();
+        // A clean paint records its previous commands by the flags that say
+        // so; any other keeps its chunk when it is seen to have recorded them
+        // again, as an ancestor a descendant's mark walked through does.
         let kept = match &mut build.previous {
-            Some(previous) if open.clean => self
-                .work
-                .chunk_index
-                .kept(previous, open.owner, *ordinal, lineage),
-            _ => None,
+            Some(previous) => {
+                let values = &mut self.work.command_values;
+                self.work
+                    .chunk_index
+                    .kept(previous, open.owner, *ordinal, lineage)
+                    .filter(|chunk| open.clean || chunk.commands().draws_as(&list, values))
+            }
+            None => None,
         };
         let chunk = if let Some(chunk) = kept {
             // The run just recorded is the kept chunk's commands again: its

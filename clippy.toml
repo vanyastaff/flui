@@ -44,6 +44,10 @@ disallowed-methods = [
     { path = "std::sync::RwLock::try_read", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
     { path = "std::sync::RwLock::try_write", reason = "ADR-0408: lock with parking_lot::RwLock, which does not poison, until ADR-0418 gives a read-write CrossThread type" },
     { path = "std::sync::Condvar::wait", reason = "ADR-0418: wait with flui_foundation::sync::CrossThreadCondvar on a CrossThreadMutexGuard" },
+    # A resolved accessibility action runs through one door, `PresentationState::dispatch_semantics_action`
+    # in flui-runtime, which tells the tap regions of an activation before the handler (ADR-0424 §6).
+    # That call carries the one `#[expect]`; test code is exempt at its crate root (ADR-0303 §5).
+    { path = "flui_semantics::owner::SemanticsActionInvocation::invoke", reason = "ADR-0424: dispatch the request through the presentation's door, PresentationState::dispatch_semantics_action (a test: flui_testing::scenario::Tester::semantics_action)" },
     # flui-engine tallies the GPU work of each frame (`frame::encoder::GpuWork`): a render pass
     # begins and a texture copy is encoded through `FrameEncoder`, so neither escapes the count.
     { path = "wgpu::CommandEncoder::begin_render_pass", reason = "begin it through flui-engine's FrameEncoder, which tallies the frame's GPU work" },

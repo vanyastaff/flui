@@ -93,8 +93,14 @@ impl RasterHost {
             damage = slot.base.thresholded(damage.union(users), key.size);
         }
         let shown = publication.scene.id();
+        let cadence = publication.cadence;
         let mut snapshot =
             SceneSnapshot::from_version(stamp, publication.base, damage, publication.scene);
+        // The cadence the presentation stated with the frame: the executor samples the frame's
+        // tracks on it and draws them again at each later tick (ADR-0439 §3).
+        if let Some(cadence) = cadence {
+            snapshot = snapshot.cadence(cadence);
+        }
         if !updates.is_empty() {
             snapshot = snapshot.textures(updates);
         }
@@ -428,6 +434,17 @@ impl RasterHost {
         if let Some(slot) = placed.slots.get(&address) {
             let _drained = placed.sender.drain_gpu_times(slot.slot, into);
         }
+    }
+
+    /// Take the executor's report that `address`'s slot drew its scene with every track
+    /// settled (ADR-0439 §6), once.
+    pub(super) fn take_track_settled(
+        &self,
+        address: PresentationAddress,
+    ) -> Option<flui_layer::TrackSettled> {
+        let placed = self.placed.as_ref()?;
+        let slot = placed.slots.get(&address)?;
+        placed.sender.take_track_settled(slot.slot)
     }
 
     /// Take the raster counters of `address`'s last inline frame, if any.

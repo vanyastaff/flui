@@ -15,8 +15,9 @@ use flui_interaction::{gesture::GestureEndReason, haptics::HapticsHandle};
 use flui_layer::{LayerLink, LeaderClip};
 use flui_objects::RenderFollowerLayer;
 use flui_painting::Alignment;
-use flui_painting::BoxShape;
 use flui_painting::styling::{BoxDecoration, Color};
+use flui_painting::typography::{TextAffinity, TextPosition};
+use flui_painting::{BoxShape, TextPainter, text_boundaries};
 use flui_platform::HapticFeedback;
 use flui_platform::haptics::{HapticRequest, HapticTiming};
 use flui_rendering::pipeline::LeaderWatch;
@@ -49,10 +50,41 @@ pub enum HandleSide {
 pub struct HandleInfo {
     /// The end the handle moves.
     pub side: HandleSide,
-    /// The direction of the text the area reads in.
-    pub text_direction: TextDirection,
+    /// The direction the end reads in. At a selection's start or end, the
+    /// direction of the run of its selected grapheme, read from the
+    /// paragraph's layout: a handle that stands beside its end stands on
+    /// that run's start side at the start and its end side at the end, and
+    /// so outside a word read against its line. An end whose grapheme paints
+    /// no box (a hard line break) takes its paragraph's direction. At a
+    /// caret, the direction its text reads in, the area's or the field's.
+    pub direction: TextDirection,
     /// The height of the line the end sits on, in logical pixels.
     pub line_height: f64,
+}
+
+/// The direction of the run an end at `position` of `text`, laid out by
+/// `painter`, sits in: the grapheme after it for a downstream end (a
+/// selection's start, a caret), the one before it for an upstream end (a
+/// selection's end). Where that grapheme paints no box, a hard break or
+/// text past the kept lines, the paragraph's own direction, if it has one.
+pub(crate) fn run_direction_at(
+    painter: &TextPainter,
+    text: &str,
+    position: TextPosition,
+) -> Option<TextDirection> {
+    let byte = position.offset.min(text.len());
+    let (start, end) = match position.affinity {
+        TextAffinity::Upstream => (
+            text_boundaries::previous_grapheme_boundary(text, byte),
+            byte,
+        ),
+        TextAffinity::Downstream => (byte, text_boundaries::next_grapheme_boundary(text, byte)),
+    };
+    painter
+        .boxes_for_selection(start, end)
+        .first()
+        .map(|text_box| text_box.direction)
+        .or_else(|| painter.text_direction())
 }
 
 /// Builds the touch handles of a [`SelectionArea`](super::SelectionArea).
@@ -339,9 +371,10 @@ impl SelectionModel {
 
     /// Watches the two ends' leaders, once: a leader's size is its end's
     /// line, so shown handles rebuild when a line changes, a relayout no
-    /// build caused too. A change is heard after the frame that painted it,
-    /// and the handles rebuild in the next. Without a pipeline or a
-    /// post-frame lane the handles keep the lines they were built for.
+    /// build caused too, and when the end moved into a run of the other
+    /// direction. A change is heard after the frame that painted it, and the
+    /// handles rebuild in the next. Without a pipeline or a post-frame lane
+    /// the handles keep the lines and runs they were built for.
     pub(super) fn watch_handle_lines(self: &Rc<Self>) {
         let pipeline = self.pipeline.borrow().clone();
         let post_frame = self.post_frame.borrow().clone();
@@ -352,27 +385,35 @@ impl SelectionModel {
         if !watches.is_empty() {
             return;
         }
-        for (index, link) in self.handles.links.into_iter().enumerate() {
+        for (side, link) in [HandleSide::Start, HandleSide::End]
+            .into_iter()
+            .zip(self.handles.links)
+        {
+            let index = watches.len();
             let watch = pipeline.watch_leader(link, post_frame.clone());
             let model = Rc::downgrade(self);
             // The handles follow a move by themselves; only a new line
-            // height changes how they look.
-            let size = Cell::new(watch.geometry().map(|geometry| geometry.size));
+            // height or run direction changes how they look.
+            let built = Cell::new((
+                watch.geometry().map(|geometry| geometry.size),
+                self.end_run_direction(side),
+            ));
             let listening = watch.listen(Rc::new(move || {
                 let Some(model) = Weak::upgrade(&model) else {
                     return;
                 };
-                let now = model
+                let size = model
                     .handles
                     .watches
                     .borrow()
                     .get(index)
                     .and_then(|(watch, _)| watch.geometry())
                     .map(|geometry| geometry.size);
+                let now = (size, model.end_run_direction(side));
                 // The toolbar is placed against the overlay, so a move
                 // places it again.
-                let resized = size.replace(now) != now;
-                if model.handles.shown.get() && (resized || model.handles.menu.toolbar_shown()) {
+                let changed = built.replace(now) != now;
+                if model.handles.shown.get() && (changed || model.handles.menu.toolbar_shown()) {
                     let mut failure = FirstPanic::new();
                     model.handles.refresh(&mut failure);
                     failure.resume();
@@ -409,7 +450,9 @@ fn handle(
     let look = model.handles.look.borrow().clone()?;
     let info = HandleInfo {
         side,
-        text_direction: model.text_direction(),
+        direction: model
+            .end_run_direction(side)
+            .unwrap_or_else(|| model.text_direction()),
         line_height,
     };
     let (start, update, end) = (

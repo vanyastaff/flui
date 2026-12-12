@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
-use flui_layer::{Scene, SceneBuilder};
+use flui_layer::{Scene, SceneBuilder, TransformLayer};
 use flui_painting::{
     Canvas,
     paint::Paint,
@@ -581,11 +581,11 @@ fn draw_source(painter: &mut FramePainter, c: Case) {
 fn scene(c: Case, pad: f64, filtered: bool) -> Scene {
     let mut builder = SceneBuilder::new();
     builder.push_offset(Offset::new(pad, pad));
-    builder.push_transform(Matrix4::scaling(
+    builder.push_transform(TransformLayer::at_rest(Matrix4::scaling(
         f64::from(c.scale.0),
         f64::from(c.scale.1),
         1.0,
-    ));
+    )));
     if matches!(c.scope, Scope::OuterClipOpacity) {
         builder.push_clip_rect(Rect::from_xywh(-8.0, 0.0, 48.0, 32.0), Clip::HardEdge);
     }

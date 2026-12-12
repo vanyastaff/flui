@@ -340,6 +340,7 @@ fn live_build_ctx<'a>(
         core.rebuild_handle(),
         crate::context::BuildCapabilities {
             focus_manager: owner.focus_manager,
+            tap_regions: owner.tap_regions,
             lifecycle_handle: owner.lifecycle_handle,
             window_handle: owner.window_handle,
             async_driver: owner.async_driver,

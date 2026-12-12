@@ -698,6 +698,10 @@ impl HeadlessHost {
         // lineage names.
         self.track_textures();
         self.sink.claim_textures();
+        // As a raster host hands on its executor's report of a scene come to rest: the frame
+        // presented last shows every track settled once the clock's tick reaches it
+        // (ADR-0439 §6). Its hooks' first panic follows the pump's own.
+        first_panic.contain(|| self.settle_tracks());
         let first_failure = {
             let mut failures = self.failures.borrow_mut();
             let first = failures.first().cloned();
@@ -739,6 +743,29 @@ impl HeadlessHost {
              {semantics_findings:?}"
         );
         outcome
+    }
+
+    /// Hands the UI runtime the sink's report that the frame presented last shows every
+    /// track settled ([`HeadlessSink::cadence`]'s ticks reached the version's settle time),
+    /// for each open window, as a raster host hands on its executor's report
+    /// (`UiRuntime::settle_tracks`). A track is told only when it rests at the reported tick,
+    /// so a window whose scene holds none, or holds one still moving, is told nothing.
+    fn settle_tracks(&mut self) {
+        let now = flui_layer::TrackTime::from_nanos(self.event_now().as_nanos());
+        let Some(at) = self.sink.take_tracks_settled(now) else {
+            return;
+        };
+        let addresses: Vec<flui_foundation::PresentationAddress> = self
+            .open
+            .iter()
+            .map(|window| self.address(window.id))
+            .collect();
+        let Some(ui_runtime) = self.ui_runtime.as_mut() else {
+            return;
+        };
+        for address in addresses {
+            let _settled = ui_runtime.settle_tracks(address, at);
+        }
     }
 
     /// Takes every open window's semantics findings from the frame that just

@@ -26,11 +26,15 @@ mod payload;
 pub use blur::BlurSigma;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
+pub use fingerprint::CommandValues;
 pub use finite::NonFiniteOps;
 use finite::{NonFinite, Refused, payload_finite};
 pub(crate) use finite::{matrix_finite, paint_finite};
 pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
+pub(crate) use paragraph::{
+    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
+};
 use payload::StoredPayload;
 pub use payload::{
     ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,

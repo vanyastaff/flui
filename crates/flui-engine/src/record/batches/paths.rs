@@ -7,12 +7,20 @@ use flui_painting::{paint::Path, styling::Color};
 
 use super::{
     super::{
-        command_ir::{DrawItem, DrawSegment},
-        state_stack::GpuStateStack,
+        command_ir::{DrawItem, DrawSegment, GroupClip, PathShadowOp},
+        state_stack::{GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
     DrawBatcher, ShaderGeometry,
 };
+
+/// The blur, offset and colour of a path shadow, in device pixels.
+#[derive(Clone, Copy)]
+struct PathShadowStyle {
+    sigma: f32,
+    offset: [f32; 2],
+    color: [f32; 4],
+}
 
 struct ShadowAffineFrame {
     bounds: [f32; 4],
@@ -88,31 +96,21 @@ impl DrawBatcher {
         }
     }
 
-    /// Record a multi-layer approximated drop shadow for `path`.
+    /// Record a drop shadow for `path`: `sigma = elevation` and an offset of
+    /// half an elevation down, both scaled by the transform's largest basis
+    /// scale, in a colour of 32% of `color`'s alpha.
     ///
-    /// # State mutation
+    /// Unedited rectangles, ovals, rounded rectangles and rounded
+    /// superellipses take the analytic instance (`shadow.wgsl`); any other
+    /// path is tessellated once into a [`DrawItem::PathShadow`], whose replay
+    /// blurs its silhouette on the GPU with the same Gaussian (ADR-0428).
     ///
-    /// This method takes `state: &mut GpuStateStack` because each blur layer
-    /// applies a per-layer translate via `state.save()` / `state.translate()`
-    /// / `state.restore()`.  The save/restore balance is maintained strictly:
-    /// every iteration pushes exactly one save and pops it before the next
-    /// iteration.  The net depth change across the entire call is zero, so the
-    /// frame-boundary `debug_assert_balanced` remains satisfied.
-    ///
-    /// # Algorithm
-    ///
-    /// Material Design-style multi-pass approximation: the shadow path is
-    /// tessellated `num_layers` times (≤ 8) with geometrically decreasing alpha
-    /// to simulate radial blur.  The tessellator scale is primed **once** before
-    /// the loop — the per-layer `translate` does not change scale, so the
-    /// flatten tolerance captured before the loop is correct for every layer.
-    ///
-    /// `draw_shadow` does not read opacity — no opacity baking is performed.
+    /// `draw_shadow` does not read the layer opacity.
     pub(crate) fn draw_shadow(
         &mut self,
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
-        state: &mut GpuStateStack,
+        state: &GpuStateStack,
         path: &Path,
         color: Color,
         elevation: f32,
@@ -122,7 +120,6 @@ impl DrawBatcher {
         }
 
         let blur_radius = elevation.max(0.0);
-        let offset_y = elevation / 2.0;
 
         if blur_radius < 0.1 {
             return;
@@ -183,61 +180,101 @@ impl DrawBatcher {
             }
         }
 
-        // Max 8 layers for performance.
-        let num_layers = (blur_radius / 2.0).ceil().min(8.0) as usize;
-
-        if num_layers == 0 {
+        let scale = state.max_scale();
+        let sigma = elevation * scale;
+        let offset = [0.0, elevation * 0.5 * scale];
+        if !(sigma.is_finite() && sigma > 0.0 && offset[1].is_finite()) {
             return;
         }
+        let shadow_color = color
+            .with_opacity(f64::from(color.opacity()) * 0.32)
+            .to_rgba_f32_array();
 
-        let alpha_per_layer = color.opacity() / num_layers as f32;
-
-        // Prime the tessellator's flatten tolerance to the current CTM scale so
-        // shadow curves don't facet on HiDPI / scaled frames. The per-layer
-        // `translate` below only shifts the path (no scale change), so the scale
-        // captured here is correct for every layer. Without this, the shadow
-        // path would tessellate at whatever `max_scale` a previous draw left
-        // behind (stale-scale hazard).
+        // Flatten at the transform's scale so curves do not facet on a scaled frame.
         self.prime_tessellator_scale(state);
-
-        for i in 0..num_layers {
-            let offset_scale = (i as f32 + 1.0) / num_layers as f32;
-            let current_blur = blur_radius * offset_scale;
-
-            let shadow_alpha = alpha_per_layer * (1.0 - offset_scale * 0.5);
-            let shadow_color = color.with_opacity(f64::from(shadow_alpha));
-            let shadow_paint = Paint::fill(shadow_color);
-
-            // Push a per-layer translate so the tessellated geometry is baked
-            // at the offset position (`submit_transformed_geometry` reads the
-            // CTM at call time — shape.wgsl has no model matrix).
-            state.save();
-            state.translate(Offset::new(
-                f64::from(current_blur * 0.5),
-                f64::from(offset_y + current_blur * 0.5),
-            ));
-
-            match self
-                .tessellator
-                .tessellate_flui_path_fill(path, &shadow_paint)
-            {
-                Ok((vertices, indices)) => {
-                    Self::submit_transformed_geometry(
-                        segment,
-                        draw_order,
-                        state,
-                        vertices.iter().copied(),
-                        indices,
-                        PipelineKey::alpha_blend(),
-                    );
-                }
-                Err(e) => {
-                    tracing::error!("Failed to tessellate shadow path: {}", e);
-                }
+        let Self {
+            tessellator, pool, ..
+        } = self;
+        match tessellator.tessellate_flui_path_fill(path, &Paint::fill(Color::WHITE)) {
+            Ok((vertices, indices)) => Self::divert_path_shadow(
+                pool,
+                segment,
+                draw_order,
+                state,
+                vertices.iter().copied(),
+                indices,
+                PathShadowStyle {
+                    sigma,
+                    offset,
+                    color: shadow_color,
+                },
+            ),
+            Err(e) => {
+                tracing::error!("Failed to tessellate shadow path: {}", e);
             }
-
-            state.restore();
         }
+    }
+
+    /// Seal the current segment and push the shadow of the silhouette
+    /// `vertices` (in the path's local space) as a [`DrawItem::PathShadow`],
+    /// on the frame's budget and the pool's recycled buffers.
+    fn divert_path_shadow(
+        pool: &mut super::SegmentPool,
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        vertices: impl IntoIterator<Item = Vertex>,
+        indices: &[u32],
+        style: PathShadowStyle,
+    ) {
+        if indices.is_empty() {
+            return;
+        }
+        pool.finish_current_segment(segment, draw_order);
+
+        let transform = state.current_transform();
+        let (m00, m01, m10, m11) = (
+            transform.x_axis.x,
+            transform.x_axis.y,
+            transform.y_axis.x,
+            transform.y_axis.y,
+        );
+        let (tx, ty) = (transform.w_axis.x, transform.w_axis.y);
+        let (mut shadow_vertices, mut shadow_indices) = pool.take_ssaa_buffers(&mut segment.budget);
+        shadow_vertices.extend(
+            &mut segment.budget,
+            vertices.into_iter().map(|mut v| {
+                let [x, y] = v.position;
+                v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
+                v
+            }),
+        );
+        shadow_indices.extend_from_slice(&mut segment.budget, indices);
+        let device_bounds = super::vertices_aabb(&shadow_vertices);
+        if !(device_bounds.is_finite()
+            && device_bounds.width() > 0.0
+            && device_bounds.height() > 0.0)
+        {
+            pool.park_ssaa_buffers(shadow_vertices, shadow_indices);
+            return;
+        }
+        let record_error = segment.budget.error();
+        let chain = state.clip_chain_ref();
+        draw_order.push(DrawItem::PathShadow(PathShadowOp {
+            vertices: shadow_vertices,
+            indices: shadow_indices,
+            device_bounds,
+            sigma: style.sigma,
+            offset: style.offset,
+            color: style.color,
+            scissor: state.current_scissor(),
+            clip: (!chain.is_unclipped()).then(|| GroupClip {
+                chain: chain.clone(),
+            }),
+            attachment_to_root: segment.attachment_to_root,
+            record_error,
+            stage: None,
+        }));
     }
 
     /// Emit an outer box/oval/superellipse drop shadow through `shadow.wgsl` under any
@@ -593,6 +630,34 @@ impl DrawBatcher {
             return true;
         }
 
+        // A hairline parallel to an axis with butt or square caps is the one device row or
+        // column that holds its centre line (ADR-0425 §4); a square cap reaches half a device
+        // pixel past each end, as the quad below draws it.
+        let hairline = paint.stroke_width <= 0.0;
+        let placed = match (hairline, paint.stroke_cap) {
+            (true, flui_painting::paint::StrokeCap::Round) => Some(Err(NotSnapped::Shape)),
+            (true, flui_painting::paint::StrokeCap::Butt) => Some(state.fit_hairline(p1, p2, 0.0)),
+            (true, flui_painting::paint::StrokeCap::Square) => {
+                Some(state.fit_hairline(p1, p2, 0.5))
+            }
+            (false, _) => Self::axis_parallel_ink(p1, p2, paint).map(|ink| state.fit_edges(ink)),
+        };
+        let route = match placed {
+            Some(placed) => match placed {
+                Ok(fitted) => {
+                    let mut instance =
+                        crate::record::instancing::RectInstance::rect(&fitted, paint.color);
+                    if !paint.anti_alias {
+                        instance = instance.aliased();
+                    }
+                    Self::push_line_instance(segment, draw_order, state, instance);
+                    return true;
+                }
+                Err(route) => route,
+            },
+            None => NotSnapped::Shape,
+        };
+
         let (w_f32, h_f32, corner_r, linear, trans) = if paint.stroke_width <= 0.0 {
             // ADR-0098 §6: a hairline is 1 device pixel wide in device space, and any
             // Round/Square cap extends 0.5 device pixels along the device stroke axis so
@@ -696,10 +761,58 @@ impl DrawBatcher {
             [corner_r; 4],
             linear,
             trans,
+            route,
         );
         if !paint.anti_alias {
             instance = instance.aliased();
         }
+        Self::push_line_instance(segment, draw_order, state, instance);
+        true
+    }
+
+    /// The ink of a line parallel to an axis with a width and butt or square
+    /// caps, the rectangle it covers in local space; `None` for an oblique
+    /// line, a hairline or round caps, whose ink has no rectangle to fit
+    /// (ADR-0425 §4).
+    fn axis_parallel_ink(p1: Point<f64>, p2: Point<f64>, paint: &Paint) -> Option<Rect<f64>> {
+        let width = paint.stroke_width;
+        if width.is_nan()
+            || width <= 0.0
+            || paint.stroke_cap == flui_painting::paint::StrokeCap::Round
+        {
+            return None;
+        }
+        let half = width * 0.5;
+        let ext = match paint.stroke_cap {
+            flui_painting::paint::StrokeCap::Square => half,
+            _ => 0.0,
+        };
+        if p1.y == p2.y {
+            Some(Rect::from_ltrb(
+                p1.x.min(p2.x) - ext,
+                p1.y - half,
+                p1.x.max(p2.x) + ext,
+                p1.y + half,
+            ))
+        } else if p1.x == p2.x {
+            Some(Rect::from_ltrb(
+                p1.x - half,
+                p1.y.min(p2.y) - ext,
+                p1.x + half,
+                p1.y.max(p2.y) + ext,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Appends a line's instance to the rect batch under the state's clip.
+    fn push_line_instance(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        instance: crate::record::instancing::RectInstance,
+    ) {
         let clip_id = Self::intern_state_clip(segment, draw_order, state);
         let _ = segment
             .rect_batch
@@ -715,7 +828,6 @@ impl DrawBatcher {
             &mut segment.rect_scissors,
             state.current_scissor(),
         );
-        true
     }
 
     /// Record a filled or stroked path, using the per-frame tessellation cache

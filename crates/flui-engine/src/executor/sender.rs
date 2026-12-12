@@ -334,6 +334,14 @@ impl RasterSender {
         (drained, failure)
     }
 
+    /// The frame and the tick `slot` drew its last moving track at rest at, taken once: the
+    /// screen shows every track of that frame's scene at rest (ADR-0439 §6). The owner knows when
+    /// a track rests from the track itself; this says the resting frame is the one shown.
+    #[must_use]
+    pub fn take_track_settled(&self, slot: SlotId) -> Option<flui_layer::TrackSettled> {
+        self.inbox(slot)?.lock().track_settled.take()
+    }
+
     /// The failure `slot` holds since the last take: the first, or the first
     /// panic in place of a refusal held before it, since the owner reports a
     /// panic and only logs a refusal. Taking it ends the slot's panic mark:

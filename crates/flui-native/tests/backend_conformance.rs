@@ -1084,6 +1084,7 @@ impl SharedAssembly {
                 component,
                 phase,
                 delta,
+                with_next: false,
             }),
             self.time(step.at),
         )

@@ -94,7 +94,7 @@ fn gradients(tree: &mut LayerTree, parent: LayerId) {
         let matrix = Matrix4::translation(center, 100.0, 0.0)
             * Matrix4::rotation_z(0.18)
             * Matrix4::translation(-center, -100.0, 0.0);
-        let transformed = tree.push_child(parent, Layer::from(TransformLayer::new(matrix)));
+        let transformed = tree.push_child(parent, Layer::from(TransformLayer::at_rest(matrix)));
         mask(
             tree,
             transformed,
@@ -186,7 +186,7 @@ fn follower(tree: &mut LayerTree, parent: LayerId) {
 }
 fn rounded(tree: &mut LayerTree, parent: LayerId) {
     let matrix = Matrix4::translation(25.0, 45.0, 0.0) * Matrix4::scaling(0.01, 0.01, 1.0);
-    let scaled = tree.push_child(parent, Layer::from(TransformLayer::new(matrix)));
+    let scaled = tree.push_child(parent, Layer::from(TransformLayer::at_rest(matrix)));
     let mut canvas = Canvas::new();
     let shader = Shader::linear_gradient(
         Offset::ZERO,
@@ -214,7 +214,8 @@ pub(super) fn build(width: f64, height: f64) -> Scene {
             8.0 + f64::from(row) * (panel_height + 8.0),
             0.0,
         ) * Matrix4::scaling(panel_width / SIDE, panel_height / SIDE, 1.0);
-        let transformed = tree.push_child(tree.root(), Layer::from(TransformLayer::new(matrix)));
+        let transformed =
+            tree.push_child(tree.root(), Layer::from(TransformLayer::at_rest(matrix)));
         let panel = tree.push_child(
             transformed,
             Layer::from(ClipRectLayer::hard_edge(rect(0.0, 0.0, SIDE, SIDE))),

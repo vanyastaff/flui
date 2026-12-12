@@ -485,6 +485,9 @@ impl<'a> Patch<'a> {
                 if before.is_filtered() {
                     self.next.filtered.remove(key.table_key(), &mut self.cost);
                 }
+                if before.tracks_settle_at().is_some() {
+                    self.next.tracked.remove(key.table_key(), &mut self.cost);
+                }
             }
             if let Some(after) = after {
                 added.push((key, after));

@@ -23,9 +23,9 @@
 //! last alternative is then shown: one whose layout or a node in it failed, one poisoned that
 //! served its last size, or one served from a cache that a degraded pass built. The context
 //! answers only whether some layout of the pass was degraded, so such a probe's size is not told
-//! apart from a stand-in. An alternative that recovers below a relayout boundary keeps serving
-//! that cache until it is marked itself, and is passed over until then (`docs/gaps.md`, "A
-//! layout that recovers below a relayout boundary leaves the nodes above it degraded"). The dry
+//! apart from a stand-in. An alternative that recovers below a relayout boundary is probed again
+//! in the frame it recovers in, since the pipeline lays out every degraded node above a
+//! recovered relayout root, this object included. The dry
 //! layout ends its probing at a dry size the walk would refuse: one that is not finite or lies
 //! outside the probe constraints.
 //!

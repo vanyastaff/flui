@@ -24,6 +24,7 @@ use std::{
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RebuildReasons, SlotSet};
 use flui_interaction::focus::FocusManager;
+use flui_interaction::pointer::TapRegionRegistry;
 
 use super::dirty_queue::DirtyQueue;
 use crate::{
@@ -293,6 +294,11 @@ pub struct BuildOwner {
     /// passes its manager through [`Self::with_focus_manager`]; detached owners
     /// created by [`Self::new`] receive a fresh isolated manager.
     focus_manager: Rc<FocusManager>,
+
+    /// The tap regions of the presentation's gesture binding (ADR-0424 §2). A presentation
+    /// passes its binding's registry through [`Self::with_focus_manager`]; a detached owner
+    /// created by [`Self::new`] gets a registry of its own, which no binding reads.
+    tap_regions: Rc<TapRegionRegistry>,
     lifecycle_handle: Option<crate::LifecycleHandle>,
     window_handle: Option<crate::WindowHandle>,
 
@@ -381,17 +387,21 @@ impl BuildOwner {
     pub(crate) fn owner_closed(&self) -> bool {
         self.reactive.owner_closed()
     }
-    /// Create a build owner with a fresh, isolated focus manager.
+    /// Create a build owner with a fresh, isolated focus manager and tap region registry.
     pub fn new() -> Self {
-        Self::with_focus_manager(FocusManager::new())
+        Self::with_focus_manager(FocusManager::new(), TapRegionRegistry::new())
     }
 
-    /// Create a build owner using the presentation's exact focus manager.
+    /// Create a build owner using the presentation's exact focus manager and the tap
+    /// region registry of its gesture binding.
     ///
     /// The manager is not replaceable after construction: the element tree and
     /// focus tree share one ownership lifetime.
-    pub fn with_focus_manager(focus_manager: Rc<FocusManager>) -> Self {
-        Self::admit(focus_manager, OwnerTag::fresh)
+    pub fn with_focus_manager(
+        focus_manager: Rc<FocusManager>,
+        tap_regions: Rc<TapRegionRegistry>,
+    ) -> Self {
+        Self::admit(focus_manager, tap_regions, OwnerTag::fresh)
     }
 
     /// Admits an owner for `focus_manager` under the tag `mint` issues.
@@ -401,7 +411,11 @@ impl BuildOwner {
     /// possibly the caller's last strong reference, is then retained rather
     /// than dropped by the unwind, so a refusal never closes a focus tree
     /// and tombstones its nodes when no owner was admitted for it.
-    fn admit(focus_manager: Rc<FocusManager>, mint: impl FnOnce() -> OwnerTag) -> Self {
+    fn admit(
+        focus_manager: Rc<FocusManager>,
+        tap_regions: Rc<TapRegionRegistry>,
+        mint: impl FnOnce() -> OwnerTag,
+    ) -> Self {
         let focus_manager = std::mem::ManuallyDrop::new(focus_manager);
         let owner_tag = mint();
         let focus_manager = std::mem::ManuallyDrop::into_inner(focus_manager);
@@ -438,6 +452,7 @@ impl BuildOwner {
             lazy_band_pass_budget: super::layout_builder::MAX_LAZY_BAND_PASSES,
             build_scope_queues: None,
             focus_manager,
+            tap_regions,
             lifecycle_handle: None,
             window_handle: None,
             async_driver: None,
@@ -529,6 +544,7 @@ impl BuildOwner {
             child_manager_registry: &self.child_manager_registry,
             layout_builder_registry: &self.layout_builder_registry,
             focus_manager: &self.focus_manager,
+            tap_regions: &self.tap_regions,
             lifecycle_handle: &self.lifecycle_handle,
             window_handle: &self.window_handle,
             async_driver: &self.async_driver,
@@ -1636,7 +1652,9 @@ mod tests {
         let weak = Rc::downgrade(&manager);
         let exhausted = std::sync::atomic::AtomicU64::new(0);
         let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            BuildOwner::admit(manager, || OwnerTag::fresh_with_counter(&exhausted))
+            BuildOwner::admit(manager, TapRegionRegistry::new(), || {
+                OwnerTag::fresh_with_counter(&exhausted)
+            })
         }));
         assert!(refusal.is_err(), "an exhausted counter refuses admission");
         let manager = weak

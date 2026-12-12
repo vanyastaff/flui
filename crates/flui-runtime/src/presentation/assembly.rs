@@ -154,7 +154,10 @@ impl PresentationState {
             capabilities.close.notify.clone(),
         );
         let url_owner = flui_view::__runtime::UrlOwnerSlot::new();
-        let widgets = WidgetsBinding::with_focus_manager(Rc::clone(&focus));
+        let widgets = WidgetsBinding::with_focus_manager(
+            Rc::clone(&focus),
+            Rc::clone(gestures.tap_regions()),
+        );
         // A window nobody reads through collects no semantics: the pipeline
         // starts with them off, and `reconcile_semantics_enablement` turns
         // both on together.
@@ -332,6 +335,7 @@ impl PresentationState {
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
             window_display,
+            track_cadence: Cell::new(None),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),
             window_closer,
@@ -460,7 +464,10 @@ impl PresentationState {
 
         let textures = flui_layer::TextureRegistry::new(Arc::new(|| {}));
         let url_owner = flui_view::__runtime::UrlOwnerSlot::new();
-        let widgets = WidgetsBinding::with_focus_manager(Rc::clone(&focus));
+        let widgets = WidgetsBinding::with_focus_manager(
+            Rc::clone(&focus),
+            Rc::clone(gestures.tap_regions()),
+        );
         // A window nobody reads through collects no semantics: the pipeline
         // starts with them off, and `reconcile_semantics_enablement` turns
         // both on together.
@@ -493,6 +500,7 @@ impl PresentationState {
             window_visible: Cell::new(snapshot.is_seen()),
             window_focused: Cell::new(snapshot.focus.is_focused()),
             window_display,
+            track_cadence: Cell::new(None),
             window_execution: Cell::new(snapshot.execution),
             closing_requested: Cell::new(false),
             window_closer: flui_platform::capability::WindowCloser::new().0,

@@ -195,7 +195,8 @@ pub(super) enum ScopeReach {
     Clipped(Rect<f64>),
     /// The ink lands where a transform puts it.
     Transformed,
-    /// The scope is read by the scene besides its pixels.
+    /// The scope is read by the scene besides its pixels, or its ink is not drawn in the
+    /// content's space at all (a mesh surface).
     Pinned,
 }
 
@@ -221,7 +222,8 @@ impl ScopeReach {
             | FragmentScope::BackdropFilter { .. }
             | FragmentScope::AnnotatedRegion { .. }
             | FragmentScope::Leader { .. }
-            | FragmentScope::Follower(_) => Self::Pinned,
+            | FragmentScope::Follower(_)
+            | FragmentScope::MeshSurface { .. } => Self::Pinned,
         }
     }
 

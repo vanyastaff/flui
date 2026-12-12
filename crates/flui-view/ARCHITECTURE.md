@@ -847,7 +847,8 @@ holds for its view type and put back in its node whatever the adopter answered. 
 reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
 `GlobalKey` retakes adopt an element that is behind by the new view when that view's
 `View::code_address` is the image's, else by its type, before the update runs its code, and the
-insert adopts a fresh element by its type once its node is recorded, so a panic of the loader's
+insert adopts a fresh element by its type once its node is recorded, and `mount_root` a root before
+its node enters the slab, so a panic of the loader's
 `ImageCode` leaves no node stranded. An element whose adopt is refused is not updated: until the
 restart it runs the code its memory matches. What the pass left and what the seams found since is
 `Adoptions` (the view types behind, the first refused), which `reassemble` returns and also

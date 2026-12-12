@@ -30,6 +30,7 @@ mod sized_box;
 mod sized_overflow_box;
 mod table;
 mod transform;
+mod transform_3d;
 mod unconstrained_box;
 
 pub use align::Align;
@@ -60,4 +61,5 @@ pub use sized_box::SizedBox;
 pub use sized_overflow_box::SizedOverflowBox;
 pub use table::{Table, TableCell, TableRow};
 pub use transform::Transform;
+pub use transform_3d::Transform3d;
 pub use unconstrained_box::UnconstrainedBox;

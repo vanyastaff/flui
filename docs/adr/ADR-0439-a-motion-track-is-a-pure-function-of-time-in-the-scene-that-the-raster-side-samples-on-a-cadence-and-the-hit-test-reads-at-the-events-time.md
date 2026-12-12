@@ -1,0 +1,318 @@
+# ADR-0439: A motion track is a pure function of time in the scene, which the raster side samples on a cadence and the hit test reads at the event's time
+
+- **Status:** Accepted (2026-12-10)
+- **Date:** 2026-12-10
+- **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
+  (the executor and the slot record this builds on),
+  [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
+  retained scene a track is stated in, and the damage a tick cannot take from a patch),
+  [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
+  (a transform states whether it is moving),
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
+  (what may cross a thread), [ADR-0207](ADR-0207-host-input-boundary-and-timeline.md) (the
+  clock an event's time counts on),
+  [ADR-0325](ADR-0325-a-context-is-bound-as-ctx-and-a-description-builder-has-no-with.md)
+  (`try_new`, bare builder names)
+- **Sources:** Core Animation's presentation layer,
+  <https://developer.apple.com/documentation/quartzcore/calayer/presentation()>; UIKit's
+  `allowUserInteraction`,
+  <https://developer.apple.com/documentation/uikit/uiview/animationoptions/allowuserinteraction>;
+  SwiftUI's `Spring` and its `settlingDuration`,
+  <https://developer.apple.com/documentation/swiftui/spring>; Android's `RenderNodeAnimator`
+  (`frameworks/base/graphics/java/android/graphics/animation/RenderNodeAnimator.java`); Chromium's
+  compositor animations, <https://chromium.googlesource.com/chromium/src/+/main/cc/animation/README.md>;
+  CSS Transitions Level 1, "Faster reversing of interrupted transitions",
+  <https://www.w3.org/TR/css-transitions-1/#reversing>; WebKit's `UnitBezier`
+  (`Source/WebCore/platform/graphics/UnitBezier.h`)
+
+## Context and problem statement
+
+Every animated frame of FLUI is built by the UI thread: an `AnimationController` ticks on the
+frame clock, the widget rebuilds or its render object patches its layer, and the raster executor
+(ADR-0305) draws the frame it is sent. A UI thread held for 50 to 100 ms by a long build, a
+layout of a large list or a run of destructors therefore freezes every animation on screen for that
+long, although the raster thread and the GPU are idle and the animation's whole future was known
+when it started. Flutter has the same shape (a `Ticker` runs on the UI isolate, and the raster
+thread draws what it is given) and the same jank.
+
+The frameworks that move animation off the UI thread pay for it at the seam. Core Animation runs
+an animation in the render server and keeps two trees: the model layer holds the end value at
+once, the presentation layer approximates what is on screen, and a hit test reads the model unless
+the caller asks the presentation layer by hand, so a moving button is hit where it will be. UIKit
+turns user interaction off during an animation by default for that reason. Android's
+`RenderNodeAnimator` animates a property on the RenderThread and writes the view's own value only
+when it ends. Chromium's compositor animates transform and opacity on its own thread, while the
+main thread ticks a copy of the animation for style and hit testing, at the main thread's time.
+In each, the two sides hold a value apiece and agree by message, late.
+
+The targets a design has to meet:
+
+## Targets
+
+| Target | Bar | Held by |
+|--------|-----|---------|
+| Frames while the UI thread is blocked | 9 or 10 frames one 120 Hz refresh (8.33 ms) apart in 80 ms in which the owner sends nothing | `flui-engine` `tracks::the_raster_thread_draws_a_spring_while_the_owner_is_blocked` |
+| Heap per raster tick | 0 allocations, 0 reallocations over 120 ticks | `flui-engine` `a_track_tick_allocates_nothing`, `flui-layer` `sampling_a_track_allocates_nothing` |
+| Hit test against the drawn matrix | the edge of a moving button is hit within 1 physical pixel of where the sampled layer draws it (asserted 0.5 px inside and outside), at the start, mid-flight, at the settle time and at rest | `flui-objects` `harness_a_tracked_transform_is_hit_where_its_track_puts_it`, `flui-engine` `a_tracked_layer_is_drawn_at_its_tracks_value_at_the_sampled_time` |
+| Retarget | value and velocity continuous at the switch, spring and curve | `flui-layer` `a_retargeted_track_keeps_value_and_velocity` |
+| Settle | the stated rest distance (0.5 physical px, so 0.5 / ratio logical) bounds the motion left at `settles_at`, and from then on the value is the target exactly | `flui-layer` `a_spring_holds_its_rest_from_the_time_it_settles` |
+
+Which value carries an animation from the UI side to the raster side, who owns its state, and how
+does a pointer event find the button where the screen shows it?
+
+## Decision drivers
+
+- The frame path takes no lock on per-node state, and state two threads share needs a crossing
+  ADR-0323 §2 names. A value the raster side writes and the UI side reads is such state.
+- One owner for each piece of state: the defects of the surveyed frameworks are two copies of an
+  animation's value that agree by message.
+- A hit test answers for the pixels the user saw when the event happened, not for where the
+  animation will end and not for where the UI thread's clock says it is now.
+- The raster tick runs at the display's refresh rate and allocates nothing.
+- An interrupted animation keeps its velocity. A CSS transition reversed mid-flight starts again
+  from the current value at zero velocity, which reads as a hitch.
+- The retained scene is immutable once published (ADR-0304); the raster side holds a version by
+  `Arc` and never patches it.
+
+## Considered options
+
+1. Keep every animated frame on the UI thread.
+2. Raster-side animators that own the animated value, with a completion message and a second
+   tree for readers (Core Animation, `RenderNodeAnimator`, Chromium's compositor).
+3. A value cell both threads share: the raster side writes each sampled value, the UI side reads
+   the newest.
+4. A track as a pure function of time stated in the scene, which each side evaluates for the time
+   it needs.
+5. Option 4 with every draw of a version a function of time: any layer or paint property may carry
+   a track, and the engine samples the whole version.
+
+## Decision
+
+Chosen option: 4, because a function of time needs no owner beyond the scene that states it. The
+raster side evaluates it for the tick it draws, the UI side evaluates the same function for the
+time of the event it routes, and both get the same number with nothing shared but an immutable
+value. Option 5 is the same design carried to every property, and the channels beyond translation
+and alpha are added to it one at a time.
+
+### §1. A track is a value: `MotionTrack`, on the clock events are stamped with
+
+```rust
+pub struct TrackTime(u64);              // nanoseconds since MonotonicClock::epoch()
+pub enum MotionTrack { Spring(SpringTrack), CubicBezier(CubicBezierTrack) }  // #[non_exhaustive]
+pub struct TrackSample { pub value: f64, pub velocity: f64 }
+
+impl MotionTrack {
+    pub fn evaluate(&self, at: TrackTime) -> TrackSample;
+    pub fn settles_at(&self) -> TrackTime;
+    pub fn try_retarget(&self, at: TrackTime, to: f64) -> Result<Self, TrackError>;
+}
+```
+
+`flui_layer::track` holds the types. A track is `Copy`, holds no clock, no callback and no
+interior state, and `evaluate` is a closed form: a spring's displacement in its under-damped,
+critically damped and over-damped cases, and a cubic Bézier easing whose parameter is found by
+Newton's method with a bisection behind it, as WebKit's `UnitBezier` does. A constructor that can
+refuse is `try_new` and answers `TrackError` (non-finite input, a spring that never rests, a curve
+whose control points leave the unit interval in time).
+
+`TrackTime` counts nanoseconds from `MonotonicClock::epoch()`, the numbering of
+`flui_platform::EventTime` (ADR-0207 §2), so an event's time names a track time by identity and a
+manual clock drives both. `TrackTime::REST` is the end of the timeline: every track evaluated
+there is at its target, which is what a reader that names no time gets.
+
+### §2. A track lives in the layer it moves
+
+```rust
+impl TransformLayer {
+    pub fn tracked(base: Matrix4, track: impl Into<Arc<TransformTrack>>) -> Self;
+    pub fn sample(&self, at: TrackTime) -> (Matrix4, Motion);
+}
+impl OpacityLayer {
+    pub fn tracked(track: MotionTrack, offset: Offset<f64>) -> Self;
+    pub fn alpha_at(&self, at: TrackTime) -> f64;
+}
+```
+
+A `TransformTrack` is a translation in the parent's space, one `MotionTrack` per axis; the layer's
+matrix at `at` is `T(offset(at)) * base`. The layer's stored transform is the matrix at rest, so
+every reader of `transform()` that predates tracks (bounds, semantics, a follower's link) sees the
+resting place. An opacity layer's alpha is its track's value clamped to `0.0..=1.0`. There is no
+side table of animations keyed by node: the track is content of the scene version, published and
+retired with it, and a patch that replaces the layer replaces the track.
+
+`RenderTransform::set_track` states a track from the render tree. A change of track on a layer
+that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
+
+### §3. The raster side draws a moving scene again at each tick of its cadence
+
+```rust
+pub struct TrackCadence { anchor: TrackTime, interval: NonZeroU64 }
+impl SceneSnapshot { pub fn cadence(self, cadence: TrackCadence) -> Self; }
+trait RasterBackend { fn render(&mut self, slot, frame, scene, damage, at: TrackTime) -> Result<PresentOutcome>; }
+pub struct StepOutcome { pub ticks: usize, pub next_tick: Option<TrackTime>, .. }
+```
+
+The owner states the cadence with the frame: the display's refresh interval from an anchor on the
+same clock. The executor draws a frame that carries a track and a cadence at the newest tick at or
+before its clock's reading. While a track of the frame still moves at that tick, the slot keeps
+the frame (`executor::tracks::TrackedScene`) and each later turn draws it again at the newest
+tick, once per tick, until the tick at or past `SceneVersion::tracks_settle_at()`. A raster thread
+waits for a ring or for the next tick, whichever is first, so it draws at the cadence while the
+owner sends nothing. A turn that comes several ticks late draws the newest one.
+
+A frame with no cadence, or with no track, is drawn at `TrackTime::REST` and asks for no tick.
+The executor reads its clock for a frame or a slot that has a track and for no other.
+
+A tick is not a frame of the owner's: it writes no settlement and takes no room in the slot's
+ring. The frame's stamp goes to the backend again with each tick. Dropping the kept frame is
+always sound, since the owner's next frame draws the same tracks at its own tick. So a tick that
+cannot draw ends the ticks: a slot hidden or configured again drops the frame and owes a full
+repaint, and a render that fails or panics leaves its failure in the slot's record
+(`SlotFailure`), drops the frame and wakes the owner. A slot dropped with a kept frame drops it
+contained.
+
+### §4. A hit test reads the tracks at the tick the event's time falls on
+
+```rust
+pub struct HitQuery { kind: PointerKind, at: TrackTime }
+impl HitQuery { pub const fn at(kind: PointerKind, at: TrackTime) -> Self; }
+impl From<PointerKind> for HitQuery { /* at = TrackTime::REST */ }
+impl PipelineOwner { pub fn hit_test(&self, position, query: impl Into<HitQuery>, result) -> bool; }
+trait RenderObject { fn hit_test_transform(&self, size: Size, at: TrackTime) -> Option<Matrix4>; }
+```
+
+The walk hands the query's time to each node's `hit_test_transform`, and a tracked
+`RenderTransform` answers `TransformLayer::sample`'s matrix for it: the function the painter
+draws from. The owner maps an event's time through the cadence it stated
+(`TrackCadence::tick_at_or_before`), so the hit test reads the tick the raster side drew for that
+time and not a time between two frames. A `PointerKind` alone converts to a query at rest, so a
+caller that names no time keeps the answer it had.
+
+A position outside an ancestor's box does not reach its children, tracked or not: a track moves a
+node inside the boxes that contain it.
+
+### §5. A tick repaints the whole target, and a tracked transform is never culled
+
+The motion of a track between two ticks is in no damage the owner sent, since the owner sent no
+frame. A tick is drawn with `DamageRegion::Full(FullReason::TrackSampled)`, and so is a frame that
+replaces a scene whose tracks moved. In the scene's geometry a tracked transform is followed by
+`Link::Everywhere`: the bounds under it reach as far as its clips allow, so damage and culling
+computed from the resting matrix never cut the moving subtree. A tracked layer is
+`Motion::Moving` (ADR-0425 §2) until its track settles and `Motion::AtRest` from then on, so the
+engine snaps it to the pixel grid only once it rests.
+
+### §6. A track knows when it settles, and a retarget keeps value and velocity
+
+`settles_at` is stored in the track, computed when it is built: for a spring, the first time from
+which a bound of its displacement that only falls stays
+within the rest distance the caller states, half a physical pixel for a translation; for a curve,
+its start plus its duration. From `settles_at` on `evaluate` answers the target with zero
+velocity, exactly. Both sides read the same number, so the UI side does not wait for a message to
+know that a track rests.
+
+`TrackSettled { frame, at }` is the raster side's report that the screen shows the scene at
+rest: the stamp of the frame whose scene it is, and the tick it was drawn at. The stamp matches
+the report to what the owner sent, so an owner that has sent a later frame since can tell a
+report of a scene it replaced. The
+executor writes it into the slot's record when a tick, or a frame that replaces a moving scene,
+draws every track settled, and wakes the owner; `RasterSender::take_track_settled` takes it once.
+It travels the path a settlement does and adds no lock.
+
+`try_retarget(at, to)` starts the new track from the old one's value and velocity at `at`. A
+spring is released with that velocity. A curve adds a carry term, `c · d · u(1 − u)²` for
+progress `u` over duration `d`, where `c` is the old velocity less the curve's own at its start:
+the sum starts at the old velocity, and the term vanishes with its slope at the end, so the
+curve still arrives on time.
+
+### Consequences
+
+- Good, because the UI side and the raster side share no mutable state for an animation: a track
+  crosses the thread inside an immutable scene version, which already crosses it.
+- Good, because the hit test and the painter evaluate one function, `TransformLayer::sample`, so
+  they cannot disagree about a time they are both given.
+- Good, because a raster tick evaluates closed forms over a retained scene and allocates nothing.
+- Good, because an interrupted spring or curve keeps its velocity.
+- Bad, because a tick repaints the whole target: a small moving layer costs a full raster of the
+  scene at the display's rate until swept bounds or a layer texture bound the repaint.
+- Bad, because the screen shows a tick one or two refreshes after it was sampled, and the hit test
+  maps an event to the tick at its time, not to the tick on screen at that time: the two differ by
+  the track's velocity times the display latency.
+- Bad, because `RasterBackend::render` and `RenderObject::hit_test_transform` each gained a
+  parameter, which every implementation outside the workspace has to add.
+- Neutral, because a tick's raster counters and GPU time are reported under the epoch of the frame
+  it redraws.
+- Neutral, because an animation whose value the application computes each frame (a controller
+  driving a builder) stays on the UI thread; a track is for motion whose future is known when it
+  starts.
+
+### Confirmation
+
+- The tests the Targets table names, each through the public API of its crate.
+- `flui-layer` `motion_tracks`: the spring's three damping cases against the differential
+  equation, the curve against its control points, every `TrackError`, a tracked layer's matrix and
+  alpha, and `tracks_settle_at` across a patch.
+- `flui-engine` `tracks::a_tracked_scene_is_drawn_at_each_tick_with_no_frame_from_the_owner`
+  (one draw per tick, a late turn, the settle report and its wake),
+  `tracks::a_frame_is_sampled_only_with_a_track_and_a_cadence` and
+  `tracks::a_tick_that_cannot_draw_ends_the_ticks` (hidden, resized, refused, panicked).
+- `RasterBackend::render` takes the sample time, so a backend that ignores a track does not
+  compile without naming the parameter.
+
+## Pros and cons of the options
+
+### 1. Every animated frame on the UI thread
+
+- Good, because there is one writer and one clock, and a hit test reads the tree the frame was
+  built from.
+- Bad, because an animation stops for as long as the UI thread is held: the defect this decision
+  removes.
+
+### 2. Raster-side animators that own the value
+
+- Good, because it is proven at scale: Core Animation, Android and Chromium ship it.
+- Bad, because the UI side holds a second value (the model layer, the view's property, the main
+  thread's ticked copy) that agrees with the screen only by message: a hit test on the model
+  misses a moving target, which is why UIKit disables interaction during an animation unless asked.
+- Bad, because completion is a message, so the UI side learns late that an animation ended, and
+  every cancel and retarget is a race between the two threads' views of the value.
+- Bad, because the raster side keeps mutable per-node state apart from the scene, which ADR-0304
+  made immutable there.
+
+### 3. A value cell both threads share
+
+- Good, because the UI side can read the value on screen without evaluating anything.
+- Bad, because it is shared mutable state on the frame path, which ADR-0323 forbids without a
+  named crossing, one cell per animated property.
+- Bad, because the newest value is the wrong one for an event that happened a frame or two ago,
+  and no reader can ask for another time.
+
+### 4. A track as a pure function of time in the scene
+
+- Good, because there is nothing to synchronise: the state of an animation is its description.
+- Good, because any reader asks for any time: the painter for its tick, the hit test for the
+  event's, a test for a time of its choosing.
+- Bad, because only motion with a closed form fits: a track cannot follow a value computed by
+  application code each frame.
+- Bad, because the settle time must be derivable from the description, which rules out a spring
+  whose target moves while it runs; such motion is a retarget per target.
+
+### 5. Every draw of a version a function of time
+
+- Good, because colour, clip, scroll offset and path morphs would run off the UI thread as well.
+- Bad, because each property a track can drive needs its bounds over the track's range for damage
+  and culling, and its entry in the recording cache's key; done for all at once it is a rewrite of
+  the scene's geometry.
+- Neutral, because option 4 is its first two channels, and each further channel is an addition to
+  `flui_layer::track` and one layer.
+
+## More information
+
+- A spring's closed form and a settle time read from the description are what SwiftUI's `Spring`
+  offers (`value(target:initialVelocity:time:)`, `settlingDuration`); FLUI's
+  `flui_animation` springs integrate per tick on the UI thread and stay as they are.
+- What the code does not build yet is in `docs/gaps.md` under this record's number.
+- Revisit §3's sampling time when a host reports the display's next present time: sampling at the
+  predicted present, and mapping an event through the display latency, removes the second "Bad"
+  above.
+- Revisit §5 when a moving layer is promoted to a texture of its own or the scene computes a
+  track's swept bounds.

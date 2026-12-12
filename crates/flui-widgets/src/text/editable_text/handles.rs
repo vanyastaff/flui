@@ -20,7 +20,7 @@ use crate::interaction::recognizer_attachment::RecognizerAttachment;
 use crate::interaction::{DragSlot, GestureDetector, Listener};
 use crate::overlay::{InsertPosition, OverlayEntry, OverlayHandle};
 use crate::text::controller::TextEditingController;
-use crate::text::selection_area::handles::{LinkFollower, Look, play_step};
+use crate::text::selection_area::handles::{LinkFollower, Look, play_step, run_direction_at};
 use crate::text::text_store::with_editable_global;
 use crate::text::{
     MagnifierChoice, MagnifierInfo, MenuHost, MenuSettings, PopupOrigin, SelectionMagnifier,
@@ -30,7 +30,7 @@ use crate::{HandleInfo, HandleSide, Positioned, SelectionHandles, Stack};
 use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{ChangeNotifier, Listenable};
+use flui_foundation::{ChangeNotifier, Listenable, TextDirection};
 use flui_interaction::gesture::{GestureEndReason, GestureRecognizer, LongPressGestureRecognizer};
 use flui_interaction::haptics::HapticsHandle;
 use flui_interaction::pointer::HitTestBehavior;
@@ -427,26 +427,31 @@ impl FieldHandles {
             let watches: Vec<(LeaderWatch, flui_foundation::Subscription)> = self
                 .links
                 .iter()
+                .zip([HandleSide::Start, HandleSide::End])
                 .enumerate()
-                .map(|(index, &link)| {
+                .map(|(index, (&link, side))| {
                     let watch = pipeline.watch_leader(link, post_frame.clone());
                     let handles = Rc::downgrade(self);
                     // The handles follow a move by themselves; their look
-                    // depends on the leader's size, and the toolbar's
-                    // placement against the overlay on where it stands too.
-                    let size = Cell::new(watch.geometry().map(|geometry| geometry.size));
+                    // depends on the leader's size and on the direction
+                    // it is built for, and the toolbar's placement
+                    // against the overlay on where it stands too.
+                    let built = Cell::new((
+                        watch.geometry().map(|geometry| geometry.size),
+                        self.handle_direction(self.shown_side(side)),
+                    ));
                     let listening = watch.listen(Rc::new(move || {
                         let Some(handles) = handles.upgrade() else {
                             return;
                         };
-                        let geometry = handles
+                        let size = handles
                             .watches
                             .borrow()
                             .get(index)
-                            .and_then(|(watch, _)| watch.geometry());
-                        let resized = size.replace(geometry.map(|geometry| geometry.size))
-                            != geometry.map(|geometry| geometry.size);
-                        let placed = resized || handles.menu.toolbar_shown();
+                            .and_then(|(watch, _)| watch.geometry())
+                            .map(|geometry| geometry.size);
+                        let now = (size, handles.handle_direction(handles.shown_side(side)));
+                        let placed = built.replace(now) != now || handles.menu.toolbar_shown();
                         if handles.shown.get().is_some() && placed {
                             let mut failure = FirstPanic::new();
                             handles.refresh(&mut failure);
@@ -1048,10 +1053,48 @@ impl FieldHandles {
     /// Where `side`'s end sits: the middle of the caret there, in
     /// render-root coordinates, and the caret's height.
     fn end_line(&self, side: HandleSide) -> Option<(Offset<f64>, f64)> {
-        self.caret_line(|editable| {
-            let selection = editable.selection().filter(|range| !range.is_empty());
-            end_position(side, selection.cloned(), editable.caret_byte_offset())
-        })
+        self.caret_line(|editable| shown_end(editable, side))
+    }
+
+    /// The direction of the run `side`'s end sits in, while the field is
+    /// laid out: see [`run_direction_at`].
+    fn end_run_direction(&self, side: HandleSide) -> Option<TextDirection> {
+        let parts = self.parts.borrow();
+        let parts = parts.as_ref()?;
+        with_editable_global(
+            parts.pipeline.as_ref()?,
+            &parts.inner_anchor,
+            |editable, _to_root| {
+                let painter = editable.painter();
+                if !painter.has_layout() {
+                    return None;
+                }
+                let position = shown_end(editable, side);
+                run_direction_at(painter, editable.plain_text(), position)
+            },
+        )
+    }
+
+    /// The direction `side`'s handle is built for: a caret's is the
+    /// direction the field lays its line out in, read at the field (the
+    /// overlay the handles are built in may have another), as is an end's
+    /// without a laid-out run.
+    fn handle_direction(&self, side: HandleSide) -> TextDirection {
+        match side {
+            HandleSide::Collapsed => None,
+            HandleSide::Start | HandleSide::End => self.end_run_direction(side),
+        }
+        .unwrap_or_else(|| self.menu.direction())
+    }
+
+    /// The side of the handle shown on the first link (`Start`) or the
+    /// second (`End`): the first holds the caret's handle while no
+    /// selection's handles show.
+    fn shown_side(&self, link: HandleSide) -> HandleSide {
+        match (link, self.shown.get()) {
+            (HandleSide::Start, Some(Shown::Selection)) | (HandleSide::End, _) => link,
+            _ => HandleSide::Collapsed,
+        }
     }
 
     /// Where the controller now puts `side`'s end, laid out as the field
@@ -1295,9 +1338,7 @@ fn handle(
     let (_, line_height) = handles.end_line(side)?;
     let info = HandleInfo {
         side,
-        // The direction the field lays its line out in, read at the field:
-        // the overlay these handles are built in may have another.
-        text_direction: handles.menu.direction(),
+        direction: handles.handle_direction(side),
         line_height,
     };
     let (start, update, end) = (
@@ -1424,6 +1465,13 @@ fn toolbar(handles: &Rc<FieldHandles>) -> Option<BoxedView> {
         }
     });
     crate::text::toolbar(&handles.menu, anchors, handles.links[0], post_frame, hide)
+}
+
+/// Where `editable` lays out `side`'s end: of its selection, while it holds
+/// a non-empty one, else its caret.
+fn shown_end(editable: &flui_objects::RenderEditable, side: HandleSide) -> TextPosition {
+    let selection = editable.selection().filter(|range| !range.is_empty());
+    end_position(side, selection.cloned(), editable.caret_byte_offset())
 }
 
 /// Where `side`'s end of `selection` (non-empty) sits, or the caret at

@@ -436,7 +436,7 @@ mod tests {
             profiler.begin_frame(&device);
             assert!(profiler.pass_writes("idle-pass").is_none());
             profiler.resolve_before_submit(&mut encoder);
-            let _ = queue.submit([encoder.finish()]);
+            let _ = queue.submit(encoder.finish());
             profiler.submitted();
         }
 
@@ -499,7 +499,7 @@ mod tests {
                     });
             }
             profiler.resolve_before_submit(&mut encoder);
-            let _ = queue.submit([encoder.finish()]);
+            let _ = queue.submit(encoder.finish());
             profiler.submitted();
         };
         let wait = || {

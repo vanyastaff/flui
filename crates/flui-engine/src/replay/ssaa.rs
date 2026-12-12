@@ -772,7 +772,7 @@ impl GpuReplay {
                     return Err(err);
                 }
                 let blend_op = AdvancedBlendOp {
-                    foreground: one_x_tile,
+                    foreground: one_x_tile.view(),
                     foreground_sampling: wgpu::FilterMode::Nearest,
                     mode: op.blend,
                     device_bounds: composite_bounds,
@@ -796,6 +796,7 @@ impl GpuReplay {
                     Some(&self.viewport_bind_group),
                     self.attachment_origin,
                 );
+                resources.layer_texture_pool_mut().release(one_x_tile);
                 tracing::trace!(
                     mode = ?op.blend,
                     bounds = ?composite_bounds,

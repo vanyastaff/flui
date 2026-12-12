@@ -25,7 +25,7 @@ use std::sync::{
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
-use flui_objects::{RenderConstrainedBox, RenderFlex, RenderPadding};
+use flui_objects::{RenderConstrainedBox, RenderFlex, RenderPadding, RenderStack, StackFit};
 use flui_rendering::{
     constraints::BoxConstraints,
     error::RenderError,
@@ -637,4 +637,309 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
     assert_eq!(run.box_geometry(parent), Size::new(40.0, 50.0));
     assert!(node(&run, parent).geometry_degraded());
     assert!(run.owner().is_layout_poisoned(leaf));
+}
+
+// ============================================================================
+// Recovery: the nodes a degraded pass left above a stand-in are laid out again
+// ============================================================================
+
+/// Shared handles of a [`RetainingLeaf`] mounted by a recovery test.
+struct LeafHandles {
+    calls: Arc<AtomicUsize>,
+    panic: Arc<AtomicBool>,
+}
+
+/// A [`RetainingLeaf`] that lays out 40×40 until its `panic` is set.
+fn retaining_leaf() -> (RetainingLeaf, LeafHandles) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let panic = Arc::new(AtomicBool::new(false));
+    let leaf = RetainingLeaf {
+        calls: Arc::clone(&calls),
+        panic: Arc::clone(&panic),
+        size_on_success: Arc::new(Mutex::new(Size::new(40.0, 40.0))),
+    };
+    (leaf, LeafHandles { calls, panic })
+}
+
+/// A leaf that fails inside its ancestors' pass leaves them degraded; when the leaf and the nodes
+/// above it are relayout boundaries, each recovery is a walk of its own that does not reach the
+/// node above, and the pipeline lays out the degraded nodes above it in the same frame, boundary
+/// after boundary, so they all commit healthy geometry.
+///
+/// Tree: `RenderPadding(5)` → `RenderConstrainedBox(tight 50×50)` → `RenderPadding(5)` →
+/// `RenderConstrainedBox(tight 40×40)` → [`RetainingLeaf`]. The inner padding, the inner box and
+/// the leaf each lay out under tight constraints, so each is a relayout boundary.
+///
+/// Fails if a recovery below a relayout boundary leaves the nodes above it degraded.
+pub(crate) fn a_recovery_below_a_relayout_boundary_lays_out_the_degraded_nodes_above_it() {
+    let (leaf_object, handles) = retaining_leaf();
+    let mut run = RenderTester::mount(
+        box_node(RenderPadding::all(5.0)).label("root").child(
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                50.0, 50.0,
+            ))))
+            .label("outer")
+            .child(
+                box_node(RenderPadding::all(5.0)).label("parent").child(
+                    box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                        40.0, 40.0,
+                    ))))
+                    .label("sized")
+                    .child(box_node(leaf_object).label("leaf")),
+                ),
+            ),
+        ),
+    )
+    .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 200.0))
+    .run_frame();
+    let above = [
+        run.id("sized"),
+        run.id("parent"),
+        run.id("outer"),
+        run.id("root"),
+    ];
+    let leaf = run.id("leaf");
+    for id in [leaf, above[0], above[1]] {
+        assert!(
+            node(&run, id).is_relayout_boundary(),
+            "precondition: {id:?}, under tight constraints, is a relayout boundary"
+        );
+    }
+
+    // The leaf fails inside the pass of every node above it: each boundary's mark stops at
+    // itself, so each is marked, and the walk from the root lays them all out.
+    handles.panic.store(true, Ordering::Relaxed);
+    run.owner_mut().mark_needs_layout(leaf);
+    for id in above {
+        run.owner_mut().mark_needs_layout(id);
+    }
+    run.pump();
+    assert!(run.owner().is_layout_poisoned(leaf));
+    for id in above {
+        assert!(
+            node(&run, id).geometry_degraded(),
+            "{id:?} laid out against the failed leaf's stand-in"
+        );
+    }
+
+    // The cause is fixed and the leaf alone is marked: its walk stops at itself.
+    handles.panic.store(false, Ordering::Relaxed);
+    run.owner_mut().mark_needs_layout(leaf);
+    run.pump();
+    assert_eq!(handles.calls.load(Ordering::Relaxed), 3);
+    assert!(!run.owner().is_layout_poisoned(leaf));
+    for id in above {
+        assert!(
+            !node(&run, id).geometry_degraded(),
+            "{id:?} is laid out again in the frame the leaf recovered"
+        );
+    }
+    run.pump_idle_frames(2);
+}
+
+/// A recovery below a boundary lays its degraded parent out once; when the parent's pass still
+/// reads another child's stand-in, the parent stays degraded and nothing above it is marked, so
+/// the frame ends and the next frames are idle.
+///
+/// Tree: `RenderFlex::column` over two children, `RenderConstrainedBox(tight 40×40)` →
+/// [`RetainingLeaf`] "mended" (a relayout boundary), and [`RetainingLeaf`] "broken".
+///
+/// Fails if the parent of the mended leaf is not laid out again, or if the broken leaf is retried.
+pub(crate) fn a_recovery_beside_a_child_that_still_fails_settles() {
+    let (mended_object, mended) = retaining_leaf();
+    let (broken_object, broken) = retaining_leaf();
+    let mut run = RenderTester::mount(
+        box_node(RenderFlex::column())
+            .label("column")
+            .child(
+                box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                    40.0, 40.0,
+                ))))
+                .label("sized")
+                .child(box_node(mended_object).label("mended")),
+            )
+            .child(box_node(broken_object).label("broken")),
+    )
+    .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 200.0))
+    .run_frame();
+    let (column, sized, mended_id, broken_id) = (
+        run.id("column"),
+        run.id("sized"),
+        run.id("mended"),
+        run.id("broken"),
+    );
+    assert!(node(&run, mended_id).is_relayout_boundary());
+
+    mended.panic.store(true, Ordering::Relaxed);
+    broken.panic.store(true, Ordering::Relaxed);
+    for id in [mended_id, broken_id, sized] {
+        run.owner_mut().mark_needs_layout(id);
+    }
+    run.pump();
+    assert!(run.owner().is_layout_poisoned(mended_id));
+    assert!(run.owner().is_layout_poisoned(broken_id));
+    assert!(node(&run, sized).geometry_degraded());
+    assert!(node(&run, column).geometry_degraded());
+    let broken_calls = broken.calls.load(Ordering::Relaxed);
+
+    mended.panic.store(false, Ordering::Relaxed);
+    run.owner_mut().mark_needs_layout(mended_id);
+    run.pump();
+    assert!(
+        !node(&run, sized).geometry_degraded(),
+        "the mended leaf's parent is laid out again"
+    );
+    assert!(
+        node(&run, column).geometry_degraded(),
+        "the column still reads the broken leaf's stand-in"
+    );
+    assert!(run.owner().is_layout_poisoned(broken_id));
+    assert_eq!(
+        broken.calls.load(Ordering::Relaxed),
+        broken_calls,
+        "the poisoned sibling is not retried"
+    );
+    run.pump_idle_frames(2);
+}
+
+/// A relayout root under a parent that another child keeps degraded marks that parent only when
+/// its walk recovers a failure: a walk with nothing to recover, a walk that still reads a
+/// stand-in and a walk whose root fails each lay out their root alone, and a failure runs once.
+///
+/// Tree: `RenderStack(StackFit::Expand)` → a [`RetainingLeaf`] that fails throughout, a second
+/// [`RetainingLeaf`], and `RenderPadding(5)` → a third [`RetainingLeaf`]. The stack hands its
+/// children tight constraints, so each is a relayout boundary.
+///
+/// Fails if a walk that recovers nothing, a degraded walk or a failed walk below a degraded
+/// parent marks that parent.
+pub(crate) fn a_walk_that_recovers_nothing_marks_nothing_above_its_root() {
+    let (broken_object, broken) = retaining_leaf();
+    let (sibling_object, sibling) = retaining_leaf();
+    let (inner_object, inner) = retaining_leaf();
+    let mut run = RenderTester::mount(
+        box_node(RenderStack::new().with_fit(StackFit::Expand))
+            .label("stack")
+            .child(box_node(broken_object).label("broken"))
+            .child(box_node(sibling_object).label("sibling"))
+            .child(
+                box_node(RenderPadding::all(5.0))
+                    .label("padding")
+                    .child(box_node(inner_object).label("inner")),
+            ),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(100.0, 100.0)))
+    .run_frame();
+    let (stack, broken_id, sibling_id, padding, inner_id) = (
+        run.id("stack"),
+        run.id("broken"),
+        run.id("sibling"),
+        run.id("padding"),
+        run.id("inner"),
+    );
+    for id in [broken_id, sibling_id, padding, inner_id] {
+        assert!(
+            node(&run, id).is_relayout_boundary(),
+            "{id:?} is a boundary"
+        );
+    }
+
+    // The broken leaf and the inner leaf fail inside the passes of the stack and the padding.
+    broken.panic.store(true, Ordering::Relaxed);
+    inner.panic.store(true, Ordering::Relaxed);
+    for id in [broken_id, inner_id, padding, stack] {
+        run.owner_mut().mark_needs_layout(id);
+    }
+    // What the frame answers for the failures is not what this test holds.
+    drop(run.try_pump());
+    assert!(node(&run, stack).geometry_degraded());
+    assert!(node(&run, padding).geometry_degraded());
+    let broken_calls = broken.calls.load(Ordering::Relaxed);
+    let laid_out_alone = |run: &mut FrameRun, root: RenderId| {
+        let before = run.owner().counters();
+        run.owner_mut().mark_needs_layout(root);
+        drop(run.try_pump());
+        run.owner().counters().since(before).nodes_laid_out
+    };
+
+    // A healthy sibling with nothing to recover relays out alone, frame after frame.
+    for _ in 0..3 {
+        assert_eq!(
+            laid_out_alone(&mut run, sibling_id),
+            1,
+            "a walk that recovers nothing lays out its root alone"
+        );
+    }
+
+    // The padding relays out while its leaf still fails: its walk reads the leaf's stand-in.
+    assert_eq!(
+        laid_out_alone(&mut run, padding),
+        1,
+        "a walk that still reads a stand-in lays out its root alone"
+    );
+    assert!(node(&run, padding).geometry_degraded());
+
+    // The sibling fails as a dirty root of its own, twice: the second time it has a failure on
+    // record, and neither failure lays the stack out or runs the leaf twice.
+    sibling.panic.store(true, Ordering::Relaxed);
+    for _ in 0..2 {
+        let calls = sibling.calls.load(Ordering::Relaxed);
+        let laid_out = laid_out_alone(&mut run, sibling_id);
+        assert_eq!(laid_out, 1, "a failed walk lays out its root alone");
+        assert_eq!(
+            sibling.calls.load(Ordering::Relaxed),
+            calls + 1,
+            "a failed walk marks nothing above its root, so the failure runs once"
+        );
+    }
+    assert_eq!(
+        broken.calls.load(Ordering::Relaxed),
+        broken_calls,
+        "the stack's poisoned child is not retried"
+    );
+    run.pump_idle_frames(2);
+}
+
+/// A degraded node that loses the children its pass read lays out as a leaf, which reads no
+/// stand-in: the node is healthy, and a parent that serves it from its cache stays healthy.
+///
+/// Tree: `RenderPadding(5)` → `RenderPadding(5)` → `RenderConstrainedBox(loose)` →
+/// [`RetainingLeaf`].
+///
+/// Fails if the leaf layout path leaves the flag a degraded pass set.
+pub(crate) fn a_degraded_node_that_loses_its_children_is_healthy_again() {
+    let (leaf_object, handles) = retaining_leaf();
+    let mut run = RenderTester::mount(
+        box_node(RenderPadding::all(5.0)).label("root").child(
+            box_node(RenderPadding::all(5.0)).label("parent").child(
+                box_node(RenderConstrainedBox::new(BoxConstraints::new(
+                    0.0, 500.0, 0.0, 500.0,
+                )))
+                .label("node")
+                .child(box_node(leaf_object).label("leaf")),
+            ),
+        ),
+    )
+    .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 200.0))
+    .run_frame();
+    let (parent, degraded, leaf) = (run.id("parent"), run.id("node"), run.id("leaf"));
+
+    handles.panic.store(true, Ordering::Relaxed);
+    run.owner_mut().mark_needs_layout(leaf);
+    run.pump();
+    assert!(node(&run, degraded).geometry_degraded());
+
+    assert_eq!(run.owner_mut().remove_render_object(leaf), 1);
+    run.pump();
+    assert!(
+        !node(&run, degraded).geometry_degraded(),
+        "a childless layout read no stand-in"
+    );
+
+    // A pass of the parent alone serves the node from its cache.
+    run.owner_mut().mark_needs_layout(parent);
+    run.pump();
+    assert!(
+        !node(&run, parent).geometry_degraded(),
+        "the node's cached geometry is healthy"
+    );
 }

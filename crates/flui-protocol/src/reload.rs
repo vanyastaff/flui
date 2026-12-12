@@ -128,6 +128,14 @@ pub struct ReloadReport {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub reason: Option<ReloadReason>,
+    /// Why the tool replaced the application's process after handing it a build to apply in
+    /// that process; absent when the reload applied the build as it was handed, and from a tool
+    /// older than protocol 0.42.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub fallback: Option<ProcessFallback>,
 }
 
 impl ReloadReport {
@@ -138,6 +146,7 @@ impl ReloadReport {
             outcome,
             elapsed_ms,
             reason: None,
+            fallback: None,
         }
     }
 
@@ -147,6 +156,57 @@ impl ReloadReport {
         self.reason = Some(reason);
         self
     }
+
+    /// The report with the reason the tool replaced the process instead of applying the build
+    /// in it.
+    #[must_use]
+    pub fn fallback(mut self, fallback: ProcessFallback) -> Self {
+        self.fallback = Some(fallback);
+        self
+    }
+}
+
+/// Why the tool replaced the application's process after it handed the running application a
+/// build to apply in its process (ADR-0393 §5): the application did not apply it there.
+///
+/// `{"kind": "no_outcome", "waited_ms": 10000}`, `{"kind": "restart_failed", "reason": {"kind":
+/// "entry_panicked"}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum ProcessFallback {
+    /// The application reported no outcome for the build within `waited_ms`.
+    NoOutcome {
+        /// How long the tool waited for the outcome.
+        waited_ms: u64,
+    },
+    /// The application restarted in its process, but left these settings as the process started
+    /// with them; a new process applies them.
+    Unapplied {
+        /// The settings the restart left.
+        settings: Vec<UnappliedSetting>,
+    },
+    /// The application could not restart in its process.
+    RestartFailed {
+        /// Why the restart composed no application.
+        reason: RestartFailureKind,
+    },
+    /// The connection to the application's agent ended before the application reported an
+    /// outcome.
+    AgentGone {
+        /// How the connection ended, as the tool saw it.
+        message: String,
+    },
+    /// The application reported an outcome the tool does not know.
+    UnrecognizedOutcome,
+    /// A cause a newer schema added.
+    #[cfg_attr(feature = "serde", serde(other))]
+    Unknown,
 }
 
 /// What a reload came to.
@@ -407,10 +467,9 @@ fn views_behind<'de, D: serde::Deserializer<'de>>(
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum ProcessOutcome {
-    /// A UI runtime reassembled to the version: its elements rebuilt with the new code, every
-    /// `State` kept. Reported once for each UI runtime that reassembled, once the frame after the
-    /// reassemble ended, naming no runtime: a tool that waits for the version takes the first,
-    /// so it names the views only that runtime left behind.
+    /// The application's UI runtimes reassembled to the version: their elements rebuilt with the
+    /// new code, every `State` kept. Reported once for the version, when every UI runtime that
+    /// reassembled to it ended the frame after, naming what any of them left behind (ADR-0394 §4).
     #[non_exhaustive]
     Reassembled {
         /// The view types whose elements still run an earlier build's code (ADR-0394 §2), which
@@ -444,7 +503,7 @@ pub enum ProcessOutcome {
 }
 
 impl ProcessOutcome {
-    /// A UI runtime reassembled to the version, its frame leaving `behind` on an earlier
+    /// The UI runtimes reassembled to the version, their frames leaving `behind` on an earlier
     /// build's code.
     #[must_use]
     pub const fn reassembled(behind: ViewsBehind) -> Self {

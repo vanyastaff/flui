@@ -589,6 +589,9 @@ impl<P: Protocol> RenderEntry<P> {
         // untouched and NEEDS_LAYOUT stays set so a retry is possible.
         <P as crate::protocol::Protocol>::validate_layout_output(kind, &constraints, &geometry)?;
         <P as crate::protocol::Protocol>::debug_assert_layout_output(&constraints, &geometry);
+        // A leaf reads no child, so its pass reads no stand-in: a node that
+        // lost the children a degraded pass read is healthy again here.
+        self.state.set_geometry_degraded(false);
         self.state.set_geometry(geometry.clone());
         self.state.set_constraints(constraints);
 

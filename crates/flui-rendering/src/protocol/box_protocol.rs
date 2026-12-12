@@ -719,6 +719,13 @@ pub trait ErasedBoxLayoutContext {
     /// return [`crate::error::RenderError::TextContextBusy`].
     fn text(&mut self) -> crate::error::RenderResult<TextContextMut<'_>>;
 
+    /// The presentation's device pixel ratio, for a width or an inset this
+    /// node resolves in layout (ADR-0425 §5). The read records the node, so
+    /// [`PipelineOwner::set_device_pixel_ratio`](crate::pipeline::PipelineOwner::set_device_pixel_ratio)
+    /// lays it out again when the ratio changes. A context the walk did not
+    /// build answers [`DevicePixelRatio::ONE`](flui_foundation::geometry::DevicePixelRatio::ONE).
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio;
+
     /// Number of children visible to this context.
     fn child_count(&self) -> usize;
 
@@ -887,6 +894,14 @@ impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutC
         match &mut self.storage {
             BoxLayoutContextStorage::Direct { text, .. } => lend_text(*text),
             BoxLayoutContextStorage::Proxy { erased, .. } => erased.text(),
+        }
+    }
+
+    #[inline]
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct { text, .. } => crate::pipeline::read_ratio(*text),
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.device_pixel_ratio(),
         }
     }
 
@@ -1265,6 +1280,10 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
         lend_text(self.text)
     }
 
+    fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        crate::pipeline::read_ratio(self.text)
+    }
+
     fn descendant_layout_degraded(&self) -> bool {
         self.degradation.is_some_and(|probe| probe.degraded())
     }
@@ -1522,6 +1541,8 @@ pub struct RawBoxHitTestContext<'ctx, A: Arity, P: ParentData> {
     /// Live recursion into the pipeline's hit-test walk. `None` in
     /// leaf test fixtures — child tests then report a miss.
     child_callback: Option<HitTestChildCallback<'ctx>>,
+    /// The laid-out rects of the children, when the walk lends them (ADR-0440).
+    child_rects: super::ChildRects<'ctx>,
     /// Inline for the one or two levels a hit visit pushes, so a
     /// transformed child costs no allocation.
     transform_stack: smallvec::SmallVec<[Matrix4; 2]>,
@@ -1553,6 +1574,7 @@ impl<'ctx, A: Arity, P: ParentData> RawBoxHitTestContext<'ctx, A, P> {
             position,
             result: BoxHitTestResult::new(),
             child_callback: None,
+            child_rects: super::ChildRects::NONE,
             transform_stack: smallvec::SmallVec::new(),
             composed_transform: Matrix4::IDENTITY,
             _phantom: std::marker::PhantomData,
@@ -1567,10 +1589,24 @@ impl<'ctx, A: Arity, P: ParentData> RawBoxHitTestContext<'ctx, A, P> {
             position,
             result: BoxHitTestResult::new(),
             child_callback: Some(callback),
+            child_rects: super::ChildRects::NONE,
             transform_stack: smallvec::SmallVec::new(),
             composed_transform: Matrix4::IDENTITY,
             _phantom: std::marker::PhantomData,
         }
+    }
+
+    /// Gives the context the laid-out rects of the children the walk lends
+    /// (ADR-0440).
+    #[must_use]
+    pub(crate) fn with_child_rects(mut self, child_rects: super::ChildRects<'ctx>) -> Self {
+        self.child_rects = child_rects;
+        self
+    }
+
+    /// The laid-out rects of the children the walk lent.
+    pub(crate) fn child_rects(&self) -> super::ChildRects<'ctx> {
+        self.child_rects
     }
 
     /// Returns the current accumulated transform.

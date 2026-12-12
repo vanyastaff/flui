@@ -55,7 +55,7 @@ impl RasterHost {
     /// changes) is read from the slot's record, not from the failure.
     pub(super) fn turn_for(placed: &mut Placed, address: PresentationAddress) -> SlotTurn {
         let mut caught = FirstPanic::new();
-        let _turned = caught.contain(|| placed.executor.turn());
+        let _turned = caught.contain(|| placed.turn_executor());
         // A raster thread's failures are taken with its settlements alone
         // (`drain_settled`), so the frame they came with is the one refused.
         let Some(slot) = placed

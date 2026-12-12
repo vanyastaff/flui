@@ -253,6 +253,7 @@ impl BuildOwner {
                 child_manager_registry: &self.child_manager_registry,
                 layout_builder_registry: &self.layout_builder_registry,
                 focus_manager: &self.focus_manager,
+                tap_regions: &self.tap_regions,
                 lifecycle_handle: &self.lifecycle_handle,
                 window_handle: &self.window_handle,
                 async_driver: &self.async_driver,

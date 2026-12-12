@@ -161,18 +161,30 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     /// The generation advances here, beside the stamps: advancing it at layout entry lets an
     /// early return in between (a protocol error, a poisoned descendant) move the parent forward
     /// while stamping nobody, which unplaces every child and stops the whole subtree painting.
+    ///
+    /// The same loop records whether every child was laid out and is hit only inside its own
+    /// size (`RenderFlags::CHILDREN_STAY_IN_SIZE`), so the hit-test walk lends the parent its
+    /// children's rects without reading each child at hit time (ADR-0440).
     fn commit_placement(&self, frame: &LayoutFrame<'_, '_>) {
         let generation = frame.node().advance_layout_generation();
+        let mut children_stay_in_size = true;
         for state in self.states.iter() {
             let Ok(entered) = self.arena.lease.enter(state.child()) else {
+                children_stay_in_size = false;
                 continue;
             };
             let node = entered.node();
             node.set_offset(state.offset());
             if state.laid_out_this_pass() {
                 node.set_placed_by(frame.id(), generation);
+                children_stay_in_size &= node.hit_test_stays_in_size();
+            } else {
+                children_stay_in_size = false;
             }
         }
+        frame
+            .node()
+            .set_children_stay_in_size(children_stay_in_size);
     }
 }
 
@@ -341,6 +353,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// success clears the record).  Filtered at record time so the sink
     /// stays empty in the common all-healthy case.
     layout_successes: RefCell<Vec<flui_foundation::RenderId>>,
+    /// The baseline reads of this walk's layouts whose chain crossed a
+    /// relayout boundary (ADR-0433 §2), for the owner's record.
+    baseline_reads: RefCell<Vec<super::baseline_reads::BaselineRead>>,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -378,6 +393,7 @@ impl<'tree> SubtreeArena<'tree> {
             poison_retries: RefCell::new(FxHashSet::default()),
             layout_failures: RefCell::new(Vec::new()),
             layout_successes: RefCell::new(Vec::new()),
+            baseline_reads: RefCell::new(Vec::new()),
             degradation_events: Cell::new(0),
             _lifetime: PhantomData,
         }
@@ -418,6 +434,12 @@ impl<'tree> SubtreeArena<'tree> {
     /// Drains how many nodes this walk laid out — see [`Self::laid_out_count`].
     pub(super) fn take_laid_out_count(&self) -> u64 {
         self.laid_out_count.replace(0)
+    }
+
+    /// Whether any node of this walk acted on geometry the walk did not
+    /// compute (see [`Self::degradation_events`]).
+    pub(super) fn degraded(&self) -> bool {
+        self.degradation_count() > 0
     }
 
     /// Counts one node past the short-circuit, i.e. actually laid out.
@@ -501,6 +523,11 @@ impl<'tree> SubtreeArena<'tree> {
     /// after the walk.
     pub(super) fn take_layout_successes(&self) -> Vec<flui_foundation::RenderId> {
         std::mem::take(&mut *self.layout_successes.borrow_mut())
+    }
+
+    /// Takes the baseline reads recorded during this walk.
+    pub(super) fn take_baseline_reads(&self) -> Vec<super::baseline_reads::BaselineRead> {
+        std::mem::take(&mut *self.baseline_reads.borrow_mut())
     }
 
     /// Lays out the box node identified by `id` under `constraints`, walking its subtree.
@@ -616,6 +643,16 @@ impl Drop for LayoutFrame<'_, '_> {
     }
 }
 
+/// A committed baseline as [`distance_to_actual_baseline`] reads it.
+#[derive(Debug)]
+pub(super) struct ChainLine {
+    /// The distance from the top of the box asked to its line.
+    pub(super) line: crate::error::RenderResult<Option<f64>>,
+    /// Whether a box the read entered is a relayout boundary, so that a
+    /// mark of that box stops before the reader (ADR-0433 §2).
+    pub(super) crosses_boundary: bool,
+}
+
 /// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
 /// layout committed in the tree.
 ///
@@ -629,29 +666,35 @@ pub(super) fn distance_to_actual_baseline(
     lease: &TreeLease<'_>,
     id: RenderId,
     baseline: crate::traits::TextBaseline,
-) -> crate::error::RenderResult<Option<f64>> {
+) -> ChainLine {
     let mut node_id = id;
     let mut offset_y = 0.0;
+    let mut crosses_boundary = false;
+    let answer = |line, crosses_boundary| ChainLine {
+        line,
+        crosses_boundary,
+    };
     for hop in 0..lease.capacity() {
         let Ok(entered) = lease.enter(node_id) else {
-            return Ok(None);
+            return answer(Ok(None), crosses_boundary);
         };
         let node = entered.node();
         let Some(entry) = node.as_box() else {
-            return Ok(None);
+            return answer(Ok(None), crosses_boundary);
         };
+        crosses_boundary |= node.is_relayout_boundary();
         if hop != 0 {
             offset_y += node.offset().dy;
         }
         if entry.render_object().forwards_baseline_to_only_child() {
             // Walk on; a proxy with no child has no baseline.
             let Some(&grandchild) = node.children().first() else {
-                return Ok(None);
+                return answer(Ok(None), crosses_boundary);
             };
             node_id = grandchild;
             continue;
         }
-        return entry
+        let line = entry
             .render_object()
             .actual_baseline_raw(baseline)
             .map(|baseline| {
@@ -660,8 +703,9 @@ pub(super) fn distance_to_actual_baseline(
                     shifted.is_finite().then_some(shifted)
                 })
             });
+        return answer(line, crosses_boundary);
     }
-    Ok(None)
+    answer(Ok(None), crosses_boundary)
 }
 
 // ============================================================================
@@ -963,8 +1007,8 @@ fn layout_subtree_borrowed_impl(
             };
         let geometry_degraded = entry.state().geometry_degraded();
         // The short-circuit below serves exactly a cached geometry; a node
-        // without one lays out, which the paint that follows reads to record
-        // its chunks again (ADR-0304 §2).
+        // without one lays out, which the paint that follows reads: its paint
+        // is not clean (ADR-0304 §2).
         if cached_geometry.is_none() {
             entry.state().flags().mark_laid_out_since_paint();
         }
@@ -1097,7 +1141,18 @@ fn layout_subtree_borrowed_impl(
         let cb_ref: BoxChildLayoutCallback<'_> = &cb_owned;
 
         let baseline_cb_owned = move |child_id: RenderId, baseline: crate::traits::TextBaseline| {
-            distance_to_actual_baseline(&arena.lease, child_id, baseline)
+            let read = distance_to_actual_baseline(&arena.lease, child_id, baseline);
+            if read.crosses_boundary {
+                arena
+                    .baseline_reads
+                    .borrow_mut()
+                    .push(super::baseline_reads::BaselineRead {
+                        asked: child_id,
+                        baseline,
+                        line: super::baseline_reads::ReadLine::of(&read.line),
+                    });
+            }
+            read.line
         };
         let baseline_cb_ref: ActualBaselineChildCallback<'_> = &baseline_cb_owned;
 
@@ -1418,7 +1473,7 @@ fn layout_sliver_subtree_borrowed_impl(
         child_ids.extend_from_slice(children);
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         // A sliver reached here lays out (see below), which the paint that
-        // follows reads to record its chunks again (ADR-0304 §2).
+        // follows reads: its paint is not clean (ADR-0304 §2).
         entry.state().flags().mark_laid_out_since_paint();
         (child_ids, node_protocol, is_repaint_boundary)
     };

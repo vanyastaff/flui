@@ -1,0 +1,125 @@
+//! A transform layer with a perspective row records one image-filter group
+//! whose projective pass the frame graph lowers (ADR-0437).
+use super::*;
+use flui_foundation::geometry::Matrix4;
+use flui_layer::TransformLayer;
+use flui_painting::{paint::Paint, styling::Color};
+
+use crate::{
+    painter::TransformScope,
+    pixel_space::AttachmentOrigin,
+    record::command_ir::{DrawItem, ImageFilterPass},
+};
+
+const SIZE: (u32, u32) = (400, 300);
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// A 200 x 100 card turned 55 degrees about Y under a camera 800 px away,
+/// its centre at (200, 150).
+fn turned_card() -> Matrix4 {
+    let mut camera = Matrix4::identity();
+    camera.m[11] = -1.0 / 800.0;
+    Matrix4::translation(200.0, 150.0, 0.0)
+        * camera
+        * Matrix4::rotation_y(55.0_f64.to_radians())
+        * Matrix4::translation(-100.0, -50.0, 0.0)
+}
+
+#[test]
+fn a_projective_layer_records_a_supersampled_group_bounded_by_its_projected_corners() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("Projective layer");
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, SIZE);
+    let matrix = turned_card();
+    let scope = painter.open_transform_layer(&TransformLayer::at_rest(matrix));
+    assert_eq!(scope, TransformScope::Projected);
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+        &Paint::fill(Color::RED),
+    );
+    painter.close_transform_layer(scope);
+    painter.recording_result().expect("the frame records");
+    painter.finish_current_segment();
+    let mut items = std::mem::take(&mut painter.draw_order);
+    let [DrawItem::Filter(op)] = items.as_mut_slice() else {
+        panic!("one image-filter group is recorded");
+    };
+    let [ImageFilterPass::Projective(_)] = op.passes.as_slice() else {
+        panic!("the group's one pass is projective");
+    };
+
+    let corners = [(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0)]
+        .map(|(x, y)| matrix.project_plane_point(x, y).expect("in front"));
+    let low = corners.iter().fold((f64::INFINITY, f64::INFINITY), |l, c| {
+        (l.0.min(c.0), l.1.min(c.1))
+    });
+    let high = corners
+        .iter()
+        .fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |h, c| {
+            (h.0.max(c.0), h.1.max(c.1))
+        });
+    let bounds = op.output_support;
+    // The content's antialias fringe and the sampler's reach widen the box a little.
+    for (edge, expected, outward) in [
+        (bounds.left(), low.0, -1.0),
+        (bounds.top(), low.1, -1.0),
+        (bounds.right(), high.0, 1.0),
+        (bounds.bottom(), high.1, 1.0),
+    ] {
+        let grown = (edge - expected) * outward;
+        assert!(
+            (0.0..=6.0).contains(&grown),
+            "output {bounds:?} against the projected box {low:?}..{high:?}"
+        );
+    }
+    // The near edge is magnified about 1.11 times, so the input is drawn
+    // larger than the card's 200 x 100 device pixels.
+    assert!(
+        op.fb_dim.0 > 215 && op.fb_dim.1 > 107,
+        "the input is supersampled: {:?}",
+        op.fb_dim
+    );
+
+    painter
+        .resources
+        .lower_frame(
+            &mut items,
+            crate::graph::frame::FrameAttachment {
+                origin: AttachmentOrigin::ROOT,
+                size: SIZE,
+                backing: Some(SIZE),
+            },
+            FORMAT,
+            8192,
+        )
+        .expect("the frame graph lowers the projective group");
+    let [DrawItem::Filter(op)] = items.as_slice() else {
+        panic!("the lowering keeps the group");
+    };
+    assert!(
+        op.stage.is_some(),
+        "the group is a stage of the frame graph"
+    );
+    painter.resources.release_frame_graph();
+}
+
+#[test]
+fn a_layer_seen_edge_on_records_nothing_and_fails_nothing() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("Edge-on layer");
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, SIZE);
+    // A camera over a plane whose x column is zero: every point lands on one line.
+    let mut matrix = Matrix4::identity();
+    matrix.m[0] = 0.0;
+    matrix.m[3] = 0.001;
+    let scope = painter.open_transform_layer(&TransformLayer::at_rest(matrix));
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+        &Paint::fill(Color::RED),
+    );
+    painter.close_transform_layer(scope);
+    painter.recording_result().expect("the frame records");
+    painter.finish_current_segment();
+    assert!(
+        painter.draw_order.is_empty(),
+        "nothing is drawn for a plane folded onto a line"
+    );
+}

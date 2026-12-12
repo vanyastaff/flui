@@ -50,40 +50,70 @@ fn cdp_answer(object: &str) -> serde_json::Value {
     })
 }
 
-/// What an answer holds in the page is found where each dialect's link looks for it, and an
-/// answer that holds nothing names nothing. Fails if a link looks for a late answer's page
-/// object where its dialect does not put it, which leaves the object held for the life of the
-/// document.
+/// What an answer holds in the page is found where each dialect's link looks for it, a value or
+/// a thrown exception, and an answer that holds nothing names nothing. Fails if a link looks for
+/// a late answer's page object where its dialect does not put it, which leaves the object held
+/// for the life of the document.
 #[test]
 fn an_answer_names_what_it_holds_in_the_page() {
     assert_eq!(
         held_by(&cdp_answer("7.1.2"), cdp::HELD),
-        Some(Remote("7.1.2".to_owned()))
+        [Remote("7.1.2".to_owned())]
     );
     let bidi = serde_json::json!({
         "id": 9,
         "type": "success",
         "result": { "type": "success", "realm": "r", "result": { "type": "object", "handle": "h-1" } },
     });
-    assert_eq!(held_by(&bidi, bidi::HELD), Some(Remote("h-1".to_owned())));
-    assert_eq!(
-        held_by(&bidi, cdp::HELD),
-        None,
+    assert_eq!(held_by(&bidi, bidi::HELD), [Remote("h-1".to_owned())]);
+    assert!(
+        held_by(&bidi, cdp::HELD).is_empty(),
         "each dialect its own field"
     );
+    let cdp_threw = serde_json::json!({
+        "id": 9,
+        "result": {
+            "result": { "type": "object", "subtype": "error", "objectId": "7.1.3" },
+            "exceptionDetails": { "text": "Uncaught", "exception": { "type": "object", "objectId": "7.1.4" } },
+        },
+    });
+    assert_eq!(
+        held_by(&cdp_threw, cdp::HELD),
+        [Remote("7.1.3".to_owned()), Remote("7.1.4".to_owned())],
+        "what a call threw is held twice, as its value and as its exception"
+    );
+    let bidi_threw = serde_json::json!({
+        "id": 9,
+        "type": "success",
+        "result": {
+            "type": "exception",
+            "realm": "r",
+            "exceptionDetails": { "text": "Error", "exception": { "type": "error", "handle": "h-2" } },
+        },
+    });
+    assert_eq!(
+        held_by(&bidi_threw, bidi::HELD),
+        [Remote("h-2".to_owned())],
+        "what a call threw is held as what it returned"
+    );
     let nothing = serde_json::json!({ "id": 9, "result": { "result": { "type": "undefined" } } });
-    assert_eq!(held_by(&nothing, cdp::HELD), None);
+    assert_eq!(held_by(&nothing, cdp::HELD), Vec::<Remote>::new());
 }
 
-/// Late answers are released oldest first, those that hold nothing dropped, within the deadline:
-/// a release that times out, and what is left once the deadline passes, stays for the next
-/// call. Fails if a link releases past its deadline, or drops what it could not release.
+fn late(object: &str) -> Late {
+    Late::all(&cdp_answer(object), cdp::HELD)
+        .next()
+        .expect("the answer holds an object")
+}
+
+/// Late answers are released oldest first, within the deadline: a release that times out, and
+/// what is left once the deadline passes, stays for the next call. Fails if a link releases past
+/// its deadline, or drops what it could not release.
 #[test]
 fn late_answers_are_released_within_the_deadline() {
-    let nothing = serde_json::json!({ "id": 9, "result": { "result": { "type": "undefined" } } });
-    let mut late = VecDeque::from([cdp_answer("a"), nothing, cdp_answer("b"), cdp_answer("c")]);
+    let mut late = VecDeque::from([self::late("a"), self::late("b"), self::late("c")]);
     let mut released = Vec::new();
-    release_late(&mut late, cdp::HELD, Instant::now() + WAIT, |remote, _| {
+    release_late(&mut late, Instant::now() + WAIT, |remote, _| {
         if remote.0 == "b" {
             return Err(LinkError::Timeout);
         }
@@ -92,13 +122,15 @@ fn late_answers_are_released_within_the_deadline() {
     });
     assert_eq!(released, ["a"], "stopped at the release that timed out");
     assert_eq!(
-        late,
-        [cdp_answer("b"), cdp_answer("c")],
+        late.iter()
+            .map(|held| held.remote.0.as_str())
+            .collect::<Vec<&str>>(),
+        ["b", "c"],
         "kept for the next call"
     );
 
     let mut released = Vec::new();
-    release_late(&mut late, cdp::HELD, Instant::now(), |remote, _| {
+    release_late(&mut late, Instant::now(), |remote, _| {
         released.push(remote.0);
         Ok(())
     });
@@ -109,13 +141,36 @@ fn late_answers_are_released_within_the_deadline() {
     assert_eq!(late.len(), 2, "kept for the next call");
 
     let deadline = Instant::now() + WAIT;
-    release_late(&mut late, cdp::HELD, deadline, |remote, by| {
+    release_late(&mut late, deadline, |remote, by| {
         assert_eq!(by, deadline, "each release is given the call's deadline");
         released.push(remote.0);
         Ok(())
     });
     assert_eq!(released, ["b", "c"]);
     assert!(late.is_empty());
+}
+
+/// A late answer whose release keeps timing out is given up after [`LATE_RELEASE_TRIES`]
+/// releases, and the answers behind it are released. Fails if a release that never answers is
+/// sent again on every wait for the tab's events, holding the answers behind it for good.
+#[test]
+fn a_late_release_that_never_answers_is_given_up() {
+    let mut late = VecDeque::from([self::late("stuck"), self::late("next")]);
+    let mut tries = 0;
+    let mut released = Vec::new();
+    for _ in 0..LATE_RELEASE_TRIES {
+        release_late(&mut late, Instant::now() + WAIT, |remote, _| {
+            if remote.0 == "stuck" {
+                tries += 1;
+                return Err(LinkError::Timeout);
+            }
+            released.push(remote.0);
+            Ok(())
+        });
+    }
+    assert_eq!(tries, LATE_RELEASE_TRIES, "one release a call");
+    assert_eq!(released, ["next"], "the answer behind it is released");
+    assert!(late.is_empty(), "given up: {late:?}");
 }
 
 #[test]
@@ -218,6 +273,11 @@ struct Page {
     refusals: usize,
     /// Connections a line sent on goes unanswered in time.
     send_timeouts: Vec<String>,
+    /// How long each close and release was given, in the order made.
+    upkeep_given: Vec<Duration>,
+    /// Set: the next wait for the tab's events blocks until the test sends on this channel (or
+    /// drops its end), holding the relay between two turns.
+    events_held: Option<mpsc::Receiver<()>>,
     /// Events the tab reports next.
     events: VecDeque<LinkEvent>,
     /// Set: the browser went.
@@ -276,11 +336,19 @@ impl BrowserLink for Tab {
         Ok(Some(Remote(args[1].to_owned())))
     }
 
-    fn call_on(&mut self, remote: &Remote, function: &str, args: &[&str]) -> Result<(), LinkError> {
+    fn call_on(
+        &mut self,
+        remote: &Remote,
+        function: &str,
+        args: &[&str],
+        deadline: Instant,
+    ) -> Result<(), LinkError> {
         let mut page = page(&self.0);
         if function == CLOSE_FUNCTION {
             assert_eq!(args, [remote.0.as_str()], "a close names its connection");
             page.closed.push(remote.0.clone());
+            page.upkeep_given
+                .push(deadline.saturating_duration_since(Instant::now()));
             return Ok(());
         }
         assert_eq!(function, SEND_FUNCTION);
@@ -323,12 +391,22 @@ impl BrowserLink for Tab {
         Ok(())
     }
 
-    fn release(&mut self, remote: Remote) {
-        page(&self.0).released.push(remote.0);
+    fn release(&mut self, remote: Remote, deadline: Instant) -> Result<(), LinkError> {
+        let mut page = page(&self.0);
+        page.released.push(remote.0);
+        page.upkeep_given
+            .push(deadline.saturating_duration_since(Instant::now()));
+        Ok(())
     }
 
     fn next_event(&mut self, deadline: Instant) -> Result<Option<LinkEvent>, LinkError> {
         let mut page = page(&self.0);
+        if let Some(held) = page.events_held.take() {
+            drop(page);
+            // An error is the test's end dropped: the test is over or failed.
+            let _ = held.recv();
+            page = self::page(&self.0);
+        }
         if page.gone {
             return Err(LinkError::Gone("the test closed the browser".into()));
         }
@@ -951,6 +1029,134 @@ fn a_refused_connection_whose_client_goes_is_closed() {
     assert_eq!(page(&state).closed, [id]);
 }
 
+/// A client that stops in the very turn its line is refused is still written what the page sent
+/// before its connection broke, and the connection is closed in the page. Fails if a client that
+/// stopped is let go of while the refusal waits for the next drain: the page's last lines are
+/// dropped.
+#[test]
+fn a_client_that_stops_in_the_turn_of_a_refusal_is_written_what_the_page_sent_before_it_broke() {
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    let (mut client, id) = carried(&state, &session);
+    {
+        let mut page = page(&state);
+        page.broken.push(id.clone());
+        page.report_before_refusal = true;
+    }
+    // One write, so the relay reads the line and the client's stop (a line that is no text) in
+    // one turn: the turn of the refusal.
+    let written = until_ready(WAIT, "room for the lines", || {
+        (&client.stream).write(b"again\n\xff\n")
+    })
+    .expect("the relay reads");
+    assert_eq!(written, 8, "written at once");
+    assert_eq!(client.next().as_deref(), Some("before the refusal"));
+    assert_eq!(client.next(), None);
+    eventually(&state, |page| page.released == [id.clone()]);
+    assert_eq!(page(&state).closed, [id], "closed as broken");
+}
+
+/// The close and the release of a connection the relay lets go of each wait for the page no
+/// longer than the upkeep's wait: no client waits on them. Fails if letting go waits a command's
+/// full wait, which holds the relay's one thread from every client while a page does not answer.
+#[test]
+fn letting_go_of_a_connection_waits_no_longer_than_the_upkeep() {
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    let (client, id) = carried(&state, &session);
+    drop(client);
+    eventually(&state, |page| page.released == [id.clone()]);
+    let seen = page(&state);
+    assert_eq!(seen.closed, [id], "closed and released");
+    assert_eq!(seen.upkeep_given.len(), 2);
+    assert!(
+        seen.upkeep_given
+            .iter()
+            .all(|given| *given <= HOUSEKEEPING_TIMEOUT),
+        "given {:?}",
+        seen.upkeep_given
+    );
+}
+
+/// A connect call the page does not answer is abandoned at once, before the next client's turn:
+/// every ID the bound of the abandons owed gives up has had a try. Fails if the abandons of a
+/// turn wait for its end, where the bound can give up an ID never tried.
+#[test]
+fn each_unanswered_connect_is_abandoned_before_the_next_clients_turn() {
+    let (hold, held) = mpsc::channel::<()>();
+    let state = Arc::new(CrossThreadMutex::new(Page {
+        connect_timeouts: 2,
+        events_held: Some(held),
+        ..Page::default()
+    }));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+    eventually(&state, |page| page.events_held.is_none());
+    // Both clients wait while the relay is held between two turns: the next turn takes both.
+    let mut first = Client::connect(&session);
+    let mut second = Client::connect(&session);
+    hold.send(()).expect("the relay waits for the tab's events");
+    assert_eq!(first.next(), None);
+    assert_eq!(second.next(), None);
+    eventually(&state, |page| page.abandoned.len() == 2);
+    let tries = page(&state)
+        .abandon_tries
+        .iter()
+        .map(|(ids, _)| ids.clone())
+        .collect::<Vec<Vec<String>>>();
+    assert_eq!(tries, [["0"], ["1"]], "one try for each, as each was owed");
+}
+
+/// An abandon the browser refuses never ran in the page, so it is tried again, until the IDs'
+/// tries are spent. Fails if the browser's refusal is taken for the page's answer, which drops
+/// the IDs owed untried.
+#[test]
+fn an_abandon_the_browser_refuses_is_tried_again() {
+    let state = Arc::new(CrossThreadMutex::new(Page {
+        connect_timeouts: 1,
+        abandon_answer: Some(LinkError::Refused(
+            "Runtime.evaluate: no execution context".into(),
+        )),
+        ..Page::default()
+    }));
+    let (_project, session, relay) =
+        relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_millis(10));
+    let mut client = Client::connect(&session);
+    client.send_unless_closed("hello");
+    assert_eq!(client.next(), None);
+    eventually(&state, |page| page.abandon_tries.len() == abandon_tries());
+    std::thread::sleep(Duration::from_millis(200));
+    drop(relay);
+    assert_eq!(
+        page(&state).abandon_tries.len(),
+        abandon_tries(),
+        "given up after its tries"
+    );
+}
+
+/// A reload keeps an abandon whose every try the browser refused: no try reached the page, and
+/// the connect call it names may still open a connection in the next document. Fails if the
+/// reload settles every ID owed.
+#[test]
+fn a_reload_keeps_an_abandon_the_browser_refused() {
+    let state = Arc::new(CrossThreadMutex::new(Page {
+        connect_timeouts: 1,
+        abandon_answer: Some(LinkError::Refused(
+            "Runtime.evaluate: no execution context".into(),
+        )),
+        ..Page::default()
+    }));
+    let (_project, session, _relay) = relayed_with_backoff(
+        Box::new(Tab(Arc::clone(&state))),
+        Duration::from_millis(300),
+    );
+    let mut client = Client::connect(&session);
+    client.send_unless_closed("hello");
+    assert_eq!(client.next(), None);
+    eventually(&state, |page| page.abandon_tries.len() == 1);
+    page(&state).events.push_back(LinkEvent::Navigated);
+    eventually(&state, |page| page.abandon_tries.len() == 2);
+}
+
 /// A line the page does not answer in time closes its connection, which may still be open, and
 /// its client. Fails if an unanswered line is taken for one that went.
 #[test]
@@ -1085,7 +1291,7 @@ const RECORDED_FUNCTION: &str = "(id) => { \
 /// Whether a line sent on `remote` throws: the connection is closed in the page.
 fn is_closed(link: &mut dyn BrowserLink, remote: &Remote) -> bool {
     matches!(
-        link.call_on(remote, SEND_FUNCTION, &["again"]),
+        link.call_on(remote, SEND_FUNCTION, &["again"], Instant::now() + WAIT),
         Err(LinkError::Threw(_))
     )
 }
@@ -1114,9 +1320,9 @@ fn the_relay_functions_run_in_the_page(link: &mut dyn BrowserLink) {
         .call(&connect, &[PAGE_EXPORT, "throwing"], by())
         .expect("the connect call runs")
         .expect("a connection");
-    link.call_on(&throwing, SEND_FUNCTION, &["throw on close"])
+    link.call_on(&throwing, SEND_FUNCTION, &["throw on close"], by())
         .expect("an open connection takes a line");
-    link.call_on(&made_before, SEND_FUNCTION, &["hello"])
+    link.call_on(&made_before, SEND_FUNCTION, &["hello"], by())
         .expect("an open connection takes a line");
     let abandoned = link.call(
         ABANDON_FUNCTION,
@@ -1145,7 +1351,7 @@ fn the_relay_functions_run_in_the_page(link: &mut dyn BrowserLink) {
         .call(&connect, &[PAGE_EXPORT, "closed"], by())
         .expect("the connect call runs")
         .expect("a connection");
-    link.call_on(&closed, CLOSE_FUNCTION, &["closed"])
+    link.call_on(&closed, CLOSE_FUNCTION, &["closed"], by())
         .expect("the close runs");
     assert!(
         is_closed(link, &closed),
@@ -1166,7 +1372,7 @@ fn the_relay_functions_run_in_the_page(link: &mut dyn BrowserLink) {
     link.call(RECORDED_FUNCTION, &["ended"], by())
         .expect("a connection the page ended during its connect call is not recorded");
     for remote in [made_before, throwing, closed, ended] {
-        link.release(remote);
+        link.release(remote, by()).expect("the page drops it");
     }
     // The page's load and these connections' reports are past: the relay starts after them.
     while link

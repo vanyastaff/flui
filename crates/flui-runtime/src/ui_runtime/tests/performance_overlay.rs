@@ -83,6 +83,27 @@ fn mark_needs_paint(ui_runtime: &UiRuntime, render: RenderId) {
         .with_mut(|owner| owner.mark_needs_paint(render));
 }
 
+/// Changes what the text at `render` reads, so its next paint records other
+/// commands.
+fn change_text(ui_runtime: &UiRuntime, render: RenderId, text: &str) {
+    ui_runtime
+        .presentations
+        .primary()
+        .pipeline()
+        .with_mut(|owner| {
+            let impact = owner
+                .update_render_object::<flui_objects::RenderParagraph>(render, |paragraph| {
+                    paragraph.set_text(flui_painting::typography::TextSpan::new(text))
+                })
+                .expect("the chunk's owner is the text's paragraph");
+            assert_ne!(
+                impact,
+                flui_rendering::RenderUpdateImpact::NONE,
+                "a new text changes what the paragraph draws"
+            );
+        });
+}
+
 /// Every chunk the version paints outside the overlay's node, in paint
 /// order, with the node it sits in and its owner: what the raster side keeps
 /// a recording for by its version.
@@ -167,8 +188,8 @@ fn the_overlay_is_one_chunk_under_a_clip_to_its_bounds() {
     }
 }
 
-/// A frame that repaints one text with the overlay on leaves the version of
-/// every chunk but the repainted text's, and the root's content, as they
+/// A frame that changes one text with the overlay on leaves the version of
+/// every chunk but the changed text's, and the root's content, as they
 /// were: the recordings the raster side keeps for them by version stay valid,
 /// whatever the overlay records. Fails if publishing the overlay re-records
 /// or republishes the frame's other chunks or the root.
@@ -180,7 +201,7 @@ fn an_overlay_frame_changes_no_other_chunk() {
     let [kept, (_, repainted, _)] = before.as_slice() else {
         panic!("the frame paints one chunk per text: {before:?}");
     };
-    mark_needs_paint(&ui_runtime, *repainted);
+    change_text(&ui_runtime, *repainted, "changed");
     let second = draw(&ui_runtime).expect("a repainted text paints");
     let after = chunks_outside_the_overlay(second.version());
 
@@ -201,7 +222,7 @@ fn an_overlay_frame_changes_no_other_chunk() {
     assert_ne!(
         Some(version),
         before.last().map(|(_, _, version)| version),
-        "the repainted text records anew"
+        "the changed text records anew"
     );
     let root = |version: &SceneVersion| {
         std::sync::Arc::clone(
@@ -214,6 +235,27 @@ fn an_overlay_frame_changes_no_other_chunk() {
     assert!(
         std::sync::Arc::ptr_eq(&root(first.version()), &root(second.version())),
         "the root's content is not published again"
+    );
+}
+
+/// A text marked for paint that records the same commands again keeps its
+/// chunk's version, so the raster side replays the recording it keeps (ADR-0304
+/// §2). Fails if a repaint that draws what it drew republishes its chunk.
+fn a_repaint_that_draws_the_same_keeps_its_chunk() {
+    let ui_runtime = ui_runtime_at(1.0);
+    ui_runtime.set_performance_overlay(true);
+    let first = draw(&ui_runtime).expect("the first frame paints");
+    let before = chunks_outside_the_overlay(first.version());
+    let [_, (_, repainted, _)] = before.as_slice() else {
+        panic!("the frame paints one chunk per text: {before:?}");
+    };
+    mark_needs_paint(&ui_runtime, *repainted);
+    let second = draw(&ui_runtime).expect("a repainted text paints");
+
+    assert_eq!(
+        chunks_outside_the_overlay(second.version()),
+        before,
+        "every chunk keeps its version"
     );
 }
 
@@ -265,6 +307,10 @@ fn performance_overlay_matrix() {
             (
                 "an_overlay_frame_changes_no_other_chunk",
                 an_overlay_frame_changes_no_other_chunk,
+            ),
+            (
+                "a_repaint_that_draws_the_same_keeps_its_chunk",
+                a_repaint_that_draws_the_same_keeps_its_chunk,
             ),
             (
                 "the_overlay_off_publishes_nothing",

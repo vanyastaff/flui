@@ -47,7 +47,9 @@ pub(super) struct FallbackTextures {
     pub(super) default_mr_view: wgpu::TextureView,
     pub(super) flat_normal_view: wgpu::TextureView,
     pub(super) dummy_shadow_view: wgpu::TextureView,
-    _textures: [wgpu::Texture; 4],
+    /// The split-sum DFG table (ADR-0435 §3), uploaded once with these.
+    pub(super) dfg_view: wgpu::TextureView,
+    _textures: [wgpu::Texture; 5],
 }
 
 pub(super) struct MaterialViews {
@@ -72,14 +74,37 @@ pub(crate) struct Scene3dResources {
     shadow_map: Option<(wgpu::Texture, wgpu::TextureView, u64)>,
     pub(super) shadow_sampler: wgpu::Sampler,
     pub(super) linear_repeat_sampler: wgpu::Sampler,
+    /// Bilinear and clamped to the edge: the DFG table's sampler.
+    pub(super) clamp_linear_sampler: wgpu::Sampler,
     pub(super) msaa_color: Option<CachedAttachment>,
     pub(super) depth_attachment: Option<CachedAttachment>,
     pub(super) wboit_accum: Option<CachedAttachment>,
     pub(super) wboit_reveal: Option<CachedAttachment>,
+    /// The 4x WBOIT targets of a multisampled scene, resolved into
+    /// `wboit_accum` and `wboit_reveal`.
+    pub(super) wboit_accum_msaa: Option<CachedAttachment>,
+    pub(super) wboit_reveal_msaa: Option<CachedAttachment>,
     pub(super) graph: RenderGraph,
-    pub(super) shadow_bgs: Vec<(NonZeroU64, wgpu::BindGroup)>,
-    pub(super) opaque_draws: Vec<(NonZeroU64, bool, wgpu::BindGroup)>,
-    pub(super) blend_draws: Vec<(f64, NonZeroU64, wgpu::BindGroup)>,
+    /// Prepared recordings handed back after they were encoded, so their
+    /// vectors keep their capacity across frames.
+    pub(super) spare_recordings: Vec<super::recording::Scene3dRecording>,
+    /// Live surfaces a prepared recording samples, kept out of the pool until
+    /// that recording is ordered in the frame (ADR-0432).
+    pub(crate) held_live: Vec<crate::resources::texture_pool::PooledTexture>,
+    /// Scratch: a scene's region of the frame buffer before its one write.
+    pub(super) region_bytes: Vec<u8>,
+    /// Scratch: groups a scene's instances into batches.
+    pub(super) batcher: super::batches::InstanceBatcher,
+    /// The buffer every scene of a frame writes its region into (ADR-0434).
+    pub(super) frame_data: super::frame_data::FrameData,
+    /// The bind groups scenes draw with, kept across frames (ADR-0434).
+    pub(super) bind_groups: super::bindings::BindGroupCache,
+    /// The worker that records prepared scenes beside the replay (ADR-0432).
+    pub(super) encode_worker:
+        crate::frame::encode_worker::EncodeWorker<super::recording::Scene3dRecording>,
+    /// Whether a top-level scene is prepared ahead of the walk and recorded
+    /// on the encode worker; off, every scene records in place.
+    pub(super) parallel_encoding: bool,
     pub(super) opaque_cards: Vec<(bool, wgpu::BindGroup)>,
     pub(super) wboit_cards: Vec<(bool, wgpu::BindGroup)>,
     pub(super) live_textures: Vec<Option<crate::resources::texture_pool::PooledTexture>>,
@@ -109,6 +134,12 @@ impl Scene3dResources {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let clamp_linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("FLUI Scene3d Bilinear Clamp Sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
 
         Self {
             meshes: FxHashMap::default(),
@@ -119,14 +150,22 @@ impl Scene3dResources {
             shadow_map: None,
             shadow_sampler,
             linear_repeat_sampler,
+            clamp_linear_sampler,
             msaa_color: None,
             depth_attachment: None,
             wboit_accum: None,
             wboit_reveal: None,
+            wboit_accum_msaa: None,
+            wboit_reveal_msaa: None,
             graph: RenderGraph::default(),
-            shadow_bgs: Vec::new(),
-            opaque_draws: Vec::new(),
-            blend_draws: Vec::new(),
+            spare_recordings: Vec::new(),
+            held_live: Vec::new(),
+            region_bytes: Vec::new(),
+            batcher: super::batches::InstanceBatcher::default(),
+            frame_data: super::frame_data::FrameData::default(),
+            bind_groups: super::bindings::BindGroupCache::default(),
+            encode_worker: crate::frame::encode_worker::EncodeWorker::default(),
+            parallel_encoding: true,
             opaque_cards: Vec::new(),
             wboit_cards: Vec::new(),
             live_textures: Vec::new(),
@@ -135,8 +174,25 @@ impl Scene3dResources {
         }
     }
 
+    #[cfg(feature = "testing")]
+    pub(crate) fn set_parallel_encoding(&mut self, enabled: bool) {
+        self.parallel_encoding = enabled;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn bind_groups_created(&self) -> u64 {
+        self.bind_groups.created()
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn worker_recordings(&self) -> u64 {
+        self.encode_worker.recorded()
+    }
+
     pub(crate) fn end_frame(&mut self) {
         self.frame_overflow_meshes.clear();
+        // The frame that ends is the one material groups were marked in.
+        self.bind_groups.end_frame(self.current_frame);
         self.current_frame = self.current_frame.saturating_add(1);
         let frame = self.current_frame;
         let evict_if_idle = |slot: &mut Option<CachedAttachment>| {
@@ -144,18 +200,32 @@ impl Scene3dResources {
                 frame.saturating_sub(att.last_used_frame) > MAX_ATTACHMENT_IDLE_FRAMES
             }) {
                 *slot = None;
+                true
+            } else {
+                false
             }
         };
         evict_if_idle(&mut self.msaa_color);
         evict_if_idle(&mut self.depth_attachment);
-        evict_if_idle(&mut self.wboit_accum);
-        evict_if_idle(&mut self.wboit_reveal);
-        if self
+        let wboit_evicted =
+            evict_if_idle(&mut self.wboit_accum) | evict_if_idle(&mut self.wboit_reveal);
+        evict_if_idle(&mut self.wboit_accum_msaa);
+        evict_if_idle(&mut self.wboit_reveal_msaa);
+        self.frame_data.end_frame();
+        let shadow_evicted = self
             .shadow_map
             .as_ref()
-            .is_some_and(|(_, _, used)| frame.saturating_sub(*used) > MAX_ATTACHMENT_IDLE_FRAMES)
-        {
+            .is_some_and(|(_, _, used)| frame.saturating_sub(*used) > MAX_ATTACHMENT_IDLE_FRAMES);
+        if shadow_evicted {
             self.shadow_map = None;
+        }
+        // A kept group holds the views it names alive: the evicted textures
+        // are freed only once the groups over them go too.
+        if shadow_evicted {
+            self.bind_groups.forget_scene_groups();
+        }
+        if wboit_evicted {
+            self.bind_groups.forget_wboit_resolve();
         }
     }
 
@@ -165,6 +235,10 @@ impl Scene3dResources {
         self.depth_attachment = None;
         self.wboit_accum = None;
         self.wboit_reveal = None;
+        self.wboit_accum_msaa = None;
+        self.wboit_reveal_msaa = None;
+        self.bind_groups.clear();
+        self.frame_data.reclaim();
         self.shadow_map = None;
         if level == MemoryPressureLevel::Moderate {
             let cutoff = self.current_frame.saturating_sub(2);
@@ -181,9 +255,9 @@ impl Scene3dResources {
             self.meshes.clear();
             self.total_mesh_bytes = 0;
             self.fallbacks = None;
-            self.shadow_bgs = Vec::new();
-            self.opaque_draws = Vec::new();
-            self.blend_draws = Vec::new();
+            self.spare_recordings = Vec::new();
+            self.region_bytes = Vec::new();
+            self.batcher = super::batches::InstanceBatcher::default();
             self.opaque_cards = Vec::new();
             self.wboit_cards = Vec::new();
             self.live_textures = Vec::new();
@@ -260,13 +334,16 @@ impl Scene3dResources {
             });
             let dummy_shadow_view =
                 dummy_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let dfg_tex = super::dfg::create_dfg_texture(device, queue);
+            let dfg_view = dfg_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
             FallbackTextures {
                 white_view,
                 default_mr_view,
                 flat_normal_view,
                 dummy_shadow_view,
-                _textures: [white_tex, mr_tex, nrm_tex, dummy_shadow_tex],
+                dfg_view,
+                _textures: [white_tex, mr_tex, nrm_tex, dummy_shadow_tex, dfg_tex],
             }
         })
     }
@@ -296,10 +373,21 @@ impl Scene3dResources {
         entry.1.clone()
     }
 
-    pub(super) fn get_mesh(&self, id: &NonZeroU64) -> Option<&CachedGpuMesh> {
+    /// Whether the mesh of `id` is resident this frame.
+    pub(super) fn has_mesh(&self, id: &NonZeroU64) -> bool {
+        self.meshes.contains_key(id) || self.frame_overflow_meshes.contains_key(id)
+    }
+
+    /// The buffers of a resident mesh, cloned for a recording.
+    pub(super) fn mesh_buffers(&self, id: &NonZeroU64) -> Option<super::recording::MeshBuffers> {
         self.meshes
             .get(id)
             .or_else(|| self.frame_overflow_meshes.get(id))
+            .map(|mesh| super::recording::MeshBuffers {
+                vertex: mesh.vertex_buffer.clone(),
+                index: mesh.index_buffer.clone(),
+                index_count: mesh.index_count,
+            })
     }
 
     pub(super) fn ensure_mesh(&mut self, device: &wgpu::Device, mesh: &Mesh3d) {
@@ -421,5 +509,155 @@ impl Scene3dResources {
             .as_ref()
             .expect("BUG: CachedAttachment initialized above")
             .view
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    /// A shadow map and WBOIT targets evicted as idle take the kept groups
+    /// over them along, so nothing holds the evicted textures alive.
+    ///
+    /// Red-check: drop the `forget_scene_groups` or the `forget_wboit_resolve`
+    /// call from `end_frame` and a group outlives the texture it names.
+    #[test]
+    fn evicting_an_idle_shadow_map_or_wboit_target_drops_the_groups_over_it() {
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("Scene3d bind group eviction")
+        else {
+            return;
+        };
+        let mut resources = Scene3dResources::new(&device);
+        let pipelines = crate::scene3d::Scene3dPipelines::try_new(
+            crate::pipelines::PipelineDevice::ahead(&device, None),
+            wgpu::TextureFormat::Rgba8Unorm,
+        )
+        .expect("the test device draws 3D");
+        let shadow_view = resources.ensure_shadow_map(&device);
+        let dfg_view = resources.ensure_fallbacks(&device, &queue).dfg_view.clone();
+        let accum = Scene3dResources::ensure_attachment(
+            &mut resources.wboit_accum,
+            &device,
+            "accum",
+            AttachmentKey {
+                width: 4,
+                height: 4,
+                format: super::super::WBOIT_ACCUM_FORMAT,
+                samples: 1,
+            },
+            true,
+            0,
+        )
+        .clone();
+        let reveal = Scene3dResources::ensure_attachment(
+            &mut resources.wboit_reveal,
+            &device,
+            "reveal",
+            AttachmentKey {
+                width: 4,
+                height: 4,
+                format: super::super::WBOIT_REVEAL_FORMAT,
+                samples: 1,
+            },
+            true,
+            0,
+        )
+        .clone();
+        let region = resources.frame_data.write(
+            &device,
+            &queue,
+            &[0; super::super::uniforms::SCENE_UNIFORMS_STRIDE as usize],
+        );
+        let layouts = super::super::bindings::GroupLayouts {
+            shadow: &pipelines.shadow_bgl,
+            scene: &pipelines.pbr_scene_bgl,
+            material: &pipelines.pbr_material_bgl,
+            wboit_resolve: &pipelines.wboit_resolve_bgl,
+            shadow_sampler: &resources.shadow_sampler,
+            material_sampler: &resources.linear_repeat_sampler,
+            dfg_sampler: &resources.clamp_linear_sampler,
+        };
+        let _ =
+            resources
+                .bind_groups
+                .scene(&device, &layouts, &region.buffer, &shadow_view, &dfg_view);
+        let _ = resources
+            .bind_groups
+            .wboit_resolve(&device, &layouts, &accum, &reveal);
+        assert_eq!(resources.bind_groups.held_groups(), (false, 1, true));
+
+        for _ in 0..=MAX_ATTACHMENT_IDLE_FRAMES {
+            resources.end_frame();
+        }
+        assert!(resources.shadow_map.is_none() && resources.wboit_accum.is_none());
+        assert_eq!(
+            resources.bind_groups.held_groups(),
+            (false, 0, false),
+            "no kept group names an evicted texture"
+        );
+    }
+
+    /// A frame buffer replaced by a larger one takes the kept groups over
+    /// the old one along at the next scene, the shadow group included, so
+    /// the old buffer is freed once the frame that used it has run.
+    ///
+    /// Red-check: drop the shadow group's buffer check from
+    /// `BindGroupCache::scene` and the shadow group keeps the old buffer.
+    #[test]
+    fn a_replaced_frame_buffer_drops_the_groups_over_it() {
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("Scene3d frame buffer groups")
+        else {
+            return;
+        };
+        let mut resources = Scene3dResources::new(&device);
+        let pipelines = crate::scene3d::Scene3dPipelines::try_new(
+            crate::pipelines::PipelineDevice::ahead(&device, None),
+            wgpu::TextureFormat::Rgba8Unorm,
+        )
+        .expect("the test device draws 3D");
+        let shadow_view = resources.ensure_shadow_map(&device);
+        let dfg_view = resources.ensure_fallbacks(&device, &queue).dfg_view.clone();
+        let layouts = super::super::bindings::GroupLayouts {
+            shadow: &pipelines.shadow_bgl,
+            scene: &pipelines.pbr_scene_bgl,
+            material: &pipelines.pbr_material_bgl,
+            wboit_resolve: &pipelines.wboit_resolve_bgl,
+            shadow_sampler: &resources.shadow_sampler,
+            material_sampler: &resources.linear_repeat_sampler,
+            dfg_sampler: &resources.clamp_linear_sampler,
+        };
+        let first = resources.frame_data.write(
+            &device,
+            &queue,
+            &[0; super::super::uniforms::SCENE_UNIFORMS_STRIDE as usize],
+        );
+        let _ = resources
+            .bind_groups
+            .shadow(&device, &layouts, &first.buffer);
+        let _ =
+            resources
+                .bind_groups
+                .scene(&device, &layouts, &first.buffer, &shadow_view, &dfg_view);
+        assert_eq!(resources.bind_groups.held_groups(), (true, 1, false));
+
+        // Larger than the first buffer: the region takes a new one.
+        let second = resources
+            .frame_data
+            .write(&device, &queue, &vec![0; 128 * 1024]);
+        assert_ne!(
+            first.buffer, second.buffer,
+            "the region replaced the buffer"
+        );
+        let _ =
+            resources
+                .bind_groups
+                .scene(&device, &layouts, &second.buffer, &shadow_view, &dfg_view);
+        assert_eq!(
+            resources.bind_groups.held_groups(),
+            (false, 1, false),
+            "only the new buffer's scene group is kept"
+        );
     }
 }

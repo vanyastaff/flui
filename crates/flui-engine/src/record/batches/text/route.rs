@@ -1,0 +1,132 @@
+//! Which path a run's glyphs take to the target (ADR-0430).
+//!
+//! A glyph is drawn one of two ways. On the device grid of a frame at rest
+//! and uniformly scaled, it is a hinted coverage mask rasterized at its device
+//! size, placed in whole pixels and a quarter-pixel bin. Anywhere else (a
+//! moving scale or rotation, a rotation, skew or non-uniform scale at rest, a
+//! projection, a device size above [`MASK_MAX_DEVICE_SIZE`]) it is the glyph's
+//! canonical distance field, one slot per glyph at
+//! [`GlyphContent::MSDF_CANONICAL_SIZE`] whatever the transform, placed by the
+//! transform's linear part at exact coordinates. The router reads the grid
+//! from the transform's [`Ctm`](crate::record::ctm::Ctm), which carries each
+//! matrix's motion (ADR-0425 §3), so a zoom or a spin asks the atlas for the
+//! same keys on every frame of its motion.
+//!
+//! [`GlyphContent::MSDF_CANONICAL_SIZE`]: flui_painting::glyphs::GlyphContent::MSDF_CANONICAL_SIZE
+
+use flui_foundation::geometry::Point;
+
+use crate::record::state_stack::GpuStateStack;
+
+/// The largest device size, in pixels per em, a glyph is drawn at as a hinted
+/// mask: above it a mask's texels cost more atlas than its distance field
+/// and hinting no longer changes a stem's width by a visible pixel.
+pub(super) const MASK_MAX_DEVICE_SIZE: f32 = 64.0;
+
+/// The path one run's glyphs take.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum GlyphRoute {
+    /// Hinted masks at `font_size × scale` on the device grid. The
+    /// paragraph's top-left lands on `whole + offset` device pixels:
+    /// `whole` the frame's whole pixels, `offset` the rest frame's fraction
+    /// plus the scaled position, the same bits in every frame of a carried
+    /// translation (ADR-0425 §3).
+    Grid {
+        scale: f32,
+        whole: (f64, f64),
+        offset: (f64, f64),
+    },
+    /// Canonical distance fields, each quad mapped by `linear` (the
+    /// transform's 2x2 linear part, column-major) about `origin`, the
+    /// paragraph's top-left in device pixels.
+    Field { linear: [f32; 4], origin: [f32; 2] },
+}
+
+/// A paragraph's placement under the transform it is drawn with: the grid
+/// route where one exists, and the field route every run can take.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ParagraphRoute {
+    /// A [`GlyphRoute::Grid`], or `None` off the grid.
+    grid: Option<GlyphRoute>,
+    /// A [`GlyphRoute::Field`].
+    field: GlyphRoute,
+}
+
+impl ParagraphRoute {
+    /// The routes a paragraph with its top-left at `position` (local
+    /// pixels) can take under `state`'s transform.
+    pub(super) fn of(state: &GpuStateStack, position: Point<f64>) -> Self {
+        let m = state.current_transform();
+        let origin = state.apply_transform(position);
+        let field = GlyphRoute::Field {
+            linear: [m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y],
+            origin: [origin.x as f32, origin.y as f32],
+        };
+        // A `Direct` grid is at rest up to whole-pixel carriage and maps
+        // each axis by a positive scale; a mask is drawn on it only when the
+        // two scales agree, since a mask has one raster size.
+        let grid = state.ctm().pixel_frame().and_then(|frame| {
+            let [sx, sy] = frame.scale();
+            let uniform = (sx - sy).abs() <= 1e-4 * sx.max(1.0);
+            uniform.then(|| {
+                let [fraction_x, fraction_y] = frame.fraction();
+                GlyphRoute::Grid {
+                    scale: sx as f32,
+                    whole: <(f64, f64)>::from(frame.whole()),
+                    offset: (sx * position.x + fraction_x, sy * position.y + fraction_y),
+                }
+            })
+        });
+        Self { grid, field }
+    }
+
+    /// The route of a run set at `font_size` logical pixels: the grid while
+    /// its device size is at most [`MASK_MAX_DEVICE_SIZE`], the field
+    /// otherwise.
+    pub(super) fn for_run(&self, font_size: f32) -> GlyphRoute {
+        match self.grid {
+            Some(grid @ GlyphRoute::Grid { scale, .. })
+                if font_size * scale <= MASK_MAX_DEVICE_SIZE =>
+            {
+                grid
+            }
+            _ => self.field,
+        }
+    }
+}
+
+/// The device pixels a quad `[x, y, w, h]` in a field glyph's space covers
+/// once `linear` maps it about `origin`, as `(x, y, w, h)` with its edges
+/// rounded outward; `None` when a corner is not finite.
+pub(super) fn field_quad_bounds(
+    linear: [f32; 4],
+    origin: [f32; 2],
+    quad: [f32; 4],
+) -> Option<(i64, i64, i64, i64)> {
+    let [left, top, width, height] = quad.map(f64::from);
+    let [m00, m10, m01, m11] = linear.map(f64::from);
+    let [origin_x, origin_y] = origin.map(f64::from);
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let (right, bottom) = (left + width, top + height);
+    for (cx, cy) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+        let device_x = m00.mul_add(cx, m01.mul_add(cy, origin_x));
+        let device_y = m10.mul_add(cx, m11.mul_add(cy, origin_y));
+        if !device_x.is_finite() || !device_y.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(device_x);
+        min_y = min_y.min(device_y);
+        max_x = max_x.max(device_x);
+        max_y = max_y.max(device_y);
+    }
+    // Saturating casts: a quad past the `i64` range is outside every scissor.
+    let (pixel_left, pixel_top) = (min_x.floor() as i64, min_y.floor() as i64);
+    let (pixel_right, pixel_bottom) = (max_x.ceil() as i64, max_y.ceil() as i64);
+    Some((
+        pixel_left,
+        pixel_top,
+        pixel_right.saturating_sub(pixel_left),
+        pixel_bottom.saturating_sub(pixel_top),
+    ))
+}

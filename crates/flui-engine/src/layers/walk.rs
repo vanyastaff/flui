@@ -31,7 +31,9 @@
 //! recording.
 
 use flui_foundation::geometry::{Matrix4, Rect};
-use flui_layer::{Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion};
+use flui_layer::{
+    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, TransformLayer,
+};
 use smallvec::SmallVec;
 
 /// What a visitor wants the walk to do after a node is visited.
@@ -297,7 +299,8 @@ pub(crate) fn record_scene(
                     else {
                         return Step::SkipSubtree;
                     };
-                    self.backend.push_transform(&transform);
+                    self.backend
+                        .push_transform(&TransformLayer::at_rest(transform));
                     self.followers.push(key);
                 }
                 Layer::BackdropFilter(layer) => {
@@ -323,6 +326,11 @@ pub(crate) fn record_scene(
                             self.error = Some(error);
                             return Step::SkipSubtree;
                         }
+                    }
+                }
+                Layer::MeshSurface(layer) => {
+                    if !self.backend.painter_mut().begin_mesh_surface(layer) {
+                        return Step::SkipSubtree;
                     }
                 }
                 _ => layer.render(self.backend),
@@ -351,6 +359,7 @@ pub(crate) fn record_scene(
                     }
                 }
                 Layer::BackdropFilter(_) => {}
+                Layer::MeshSurface(_) => self.backend.painter_mut().end_mesh_surface(),
                 _ => layer.cleanup(self.backend),
             }
         }
@@ -438,9 +447,19 @@ pub(crate) fn record_scene(
             }
         }
     }
+    /// Ends the walk's mesh surfaces on every exit: one a panic left open gives the frame's
+    /// recording back, and a surface no scene took goes (ADR-0438).
+    struct MeshSurfaceScope<'a, 'b>(&'a mut crate::layers::dispatcher::LayerDispatcher<'b>);
+    impl Drop for MeshSurfaceScope<'_, '_> {
+        fn drop(&mut self) {
+            self.0.painter_mut().end_mesh_surfaces();
+        }
+    }
     backend.painter_mut().evict_retired_scene_nodes(scene);
+    backend.painter_mut().end_mesh_surfaces();
+    let surfaces = MeshSurfaceScope(backend);
     let mut recorder = Recorder {
-        backend,
+        backend: &mut *surfaces.0,
         error: None,
         followers: Vec::new(),
         counters: crate::frame::protocol::RasterCounters::default(),
@@ -632,7 +651,7 @@ mod tests {
                 rng.signed(40.0),
                 rng.signed(40.0),
             ))),
-            1 => Effect::from(TransformLayer::new(
+            1 => Effect::from(TransformLayer::at_rest(
                 Matrix4::translation(rng.signed(30.0), rng.signed(30.0), 0.0)
                     * Matrix4::rotation_z(rng.signed(1.0)),
             )),
@@ -1031,7 +1050,9 @@ mod tests {
             }
             // Drawn at 0..10, moved to 300..310.
             content.push_effect(
-                Effect::from(TransformLayer::new(Matrix4::translation(300.0, 0.0, 0.0))),
+                Effect::from(TransformLayer::at_rest(Matrix4::translation(
+                    300.0, 0.0, 0.0,
+                ))),
                 flui_foundation::RenderId::new(row + 2),
                 0,
             );

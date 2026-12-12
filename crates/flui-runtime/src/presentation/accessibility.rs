@@ -6,12 +6,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use flui_foundation::RenderId;
+use flui_foundation::panic::FirstPanic;
+use flui_interaction::events::{PointerButton, PointerButtons};
+use flui_interaction::pointer::{TapRegionMember, TapRegionScopeMark};
 use flui_platform::PlatformWindow;
-use flui_rendering::pipeline::PipelineCell;
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_semantics::platform::PlatformAccessibility;
-use flui_semantics::{SemanticsActionError, SemanticsActionRequest};
+use flui_semantics::{SemanticsAction, SemanticsActionError, SemanticsActionRequest};
+use smallvec::SmallVec;
 
 use super::{PresentationLifecycle, PresentationState};
+use crate::renderer_binding::render_metadata;
 use crate::semantics_host::SemanticsHost;
 
 impl PresentationState {
@@ -170,13 +176,26 @@ impl PresentationState {
         self.widgets.set_collects_semantics(wanted);
     }
 
-    /// Resolve an accessibility action through this presentation's exact
-    /// semantics owner, then invoke it after releasing the pipeline
-    /// checkout.
+    /// The one door of an accessibility action (ADR-0424 §6), whoever asks: a host's
+    /// adapter through the drain, the development agent, the testing kit. In order:
+    ///
+    /// 1. A closing presentation refuses the action with
+    ///    [`SemanticsActionError::PresentationClosed`].
+    /// 2. The request is resolved against this presentation's semantics owner.
+    /// 3. When the requested action is an activation
+    ///    ([`SemanticsAction::is_activation`](flui_semantics::SemanticsAction::is_activation)),
+    ///    the window's tap regions hear it as the three phases of a tap, classified by the
+    ///    render ancestry of the resolved node in both directions. No region stops it.
+    /// 4. A presentation a region's callback closed refuses the action: the resolved handler
+    ///    is dropped and runs nothing.
+    /// 5. The handler runs, with the pipeline free.
+    ///
+    /// The first panic of the regions' callbacks and the handler resumes after the handler
+    /// ran, so a region that panics changes neither who is told nor whether the handler runs.
     ///
     /// `debug_assert!(is_free())` makes the Idle-commit contract this
     /// dispatch site depends on an explicit, production-checked invariant:
-    /// `UiRuntime::drain_commands` (the sole caller) only runs at a frame
+    /// `UiRuntime::drain_commands` only runs at a frame
     /// boundary, so nothing should still hold the pipeline checked out by
     /// the time a semantics-action handler runs. The `flui-testing` test
     /// `an_action_sent_off_thread_is_applied_by_the_next_harness_pump` runs
@@ -185,14 +204,10 @@ impl PresentationState {
         &self,
         request: SemanticsActionRequest,
     ) -> Result<(), SemanticsActionError> {
-        if self.closing_requested.get()
-            || matches!(
-                self.lifecycle.get(),
-                PresentationLifecycle::Closing | PresentationLifecycle::Closed
-            )
-        {
+        if self.refuses_actions() {
             return Err(SemanticsActionError::PresentationClosed);
         }
+        let activation = request.action();
         let invocation = self
             .pipeline
             .with(|pipeline| pipeline.resolve_semantics_action(request))?;
@@ -202,7 +217,108 @@ impl PresentationState {
              drain_commands runs only at a frame boundary, so nothing should still hold it \
              checked out here"
         );
-        invocation.invoke();
+        let mut first = if activation.is_activation() {
+            self.tell_tap_regions(activation, invocation.render_object())
+        } else {
+            FirstPanic::new()
+        };
+        if self.refuses_actions() {
+            // The handler's captures are application code: dropped under containment.
+            first.contain(|| drop(invocation));
+            first.resume();
+            return Err(SemanticsActionError::PresentationClosed);
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0424 §6: the one door that invokes a resolved action, after the tap \
+                      regions heard it"
+        )]
+        let _: Option<()> = first.contain(|| invocation.invoke());
+        first.resume();
         Ok(())
     }
+
+    /// Whether this presentation has begun closing, so that an action reaches no handler.
+    fn refuses_actions(&self) -> bool {
+        self.closing_requested.get()
+            || matches!(
+                self.lifecycle.get(),
+                PresentationLifecycle::Closing | PresentationLifecycle::Closed
+            )
+    }
+
+    /// Tells the window's tap regions of `action` on `target`, the render object of the
+    /// resolved node, and answers the first panic of their callbacks. An unbound node has no
+    /// render object and is classified by no region.
+    ///
+    /// A region is inside when its render object is `target`, one of its ancestors, or one
+    /// of its descendants (a region below a node its descendants merged into). The scopes
+    /// among `target`'s ancestors hide what the last paint drew under them, as they do for
+    /// a pointer's down (ADR-0424 §3). The ancestry is read with the pipeline borrowed and
+    /// released before any region's callback runs; a render object's `metadata` that panics
+    /// leaves the regions untold.
+    fn tell_tap_regions(&self, action: SemanticsAction, target: Option<RenderId>) -> FirstPanic {
+        let mut first = FirstPanic::new();
+        let registry = self.gestures.tap_regions();
+        let Some(target) = target else {
+            return first;
+        };
+        if registry.is_empty() {
+            return first;
+        }
+        let Some((members, scopes)) = first.contain(|| {
+            self.pipeline
+                .with(|owner| tap_region_ancestry(owner, target))
+        }) else {
+            return first;
+        };
+        let button = if action == SemanticsAction::ShowContextMenu {
+            PointerButton::SECONDARY
+        } else {
+            PointerButton::PRIMARY
+        };
+        let pipeline = &self.pipeline;
+        let is_inside = |region: RenderId| {
+            members.contains(&region) || pipeline.with(|owner| descends_from(owner, region, target))
+        };
+        let told = registry.tell_activation(PointerButtons::only(button), &scopes, &is_inside);
+        first.absorb(told);
+        first
+    }
+}
+
+/// The render objects on `target`'s ancestry, `target` included, that mark a tap region, and
+/// those that mark a tap region scope.
+fn tap_region_ancestry(
+    owner: &PipelineOwner,
+    target: RenderId,
+) -> (SmallVec<[RenderId; 4]>, SmallVec<[RenderId; 2]>) {
+    let tree = owner.render_tree();
+    let mut members = SmallVec::new();
+    let mut scopes = SmallVec::new();
+    let mut next = Some(target);
+    while let Some(id) = next {
+        if let Some(mark) = render_metadata(owner, id) {
+            if mark.downcast_ref::<TapRegionMember>().is_some() {
+                members.push(id);
+            } else if mark.downcast_ref::<TapRegionScopeMark>().is_some() {
+                scopes.push(id);
+            }
+        }
+        next = tree.parent(id);
+    }
+    (members, scopes)
+}
+
+/// Whether `ancestor` is on the render ancestry of `id`.
+fn descends_from(owner: &PipelineOwner, id: RenderId, ancestor: RenderId) -> bool {
+    let tree = owner.render_tree();
+    let mut next = tree.parent(id);
+    while let Some(current) = next {
+        if current == ancestor {
+            return true;
+        }
+        next = tree.parent(current);
+    }
+    false
 }

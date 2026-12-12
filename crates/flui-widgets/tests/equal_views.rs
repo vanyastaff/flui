@@ -126,24 +126,20 @@ impl PartialEq for Noted {
 }
 
 struct NotedState {
-    poke: SharedSignal<u32>,
+    poke: Signal<u32>,
 }
 
 impl StatefulView for Noted {
     type State = NotedState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         NotedState {
-            poke: self.poke.clone(),
+            poke: self.poke.bind(ctx),
         }
     }
 }
 
 impl ViewState<Noted> for NotedState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.poke.bind(ctx);
-    }
-
     fn build(&self, view: &Noted, ctx: &dyn BuildContext) -> impl IntoView {
         let _ = self.poke.get(ctx);
         view.builds.set(view.builds.get() + 1);

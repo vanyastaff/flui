@@ -115,8 +115,11 @@ pub(crate) struct PipelineSet {
     pub(crate) instanced_rect_unclipped: wgpu::RenderPipeline,
     /// Strictly-opaque axis-aligned rect with Early-Z depth writes (Depth32Float).
     pub(crate) instanced_rect_opaque_z: wgpu::RenderPipeline,
-    /// Compact 52-byte axis-aligned rounded/translucent rect depth-tested against Early-Z.
+    /// Compact 68-byte axis-aligned rounded box or band depth-tested against
+    /// Early-Z, in a segment with no clip table.
     pub(crate) instanced_rrect_unclipped_z: wgpu::RenderPipeline,
+    /// [`Self::instanced_rrect_unclipped_z`] reading the clip table (ADR-0427 §3).
+    pub(crate) instanced_rrect_clipped_z: wgpu::RenderPipeline,
 
     /// Instanced circle — straight `ALPHA_BLENDING`.
     pub(crate) instanced_circle: wgpu::RenderPipeline,
@@ -154,6 +157,8 @@ pub(crate) struct PipelineSet {
     pub(crate) instanced_glyph_unclipped: wgpu::RenderPipeline,
     /// Instanced glyph fast-path with Early-Z depth test (`LessEqual`, no depth write).
     pub(crate) instanced_glyph_unclipped_z: wgpu::RenderPipeline,
+    /// [`Self::instanced_glyph_unclipped_z`] reading the clip table (ADR-0427 §3).
+    pub(crate) instanced_glyph_clipped_z: wgpu::RenderPipeline,
 
     /// The linear / radial / sweep gradient pipelines, one per blend mode drawn.
     ///
@@ -167,6 +172,9 @@ pub(crate) struct PipelineSet {
 
     /// Shadow pipeline — analytical shadows with single-pass rendering.
     pub(crate) shadow: wgpu::RenderPipeline,
+    /// The shadow pipeline depth-tested against Early-Z, its depth in the
+    /// instance's second flag word (ADR-0427 §3).
+    pub(crate) shadow_z: wgpu::RenderPipeline,
 
     // ── Pipeline-adjacent GPU objects ─────────────────────────────────────────
     /// Bind group layout for texture pipelines (sampler at binding 0, texture view at 1).
@@ -212,7 +220,8 @@ pub(crate) struct PipelineSet {
     /// every `apply_morphology` call for this painter.
     pub(crate) morphology: MorphologyPipeline,
 
-    /// Affine resample pipeline a transform image filter lowers to.
+    /// Resample pipeline a transform image filter and a transform layer with
+    /// a perspective row (ADR-0437) lower to.
     pub(crate) resample: ResamplePipeline,
 
     // ── ColorFilter::Mode blend pipeline ─────────────────────────────────────
@@ -276,6 +285,8 @@ pub(crate) struct PipelineSet {
     /// Surface format stored for on-demand composite pipeline creation.
     ssaa_tile_surface_format: wgpu::TextureFormat,
     portable_coverage: Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
+    /// The mask, blur and tile pipelines of a path shadow (ADR-0428).
+    path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
     clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
     image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
     filtered_image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
@@ -477,6 +488,19 @@ impl PipelineSet {
         })
     }
 
+    /// The path shadow's pipelines, built the first time a frame draws one
+    /// the warm-up has not reached.
+    pub(crate) fn path_shadow(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &crate::replay::path_shadow::PathShadowPipeline {
+        let gpu =
+            PipelineDevice::on_frame(device, self.driver_cache.as_ref(), &self.mid_frame_builds);
+        let format = self.ssaa_tile_surface_format;
+        self.path_shadow
+            .get_or_insert_with(|| crate::replay::path_shadow::PathShadowPipeline::new(gpu, format))
+    }
+
     /// The tessellated shape pipeline of `key`, built the first time a frame
     /// draws with a key the warm-up has not reached.
     pub(crate) fn shape_pipeline(
@@ -566,7 +590,7 @@ impl PipelineSet {
             )
             .is_ok();
         let can_filter_image = self.filtered_texture_layout.is_some();
-        let mut deferred = vec![DeferredPipeline::ClipMasks];
+        let mut deferred = vec![DeferredPipeline::ClipMasks, DeferredPipeline::PathShadow];
         if can_isolate {
             deferred.push(DeferredPipeline::PortableCoverage);
             deferred.push(DeferredPipeline::ShapeIsolation);
@@ -658,6 +682,9 @@ impl PipelineSet {
                     clip_mask.build_all(self.frame_device(device));
                 }
             }
+            DeferredPipeline::PathShadow => {
+                let _ = self.path_shadow(device);
+            }
             DeferredPipeline::PortableCoverage => {
                 let _ = self.portable_coverage(device);
             }
@@ -706,6 +733,7 @@ impl PipelineSet {
             fragment_programs,
             scene3d,
             portable_coverage,
+            path_shadow,
             clip_mask,
             image_isolation,
             filtered_image_isolation,
@@ -719,6 +747,7 @@ impl PipelineSet {
             instanced_rect_unclipped: _,
             instanced_rect_opaque_z: _,
             instanced_rrect_unclipped_z: _,
+            instanced_rrect_clipped_z: _,
             instanced_circle: _,
             instanced_circle_unclipped: _,
             instanced_circle_unclipped_z: _,
@@ -728,8 +757,10 @@ impl PipelineSet {
             instanced_glyph: _,
             instanced_glyph_unclipped: _,
             instanced_glyph_unclipped_z: _,
+            instanced_glyph_clipped_z: _,
             linear_gradient_unclipped_z: _,
             shadow: _,
+            shadow_z: _,
             texture_bind_group_layout: _,
             glyph_atlas_bind_group_layout: _,
             gradient_bind_group_layout: _,
@@ -764,6 +795,9 @@ impl PipelineSet {
         }
         if self.scene3d.is_none() {
             self.scene3d = scene3d;
+        }
+        if self.path_shadow.is_none() {
+            self.path_shadow = path_shadow;
         }
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
@@ -923,6 +957,20 @@ impl PipelineSet {
                 bias: wgpu::DepthBiasState::default(),
             },
         );
+        let instanced_rrect_clipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_clipped_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Rounded Rect Clipped Early-Z Shader",
+                pipeline_label: "Instanced Rounded Rect Clipped Early-Z Pipeline",
+                shader_source: crate::shaders::RECT_ROUNDED_Z_CLIPPED,
+                instance_layout: crate::record::instancing::CompactRoundedRectInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            translucent_depth_test(),
+        );
         let instanced_circle =
             create_instanced_circle_pipeline(gpu, surface_format, &instanced_shape_clipped_layout);
         let instanced_circle_unclipped = create_unit_quad_pipeline(
@@ -959,7 +1007,7 @@ impl PipelineSet {
             },
         );
         let instanced_arc =
-            create_instanced_arc_pipeline(gpu, surface_format, &instanced_shape_layout);
+            create_instanced_arc_pipeline(gpu, surface_format, &instanced_shape_clipped_layout);
 
         // ── Texture pipelines ─────────────────────────────────────────────────
         let texture_bind_group_layout = create_texture_bind_group_layout(device);
@@ -1065,6 +1113,20 @@ impl PipelineSet {
                 bias: wgpu::DepthBiasState::default(),
             },
         );
+        let instanced_glyph_clipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &glyph_clipped_pipeline_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Glyph Compact Clipped Early-Z Shader",
+                pipeline_label: "Instanced Glyph Compact Clipped Early-Z Pipeline",
+                shader_source: crate::shaders::GLYPH_COMPACT_Z_CLIPPED,
+                instance_layout: crate::record::instancing::CompactGlyphInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            translucent_depth_test(),
+        );
 
         // ── Gradient + shadow pipelines ───────────────────────────────────────
         let gradient_bind_group_layout =
@@ -1112,6 +1174,20 @@ impl PipelineSet {
             gpu,
             surface_format,
             shape_cache.viewport_bind_group_layout(),
+        );
+        let shadow_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Shadow Early-Z Shader",
+                pipeline_label: "Shadow Early-Z Pipeline",
+                shader_source: crate::shaders::SHADOW,
+                instance_layout: crate::record::instancing::ShadowInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            translucent_depth_test(),
         );
 
         let advanced_blend = AdvancedBlendPipeline::new(
@@ -1190,6 +1266,7 @@ impl PipelineSet {
         };
 
         let portable_coverage = None;
+        let path_shadow = None;
         let image_isolation = None;
         let filtered_image_isolation = None;
         let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
@@ -1205,6 +1282,7 @@ impl PipelineSet {
             instanced_rect_unclipped,
             instanced_rect_opaque_z,
             instanced_rrect_unclipped_z,
+            instanced_rrect_clipped_z,
             instanced_circle,
             instanced_circle_unclipped,
             instanced_circle_unclipped_z,
@@ -1214,9 +1292,11 @@ impl PipelineSet {
             instanced_glyph,
             instanced_glyph_unclipped,
             instanced_glyph_unclipped_z,
+            instanced_glyph_clipped_z,
             gradients,
             linear_gradient_unclipped_z,
             shadow,
+            shadow_z,
             texture_bind_group_layout,
             glyph_atlas_bind_group_layout,
             gradient_bind_group_layout,
@@ -1234,6 +1314,7 @@ impl PipelineSet {
             ssaa_tile_composite_layout,
             ssaa_tile_surface_format: surface_format,
             portable_coverage,
+            path_shadow,
             clip_mask,
             image_isolation,
             filtered_image_isolation,
@@ -1397,6 +1478,8 @@ impl PipelineSet {
 pub(crate) enum DeferredPipeline {
     /// The three membership pipelines of the clip mask.
     ClipMasks,
+    /// The mask, blur and tile pipelines of a path shadow.
+    PathShadow,
     /// The composite of an isolated source and its coverage.
     PortableCoverage,
     /// The tessellated shape drawn into the isolation targets.
@@ -2210,9 +2293,9 @@ mod tests {
     /// device that can isolate, filter and blend from two sources: the set a
     /// first frame draws with, and the entries and pipelines of the list it
     /// leaves to first use.
-    const FIRST_SET_PIPELINES: u32 = 33;
-    const DEFERRED_ENTRIES: usize = 97;
-    const DEFERRED_PIPELINES: u32 = 111;
+    const FIRST_SET_PIPELINES: u32 = 36;
+    const DEFERRED_ENTRIES: usize = 98;
+    const DEFERRED_PIPELINES: u32 = 114;
     /// The entries, of one pipeline each, a device that blends from one
     /// source does not have: under the seven replacing and masking modes its
     /// three gradients are drawn isolated.
@@ -2410,5 +2493,18 @@ mod tests {
             ),
             Some(1)
         );
+    }
+}
+
+/// The depth state of an early-Z pass-2 pipeline: tested against the opaque
+/// rectangles pass 1 wrote, never written, so translucent draws blend in the
+/// order their batches are issued.
+fn translucent_depth_test() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth32Float,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
     }
 }

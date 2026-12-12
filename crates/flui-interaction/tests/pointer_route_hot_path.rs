@@ -183,7 +183,7 @@ fn binding_frame_coalescing_moves_bounded_history() {
     binding.flush_pending_moves();
     reset_allocations();
     for movement in &moves[1..] {
-        let _ = binding.dispatch_pointer_on(InputSurface::Window, movement, |_| {
+        let _ = binding.dispatch_pointer_on(InputSurface::Window, movement, |_| -> HitTestResult {
             panic!("a contact keeps its route")
         });
     }
@@ -619,4 +619,71 @@ fn arena_decisions_allocate_nothing_for_observation_without_observers() {
         0,
         "with no observer registered the arena records nothing"
     );
+}
+
+/// The record of a contact's regions is built at its down; a move of the contact reads one
+/// latch of it and allocates nothing more than the same move with no region mounted.
+#[test]
+fn a_move_allocates_nothing_for_the_regions_of_its_contact() {
+    use flui_interaction::{
+        binding::GestureBinding, pointer::HitTestResult, testing::ScriptedTapRegion,
+    };
+    use flui_platform::input::pointer::{
+        PointerButton, PointerButtons, PointerPress, PointerSource,
+    };
+    let measure = |regions: usize| {
+        let binding = GestureBinding::new();
+        let mounted: Vec<_> = (0..regions)
+            .map(|index| {
+                let region = ScriptedTapRegion::register(binding.tap_regions());
+                region.set_consumes_outside(index == 0);
+                region
+            })
+            .collect();
+        let mut route = HitTestResult::new();
+        if let Some(region) = mounted.last() {
+            route.add(region.entry(RenderId::new(1)));
+        }
+        let pointer = PointerSource::new(
+            flui_platform::input::pointer::PointerId::new(core::num::NonZeroU64::MIN),
+            PointerKind::Touch,
+        );
+        let buttons = PointerButtons::only(PointerButton::PRIMARY);
+        let moved = |millis: u64| {
+            PointerEvent::Move(PointerMove::new(
+                pointer,
+                buttons,
+                route_sample(millis * 1_000_000, millis as f64 * 40.0, 0.0),
+            ))
+        };
+        binding.handle_pointer_event(
+            &PointerEvent::Down(PointerPress::new(
+                pointer,
+                PointerButton::PRIMARY,
+                PointerButtons::NONE,
+                route_sample(0, 0.0, 0.0),
+            )),
+            |_| route.clone(),
+        );
+        // Warm the coalescer and latch the slop before counting.
+        binding.handle_pointer_event(&moved(1), |_| HitTestResult::new());
+        binding.flush_pending_moves();
+        reset_allocations();
+        binding.handle_pointer_event(&moved(2), |_| HitTestResult::new());
+        binding.flush_pending_moves();
+        let counted = allocations();
+        if let Some(region) = mounted.first() {
+            assert_eq!(region.phases().len(), 1, "the region heard the down only");
+        }
+        binding.handle_lifecycle_pause();
+        counted
+    };
+    let bare = measure(0);
+    for regions in [1, 8] {
+        assert_eq!(
+            measure(regions),
+            bare,
+            "a move of a contact {regions} regions listed allocates as one with none"
+        );
+    }
 }

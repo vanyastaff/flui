@@ -71,7 +71,7 @@ impl ToolbarPlacement {
 /// watch before the frame paints, so a painter of the toolbar's own reads
 /// each placement in the frame that made it. A layout that moves the toolbar
 /// against the selection also notifies, for a painter behind a repaint
-/// boundary of the look's, whose [`repaint`](flui_rendering::CustomPainter::repaint)
+/// boundary of the look's, whose [`repaint`](flui_rendering::delegates::CustomPainter::repaint)
 /// listens to the watch: the pipeline applies that mark, raised during
 /// layout, in the next frame (`docs/gaps.md`, "A paint mark raised during
 /// layout waits for the next frame").

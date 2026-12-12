@@ -128,11 +128,12 @@ measurement.
   nearest grapheme boundary, a selection box covers one bidi direction on one line, and a caret
   never passes the kept text (flui-painting `ARCHITECTURE.md`, mapping decisions 15 and 19).
 - The context's shape cache is keyed by every field of the spec, the width, alignment and line
-  limit among them. A spec laid out once is remembered by its hash and allocates nothing; the
-  second time it is laid out the paragraph is kept, and later layouts of an equal spec share the
-  kept layout and its painting without shaping. It holds at most 128 paragraphs and 512 KiB by
-  its estimate, none above 32 KiB, and drops them all on a collection generation change and on
-  `reclaim`.
+  limit among them. A spec laid out once is remembered by its hash alone; the second time it is
+  laid out the paragraph is kept, and later layouts of an equal spec share the kept layout and
+  its painting without shaping. It remembers 16 384 hashes and holds at most 16 384 paragraphs
+  and 32 MiB by its estimate, none above 32 KiB, least recently used out: the labels of a page of
+  a few thousand rows, so a page shown again is not shaped again, where Skia's 128 entries hold
+  one screen. It drops them all on a collection generation change and on `reclaim`.
 
 ### §2. One add-only font collection per app, handed down; its generation is the change event
 

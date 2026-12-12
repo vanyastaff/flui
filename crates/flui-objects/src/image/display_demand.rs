@@ -31,6 +31,8 @@ pub struct DisplayDemand {
 struct DemandState {
     /// The folded constraints of the last layout.
     constraints: Cell<Option<BoxConstraints>>,
+    /// Whether a paint of the image has run since the record was made.
+    painted: Cell<bool>,
     /// A change not yet delivered to a wake that returned.
     owed: Cell<bool>,
     wake: RefCell<Option<Rc<dyn Fn()>>>,
@@ -54,6 +56,27 @@ impl DisplayDemand {
     pub fn set_wake(&self, wake: Option<Rc<dyn Fn()>>) {
         let replaced = self.inner.wake.replace(wake);
         drop(replaced);
+    }
+
+    /// Whether the image has been painted since the record was made: a sliver paints only the
+    /// children in its visible extent, so an image laid out in the cache extent ahead of or
+    /// behind the viewport has not, and one in a retained layer painted once stays painted.
+    #[must_use]
+    pub fn painted(&self) -> bool {
+        self.inner.painted.get()
+    }
+
+    /// Records a paint of the image, and runs the wake at the first, so the widget hears that
+    /// its image is shown (ADR-0431). Runs inside paint with no borrow of the record held; a
+    /// wake that panics fails the paint, and the record stays painted.
+    pub(crate) fn note_painted(&self) {
+        if self.inner.painted.replace(true) {
+            return;
+        }
+        let wake = self.inner.wake.borrow().clone();
+        if let Some(wake) = wake {
+            wake();
+        }
     }
 
     /// Whether `other` is a clone of this record.
@@ -81,6 +104,7 @@ impl fmt::Debug for DisplayDemand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DisplayDemand")
             .field("constraints", &self.constraints())
+            .field("painted", &self.inner.painted.get())
             .field("owed", &self.inner.owed.get())
             .field("wake", &self.inner.wake.borrow().is_some())
             .finish()

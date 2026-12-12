@@ -678,6 +678,14 @@ pub trait LifecycleContext: BuildContext {
     /// re-entrant or unbounded frame work.
     fn focus_manager(&self) -> std::rc::Rc<flui_interaction::focus::FocusManager>;
 
+    /// The tap regions of the presentation's gesture binding (ADR-0424 §2).
+    ///
+    /// A build owner always has one registry, so this capability is non-optional: a
+    /// presentation's owner holds its binding's, a detached owner one of its own that no
+    /// binding reads. A region registers in it once, from `StatefulView::create_state`, and
+    /// holds the registration for its life.
+    fn tap_regions(&self) -> std::rc::Rc<flui_interaction::pointer::TapRegionRegistry>;
+
     /// The render tree this element is mounted in.
     ///
     /// [`find_render_object`](BuildContext::find_render_object) hands out a `RenderId`, and

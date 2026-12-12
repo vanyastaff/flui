@@ -323,6 +323,36 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         ) -> bool,
     ) -> HitTestOutcome;
 
+    /// [`hit_test_raw`](Self::hit_test_raw), with the laid-out rects of this
+    /// node's children that the walk lends.
+    ///
+    /// A seam between the walk and the box protocol's typed hit test, not a
+    /// method to implement or call: `RenderBox` types reach the rects through
+    /// `BoxHitTestContext::hit_test_children_in_sequence`.
+    ///
+    /// The box walk calls this method. `child_rects` answers a child's rect
+    /// only while each child of this node is hit inside it (ADR-0440); the box
+    /// protocol hands it to its typed context, whose
+    /// `hit_test_children_in_sequence` searches it. The default ignores it and
+    /// calls [`hit_test_raw`](Self::hit_test_raw), so an object that implements
+    /// the raw method alone keeps its behaviour.
+    #[doc(hidden)]
+    fn hit_test_raw_with_child_rects(
+        &self,
+        position: P::Position,
+        child_count: usize,
+        size: flui_foundation::geometry::Size,
+        child_rects: crate::protocol::ChildRects<'_>,
+        hit_child: &mut dyn FnMut(
+            usize,
+            Option<P::Position>,
+            Option<flui_foundation::geometry::Matrix4>,
+        ) -> bool,
+    ) -> HitTestOutcome {
+        let _ = child_rects;
+        self.hit_test_raw(position, child_count, size, hit_child)
+    }
+
     // ========================================================================
     // Intrinsic / Dry Queries
     // ========================================================================
@@ -547,7 +577,9 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        self.paint_effects(size).transform
+        self.paint_effects(size)
+            .transform
+            .map(|transform| *transform.matrix())
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local
@@ -598,8 +630,14 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        if let Some(matrix) = self.paint_effects(size).transform {
-            *transform *= matrix;
+        let effects = self.paint_effects(size);
+        // A track is read at rest: a coordinate query names no time (ADR-0439 §4).
+        if let Some(track) = &effects.track {
+            let rest = track.rest();
+            *transform *= flui_foundation::geometry::Matrix4::translation(rest.dx, rest.dy, 0.0);
+        }
+        if let Some(effect) = effects.transform {
+            *transform *= *effect.matrix();
         }
         *transform *=
             flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
@@ -614,12 +652,16 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// in the transformed space and never inverts the matrix itself. A
     /// matrix without an admitted inverse, or one whose plane the position's
     /// ray misses, refuses the subtree before `hit_test` runs (ADR-0113).
-    /// Default: `None` (no transform — uses identity).
+    /// `at` is the time the hit test asks about ([`HitQuery`](crate::pipeline::HitQuery)): a node
+    /// whose matrix follows a track answers the matrix the track gives then (ADR-0439 §4), and
+    /// any other ignores it.
+    /// Default: `None` (no transform, the identity).
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        let _ = size;
+        let _ = (size, at);
         None
     }
 
@@ -637,6 +679,25 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ) -> Option<flui_foundation::geometry::Rect> {
         let _ = (size, kind);
         None
+    }
+
+    /// Whether this node is hit only inside its own laid-out size.
+    ///
+    /// The hit-test walk holds a node that answers `true` to it: a position
+    /// outside the node's size misses before its transform, its expanded area
+    /// or its `hit_test` is asked, so nothing below it is hit there either. A
+    /// parent whose children all answer `true` finds the child under a
+    /// position from their laid-out rects
+    /// ([`hit_test_raw_with_child_rects`](Self::hit_test_raw_with_child_rects),
+    /// ADR-0440). A debug build asserts that such a node has no
+    /// [`hit_test_transform`](Self::hit_test_transform) and no
+    /// [`hit_slop_area`](Self::hit_slop_area). Typed render objects answer
+    /// through `RenderBox::HIT_TEST_STAYS_IN_SIZE`, so the answer is a property
+    /// of the type. A parent's layout records its children's answers, so an
+    /// implementor whose answer changes marks its parent for layout when it
+    /// does. Default: `false`.
+    fn hit_test_stays_in_size(&self) -> bool {
+        false
     }
 
     /// Whether a hit on this node keeps the position from every expanded hit
@@ -932,6 +993,18 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// doc.
     fn attach(&mut self, handle: crate::pipeline::LocalRenderInvalidationHandle) {
         let _ = handle;
+    }
+
+    /// The raster side drew the scene this node's paint effects stated a track in with every
+    /// track settled at `at` (ADR-0439 §6): a node that keeps a track past its settle time
+    /// drops it here, so its layer is a plain one again and the raster side stops evaluating
+    /// it, and answers the marks that takes. Called by
+    /// [`PipelineOwner::settle_tracks`](crate::pipeline::PipelineOwner::settle_tracks) for each
+    /// node whose layer in the retained scene carries a track settled at `at`, and only for
+    /// those. Default: nothing to drop, [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE).
+    fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
+        let _ = at;
+        crate::RenderUpdateImpact::NONE
     }
 
     /// Tears down whatever [`Self::attach`] subscribed to, before this

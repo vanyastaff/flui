@@ -432,44 +432,7 @@ impl TextureCache {
             return Err("KTX2 dimensions exceed device max_texture_dimension_2d".to_string());
         }
 
-        let device_features = self.device.features();
-        let native_format = match ktx2.format() {
-            Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => Some(TextureFormat::Rgba8Unorm),
-            Ktx2Format::Bc1RgbaUnorm | Ktx2Format::Bc1RgbaSrgb
-                if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) =>
-            {
-                Some(TextureFormat::Bc1RgbaUnorm)
-            }
-            Ktx2Format::Bc3RgbaUnorm | Ktx2Format::Bc3RgbaSrgb
-                if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) =>
-            {
-                Some(TextureFormat::Bc3RgbaUnorm)
-            }
-            Ktx2Format::Bc5RgUnorm
-                if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) =>
-            {
-                Some(TextureFormat::Bc5RgUnorm)
-            }
-            Ktx2Format::Bc7RgbaUnorm | Ktx2Format::Bc7RgbaSrgb
-                if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) =>
-            {
-                Some(TextureFormat::Bc7RgbaUnorm)
-            }
-            Ktx2Format::Etc2Rgba8Unorm | Ktx2Format::Etc2Rgba8Srgb
-                if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2) =>
-            {
-                Some(TextureFormat::Etc2Rgba8Unorm)
-            }
-            Ktx2Format::Astc4x4RgbaUnorm | Ktx2Format::Astc4x4RgbaSrgb
-                if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC) =>
-            {
-                Some(TextureFormat::Astc {
-                    block: wgpu::AstcBlock::B4x4,
-                    channel: wgpu::AstcChannel::Unorm,
-                })
-            }
-            _ => None,
-        };
+        let native_format = ktx2_native_format(ktx2, self.device.features());
 
         let (bw, bh) = ktx2.format().block_dimensions();
         // WebGPU requires compressed texture base dimensions to be multiples of block size.
@@ -740,4 +703,66 @@ impl TextureCache {
             .max()
             .unwrap_or(0)
     }
+}
+
+/// The texture format `ktx2`'s blocks upload to unchanged on a device with `features`, or
+/// `None` where they decode to `RGBA8` on the CPU. An sRGB format uploads to its linear twin:
+/// image textures hold sRGB-encoded bytes and sample them as such
+/// ([`IMAGE_TEXTURE_FORMAT`]).
+///
+/// wgpu has no `BC1` RGB format. `BC1` RGB and RGBA differ in one texel only: index `3` of a
+/// block in 3-colour mode (`color0 <= color1`) decodes opaque black in RGB and transparent
+/// black in RGBA. A `BC1` RGB image none of whose blocks selects that texel uploads as
+/// `Bc1RgbaUnorm`; one that does decodes on the CPU, which keeps the black opaque.
+pub(crate) fn ktx2_native_format(
+    ktx2: &Ktx2Image,
+    features: wgpu::Features,
+) -> Option<TextureFormat> {
+    let bc = features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    match ktx2.format() {
+        Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => Some(TextureFormat::Rgba8Unorm),
+        Ktx2Format::Bc1RgbUnorm | Ktx2Format::Bc1RgbSrgb
+            if bc && !bc1_selects_transparent_black(ktx2) =>
+        {
+            Some(TextureFormat::Bc1RgbaUnorm)
+        }
+        Ktx2Format::Bc1RgbaUnorm | Ktx2Format::Bc1RgbaSrgb if bc => {
+            Some(TextureFormat::Bc1RgbaUnorm)
+        }
+        Ktx2Format::Bc3RgbaUnorm | Ktx2Format::Bc3RgbaSrgb if bc => {
+            Some(TextureFormat::Bc3RgbaUnorm)
+        }
+        Ktx2Format::Bc5RgUnorm if bc => Some(TextureFormat::Bc5RgUnorm),
+        Ktx2Format::Bc7RgbaUnorm | Ktx2Format::Bc7RgbaSrgb if bc => {
+            Some(TextureFormat::Bc7RgbaUnorm)
+        }
+        Ktx2Format::Etc2Rgba8Unorm | Ktx2Format::Etc2Rgba8Srgb
+            if features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2) =>
+        {
+            Some(TextureFormat::Etc2Rgba8Unorm)
+        }
+        Ktx2Format::Astc4x4RgbaUnorm | Ktx2Format::Astc4x4RgbaSrgb
+            if features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC) =>
+        {
+            Some(TextureFormat::Astc {
+                block: wgpu::AstcBlock::B4x4,
+                channel: wgpu::AstcChannel::Unorm,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a block of any level of a `BC1` image selects index `3` in 3-colour mode, the texel
+/// `BC1` RGB decodes opaque and `BC1` RGBA transparent.
+fn bc1_selects_transparent_black(ktx2: &Ktx2Image) -> bool {
+    ktx2.levels().iter().any(|level| {
+        level.bytes().as_chunks::<8>().0.iter().any(|block| {
+            let color0 = u16::from_le_bytes([block[0], block[1]]);
+            let color1 = u16::from_le_bytes([block[2], block[3]]);
+            let indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+            // Index 3 in a texel's two bits: both bits set.
+            color0 <= color1 && (0..16).any(|texel| (indices >> (texel * 2)) & 0b11 == 0b11)
+        })
+    })
 }

@@ -180,6 +180,8 @@ mod foreign_image;
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
+#[path = "golden_store.rs"]
+mod golden_store;
 #[path = "host_faces_oracle.rs"]
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
@@ -188,6 +190,8 @@ mod hue_lerp;
 mod image_decode;
 #[path = "image_placement.rs"]
 mod image_placement;
+#[path = "ktx2_decode.rs"]
+mod ktx2_decode;
 #[path = "parley_metrics_oracle.rs"]
 mod parley_metrics_oracle;
 #[path = "parley_oracle.rs"]
@@ -652,6 +656,14 @@ fn recording_contract() {
                 recording::a_canvas_reports_that_its_placement_was_used_until_its_recording_ends,
             ),
             (
+                "a_list_draws_as_another_that_holds_the_same_values",
+                recording::a_list_draws_as_another_that_holds_the_same_values,
+            ),
+            (
+                "a_comparison_allocates_only_for_the_room_its_values_take",
+                recording::a_comparison_allocates_only_for_the_room_its_values_take,
+            ),
+            (
                 "a_finished_display_list_is_sendable_to_another_thread",
                 recording::a_finished_display_list_is_sendable_to_another_thread,
             ),
@@ -1052,6 +1064,58 @@ fn text_paint_attributes_contract() {
     );
 }
 
+/// A golden is held against its reference on the adapter its record names,
+/// within the record's tolerance, and blessed only there (ADR-0400 §6).
+#[test]
+fn golden_store_contract() {
+    use golden_store as gs;
+    run_cases(
+        "golden_store",
+        &[
+            (
+                "a_frame_within_the_tolerance_matches_and_one_beyond_differs",
+                gs::a_frame_within_the_tolerance_matches_and_one_beyond_differs,
+            ),
+            (
+                "an_exact_record_refuses_a_change_of_one",
+                gs::an_exact_record_refuses_a_change_of_one,
+            ),
+            (
+                "a_mismatch_writes_the_actual_expected_and_diff_images",
+                gs::a_mismatch_writes_the_actual_expected_and_diff_images,
+            ),
+            (
+                "a_missing_reference_differs_and_writes_only_the_actual",
+                gs::a_missing_reference_differs_and_writes_only_the_actual,
+            ),
+            (
+                "a_reference_of_another_size_differs",
+                gs::a_reference_of_another_size_differs,
+            ),
+            (
+                "another_adapter_cannot_verify_and_blesses_nothing",
+                gs::another_adapter_cannot_verify_and_blesses_nothing,
+            ),
+            (
+                "a_bless_rewrites_only_a_changed_reference",
+                gs::a_bless_rewrites_only_a_changed_reference,
+            ),
+            (
+                "a_name_or_size_outside_the_rules_is_refused",
+                gs::a_name_or_size_outside_the_rules_is_refused,
+            ),
+            (
+                "a_record_that_is_missing_or_misspelled_is_refused",
+                gs::a_record_that_is_missing_or_misspelled_is_refused,
+            ),
+            (
+                "a_reference_that_does_not_decode_is_an_error",
+                gs::a_reference_that_does_not_decode_is_an_error,
+            ),
+        ],
+    );
+}
+
 /// Encoded bytes nobody vouches for decode within the limit or fail typed
 /// (`Image::decode`, `Image::decode_at`).
 #[test]
@@ -1189,6 +1253,10 @@ fn shape_cache_contract() {
                 sc::a_paragraph_back_after_forty_others_is_kept,
             ),
             (
+                "a_page_of_labels_shown_again_is_not_shaped",
+                sc::a_page_of_labels_shown_again_is_not_shaped,
+            ),
+            (
                 "an_evicted_layout_is_built_into",
                 sc::an_evicted_layout_is_built_into,
             ),
@@ -1221,6 +1289,10 @@ fn scene3d_contract() {
             (
                 "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
                 s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
+            ),
+            (
+                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
+                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
             ),
             (
                 "security_and_validator_hardening",

@@ -18,7 +18,9 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::fmt::{self, Write as _};
 
 use accesskit::{Node, TreeUpdate};
+use flui_foundation::PresentationId;
 use flui_rendering::PipelineCell;
+use flui_runtime::ui_runtime::UiRuntime;
 use flui_semantics::{ActionDecodeError, SemanticsActionError};
 
 // AccessKit's vocabulary is this module's vocabulary, so a consumer writes
@@ -620,54 +622,49 @@ pub enum InvokeActionError {
 ///
 /// The write half of this module: [`A11yTree::nodes`] and
 /// [`A11yNode::supports_action`] say what the tree *advertises*, and this says
-/// whether pressing it *does* anything. A node can do both and still be dead —
+/// whether pressing it *does* anything. A node can do both and still be dead:
 /// an action advertised outbound that the inbound adapter cannot route back is
-/// a control a screen reader can see and press to no effect — so a round trip
-/// has to start from the platform's own request type rather than from FLUI's
+/// a control a screen reader can see and press to no effect. So a round trip
+/// starts from the platform's own request type rather than from FLUI's
 /// action enum. Taking [`accesskit::ActionRequest`] whole is what makes the
 /// test cross the production decoder (`PipelineOwner::decode_semantics_action`) instead
 /// of starting one step past it, where a routing gap is invisible.
 ///
-/// Resolve-then-invoke is spelled out here rather than left to each caller
-/// because the order is load-bearing: the invocation clones the handler so that
-/// **no semantics-tree borrow is held while user code runs**
-/// (`PipelineOwner::resolve_semantics_action`). A caller that invoked from
-/// inside `PipelineCell::with` would run a widget's callback underneath the
-/// pipeline owner's own borrow.
+/// The decoded request goes to the door production passes,
+/// `PresentationState::dispatch_semantics_action`, through
+/// [`UiRuntime::dispatch_semantics_action_for_test`] (ADR-0424 §7): its two
+/// closing checks, the resolution, the tap regions told of an activation, and
+/// the handler, run with no pipeline borrow held. No step is sequenced here.
 ///
 /// **`ActionRequest::target_tree` is not consulted.** A presentation hosts one
-/// semantics tree today, so `cell` is the only tree a request can be addressed
-/// to and there is nothing to route on. `target_node` is still validated: a
-/// value that is not a valid node id is rejected rather than looked up in
-/// whichever tree happens to be mounted. The field becomes load-bearing the
-/// moment one presentation can host more than one tree, which is why it is
-/// named here rather than silently ignored.
+/// semantics tree today, so `presentation` is the only tree a request can be
+/// addressed to and there is nothing to route on. `target_node` is still
+/// validated: a value that is not a valid node id is rejected rather than
+/// looked up in whichever tree happens to be mounted. The field becomes
+/// load-bearing the moment one presentation can host more than one tree, which
+/// is why it is named here rather than silently ignored.
 ///
-/// The whole platform request crosses the production translator. A payload
-/// that does not fit its action is refused while it is decoded; numeric values
-/// are checked against the current node's range by the owner. Neither invokes
-/// a callback.
-///
-/// Expand and collapse retain their explicit direction. The helper resolves
-/// the current node's supported action; the consumer sets the requested state
-/// idempotently even when repeated requests precede publication.
+/// A payload that does not fit its action is refused while it is decoded;
+/// numeric values are checked against the current node's range by the owner.
+/// Neither invokes a callback. Expand and collapse retain their explicit
+/// direction.
 ///
 /// # Errors
 ///
 /// [`InvokeActionError::Decode`] when the request does not decode: a node id
 /// FLUI never exports, an action with no FLUI counterpart, or a payload that
-/// does not fit. [`InvokeActionError::Resolution`] when the presentation has no
-/// semantics owner, when the node id is unknown, or when the node does not
-/// effectively support the action — the last of which is how
+/// does not fit. [`InvokeActionError::Resolution`] when the presentation is
+/// closing or has no semantics owner, when the node id is unknown, or when the
+/// node does not effectively support the action, the last of which is how
 /// `block_user_actions` becomes observable.
 pub(crate) fn invoke_semantics_action(
+    ui_runtime: &UiRuntime,
+    presentation: PresentationId,
     cell: &PipelineCell,
     request: accesskit::ActionRequest,
 ) -> Result<(), InvokeActionError> {
     let translated = cell.with(|owner| owner.decode_semantics_action(&request))?;
-    let invocation = cell.with(|owner| owner.resolve_semantics_action(translated))?;
-
-    invocation.invoke();
+    ui_runtime.dispatch_semantics_action_for_test(presentation, translated)?;
     Ok(())
 }
 

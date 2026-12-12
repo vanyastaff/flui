@@ -156,6 +156,12 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// (last) first, and is hit only through a child. Implementors override
     /// to add their own target area, transforms or special hit behavior.
     ///
+    /// A resting pointer is probed again only when the tree's
+    /// [`HitRevision`](crate::pipeline::PipelineOwner::hit_revision) moves, which every
+    /// edit of a render object through its tree does. A hit test that reads state kept
+    /// outside the tree (a shared cell, a delegate) marks layout or paint when that state
+    /// changes, or a resting pointer keeps hovering what it hovered.
+    ///
     /// The context provides:
     /// - Position via `ctx.position()` or `ctx.x()`, `ctx.y()`
     /// - Bounds checking via `ctx.is_within_size(w, h)`
@@ -484,7 +490,9 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         &self,
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        <Self as RenderBox>::paint_effects(self, size).transform
+        <Self as RenderBox>::paint_effects(self, size)
+            .transform
+            .map(|transform| *transform.matrix())
     }
 
     /// Composes onto `transform` the mapping from child `child`'s local space
@@ -502,8 +510,14 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         transform: &mut flui_foundation::geometry::Matrix4,
     ) {
         let _ = child;
-        if let Some(matrix) = <Self as RenderBox>::paint_effects(self, size).transform {
-            *transform *= matrix;
+        let effects = <Self as RenderBox>::paint_effects(self, size);
+        // A track is read at rest: a coordinate query names no time (ADR-0439 §4).
+        if let Some(track) = &effects.track {
+            let rest = track.rest();
+            *transform *= flui_foundation::geometry::Matrix4::translation(rest.dx, rest.dy, 0.0);
+        }
+        if let Some(effect) = effects.transform {
+            *transform *= *effect.matrix();
         }
         *transform *=
             flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
@@ -516,8 +530,9 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        let _ = size;
+        let _ = (size, at);
         None
     }
 
@@ -532,6 +547,21 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         let _ = (size, kind);
         None
     }
+
+    /// Whether this type is hit only inside its own laid-out size: its
+    /// [`hit_test`](Self::hit_test) never claims a position outside it, and it
+    /// has no [`hit_test_transform`](Self::hit_test_transform) and no
+    /// [`hit_slop_area`](Self::hit_slop_area).
+    ///
+    /// The walk enforces it, so the declaration holds by construction: a
+    /// position outside the size misses before anything of the type is asked,
+    /// and a debug build asserts the transform and the area are `None`. A parent
+    /// whose children all declare it finds the child under a position from
+    /// their laid-out rects (`BoxHitTestContext::hit_test_children_in_sequence`,
+    /// ADR-0440). A type whose `hit_test` misses at once outside
+    /// `ctx.is_within_own_size()` and that has neither hook can declare it. See
+    /// [`RenderObject::hit_test_stays_in_size`]. Default: `false`.
+    const HIT_TEST_STAYS_IN_SIZE: bool = false;
 
     /// Whether this type adds input regions in [`Self::describe_input_regions`]; a type
     /// that calls `InputRegionSink::add` sets it, and a region from a type that does not
@@ -724,6 +754,14 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         let _ = handle;
     }
 
+    /// The scene this box's paint effects stated a track in was drawn with every track settled
+    /// at `at`. Default: [`RenderUpdateImpact::NONE`](crate::RenderUpdateImpact::NONE). See
+    /// [`RenderObject::track_settled`].
+    fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
+        let _ = at;
+        crate::RenderUpdateImpact::NONE
+    }
+
     /// Tears down whatever [`Self::attach`] subscribed to, before this
     /// render object leaves the tree.
     ///
@@ -832,6 +870,27 @@ where
             Option<flui_foundation::geometry::Matrix4>,
         ) -> bool,
     ) -> HitTestOutcome {
+        self.hit_test_raw_with_child_rects(
+            position,
+            child_count,
+            size,
+            crate::protocol::ChildRects::NONE,
+            hit_child,
+        )
+    }
+
+    fn hit_test_raw_with_child_rects(
+        &self,
+        position: flui_foundation::geometry::Offset,
+        child_count: usize,
+        size: flui_foundation::geometry::Size,
+        child_rects: crate::protocol::ChildRects<'_>,
+        hit_child: &mut dyn FnMut(
+            usize,
+            Option<flui_foundation::geometry::Offset>,
+            Option<flui_foundation::geometry::Matrix4>,
+        ) -> bool,
+    ) -> HitTestOutcome {
         // The hit-test bridge: wrap the driver's child recursion in
         // the typed, arity-gated BoxHitTestContext and call the user's
         // RenderBox::hit_test. Same shape as the paint bridge — no GAT
@@ -850,10 +909,14 @@ where
         // forwarded to the driver" doc). `RawBoxHitTestContext` itself never talks
         // to the driver directly; it only accumulates the stack and hands
         // the top-of-scope composition to `hit_child` on every call.
+        //
+        // `child_rects` reaches the typed context, whose
+        // `hit_test_children_in_sequence` searches it (ADR-0440).
         let inner =
             crate::protocol::RawBoxHitTestContext::<T::Arity, T::ParentData>::with_child_callback(
                 position, hit_child,
-            );
+            )
+            .with_child_rects(child_rects);
         let mut ctx =
             crate::context::BoxHitTestContext::new(inner, size).with_child_count(child_count);
         let blocks_below = T::hit_test(self, &mut ctx);
@@ -955,8 +1018,9 @@ where
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        <T as RenderBox>::hit_test_transform(self, size)
+        <T as RenderBox>::hit_test_transform(self, size, at)
     }
 
     fn hit_slop_area(
@@ -965,6 +1029,10 @@ where
         kind: flui_interaction::events::PointerKind,
     ) -> Option<flui_foundation::geometry::Rect> {
         <T as RenderBox>::hit_slop_area(self, size, kind)
+    }
+
+    fn hit_test_stays_in_size(&self) -> bool {
+        <T as RenderBox>::HIT_TEST_STAYS_IN_SIZE
     }
 
     fn reports_input_regions(&self) -> bool {
@@ -1063,6 +1131,10 @@ where
 
     fn attach(&mut self, handle: crate::pipeline::LocalRenderInvalidationHandle) {
         <T as RenderBox>::attach(self, handle);
+    }
+
+    fn track_settled(&mut self, at: flui_layer::TrackTime) -> crate::RenderUpdateImpact {
+        <T as RenderBox>::track_settled(self, at)
     }
 
     fn detach(&mut self) {

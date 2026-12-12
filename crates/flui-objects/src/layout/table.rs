@@ -864,7 +864,8 @@ impl RenderBox for RenderTable {
                     self.table_width,
                     self.row_tops[y + 1],
                 );
-                decoration.paint(ctx.canvas(), rect, DecorationPaintOptions::default());
+                let ratio = ctx.device_pixel_ratio();
+                decoration.paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
             }
         }
 
@@ -890,7 +891,8 @@ impl RenderBox for RenderTable {
             // depends on the reading direction, so slicing here would be wrong
             // under `Rtl` (see `interior_column_lefts`).
             let interior_columns: &[f64] = &self.interior_column_lefts;
-            border.paint(ctx.canvas(), rect, interior_rows, interior_columns);
+            let ratio = ctx.device_pixel_ratio();
+            border.paint(ctx.canvas(), rect, interior_rows, interior_columns, ratio);
         }
     }
 

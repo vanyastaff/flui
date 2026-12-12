@@ -121,6 +121,12 @@ impl Inspect for Layer {
                 );
                 out.field("sized_by_parent", &layer.is_sized_by_parent());
             }
+            Layer::MeshSurface(layer) => {
+                out.field("surface", &layer.id().get().get());
+                out.field("bounds", &layer.bounds()).unit(Unit::LogicalPx);
+                out.field("viewport", &layer.viewport())
+                    .unit(Unit::LogicalPx);
+            }
         }
     }
 }

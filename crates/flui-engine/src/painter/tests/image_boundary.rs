@@ -510,6 +510,7 @@ pub(super) fn decoration_cover() {
         BoxDecoration::with_image(DecorationImage::new(striped()).with_fit(BoxFit::Cover)).paint(
             &mut canvas,
             Rect::from_xywh(8.0, 8.0, 4.0, 4.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             DecorationPaintOptions::default(),
         );
         canvas.draw_rect(
@@ -542,6 +543,7 @@ pub(super) fn decoration_filter_opacity() {
         BoxDecoration::with_image(decoration).paint(
             &mut canvas,
             Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             DecorationPaintOptions::default(),
         );
         replay_canvas(p, canvas);
@@ -619,6 +621,7 @@ pub(super) fn decoration_repeat_phase() {
         BoxDecoration::with_image(image).paint(
             &mut canvas,
             Rect::from_xywh(4.0, 4.0, 10.0, 4.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             DecorationPaintOptions::default(),
         );
         replay_canvas(p, canvas);
@@ -799,6 +802,7 @@ fn decoration_cover_outside_alignment(
         .paint(
             &mut canvas,
             Rect::from_xywh(8.0, 8.0, 4.0, 4.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             DecorationPaintOptions::default(),
         );
         canvas.draw_rect(
@@ -896,6 +900,7 @@ pub(super) fn decoration_none_crop_keeps_other_axis_repeat() {
         .paint(
             &mut canvas,
             Rect::from_xywh(8.0, 8.0, 4.0, 6.0),
+            flui_foundation::geometry::DevicePixelRatio::ONE,
             DecorationPaintOptions::default(),
         );
         canvas.draw_rect(

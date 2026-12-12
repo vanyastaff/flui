@@ -10,9 +10,11 @@ use flui_painting::paint::{DecodedImage, ImageRequest};
 mod encoded;
 mod loads;
 mod ordered_slots;
+mod priority;
 
 pub use encoded::EncodedImage;
 pub use loads::{ImageLoad, ImageSource, LoadServices};
+pub use priority::{LoadPriority, SharedPriority};
 
 /// How an [`ImageCache`] keeps and decodes images.
 ///

@@ -6,7 +6,7 @@ mod animated_default_text_style;
 mod default_selection_controls;
 mod default_selection_style;
 mod default_text_style;
-mod editable_text;
+pub(in crate::pages::widgets) mod editable_text;
 mod raw_text_field;
 mod rich_text;
 mod selection_area;
