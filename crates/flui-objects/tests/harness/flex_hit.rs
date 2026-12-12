@@ -296,9 +296,14 @@ fn assert_same_hits(
         searched_visits += visits;
         linear_visits += nodes_visited(linear.owner(), x, y);
     }
-    assert!(hits >= 10, "{context}: the points hit children");
+    // Children past an overflowing flex's end are never hit, and points over them enter nothing.
+    let (least_hits, least_ratio) = match room {
+        Room::Whole | Room::Fractional => (CHILDREN, 10),
+        Room::Overflowing => (10, 5),
+    };
+    assert!(hits > least_hits, "{context}: the points hit children");
     assert!(
-        linear_visits > 5 * searched_visits,
+        linear_visits > least_ratio * searched_visits,
         "{context}: the twin tested its children one by one \
          ({linear_visits} visits against {searched_visits})"
     );

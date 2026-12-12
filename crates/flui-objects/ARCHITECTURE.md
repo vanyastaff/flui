@@ -304,9 +304,9 @@ child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
 ([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
 `RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
 `RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
-`RenderParagraph`, `RenderRepaintBoundary` and `RenderOpacity` declare it: each one's `hit_test` misses outside its
-size before anything else, and none has a hit-test transform or an expanded hit area. A type that
-is hit outside its size on purpose (`RenderTransform`, `RenderFractionalTranslation`,
+`RenderParagraph`, `RenderRepaintBoundary` and `RenderOpacity` declare it: each one's `hit_test`
+misses outside its size before anything else, and none has a hit-test transform or an expanded hit
+area. A type that is hit outside its size on purpose (`RenderTransform`, `RenderFractionalTranslation`,
 `RenderRotatedBox`, `RenderAnimatedTransform`, a follower, `RenderContainer` with a transform,
 `RenderHitSlop`) must not declare it. `RenderListBody`, `RenderWrap`, `RenderGrid`, `RenderTable`
 and the slivers still test every child. The rows of

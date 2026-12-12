@@ -123,9 +123,10 @@ impl<'a> ChildRects<'a> {
     /// in that order, that starts at or before `position`; no later one can be hit there, since
     /// the position lies before its start. That child and the ones before it are read back to the
     /// second that is not empty along `axis`, which covers a position within one rounding step of
-    /// a boundary; an empty child is never hit. A child narrower than one rounding step of its
-    /// offset is not covered: it could let a third child back hold the position. Of those, the ones whose rect holds the position
-    /// are returned. O(log `count`) reads, past a run of empty children.
+    /// a boundary; an empty child is never hit. Of those, the ones whose rect holds the position
+    /// are returned. O(log `count`) reads, past a run of empty children. A child narrower than one
+    /// rounding step of its offset is not covered: it could let a third child back hold the
+    /// position.
     pub(crate) fn children_under(
         &self,
         count: usize,

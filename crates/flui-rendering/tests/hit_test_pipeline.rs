@@ -686,8 +686,9 @@ impl flui_rendering::traits::RenderBox for UndeclaredBox {
 /// A hit test counts each node it enters. A row whose children all stay in
 /// their sizes searches their laid-out rects and enters only the child under
 /// the point (ADR-0440): a hit on the last child or the first enters the row
-/// and that child, and a point past the children enters the row alone. With
-/// one child that does not declare it, the row tests its children from the
+/// and that child, and a point past the children enters the row alone; a
+/// sized box as the last child declares too. With one child that does not
+/// declare it, the row tests its children from the
 /// last painted: a hit on the first enters the row and all ten, and a point
 /// past the children enters them all and hits none. Each of the row's
 /// insertions counts as one render object created.
@@ -695,7 +696,8 @@ impl flui_rendering::traits::RenderBox for UndeclaredBox {
 /// Fails if the walk counts a node it does not enter, misses the children it
 /// does, or counts the hit test as a whole rather than per node; if the row
 /// enters children its search rules out, or searches when one child has not
-/// declared; or if an insertion path does not count the node it inserts.
+/// declared, or a sized box no longer declares; or if an insertion path does
+/// not count the node it inserts.
 pub(crate) fn a_hit_test_counts_the_nodes_it_enters() {
     let owner = row_of_ten(Box::new(RenderColoredBox::red(10.0, 10.0)));
     assert_eq!(
@@ -712,6 +714,13 @@ pub(crate) fn a_hit_test_counts_the_nodes_it_enters() {
         nodes_visited(&owner, 150.0, 5.0),
         1,
         "a miss past the children enters the row alone"
+    );
+
+    let owner = row_of_ten(Box::new(flui_objects::RenderSizedBox::fixed(10.0, 10.0)));
+    assert_eq!(
+        nodes_visited(&owner, 5.0, 5.0),
+        2,
+        "a sized box declares, so the row still searches"
     );
 
     let owner = row_of_ten(Box::new(UndeclaredBox));

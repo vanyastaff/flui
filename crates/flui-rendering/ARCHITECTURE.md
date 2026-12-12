@@ -1275,7 +1275,9 @@ size, the one place the search assumes nothing is hit, instead of a wrong child 
 **Pinned:** `a_node_that_stays_in_its_size_is_not_hit_outside_it`,
 `a_declaring_node_with_a_hit_transform_is_a_debug_assertion` and
 `a_hit_test_counts_the_nodes_it_enters` (`hit_test_matrix`); the flex rows of
-`crates/flui-objects/tests/harness/flex_hit.rs`.
+`crates/flui-objects/tests/harness/flex_hit.rs`, which compare the search with the scan in 864
+configurations, and pin the flag cleared by a layout that places a child that does not declare and
+the debug assertion against children searched out of sequence.
 
 ### Lazy-sliver scroll correction keeps the first visible item stationary
 

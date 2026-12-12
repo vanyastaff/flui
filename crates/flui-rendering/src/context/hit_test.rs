@@ -465,7 +465,8 @@ impl<A: Arity, PD: ParentData> HitTestContext<'_, BoxProtocol, A, PD> {
     /// only a child whose rect holds it is entered: O(log n) rect reads and
     /// O(1) children entered (ADR-0440). Otherwise, and when a child the search
     /// reads has no rect, every child is tested in turn. A parent that keeps the
-    /// order gets the same hits either way. The search reads the direction
+    /// order gets the same hits either way; a debug build asserts the order of
+    /// the children the search reads back. The search reads the direction
     /// from the first and last rects, so a reversed row or column passes
     /// nothing more.
     pub fn hit_test_children_in_sequence(&mut self, axis: Axis) -> bool {

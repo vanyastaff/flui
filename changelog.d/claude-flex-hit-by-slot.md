@@ -16,8 +16,9 @@
   a position outside its size before it asks the node anything, and a debug build asserts that
   such a node has no hit-test transform, follower shift or expanded hit area.
 - **`flui-objects`**: `RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`,
-  `RenderSizedBox`, `RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
-  `RenderParagraph`, `RenderRepaintBoundary` and `RenderOpacity` declare `HIT_TEST_STAYS_IN_SIZE`.
+  `RenderSizedBox`, `RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`,
+  `RenderListBody`, `RenderParagraph`, `RenderRepaintBoundary` and `RenderOpacity` declare
+  `HIT_TEST_STAYS_IN_SIZE`.
 
 ### Fixed
 

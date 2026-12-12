@@ -94,8 +94,7 @@ negative spacing overlaps them. With negative spacing it scans as before. `Rende
 `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`, `RenderParagraph`,
 `RenderRepaintBoundary` and `RenderOpacity` declare §1: each one's `hit_test` misses outside its
 size before anything else (`ColoredBox`, `SizedBox` and `ConstrainedBox` through the default
-`hit_test`), and none has a hit-test
-transform or an expanded hit area. `RenderListBody`, `RenderWrap`, `RenderGrid`, `RenderTable` and
+`hit_test`), and none has a hit-test transform or an expanded hit area. `RenderListBody`, `RenderWrap`, `RenderGrid`, `RenderTable` and
 the slivers do not search yet; each is a follow-up that needs its own ordering argument.
 
 ### Consequences
@@ -110,8 +109,8 @@ the slivers do not search yet; each is a follow-up that needs its own ordering a
   box) turns the search off for its whole row, until it is opted in.
 - Bad, because the declaration is a promise about `hit_test` the compiler cannot check; the walk
   makes a broken promise a miss outside the size, not a wrong hit elsewhere.
-- Neutral, because `ChildRects` and `hit_test_raw_with_child_rects` are new public names; no
-  existing signature changed.
+- Neutral, because `ChildRects` and `hit_test_raw_with_child_rects` are new public names, hidden
+  from the docs as the walk's seam to the box protocol; no existing signature changed.
 
 ### Confirmation
 
@@ -121,10 +120,15 @@ the slivers do not search yet; each is a follow-up that needs its own ordering a
 - `hit_test_pipeline::a_hit_test_counts_the_nodes_it_enters` pins the counts of §4 and the scan
   when one child does not declare.
 - `flex_hit::harness_flex_hit_search_matches_the_linear_scan`
-  (`crates/flui-objects/tests/harness/flex_hit.rs`) compares the search with a twin forced to scan,
-  at both axes, both text and vertical directions, `Start`, `End` and `SpaceBetween`, spacing 0 and
-  8, over 50 children of varied size including empty ones, at the start, middle and end of each
-  child and just before each.
+  (`crates/flui-objects/tests/harness/flex_hit.rs`) compares the search with a twin forced to scan
+  in 864 configurations: both axes, both text and vertical directions, all six main and three
+  cross alignments, spacing 0 and 8, and 50 children of varied size including empty ones, with
+  whole sizes, fractional sizes and fractional sizes overflowing the flex. It hits at the start,
+  middle and end of each child, a quarter and one rounding step before each edge.
+- `harness_flex_hit_stops_searching_once_a_child_stops_declaring` pins that a layout placing a
+  child that does not declare clears §2's flag, and
+  `harness_flex_hit_search_out_of_sequence_is_a_debug_assertion` that a debug build names a parent
+  that asks §4 to search children out of sequence.
 - `harness_flex_hit_with_negative_spacing_tests_every_child`,
   `harness_flex_hit_reaches_a_child_moved_out_of_its_slot` (a transform, a fractional translation,
   a hit slop and a container's transform) and `harness_flex_hit_after_a_reorder_tests_every_child`
