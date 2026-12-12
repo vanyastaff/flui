@@ -58,6 +58,13 @@ pub(crate) struct MaskInterior {
 }
 
 impl MaskInterior {
+    /// The interior of `boxes`, each `[left, top, right, bottom)` in mask
+    /// pixels.
+    #[cfg(test)]
+    pub(crate) const fn from_boxes(boxes: [[u32; 4]; 2]) -> Self {
+        Self { boxes }
+    }
+
     /// Pixels in the interior: the union of its boxes.
     pub(crate) fn area(self) -> usize {
         let area = |[left, top, right, bottom]: [u32; 4]| {
@@ -1026,6 +1033,17 @@ mod tests {
                 vec![hard(node(RECT, [8.5, 8.25, 47.0, 40.5], r(0.0), r(0.0)))],
                 identity(small),
                 Some(interior(9, 9, 55, 48)),
+            ),
+            (
+                // Pixel 8's first sample column is at 8.0625: any edge past it
+                // leaves that column out, so pixel 8 samples to partial
+                // coverage and is outside, and one at or before 8.25 tells
+                // SAMPLE_INSET apart from 1/4. Pixel 47's last column, at
+                // 47.9375, is past the right edge.
+                "edges just past a pixel's outer samples keep the pixel out",
+                vec![node(RECT, [8.09375, 8.0, 39.8125, 48.0], r(0.0), r(0.0))],
+                identity(small),
+                Some(interior(9, 8, 47, 56)),
             ),
             (
                 "a fractional root translation",

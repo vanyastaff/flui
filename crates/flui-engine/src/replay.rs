@@ -131,9 +131,10 @@ pub(super) struct GpuReplay {
     /// admitted, which each later run of another family is tested against.
     pub(super) z_run_bounds: Vec<(u8, [f32; 4])>,
     // Every cached mask is produced earlier in the same submit encoder. One
-    // clip can hold masks over different crops; a request reuses any whose
-    // crop contains its own.
-    clip_bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(clip::MaskCrop, wgpu::BindGroup)>>,
+    // clip can hold masks over different crops, and crops its interior holds
+    // whole; a request reuses any whose crop contains its own and answers it
+    // (`clip::CropBinding::answers`).
+    clip_bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(clip::MaskCrop, clip::CropBinding)>>,
     /// Reusable scratch tape for `ClipChain::lower_into`.
     pub(super) clip_tape: crate::record::clip_chain::ClipTape,
     /// Reusable scratch vector of per-run clip bind groups inside `flush_segment`.
