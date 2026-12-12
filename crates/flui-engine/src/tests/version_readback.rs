@@ -1700,27 +1700,50 @@ fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
 }
 
 /// A rounded clip whose interior holds every pixel its draws can write
-/// resolves no mask, and the frame is the frame of the inner clip alone; one
-/// whose draws reach a corner still resolves its mask and cuts the corner.
+/// resolves no mask, and the frame is the frame of the inner clip alone: a
+/// rounded rectangle and a superellipse on the surface, and a rounded
+/// rectangle inside a bounded layer, which draws into an offscreen attachment
+/// of its own. One whose draws reach a corner still resolves its mask and cuts
+/// the corner.
 #[test]
 fn a_clip_that_contains_its_draws_resolves_no_mask() {
     use crate::frame::encoder::GpuWork;
-    use flui_foundation::geometry::RRect;
+    use flui_foundation::geometry::{RRect, RSuperellipse};
+
+    /// The shape around the inner clip, if any.
+    #[derive(Clone, Copy)]
+    enum Outer {
+        Alone,
+        Rounded,
+        Squircle,
+    }
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let rounded = RRect::from_rect_circular(Rect::from_ltrb(8.0, 8.0, 120.0, 120.0), 24.0);
-    let frame = |rounded: Option<RRect>, inner: Rect<f64>| -> (GpuWork, Vec<u8>) {
+    let outer_bounds = Rect::from_ltrb(8.0, 8.0, 120.0, 120.0);
+    let layer_bounds = Rect::from_ltrb(30.0, 30.0, 100.0, 100.0);
+    let frame = |outer: Outer, inner: Rect<f64>, layered: bool| -> (GpuWork, Vec<u8>) {
         let mut owner = SceneOwner::new();
         {
             let mut writer = owner.writer();
             let root = writer.current().root();
             let version = writer.next_content_version().expect("a content version");
             let mut canvas = Canvas::new();
-            canvas.save();
-            if let Some(rounded) = rounded {
-                canvas.clip_rrect(rounded);
+            if layered {
+                canvas.save_layer_alpha(Some(layer_bounds), 128);
+            } else {
+                canvas.save();
+            }
+            match outer {
+                Outer::Alone => {}
+                Outer::Rounded => {
+                    canvas.clip_rrect(RRect::from_rect_circular(outer_bounds, 24.0));
+                }
+                Outer::Squircle => {
+                    canvas
+                        .clip_rsuperellipse(RSuperellipse::from_rect_circular(outer_bounds, 24.0));
+                }
             }
             canvas.clip_rect(inner);
             canvas.draw_rect(
@@ -1755,24 +1778,51 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
         )
     };
 
-    // The rounded rectangle's arms span 32..96 across its full width and
-    // height, so this square lies clear of every corner.
+    // Both shapes' arms span 32..96 across their full width and height, so
+    // this square lies clear of every corner.
     let inside = Rect::from_ltrb(40.0, 40.0, 88.0, 88.0);
-    let (contained, contained_pixels) = frame(Some(rounded), inside);
-    let (_, alone_pixels) = frame(None, inside);
+    let (_, alone_pixels) = frame(Outer::Alone, inside, false);
+    assert_eq!(px(&alone_pixels, 64, 64), [255, 0, 0, 255]);
+    assert_eq!(px(&alone_pixels, 39, 39), [255, 255, 255, 255]);
+    for (name, outer) in [
+        ("rounded rectangle", Outer::Rounded),
+        ("superellipse", Outer::Squircle),
+    ] {
+        let (contained, contained_pixels) = frame(outer, inside, false);
+        assert_eq!(
+            contained.clip_masks, 0,
+            "draws inside the {name}'s interior need no mask: {contained:?}"
+        );
+        assert!(
+            contained_pixels == alone_pixels,
+            "the {name} changes no pixel of draws it contains"
+        );
+    }
+
+    // In the layer the clip maps into the layer's attachment. The one mask
+    // the frame resolves is the layer's own: its composite reads the clip of
+    // its bounds over the whole surface's footprint, so the clip does not
+    // contain it.
+    let (layer_alone, layer_alone_pixels) = frame(Outer::Alone, inside, true);
+    let (layered, layered_pixels) = frame(Outer::Rounded, inside, true);
     assert_eq!(
-        contained.clip_masks, 0,
-        "draws inside the rounded clip's interior need no mask: {contained:?}"
+        layer_alone.clip_masks, 1,
+        "the layer composites through its bounds' mask: {layer_alone:?}"
     );
-    assert_eq!(px(&contained_pixels, 64, 64), [255, 0, 0, 255]);
-    assert_eq!(px(&contained_pixels, 39, 39), [255, 255, 255, 255]);
+    assert_eq!(
+        layered.clip_masks, layer_alone.clip_masks,
+        "draws inside the rounded clip's interior need no mask in a layer: \
+         {layer_alone:?} then {layered:?}"
+    );
+    assert_eq!(px(&layered_pixels, 64, 64), [255, 127, 127, 255]);
     assert!(
-        contained_pixels == alone_pixels,
-        "the rounded clip changes no pixel of draws it contains"
+        layered_pixels == layer_alone_pixels,
+        "the rounded clip changes no pixel of the layer's draws it contains"
     );
 
     // This square reaches into the top-left corner's curve.
-    let (corner, corner_pixels) = frame(Some(rounded), Rect::from_ltrb(8.0, 8.0, 60.0, 60.0));
+    let (corner, corner_pixels) =
+        frame(Outer::Rounded, Rect::from_ltrb(8.0, 8.0, 60.0, 60.0), false);
     assert_eq!(
         corner.clip_masks, 1,
         "draws that reach a corner resolve the rounded clip's mask: {corner:?}"

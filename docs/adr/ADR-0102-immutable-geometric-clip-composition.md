@@ -111,7 +111,11 @@ footprint of its consumers: the bounding box of the hardware scissors of the
 draws that read it, clamped to the attachment. Scissors are conservative culling
 bounds (§3), so no fragment outside the footprint reads the mask, and a partial
 frame pays for its damage, not for the clip. A footprint no draw reaches fails
-closed to the empty mask; a cached mask serves only crops it contains.
+closed to the empty mask; a cached mask serves only crops it contains. A clip
+whose uniform interior (below) holds every pixel of a crop that is the whole
+footprint resolves no mask: its draws are drawn unclipped, and the verdict is
+kept under the clip's key, where it serves a later crop inside it only when that
+crop too is its draws' whole footprint.
 A frame-wide mask cache, an atlas and further fast paths need measured workload
 and lifetime evidence. DrawItem container metadata is still outside the recording
 arena allowance; this decision does not claim a complete CPU memory quota.
@@ -142,16 +146,20 @@ row pins that ordinary frame's admission and corner/interior pixels.
 Inside an antialiased expression, a mask pixel whose every sample passes every
 leaf resolves to full coverage without the samples. The host derives that
 uniform interior from the lowered tape and mapping in the `f32` values the
-shader reads: two boxes of pixels, each of whose squares lies inside each intersected
+shader reads: two boxes of pixels, each of whose samples lies inside each intersected
 leaf (a rectangle's bounds in both; a rounded rectangle's or
 superellipse's larger arm clear of its corners in the first and its other arm
 in the second, so the cross of the arms is skipped) and outside each subtracted
-leaf's bounds,
-with a margin for the shader's `f32` rounding. Admission charges one unit for
+leaf's bounds, with a margin for the shader's `f32` rounding. The shader samples a
+pixel at its centre and on an 8 × 8 grid whose outer columns and rows lie 1/16 of
+a pixel inside its square, so an edge within 1/16 of a pixel boundary still admits
+the pixel beside it, and one further in does not
+(`the_uniform_interior_is_where_every_sample_is_inside`). Admission charges one unit for
 an interior pixel and the full samples-times-leaves for every other pixel, so a
 window-sized clip pays for its corners: a 6016×3384 window under one antialiased
 rounded rectangle of radius 12 was 1,302,921,216 units and refused on every
-full frame, and is 21,578,580. Rotated or skewed mappings, path leaves and
+full frame, and is 20,394,432 (`the_interior_is_charged_once_a_pixel`). Rotated or
+skewed mappings, path leaves and
 non-finite values have no interior, and their cost is unchanged. The interior
 never changes a coverage value: the public
 `an_antialiased_clip_resolves_its_interior_without_sampling` row reads clip

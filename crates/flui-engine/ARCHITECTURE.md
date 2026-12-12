@@ -32,7 +32,11 @@ draw families that install it, including analytic shadows. Fractional edges,
 antialiasing, nonrectangular clips and attachment rebases retain masks, except
 where the pixels the draws can write all lie in the clip's interior (`MaskInterior`):
 there the clip contains them and they draw without a mask
-(`a_clip_that_contains_its_draws_resolves_no_mask`).
+(`a_clip_that_contains_its_draws_resolves_no_mask`). The verdict is kept with the
+clip's masks (`CropBinding::Contained`), so a later segment under the same clip
+whose draws write only pixels of that crop takes it without lowering the clip again
+(`held_binding`; `a_contained_clip_is_lowered_once_across_segment_barriers` admits
+sixteen segments on a prepared-object budget that one lowering fits and sixteen do not).
 `integral_hard_rect_clip_needs_no_mask_texture` and
 `shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget` pin pixel
 coverage and resource admission through the painter. Unrepresentable clip

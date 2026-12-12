@@ -14,7 +14,7 @@ use crate::{
     pixel_space::AttachmentOrigin,
     record::clip_chain::ClipChain,
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
-    replay::clip_mask::{ClipMaskPipeline, MaskEdge, MaskMapping, MaskNode},
+    replay::clip_mask::{ClipMaskPipeline, MaskEdge, MaskInterior, MaskMapping, MaskNode},
     resources::GpuResources,
 };
 use flui_foundation::geometry::Rect;
@@ -397,12 +397,17 @@ impl GpuReplay {
             uniform_size: self.uniform_size,
             origin: self.attachment_origin,
         };
-        if let Some((_, binding)) = self
+        let held = self
             .clip_bindings
             .get(&key)
-            .and_then(|masks| masks.iter().find(|(held, _)| held.contains(crop)))
-        {
-            return Ok(binding.clone());
+            .and_then(|crops| held_binding(crops, crop, footprint))
+            .cloned();
+        match held {
+            Some(CropBinding::Mask(binding)) => return Ok(binding),
+            Some(CropBinding::Contained) => {
+                return self.prepare_unclipped_binding(device, pipelines, resources);
+            }
+            None => {}
         }
         let (empty, origin, extent) = match crop {
             MaskCrop::Empty => (true, (0, 0), (1, 1)),
@@ -441,26 +446,16 @@ impl GpuReplay {
         };
         let (work, interior) =
             crate::replay::clip_mask::membership_work(&self.clip_tape.nodes, &mapping)?;
-        // A mask whose every pixel lies in the interior reads full coverage
-        // wherever the draws sample it, and the crop is every pixel they can
-        // write: the clip already contains them, so they draw unclipped and no
-        // mask is resolved.
-        let mask_pixels = extent.0 as usize * extent.1 as usize;
-        if crop.is_footprint(footprint)
-            && interior.is_some_and(|interior| interior.area() == mask_pixels)
-        {
-            return self.prepare_unclipped_binding(device, pipelines, resources);
-        }
         // Bound table growth, control bytes and bucket alignment before growth.
         // Eight buckets per admitted entry conservatively cover capacity slack,
-        // and four slots per admitted mask cover a crop list's doubling.
+        // and four slots per held crop cover a crop list's doubling.
         resources.reserve_prepared(PreparedCost {
             gpu_bytes: 0,
             cpu_bytes: 8
                 * (std::mem::size_of::<super::ClipBindingKey>()
-                    + std::mem::size_of::<Vec<(MaskCrop, wgpu::BindGroup)>>()
+                    + std::mem::size_of::<Vec<(MaskCrop, CropBinding)>>()
                     + 32)
-                + 4 * std::mem::size_of::<(MaskCrop, wgpu::BindGroup)>(),
+                + 4 * std::mem::size_of::<(MaskCrop, CropBinding)>(),
             objects: 0,
         })?;
         let reserve_failed = |source| crate::error::Error::PreparedResourceAllocation {
@@ -468,11 +463,15 @@ impl GpuReplay {
             source,
         };
         self.clip_bindings.try_reserve(1).map_err(reserve_failed)?;
-        self.clip_bindings
-            .entry(key.clone())
-            .or_default()
-            .try_reserve(1)
-            .map_err(reserve_failed)?;
+        let crops = self.clip_bindings.entry(key.clone()).or_default();
+        crops.try_reserve(1).map_err(reserve_failed)?;
+        // The clip already contains every pixel the draws can write: they draw
+        // unclipped and no mask is resolved. The verdict is kept under the key,
+        // so a later segment under the same clip skips the lowering above.
+        if contains_its_draws(crop, footprint, interior) {
+            crops.push((crop, CropBinding::Contained));
+            return self.prepare_unclipped_binding(device, pipelines, resources);
+        }
         if admit_work {
             resources.admit_clip_work(work)?;
         }
@@ -513,15 +512,76 @@ impl GpuReplay {
         self.clip_bindings
             .get_mut(&key)
             .expect("BUG: the crop list was reserved before the mask was prepared")
-            .push((crop, binding.clone()));
+            .push((crop, CropBinding::Mask(binding.clone())));
         Ok(binding)
     }
 }
 
+/// What one clip resolved for one crop of the attachment.
+#[derive(Clone, Debug)]
+pub(crate) enum CropBinding {
+    /// The clip's coverage over the crop.
+    Mask(wgpu::BindGroup),
+    /// Every pixel of the crop lies in the clip's interior, where coverage is
+    /// full, so draws confined to the crop need no mask.
+    Contained,
+}
+
+impl CropBinding {
+    /// Whether this binding, held for a crop that contains `crop`, serves
+    /// draws that write `footprint` through `crop`.
+    ///
+    /// A mask reads the clip's coverage at every pixel of its crop and zero
+    /// outside the clip's bounds, so it serves every request. A contained crop
+    /// says nothing of the pixels past it, so it serves only draws that write
+    /// no pixel outside the requested crop.
+    fn answers(&self, crop: MaskCrop, footprint: Option<MaskFootprint>) -> bool {
+        match self {
+            Self::Mask(_) => true,
+            Self::Contained => crop.is_footprint(footprint),
+        }
+    }
+}
+
+/// The binding one clip holds that serves draws writing `footprint` through
+/// `crop`: a held crop that contains `crop` and answers the request.
+pub(crate) fn held_binding(
+    crops: &[(MaskCrop, CropBinding)],
+    crop: MaskCrop,
+    footprint: Option<MaskFootprint>,
+) -> Option<&CropBinding> {
+    crops
+        .iter()
+        .find(|(held, binding)| held.contains(crop) && binding.answers(crop, footprint))
+        .map(|(_, binding)| binding)
+}
+
+/// Whether the clip contains every pixel its draws can write, so they draw
+/// unclipped: `crop` is every pixel of `footprint`, and every pixel of `crop`
+/// lies in the clip's `interior`, where a mask would read full coverage.
+///
+/// Both halves are needed. Outside its crop a mask reads zero, so draws that
+/// write past the crop are clipped there even where the interior covers the
+/// crop whole.
+pub(crate) fn contains_its_draws(
+    crop: MaskCrop,
+    footprint: Option<MaskFootprint>,
+    interior: Option<MaskInterior>,
+) -> bool {
+    let MaskCrop::Region { extent, .. } = crop else {
+        return false;
+    };
+    let crop_pixels = extent.0 as usize * extent.1 as usize;
+    crop.is_footprint(footprint) && interior.is_some_and(|interior| interior.area() == crop_pixels)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MaskCrop, MaskFootprint, mask_crop};
+    use super::{
+        CropBinding, MaskCrop, MaskFootprint, contains_its_draws, held_binding, mask_crop,
+    };
     use crate::pixel_space::{AttachmentOrigin, RootRect};
+    use crate::replay::clip_mask::MaskInterior;
     use flui_foundation::geometry::Rect;
 
     const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -711,5 +771,153 @@ mod tests {
         }
         assert!(!MaskCrop::Empty.contains(held));
         assert!(MaskCrop::Empty.contains(MaskCrop::Empty));
+    }
+
+    /// A crop is the footprint only when it is every pixel of it: a crop cut
+    /// smaller by the clip's bounds, an empty crop and a footprint of no pixel
+    /// are not.
+    #[test]
+    fn a_crop_is_the_footprint_only_when_it_is_every_pixel_of_it() {
+        let footprint = |left, top, right, bottom| {
+            Some(MaskFootprint {
+                left,
+                top,
+                right,
+                bottom,
+            })
+        };
+        let crop = region((40, 40), (48, 48));
+        assert!(crop.is_footprint(footprint(40, 40, 88, 88)));
+        assert!(!crop.is_footprint(footprint(0, 0, 128, 128)));
+        assert!(!crop.is_footprint(footprint(40, 40, 88, 89)));
+        assert!(!crop.is_footprint(footprint(41, 40, 89, 88)));
+        assert!(!crop.is_footprint(None));
+        assert!(!MaskCrop::Empty.is_footprint(footprint(0, 0, 1, 1)));
+        assert!(!MaskCrop::Empty.is_footprint(None));
+    }
+
+    /// A clip contains its draws when the interior covers the crop and the crop
+    /// is every pixel the draws write. An interior that covers the crop whole
+    /// still clips draws that write past it: a bounded layer composites through
+    /// its bounds' clip with no scissor, so its footprint is the whole
+    /// attachment while the crop is the bounds.
+    #[test]
+    fn a_clip_contains_its_draws_only_when_its_interior_covers_their_footprint() {
+        let layer = region((30, 30), (70, 70));
+        let bounds = Some(MaskFootprint {
+            left: 30,
+            top: 30,
+            right: 100,
+            bottom: 100,
+        });
+        let attachment = Some(MaskFootprint {
+            left: 0,
+            top: 0,
+            right: 128,
+            bottom: 128,
+        });
+        let whole = Some(MaskInterior::from_boxes([[0, 0, 70, 70], [0; 4]]));
+        let crossed = Some(MaskInterior::from_boxes([[0, 8, 70, 62], [8, 0, 62, 70]]));
+        /// The row, the crop, the footprint, the interior, the verdict.
+        type Row = (
+            &'static str,
+            MaskCrop,
+            Option<MaskFootprint>,
+            Option<MaskInterior>,
+            bool,
+        );
+        let rows: [Row; 6] = [
+            (
+                "the interior covers the footprint",
+                layer,
+                bounds,
+                whole,
+                true,
+            ),
+            (
+                "the draws write past the crop the interior covers",
+                layer,
+                attachment,
+                whole,
+                false,
+            ),
+            (
+                "rounded corners leave crop pixels out of the interior",
+                layer,
+                bounds,
+                crossed,
+                false,
+            ),
+            ("no interior", layer, bounds, None, false),
+            ("no draw writes a pixel", layer, None, whole, false),
+            ("an empty crop", MaskCrop::Empty, bounds, whole, false),
+        ];
+        let failures: Vec<_> = rows
+            .into_iter()
+            .filter(|&(_, crop, footprint, interior, expected)| {
+                contains_its_draws(crop, footprint, interior) != expected
+            })
+            .map(|(row, ..)| row)
+            .collect();
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    /// A contained crop the clip holds answers a later request only for draws
+    /// confined to the crop asked for, inside the held one: it is all
+    /// interior, but says nothing of the pixels past it.
+    #[test]
+    fn a_held_contained_crop_answers_only_draws_confined_to_a_crop_inside_it() {
+        let footprint = |left, top, right, bottom| {
+            Some(MaskFootprint {
+                left,
+                top,
+                right,
+                bottom,
+            })
+        };
+        let held = [(region((32, 32), (64, 64)), CropBinding::Contained)];
+        /// The row, the crop asked for, the footprint, whether it is answered.
+        type Row = (&'static str, MaskCrop, Option<MaskFootprint>, bool);
+        let rows: [Row; 6] = [
+            (
+                "the held crop itself",
+                region((32, 32), (64, 64)),
+                footprint(32, 32, 96, 96),
+                true,
+            ),
+            (
+                "draws confined to a crop inside it",
+                region((40, 40), (16, 16)),
+                footprint(40, 40, 56, 56),
+                true,
+            ),
+            (
+                "draws writing past a crop inside it",
+                region((40, 40), (16, 16)),
+                footprint(0, 0, 128, 128),
+                false,
+            ),
+            (
+                "a crop reaching past the held one",
+                region((24, 40), (16, 16)),
+                footprint(24, 40, 40, 56),
+                false,
+            ),
+            (
+                "no draw writes a pixel",
+                region((40, 40), (16, 16)),
+                None,
+                false,
+            ),
+            ("an empty crop", MaskCrop::Empty, None, false),
+        ];
+        let failures: Vec<_> = rows
+            .into_iter()
+            .filter(|&(_, crop, footprint, expected)| {
+                held_binding(&held, crop, footprint).is_some() != expected
+            })
+            .map(|(row, ..)| row)
+            .collect();
+        assert!(failures.is_empty(), "{failures:?}");
     }
 }
