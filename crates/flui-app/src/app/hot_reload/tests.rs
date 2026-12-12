@@ -10,7 +10,7 @@ use super::*;
 /// What the host reported to a scripted hook's `applied`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Applied {
-    Reassembled(CodeVersion, UiRuntimeId),
+    Reassembled(CodeVersion),
     Restarted(CodeVersion),
     RestartFailed(CodeVersion),
 }
@@ -136,13 +136,10 @@ impl DevReloadHook for Scripted {
     fn applied(&mut self, outcome: &ReloadOutcome<'_>) {
         let applied = match *outcome {
             ReloadOutcome::Reassembled {
-                version,
-                runtime,
-                behind,
-                ..
+                version, behind, ..
             } => {
                 self.0.lock().behind.push(behind.to_vec());
-                Applied::Reassembled(version, runtime)
+                Applied::Reassembled(version)
             }
             ReloadOutcome::Restarted {
                 version, raised, ..
@@ -213,9 +210,14 @@ fn version(layout: u64, revision: u64) -> CodeVersion {
 /// A UI runtime with a mounted root whose initial build is drained, so a pending
 /// build afterwards can only come from a reassemble.
 fn settled_ui_runtime() -> UiRuntime {
+    settled_ui_runtime_of(&flui_widgets::SizedBox::new(10.0, 10.0))
+}
+
+/// A settled UI runtime whose root is `root`.
+fn settled_ui_runtime_of<V: flui_view::View + Clone + 'static>(root: &V) -> UiRuntime {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
-        .enter(|ui_runtime| ui_runtime.attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0)))
+        .enter(|ui_runtime| ui_runtime.attach_root_widget(root))
         .expect("the root mounts");
     let _ = ui_runtime.draw_frame(BoxConstraints::tight(Size::new(50.0, 50.0)));
     assert!(
@@ -328,8 +330,8 @@ fn a_refused_adopt_raises_the_reassemble_to_a_restart() {
     assert_eq!(
         hook.applied(),
         [
-            Applied::Reassembled(version(1, 1), ui_runtime.id()),
-            Applied::Reassembled(version(1, 2), ui_runtime.id()),
+            Applied::Reassembled(version(1, 1)),
+            Applied::Reassembled(version(1, 2)),
         ]
     );
     let behind = std::mem::take(&mut hook.0.lock().behind);
@@ -447,7 +449,7 @@ fn a_panicking_reassemble_is_recorded_before_it_is_raised() {
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
     assert_eq!(
         hook.applied(),
-        [Applied::Reassembled(version(1, 1), ui_runtime.id())],
+        [Applied::Reassembled(version(1, 1))],
         "the reassemble was owed before its panic was raised"
     );
 }
@@ -468,10 +470,7 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     hook.0.lock().stale.store(false, Ordering::Relaxed);
     drain(&ui_runtime);
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
-    assert_eq!(
-        hook.applied(),
-        [Applied::Reassembled(version(1, 1), ui_runtime.id())]
-    );
+    assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 1))]);
     assert_eq!(
         std::mem::take(&mut hook.0.lock().behind),
         [Vec::<&'static str>::new()],
@@ -487,10 +486,7 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     assert_eq!(hook.applied(), [], "the deferred frame keeps it owed");
     hook.then(ReloadEvent::Loaded(version(1, 3)));
     ui_runtime.enter(|ui_runtime| handle.poll_and_apply(ui_runtime));
-    assert_eq!(
-        hook.applied(),
-        [Applied::Reassembled(version(1, 2), ui_runtime.id())]
-    );
+    assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 2))]);
     let behind = std::mem::take(&mut hook.0.lock().behind);
     assert!(
         !behind[0].is_empty(),
@@ -499,11 +495,103 @@ fn a_reassemble_names_what_is_behind_when_its_frame_ends() {
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
     assert_eq!(
         hook.applied(),
-        [Applied::Reassembled(version(1, 3), ui_runtime.id())],
+        [Applied::Reassembled(version(1, 3))],
         "each outcome is reported once"
     );
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
     assert_eq!(hook.applied(), []);
+}
+
+/// The outcome of a version two windows reassembled to is the application's (ADR-0394 §4): it is
+/// reported once, when the second window's frame ended, and names the view types each window
+/// left behind, a type both left once.
+#[cfg(not(target_os = "ios"))]
+fn the_outcome_of_a_version_names_what_every_window_left_behind() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let (a, handle_a) = registered(&reload);
+    let b = settled_ui_runtime_of(&flui_widgets::ColoredBox::new(
+        flui_painting::styling::Color::BLACK,
+    ));
+    let handle_b = reload.register_ui_runtime(&b);
+    // Every element stays behind: the images adopt none.
+    hook.0.lock().stale.store(true, Ordering::Relaxed);
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+
+    frame_boundary(&handle_a, &a);
+    assert_eq!(
+        hook.applied(),
+        [],
+        "the first window's frame ended, and the second will still reassemble"
+    );
+    frame_boundary(&handle_b, &b);
+    assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 1))]);
+
+    let behind = std::mem::take(&mut hook.0.lock().behind);
+    let [named] = behind.as_slice() else {
+        panic!("one outcome names what is behind: {behind:?}");
+    };
+    let alone = |ui_runtime: &UiRuntime| {
+        ui_runtime.enter(|ui_runtime| ui_runtime.behind_entered().behind().to_vec())
+    };
+    let (at_a, at_b) = (alone(&a), alone(&b));
+    assert!(
+        at_a.iter().any(|view| view.contains("SizedBox"))
+            && at_b.iter().any(|view| view.contains("ColoredBox")),
+        "each window leaves its own root behind: {at_a:?}, {at_b:?}"
+    );
+    let mut both = at_a.clone();
+    both.extend(at_b.iter().filter(|view| !at_a.contains(view)));
+    assert_eq!(
+        *named, both,
+        "the first window's view types, then the second's it did not name"
+    );
+}
+
+/// A window that closes before it reports a version waits for nothing (ADR-0394 §4): the owner
+/// turn after reports what the windows left open gathered, and a window whose walk panicked
+/// leaves its version unreported, as it would alone.
+#[cfg(not(target_os = "ios"))]
+fn a_window_that_closes_is_not_waited_for() {
+    let hook = Scripted::default();
+    let reload = installed(&hook);
+    let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
+    hook.then(ReloadEvent::Loaded(version(1, 1)));
+    frame_boundary(&handle_a, &a);
+    assert_eq!(hook.applied(), [], "the second window will reassemble");
+    drop(handle_b);
+    drop(b);
+    assert_eq!(hook.applied(), [], "the window closed within a turn");
+    reload.report_settled();
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 1))],
+        "the owner turn after reports it"
+    );
+
+    // The remaining window's walk panics after it reassembled to the next version: that
+    // version's outcome is lost, as it would be alone, and the one after is reported.
+    let (c, handle_c) = registered(&reload);
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    frame_boundary(&handle_c, &c);
+    a.enter(|ui_runtime| handle_a.poll_and_apply(ui_runtime));
+    drain(&a);
+    hook.0.lock().panics.store(true, Ordering::Relaxed);
+    let mut first = flui_foundation::panic::FirstPanic::new();
+    first.contain(|| a.enter(|ui_runtime| handle_a.report_owed(ui_runtime)));
+    assert!(first.held().is_some(), "the walk panicked");
+    frame_boundary(&handle_c, &c);
+    assert_eq!(hook.applied(), [], "the version waits for the walk it lost");
+
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    frame_boundary(&handle_a, &a);
+    assert_eq!(
+        hook.applied(),
+        [],
+        "the lost version is dropped, and the next waits for the other window"
+    );
+    frame_boundary(&handle_c, &c);
+    assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 3))]);
 }
 
 /// A raise whose turn wake panics has raised all the same (ADR-0394 §2, ADR-0281): the restart
@@ -545,7 +633,7 @@ fn a_raise_whose_turn_panics_keeps_the_restart_it_raised() {
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
     assert_eq!(
         hook.applied(),
-        [Applied::Reassembled(version(1, 1), ui_runtime.id())],
+        [Applied::Reassembled(version(1, 1))],
         "the reassemble's outcome is still reported"
     );
     let behind = std::mem::take(&mut hook.0.lock().behind);
@@ -591,7 +679,7 @@ fn an_outcome_whose_walk_panics_is_not_owed_again() {
     ui_runtime.enter(|ui_runtime| handle.report_owed(ui_runtime));
     assert_eq!(
         hook.applied(),
-        [Applied::Reassembled(version(1, 2), ui_runtime.id())],
+        [Applied::Reassembled(version(1, 2))],
         "a later version reassembles and reports"
     );
 }
@@ -723,9 +811,19 @@ fn a_window_that_draws_late_reassembles_to_the_latest_revision() {
     hook.then(ReloadEvent::Loaded(version(1, 2)));
     frame_boundary(&handle_a, &a);
     drain(&a);
+    assert_eq!(
+        hook.applied(),
+        [],
+        "the outcome waits for the idle window, which will reassemble to it"
+    );
     hook.then(ReloadEvent::Loaded(version(1, 3)));
     frame_boundary(&handle_a, &a);
     drain(&a);
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 2))],
+        "a later version settles it: the idle window will not reassemble to the one it missed"
+    );
 
     frame_boundary(&handle_b, &b);
     assert!(
@@ -734,12 +832,13 @@ fn a_window_that_draws_late_reassembles_to_the_latest_revision() {
     );
     assert_eq!(
         hook.applied(),
-        [
-            Applied::Reassembled(version(1, 2), a.id()),
-            Applied::Reassembled(version(1, 3), a.id()),
-            Applied::Reassembled(version(1, 3), b.id()),
-        ],
-        "to the latest revision, not to the one it missed"
+        [Applied::Reassembled(version(1, 3))],
+        "to the latest revision, reported once both windows run it"
+    );
+    assert_eq!(
+        hook.0.lock().images_asked[2..],
+        [version(1, 2), version(1, 3), version(1, 3)],
+        "the idle window asks for the latest image, not the one it missed"
     );
 }
 
@@ -752,6 +851,7 @@ fn two_versions_before_a_boundary_apply_once() {
     hook.then(ReloadEvent::Loaded(version(1, 3)));
     frame_boundary(&handle_a, &a);
 
+    let asked = hook.0.lock().images_asked.len();
     frame_boundary(&handle_b, &b);
     drain(&b);
     frame_boundary(&handle_b, &b);
@@ -759,12 +859,11 @@ fn two_versions_before_a_boundary_apply_once() {
         !b.widgets().has_pending_builds(),
         "the second version the window missed is no second reassemble"
     );
-    let at_b = hook
-        .applied()
-        .into_iter()
-        .filter(|applied| matches!(applied, Applied::Reassembled(_, runtime) if *runtime == b.id()))
-        .count();
-    assert_eq!(at_b, 1, "one reassemble for both versions");
+    assert_eq!(
+        hook.0.lock().images_asked[asked..],
+        [version(1, 3)],
+        "one reassemble for both versions"
+    );
 }
 
 fn a_version_reported_twice_changes_nothing() {
@@ -788,7 +887,7 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
     hook.then(ReloadEvent::Loaded(version(1, 1)));
     frame_boundary(&handle_a, &a);
     drain(&a);
-    hook.applied();
+    assert_eq!(hook.applied(), [], "b will reassemble to the version");
 
     hook.then(ReloadEvent::Loaded(version(2, 2)));
     frame_boundary(&handle_a, &a);
@@ -799,8 +898,9 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
     );
     assert_eq!(
         hook.applied(),
-        [],
-        "the loop reports the restart, not a frame"
+        [Applied::Reassembled(version(1, 1))],
+        "the earlier version settles, since b will not reassemble to it; the loop reports the \
+         restart, not a frame"
     );
     assert_eq!(
         reload.take_restart_due().map(|due| due.version),
@@ -847,8 +947,10 @@ fn a_changed_layout_is_a_due_restart_and_nothing_reassembles() {
     assert_eq!(reload.take_restart_due().map(|due| due.version), None);
 }
 
+/// A version two UI runtimes reassembled to is reported once, when the second one's frame ended
+/// (ADR-0394 §4); a restart once, when the loop ran it.
 #[cfg(not(target_os = "ios"))]
-fn each_reassembled_runtime_and_each_restart_is_reported_once() {
+fn each_reassembled_version_and_each_restart_is_reported_once() {
     let hook = Scripted::default();
     let reload = installed(&hook);
     let ((a, handle_a), (b, handle_b)) = (registered(&reload), registered(&reload));
@@ -864,10 +966,7 @@ fn each_reassembled_runtime_and_each_restart_is_reported_once() {
     }
     assert_eq!(
         hook.applied(),
-        [
-            Applied::Reassembled(version(1, 1), a.id()),
-            Applied::Reassembled(version(1, 1), b.id()),
-        ],
+        [Applied::Reassembled(version(1, 1))],
         "a restart the loop has not run yet is not reported"
     );
     assert_eq!(
@@ -1074,9 +1173,7 @@ impl flui_view::dev_agent::DevAgentHook for Agent {
 
     fn code_reloaded(&mut self, outcome: &ReloadOutcome<'_>) {
         let applied = match *outcome {
-            ReloadOutcome::Reassembled {
-                version, runtime, ..
-            } => Applied::Reassembled(version, runtime),
+            ReloadOutcome::Reassembled { version, .. } => Applied::Reassembled(version),
             ReloadOutcome::Restarted { version, .. } => Applied::Restarted(version),
             ReloadOutcome::RestartFailed { version, .. } => Applied::RestartFailed(version),
             _ => unreachable!("a test host reports no other outcome"),
@@ -1086,7 +1183,7 @@ impl flui_view::dev_agent::DevAgentHook for Agent {
 }
 
 /// Every outcome the loop gives its reload hook reaches the loop's development agents too, in
-/// the same order, each once: a reassemble per UI runtime, a restart and a failed one. A hook
+/// the same order, each once: a reassemble of two UI runtimes, a restart and a failed one. A hook
 /// that panics in `applied` leaves the agents told.
 #[cfg(not(target_os = "ios"))]
 fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
@@ -1112,8 +1209,7 @@ fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
     assert_eq!(
         applied,
         [
-            Applied::Reassembled(version(1, 1), a.id()),
-            Applied::Reassembled(version(1, 1), b.id()),
+            Applied::Reassembled(version(1, 1)),
             Applied::Restarted(version(2, 2)),
             Applied::RestartFailed(version(3, 3)),
         ]
@@ -1134,7 +1230,7 @@ fn each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it() {
     frame_boundary(&handle_c, &c);
     assert_eq!(
         std::mem::take(&mut *agent.0.lock()),
-        [Applied::Reassembled(version(1, 1), c.id())],
+        [Applied::Reassembled(version(1, 1))],
         "a hook that panics in `applied` leaves the agents told"
     );
     crate::app::runner::end_dev_agents();
@@ -1233,6 +1329,14 @@ fn dev_reload_restart_matrix() {
                 a_reassemble_names_what_is_behind_when_its_frame_ends as fn(),
             ),
             (
+                "the_outcome_of_a_version_names_what_every_window_left_behind",
+                the_outcome_of_a_version_names_what_every_window_left_behind as fn(),
+            ),
+            (
+                "a_window_that_closes_is_not_waited_for",
+                a_window_that_closes_is_not_waited_for as fn(),
+            ),
+            (
                 "a_panicking_reassemble_is_recorded_before_it_is_raised",
                 a_panicking_reassemble_is_recorded_before_it_is_raised as fn(),
             ),
@@ -1249,8 +1353,8 @@ fn dev_reload_restart_matrix() {
                 a_changed_layout_is_a_due_restart_and_nothing_reassembles as fn(),
             ),
             (
-                "each_reassembled_runtime_and_each_restart_is_reported_once",
-                each_reassembled_runtime_and_each_restart_is_reported_once as fn(),
+                "each_reassembled_version_and_each_restart_is_reported_once",
+                each_reassembled_version_and_each_restart_is_reported_once as fn(),
             ),
             (
                 "each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it",

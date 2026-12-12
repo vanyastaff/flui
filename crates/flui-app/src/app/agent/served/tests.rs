@@ -1025,8 +1025,6 @@ fn events_stream_after_a_subscription_until_it_ends() {
 /// to `reload` as the `reload` event, naming no window; a subscription to a window's events, or
 /// to `reload` naming a window, receives none.
 fn a_reload_reaches_its_subscriber_and_no_other() {
-    use flui_foundation::UiRuntimeId;
-    use flui_foundation::generation::Generation;
     use flui_runtime::dev_agent::{AgentWindowSource, DevAgentHost};
     use flui_view::dev_agent::DevAgentHook;
     use flui_view::dev_reload::{CodeVersion, LayoutEpoch, ReloadOutcome, Revision};
@@ -1082,11 +1080,7 @@ fn a_reload_reaches_its_subscriber_and_no_other() {
             LayoutEpoch::try_new(1).expect("1 is not zero"),
             Revision::try_new(2).expect("2 is not zero"),
         );
-        host.code_reloaded(&ReloadOutcome::reassembled(
-            version,
-            UiRuntimeId::new_gen(0, Generation::FIRST),
-            &[],
-        ));
+        host.code_reloaded(&ReloadOutcome::reassembled(version, &[]));
         reported.send(()).expect("the client waits");
         client
             .join()

@@ -467,10 +467,9 @@ fn views_behind<'de, D: serde::Deserializer<'de>>(
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum ProcessOutcome {
-    /// A UI runtime reassembled to the version: its elements rebuilt with the new code, every
-    /// `State` kept. Reported once for each UI runtime that reassembled, once the frame after the
-    /// reassemble ended, naming no runtime: a tool that waits for the version takes the first,
-    /// so it names the views only that runtime left behind.
+    /// The application's UI runtimes reassembled to the version: their elements rebuilt with the
+    /// new code, every `State` kept. Reported once for the version, when every UI runtime that
+    /// reassembled to it ended the frame after, naming what any of them left behind (ADR-0394 §4).
     #[non_exhaustive]
     Reassembled {
         /// The view types whose elements still run an earlier build's code (ADR-0394 §2), which
@@ -504,7 +503,7 @@ pub enum ProcessOutcome {
 }
 
 impl ProcessOutcome {
-    /// A UI runtime reassembled to the version, its frame leaving `behind` on an earlier
+    /// The UI runtimes reassembled to the version, their frames leaving `behind` on an earlier
     /// build's code.
     #[must_use]
     pub const fn reassembled(behind: ViewsBehind) -> Self {

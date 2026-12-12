@@ -285,7 +285,15 @@ it for a body edit, and the size guard for an edit that makes a type a body decl
 
 - An element that could not be adopted is in `behind`, and the tool prints its view type and
   offers a restart. This is what the process observed, so it covers a hand-written `View`, a
-  generic view a retained closure builds and a cached view of a generic type.
+  generic view a retained closure builds and a cached view of a generic type. The outcome is the
+  application's: the loop's record (ADR-0393 §3), which knows every UI runtime, gathers what each
+  one's frame left behind after it reassembled to the version and reports the version once, naming
+  each view type once, when no UI runtime will add to it: every one that ran an earlier revision
+  reported it, closed, or will reassemble to a later version instead. The process owns this
+  rather than the tool, which would have to learn how many windows reassemble and when one closes.
+  A window that draws no frame (minimized) holds the outcome until `flui run`'s deadline, which
+  then restarts the process, as it would for that window alone. A UI runtime whose walk of what is
+  behind panicked never reports its version, so that version is reported by no one.
 - A closure, listener, timer or future registered in `create_state` or `init_state` keeps the code
   of the image that made it, which stays mapped (ADR-0111), and so does the body of a closure a
   `State` retains, such as a route's page builder. Flutter gives such a closure the new code and,
@@ -387,7 +395,7 @@ retake, or an image `Kept` or `Without`: those are held within one image, by the
 | §2 a loaded build with a new layout adopts nothing before its restart | `flui-app`: `a_changed_layout_is_a_due_restart_and_nothing_reassembles` |
 | §3 guards 1 and 2 | `flui-app`: `a_changed_layout_is_a_due_restart_and_nothing_reassembles`; `flui-view`: `an_element_of_another_type_is_handed_back` |
 | §3 guard 3 | `flui-cli`: `an_edited_counter_keeps_its_count_across_two_images` (a view `padded!` declares in a body gets a state twice as large: the edit is reported as one of bodies and a reassemble that names that view behind, and the application restarts with the count at 0); its refusal raises as any other (`a_refused_adopt_raises_the_reassemble_to_a_restart`) |
-| §4 the views behind reach the tool, which names them and offers the restart | `flui-protocol`: `the_views_a_reassemble_left_behind_are_named_up_to_their_bound` and the schema golden `protocol-0.38.json`; `flui-app`: `each_outcome_is_named_on_the_wire_with_its_version`; `flui-cli`: `a_reassemble_is_reported_with_the_views_it_left_behind` (the app's outcome to what the reload came to), `the_views_left_behind_are_named_with_the_restart_offered` (the warning and the report). A session's pass of the one to the other is not pinned by a test |
+| §4 the views behind reach the tool, which names them and offers the restart | `flui-protocol`: `the_views_a_reassemble_left_behind_are_named_up_to_their_bound` and the schema golden `protocol-0.38.json`; `flui-app`: `each_outcome_is_named_on_the_wire_with_its_version`, `the_outcome_of_a_version_names_what_every_window_left_behind`, `a_window_that_closes_is_not_waited_for`, `a_versions_outcome_settles_once_no_ui_runtime_adds_to_it`, `a_lost_walk_drops_its_versions_outcome`; `flui-cli`: `a_reassemble_is_reported_with_the_views_it_left_behind` (the app's outcome to what the reload came to), `the_views_left_behind_are_named_with_the_restart_offered` (the warning and the report). A session's pass of the one to the other is not pinned by a test |
 | §4 the tool's part of the report | `flui-cli`: `a_changed_init_state_is_named_in_the_report`, `a_changed_helper_a_stored_closure_calls_is_named`, `values_handed_to_kept_state_are_followed`, `bodies_of_one_label_are_told_apart_by_file_and_place`, `the_kept_bodies_are_named_with_the_restart_offered`, `an_image_past_the_limit_restarts_the_process` |
 | §5 | `flui-cli`: `a_static_in_a_reloadable_crate_is_warned_once`, `the_image_exports_its_entry_and_imports_what_the_dylib_holds` (the image imports a held crate's static and defines no copy of it) |
 | Nothing of it outside the tool's build | the compiler: without `cfg(flui_dev_reload)` or `testing` `flui-view` has no `reload` module and `View` no `adopt_element`, and the workspace's lints name the `cfg` |

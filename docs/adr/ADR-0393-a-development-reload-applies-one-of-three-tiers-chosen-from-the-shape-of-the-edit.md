@@ -245,8 +245,9 @@ pub enum RestartFailure<'a> {
 - **Process restart has no event.** The supervisor that started the process replaces it. A hook
   that needs one (an image it cannot load) says so to its tool on its own channel and reports
   `Unchanged`. A hook mints no version.
-- **The outcome is the report's source.** The host calls `applied` once per UI runtime that
-  reassembled and once per restart, succeeded or failed. A panic in `poll`
+- **The outcome is the report's source.** The host calls `applied` once per version the UI
+  runtimes reassembled to, when each of them reported it (ADR-0394 §4), and once per restart,
+  succeeded or failed. A panic in `poll`
   or `applied` retires the hook as ADR-0311 §5 says. A panic in `run_entry` is the application's entry panicking: it fails
   that restart and the hook stays.
 - **A mechanism may add ways for a reassemble to stop.** A mechanism whose record lets an element
@@ -333,8 +334,9 @@ argument: a UI runtime reassembles, and the two higher tiers are not operations 
 
 §5. **The tool reports what the process did.** The process tells the tool what it did with each
 version as the development agent's `reload` event (protocol 0.36): the version and its outcome,
-`reassembled` once for each UI runtime that reassembled, with the view types its frame left on an
-earlier build's code (`behind`, protocol 0.38, ADR-0394 §4), `restarted` with the settings
+`reassembled` once for the version, when every UI runtime that reassembled to it reported, with
+the view types their frames left on an earlier build's code (`behind`, protocol 0.38, ADR-0394
+§4), `restarted` with the settings
 the restart left unapplied, or `restart_failed` with its reason. The event names no window, since
 the outcome is the application's: the tool receives it through an observer's subscription to
 `reload`, which leaves the driver's seat to the driver, and a filter that names a window selects
