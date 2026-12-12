@@ -358,9 +358,9 @@ define_class!(
                 if !handled {
                     // SAFETY: forwarding unhandled presses to `super` lets UIKit
                     // handle system shortcuts and non-keyboard presses.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesBegan: presses, withEvent: event]
-                    };
+                    unsafe {
+                        let _: () = msg_send![super(self), pressesBegan: presses, withEvent: event];
+                    }
                 }
             });
         }
@@ -375,9 +375,9 @@ define_class!(
                 if !handled {
                     // SAFETY: forwarding unhandled presses to `super` matches UIKit's
                     // responder contract.
-                    let _: () = unsafe {
-                        msg_send![super(self), pressesEnded: presses, withEvent: event]
-                    };
+                    unsafe {
+                        let _: () = msg_send![super(self), pressesEnded: presses, withEvent: event];
+                    }
                 }
             });
         }
@@ -399,9 +399,10 @@ define_class!(
                     if !handled {
                         // SAFETY: forwarding unhandled presses to `super` matches UIKit's
                         // responder contract.
-                        let _: () = unsafe {
-                            msg_send![super(self), pressesCancelled: presses, withEvent: event]
-                        };
+                        unsafe {
+                            let _: () =
+                                msg_send![super(self), pressesCancelled: presses, withEvent: event];
+                        }
                     }
                 },
             );
