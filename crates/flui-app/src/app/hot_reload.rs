@@ -250,6 +250,20 @@ impl DevReload {
         crate::app::runner::code_reloaded(outcome);
     }
 
+    /// Report the outcome of each version no UI runtime adds to any more (ADR-0394 §4), oldest
+    /// first: one for the version, naming what every UI runtime that reassembled to it left
+    /// behind.
+    #[cfg(not(target_os = "android"))]
+    fn report_settled(&self) {
+        let settled = self.0.lock().record.take_settled();
+        for settled in settled {
+            self.report(&ReloadOutcome::reassembled(
+                settled.version,
+                &settled.behind,
+            ));
+        }
+    }
+
     /// The loop ended: detach the hook and forget every UI runtime.
     #[cfg(not(target_os = "android"))]
     fn detach(&self) {
@@ -359,7 +373,6 @@ impl CodeReload {
         RuntimeReload {
             reload: self.clone(),
             runtime,
-            owed: std::cell::Cell::new(None),
         }
     }
 }
@@ -449,6 +462,9 @@ impl CodeReload {
             return;
         };
         reload.0.lock().record.composed_from(due.version.layout);
+        // The restart built every UI runtime anew: what the reassembles before it gathered is
+        // settled, and reported before it.
+        reload.report_settled();
         reload.report(&ReloadOutcome::restarted(
             due.version,
             unapplied,
@@ -463,7 +479,16 @@ impl CodeReload {
             return;
         };
         reload.0.lock().record.restart_failed();
+        reload.report_settled();
         reload.report(&ReloadOutcome::restart_failed(version, reason));
+    }
+
+    /// Report the outcomes a retired UI runtime settled (ADR-0394 §4): the owner turn after a
+    /// window closed reports what the windows left open gathered, though none of them draws.
+    pub(crate) fn report_settled(&self) {
+        if let Some(reload) = &self.0 {
+            reload.report_settled();
+        }
     }
 }
 
@@ -475,9 +500,6 @@ impl CodeReload {
 pub(crate) struct RuntimeReload {
     reload: CodeReload,
     runtime: UiRuntimeId,
-    /// The version this UI runtime reassembled to whose outcome is owed: reported once the turn
-    /// that reassembled ends, naming what is still behind after its frame (ADR-0394 §2).
-    owed: std::cell::Cell<Option<CodeVersion>>,
 }
 
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
@@ -548,8 +570,10 @@ impl RuntimeReload {
             ));
         }
         if let Due::Reassemble(version) = due {
-            // An outcome a deferred frame still owes is the earlier version's: reported first.
-            self.report_owed(ui_runtime);
+            // An outcome a deferred frame still owes is the earlier version's: recorded first, and
+            // settled only once this reassemble is recorded too, since the record already has this
+            // UI runtime on the new version and would not wait for it.
+            self.record_owed(ui_runtime);
             tracing::info!(
                 revision = version.revision.get(),
                 "hot reload: reassembling"
@@ -575,9 +599,11 @@ impl RuntimeReload {
             // not answered again at the next boundary.
             let _ = ui_runtime.take_adoptions_entered();
             // Its frame adopts by the parent's view what the pass left behind: the outcome names
-            // what is still behind when that frame ends (`report_owed`). Owed before the raise,
-            // whose wake is user code.
-            self.owed.set(Some(version));
+            // what is still behind when that frame ends (`report_owed`), and waits for every UI
+            // runtime that reassembles to the version (ADR-0394 §4). Owed before the raise, whose
+            // wake is user code.
+            reload.0.lock().record.reassembled(id, version);
+            first.contain(|| reload.report_settled());
             if let Some(view) = adoptions.refused() {
                 first.contain(|| Self::raise(reload, Some(version), view));
             }
@@ -586,6 +612,9 @@ impl RuntimeReload {
             }
             first.resume();
         } else {
+            // A version this poll loaded leaves the reassembles to an earlier one settled, which
+            // a UI runtime that will not reassemble to it waited for.
+            reload.report_settled();
             // An element an update or a mount found behind since and could not adopt raises as
             // one the reassemble refused does; the view types still behind are the next
             // reassemble's to name, which adopts the whole tree again (ADR-0394 §2).
@@ -604,11 +633,21 @@ impl RuntimeReload {
     /// there would panic on every turn after, and an outcome the app never reports is one
     /// `flui run` answers by replacing the process.
     pub(crate) fn report_owed(&self, ui_runtime: &UiRuntime) {
-        let Some(version) = self.owed.take() else {
-            return;
-        };
+        if self.record_owed(ui_runtime)
+            && let Some(reload) = &self.reload.0
+        {
+            reload.report_settled();
+        }
+    }
+
+    /// The outcome this UI runtime owes, recorded: what its tree leaves behind now, added to the
+    /// version's (ADR-0394 §4). Answers whether one was owed; reports nothing.
+    fn record_owed(&self, ui_runtime: &UiRuntime) -> bool {
         let Some(reload) = &self.reload.0 else {
-            return;
+            return false;
+        };
+        let Some(version) = reload.0.lock().record.walk_owed(self.runtime) else {
+            return false;
         };
         let behind = ui_runtime.behind_entered();
         if !behind.behind().is_empty() {
@@ -617,11 +656,12 @@ impl RuntimeReload {
                 "hot reload: these view types keep running the code of an earlier build"
             );
         }
-        reload.report(&ReloadOutcome::reassembled(
-            version,
-            self.runtime,
-            behind.behind(),
-        ));
+        reload
+            .0
+            .lock()
+            .record
+            .reported(self.runtime, version, behind.behind());
+        true
     }
 
     /// A reassemble refused the adopt of an element of `view` (ADR-0394 §2): the UI runtime

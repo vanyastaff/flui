@@ -79,6 +79,8 @@ pub(super) fn restart_if_due() {
         }
         return;
     }
+    // A window that closed may have been the one a reassemble's outcome waited for.
+    reload.report_settled();
     reload.poll_without_ui_runtime();
     if !settle_restart(&reload) {
         return;

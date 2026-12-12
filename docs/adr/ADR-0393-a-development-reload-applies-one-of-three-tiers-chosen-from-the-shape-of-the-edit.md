@@ -245,8 +245,9 @@ pub enum RestartFailure<'a> {
 - **Process restart has no event.** The supervisor that started the process replaces it. A hook
   that needs one (an image it cannot load) says so to its tool on its own channel and reports
   `Unchanged`. A hook mints no version.
-- **The outcome is the report's source.** The host calls `applied` once per UI runtime that
-  reassembled and once per restart, succeeded or failed. A panic in `poll`
+- **The outcome is the report's source.** The host calls `applied` once per version the UI
+  runtimes reassembled to, when each of them reported it (ADR-0394 §4), and once per restart,
+  succeeded or failed. A panic in `poll`
   or `applied` retires the hook as ADR-0311 §5 says. A panic in `run_entry` is the application's entry panicking: it fails
   that restart and the hook stays.
 - **A mechanism may add ways for a reassemble to stop.** A mechanism whose record lets an element
@@ -333,8 +334,9 @@ argument: a UI runtime reassembles, and the two higher tiers are not operations 
 
 §5. **The tool reports what the process did.** The process tells the tool what it did with each
 version as the development agent's `reload` event (protocol 0.36): the version and its outcome,
-`reassembled` once for each UI runtime that reassembled, with the view types its frame left on an
-earlier build's code (`behind`, protocol 0.38, ADR-0394 §4), `restarted` with the settings
+`reassembled` once for the version, when every UI runtime that reassembled to it reported, with
+the view types their frames left on an earlier build's code (`behind`, protocol 0.38, ADR-0394
+§4), `restarted` with the settings
 the restart left unapplied, or `restart_failed` with its reason. The event names no window, since
 the outcome is the application's: the tool receives it through an observer's subscription to
 `reload`, which leaves the driver's seat to the driver, and a filter that names a window selects
@@ -396,7 +398,7 @@ scripted hook from the testing kit. They replace ADR-0311's
 | §2 the old process runs until the build succeeds, from staged copies | `flui-cli`: `a_restart_replaces_the_running_build_only_with_one_that_succeeded`, `an_agent_reloads_the_app_through_the_run_that_started_it` (a restart whose build failed leaves the app running), `a_process_runs_from_staged_copies` and `a_run_never_removes_the_copies_of_another_run` |
 | §3 the tier is derived per UI runtime | `flui-app`: `a_window_that_draws_late_reassembles_to_the_latest_revision`, `a_changed_layout_restarts_and_a_later_body_edit_reassembles`, `two_versions_before_a_boundary_apply_once`, `a_version_reported_twice_changes_nothing`, `a_restart_tier_save_then_a_body_save_restart_once` |
 | §3 where the loop polls | `flui-app`: `an_idle_loop_restarts_on_the_wake_that_reported_the_version`, `a_loop_without_a_ui_runtime_polls_on_the_wake` |
-| §3 the outcome | `flui-app`: `each_reassembled_runtime_and_each_restart_is_reported_once`, `a_panicking_applied_retires_the_hook` |
+| §3 the outcome | `flui-app`: `each_reassembled_version_and_each_restart_is_reported_once`, `a_panicking_applied_retires_the_hook` |
 | §3 `ReloadEvent` is exhaustive | the compiler: a host that does not map `Loaded` does not compile |
 | §4 step 1 | `flui-app`: `a_restart_disposes_every_state_before_the_entry_runs`, `a_panicking_dispose_does_not_stop_a_restart`, `a_restart_closes_the_windows_the_application_opened_without_asking`, `a_restart_drops_the_earlier_scope`, `a_restart_cancels_and_joins_the_earlier_applications_tasks`, `an_app_handle_of_the_earlier_application_is_refused`, `a_face_only_the_earlier_application_registered_is_gone`; in `crates/flui-app/src/app/lifecycle.rs`, `shutdown_ends_the_applications_tasks_and_workers`, `a_queued_job_is_not_waited_for_and_never_starts`, `a_job_that_ignores_cancellation_is_reported_at_the_deadline` and `a_dropped_workers_state_goes_before_its_hold`; in `crates/flui-app/src/app/runtime.rs`, `a_renewed_collection_keeps_the_hosts_faces_and_drops_the_registered`, `a_collection_renewed_before_the_feed_lands_is_fed`, `nothing_is_renewed_before_the_services_resolve`, `a_served_order_follows_the_owners_last_tag` and `a_renewed_order_follows_a_locale_whose_install_panicked`; in `crates/flui-painting/tests/font_registration.rs`, `a_collection_from_the_cache_holds_the_hosts_faces_alone` and `a_collection_from_a_waiting_cache_is_the_one_fed`, and `a_collection_from_the_cache_holds_the_hosts_answer` and `a_source_that_panics_is_skipped_and_the_collection_stays_usable` in `crates/flui-painting/src/text_layout/context.rs` |
 | §4 step 2 | `flui-app`: `a_panicking_entry_fails_the_restart_and_is_not_tried_again`, `an_entry_without_an_application_fails_the_restart`, `a_failed_restart_leaves_nothing_in_the_hand_over`, `a_second_run_in_one_entry_is_refused_and_the_first_is_composed` |

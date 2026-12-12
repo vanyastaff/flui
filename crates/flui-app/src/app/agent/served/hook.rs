@@ -209,11 +209,9 @@ mod tests {
             );
             event.outcome
         };
-        let runtime = flui_foundation::UiRuntimeId::new(1);
         assert_eq!(
             outcome(&ReloadOutcome::reassembled(
                 version(),
-                runtime,
                 &["Column<(Text,)>", "Row<(Text,)>"]
             )),
             ProcessOutcome::reassembled(
@@ -224,7 +222,7 @@ mod tests {
             )
         );
         assert_eq!(
-            outcome(&ReloadOutcome::reassembled(version(), runtime, &[])),
+            outcome(&ReloadOutcome::reassembled(version(), &[])),
             ProcessOutcome::reassembled(ViewsBehind::new())
         );
         assert_eq!(
