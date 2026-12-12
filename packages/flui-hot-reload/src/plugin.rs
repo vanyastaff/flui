@@ -15,19 +15,19 @@
 ///
 /// Expand this macro once per plugin image, with no competing `flui_scene_*`
 /// symbols. Keep the image loaded while any returned allocation or plugin-backed
-/// scene payload remains alive. Teardown has two exclusive ownership paths:
-/// original scene → `flui_scene_drop`, or one `ptr::read` → `flui_scene_free`.
+/// scene payload remains alive. Pass each non-null pointer returned by
+/// `flui_scene_build` to `flui_scene_drop` once, so both the outer `Box<Scene>`
+/// and every internal buffer `Scene` owns are dropped and freed inside the
+/// plugin image's own allocator.
 ///
 /// # Generated Symbols
 ///
-/// - `flui_scene_build(width, height) -> *mut c_void` — builds a Scene, returns
-///   owned pointer
-/// - `flui_scene_drop(ptr)` — drops a Scene previously returned by
-///   `flui_scene_build`
-/// - `flui_scene_free(ptr)` — deallocates the box WITHOUT dropping the Scene
-///   (the host moves the value out with `ptr::read` first, so allocation and
-///   deallocation both happen inside the plugin image)
-/// - `flui_scene_abi_token() -> u64` — the plugin-side
+/// - `flui_scene_build(width, height) -> *mut c_void`: builds a `Scene` and
+///   returns an owned pointer
+/// - `flui_scene_drop(ptr)`: drops and frees a `Scene` previously returned by
+///   `flui_scene_build`, containing any payload destructor panic inside the
+///   plugin image
+/// - `flui_scene_abi_token() -> u64`: the plugin-side
 ///   [`abi_token`](crate::abi_token); the host refuses to load on mismatch
 ///
 /// # Example
@@ -51,11 +51,11 @@ macro_rules! scene_plugin {
         /// # Safety
         ///
         /// Keep this plugin image loaded until the allocation and every plugin-backed
-        /// payload have been destroyed. Consume a non-null pointer exactly once:
-        /// pass the original scene to `flui_scene_drop`, OR move it out once
-        /// with `ptr::read` and return the emptied allocation to
-        /// `flui_scene_free`. Never deallocate the allocation in the host.
-        /// Null owns nothing and both teardown functions accept it as a no-op.
+        /// payload have been destroyed. Consume a non-null pointer once by passing it
+        /// to `flui_scene_drop`. Never move the `Scene` into the host or deallocate
+        /// the allocation in the host: `Scene` owns internal heap buffers allocated by
+        /// this image's allocator. Null owns nothing and `flui_scene_drop` accepts it
+        /// as a no-op.
         // SAFETY: the plugin contract permits one definition of this symbol family per image.
         #[unsafe(no_mangle)]
         pub extern "C" fn flui_scene_build(width: f64, height: f64) -> *mut ::std::ffi::c_void {
@@ -70,6 +70,9 @@ macro_rules! scene_plugin {
 
         /// Drop a `Scene` previously returned by `flui_scene_build`.
         ///
+        /// Any panic inside a scene payload's `Drop` is contained, reported, and
+        /// destroyed inside this image rather than unwinding across `extern "C"`.
+        ///
         /// # Safety
         ///
         /// A non-null `ptr` must be the uniquely owned, live allocation returned by
@@ -81,43 +84,14 @@ macro_rules! scene_plugin {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn flui_scene_drop(ptr: *mut ::std::ffi::c_void) {
             if !ptr.is_null() {
-                // SAFETY: the caller guarantees this image allocated the still-live box
-                // and transfers its unique ownership here; the null case was excluded.
-                #[expect(unsafe_code, reason = "drops a box this image allocated; the SAFETY comment above states the ownership invariant")]
-                unsafe {
-                    drop(::std::boxed::Box::from_raw(ptr as *mut $crate::Scene));
-                }
-            }
-        }
-
-        /// Deallocate the box behind `ptr` WITHOUT dropping the `Scene` inside.
-        ///
-        /// The host consumes the scene with `ptr::read` and then hands the
-        /// now-logically-empty box back here, so the memory is released by the
-        /// same image (and the same allocator/layout knowledge) that allocated
-        /// it.
-        ///
-        /// # Safety
-        ///
-        /// A non-null `ptr` must be the uniquely owned, live allocation returned by
-        /// this image's `flui_scene_build`, after moving its scene out exactly
-        /// once with `ptr::read`. It must not already have been freed or dropped.
-        /// Keep the image loaded through this call AND until the moved scene
-        /// and any retained plugin-backed payloads have been destroyed.
-        /// Never call the drop function on this emptied allocation. Null is a no-op.
-        // SAFETY: the plugin contract permits one definition of this symbol family per image.
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn flui_scene_free(ptr: *mut ::std::ffi::c_void) {
-            if !ptr.is_null() {
-                // SAFETY: the caller guarantees this image allocated the still-live box
-                // and transfers its unique ownership here; the null case was excluded.
-                #[expect(unsafe_code, reason = "frees a box this image allocated; the SAFETY comment above states the ownership invariant")]
-                unsafe {
-                    // MaybeUninit has Scene's layout and suppresses drop after the move.
-                    drop(::std::boxed::Box::from_raw(
-                        ptr as *mut ::std::mem::MaybeUninit<$crate::Scene>,
-                    ));
-                }
+                let _ = $crate::__private_contain_entry("flui_scene_drop", || {
+                    #[expect(unsafe_code, reason = "drops a box this image allocated; the SAFETY comment below states the ownership invariant")]
+                    // SAFETY: the caller guarantees this image allocated the still-live box
+                    // and transfers its unique ownership here; the null case was excluded.
+                    unsafe {
+                        drop(::std::boxed::Box::from_raw(ptr.cast::<$crate::Scene>()));
+                    }
+                });
             }
         }
 
@@ -145,23 +119,23 @@ macro_rules! scene_plugin {
 ///
 /// Expand this macro once per plugin image, with no competing `flui_app_*`
 /// symbols. Keep the image loaded until all returned allocations and retained
-/// plugin-backed payloads are destroyed. Teardown consumes either the original
-/// scene with `flui_app_drop`, or the emptied allocation with `flui_app_free`
-/// after exactly one `ptr::read`. These paths are mutually exclusive.
+/// plugin-backed payloads are destroyed. Teardown consumes each non-null pointer
+/// with `flui_app_drop`, running both `Scene` drop glue and deallocation inside
+/// the plugin image.
 ///
 /// # Thread affinity
 ///
 /// The generated pipeline is confined to a single OS thread: whichever thread
 /// makes the *first* `flui_app_build` call pins it for the lifetime of the
 /// loaded image, and the host must keep driving the plugin from that same
-/// thread afterward (in practice, its own UI thread — the plugin is never
+/// thread afterward (in practice, its own UI thread, as the plugin is never
 /// meant to be called concurrently from more than one). Nothing about the raw
 /// C ABI stops a host from calling a second thread, so this is enforced at
-/// runtime: a call from any thread other than the pinned one is refused —
-/// logged via `tracing::error!` and answered with a null pointer — rather
+/// runtime: a call from any thread other than the pinned one is refused,
+/// logged via `tracing::error!` and answered with a null pointer, rather
 /// than silently building a second, independent widget tree behind the same
 /// opaque symbol. A null return from `flui_app_build` carries no ownership;
-/// both `flui_app_drop` and `flui_app_free` accept it as a no-op.
+/// `flui_app_drop` accepts it as a no-op.
 ///
 /// # Unload semantics
 ///
@@ -185,14 +159,13 @@ macro_rules! scene_plugin {
 ///
 /// # Generated Symbols
 ///
-/// - `flui_app_build(width, height) -> *mut c_void` — runs pipeline, returns
-///   owned Scene pointer, or null on a wrong-thread call (see
+/// - `flui_app_build(width, height) -> *mut c_void`: runs pipeline, returns
+///   owned `Scene` pointer, or null on a wrong-thread call (see
 ///   [Thread affinity](#thread-affinity))
-/// - `flui_app_drop(ptr)` — drops a Scene previously returned by
-///   `flui_app_build`
-/// - `flui_app_free(ptr)` — deallocates the box WITHOUT dropping the Scene
-///   (host moves the value out first; see `scene_plugin!`)
-/// - `flui_app_abi_token() -> u64` — plugin-side
+/// - `flui_app_drop(ptr)`: drops and frees a `Scene` previously returned by
+///   `flui_app_build`, containing any payload destructor panic inside the
+///   plugin image
+/// - `flui_app_abi_token() -> u64`: plugin-side
 ///   [`abi_token`](crate::abi_token); the host refuses to load on mismatch
 ///
 /// # Example
@@ -308,11 +281,11 @@ macro_rules! app_plugin {
         /// # Safety
         ///
         /// Keep this plugin image loaded until the allocation and every plugin-backed
-        /// payload have been destroyed. Consume a non-null pointer exactly once:
-        /// pass the original scene to `flui_app_drop`, OR move it out once with
-        /// `ptr::read` and return the emptied allocation to `flui_app_free`.
-        /// Never deallocate the allocation in the host. Null owns nothing and
-        /// both teardown functions accept it as a no-op.
+        /// payload have been destroyed. Consume a non-null pointer once by passing it
+        /// to `flui_app_drop`. Never move the `Scene` into the host or deallocate the
+        /// allocation in the host: `Scene` owns internal heap buffers allocated by
+        /// this image's allocator. Null owns nothing and `flui_app_drop` accepts it as
+        /// a no-op.
         // SAFETY: the plugin contract permits one definition of this symbol family per image.
         #[unsafe(no_mangle)]
         pub extern "C" fn flui_app_build(width: f64, height: f64) -> *mut ::std::ffi::c_void {
@@ -379,6 +352,9 @@ macro_rules! app_plugin {
 
         /// Drop a `Scene` previously returned by `flui_app_build`.
         ///
+        /// Any panic inside a scene payload's `Drop` is contained, reported, and
+        /// destroyed inside this image rather than unwinding across `extern "C"`.
+        ///
         /// # Safety
         ///
         /// A non-null `ptr` must be the uniquely owned, live allocation returned by
@@ -390,38 +366,14 @@ macro_rules! app_plugin {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn flui_app_drop(ptr: *mut ::std::ffi::c_void) {
             if !ptr.is_null() {
-                // SAFETY: the caller guarantees this image allocated the still-live box
-                // and transfers its unique ownership here; the null case was excluded.
-                #[expect(unsafe_code, reason = "drops a box this image allocated; the SAFETY comment above states the ownership invariant")]
-                unsafe {
-                    drop(::std::boxed::Box::from_raw(ptr.cast::<$crate::Scene>()));
-                }
-            }
-        }
-
-        /// Deallocate the box behind `ptr` WITHOUT dropping the `Scene` inside.
-        ///
-        /// # Safety
-        ///
-        /// A non-null `ptr` must be the uniquely owned, live allocation returned by
-        /// this image's `flui_app_build`, after moving its scene out exactly
-        /// once with `ptr::read`. It must not already have been freed or dropped.
-        /// Keep the image loaded through this call AND until the moved scene
-        /// and any retained plugin-backed payloads have been destroyed.
-        /// Never call the drop function on this emptied allocation. Null is a no-op.
-        // SAFETY: the plugin contract permits one definition of this symbol family per image.
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn flui_app_free(ptr: *mut ::std::ffi::c_void) {
-            if !ptr.is_null() {
-                // SAFETY: the caller guarantees this image allocated the still-live box
-                // and transfers its unique ownership here; the null case was excluded.
-                #[expect(unsafe_code, reason = "frees a box this image allocated; the SAFETY comment above states the ownership invariant")]
-                unsafe {
-                    // MaybeUninit has Scene's layout and suppresses drop after the move.
-                    drop(::std::boxed::Box::from_raw(
-                        ptr.cast::<::std::mem::MaybeUninit<$crate::Scene>>(),
-                    ));
-                }
+                let _ = $crate::__private_contain_entry("flui_app_drop", || {
+                    #[expect(unsafe_code, reason = "drops a box this image allocated; the SAFETY comment below states the ownership invariant")]
+                    // SAFETY: the caller guarantees this image allocated the still-live box
+                    // and transfers its unique ownership here; the null case was excluded.
+                    unsafe {
+                        drop(::std::boxed::Box::from_raw(ptr.cast::<$crate::Scene>()));
+                    }
+                });
             }
         }
 

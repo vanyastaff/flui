@@ -19,11 +19,21 @@ impl Drop for Payload {
     }
 }
 
+#[derive(Debug)]
+struct PanickingPayload;
+impl Drop for PanickingPayload {
+    fn drop(&mut self) {
+        DROPS.fetch_add(1, Ordering::SeqCst);
+        panic!("the scene payload panicked on drop");
+    }
+}
+
 /// What this thread's builds produce. A test other than the ownership test
 /// builds empty scenes, so the ownership test's payload count stays its own.
 #[derive(Clone, Copy, PartialEq)]
 enum NextBuild {
     Payload,
+    PanickingDrop,
     Empty,
     Panic,
 }
@@ -37,6 +47,9 @@ fn build_scene(_: f64, _: f64) -> Scene {
         NextBuild::Payload => Scene::new(LayerTree::new(Layer::AnnotatedRegion(
             AnnotatedRegionLayer::sized_by_parent(Arc::new(Payload)),
         ))),
+        NextBuild::PanickingDrop => Scene::new(LayerTree::new(Layer::AnnotatedRegion(
+            AnnotatedRegionLayer::sized_by_parent(Arc::new(PanickingPayload)),
+        ))),
         NextBuild::Empty => Scene::default(),
         NextBuild::Panic => {
             NEXT_BUILD.set(NextBuild::Empty);
@@ -48,35 +61,31 @@ fn build_scene(_: f64, _: f64) -> Scene {
 flui_hot_reload::scene_plugin!(build_scene);
 
 #[test]
-fn both_ownership_paths_destroy_the_payload_once_and_null_is_a_noop() {
+fn scene_drop_destroys_the_payload_once_and_null_is_a_noop() {
     let original = flui_scene_build(10.0, 20.0);
     assert!(!original.is_null());
     assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+    // SAFETY: shared read of the live plugin box before transferring ownership to drop.
+    let entries = unsafe {
+        let scene = &*original.cast::<Scene>();
+        let version = scene.version();
+        version
+            .node(version.root())
+            .expect("a version holds its root")
+            .content()
+            .entries()
+            .len()
+    };
+    assert_eq!(entries, 1);
     // SAFETY: unique initialized allocation from this image, never moved or consumed.
     unsafe { flui_scene_drop(original) };
     assert_eq!(DROPS.load(Ordering::SeqCst), 1);
 
-    let allocation = flui_scene_build(30.0, 40.0);
-    assert!(!allocation.is_null());
-    // SAFETY: this aligned allocation contains one initialized Scene; read exactly once.
-    let moved = unsafe { allocation.cast::<Scene>().read() };
-    // SAFETY: the scene was moved out once and this live allocation is uniquely owned.
-    unsafe { flui_scene_free(allocation) };
-    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
-    let version = moved.version();
-    let root = version
-        .node(version.root())
-        .expect("a version holds its root");
-    assert_eq!(root.content().entries().len(), 1);
-    drop(moved);
-    assert_eq!(DROPS.load(Ordering::SeqCst), 2);
-
-    // SAFETY: both entry points explicitly accept null without any allocation ownership.
+    // SAFETY: the drop entry accepts null without any allocation ownership.
     unsafe {
         flui_scene_drop(std::ptr::null_mut());
-        flui_scene_free(std::ptr::null_mut());
     }
-    assert_eq!(DROPS.load(Ordering::SeqCst), 2);
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -156,4 +165,19 @@ fn a_panicking_scene_function_answers_null_and_the_next_build_works() {
     NEXT_BUILD.set(NextBuild::Payload);
     // SAFETY: unique initialized allocation from this image, never moved or consumed.
     unsafe { flui_scene_drop(built) };
+}
+
+/// A panic in a scene payload's `Drop` during `flui_scene_drop` cannot unwind
+/// out of the `extern "C"` entry: it aborts the host's process unless the drop
+/// entry contains it inside the plugin image.
+#[test]
+fn a_panicking_payload_drop_stays_inside_the_plugin_entry() {
+    let before = DROPS.load(Ordering::SeqCst);
+    NEXT_BUILD.set(NextBuild::PanickingDrop);
+    let built = flui_scene_build(10.0, 20.0);
+    NEXT_BUILD.set(NextBuild::Payload);
+    assert!(!built.is_null());
+    // SAFETY: unique initialized allocation from this image, never moved or consumed.
+    unsafe { flui_scene_drop(built) };
+    assert_eq!(DROPS.load(Ordering::SeqCst), before + 1);
 }
