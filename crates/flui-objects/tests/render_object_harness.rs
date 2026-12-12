@@ -67,7 +67,7 @@
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMetadata` | `harness_metadata_*` | yes | - | - | yes | - |
-//! | `RenderFlex` | `harness_flex_*` | yes | yes | — | yes | queries, baseline |
+//! | `RenderFlex` | `harness_flex_*` | yes | yes | - | yes | queries, baseline |
 //! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
 //! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
