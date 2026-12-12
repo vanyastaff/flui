@@ -156,6 +156,12 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// (last) first, and is hit only through a child. Implementors override
     /// to add their own target area, transforms or special hit behavior.
     ///
+    /// A resting pointer is probed again only when the tree's
+    /// [`HitRevision`](crate::pipeline::PipelineOwner::hit_revision) moves, which every
+    /// edit of a render object through its tree does. A hit test that reads state kept
+    /// outside the tree (a shared cell, a delegate) marks layout or paint when that state
+    /// changes, or a resting pointer keeps hovering what it hovered.
+    ///
     /// The context provides:
     /// - Position via `ctx.position()` or `ctx.x()`, `ctx.y()`
     /// - Bounds checking via `ctx.is_within_size(w, h)`

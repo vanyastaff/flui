@@ -36,10 +36,12 @@ impl PipelineOwner {
         if self.tracks_settle_at.is_some_and(|settles| at < settles) {
             return None;
         }
-        Some(
-            HitRevision::new(self.render_tree.revision())
-                .join(HitRevision::new(self.hit_records_revision)),
-        )
+        let tree = self.render_tree.revision();
+        // Two counts that only grow: their sum grows whenever either does and holds only
+        // while both do. It wraps rather than overflows, which no count of writes reaches.
+        Some(HitRevision::new(
+            tree.wrapping_add(self.hit_records_revision),
+        ))
     }
 
     /// Hit-tests the render tree at `position` (root-local

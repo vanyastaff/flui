@@ -491,12 +491,16 @@ pub(crate) fn unclaimed_wins_cancel_no_listener() {
 
 /// Hover freezes while a moving member owns a contact (ADR-0208 rule 6): no
 /// region is entered or exited, by the dragging mouse or by another one
-/// hovering, until the contact ends; the first refresh after it hit-tests
+/// hovering, until the contact ends; the first refresh after it hit-tests,
+/// under the revision of the refresh before the latch too,
 /// where each source went, and the end of the latch asks for the frame that
 /// runs it.
+///
+/// Red-check: leave a followed move's refresh remembered, and the mouse that
+/// moved under the latch enters nothing.
 pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
     use flui_interaction::events::PointerButtons;
-    use flui_interaction::pointer::{MouseRegionCallbacks, MouseTrackerAnnotation};
+    use flui_interaction::pointer::{HitRevision, MouseRegionCallbacks, MouseTrackerAnnotation};
     // (dragging device, the device whose hover is watched, heard under the
     // latch, heard after the refresh that follows it)
     type Case = (
@@ -585,6 +589,14 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
         if dragging == PointerKind::Touch {
             send(hover(10.0));
         }
+        // A refresh before the latch, under the revision the one after it is told: a move
+        // the latch only followed is probed all the same (issue #3589).
+        let revision = Some(HitRevision::new(1));
+        lane.enter(|| {
+            binding
+                .mouse_tracker()
+                .refresh_devices(revision, |_, position, _| route(position));
+        });
         send(down(contact, at(10.0, 0.0), dragging));
         send(moved(40.0));
         assert!(binding.is_hover_frozen(), "the drag owns the contact");
@@ -612,7 +624,7 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
         lane.enter(|| {
             binding
                 .mouse_tracker()
-                .update_all_devices(|_, position, _| route(position));
+                .refresh_devices(revision, |_, position, _| route(position));
         });
         assert_eq!(frozen, frozen_heard, "{dragging:?}: frozen under the latch");
         assert_eq!(

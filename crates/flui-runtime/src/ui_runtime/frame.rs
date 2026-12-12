@@ -1371,35 +1371,42 @@ impl UiRuntime {
     /// after the refresh ran.
     pub(super) fn refresh_hover_of(presentation: &PresentationState) -> FirstPanic {
         let hit_panic = std::cell::Cell::new(FirstPanic::new());
+        let partial = std::cell::Cell::new(false);
         // Hover refresh runs contained so the frame's obligations run; its
         // failure follows the hit tests' own.
         let mut refresh = FirstPanic::new();
         refresh.contain(|| {
+            let tracker = presentation.gestures().mouse_tracker();
             // Read at now, before the probes below read their tracks at now or later: a track
             // at rest then is at rest for every probe.
             let revision = presentation.hit_revision(presentation.hit_time(None));
-            presentation.gestures().mouse_tracker().refresh_devices(
-                revision,
-                |surface, position, kind| {
-                    let mut result = flui_interaction::pointer::HitTestResult::new();
-                    // A committed frame has published its layout, so the
-                    // tree answers; a render object's panic is a miss and
-                    // reported after the refresh. Each device is probed in
-                    // the tree of the surface it hovers, its tracks read at the tick of now:
-                    // the frame just committed shows them there.
-                    let query = presentation.pointer_hit_query(kind, None);
-                    if let ViewHitTest::Answered { panic } =
-                        presentation.hit_test_surface(surface, &mut result, position, query)
-                    {
+            tracker.refresh_devices(revision, |surface, position, kind| {
+                let mut result = flui_interaction::pointer::HitTestResult::new();
+                // A committed frame has published its layout, so the
+                // tree answers; a render object's panic is a miss and
+                // reported after the refresh. Each device is probed in
+                // the tree of the surface it hovers, its tracks read at the tick of now:
+                // the frame just committed shows them there.
+                let query = presentation.pointer_hit_query(kind, None);
+                match presentation.hit_test_surface(surface, &mut result, position, query) {
+                    ViewHitTest::Answered { panic: None } => {}
+                    ViewHitTest::Answered {
+                        panic: Some(payload),
+                    } => {
                         let mut held = hit_panic.take();
-                        if let Some(payload) = panic {
-                            held.record(payload);
-                        }
+                        held.record(payload);
                         hit_panic.set(held);
+                        partial.set(true);
                     }
-                    result
-                },
-            );
+                    _ => partial.set(true),
+                }
+                result
+            });
+            // An answer missing a panicked subtree, or a busy tree's empty one, is asked
+            // again at the next refresh, though nothing a hit test reads changed.
+            if partial.get() {
+                tracker.forget_refresh();
+            }
         });
         let mut first = hit_panic.into_inner();
         first.absorb(refresh);

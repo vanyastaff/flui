@@ -727,3 +727,141 @@ pub(crate) fn a_frame_reports_its_semantics_diagnostics() {
         "the frame reported it"
     );
 }
+
+/// A hover refresh whose hit test a render object panicked in answered only in part, so the
+/// next frame probes the resting mouse again though nothing a hit test reads has moved; a frame
+/// after that one, with nothing moved, probes nobody (issue #3589).
+///
+/// Red-check: leave the partial refresh remembered, and the next frame probes nobody.
+pub(crate) fn a_hover_refresh_a_render_object_panicked_in_is_run_again() {
+    use std::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
+
+    use flui_foundation::Leaf;
+    use flui_foundation::geometry::{Offset, Size};
+    use flui_interaction::events::{PointerEvent, PointerKind, make_move_event_for_id};
+    use flui_interaction::ids::InputSurface;
+    use flui_rendering::{
+        BoxHitTestContext, BoxLayoutContext, PaintContext, parent_data::BoxParentData,
+        traits::RenderBox,
+    };
+    use flui_view::{IntoView, RenderView, View};
+
+    /// How often the box was hit-tested, and whether its next hit test panics.
+    #[derive(Debug, Default)]
+    struct Probes {
+        count: Cell<u32>,
+        panics: Cell<bool>,
+    }
+    #[derive(Debug)]
+    struct ProbedBox(Rc<Probes>);
+    impl flui_foundation::inspect::Inspect for ProbedBox {
+        fn kind(&self) -> &'static str {
+            "ProbedBox"
+        }
+
+        fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+    }
+    impl RenderBox for ProbedBox {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+        fn perform_layout(
+            &mut self,
+            _ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> flui_rendering::RenderResult<Size> {
+            Ok(Size::new(200.0, 200.0))
+        }
+        fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
+        fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Leaf, BoxParentData>) -> bool {
+            self.0.count.set(self.0.count.get() + 1);
+            assert!(
+                !self.0.panics.get(),
+                "a render object that cannot be hit now"
+            );
+            ctx.is_within_own_size()
+        }
+    }
+    #[derive(Clone)]
+    struct Probed(Rc<Probes>);
+    impl RenderView for Probed {
+        type Protocol = flui_rendering::protocol::BoxProtocol;
+        type RenderObject = ProbedBox;
+        fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> ProbedBox {
+            ProbedBox(Rc::clone(&self.0))
+        }
+        fn update_render_object(
+            &self,
+            _ctx: &flui_view::RenderObjectContext<'_>,
+            _render_object: &mut ProbedBox,
+        ) -> flui_rendering::RenderUpdateImpact {
+            flui_rendering::RenderUpdateImpact::NONE
+        }
+    }
+    impl View for Probed {
+        fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+            flui_view::element::ElementKind::render_variable(self)
+        }
+    }
+
+    let probes = Rc::new(Probes::default());
+    let ui_runtime = UiRuntime::for_test();
+    let id = ui_runtime.presentation_id();
+    ui_runtime
+        .enter(|ui_runtime| {
+            ui_runtime.attach_root_widget_to_for_test(id, &Probed(Rc::clone(&probes)).into_view())
+        })
+        .expect("the box attaches");
+    let frame = || {
+        ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut ScriptedSink::always_presents()))
+    };
+    let _ = frame();
+
+    let mut hover = make_move_event_for_id(
+        flui_interaction::ids::PointerId::try_from(3_u64).expect("nonzero"),
+        Offset::new(10.0, 10.0),
+        PointerKind::Mouse,
+    )
+    .expect("finite test position");
+    let PointerEvent::Move(update) = &mut hover else {
+        unreachable!("the move helper builds a move")
+    };
+    update.buttons = flui_interaction::events::pointer::PointerButtons::NONE;
+    ui_runtime.enter(|ui_runtime| {
+        ui_runtime.handle_input_on(id, InputSurface::Window, PlatformInput::Pointer(hover));
+    });
+    let _ = frame();
+    let _ = frame();
+    let settled = probes.count.get();
+    let _ = frame();
+    assert_eq!(probes.count.get(), settled, "an idle frame probes nobody");
+
+    // A repaint moves the revision; its refresh's hit test panics in the box.
+    probes.panics.set(true);
+    let pipeline = ui_runtime
+        .presentations
+        .get(id)
+        .expect("installed")
+        .renderer()
+        .root_pipeline_owner();
+    pipeline.with_mut(|owner| {
+        let root = owner.root_id().expect("a root");
+        owner.mark_needs_paint(root);
+    });
+    let _ = catch_unwind(AssertUnwindSafe(frame));
+    assert_eq!(
+        probes.count.get(),
+        settled + 1,
+        "the repaint's refresh probed"
+    );
+    probes.panics.set(false);
+
+    let _ = frame();
+    assert_eq!(
+        probes.count.get(),
+        settled + 2,
+        "the refresh that answered in part runs again"
+    );
+    let _ = frame();
+    assert_eq!(probes.count.get(), settled + 2, "and then holds");
+}

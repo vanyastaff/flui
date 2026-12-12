@@ -508,9 +508,6 @@ pub struct PresentationState {
     embedded_roots: RefCell<
         rustc_hash::FxHashMap<flui_interaction::ids::EmbeddedSurfaceId, flui_foundation::RenderId>,
     >,
-    /// How many times [`Self::embedded_roots`] changed: a surface's hit tests walk from the
-    /// root it names, so the hover refresh joins this to the tree's revision.
-    embedded_roots_revision: Cell<u64>,
     /// The frame queue, outcome mailbox and observer of this presentation's
     /// haptics (ADR-0210), on the gesture clock.
     haptics: flui_interaction::haptics::HapticsHost,

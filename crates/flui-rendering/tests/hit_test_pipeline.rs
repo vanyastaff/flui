@@ -1506,13 +1506,14 @@ pub(crate) fn nonfinite_context_transform_refuses_before_hit_and_preserves_sibli
 }
 
 /// The hit revision names what a hit test reads (issue #3589): a frame that
-/// changes nothing and a hit test itself leave it, and a layout, a new root
-/// and a removed node each move it, so a resting mouse is hit-tested again
-/// only after one of them.
+/// changes nothing and a hit test itself leave it, and a repaint, the scene it
+/// applies, a layout, a new root and a removed node each move it, so a resting
+/// mouse is hit-tested again only after one of them.
 ///
 /// Red-check: leave the slab's writes uncounted, and the removed node
 /// keeps the revision; leave the root change uncounted, and the cleared
-/// root keeps it.
+/// root keeps it; leave the paint pass or the applied scene uncounted, and
+/// the repaint before its scene is applied, or the scene, keeps it.
 pub(crate) fn the_hit_revision_moves_only_with_what_a_hit_test_reads() {
     use flui_foundation::geometry::Size;
     use flui_layer::TrackTime;
@@ -1545,12 +1546,23 @@ pub(crate) fn the_hit_revision_moves_only_with_what_a_hit_test_reads() {
     assert_eq!(hits(&owner, 10.0, 10.0).first(), Some(&leaf));
     assert_eq!(revision(&owner), Some(settled), "a hit test only reads");
 
+    // A repaint moves it once its pass commits, before its scene is applied, and again as the
+    // scene is applied: a hit test reads the paint orders, then the records placed with it.
+    owner.mark_needs_paint(leaf);
+    let (painted, _) = scene.drive(&mut owner, |owner, writer| {
+        owner.run_frame(writer).expect("a repaint");
+        revision(owner).expect("settled")
+    });
+    assert_ne!(painted, settled, "a committed paint pass");
+    let repainted = revision(&owner).expect("settled");
+    assert_ne!(repainted, painted, "the scene a repaint applied");
+
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(150.0, 150.0))));
     let _ = scene
         .run_frame(&mut owner)
         .expect("a frame laying out anew");
     let laid_out = revision(&owner).expect("settled");
-    assert_ne!(laid_out, settled, "a layout under new constraints");
+    assert_ne!(laid_out, repainted, "a layout under new constraints");
 
     owner.remove_render_object(leaf);
     let removed = revision(&owner).expect("settled");

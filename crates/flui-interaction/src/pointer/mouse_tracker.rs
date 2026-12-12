@@ -208,7 +208,7 @@ struct DeviceState {
     current_cursor: Cursor,
     /// Whether the device's pointer is inside the hosting window. Cleared by
     /// the window-leave sweep, restored by any subsequent motion — while
-    /// false, ambient re-hit-testing (`update_all_devices`) must skip the
+    /// false, ambient re-hit-testing (`refresh_devices`) must skip the
     /// device, or the frame requested right after a sweep would re-enter the
     /// regions at the stale last-known position and undo the sweep.
     inside_window: bool,
@@ -692,7 +692,7 @@ impl MouseTracker {
         let outgoing: Retired = {
             let mut inner = self.inner.borrow_mut();
             // A region dropped from a device's order while still on its hit path is entered
-            // again by the next refresh, as it was before refreshes could hold.
+            // again by the next refresh, whatever revision that refresh is told.
             inner.refreshed_at = None;
             for state in inner.devices.values_mut() {
                 state.active_order.retain(|id| *id != region_id);
@@ -860,7 +860,7 @@ impl MouseTracker {
 
     /// Record where a move took its source while hover is frozen, without
     /// entering, exiting or changing the cursor: the first refresh after the
-    /// freeze ([`update_all_devices`](Self::update_all_devices) on the next
+    /// freeze ([`refresh_devices`](Self::refresh_devices) on the next
     /// frame, or the next move) hit-tests the position the source reached.
     pub(crate) fn follow_frozen_on(&self, surface: InputSurface, event: &PointerEvent) {
         let PointerEvent::Move(update) = event else {
@@ -1055,28 +1055,24 @@ impl MouseTracker {
     /// follows its minimum target): the window's tree for
     /// [`InputSurface::Window`], the tree an embedded surface shows for its
     /// devices. Every surface's devices inside the window are refreshed.
-    pub fn update_all_devices<F>(&self, hit_test_fn: F)
-    where
-        F: Fn(InputSurface, Offset<f64>, crate::events::PointerKind) -> HitTestResult,
-    {
-        self.refresh_devices(None, hit_test_fn);
-    }
-
-    /// [`update_all_devices`](Self::update_all_devices), told the [`HitRevision`] of what
-    /// `hit_test_fn` reads: when the last refresh ran under the same revision and no source
-    /// moved, appeared or saw its annotations change since, every device's hover already
-    /// answers what a hit test would, and none is hit-tested again.
     ///
-    /// `None` names a state no revision promises anything about (a track still moving, a tree
-    /// that could not be read), and every device is hit-tested. A cursor publication still
-    /// owed is retried either way.
+    /// `revision` is the [`HitRevision`] of what `hit_test_fn` reads. When the last refresh ran
+    /// under the same revision, no source moved, appeared or saw its annotations change since,
+    /// and no cursor publication is owed to a cursor callback, every device's hover already
+    /// answers what a hit test would, and none is hit-tested again. `None` names a state no
+    /// revision promises anything about (a track still moving, a tree that could not be read),
+    /// and every device is hit-tested.
     pub fn refresh_devices<F>(&self, revision: Option<HitRevision>, hit_test_fn: F)
     where
         F: Fn(InputSurface, Offset<f64>, crate::events::PointerKind) -> HitTestResult,
     {
         let device_positions: SmallVec<[Probe; 2]> = {
             let mut inner = self.inner.borrow_mut();
-            if revision.is_some() && inner.refreshed_at == revision {
+            // A publication a callback failed or deferred is paid by observing the owner's
+            // cursor again, which only a probe does.
+            let cursor_owed =
+                inner.cursor_publication.pending && inner.cursor_change_callback.is_some();
+            if revision.is_some() && inner.refreshed_at == revision && !cursor_owed {
                 SmallVec::new()
             } else {
                 // Recorded before the hit tests: a move their callbacks admit clears it.
@@ -1153,6 +1149,13 @@ impl MouseTracker {
             work.invoke(&mut failure);
         }
         failure.finish();
+    }
+
+    /// Make the next [`refresh_devices`](Self::refresh_devices) hit-test every device whatever
+    /// revision it is told: the last refresh committed an answer that was not whole, a
+    /// render object that panicked during its hit test left out, or a tree that was busy.
+    pub fn forget_refresh(&self) {
+        self.inner.borrow_mut().refreshed_at = None;
     }
 
     /// Gets the last known window position for reported hardware, excluding fallback contacts.

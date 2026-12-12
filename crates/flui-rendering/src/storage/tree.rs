@@ -52,9 +52,10 @@ pub struct RenderTree {
     /// Root node ID (None if tree is empty).
     root: Option<RenderId>,
 
-    /// How many times the tree was opened for writing: each exclusive borrow
-    /// of its slab ([`Self::slab_mut`]) and each change of its root counts
-    /// one. See [`Self::revision`].
+    /// How many times the tree's nodes were opened for writing: each exclusive
+    /// borrow of its slab ([`Self::slab_mut`]) counts one. The root a hit test
+    /// starts from is the owner's, which counts its own changes. See
+    /// [`Self::revision`].
     revision: u64,
 }
 
@@ -109,15 +110,15 @@ impl RenderTree {
     }
 
     /// A count that names this state of the tree: it grows each time the tree is
-    /// opened for writing, so two equal readings promise that no node, link,
-    /// geometry or root changed between them. A reading that grew promises
+    /// opened for writing, so two equal readings promise that no node, link or
+    /// geometry changed between them. A reading that grew promises
     /// nothing either way: a write that changed nothing still counts.
     ///
     /// What a hit test at a fixed position reads of the tree is unchanged
     /// while this is ([`PipelineOwner::hit_revision`](crate::pipeline::PipelineOwner::hit_revision)).
     #[inline]
     #[must_use]
-    pub fn revision(&self) -> u64 {
+    pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
@@ -155,7 +156,6 @@ impl RenderTree {
     #[inline]
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_root(&mut self, root: Option<RenderId>) {
-        self.revision += 1;
         self.root = root;
     }
 

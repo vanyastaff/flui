@@ -358,7 +358,6 @@ impl PresentationState {
             accessibility: accessibility.as_ref().map(Rc::downgrade),
             gestures,
             embedded_roots: RefCell::default(),
-            embedded_roots_revision: Cell::new(0),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),
@@ -523,7 +522,6 @@ impl PresentationState {
             accessibility: accessibility.as_ref().map(Rc::downgrade),
             gestures,
             embedded_roots: RefCell::default(),
-            embedded_roots_revision: Cell::new(0),
             haptics,
             wheel_preferences: flui_interaction::pointer::WheelPreferencesSource::new(
                 flui_platform::WheelPreferences::default(),
