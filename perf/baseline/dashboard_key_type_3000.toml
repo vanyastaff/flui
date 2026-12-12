@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_key_type_3000]
-allocated_bytes = 420823
-allocations = 364
+allocated_bytes = 418983
+allocations = 362
 builds_run = 19
 damage_full = 0
 damage_rects = 0
@@ -25,5 +25,5 @@ reallocations = 29
 render_objects_created = 0
 scene_depth_updates = 0
 scene_nodes_visited = 2
-scene_ops = 2
+scene_ops = 4
 semantics_nodes_updated = 0

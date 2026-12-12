@@ -10927,6 +10927,54 @@ fn harness_viewport_stacks_two_slivers() {
     assert_eq!(run.sliver_geometry(run.id("body")).scroll_extent, 80.0);
 }
 
+/// A viewport is a repaint boundary (ADR-0441): a repaint beside it paints the
+/// same nodes whatever the viewport holds, since its slivers record into its
+/// own content and the repaint above only places its slot. Both viewport types,
+/// over a list of 4 rows and of 400.
+fn harness_viewport_is_a_repaint_boundary() {
+    let shrink = |sliver: TreeNode| shrink_wrapping_viewport(sliver);
+    let viewports: [(&str, &dyn Fn(TreeNode) -> TreeNode); 2] = [
+        ("viewport", &viewport),
+        ("shrink_wrapping_viewport", &shrink),
+    ];
+    for (kind, viewport) in viewports {
+        let repainted_beside = |rows: usize| {
+            let list = fixed_extent_list(
+                20.0,
+                (0..rows)
+                    .map(|_| box_node(RenderColoredBox::red(300.0, 20.0)))
+                    .collect(),
+            );
+            let mut run = RenderTester::mount(
+                box_node(RenderFlex::column())
+                    .child(box_node(RenderColoredBox::green(300.0, 10.0)).label("beside"))
+                    .child(
+                        box_node(RenderSizedBox::fixed(300.0, 100.0))
+                            .child(viewport(list).label("scrolled")),
+                    ),
+            )
+            .with_constraints(loose(400.0))
+            .run_frame();
+            assert!(
+                run.owner()
+                    .render_tree()
+                    .get(run.id("scrolled"))
+                    .is_some_and(|node| node.is_repaint_boundary()),
+                "a {kind} is a repaint boundary"
+            );
+            let before = run.owner().counters().nodes_painted;
+            run.mark_needs_paint(run.id("beside"));
+            run.pump();
+            run.owner().counters().nodes_painted - before
+        };
+        assert_eq!(
+            repainted_beside(4),
+            repainted_beside(400),
+            "a repaint beside a {kind} paints none of its rows"
+        );
+    }
+}
+
 /// A viewport's dry layout is the size its layout takes, all its constraints allow, under a
 /// loose window and a tight one, so a parent that sizes it dry lays it out where it lands.
 fn harness_viewport_predicts_the_size_it_takes() {
@@ -17949,6 +17997,10 @@ fn family_viewport() {
             (
                 "viewport_predicts_the_size_it_takes",
                 harness_viewport_predicts_the_size_it_takes,
+            ),
+            (
+                "viewport_is_a_repaint_boundary",
+                harness_viewport_is_a_repaint_boundary,
             ),
             (
                 "shrink_wrapping_viewport_sizes_to_sliver_extent_under_unbounded_main_axis",

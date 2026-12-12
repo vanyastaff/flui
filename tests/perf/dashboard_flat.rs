@@ -25,7 +25,9 @@ use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 
 use super::dashboard::page::WINDOW_HEIGHT;
 use super::dashboard::{across_row, hold_window, settled, visible_orders, window_rect};
-use super::{UnobservedTester, aim, paragraphs, row_top};
+use flui_testing::perf::Measured;
+
+use super::{UnobservedTester, aim, baselines, measured, paragraphs, row_top};
 
 /// The centre of `rect` as a pointer position.
 fn centre(rect: Rect) -> LogicalPoint {
@@ -87,33 +89,62 @@ fn perf_hovering_a_row_of_3000_orders() {
 }
 
 /// The mouse moves from the sidebar's brand onto "Customers", an item that is
-/// not the current section: the item's button takes its hover.
-fn hover_nav(scenario: &str, rows: u32) {
+/// not the current section, over `rows` orders: the item's button takes its
+/// hover. Returns the window, which the caller holds.
+fn hover_nav(rows: u32) -> Measured {
     let mut t = settled(rows);
     let brand = aim(&mut t, "Acme Admin");
     move_mouse(&mut t, brand);
     let item = aim(&mut t, "Customers");
-    let (report, _held) = hold_window(&mut t, scenario, |t| move_mouse(t, item));
+    let window = measured(&mut t, &format!("dashboard_hover_nav_{rows}"), |t| {
+        move_mouse(t, item);
+    });
+    let report = window
+        .report()
+        .expect("the tester's window has a host at both ends of the window");
     assert!(
         report.build.elements_built > 0,
         "the item under the mouse rebuilds for its hover"
     );
     t.finish();
-}
-
-#[test]
-fn perf_hovering_a_navigation_item_over_300_orders() {
-    hover_nav("dashboard_hover_nav_300", 300);
+    window
 }
 
 #[test]
 fn perf_hovering_a_navigation_item_over_1000_orders() {
-    hover_nav("dashboard_hover_nav_1000", 1_000);
+    let window = hover_nav(1_000);
+    let report = window
+        .report()
+        .expect("the tester's window has a host at both ends of the window");
+    let _held = baselines().hold_measured(
+        "dashboard_hover_nav_1000",
+        &report.counters(),
+        &window.cost(),
+    );
 }
 
+/// A hover in the sidebar does and costs the same over 3 000 orders as over
+/// 300: the table it does not touch sits in its scroll view's viewport, a
+/// repaint boundary of its own, so the sidebar's repaint neither walks nor
+/// composes its rows (ADR-0441). `Baselines::hold_scaling` holds equal work
+/// and heap counts and, in `perf.yml`'s `perf-gates`, instructions within 5%.
 #[test]
-fn perf_hovering_a_navigation_item_over_3000_orders() {
-    hover_nav("dashboard_hover_nav_3000", 3_000);
+fn perf_scaling_hovering_a_navigation_item_costs_the_same_over_any_table() {
+    let small = hover_nav(300);
+    let large = hover_nav(3_000);
+    let host = "the tester's window has a host at both ends of the window";
+    let _held = baselines().hold_scaling(
+        (
+            "dashboard_hover_nav_300",
+            &small.report().expect(host).counters(),
+            &small.cost(),
+        ),
+        (
+            "dashboard_hover_nav_3000",
+            &large.report().expect(host).counters(),
+            &large.cost(),
+        ),
+    );
 }
 
 /// The chart's months: one bar each, two while comparing.

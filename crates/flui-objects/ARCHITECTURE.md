@@ -224,6 +224,16 @@ destroyed under the same `FirstPanic` containment (ADR-0281 §3).
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
 cover both viewport types, competing failures, stale callbacks and recovery.
 
+### A viewport is a repaint boundary
+
+`RenderViewport` and `RenderShrinkWrappingViewport` answer `true` from
+`is_repaint_boundary`, as Flutter's `RenderViewportBase` does (ADR-0441). A
+scroll view's slivers record into the viewport's own content, so a repaint above
+the viewport places its slot without walking the rows the clip hides, and a
+repaint inside it stays in its content. `harness_viewport_is_a_repaint_boundary`
+checks both types and that a sibling's repaint paints as many nodes over 400 rows
+as over 4.
+
 ### Delegate subscriptions own cancellation and revoke callbacks before callouts
 
 CustomPaint and Flow retain the actual listenable and registration ID. Cleanup

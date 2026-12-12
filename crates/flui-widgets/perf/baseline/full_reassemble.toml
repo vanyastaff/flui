@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [full_reassemble]
-allocated_bytes = 167344
-allocations = 711
+allocated_bytes = 168254
+allocations = 718
 builds_run = 277
 damage_full = 0
 damage_rects = 0
@@ -25,5 +25,5 @@ reallocations = 84
 render_objects_created = 0
 scene_depth_updates = 0
 scene_nodes_visited = 7
-scene_ops = 43
+scene_ops = 44
 semantics_nodes_updated = 18
