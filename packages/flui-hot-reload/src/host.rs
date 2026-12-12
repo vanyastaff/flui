@@ -15,7 +15,7 @@
 //! Cross-platform: uses [`DynLib`] for loading (dlopen on Unix, LoadLibraryW on
 //! Windows).
 
-use std::{ops::Deref, path::Path, ptr::NonNull};
+use std::{marker::PhantomData, ops::Deref, path::Path, ptr::NonNull};
 
 use flui_sdk::hooks::Scene;
 
@@ -235,7 +235,8 @@ impl ScenePlugin {
         let scene = NonNull::new(ptr.cast::<Scene>())?;
         Some(PluginScene {
             scene,
-            plugin: self,
+            drop_fn: self.drop_fn,
+            plugin: PhantomData,
         })
     }
 
@@ -319,7 +320,8 @@ impl ScenePlugin {
 /// ```
 pub struct PluginScene<'plugin> {
     scene: NonNull<Scene>,
-    plugin: &'plugin ScenePlugin,
+    drop_fn: SceneDropFn,
+    plugin: PhantomData<&'plugin ScenePlugin>,
 }
 
 impl std::fmt::Debug for PluginScene<'_> {
@@ -339,9 +341,9 @@ impl Deref for PluginScene<'_> {
             reason = "dereferences the uniquely owned plugin Scene box while the plugin is borrowed"
         )]
         // SAFETY: `self.scene` is the live, uniquely owned `Box<Scene>` returned
-        // by `self.plugin.build_fn`, ABI-checked at load time, and `self.plugin`
-        // stays borrowed and loaded for `'plugin`. Only shared references are
-        // ever handed out before `Drop` returns the box to `drop_fn`.
+        // by the plugin's `build_fn`, ABI-checked at load time, and `'plugin`
+        // keeps the owning `ScenePlugin` borrowed and loaded. Only shared
+        // references are ever handed out before `Drop` returns the box to `drop_fn`.
         unsafe {
             self.scene.as_ref()
         }
@@ -355,11 +357,78 @@ impl Drop for PluginScene<'_> {
             reason = "returns the live Scene allocation to the plugin image that allocated it"
         )]
         // SAFETY: `self.scene` is the live, uniquely owned `Box<Scene>` returned
-        // by `self.plugin.build_fn`, never moved out or freed, and `self.plugin`
-        // remains loaded for `'plugin`. `drop_fn` runs `Scene`'s drop glue and
+        // by the plugin's `build_fn`, never moved out or freed, and `'plugin`
+        // keeps the plugin image loaded. `drop_fn` runs `Scene`'s drop glue and
         // frees both its internal buffers and its outer box in the plugin image.
         unsafe {
-            (self.plugin.drop_fn)(self.scene.as_ptr().cast::<std::ffi::c_void>());
+            (self.drop_fn)(self.scene.as_ptr().cast::<std::ffi::c_void>());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::marker::PhantomData;
+    use std::ptr::NonNull;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use flui_layer::{AnnotatedRegionLayer, Layer, LayerTree};
+    use flui_sdk::hooks::Scene;
+
+    use super::PluginScene;
+
+    #[derive(Debug)]
+    struct Marker(Arc<AtomicUsize>);
+    impl Drop for Marker {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "matches `SceneDropFn`'s `unsafe extern \"C\"` signature"
+    )]
+    unsafe extern "C" fn drop_box_scene(ptr: *mut std::ffi::c_void) {
+        #[expect(unsafe_code, reason = "reconstructs the test's own Box<Scene>")]
+        // SAFETY: `ptr` came from `Box::into_raw(Box::new(scene))` in this test.
+        unsafe {
+            drop(Box::from_raw(ptr.cast::<Scene>()));
+        }
+    }
+
+    #[test]
+    fn plugin_scene_derefs_formats_and_drops_through_drop_fn() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let built = Scene::new(LayerTree::new(Layer::AnnotatedRegion(
+            AnnotatedRegionLayer::sized_by_parent(Arc::new(Marker(Arc::clone(&drops)))),
+        )));
+        let raw = Box::into_raw(Box::new(built));
+        let plugin_scene = PluginScene {
+            scene: NonNull::new(raw).expect("Box::into_raw is non-null"),
+            drop_fn: drop_box_scene,
+            plugin: PhantomData,
+        };
+
+        let root = plugin_scene.version().root();
+        let entries = plugin_scene
+            .version()
+            .node(root)
+            .expect("root node exists")
+            .content()
+            .entries()
+            .len();
+        assert_eq!(entries, 1, "Deref exposes the live Scene, not a default");
+
+        let formatted = format!("{plugin_scene:?}");
+        assert!(
+            formatted.starts_with("PluginScene { scene: "),
+            "Debug formats struct name and scene field: {formatted}"
+        );
+
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        drop(plugin_scene);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 }

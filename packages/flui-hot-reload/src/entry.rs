@@ -55,3 +55,40 @@ pub(crate) fn report(message: &str) {
         let _ = writeln!(std::io::stderr(), "[flui-hot-reload] {message}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::contain;
+
+    #[test]
+    fn contain_reports_non_text_panic_to_stderr_and_returns_none() {
+        const PROBE_VAR: &str = "FLUI_HOT_RELOAD_ENTRY_STDERR_PROBE";
+        if std::env::var_os(PROBE_VAR).is_some() {
+            let outcome: Option<()> = contain("probe_entry", || {
+                std::panic::panic_any(42_u32);
+            });
+            assert!(outcome.is_none());
+            return;
+        }
+
+        let output = std::process::Command::new(
+            std::env::current_exe().expect("current test executable path"),
+        )
+        .env(PROBE_VAR, "1")
+        .args([
+            "--exact",
+            "entry::tests::contain_reports_non_text_panic_to_stderr_and_returns_none",
+            "--nocapture",
+        ])
+        .output()
+        .expect("run stderr probe subprocess");
+        assert!(output.status.success(), "probe failed: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(
+                "[flui-hot-reload] probe_entry: the plugin's code panicked: a payload that is not text"
+            ),
+            "expected formatted non-text panic report on stderr, got: {stderr}"
+        );
+    }
+}
