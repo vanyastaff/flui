@@ -888,7 +888,7 @@ impl WebLoop {
         &self,
         handler: Rc<dyn flui_platform::WindowHandler>,
     ) -> WindowDelivery {
-        let state = Arc::downgrade(&self.state);
+        let state = Arc::downgrade(&self.key);
         WindowDelivery::counting_frames(
             handler,
             self.input.availability(),
@@ -907,13 +907,13 @@ impl WebLoop {
         if !self.signal.accepting() || self.rearm_posted.replace(true) {
             return;
         }
-        let state = Arc::downgrade(&self.state);
+        let state = Arc::downgrade(&self.key);
         js_sys::futures::spawn_local(async move {
             let Some(owner) = PageLoop::of(&state) else {
                 return;
             };
             owner.rearm_posted.set(false);
-            if !owner.signal.quitting() {
+            if owner.signal.accepting() {
                 owner.arm_deadlines();
             }
         });
@@ -1065,7 +1065,7 @@ impl WebLoop {
             return;
         };
         let delay = timeout_delay_ms(at);
-        let state = Arc::downgrade(&self.state);
+        let state = Arc::downgrade(&self.key);
         let fire = Closure::once_into_js(move || {
             let Some(owner) = PageLoop::of(&state) else {
                 return;
