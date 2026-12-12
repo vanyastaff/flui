@@ -72,6 +72,7 @@ impl WindowContext {
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(false));
         }
+        self.settle_deferred_covering(hwnd);
     }
 
     /// The client area moved, resized or changed scale, or the displays

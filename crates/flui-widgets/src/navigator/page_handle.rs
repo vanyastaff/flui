@@ -75,6 +75,18 @@ impl PageHandle {
         ctx.depend_on::<PageScope, _>(|scope| scope.page.clone())
     }
 
+    /// The route `ctx` is on, read without recording a rebuild dependency.
+    #[must_use]
+    pub(super) fn get_of(ctx: &dyn BuildContext) -> Option<Self> {
+        ctx.get::<PageScope, _>(|scope| scope.page.clone())
+    }
+
+    /// The mounted navigator owning this route, if it is still alive.
+    #[must_use]
+    pub(super) fn navigator_handle(&self) -> Option<NavigatorHandle> {
+        self.mounted()
+    }
+
     /// Whether this route is on top of its navigator.
     #[must_use]
     pub fn is_current(&self) -> bool {

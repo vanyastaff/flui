@@ -3,7 +3,8 @@
 //! and the queue that carries what `FluiActivity` receives and
 //! `NativeActivity` drops.
 //!
-//! The classes (`FluiActivity`, `FluiHost`, `FluiView` and their helpers) are
+//! The classes (`FluiActivity`, `FluiHost`, `FluiView`, `FluiCallback` and
+//! their helpers) are
 //! compiled from `crates/flui-native/android/java` into the checked-in dex,
 //! which `flui build` packs into the APK from the `flui-native` the
 //! application's lockfile resolves; the generated manifest names
@@ -35,7 +36,7 @@ use crate::PlatformError;
 /// the native methods and their signatures, the methods the library calls,
 /// the entries of the queue, and what each means. `FluiHost.PROTOCOL` states
 /// it on the Java side; the two are raised together.
-pub(crate) const PROTOCOL: i32 = 9;
+pub(crate) const PROTOCOL: i32 = 11;
 
 /// The binary name of the Activity class the manifest names.
 pub(crate) const ACTIVITY_CLASS: &str = "dev.flui.platform.FluiActivity";
@@ -960,15 +961,12 @@ mod tests {
         );
     }
 
-    /// No Java class takes a back from the system: none registers an
-    /// `OnBackInvokedCallback` or overrides `onBackPressed`. ADR-0255
-    /// decision 3 registers one only while the router can pop, and nothing
-    /// publishes that yet, so with the generated manifest's
-    /// `enableOnBackInvokedCallback` (flui-cli's
-    /// `the_base_names_flui_activity_with_the_code_it_needs`) every back on
-    /// Android 13 and later is the system's, as that manifest says. A change
-    /// that registers one rewrites this test, the manifest's comment and
-    /// `docs/gaps.md`'s "No system back" together.
+    /// No Java class takes a back from the system on its own: none registers an
+    /// `OnBackInvokedCallback` or overrides `onBackPressed`. On Android 13 and
+    /// later the Rust window registers an `OnBackInvokedCallback` proxy through
+    /// `FluiCallback` only while the active route tree reports `handles_back`,
+    /// leaving root-route Back to the system's back-to-home animation
+    /// (ADR-0255 decision 3).
     #[test]
     fn no_java_class_takes_the_back_from_the_system() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("android/java");

@@ -60,6 +60,9 @@ impl PresentationState {
 
     pub(crate) fn rearm_completion(&self) {
         if self.has_eligible_completion()
+            && !self.failure_backoff_holds(self.clock.now())
+            && !self.frames_in_flight().is_saturated()
+            && !self.device_abandoned()
             && let Some(scope) = &self.completion_scope
         {
             scope.rearm_completion_demand();

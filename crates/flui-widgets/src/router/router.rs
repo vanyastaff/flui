@@ -778,6 +778,17 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
             Refusal::Refused(refused) => refused,
         })
     }
+
+    fn handles_back(&self) -> bool {
+        self.shared
+            .upgrade()
+            .and_then(|shared| shared.navigator().ok())
+            .is_some_and(|navigator| navigator.handles_back())
+    }
+
+    fn location(&self) -> Option<RoutePath> {
+        self.shared.upgrade().and_then(|shared| shared.location())
+    }
 }
 
 /// Tells a router's listeners of committed stack changes, one delivery at a

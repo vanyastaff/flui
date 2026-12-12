@@ -613,10 +613,6 @@ impl RasterHost {
     }
 
     /// Trim the GPU memory behind every slot.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "no browser reports memory pressure to the page")
-    )]
     pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
         let mut caught = FirstPanic::new();
         self.reclaim_held(level, &mut caught);
