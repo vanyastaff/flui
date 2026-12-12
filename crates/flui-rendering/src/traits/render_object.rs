@@ -326,12 +326,17 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// [`hit_test_raw`](Self::hit_test_raw), with the laid-out rects of this
     /// node's children that the walk lends.
     ///
+    /// A seam between the walk and the box protocol's typed hit test, not a
+    /// method to implement or call: `RenderBox` types reach the rects through
+    /// `BoxHitTestContext::hit_test_children_in_sequence`.
+    ///
     /// The box walk calls this method. `child_rects` answers a child's rect
     /// only while each child of this node is hit inside it (ADR-0440); the box
     /// protocol hands it to its typed context, whose
     /// `hit_test_children_in_sequence` searches it. The default ignores it and
     /// calls [`hit_test_raw`](Self::hit_test_raw), so an object that implements
     /// the raw method alone keeps its behaviour.
+    #[doc(hidden)]
     fn hit_test_raw_with_child_rects(
         &self,
         position: P::Position,
@@ -688,7 +693,9 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// [`hit_test_transform`](Self::hit_test_transform) and no
     /// [`hit_slop_area`](Self::hit_slop_area). Typed render objects answer
     /// through `RenderBox::HIT_TEST_STAYS_IN_SIZE`, so the answer is a property
-    /// of the type. Default: `false`.
+    /// of the type. A parent's layout records its children's answers, so an
+    /// implementor whose answer changes marks its parent for layout when it
+    /// does. Default: `false`.
     fn hit_test_stays_in_size(&self) -> bool {
         false
     }

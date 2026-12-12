@@ -298,20 +298,21 @@ the widget configuration path and updates without remounting.
 `RenderFlex::hit_test` calls `hit_test_children_in_sequence` along its main axis when its spacing
 is not negative: `compute_child_offsets` clamps the free space, so alignment only adds space
 between children, and each child starts after the one before it in index order or, for `Rtl` or
-`Up`, in reverse. With negative spacing (or NaN) the children overlap and it tests them from the
-last, as before. The search runs only while every child declares
-`RenderBox::HIT_TEST_STAYS_IN_SIZE`
+`Up`, in reverse. With negative spacing the children overlap, and it tests them from the last, as
+before; NaN spacing fails the comparison and scans the same way. The search runs only while every
+child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
 ([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
-`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderPadding`,
-`RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`, `RenderParagraph`,
-`RenderRepaintBoundary` and `RenderOpacity` declare it: each one's `hit_test` misses outside its
+`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
+`RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
+`RenderParagraph`, `RenderRepaintBoundary` and `RenderOpacity` declare it: each one's `hit_test` misses outside its
 size before anything else, and none has a hit-test transform or an expanded hit area. A type that
 is hit outside its size on purpose (`RenderTransform`, `RenderFractionalTranslation`,
 `RenderRotatedBox`, `RenderAnimatedTransform`, a follower, `RenderContainer` with a transform,
 `RenderHitSlop`) must not declare it. `RenderListBody`, `RenderWrap`, `RenderGrid`, `RenderTable`
 and the slivers still test every child. The rows of
-[`tests/harness/flex_hit.rs`](tests/harness/flex_hit.rs) compare the search with a scan at every
-axis, direction, alignment and spacing, and pin the fallbacks.
+[`tests/harness/flex_hit.rs`](tests/harness/flex_hit.rs) compare the search with a scan on both
+axes and directions, all six main and three cross alignments, two spacings, whole and fractional
+sizes and children overflowing the flex, and pin the fallbacks.
 
 ### An overflow bar decides its form once, and its intrinsic heights estimate it
 

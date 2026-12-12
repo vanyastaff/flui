@@ -90,10 +90,11 @@ tests every child from the last. Both paths enter children through
 §5 **Who uses it.** `RenderFlex` calls §4 when its spacing is not negative (a NaN fails the test):
 `compute_child_offsets` clamps the free space, so alignment only adds space between children, and
 negative spacing overlaps them. With negative spacing it scans as before. `RenderFlex`,
-`RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderPadding`, `RenderConstrainedBox`,
-`RenderDecoratedBox`, `RenderStack`, `RenderListBody`, `RenderParagraph`, `RenderRepaintBoundary`
-and `RenderOpacity` declare §1: each one's `hit_test` misses outside its size before anything else
-(`ColoredBox` and `ConstrainedBox` through the default `hit_test`), and none has a hit-test
+`RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`, `RenderPadding`,
+`RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`, `RenderParagraph`,
+`RenderRepaintBoundary` and `RenderOpacity` declare §1: each one's `hit_test` misses outside its
+size before anything else (`ColoredBox`, `SizedBox` and `ConstrainedBox` through the default
+`hit_test`), and none has a hit-test
 transform or an expanded hit area. `RenderListBody`, `RenderWrap`, `RenderGrid`, `RenderTable` and
 the slivers do not search yet; each is a follow-up that needs its own ordering argument.
 
@@ -105,7 +106,7 @@ the slivers do not search yet; each is a follow-up that needs its own ordering a
   would claim outside its size, and the debug assertion names a declaration with a transform.
 - Good, because a parent whose children do not all declare, or whose layout is stale, gets the scan
   it had, with no state to invalidate by hand.
-- Bad, because a child that does not declare (a `Transform`, a `RenderSizedBox`, any third-party
+- Bad, because a child that does not declare (a `Transform`, a `RenderHitSlop`, any third-party
   box) turns the search off for its whole row, until it is opted in.
 - Bad, because the declaration is a promise about `hit_test` the compiler cannot check; the walk
   makes a broken promise a miss outside the size, not a wrong hit elsewhere.

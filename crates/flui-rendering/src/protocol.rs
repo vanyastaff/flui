@@ -46,6 +46,7 @@ pub use box_protocol::{
     DriverBoxLayoutContext, ErasedBoxLayoutContext, ErasedChildState, HitTestChildCallback,
     RawBoxHitTestContext, RawBoxLayoutContext,
 };
+#[doc(hidden)]
 pub use child_rects::ChildRects;
 pub use context_api::{HitTestContextApi, LayoutContextApi};
 pub use into_render_object::IntoRenderObject;

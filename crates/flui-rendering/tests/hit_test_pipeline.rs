@@ -654,6 +654,35 @@ fn row_of_ten(last: BoxedRenderObject) -> PipelineOwner {
     laid_out(owner, row)
 }
 
+/// A 10x10 leaf hit inside its size by the default `hit_test`, which does
+/// not declare `HIT_TEST_STAYS_IN_SIZE`.
+#[derive(Debug)]
+struct UndeclaredBox;
+
+impl flui_foundation::inspect::Inspect for UndeclaredBox {
+    fn kind(&self) -> &'static str {
+        "UndeclaredBox"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for UndeclaredBox {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx
+            .constraints()
+            .constrain(flui_foundation::geometry::Size::new(10.0, 10.0)))
+    }
+
+    fn paint(&self, _ctx: &mut flui_rendering::context::PaintContext<'_, Self::Arity>) {}
+}
+
 /// A hit test counts each node it enters. A row whose children all stay in
 /// their sizes searches their laid-out rects and enters only the child under
 /// the point (ADR-0440): a hit on the last child or the first enters the row
@@ -685,7 +714,7 @@ pub(crate) fn a_hit_test_counts_the_nodes_it_enters() {
         "a miss past the children enters the row alone"
     );
 
-    let owner = row_of_ten(Box::new(flui_objects::RenderSizedBox::fixed(10.0, 10.0)));
+    let owner = row_of_ten(Box::new(UndeclaredBox));
     assert_eq!(
         nodes_visited(&owner, 95.0, 5.0),
         2,

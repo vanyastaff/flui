@@ -129,6 +129,10 @@ impl RenderBox for RenderSizedBox {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
+    /// The default `hit_test` misses outside the size before anything else,
+    /// and the type has no hit-test transform or expanded hit area (ADR-0440).
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,

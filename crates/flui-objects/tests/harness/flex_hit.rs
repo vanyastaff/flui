@@ -81,27 +81,62 @@ const LABELS: [&str; CHILDREN] = [
     "c28", "c29", "c30", "c31", "c32", "c33", "c34", "c35", "c36", "c37", "c38", "c39", "c40",
     "c41", "c42", "c43", "c44", "c45", "c46", "c47", "c48", "c49",
 ];
-const MAIN: f64 = 1000.0;
 const CROSS: f64 = 80.0;
 
-/// Child `index`'s size: main extents of 0 to 11 (zero for every twelfth child), cross extents
-/// of 10 to 39, laid out along `horizontal` or not.
-fn child_size(index: usize, horizontal: bool) -> Size {
-    let main = ((index * 7) % 12) as f64;
-    let cross = 10.0 + ((index * 5) % 30) as f64;
-    if horizontal {
-        Size::new(main, cross)
-    } else {
-        Size::new(cross, main)
+/// The children's sizes and the room the flex lays them out in.
+#[derive(Debug, Clone, Copy)]
+enum Room {
+    /// Whole main extents in a flex long enough to hold them, with room to spare.
+    Whole,
+    /// Fractional main extents, whose offsets carry rounding, in the same long flex.
+    Fractional,
+    /// Fractional main extents in a flex shorter than the children, which overflow its end.
+    Overflowing,
+}
+
+impl Room {
+    /// The flex's main extent.
+    fn main(self) -> f64 {
+        match self {
+            Room::Whole | Room::Fractional => 1000.0,
+            Room::Overflowing => 150.0,
+        }
+    }
+
+    /// Child `index`'s size: main extents of 0 to about 12 (zero for every twelfth child), cross
+    /// extents of 10 to 39, laid out along `horizontal` or not.
+    fn child_size(self, index: usize, horizontal: bool) -> Size {
+        let step = ((index * 7) % 12) as f64;
+        let main = match self {
+            Room::Whole => step,
+            Room::Fractional | Room::Overflowing if step == 0.0 => 0.0,
+            Room::Fractional | Room::Overflowing => step * 1.1 + 1.0 / 3.0,
+        };
+        let cross = 10.0 + ((index * 5) % 30) as f64;
+        if horizontal {
+            Size::new(main, cross)
+        } else {
+            Size::new(cross, main)
+        }
+    }
+
+    /// The flex's size along `horizontal` or not.
+    fn flex_size(self, horizontal: bool) -> Size {
+        if horizontal {
+            Size::new(self.main(), CROSS)
+        } else {
+            Size::new(CROSS, self.main())
+        }
     }
 }
 
-/// A flex of [`CHILDREN`] children labelled `c0`, `c1`, …; with `undeclared`, child 0 is an
-/// [`UndeclaredLeaf`] of the same size, which turns the search off and changes nothing else.
-fn flex_of_children(flex: RenderFlex, horizontal: bool, undeclared: bool) -> LayoutRun {
+/// A flex of [`CHILDREN`] children labelled `c0`, `c1`, …, sized by `room`; with `undeclared`,
+/// child 0 is an [`UndeclaredLeaf`] of the same size, which turns the search off and changes
+/// nothing else.
+fn flex_of_children(flex: RenderFlex, room: Room, horizontal: bool, undeclared: bool) -> LayoutRun {
     let mut node: TreeNode = box_node(flex).label("flex");
     for (index, label) in LABELS.into_iter().enumerate() {
-        let size = child_size(index, horizontal);
+        let size = room.child_size(index, horizontal);
         let child = if undeclared && index == 0 {
             box_node(UndeclaredLeaf(size))
         } else {
@@ -109,12 +144,9 @@ fn flex_of_children(flex: RenderFlex, horizontal: bool, undeclared: bool) -> Lay
         };
         node = node.child(child.label(label));
     }
-    let size = if horizontal {
-        Size::new(MAIN, CROSS)
-    } else {
-        Size::new(CROSS, MAIN)
-    };
-    RenderTester::mount(node).with_size(size).run_layout()
+    RenderTester::mount(node)
+        .with_size(room.flex_size(horizontal))
+        .run_layout()
 }
 
 fn labels_of(run: &LayoutRun) -> Vec<(RenderId, String)> {
@@ -124,53 +156,75 @@ fn labels_of(run: &LayoutRun) -> Vec<(RenderId, String)> {
         .collect()
 }
 
-/// On every axis, direction, alignment and spacing, a flex that searches its children's rects
-/// hits what the same flex testing its children one by one hits, at the start, middle and end of
-/// every child (zero-extent ones included) and just before each, across the cross axis; and it
-/// enters at most one child per point, while the twin enters more.
+/// On every axis, direction, main and cross alignment and spacing, with whole and fractional
+/// sizes and with children overflowing the flex, a flex that searches its children's rects hits
+/// what the same flex testing its children one by one hits: at the start, middle and end of
+/// every child (zero-extent ones included), a quarter and one rounding step before each edge,
+/// across the cross axis; and it enters at most one child per point, while the twin enters more.
 ///
 /// Fails if the search picks a different child than the linear scan anywhere, misses an edge the
-/// walk's half-open size test admits, or the twin did not fall back to the linear scan.
+/// walk's half-open size test admits, reads back too few children to cover a rounding step at a
+/// boundary, or the twin did not fall back to the linear scan.
 pub fn harness_flex_hit_search_matches_the_linear_scan() {
-    let alignments = [
+    let main_alignments = [
         MainAxisAlignment::Start,
         MainAxisAlignment::End,
+        MainAxisAlignment::Center,
         MainAxisAlignment::SpaceBetween,
+        MainAxisAlignment::SpaceAround,
+        MainAxisAlignment::SpaceEvenly,
+    ];
+    let cross_alignments = [
+        CrossAxisAlignment::Start,
+        CrossAxisAlignment::Center,
+        CrossAxisAlignment::End,
     ];
     let mut configurations = 0;
     for horizontal in [true, false] {
         for text_direction in [TextDirection::Ltr, TextDirection::Rtl] {
             for vertical_direction in [VerticalDirection::Down, VerticalDirection::Up] {
-                for alignment in alignments {
-                    for spacing in [0.0, 8.0] {
-                        let flex = || {
-                            if horizontal {
-                                RenderFlex::row()
-                            } else {
-                                RenderFlex::column()
+                for main_alignment in main_alignments {
+                    for cross_alignment in cross_alignments {
+                        for spacing in [0.0, 8.0] {
+                            for room in [Room::Whole, Room::Fractional, Room::Overflowing] {
+                                let flex = || {
+                                    if horizontal {
+                                        RenderFlex::row()
+                                    } else {
+                                        RenderFlex::column()
+                                    }
+                                    .with_text_direction(text_direction)
+                                    .with_vertical_direction(vertical_direction)
+                                    .with_main_axis_alignment(main_alignment)
+                                    .with_cross_axis_alignment(cross_alignment)
+                                    .with_spacing(spacing)
+                                };
+                                let context = format!(
+                                    "horizontal {horizontal}, {text_direction:?}, \
+                                     {vertical_direction:?}, {main_alignment:?}, \
+                                     {cross_alignment:?}, spacing {spacing}, {room:?}"
+                                );
+                                let searched = flex_of_children(flex(), room, horizontal, false);
+                                let linear = flex_of_children(flex(), room, horizontal, true);
+                                assert_same_hits(&searched, &linear, room, horizontal, &context);
+                                configurations += 1;
                             }
-                            .with_text_direction(text_direction)
-                            .with_vertical_direction(vertical_direction)
-                            .with_main_axis_alignment(alignment)
-                            .with_spacing(spacing)
-                        };
-                        let context = format!(
-                            "horizontal {horizontal}, {text_direction:?}, \
-                             {vertical_direction:?}, {alignment:?}, spacing {spacing}"
-                        );
-                        let searched = flex_of_children(flex(), horizontal, false);
-                        let linear = flex_of_children(flex(), horizontal, true);
-                        assert_same_hits(&searched, &linear, horizontal, &context);
-                        configurations += 1;
+                        }
                     }
                 }
             }
         }
     }
-    assert_eq!(configurations, 48);
+    assert_eq!(configurations, 864);
 }
 
-fn assert_same_hits(searched: &LayoutRun, linear: &LayoutRun, horizontal: bool, context: &str) {
+fn assert_same_hits(
+    searched: &LayoutRun,
+    linear: &LayoutRun,
+    room: Room,
+    horizontal: bool,
+    context: &str,
+) {
     let searched_labels = labels_of(searched);
     let linear_labels = labels_of(linear);
     let mut points = Vec::new();
@@ -188,12 +242,15 @@ fn assert_same_hits(searched: &LayoutRun, linear: &LayoutRun, horizontal: bool, 
         } else {
             (offset.dy, size.height, offset.dx, size.width)
         };
+        let end = start + extent;
         let mains = [
             start - 0.25,
+            start.next_down(),
             start,
             start + extent / 2.0,
-            start + extent - 0.25,
-            start + extent,
+            end - 0.25,
+            end.next_down(),
+            end,
         ];
         let crosses = [
             0.0,
@@ -214,7 +271,12 @@ fn assert_same_hits(searched: &LayoutRun, linear: &LayoutRun, horizontal: bool, 
             }
         }
     }
-    points.extend([(-1.0, -1.0), (MAIN - 0.25, CROSS - 0.25), (MAIN, CROSS)]);
+    let far = room.flex_size(horizontal);
+    points.extend([
+        (-1.0, -1.0),
+        (far.width - 0.25, far.height - 0.25),
+        (far.width, far.height),
+    ]);
 
     let (mut searched_visits, mut linear_visits) = (0, 0);
     let mut hits = 0;
@@ -234,9 +296,9 @@ fn assert_same_hits(searched: &LayoutRun, linear: &LayoutRun, horizontal: bool, 
         searched_visits += visits;
         linear_visits += nodes_visited(linear.owner(), x, y);
     }
-    assert!(hits > CHILDREN, "{context}: the points hit children");
+    assert!(hits >= 10, "{context}: the points hit children");
     assert!(
-        linear_visits > 10 * searched_visits,
+        linear_visits > 5 * searched_visits,
         "{context}: the twin tested its children one by one \
          ({linear_visits} visits against {searched_visits})"
     );
@@ -357,4 +419,134 @@ pub fn harness_flex_hit_after_a_reorder_tests_every_child() {
         5,
         "the flex and every child, from the last"
     );
+}
+
+/// A row whose children all declare `HIT_TEST_STAYS_IN_SIZE` searches their rects; once a child
+/// that hits outside its size joins it and the row lays out again, the row tests its children one
+/// by one from the last. A transform placed fourth and shifted back over the first child is hit
+/// there, though the search would read only the first few slots and stop at the first child.
+///
+/// Fails if a layout that places a child which does not declare leaves the row searching, which
+/// is the flag set by the layout before it never being cleared.
+pub fn harness_flex_hit_stops_searching_once_a_child_stops_declaring() {
+    let mut node = box_node(RenderFlex::row()).label("flex");
+    for label in &LABELS[..20] {
+        node = node.child(box_node(RenderColoredBox::red(10.0, 10.0)).label(label));
+    }
+    let mut run = RenderTester::mount(node)
+        .with_size(Size::new(300.0, 10.0))
+        .run_layout();
+    assert_eq!(
+        nodes_visited(run.owner(), 5.0, 5.0),
+        2,
+        "premise: the row searches its children"
+    );
+
+    let flex = run.id("flex");
+    let owner = run.owner_mut();
+    let mover = owner
+        .insert_child_render_object(flex, Box::new(RenderTransform::translate(-30.0, 0.0)))
+        .expect("the transform joins the row");
+    let target = owner
+        .insert_child_render_object(mover, Box::new(RenderColoredBox::green(10.0, 10.0)))
+        .expect("the transform holds a box");
+    let mut order: Vec<RenderId> = LABELS[..20].iter().map(|label| run.id(label)).collect();
+    order.insert(3, mover);
+    assert!(run.owner_mut().set_render_children(flex, &order));
+    run.relayout();
+    assert_eq!(
+        run.offset(mover).dx,
+        30.0,
+        "premise: laid out in the fourth slot"
+    );
+
+    assert_eq!(
+        run.hit_first(5.0, 5.0),
+        Some(target),
+        "shifted over the first child"
+    );
+}
+
+/// A parent that places ten-wide children at `offsets` along the main axis and asks for the
+/// search, whatever the order.
+#[derive(Debug)]
+struct PlacedRow {
+    offsets: Vec<f64>,
+}
+
+impl Inspect for PlacedRow {
+    fn kind(&self) -> &'static str {
+        "PlacedRow"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl RenderBox for PlacedRow {
+    type Arity = flui_foundation::Variable;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> RenderResult<Size> {
+        for (index, &offset) in self.offsets.iter().enumerate() {
+            ctx.layout_child(
+                index,
+                flui_rendering::constraints::BoxConstraints::tight(Size::new(10.0, 10.0)),
+            )?;
+            ctx.position_child(index, Offset::new(offset, 0.0));
+        }
+        Ok(ctx.constraints().biggest())
+    }
+
+    fn paint(&self, _ctx: &mut PaintContext<'_, Self::Arity>) {}
+
+    fn hit_test(
+        &self,
+        ctx: &mut flui_rendering::context::BoxHitTestContext<'_, Self::Arity, Self::ParentData>,
+    ) -> bool {
+        ctx.is_within_own_size()
+            && ctx.hit_test_children_in_sequence(flui_foundation::geometry::Axis::Horizontal)
+    }
+}
+
+/// `hit_test_children_in_sequence` trusts its caller to have placed the children in sequence; a
+/// debug build checks the children the search reads back and names a parent that did not. Placed
+/// at 0, 20, 10 and 30, the search for x 25 reads the third child, then the second, which starts
+/// after it.
+///
+/// Fails if a debug build searches children out of sequence without saying so.
+pub fn harness_flex_hit_search_out_of_sequence_is_a_debug_assertion() {
+    let mut node = box_node(PlacedRow {
+        offsets: vec![0.0, 20.0, 10.0, 30.0],
+    })
+    .label("row");
+    for label in ["a", "b", "c", "d"] {
+        node = node.child(box_node(RenderColoredBox::red(10.0, 10.0)).label(label));
+    }
+    let run = RenderTester::mount(node)
+        .with_size(Size::new(100.0, 10.0))
+        .run_layout();
+
+    let outcome =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.hit_first(25.0, 5.0)));
+    if cfg!(debug_assertions) {
+        let payload = outcome.expect_err("a debug build asserts against the order");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .unwrap_or_default();
+        assert!(
+            message.contains("not in sequence"),
+            "unexpected panic: {message}"
+        );
+    } else {
+        assert!(outcome.is_ok(), "a release build does not assert");
+    }
 }

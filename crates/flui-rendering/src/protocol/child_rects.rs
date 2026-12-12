@@ -123,7 +123,8 @@ impl<'a> ChildRects<'a> {
     /// in that order, that starts at or before `position`; no later one can be hit there, since
     /// the position lies before its start. That child and the ones before it are read back to the
     /// second that is not empty along `axis`, which covers a position within one rounding step of
-    /// a boundary; an empty child is never hit. Of those, the ones whose rect holds the position
+    /// a boundary; an empty child is never hit. A child narrower than one rounding step of its
+    /// offset is not covered: it could let a third child back hold the position. Of those, the ones whose rect holds the position
     /// are returned. O(log `count`) reads, past a run of empty children.
     pub(crate) fn children_under(
         &self,
@@ -162,10 +163,19 @@ impl<'a> ChildRects<'a> {
         }
         let mut non_empty = 0;
         let mut rank = low;
+        let mut later_start = f64::INFINITY;
         while rank > 0 && non_empty < 2 {
             rank -= 1;
             let index = index_at(rank);
             let child = self.child(index)?;
+            // The caller's promise, which nothing else checks: read back in rank order, each
+            // child starts at or before the one after it.
+            debug_assert!(
+                child.start(axis) <= later_start,
+                "BUG: hit_test_children_in_sequence over children that are not in sequence \
+                 along {axis:?}: child {index} starts after the one placed after it (ADR-0440)"
+            );
+            later_start = child.start(axis);
             if child.extent(axis) > 0.0 {
                 non_empty += 1;
             }
