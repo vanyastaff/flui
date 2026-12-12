@@ -19,9 +19,12 @@ pub fn contain<R>(entry: &'static str, code: impl FnOnce() -> R) -> Option<R> {
     let mut first = FirstPanic::new();
     let value = first.contain(code);
     if let Some(payload) = first.into_payload() {
-        let text = payload_text(payload.as_ref()).unwrap_or("a payload that is not text");
-        report(&format!("{entry}: the plugin's code panicked: {text}"));
+        let message = {
+            let text = payload_text(payload.as_ref()).unwrap_or("a payload that is not text");
+            format!("{entry}: the plugin's code panicked: {text}")
+        };
         discard_payload(payload);
+        report(&message);
     }
     value
 }
@@ -48,6 +51,7 @@ pub(crate) fn report(message: &str) {
     }
     #[cfg(not(target_os = "android"))]
     {
-        eprintln!("[flui-hot-reload] {message}");
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "[flui-hot-reload] {message}");
     }
 }

@@ -289,65 +289,73 @@ macro_rules! app_plugin {
         // SAFETY: the plugin contract permits one definition of this symbol family per image.
         #[unsafe(no_mangle)]
         pub extern "C" fn flui_app_build(width: f64, height: f64) -> *mut ::std::ffi::c_void {
-            __FLUI_APP_STATE.with(|state| {
-                let caller = match state.token.get() {
-                    0 => {
-                        let token = __FLUI_APP_NEXT_THREAD_TOKEN.try_update(
-                            ::std::sync::atomic::Ordering::Relaxed,
-                            ::std::sync::atomic::Ordering::Relaxed,
-                            |next| next.checked_add(1),
-                        );
-                        let Ok(token) = token else {
-                            $crate::__private_tracing::error!(
-                                "app_plugin! exhausted its per-image thread-token space; \
-                                 refusing to build a Scene"
-                            );
-                            return ::std::ptr::null_mut();
+            // Every branch, including the `tracing` diagnostics for thread
+            // affinity and token exhaustion (a subscriber is user code), runs
+            // inside containment so no panic can unwind across `extern "C"`.
+            let built = $crate::__private_contain_entry(
+                "flui_app_build",
+                || -> ::std::option::Option<$crate::Scene> {
+                    __FLUI_APP_STATE.with(|state| {
+                        let caller = match state.token.get() {
+                            0 => {
+                                let token = __FLUI_APP_NEXT_THREAD_TOKEN.try_update(
+                                    ::std::sync::atomic::Ordering::Relaxed,
+                                    ::std::sync::atomic::Ordering::Relaxed,
+                                    |next| next.checked_add(1),
+                                );
+                                let Ok(token) = token else {
+                                    $crate::__private_tracing::error!(
+                                        "app_plugin! exhausted its per-image thread-token space; \
+                                         refusing to build a Scene"
+                                    );
+                                    return ::std::option::Option::None;
+                                };
+                                state.token.set(token);
+                                token
+                            }
+                            token => token,
                         };
-                        state.token.set(token);
-                        token
-                    }
-                    token => token,
-                };
-                let pinned = *__FLUI_APP_PINNED_THREAD.get_or_init(|| caller);
-                if pinned != caller {
-                    $crate::__private_tracing::error!(
-                        pinned,
-                        caller,
-                        "flui_app_build called from a thread other than the one \
-                         that first built this plugin; app_plugin!'s ABI pins to \
-                         the first caller — refusing to build a Scene from a \
-                         foreign thread"
-                    );
-                    return ::std::ptr::null_mut();
-                }
+                        let pinned = *__FLUI_APP_PINNED_THREAD.get_or_init(|| caller);
+                        if pinned != caller {
+                            $crate::__private_tracing::error!(
+                                pinned,
+                                caller,
+                                "flui_app_build called from a thread other than the one \
+                                 that first built this plugin; app_plugin!'s ABI pins to \
+                                 the first caller; refusing to build a Scene from a \
+                                 foreign thread"
+                            );
+                            return ::std::option::Option::None;
+                        }
 
-                // The root view's construction, its mount and the frame are
-                // the developer's code; a panic in any of them is contained
-                // here and answered with null. A pipeline the panic left
-                // unmounted mounts again on the next call.
-                let built = $crate::__private_contain_entry("flui_app_build", || {
-                    let mut slot = state.pipeline.borrow_mut();
-                    let pipeline = slot.get_or_insert_with(|| {
-                        ::std::mem::ManuallyDrop::new($crate::PluginPipeline::mount(
-                            $root_view,
-                            // The plugin image is a ui_runtime of its own for text: the
-                            // host's context cannot cross the dlopen boundary.
-                            $crate::__private_text::TextContextHandle::standalone(),
+                        // The root view's construction, its mount and the frame are
+                        // the developer's code; a panic in any of them is contained
+                        // here and answered with null. A pipeline the panic left
+                        // unmounted mounts again on the next call.
+                        let mut slot = state.pipeline.borrow_mut();
+                        let pipeline = slot.get_or_insert_with(|| {
+                            ::std::mem::ManuallyDrop::new($crate::PluginPipeline::mount(
+                                $root_view,
+                                // The plugin image is a ui_runtime of its own for text: the
+                                // host's context cannot cross the dlopen boundary.
+                                $crate::__private_text::TextContextHandle::standalone(),
+                            ))
+                        });
+                        // A frame that produced no scene, a size the host sent
+                        // that is not finite or is negative included, still hands
+                        // the host a valid pointer: an empty scene, with the
+                        // reason reported.
+                        ::std::option::Option::Some($crate::__private_draw_frame(
+                            pipeline, width, height,
                         ))
-                    });
-                    // A frame that produced no scene, a size the host sent
-                    // that is not finite or is negative included, still hands
-                    // the host a valid pointer: an empty scene, with the
-                    // reason reported.
-                    $crate::__private_draw_frame(pipeline, width, height)
-                });
-                let ::std::option::Option::Some(scene) = built else {
-                    return ::std::ptr::null_mut();
-                };
-                ::std::boxed::Box::into_raw(::std::boxed::Box::new(scene))
-                    .cast::<::std::ffi::c_void>()
-            })
+                    })
+                },
+            );
+            let ::std::option::Option::Some(::std::option::Option::Some(scene)) = built else {
+                return ::std::ptr::null_mut();
+            };
+            ::std::boxed::Box::into_raw(::std::boxed::Box::new(scene))
+                .cast::<::std::ffi::c_void>()
         }
 
         /// Drop a `Scene` previously returned by `flui_app_build`.
@@ -423,6 +431,24 @@ mod thread_affinity_tests {
 
     crate::app_plugin!(ThreadAffinityProbeRoot);
 
+    struct PanicsOnEvent;
+
+    impl tracing::Subscriber for PanicsOnEvent {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, _event: &tracing::Event<'_>) {
+            panic!("subscriber panicked on wrong-thread refusal");
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
     #[test]
     fn wrong_thread_call_is_refused_not_silently_mounted() {
         // The first call, from this test's own thread, pins the plugin to
@@ -446,6 +472,21 @@ mod thread_affinity_tests {
             "a call from a thread other than the pinning one must return \
              null instead of silently building a second pipeline behind the \
              same symbol"
+        );
+
+        // Even when the foreign thread has a panicking `tracing` subscriber
+        // installed, the wrong-thread diagnostic stays contained inside the
+        // `extern "C"` entry and answers null instead of aborting.
+        let contained = std::thread::spawn(|| {
+            tracing::subscriber::with_default(PanicsOnEvent, || {
+                flui_app_build(64.0, 64.0).is_null()
+            })
+        })
+        .join()
+        .expect("BUG: wrong-thread subscriber panic must be contained inside flui_app_build");
+        assert!(
+            contained,
+            "a panicking subscriber on a foreign-thread refusal still answers null"
         );
 
         // The pinned thread keeps working after a foreign-thread call was

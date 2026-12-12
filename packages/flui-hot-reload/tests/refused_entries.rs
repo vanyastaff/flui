@@ -186,4 +186,29 @@ pub extern "C" fn flui_scene_abi_token() -> u64 { TOKEN }
         ScenePlugin::load(&undroppable),
         Err(LoadError::MissingSymbol { symbol, .. }) if symbol == "flui_scene_drop"
     ));
+
+    let undroppable_app = compile_fixture(
+        directory.path(),
+        "undroppable_app",
+        r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_app_build(_width: f64, _height: f64) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_app_abi_token() -> u64 { TOKEN }
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_scene_build(_width: f64, _height: f64) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn flui_scene_drop(_ptr: *mut std::ffi::c_void) {}
+#[unsafe(no_mangle)]
+pub extern "C" fn flui_scene_abi_token() -> u64 { TOKEN }
+"#,
+    );
+    assert!(matches!(
+        ScenePlugin::load(&undroppable_app),
+        Err(LoadError::MissingSymbol { symbol, .. }) if symbol == "flui_app_drop"
+    ));
 }

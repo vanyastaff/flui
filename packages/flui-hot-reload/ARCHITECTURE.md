@@ -41,10 +41,10 @@ requires the original allocation layout and the allocator that produced it. The
 [Rust Edition Guide on unsafe attributes](https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-attributes.html)
 explains why symbol uniqueness is an explicit plugin-image obligation.
 
-External consumer tests reject an incorrectly typed factory and each safe
-teardown call separately, then compile both macros through ordinary and renamed
-facade dependencies. `tests/scene_ownership.rs` executes `flui_scene_drop`
-with counted and panicking destructors and checks null handling under Miri, and
+External consumer tests (`tests/facade_consumer.rs`) reject an incorrectly typed
+factory and each safe teardown call separately. `tests/scene_ownership.rs`
+executes `flui_scene_drop` and `flui_app_drop` with counted and panicking
+destructors and checks null handling, and
 `examples/hot_reload_lifecycle_fixture` verifies zero host-allocator traffic
 across a real `cdylib` scene build and drop. These tests do not establish
 arbitrary cross-compiler layout compatibility or make unloading live
