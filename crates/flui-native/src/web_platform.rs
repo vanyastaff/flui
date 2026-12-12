@@ -94,7 +94,11 @@ pub(crate) fn detect_web_platform(
             TargetPlatform::MacOS
         };
     }
-    if ua_ref.contains("linux") || ua_ref.contains("x11") || ua_ref.contains("cros") {
+    if ua_ref.contains("linux")
+        || ua_ref.contains("x11")
+        || ua_ref.contains("chromeos")
+        || user_agent.is_some_and(|ua| ua.contains("CrOS"))
+    {
         return TargetPlatform::Linux;
     }
 
