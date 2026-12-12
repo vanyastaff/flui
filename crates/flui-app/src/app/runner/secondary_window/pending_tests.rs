@@ -353,3 +353,43 @@ fn an_open_whose_first_wake_fails_is_refused_and_leaves_the_queue_empty() {
     );
     assert_eq!(reservations(), 0, "its reservation is released");
 }
+
+/// An install that quit cancels discards its window under the owner's
+/// containment: a discard that panics, here a subscriber that panics on the
+/// warning `discard_window` logs for a window that had already closed, still
+/// answers the open `Cancelled` and settles its reservation.
+///
+/// If reverted: discard the window outside a containment boundary and the
+/// subscriber's panic leaves the install unanswered.
+#[test]
+fn a_cancelled_install_is_answered_when_its_discard_panics() {
+    use crate::app::window_test_support::PanicsOnEvent;
+
+    let _clear = super::super::host::OwnerHostClearGuard::arm();
+    let deferred = deferred_owner();
+    let window = routed_window(&deferred);
+    assert!(
+        !is_closed(window.as_ref()),
+        "the window was open, and this close shuts it"
+    );
+    let config = install_config();
+    APP_RUNTIME.with(|slot| {
+        slot.borrow_mut().quit_notification = crate::app::runtime::QuitNotification::Notified;
+    });
+
+    let events = Arc::default();
+    let installed = tracing::subscriber::with_default(PanicsOnEvent(Arc::clone(&events)), || {
+        finish_open_secondary_window(config, window)
+    });
+
+    assert_eq!(
+        events.load(Ordering::SeqCst),
+        1,
+        "the discard logged that the window did not close again"
+    );
+    assert!(
+        matches!(installed, Err(AppWindowError::Cancelled)),
+        "the open is answered cancelled"
+    );
+    assert_eq!(reservations(), 0, "its reservation is settled");
+}
