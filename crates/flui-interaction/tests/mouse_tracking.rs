@@ -2371,7 +2371,8 @@ fn a_registered_annotation_is_probed_again() {
 }
 
 /// A cursor publication its callback has not taken is owed: a refresh under
-/// the last revision still probes, until a callback takes it.
+/// the last revision still probes, until a callback takes it. With no
+/// callback, nothing is owed.
 ///
 /// Red-check: skip under the last revision with a publication owed, and the
 /// new callback never hears of the cursor.
@@ -2388,8 +2389,9 @@ fn an_owed_cursor_is_probed_again() {
             &text,
         );
         tracker.refresh_devices(revision, counting_probe(&probes, text.clone()));
+        tracker.refresh_devices(revision, counting_probe(&probes, text.clone()));
     });
-    assert_eq!(probes.get(), 1);
+    assert_eq!(probes.get(), 1, "with no callback, no publication is owed");
 
     let shown = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&shown);

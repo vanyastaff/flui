@@ -881,7 +881,8 @@ fn hover_after_a_partial_refresh(exit_panics: bool) {
             let root = owner.root_id().expect("a root");
             owner.mark_needs_paint(root);
         });
-    let _ = catch_unwind(AssertUnwindSafe(frame));
+    catch_unwind(AssertUnwindSafe(frame))
+        .expect_err("the hit test's panic is raised after the frame");
     assert_eq!(
         probes.count.get(),
         settled + 1,
