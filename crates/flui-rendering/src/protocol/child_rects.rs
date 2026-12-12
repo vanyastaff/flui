@@ -30,6 +30,9 @@ struct Lent<'a> {
     /// parent's last layout and has no rect.
     generation: u64,
     children: &'a [RenderId],
+    /// The owner's test totals, which count each rect the search reads.
+    #[cfg(any(test, feature = "testing"))]
+    probes: Option<&'a crate::testing::ProbeTotals>,
 }
 
 impl std::fmt::Debug for ChildRects<'_> {
@@ -94,8 +97,19 @@ impl<'a> ChildRects<'a> {
                 parent,
                 generation,
                 children,
+                #[cfg(any(test, feature = "testing"))]
+                probes: None,
             }),
         }
+    }
+
+    /// The same rects, each read of which the owner's test totals count.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) const fn counted_by(mut self, probes: &'a crate::testing::ProbeTotals) -> Self {
+        if let Some(lent) = &mut self.lent {
+            lent.probes = Some(probes);
+        }
+        self
     }
 
     /// Child `index` as the parent's last layout placed it, or `None` when nothing is lent, the
@@ -103,6 +117,10 @@ impl<'a> ChildRects<'a> {
     /// and has a size.
     fn child(&self, index: usize) -> Option<LaidOutChild> {
         let lent = self.lent?;
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probes) = lent.probes {
+            probes.hit_test_child_rect_read();
+        }
         let node = lent.tree.get(*lent.children.get(index)?)?;
         if !node.was_placed_by(lent.parent, lent.generation) || !node.hit_test_stays_in_size() {
             return None;

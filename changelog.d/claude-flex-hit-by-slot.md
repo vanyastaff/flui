@@ -9,6 +9,8 @@
   the rects through the new provided method `RenderObject::hit_test_raw_with_child_rects` and the
   type `ChildRects`
   ([ADR-0440](/docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
+- **`flui-rendering`** (`testing`): `PipelineProbes::hit_test_child_rects_read` counts the child
+  rects those searches read.
 
 ### Changed
 

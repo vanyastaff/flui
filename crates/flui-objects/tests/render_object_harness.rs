@@ -17342,6 +17342,10 @@ fn family_flex_hit() {
                 "flex_hit_search_out_of_sequence_is_a_debug_assertion",
                 flex_hit::harness_flex_hit_search_out_of_sequence_is_a_debug_assertion,
             ),
+            (
+                "flex_hit_raw_tests_each_child_from_the_last",
+                flex_hit::harness_flex_hit_raw_tests_each_child_from_the_last,
+            ),
         ],
     );
 }

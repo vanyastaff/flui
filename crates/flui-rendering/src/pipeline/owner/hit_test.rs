@@ -277,7 +277,15 @@ impl PipelineOwner {
         // marked for layout since it placed them: a membership edit or a
         // reorder marks it, so a stale child list is tested child by child.
         let child_rects = if node.children_stay_in_size() && !node.needs_layout() {
-            crate::protocol::ChildRects::lent(&self.render_tree, id, parent_generation, children)
+            let rects = crate::protocol::ChildRects::lent(
+                &self.render_tree,
+                id,
+                parent_generation,
+                children,
+            );
+            #[cfg(any(test, feature = "testing"))]
+            let rects = rects.counted_by(&self.probes);
+            rects
         } else {
             crate::protocol::ChildRects::NONE
         };

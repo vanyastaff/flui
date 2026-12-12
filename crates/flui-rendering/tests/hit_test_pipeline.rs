@@ -1733,7 +1733,13 @@ pub(crate) fn a_node_that_stays_in_its_size_is_not_hit_outside_it() {
     let owner = laid_out(owner, leaf);
 
     assert_eq!(hits(&owner, 10.0, 10.0), vec![leaf], "inside its size");
-    for (x, y) in [(40.0, 10.0), (10.0, 40.0), (-0.5, 10.0), (100.0, 100.0)] {
+    for (x, y) in [
+        (40.0, 10.0),
+        (10.0, 40.0),
+        (-0.5, 10.0),
+        (10.0, -0.5),
+        (100.0, 100.0),
+    ] {
         assert!(
             hits(&owner, x, y).is_empty(),
             "({x},{y}) is outside the 40x40 size"

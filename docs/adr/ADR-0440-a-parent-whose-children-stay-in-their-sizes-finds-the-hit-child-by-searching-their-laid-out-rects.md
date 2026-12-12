@@ -124,7 +124,11 @@ the slivers do not search yet; each is a follow-up that needs its own ordering a
   in 864 configurations: both axes, both text and vertical directions, all six main and three
   cross alignments, spacing 0 and 8, and 50 children of varied size including empty ones, with
   whole sizes, fractional sizes and fractional sizes overflowing the flex. It hits at the start,
-  middle and end of each child, a quarter and one rounding step before each edge.
+  middle and end of each child, a quarter and one rounding step before each edge, and holds each
+  point to two nodes entered and eleven rects read (`PipelineProbes::hit_test_child_rects_read`,
+  which counts §4's reads where a node count cannot see a search that reads every rect).
+- `harness_flex_hit_raw_tests_each_child_from_the_last` pins that `hit_test_raw`, which lends no
+  rects, passes the child count through.
 - `harness_flex_hit_stops_searching_once_a_child_stops_declaring` pins that a layout placing a
   child that does not declare clears §2's flag, and
   `harness_flex_hit_search_out_of_sequence_is_a_debug_assertion` that a debug build names a parent

@@ -17,12 +17,13 @@ use flui_objects::{
     RenderFlex, RenderFractionalTranslation, RenderHitSlop, RenderPadding, RenderTransform,
     TranslationFraction, VerticalDirection,
 };
-use flui_rendering::RenderResult;
 use flui_rendering::context::{BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::PipelineOwner;
-use flui_rendering::testing::{LayoutRun, Probe, RenderTester, TreeNode, box_node};
+use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::testing::{LayoutRun, PipelineProbes, Probe, RenderTester, TreeNode, box_node};
 use flui_rendering::traits::RenderBox;
+use flui_rendering::{RenderObject, RenderResult};
 
 /// A fixed-size leaf that is hit inside its size, like `RenderColoredBox`, but does not declare
 /// `HIT_TEST_STAYS_IN_SIZE`, so a flex holding one tests its children one by one.
@@ -51,12 +52,17 @@ impl RenderBox for UndeclaredLeaf {
     fn paint(&self, _ctx: &mut PaintContext<'_, Self::Arity>) {}
 }
 
-/// The nodes one mouse hit test at `(x, y)` enters.
-fn nodes_visited(owner: &PipelineOwner, x: f64, y: f64) -> u64 {
+/// The work one mouse hit test at `(x, y)` does: the nodes it enters and the rects it reads.
+fn probes_at(owner: &PipelineOwner, x: f64, y: f64) -> PipelineProbes {
     let before = owner.probes();
     let mut result = HitTestResult::new();
     owner.hit_test(Offset::new(x, y), PointerKind::Mouse, &mut result);
-    owner.probes().since(before).hit_test_nodes_visited
+    owner.probes().since(before)
+}
+
+/// The nodes one mouse hit test at `(x, y)` enters.
+fn nodes_visited(owner: &PipelineOwner, x: f64, y: f64) -> u64 {
+    probes_at(owner, x, y).hit_test_nodes_visited
 }
 
 /// The hit path at `(x, y)`, each entry named by its label in `labels`.
@@ -73,6 +79,10 @@ fn named_path(run: &LayoutRun, labels: &[(RenderId, String)], x: f64, y: f64) ->
 }
 
 const CHILDREN: usize = 50;
+/// The most children's rects one search of [`CHILDREN`] reads: the first and the last, which give
+/// the order; six for the binary search over 50; and the read-back to the second child that is
+/// not empty, past at most one empty child, since no two of them are adjacent.
+const MOST_RECTS_READ: u64 = 2 + 6 + 3;
 
 /// The children's labels, `c0` to `c49`.
 const LABELS: [&str; CHILDREN] = [
@@ -160,11 +170,13 @@ fn labels_of(run: &LayoutRun) -> Vec<(RenderId, String)> {
 /// sizes and with children overflowing the flex, a flex that searches its children's rects hits
 /// what the same flex testing its children one by one hits: at the start, middle and end of
 /// every child (zero-extent ones included), a quarter and one rounding step before each edge,
-/// across the cross axis; and it enters at most one child per point, while the twin enters more.
+/// across the cross axis; and it enters at most one child and reads at most [`MOST_RECTS_READ`]
+/// rects per point, while the twin is lent none and enters more.
 ///
 /// Fails if the search picks a different child than the linear scan anywhere, misses an edge the
 /// walk's half-open size test admits, reads back too few children to cover a rounding step at a
-/// boundary, or the twin did not fall back to the linear scan.
+/// boundary, reads more rects than a binary search and that read-back need, or the twin did not
+/// fall back to the linear scan.
 pub fn harness_flex_hit_search_matches_the_linear_scan() {
     let main_alignments = [
         MainAxisAlignment::Start,
@@ -279,7 +291,7 @@ fn assert_same_hits(
     ]);
 
     let (mut searched_visits, mut linear_visits) = (0, 0);
-    let mut hits = 0;
+    let (mut hits, mut rects_read) = (0, 0);
     for (x, y) in points {
         let expected = named_path(linear, &linear_labels, x, y);
         assert_eq!(
@@ -288,14 +300,30 @@ fn assert_same_hits(
             "{context}: at ({x}, {y})"
         );
         hits += usize::from(!expected.is_empty());
-        let visits = nodes_visited(searched.owner(), x, y);
+        let probes = probes_at(searched.owner(), x, y);
+        let visits = probes.hit_test_nodes_visited;
         assert!(
             visits <= 2,
             "{context}: at ({x}, {y}) the search entered {visits} nodes"
         );
+        let read = probes.hit_test_child_rects_read;
+        assert!(
+            read <= MOST_RECTS_READ,
+            "{context}: at ({x}, {y}) the search read {read} rects"
+        );
         searched_visits += visits;
-        linear_visits += nodes_visited(linear.owner(), x, y);
+        rects_read += read;
+        let linear_probes = probes_at(linear.owner(), x, y);
+        assert_eq!(
+            linear_probes.hit_test_child_rects_read, 0,
+            "{context}: at ({x}, {y}) the twin was lent rects"
+        );
+        linear_visits += linear_probes.hit_test_nodes_visited;
     }
+    assert!(
+        rects_read > 0,
+        "{context}: the flex searched its children's rects"
+    );
     // Children past an overflowing flex's end are never hit, and points over them enter nothing.
     let (least_hits, least_ratio) = match room {
         Room::Whole | Room::Fractional => (CHILDREN, 10),
@@ -313,7 +341,8 @@ fn assert_same_hits(
 /// one by one from the last: a point over all three, where the two later ones hit nothing, falls
 /// through to the first. The search would stop at the two it reads first and miss it.
 ///
-/// Fails if a flex with negative spacing searches its children's rects.
+/// Fails if a flex with negative spacing searches its children's rects, or claims a point past
+/// them.
 pub fn harness_flex_hit_with_negative_spacing_tests_every_child() {
     let mut run = RenderTester::mount(
         box_node(RenderFlex::row())
@@ -344,6 +373,11 @@ pub fn harness_flex_hit_with_negative_spacing_tests_every_child() {
         nodes_visited(run.owner(), 35.0, 20.0),
         4,
         "the flex and all three children"
+    );
+    assert_eq!(
+        run.hit(100.0, 20.0),
+        Vec::<RenderId>::new(),
+        "past the children nothing is hit, the flex included"
     );
 }
 
@@ -554,4 +588,30 @@ pub fn harness_flex_hit_search_out_of_sequence_is_a_debug_assertion() {
     } else {
         assert!(outcome.is_ok(), "a release build does not assert");
     }
+}
+
+/// A caller outside the walk asks a node through `RenderObject::hit_test_raw`, which lends no
+/// rects: a flex asked there tests each of the children it is told it has, from the last, and
+/// no other index.
+///
+/// Fails if the box bridge from `hit_test_raw` to the rects-lending entry passes the flex another
+/// child count.
+pub fn harness_flex_hit_raw_tests_each_child_from_the_last() {
+    let flex = RenderFlex::row();
+    let mut asked = Vec::new();
+    let outcome = RenderObject::<BoxProtocol>::hit_test_raw(
+        &flex,
+        Offset::new(5.0, 5.0),
+        3,
+        Size::new(100.0, 40.0),
+        &mut |index, _, _| {
+            asked.push(index);
+            false
+        },
+    );
+    assert_eq!(asked, [2, 1, 0]);
+    assert!(
+        !outcome.add_self,
+        "no child was hit, so neither is the flex"
+    );
 }
