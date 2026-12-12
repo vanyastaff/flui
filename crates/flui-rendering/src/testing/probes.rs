@@ -25,10 +25,11 @@ pub struct PipelineProbes {
     /// of a resting pointer's hover check after a frame, and of a hit-slop retry each count the
     /// nodes they enter.
     pub hit_test_nodes_visited: u64,
-    /// Children's laid-out rects a parent's search read while hit-testing
+    /// Reads of a child's laid-out rect by a parent's search while hit-testing
     /// ([`BoxHitTestContext::hit_test_children_in_sequence`](crate::context::BoxHitTestContext::hit_test_children_in_sequence),
-    /// ADR-0440): a search reads O(log n) of them where a node visit is too coarse to see a
-    /// search that reads every rect and enters only the one under the position.
+    /// ADR-0440), a rect read twice counting twice. A search makes O(log n) of them. The node
+    /// count cannot show this: a search that read every rect would still enter only the child
+    /// under the position.
     pub hit_test_child_rects_read: u64,
 }
 

@@ -30,7 +30,7 @@ struct Lent<'a> {
     /// parent's last layout and has no rect.
     generation: u64,
     children: &'a [RenderId],
-    /// The owner's test totals, which count each rect the search reads.
+    /// The owner's test totals, which count each read of a child's rect.
     #[cfg(any(test, feature = "testing"))]
     probes: Option<&'a crate::testing::ProbeTotals>,
 }

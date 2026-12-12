@@ -79,9 +79,10 @@ fn named_path(run: &LayoutRun, labels: &[(RenderId, String)], x: f64, y: f64) ->
 }
 
 const CHILDREN: usize = 50;
-/// The most children's rects one search of [`CHILDREN`] reads: the first and the last, which give
+/// The most rect reads one search of [`CHILDREN`] makes: the first and the last child, which give
 /// the order; six for the binary search over 50; and the read-back to the second child that is
-/// not empty, past at most one empty child, since no two of them are adjacent.
+/// not empty, past at most one empty child, since no two of them are adjacent. A read of a child
+/// the search read before counts again.
 const MOST_RECTS_READ: u64 = 2 + 6 + 3;
 
 /// The children's labels, `c0` to `c49`.
@@ -170,13 +171,13 @@ fn labels_of(run: &LayoutRun) -> Vec<(RenderId, String)> {
 /// sizes and with children overflowing the flex, a flex that searches its children's rects hits
 /// what the same flex testing its children one by one hits: at the start, middle and end of
 /// every child (zero-extent ones included), a quarter and one rounding step before each edge,
-/// across the cross axis; and it enters at most one child and reads at most [`MOST_RECTS_READ`]
-/// rects per point, while the twin is lent none and enters more.
+/// across the cross axis; and it enters at most one child and makes at most [`MOST_RECTS_READ`]
+/// rect reads per point, while the twin is lent none and enters more.
 ///
 /// Fails if the search picks a different child than the linear scan anywhere, misses an edge the
 /// walk's half-open size test admits, reads back too few children to cover a rounding step at a
-/// boundary, reads more rects than a binary search and that read-back need, or the twin did not
-/// fall back to the linear scan.
+/// boundary, makes more rect reads than a binary search and that read-back need (or the bound
+/// stops being reached), or the twin did not fall back to the linear scan.
 pub fn harness_flex_hit_search_matches_the_linear_scan() {
     let main_alignments = [
         MainAxisAlignment::Start,
@@ -191,7 +192,7 @@ pub fn harness_flex_hit_search_matches_the_linear_scan() {
         CrossAxisAlignment::Center,
         CrossAxisAlignment::End,
     ];
-    let mut configurations = 0;
+    let (mut configurations, mut most_read) = (0, 0);
     for horizontal in [true, false] {
         for text_direction in [TextDirection::Ltr, TextDirection::Rtl] {
             for vertical_direction in [VerticalDirection::Down, VerticalDirection::Up] {
@@ -218,7 +219,9 @@ pub fn harness_flex_hit_search_matches_the_linear_scan() {
                                 );
                                 let searched = flex_of_children(flex(), room, horizontal, false);
                                 let linear = flex_of_children(flex(), room, horizontal, true);
-                                assert_same_hits(&searched, &linear, room, horizontal, &context);
+                                most_read = most_read.max(assert_same_hits(
+                                    &searched, &linear, room, horizontal, &context,
+                                ));
                                 configurations += 1;
                             }
                         }
@@ -228,6 +231,10 @@ pub fn harness_flex_hit_search_matches_the_linear_scan() {
         }
     }
     assert_eq!(configurations, 864);
+    assert_eq!(
+        most_read, MOST_RECTS_READ,
+        "some point needs every read the bound allows, so the bound is the tightest"
+    );
 }
 
 fn assert_same_hits(
@@ -236,7 +243,7 @@ fn assert_same_hits(
     room: Room,
     horizontal: bool,
     context: &str,
-) {
+) -> u64 {
     let searched_labels = labels_of(searched);
     let linear_labels = labels_of(linear);
     let mut points = Vec::new();
@@ -291,7 +298,7 @@ fn assert_same_hits(
     ]);
 
     let (mut searched_visits, mut linear_visits) = (0, 0);
-    let (mut hits, mut rects_read) = (0, 0);
+    let (mut hits, mut rects_read, mut most_read) = (0, 0, 0);
     for (x, y) in points {
         let expected = named_path(linear, &linear_labels, x, y);
         assert_eq!(
@@ -309,10 +316,11 @@ fn assert_same_hits(
         let read = probes.hit_test_child_rects_read;
         assert!(
             read <= MOST_RECTS_READ,
-            "{context}: at ({x}, {y}) the search read {read} rects"
+            "{context}: at ({x}, {y}) the search made {read} rect reads"
         );
         searched_visits += visits;
         rects_read += read;
+        most_read = most_read.max(read);
         let linear_probes = probes_at(linear.owner(), x, y);
         assert_eq!(
             linear_probes.hit_test_child_rects_read, 0,
@@ -335,6 +343,7 @@ fn assert_same_hits(
         "{context}: the twin tested its children one by one \
          ({linear_visits} visits against {searched_visits})"
     );
+    most_read
 }
 
 /// Negative spacing pulls each child back over the one before it, so the flex tests its children
@@ -373,6 +382,11 @@ pub fn harness_flex_hit_with_negative_spacing_tests_every_child() {
         nodes_visited(run.owner(), 35.0, 20.0),
         4,
         "the flex and all three children"
+    );
+    assert_eq!(
+        probes_at(run.owner(), 35.0, 20.0).hit_test_child_rects_read,
+        0,
+        "no rect is read: the flex is not searching"
     );
     assert_eq!(
         run.hit(100.0, 20.0),
