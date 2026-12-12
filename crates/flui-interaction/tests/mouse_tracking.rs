@@ -2416,6 +2416,49 @@ fn an_owed_cursor_is_probed_again() {
     assert_eq!(*shown.borrow(), [CursorIcon::Text]);
 }
 
+/// A publication owed for the cursor of a removed device is paid with the
+/// arrow and no probe: a refresh under the last revision probes nobody, and
+/// the device still there keeps the hover it had.
+///
+/// Red-check: owe a probe for any owed publication, and the refresh probes
+/// the device that stayed.
+fn a_removed_owners_cursor_is_paid_without_a_probe() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let tracker = MouseTracker::new();
+    let probes = Cell::new(0);
+    let revision = Some(HitRevision::new(9));
+    let text = cursor_path(&[Some(CursorIcon::Text)]);
+    lane.enter(|| {
+        for pointer in [MOUSE + 1, MOUSE] {
+            tracker.update_with_motion(
+                &hover(pointer, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+                PointerMotionKind::Hover,
+                &text,
+            );
+        }
+        tracker.refresh_devices(revision, counting_probe(&probes, text.clone()));
+    });
+    assert_eq!(probes.get(), 2);
+
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&shown);
+    let refused = Rc::new(Cell::new(false));
+    let first = Rc::clone(&refused);
+    tracker.set_cursor_change_callback(Rc::new(move |_, cursor| {
+        assert!(first.replace(true), "the first publication fails");
+        sink.borrow_mut().push(icon(cursor));
+    }));
+    catch_unwind(AssertUnwindSafe(|| {
+        lane.enter(|| tracker.remove_device(device(MOUSE)));
+    }))
+    .expect_err("the arrow's first publication fails");
+    assert!(refused.get(), "the removal published the arrow");
+
+    lane.enter(|| tracker.refresh_devices(revision, counting_probe(&probes, text.clone())));
+    assert_eq!(probes.get(), 2, "the owed arrow needs no probe");
+    assert_eq!(*shown.borrow(), [CursorIcon::Default]);
+}
+
 #[test]
 fn a_refresh_holds_while_its_revision_does() {
     run_rows(
@@ -2443,6 +2486,10 @@ fn a_refresh_holds_while_its_revision_does() {
                 a_registered_annotation_is_probed_again,
             ),
             ("an owed cursor is probed", an_owed_cursor_is_probed_again),
+            (
+                "a removed owner's cursor is paid without a probe",
+                a_removed_owners_cursor_is_paid_without_a_probe,
+            ),
         ],
     );
 }

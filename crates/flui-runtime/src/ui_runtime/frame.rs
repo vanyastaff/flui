@@ -1405,7 +1405,8 @@ impl UiRuntime {
         });
         // An answer missing a panicked subtree, or a busy tree's empty one, is asked again at
         // the next refresh, though nothing a hit test reads changed, even when a callback of
-        // this refresh unwound out of it.
+        // this refresh unwound out of it. Nothing holds the tracker here: the refresh borrows it
+        // only inside scoped blocks, released as a panic unwinds.
         if partial.get() {
             presentation.gestures().mouse_tracker().forget_refresh();
         }

@@ -1058,7 +1058,7 @@ impl MouseTracker {
     ///
     /// `revision` is the [`HitRevision`] of what `hit_test_fn` reads. When the last refresh ran
     /// under the same revision, no source moved, appeared or saw its annotations change since,
-    /// and no cursor publication is owed to a cursor callback, every device's hover already
+    /// and no cursor publication is owed for a cursor a device owns, every device's hover already
     /// answers what a hit test would, and none is hit-tested again. `None` names a state no
     /// revision promises anything about (a track still moving, a tree that could not be read),
     /// and every device is hit-tested.
