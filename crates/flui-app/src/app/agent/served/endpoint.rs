@@ -365,6 +365,8 @@ fn bind(address: &str) -> io::Result<Listener> {
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
     use std::path::Path;
 
+    use interprocess::local_socket::traits::Listener as _;
+
     // An abstract socket has no file and no directory to check: the peer rule keeps it the
     // current user's.
     if abstract_name(address).is_some() {
@@ -389,16 +391,20 @@ fn bind(address: &str) -> io::Result<Listener> {
     if !before.is_dir() || before.uid() != owner || before.mode() & 0o077 != 0 {
         return Err(refused());
     }
-    let listener = ListenerOptions::new()
+    let mut listener = ListenerOptions::new()
         .name(name(address)?)
         .nonblocking(ListenerNonblockingMode::Neither)
         .create_sync()?;
-    let after = std::fs::symlink_metadata(parent)?;
+    let Ok(after) = std::fs::symlink_metadata(parent) else {
+        listener.do_not_reclaim_name_on_drop();
+        return Err(refused());
+    };
+    if !after.is_dir() || after.dev() != before.dev() || after.ino() != before.ino() {
+        listener.do_not_reclaim_name_on_drop();
+        return Err(refused());
+    }
     let socket = std::fs::symlink_metadata(path)?;
-    if !after.is_dir()
-        || after.dev() != before.dev()
-        || after.ino() != before.ino()
-        || after.uid() != owner
+    if after.uid() != owner
         || after.mode() & 0o077 != 0
         || !socket.file_type().is_socket()
         || socket.uid() != owner

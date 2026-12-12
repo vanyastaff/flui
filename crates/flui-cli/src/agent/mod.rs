@@ -481,6 +481,20 @@ fn random_hex(bytes: usize) -> CliResult<String> {
         }))
 }
 
+/// Removes a staged temporary file on drop unless disarmed after `fs::rename`.
+struct StagedFile<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for StagedFile<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(self.path);
+        }
+    }
+}
+
 /// Writes `credentials` to `path` for the current user alone, staging in a
 /// freshly created private sibling file and replacing `path` in one step.
 fn write_private(path: &Path, credentials: &Credentials) -> io::Result<()> {
@@ -496,34 +510,40 @@ fn write_private(path: &Path, credentials: &Credentials) -> io::Result<()> {
         .unwrap_or("agent-session.json");
     let temp = parent.join(format!(".{stem}.{nonce}.tmp"));
     let payload = serde_json::to_vec_pretty(credentials).map_err(io::Error::other)?;
-    let mut file = create_private_file(&temp)?;
-    let staged = (|| -> io::Result<()> {
-        file.write_all(&payload)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)
-    })();
-    if staged.is_err() {
-        let _ = fs::remove_file(&temp);
+    let file = open_new_private_file(&temp)?;
+    // Declared before `file` is rebound into `mut file` below so `file` closes before `Drop`
+    // unlinks `temp` on any early return or unwind.
+    let mut staged = StagedFile {
+        path: &temp,
+        armed: true,
+    };
+    let mut file = file;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
-    staged
+    file.write_all(&payload)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, path)?;
+    staged.armed = false;
+    Ok(())
 }
 
 #[cfg(unix)]
-fn create_private_file(path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+fn open_new_private_file(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
 
-    let file = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    Ok(file)
+        .open(path)
 }
 
 #[cfg(windows)]
-fn create_private_file(path: &Path) -> io::Result<fs::File> {
+fn open_new_private_file(path: &Path) -> io::Result<fs::File> {
     use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::io::FromRawHandle as _;
 
@@ -685,6 +705,15 @@ mod tests {
         use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
         use windows::core::{PCWSTR, PWSTR};
 
+        struct LocalGuard(*mut std::ffi::c_void);
+        impl Drop for LocalGuard {
+            fn drop(&mut self) {
+                #[expect(unsafe_code, reason = "frees LocalAlloc'd security buffers on drop")]
+                // SAFETY: `self.0` was allocated by Win32 security APIs and is freed once here.
+                let _: HLOCAL = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+            }
+        }
+
         let project = tempfile::tempdir().unwrap();
         let session = Session::create(project.path(), None, None).unwrap();
         let file = session.file().expect("a listed session");
@@ -699,8 +728,8 @@ mod tests {
             unsafe_code,
             reason = "Win32 DACL readback verifies the session file's security descriptor"
         )]
-        // SAFETY: `wide` is NUL-terminated and outlives `GetNamedSecurityInfoW`; on success
-        // `descriptor` owns a LocalAlloc'd buffer converted to SDDL and both buffers are freed once.
+        // SAFETY: `wide` is NUL-terminated and outlives `GetNamedSecurityInfoW`; each `LocalAlloc`'d
+        // output buffer is wrapped immediately in `LocalGuard` so unwinding frees it once.
         let text = unsafe {
             let status = GetNamedSecurityInfoW(
                 PCWSTR(wide.as_ptr()),
@@ -713,6 +742,7 @@ mod tests {
                 &raw mut descriptor,
             );
             assert_eq!(status, ERROR_SUCCESS, "GetNamedSecurityInfoW");
+            let _descriptor_guard = LocalGuard(descriptor.0);
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 descriptor,
                 SDDL_REVISION_1,
@@ -721,10 +751,8 @@ mod tests {
                 None,
             )
             .expect("SDDL string");
-            let rendered = sddl.to_string().expect("UTF-16 SDDL");
-            let _: HLOCAL = LocalFree(Some(HLOCAL(sddl.0.cast())));
-            let _: HLOCAL = LocalFree(Some(HLOCAL(descriptor.0)));
-            rendered
+            let _sddl_guard = LocalGuard(sddl.0.cast());
+            sddl.to_string().expect("UTF-16 SDDL")
         };
         let sid = listener::current_user_sid().expect("current user SID");
         assert!(

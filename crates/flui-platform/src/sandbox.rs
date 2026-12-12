@@ -107,7 +107,7 @@ fn read_description(path: &Path, linux: bool) -> std::io::Result<FlatpakInfo> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NONBLOCK);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     }
     let file = match options.open(path) {
         Ok(file) => file,
@@ -124,7 +124,7 @@ fn read_description(path: &Path, linux: bool) -> std::io::Result<FlatpakInfo> {
         .read_to_end(&mut bytes)?;
     let fits = u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_FLATPAK_INFO_LEN);
     Ok(FlatpakInfo::Present(if fits {
-        String::from_utf8_lossy(&bytes).into_owned()
+        String::from_utf8(bytes).unwrap_or_default()
     } else {
         String::new()
     }))
@@ -247,13 +247,34 @@ pub enum Confinement {
     AppSandbox(AppSandbox),
 }
 
-/// Whether `path` is absolute and names its folders without climbing.
+/// Whether `path` is absolute and names its folders without `.` or `..`.
 #[must_use]
 pub fn is_plain(path: &Path) -> bool {
+    let separators: &[u8] = if cfg!(windows) { b"/\\" } else { b"/" };
     path.is_absolute()
+        && !path
+            .as_os_str()
+            .as_encoded_bytes()
+            .split(|byte| separators.contains(byte))
+            .any(|segment| segment == b".")
         && path
             .components()
             .all(|component| component != Component::ParentDir)
+}
+
+/// Join a plain relative subpath `rest` onto `base`; `None` when `rest` resets
+/// the root, names `.` or `..`, or carries any non-normal path component.
+#[must_use]
+pub fn join_subpath(base: &Path, rest: &str) -> Option<PathBuf> {
+    // `Path::components` drops non-leading `.` (`"Projects/."` yields only `Normal("Projects")`).
+    if rest.split('/').any(|segment| segment == ".")
+        || !Path::new(rest)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(base.join(rest))
 }
 
 /// Whether `name` is one plain name, as an application or container id is.
@@ -472,40 +493,30 @@ impl Context<'_> {
             "home" if rest.is_none() => self.home.map(Path::to_path_buf),
             "~" => self
                 .home
-                .and_then(|home| join_subpath(home.to_path_buf(), rest)),
+                .and_then(|home| resolve_subpath(home.to_path_buf(), rest)),
             "" => Some(PathBuf::from(entry)),
             "xdg-run" => self
                 .runtime
-                .and_then(|run| join_subpath(run.to_path_buf(), rest)),
+                .and_then(|run| resolve_subpath(run.to_path_buf(), rest)),
             _ => {
                 let name = head.strip_prefix("xdg-")?;
                 if let Some((_, folder)) = HOME_FOLDERS.iter().find(|(key, _)| *key == name) {
                     return self
                         .home
-                        .and_then(|home| join_subpath(home.join(folder), rest));
+                        .and_then(|home| resolve_subpath(home.join(folder), rest));
                 }
-                (self.user_dir)(UserFolder::of_entry(name)?).and_then(|dir| join_subpath(dir, rest))
+                (self.user_dir)(UserFolder::of_entry(name)?)
+                    .and_then(|dir| resolve_subpath(dir, rest))
             }
         }
     }
 }
 
-/// Join a manifest entry's subpath `rest` under `base`, refusing any subpath
-/// that resets the root (`~//`, `~//etc`), names `.` or `..`, or carries a
-/// non-normal path component.
-fn join_subpath(base: PathBuf, rest: Option<&str>) -> Option<PathBuf> {
-    let Some(rest) = rest else {
-        return Some(base);
-    };
-    // `Path::components` drops non-leading `.` (`"Projects/."` yields only `Normal("Projects")`).
-    if rest.split('/').any(|segment| segment == ".")
-        || !Path::new(rest)
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
-    {
-        return None;
+fn resolve_subpath(base: PathBuf, rest: Option<&str>) -> Option<PathBuf> {
+    match rest {
+        Some(rest) => join_subpath(&base, rest),
+        None => Some(base),
     }
-    Some(base.join(rest))
 }
 
 #[cfg(test)]
@@ -608,6 +619,12 @@ mod tests {
             read_description(&info, true).ok(),
             Some(FlatpakInfo::Present(String::new())),
             "one past the bound is refused by its size, a Flatpak with its own folders alone"
+        );
+        std::fs::write(&info, b"[Context]\nfilesystems=/media/\xff;\n").expect("written");
+        assert_eq!(
+            read_description(&info, true).ok(),
+            Some(FlatpakInfo::Present(String::new())),
+            "non-UTF-8 bytes keep the Flatpak identity without forging replacement paths"
         );
         let _ = std::fs::remove_file(&info);
     }

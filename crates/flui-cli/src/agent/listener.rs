@@ -4,8 +4,6 @@
 //! writes a Windows named pipe as a Unix socket reads and writes.
 
 use std::io;
-#[cfg(windows)]
-use std::time::Duration;
 
 use flui_protocol::endpoint::PolledStream;
 use interprocess::local_socket::traits::Stream as _;
@@ -30,6 +28,8 @@ pub(crate) fn bind(endpoint: &str) -> io::Result<Listener> {
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
     use std::path::Path;
 
+    use interprocess::local_socket::traits::Listener as _;
+
     let path = Path::new(endpoint);
     let parent = path
         .parent()
@@ -46,16 +46,20 @@ pub(crate) fn bind(endpoint: &str) -> io::Result<Listener> {
     if !before.is_dir() || before.uid() != owner || before.mode() & 0o077 != 0 {
         return Err(refused());
     }
-    let listener = ListenerOptions::new()
+    let mut listener = ListenerOptions::new()
         .name(name(endpoint)?)
         .nonblocking(ListenerNonblockingMode::Both)
         .create_sync()?;
-    let after = std::fs::symlink_metadata(parent)?;
+    let Ok(after) = std::fs::symlink_metadata(parent) else {
+        listener.do_not_reclaim_name_on_drop();
+        return Err(refused());
+    };
+    if !after.is_dir() || after.dev() != before.dev() || after.ino() != before.ino() {
+        listener.do_not_reclaim_name_on_drop();
+        return Err(refused());
+    }
     let socket = std::fs::symlink_metadata(path)?;
-    if !after.is_dir()
-        || after.dev() != before.dev()
-        || after.ino() != before.ino()
-        || after.uid() != owner
+    if after.uid() != owner
         || after.mode() & 0o077 != 0
         || !socket.file_type().is_socket()
         || socket.uid() != owner
@@ -90,36 +94,88 @@ pub(super) fn current_user_security_descriptor()
     SecurityDescriptor::deserialize(&sddl)
 }
 
-/// The current user's SID, as `whoami` gives it: the user is named by SID rather than as the
-/// pipe's owner, which is the Administrators group for an elevated process.
+/// The current user's SID in string form (`S-1-5-21-…`), read from the process token rather than
+/// an external command. The user is named by SID rather than as the object's owner, which is the
+/// Administrators group for an elevated process.
 #[cfg(windows)]
 pub(super) fn current_user_sid() -> io::Result<String> {
     use std::sync::OnceLock;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::PWSTR;
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            #[expect(unsafe_code, reason = "closes the owned process-token HANDLE on drop")]
+            // SAFETY: `self.0` was opened by `OpenProcessToken` and is closed once here.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    struct LocalGuard(*mut std::ffi::c_void);
+    impl Drop for LocalGuard {
+        fn drop(&mut self) {
+            #[expect(unsafe_code, reason = "frees the LocalAlloc'd SID string on drop")]
+            // SAFETY: `self.0` was allocated by `ConvertSidToStringSidW` and is freed once here.
+            let _: HLOCAL = unsafe { LocalFree(Some(HLOCAL(self.0))) };
+        }
+    }
 
     static SID: OnceLock<String> = OnceLock::new();
     if let Some(sid) = SID.get() {
         return Ok(sid.clone());
     }
-    let output = crate::proc::output_with_timeout(
-        std::process::Command::new("whoami").arg("/user"),
-        Duration::from_secs(10),
-    )?;
-    let sid = sid_in_whoami(&String::from_utf8_lossy(&output.stdout))
-        .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("`whoami /user` named no SID"))?;
+    let mut token = HANDLE::default();
+    #[expect(
+        unsafe_code,
+        reason = "reads the current process token via Win32 FFI to extract the user SID"
+    )]
+    // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle and `token` is a live out-pointer.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }
+        .map_err(io::Error::from)?;
+    let token = HandleGuard(token);
+
+    let mut len = 0_u32;
+    #[expect(unsafe_code, reason = "queries the required byte length for TokenUser")]
+    // SAFETY: size query with `None` buffer and live `len` out-pointer.
+    let _: windows::core::Result<()> =
+        unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &raw mut len) };
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0_u64; (len as usize).div_ceil(8)];
+    #[expect(unsafe_code, reason = "reads TokenUser into an 8-byte-aligned buffer")]
+    // SAFETY: `buffer` is 8-byte aligned and holds at least `len` writable bytes.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            len,
+            &raw mut len,
+        )
+    }
+    .map_err(io::Error::from)?;
+
+    let mut text = PWSTR::null();
+    #[expect(
+        unsafe_code,
+        reason = "formats the TokenUser SID into an SDDL SID string"
+    )]
+    // SAFETY: `buffer` holds a valid `TOKEN_USER` whose `User.Sid` lives for the call; on success
+    // `text` owns a `LocalAlloc`'d NUL-terminated UTF-16 string freed by `LocalGuard`.
+    let sid = unsafe {
+        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
+        ConvertSidToStringSidW(user.User.Sid, &raw mut text).map_err(io::Error::from)?;
+        let _guard = LocalGuard(text.0.cast());
+        text.to_string()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+    };
     let _ = SID.set(sid.clone());
     Ok(sid)
-}
-
-/// The SID in `whoami /user`'s table, whose last row is `machine\user  S-1-5-21-…`. The headings
-/// are in the system's language and a user's name may hold spaces, so the SID is the last word
-/// that starts as one does.
-#[cfg(any(windows, test))]
-pub(crate) fn sid_in_whoami(table: &str) -> Option<&str> {
-    table
-        .split_whitespace()
-        .rev()
-        .find(|word| word.starts_with("S-1-"))
 }
 
 #[cfg(test)]
@@ -222,22 +278,31 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let shared = tempfile::tempdir().expect("shared dir");
+        let shared_sock = shared.path().join("run.sock");
+        std::fs::write(&shared_sock, b"sentinel").expect("sentinel");
         std::fs::set_permissions(shared.path(), std::fs::Permissions::from_mode(0o755))
             .expect("mode set");
-        let shared_sock = shared.path().join("run.sock");
         let err = bind(shared_sock.to_str().expect("utf-8")).expect_err("0755 refused");
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        assert!(!shared_sock.exists());
+        assert_eq!(
+            std::fs::read(&shared_sock).expect("sentinel untouched"),
+            b"sentinel"
+        );
 
         let private = tempfile::tempdir().expect("private dir");
         std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700))
             .expect("mode set");
+        let target_sentinel = private.path().join("run.sock");
+        std::fs::write(&target_sentinel, b"sentinel").expect("sentinel");
         let outer = tempfile::tempdir().expect("outer dir");
         let link = outer.path().join("linked");
         std::os::unix::fs::symlink(private.path(), &link).expect("symlink");
         let linked_sock = link.join("run.sock");
         let err = bind(linked_sock.to_str().expect("utf-8")).expect_err("symlink refused");
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        assert!(!private.path().join("run.sock").exists());
+        assert_eq!(
+            std::fs::read(&target_sentinel).expect("sentinel untouched"),
+            b"sentinel"
+        );
     }
 }

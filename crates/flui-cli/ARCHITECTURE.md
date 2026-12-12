@@ -607,7 +607,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   read from the same Cargo metadata that admits the project; a package with
   neither is refused. It creates a `Session`: a `0700` temp directory holding
   the socket (a pipe name on Windows), `MIN_TOKEN_LEN` random bytes as hex for
-  the token, and the session file written `0600` and removed with the session
+  the token, and the session file staged in a fresh `create_new` sibling (`0600`
+  on Unix, a protected current-user DACL on Windows) and removed with the session
   unless a newer run replaced it. Every cargo command of the run gets the same
   feature, or cargo would build twice. The token is in the app's
   environment and the file, never in the `--json` stream.

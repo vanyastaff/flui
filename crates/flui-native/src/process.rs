@@ -1,5 +1,5 @@
 //! Process-wide calls: ending the process at once, for the exit watchdog
-//! (ADR-0258 §7), and the current user: its SID on Windows, its ID on Linux and Android.
+//! (ADR-0258 §7), and the current user: its SID on Windows, its ID on Unix.
 #![expect(
     unsafe_code,
     reason = "ending the process is `TerminateProcess` or `_exit`, the token reads are Win32 and the user ID `geteuid`, all FFI"

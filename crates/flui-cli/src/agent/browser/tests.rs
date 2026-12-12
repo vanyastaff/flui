@@ -201,31 +201,13 @@ fn the_page_scripts_install_the_launch_and_report_by_connection() {
 }
 
 #[test]
-fn the_pipe_admits_the_user_whoami_names_by_sid() {
-    let sid = "S-1-5-21-1004336348-1177238915-682003330-1001";
-    for (table, expected) in [
-        (
-            format!(
-                "\r\nUSER INFORMATION\r\n----------------\r\n\r\nUser Name      SID\r\n\
-                 ============== =============================================\r\n\
-                 desk\\user      {sid}\r\n"
-            ),
-            Some(sid),
-        ),
-        (
-            format!(
-                "\r\nBENUTZERINFORMATIONEN\r\n\r\nBenutzername   SID\r\n\
-                 desk\\a b c     {sid}\r\n"
-            ),
-            Some(sid),
-        ),
-        ("\r\nUSER INFORMATION\r\n".to_owned(), None),
-    ] {
-        assert_eq!(
-            crate::agent::listener::sid_in_whoami(&table),
-            expected,
-            "{table}"
-        );
+fn the_endpoint_admits_the_current_user() {
+    let (_dir, address) = crate::agent::private_endpoint("relay-acl").expect("an endpoint");
+    let _listener = crate::agent::listener::bind(&address).expect("binds private endpoint");
+    #[cfg(windows)]
+    {
+        let sid = crate::agent::listener::current_user_sid().expect("process token SID");
+        assert!(sid.starts_with("S-1-"), "{sid}");
     }
 }
 

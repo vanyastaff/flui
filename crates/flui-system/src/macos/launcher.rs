@@ -114,7 +114,9 @@ impl OpenedType {
 /// Compiled where the crate links libc: on macOS, and for the model's test
 /// on Linux.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) fn open_for_judging(path: &Path) -> Result<(std::fs::File, OpenedType), LaunchError> {
+pub(super) fn open_for_judging(
+    path: &Path,
+) -> Result<(std::fs::File, OpenedType, std::fs::Metadata), LaunchError> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let io_error = |error: &std::io::Error| path_error(crate::apple::io_code(error));
@@ -128,21 +130,60 @@ pub(super) fn open_for_judging(path: &Path) -> Result<(std::fs::File, OpenedType
     let held = file.metadata().map_err(|error| io_error(&error))?;
     match (expected, OpenedType::of(&held)) {
         (OpenedType::Regular { .. }, Some(opened @ OpenedType::Regular { .. }))
-        | (OpenedType::Folder, Some(opened @ OpenedType::Folder)) => Ok((file, opened)),
+        | (OpenedType::Folder, Some(opened @ OpenedType::Folder)) => Ok((file, opened, held)),
         _ => Err(LaunchError::NotADocument),
     }
 }
 
-/// Confirm that `final_path` on disk still names the inode `file` holds,
-/// without having been swapped, unlinked or replaced by a link since
-/// `held_before` was read from `file`.
+/// Identity and change-time snapshot of one ancestor directory along a path.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AncestorStamp {
+    dev: u64,
+    ino: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+/// Snapshot every ancestor directory of `final_path` without following a
+/// symlink at any ancestor component.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn snapshot_ancestors(final_path: &Path) -> Result<Vec<AncestorStamp>, LaunchError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let io_error = |error: &std::io::Error| path_error(crate::apple::io_code(error));
+    let mut stamps = Vec::new();
+    for ancestor in final_path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(ancestor).map_err(|error| io_error(&error))?;
+        if !meta.is_dir() {
+            return Err(LaunchError::NotADocument);
+        }
+        stamps.push(AncestorStamp {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        });
+    }
+    Ok(stamps)
+}
+
+/// Confirm that `final_path` and every ancestor directory along it still name
+/// the exact inode and kind `file` opened, untouched by any rename, link swap,
+/// parent-directory swap or permission flip while the file reference URL was
+/// resolved.
 ///
 /// Compiled where the crate links libc: on macOS, and for the model's test
 /// on Linux.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn verify_opened_at_path(
     file: &std::fs::File,
+    expected: OpenedType,
     held_before: &std::fs::Metadata,
+    ancestors_before: &[AncestorStamp],
     final_path: &Path,
 ) -> Result<(), LaunchError> {
     use std::os::unix::fs::MetadataExt as _;
@@ -150,13 +191,25 @@ pub(super) fn verify_opened_at_path(
     let io_error = |error: &std::io::Error| path_error(crate::apple::io_code(error));
     let at_path = std::fs::symlink_metadata(final_path).map_err(|error| io_error(&error))?;
     let held_after = file.metadata().map_err(|error| io_error(&error))?;
-    let same_inode = at_path.dev() == held_before.dev() && at_path.ino() == held_before.ino();
-    let unchanged_links = held_after.dev() == held_before.dev()
-        && held_after.ino() == held_before.ino()
-        && held_after.nlink() == held_before.nlink()
-        && held_after.ctime() == held_before.ctime()
-        && held_after.ctime_nsec() == held_before.ctime_nsec();
-    if same_inode && unchanged_links {
+    let ancestors_after = snapshot_ancestors(final_path)?;
+    let same_inode = at_path.dev() == held_before.dev()
+        && at_path.ino() == held_before.ino()
+        && held_after.dev() == held_before.dev()
+        && held_after.ino() == held_before.ino();
+    let same_kind = OpenedType::of(&held_after) == Some(expected);
+    // A regular file's link count and ctime stay fixed unless it was linked,
+    // unlinked or chmod'd; a folder's ctime may advance when Finder or a peer
+    // creates an entry inside it, while its parent directory's stamp in
+    // `ancestors_after` still catches any rename of the folder itself.
+    let unchanged_file_links = match expected {
+        OpenedType::Regular { .. } => {
+            held_after.nlink() == held_before.nlink()
+                && held_after.ctime() == held_before.ctime()
+                && held_after.ctime_nsec() == held_before.ctime_nsec()
+        }
+        OpenedType::Folder => true,
+    };
+    if same_inode && same_kind && unchanged_file_links && ancestors_after == ancestors_before {
         Ok(())
     } else {
         Err(LaunchError::NotADocument)
@@ -186,7 +239,8 @@ mod appkit {
     use objc2_foundation::{NSArray, NSFileManager, NSNumber, NSString, NSURL};
 
     use super::{
-        OpenedKind, OpenedType, judge, open_for_judging, path_error, verify_opened_at_path,
+        OpenedKind, OpenedType, judge, open_for_judging, path_error, snapshot_ancestors,
+        verify_opened_at_path,
     };
     use crate::apple::ErrorCode;
     use crate::apple::{PATH_MAX, error_code, file_url};
@@ -263,18 +317,18 @@ mod appkit {
     /// judge what was opened, and hand on the reference URL before closing the
     /// descriptor.
     fn open_document(path: &Path) -> LaunchResult {
-        let (file, opened) = open_for_judging(path)?;
-        let held_before = file
-            .metadata()
-            .map_err(|error| path_error(crate::apple::io_code(&error)))?;
+        let (file, opened, held_before) = open_for_judging(path)?;
         let final_path = final_path(&file)?;
         if !is_local_path(&final_path) {
             return Err(LaunchError::NotLocal);
         }
+        let ancestors_before = snapshot_ancestors(&final_path)?;
         let folder = opened == OpenedType::Folder;
         let path_url = file_url(&final_path, folder).ok_or(LaunchError::NotFound)?;
-        let url = path_url.fileReferenceURL().unwrap_or(path_url);
-        verify_opened_at_path(&file, &held_before, &final_path)?;
+        let url = path_url
+            .fileReferenceURL()
+            .ok_or(LaunchError::NotADocument)?;
+        verify_opened_at_path(&file, opened, &held_before, &ancestors_before, &final_path)?;
         if final_path(&file)? != final_path {
             return Err(LaunchError::NotADocument);
         }
@@ -359,15 +413,13 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn a_pipe_or_a_device_named_like_a_document_is_refused_without_being_opened() {
-        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
         use std::time::Duration;
 
-        use super::{OpenedType, open_for_judging, verify_opened_at_path};
+        use super::{OpenedType, open_for_judging, snapshot_ancestors, verify_opened_at_path};
 
-        let folder = std::env::temp_dir().join(format!("flui-pipe-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("a folder");
-        let pipe = folder.join("report.pdf");
-        let _ = std::fs::remove_file(&pipe);
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let pipe = folder.path().join("report.pdf");
         let made = std::process::Command::new("mkfifo")
             .arg(&pipe)
             .status()
@@ -389,7 +441,7 @@ mod tests {
         let (sent, judged) = std::sync::mpsc::channel();
         let path = pipe.clone();
         std::thread::spawn(move || {
-            let _ = sent.send(open_for_judging(&path).map(|(_, opened)| opened));
+            let _ = sent.send(open_for_judging(&path).map(|(_, opened, _)| opened));
         });
         let judged = judged
             .recv_timeout(Duration::from_secs(5))
@@ -410,45 +462,80 @@ mod tests {
         drop(reader);
 
         assert_eq!(
-            open_for_judging(Path::new("/dev/null")).map(|(_, opened)| opened),
+            open_for_judging(Path::new("/dev/null")).map(|(_, opened, _)| opened),
             Err(LaunchError::NotADocument),
             "a device is no document"
         );
-        let document = folder.join("notes.txt");
+        let sub = folder.path().join("sub");
+        std::fs::create_dir_all(&sub).expect("a subfolder");
+        let document = sub.join("notes.txt");
         std::fs::write(&document, b"text").expect("a file");
         assert_eq!(
-            open_for_judging(&document).map(|(_, opened)| opened),
+            open_for_judging(&document).map(|(_, opened, _)| opened),
             Ok(OpenedType::Regular { executable: false })
         );
         assert_eq!(
-            open_for_judging(&folder).map(|(_, opened)| opened),
+            open_for_judging(folder.path()).map(|(_, opened, _)| opened),
             Ok(OpenedType::Folder)
         );
 
-        let (held, _) = open_for_judging(&document).expect("document opens");
-        let held_before = held.metadata().expect("held metadata");
+        let (held, opened, held_before) = open_for_judging(&document).expect("document opens");
+        let ancestors_before = snapshot_ancestors(&document).expect("ancestors");
         assert_eq!(
-            verify_opened_at_path(&held, &held_before, &document),
+            verify_opened_at_path(&held, opened, &held_before, &ancestors_before, &document),
             Ok(())
         );
 
-        // Replacing the path with a symlink to the moved document or with
-        // another file is caught before anything is handed to Launch Services.
-        let moved = folder.join("moved.txt");
+        // Adding a hard link mutates `nlink`/`ctime` even while `document` still names the inode.
+        let hard = folder.path().join("hard.txt");
+        std::fs::hard_link(&document, &hard).expect("hard link created");
+        assert_eq!(
+            verify_opened_at_path(&held, opened, &held_before, &ancestors_before, &document),
+            Err(LaunchError::NotADocument)
+        );
+        std::fs::remove_file(&hard).expect("hard link removed");
+
+        // Flipping an execute bit after opening is caught through `OpenedType::of(&held_after)`.
+        let (held, opened, held_before) = open_for_judging(&document).expect("document reopens");
+        let ancestors_before = snapshot_ancestors(&document).expect("ancestors");
+        std::fs::set_permissions(&document, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod +x");
+        assert_eq!(
+            verify_opened_at_path(&held, opened, &held_before, &ancestors_before, &document),
+            Err(LaunchError::NotADocument)
+        );
+        std::fs::set_permissions(&document, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod -x");
+        drop(held);
+
+        // Swapping an intermediate parent directory away and back updates the parent ancestor stamp.
+        let (held, opened, held_before) = open_for_judging(&document).expect("document reopens");
+        let ancestors_before = snapshot_ancestors(&document).expect("ancestors");
+        let sub_saved = folder.path().join("sub_saved");
+        std::fs::rename(&sub, &sub_saved).expect("sub moved aside");
+        std::fs::rename(&sub_saved, &sub).expect("sub moved back");
+        assert_eq!(
+            verify_opened_at_path(&held, opened, &held_before, &ancestors_before, &document),
+            Err(LaunchError::NotADocument)
+        );
+
+        // Replacing the leaf with a symlink to the moved document or with another file is caught.
+        let ancestors_before = snapshot_ancestors(&document).expect("fresh ancestors");
+        let held_before = held.metadata().expect("fresh held metadata");
+        let moved = folder.path().join("moved.txt");
         std::fs::rename(&document, &moved).expect("document moved");
         std::os::unix::fs::symlink(&moved, &document).expect("symlink planted");
         assert_eq!(
-            verify_opened_at_path(&held, &held_before, &document),
+            verify_opened_at_path(&held, opened, &held_before, &ancestors_before, &document),
             Err(LaunchError::NotADocument)
         );
         std::fs::remove_file(&document).expect("symlink removed");
         std::fs::write(&document, b"other").expect("replacement written");
         assert_eq!(
-            verify_opened_at_path(&held, &held_before, &document),
+            verify_opened_at_path(&held, opened, &held_before, &ancestors_before, &document),
             Err(LaunchError::NotADocument)
         );
         drop(held);
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
