@@ -122,14 +122,11 @@ fn running_with(
     run.run_owner_turn();
     hook.load(version(1, 1));
     turns(&run);
-    let reports = hook.take_outcomes();
-    assert!(
-        !reports.is_empty()
-            && reports
-                .iter()
-                .all(|report| *report == ScriptedOutcome::Reassembled(version(1, 1))),
+    assert_eq!(
+        hook.take_outcomes(),
+        [ScriptedOutcome::Reassembled(version(1, 1))],
         "the first version is the one the application was composed from, which each UI \
-         runtime, on no known revision yet, reassembles to once: {reports:?}"
+         runtime, on no known revision yet, reassembles to, reported once for all of them"
     );
     run
 }

@@ -540,6 +540,11 @@ fn the_outcome_of_a_version_names_what_every_window_left_behind() {
             && at_b.iter().any(|view| view.contains("ColoredBox")),
         "each window leaves its own root behind: {at_a:?}, {at_b:?}"
     );
+    assert!(
+        at_a.iter().any(|view| at_b.contains(view)),
+        "the windows share a view type left behind, so the merge has one to name once: \
+         {at_a:?}, {at_b:?}"
+    );
     let mut both = at_a.clone();
     both.extend(at_b.iter().filter(|view| !at_a.contains(view)));
     assert_eq!(
@@ -592,6 +597,34 @@ fn a_window_that_closes_is_not_waited_for() {
     );
     frame_boundary(&handle_c, &c);
     assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 3))]);
+}
+
+/// A window whose frame deferred the outcome of one version, while the other window reassembled
+/// to the next, reports the earlier version at its next boundary and holds the later one until
+/// its own frame ends: each is reported once (ADR-0394 §4).
+#[cfg(not(target_os = "ios"))]
+fn a_deferred_frame_holds_the_next_version_until_it_ends() {
+    let hook = Scripted::default();
+    let ((a, handle_a), (b, handle_b)) = two_windows_on_the_first_version(&hook);
+    hook.then(ReloadEvent::Loaded(version(1, 2)));
+    // a reassembles; its gate defers the frame, so its outcome stays owed.
+    a.enter(|ui_runtime| handle_a.poll_and_apply(ui_runtime));
+    hook.then(ReloadEvent::Loaded(version(1, 3)));
+    frame_boundary(&handle_b, &b);
+    assert_eq!(hook.applied(), [], "both versions wait for a");
+
+    a.enter(|ui_runtime| handle_a.poll_and_apply(ui_runtime));
+    assert_eq!(
+        hook.applied(),
+        [Applied::Reassembled(version(1, 2))],
+        "a's next boundary reports the version its frame deferred, and the later one waits for \
+         a's frame"
+    );
+    a.enter(|ui_runtime| handle_a.report_owed(ui_runtime));
+    assert_eq!(hook.applied(), [Applied::Reassembled(version(1, 3))]);
+    frame_boundary(&handle_a, &a);
+    frame_boundary(&handle_b, &b);
+    assert_eq!(hook.applied(), [], "each once");
 }
 
 /// A raise whose turn wake panics has raised all the same (ADR-0394 §2, ADR-0281): the restart
@@ -1335,6 +1368,10 @@ fn dev_reload_restart_matrix() {
             (
                 "a_window_that_closes_is_not_waited_for",
                 a_window_that_closes_is_not_waited_for as fn(),
+            ),
+            (
+                "a_deferred_frame_holds_the_next_version_until_it_ends",
+                a_deferred_frame_holds_the_next_version_until_it_ends as fn(),
             ),
             (
                 "a_panicking_reassemble_is_recorded_before_it_is_raised",

@@ -291,9 +291,11 @@ it for a body edit, and the size guard for an edit that makes a type a body decl
   each view type once, when no UI runtime will add to it: every one that ran an earlier revision
   reported it, closed, or will reassemble to a later version instead. The process owns this
   rather than the tool, which would have to learn how many windows reassemble and when one closes.
-  A window that draws no frame (minimized) holds the outcome until `flui run`'s deadline, which
-  then restarts the process, as it would for that window alone. A UI runtime whose walk of what is
-  behind panicked never reports its version, so that version is reported by no one.
+  A window whose UI runtime gets no turn (its platform sends a hidden window no wake) holds the
+  outcome until `flui run`'s deadline, which then restarts the process, as it would for that
+  window alone. A UI runtime whose walk of what is behind panicked never reports its version, so
+  that version is reported by no one, whether that UI runtime then reassembles again, closes or
+  is built anew by a restart.
 - A closure, listener, timer or future registered in `create_state` or `init_state` keeps the code
   of the image that made it, which stays mapped (ADR-0111), and so does the body of a closure a
   `State` retains, such as a route's page builder. Flutter gives such a closure the new code and,

@@ -118,11 +118,13 @@ impl Record {
     pub(super) fn composed_from(&mut self, layout: LayoutEpoch) {
         self.composed = Composed::Layout(layout);
         let current = self.current();
+        let mut lost = Vec::new();
         for runs in self.runtimes.values_mut() {
-            *runs = Runs {
-                revision: current,
-                owes: None,
-            };
+            lost.extend(runs.owes.take().filter(|owed| owed.walking));
+            runs.revision = current;
+        }
+        for owed in lost {
+            self.gathering_of(owed.version).lost = true;
         }
     }
 
@@ -240,27 +242,32 @@ impl Record {
 
     /// The outcome being gathered for `version`, begun if none is.
     fn gathering_of(&mut self, version: CodeVersion) -> &mut Gathering {
-        let index = match self
+        let found = self
             .gathering
             .iter()
-            .position(|gathering| gathering.version == version)
-        {
-            Some(index) => index,
-            None => {
-                self.gathering.push(Gathering {
-                    version,
-                    behind: Vec::new(),
-                    lost: false,
-                });
-                self.gathering.len() - 1
-            }
-        };
+            .position(|gathering| gathering.version == version);
+        let index = found.unwrap_or_else(|| {
+            self.gathering.push(Gathering {
+                version,
+                behind: Vec::new(),
+                lost: false,
+            });
+            self.gathering.len() - 1
+        });
         &mut self.gathering[index]
     }
 
-    /// `runtime` retired: an outcome it owed waits for it no longer.
+    /// `runtime` retired: an outcome it owed waits for it no longer, and one whose walk it lost
+    /// stays lost.
     pub(super) fn retired(&mut self, runtime: UiRuntimeId) {
-        self.runtimes.remove(&runtime);
+        if let Some(owed) = self
+            .runtimes
+            .remove(&runtime)
+            .and_then(|runs| runs.owes)
+            .filter(|owed| owed.walking)
+        {
+            self.gathering_of(owed.version).lost = true;
+        }
     }
 
     /// Whether `runtime` is in the record.
@@ -474,5 +481,36 @@ mod tests {
             [settled(version(1, 2), &[])],
             "the lost version is dropped unreported"
         );
+
+        // A lost walk stays lost when its UI runtime retires, or a restart builds it anew.
+        let _ = record.report(ReloadEvent::Loaded(version(1, 3)));
+        for (lose, end) in [(a, Some(b)), (b, None)] {
+            let Due::Reassemble(version) = record.due(lose) else {
+                panic!("the UI runtime owes the version");
+            };
+            record.reassembled(lose, version);
+            assert_eq!(record.walk_owed(lose), Some(version));
+            match end {
+                Some(other) => {
+                    reassemble_and_report(&mut record, other, &["Other"]);
+                    record.retired(lose);
+                }
+                None => record.composed_from(version.layout),
+            }
+            assert_eq!(
+                record.take_settled(),
+                [],
+                "the lost version is not reported"
+            );
+            record.mounted(lose);
+            let _ = record.report(ReloadEvent::Loaded(version_after(version)));
+        }
+    }
+
+    fn version_after(version: CodeVersion) -> CodeVersion {
+        CodeVersion::new(
+            version.layout,
+            Revision::try_new(version.revision.get() + 1).expect("not zero"),
+        )
     }
 }

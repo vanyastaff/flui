@@ -570,8 +570,10 @@ impl RuntimeReload {
             ));
         }
         if let Due::Reassemble(version) = due {
-            // An outcome a deferred frame still owes is the earlier version's: reported first.
-            self.report_owed(ui_runtime);
+            // An outcome a deferred frame still owes is the earlier version's: recorded first, and
+            // settled only once this reassemble is recorded too, since the record already has this
+            // UI runtime on the new version and would not wait for it.
+            self.record_owed(ui_runtime);
             tracing::info!(
                 revision = version.revision.get(),
                 "hot reload: reassembling"
@@ -601,6 +603,7 @@ impl RuntimeReload {
             // runtime that reassembles to the version (ADR-0394 §4). Owed before the raise, whose
             // wake is user code.
             reload.0.lock().record.reassembled(id, version);
+            first.contain(|| reload.report_settled());
             if let Some(view) = adoptions.refused() {
                 first.contain(|| Self::raise(reload, Some(version), view));
             }
@@ -630,11 +633,21 @@ impl RuntimeReload {
     /// there would panic on every turn after, and an outcome the app never reports is one
     /// `flui run` answers by replacing the process.
     pub(crate) fn report_owed(&self, ui_runtime: &UiRuntime) {
+        if self.record_owed(ui_runtime)
+            && let Some(reload) = &self.reload.0
+        {
+            reload.report_settled();
+        }
+    }
+
+    /// The outcome this UI runtime owes, recorded: what its tree leaves behind now, added to the
+    /// version's (ADR-0394 §4). Answers whether one was owed; reports nothing.
+    fn record_owed(&self, ui_runtime: &UiRuntime) -> bool {
         let Some(reload) = &self.reload.0 else {
-            return;
+            return false;
         };
         let Some(version) = reload.0.lock().record.walk_owed(self.runtime) else {
-            return;
+            return false;
         };
         let behind = ui_runtime.behind_entered();
         if !behind.behind().is_empty() {
@@ -648,7 +661,7 @@ impl RuntimeReload {
             .lock()
             .record
             .reported(self.runtime, version, behind.behind());
-        reload.report_settled();
+        true
     }
 
     /// A reassemble refused the adopt of an element of `view` (ADR-0394 §2): the UI runtime
