@@ -2347,7 +2347,7 @@ fn a_forgotten_refresh_is_run_again() {
 }
 
 /// A region registered between two refreshes under one revision makes the
-/// second probe: a device already over its node enters it.
+/// second refresh probe, though the revision is the same.
 fn a_registered_annotation_is_probed_again() {
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();

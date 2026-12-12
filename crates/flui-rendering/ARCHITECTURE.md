@@ -1294,14 +1294,15 @@ reads could answer differently.
 
 **Choice:** `PipelineOwner::hit_revision(at)` names what a hit test reads, as one
 `flui_interaction::pointer::HitRevision`: the render tree's own count, which every exclusive
-borrow of its slab and every root change moves, plus the owner's count of hit records, which a
-committed paint pass and an applied scene (the transforms a follower and a track read) move.
-It is `None` while the tree cannot be read and while a track still moves at `at`, so a revision
-is never reused for an answer that time alone changes. `MouseTracker::refresh_devices` skips
-its probes under the revision of the last refresh that probed. A render object whose hit test
-reads state kept outside the tree marks layout or paint when that state changes
-(`RenderBox::hit_test`). `the_hit_revision_moves_only_with_what_a_hit_test_reads` pins each
-count; `a_refresh_holds_while_its_revision_does` pins the skip.
+borrow of its slab moves, plus the owner's count, which a root change, a committed paint pass
+and an applied scene (the transforms a follower and a track read) move. It is `None` while a
+track still moves at `at`, so a revision is never reused for an answer that time alone changes;
+a presentation that cannot read its tree refreshes with none.
+`MouseTracker::refresh_devices` skips its probes under the revision of the last refresh that
+probed. A render object whose hit test reads state kept outside the tree marks layout or paint
+when that state changes (`RenderBox::hit_test`).
+`the_hit_revision_moves_only_with_what_a_hit_test_reads` pins each count;
+`a_refresh_holds_while_its_revision_does` pins the skip.
 
 **Alternatives:** probing every device after every frame, the form this replaces, which made an
 idle frame walk the tree once per resting pointer; and a count kept by each render object,

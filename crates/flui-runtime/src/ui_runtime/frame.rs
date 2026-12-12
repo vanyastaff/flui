@@ -1398,16 +1398,17 @@ impl UiRuntime {
                         hit_panic.set(held);
                         partial.set(true);
                     }
-                    _ => partial.set(true),
+                    ViewHitTest::TreeBusy => partial.set(true),
                 }
                 result
             });
-            // An answer missing a panicked subtree, or a busy tree's empty one, is asked
-            // again at the next refresh, though nothing a hit test reads changed.
-            if partial.get() {
-                tracker.forget_refresh();
-            }
         });
+        // An answer missing a panicked subtree, or a busy tree's empty one, is asked again at
+        // the next refresh, though nothing a hit test reads changed, even when a callback of
+        // this refresh unwound out of it.
+        if partial.get() {
+            presentation.gestures().mouse_tracker().forget_refresh();
+        }
         let mut first = hit_panic.into_inner();
         first.absorb(refresh);
         first

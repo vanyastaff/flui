@@ -1068,10 +1068,12 @@ impl MouseTracker {
     {
         let device_positions: SmallVec<[Probe; 2]> = {
             let mut inner = self.inner.borrow_mut();
-            // A publication a callback failed or deferred is paid by observing the owner's
-            // cursor again, which only a probe does.
-            let cursor_owed =
-                inner.cursor_publication.pending && inner.cursor_change_callback.is_some();
+            // A publication a callback failed or deferred is paid, for a cursor a device owns,
+            // by observing that device's cursor again, which only a probe does. A removed
+            // owner's debt is paid without a probe, and an unobserved one's waits for a move.
+            let cursor_owed = inner.cursor_publication.pending
+                && inner.cursor_change_callback.is_some()
+                && inner.cursor_owner.physical_source().is_some();
             if revision.is_some() && inner.refreshed_at == revision && !cursor_owed {
                 SmallVec::new()
             } else {

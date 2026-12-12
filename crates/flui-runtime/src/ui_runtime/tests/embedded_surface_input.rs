@@ -1,5 +1,5 @@
 //! An embedded surface shows a subtree of its presentation's render tree:
-//! its pointer input, and the hover refresh after each frame, hit-test that
+//! its pointer input, and the hover refresh after a frame when it probes, hit-test that
 //! subtree from its root, in the root's local coordinates (ADR-0207 §5).
 
 use std::cell::{Cell, RefCell};
