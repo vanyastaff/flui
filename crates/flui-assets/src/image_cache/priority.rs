@@ -4,10 +4,10 @@
 //!
 //! Each subscriber of a load casts one [`Vote`]: visible or prefetch, as its
 //! priority says now. A load waits at the visible level while one or more of
-//! its subscribers vote visible ([`Rank`]), so one caller that demotes its
-//! request never demotes a load another caller still shows. A subscriber
-//! given no priority votes visible for as long as it waits, which keeps the
-//! admission order of a cache whose callers name none.
+//! its subscribers vote visible ([`Rank`](super::ordered_slots::Rank)), so
+//! one caller that demotes its request never demotes a load another caller
+//! still shows. A subscriber given no priority votes visible for as long as it
+//! waits, which keeps the admission order of a cache whose callers name none.
 //!
 //! A priority keeps a weak link to each vote cast under it. Setting it
 //! recounts those votes under its lock and then moves each load whose rank
