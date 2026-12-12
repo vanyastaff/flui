@@ -18,7 +18,7 @@ impl WindowContext {
         match self.pointer_hold.get() {
             None => flui_platform::CursorGrab::None,
             Some(super::cursor::Held::Confined) => flui_platform::CursorGrab::Confined,
-            Some(super::cursor::Held::Locked(_)) => flui_platform::CursorGrab::Locked,
+            Some(super::cursor::Held::Locked { .. }) => flui_platform::CursorGrab::Locked,
         }
     }
 
@@ -48,7 +48,7 @@ impl WindowContext {
         }
         let locked = grab == CursorGrab::Locked;
         self.pointer_hold
-            .set(Some(super::cursor::hold(hwnd, locked)?));
+            .set(Some(super::cursor::hold(hwnd, locked, self.scale.ratio())?));
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(true));
             // A locked pointer is not shown; the next `WM_SETCURSOR` keeps it so.
@@ -67,7 +67,7 @@ impl WindowContext {
         let Some(held) = self.pointer_hold.take() else {
             return;
         };
-        let locked = matches!(held, super::cursor::Held::Locked(_));
+        let locked = matches!(held, super::cursor::Held::Locked { .. });
         super::cursor::let_go(locked);
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(false));
@@ -82,7 +82,7 @@ impl WindowContext {
     /// next snapshot says.
     pub(crate) fn hold_again(&self, hwnd: HWND) {
         if let Some(held) = self.pointer_hold.get()
-            && super::cursor::clip(hwnd, held).is_err()
+            && super::cursor::clip(hwnd, held, self.scale.ratio()).is_err()
         {
             self.let_pointer_go(hwnd);
         }

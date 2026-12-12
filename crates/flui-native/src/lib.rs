@@ -239,6 +239,10 @@ mod hosts;
 #[doc(hidden)]
 pub mod input;
 pub use input::event_timestamp_ns;
+#[cfg(any(target_arch = "wasm32", test))]
+mod web_platform;
+#[cfg(target_arch = "wasm32")]
+pub use web_platform::web_client_platform;
 
 // The identifier a host is started with (`CurrentHost::start_with`).
 #[cfg(not(target_arch = "wasm32"))]

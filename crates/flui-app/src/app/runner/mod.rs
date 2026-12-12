@@ -169,8 +169,11 @@ pub(crate) fn presentation_window(
     let occluded_surface = host.occluded_surface();
     // The runner names the platform it was built for: the tree follows its
     // conventions, and host observations replace the gesture values the OS
-    // publishes (ADR-0212 §4). A browser's page follows the platform-neutral
-    // ones.
+    // publishes (ADR-0212 §4). On the web, the browser's host OS supplies the
+    // conventions while `WindowSystem::Browser` keeps browser window policies.
+    #[cfg(target_arch = "wasm32")]
+    let platform = flui_native::web_client_platform();
+    #[cfg(not(target_arch = "wasm32"))]
     let platform = window_system()
         .platform()
         .unwrap_or(flui_platform::TargetPlatform::Unknown);
