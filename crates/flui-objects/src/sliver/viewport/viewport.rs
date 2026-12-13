@@ -663,6 +663,13 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
     type Arity = Variable;
     type ParentData = BoxParentData;
 
+    /// A repaint boundary (ADR-0441): its content records apart from the
+    /// boundary above it, so a repaint outside the scroll view neither walks
+    /// nor composes the slivers it holds.
+    fn is_repaint_boundary(&self) -> bool {
+        true
+    }
+
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("scroll_offset", &self.core.layout.scroll_offset)
             .unit(Unit::LogicalPx);
