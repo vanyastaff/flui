@@ -3850,10 +3850,9 @@ Decisions the spec left open, taken here:
 - `covers_anchor` is computed: the child's rectangle overlaps the anchor's interior, a
   zero-size anchor (the menu's pointer) included. A child with room on no side that ends in the
   gap covers nothing and says so.
-- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `position_for_child` too,
-  which writes the memory; the delegate cannot tell it from a layout without a hook in the frozen
-  `flui-rendering`, so it is the `docs/gaps.md` entry "A dry baseline query of an anchored
-  placement writes the side it remembers".
+- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `dry_position_for_child`,
+  so `AnchoredLayout` and `WatchedLayout` compute the offset without writing `PlacementMemory`
+  or `ToolbarPlacementWatch`.
 - `NoFit::Shrink` is the default of `AnchoredPlacement::new`, so a caller asks for a covered
   anchor by name.
 - The tests are integration tests (`crates/flui-widgets/tests/anchored_placement.rs`), as the

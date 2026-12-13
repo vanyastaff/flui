@@ -813,13 +813,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - No record decides the reuse of a clean subtree's entries without walking it: which flags say it is clean, and where its entries, effect slots and child slots lie in the previous content.
 - The entry closes when a record decides it and a perf scenario holds the paints of one changed node among clean ones in view.
 
-### A dry baseline query of an anchored placement writes the side it remembers
-
-> **Environments:** all · **Who it hurts:** Apps that put an `AnchoredLayout` under a parent that asks its dry baseline: the popup's next layout can start from a side chosen for the query's size rather than the side it is on · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `RenderCustomSingleChildLayoutBox::compute_dry_baseline` (`crates/flui-objects/src/layout/custom_single_child_layout.rs`) calls the delegate's `position_for_child`, as its layout does, and `SingleChildLayoutDelegate` (`crates/flui-rendering/src/delegates/`) gives the delegate no way to tell the two calls apart. `AnchoredLayout` (`crates/flui-widgets/src/overlay/placement.rs`) writes the side it chose into its `PlacementMemory` on each call, so a query writes it too, and the selection toolbar's layout (`crates/flui-widgets/src/text/selection_menu/toolbar.rs`) writes the `ToolbarPlacement` its look reads. The side is kept only while the child fits there and no earlier listed side has room to spare, and neither the popup menu nor the selection toolbar sits under a parent that asks a dry baseline.
-- The entry closes when the delegate can place without committing, with a row that asks an anchored placement's dry baseline between two layouts and finds the side of the first.
-
 ### A lazy sliver whose child's layout fails is hit and published before it is painted
 
 > **Environments:** all · **Who it hurts:** Apps where a list, grid or carousel item's layout fails: until the sliver's next pass, a tap or a screen reader acts on the layout that failed (its new scroll offset and band) while the screen still shows the last good picture; a first-that-fits layout whose probe fails answers taps and screen readers with its last alternative before painting it · **Parity:** [Quality bar](platform-parity.md#quality-bar)
