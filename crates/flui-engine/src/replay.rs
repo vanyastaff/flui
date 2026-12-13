@@ -398,9 +398,12 @@ impl GpuReplay {
         }
         self.cached_standalone_bind_groups.clear();
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
+            self.cached_standalone_bind_groups.shrink_to_fit();
             self.cached_atlas_bind_groups.clear();
+            self.cached_atlas_bind_groups.shrink_to_fit();
             self.depth_texture = None;
             self.gradient_stop_pool.clear();
+            self.gradient_stop_pool.shrink_to_fit();
             self.unclipped_binding = None;
         }
     }

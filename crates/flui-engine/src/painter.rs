@@ -833,6 +833,8 @@ impl FramePainter {
                 "Texture cache maintenance"
             );
         }
+        self.replay
+            .sync_texture_bind_group_epoch(self.resources.texture_cache().bind_group_epoch());
         self.sync_resource_epoch();
         self.resources.end_frame_caches();
         self.recording_cache.end_frame();
@@ -1029,6 +1031,12 @@ impl FramePainter {
     #[must_use]
     pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
         self.resources.pass_profiler().map_async_calls()
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) fn cached_standalone_bind_group_count(&self) -> usize {
+        self.replay.cached_standalone_bind_groups.len()
     }
 
     pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {

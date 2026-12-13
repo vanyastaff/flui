@@ -9,12 +9,14 @@
 // recorded still samples the right texels (allocations keep their place on a
 // grow).
 //
-// Sampling is bilinear. Under a uniform CTM a glyph is drawn 1:1 on integer
-// device pixels, where bilinear and nearest agree texel for texel; under a
-// rotated or anisotropic CTM the quad is resampled and bilinear is what
-// keeps it from shimmering. The per-instance SDF clip is the
-// same `clipAlpha` every other instanced primitive evaluates, prepended
-// from `include/clip.wgsl`.
+// Sampling is bilinear (`atlas_sampler` for coverage masks, MSDF fields, and
+// silhouettes; 4-tap premultiplied `sampleColorGlyph` for `page == 1u` colour
+// glyphs so transparent atlas gutters never darken resampled colour edges).
+// Under a uniform CTM a glyph is drawn 1:1 on integer device pixels, where
+// bilinear and nearest agree texel for texel; under a rotated or anisotropic
+// CTM the quad is resampled and bilinear keeps it from shimmering. The
+// per-instance SDF clip is the same `clipAlpha` every other instanced primitive
+// evaluates, prepended from `include/clip.wgsl`.
 
 struct VertexInput {
     @location(0) position: vec2<f32>,  // Unit quad corner [0, 1]
@@ -91,6 +93,32 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     return out;
 }
 
+fn sampleColorGlyph(uv: vec2<f32>) -> vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(color_page, 0));
+    let max_coord = max(dims - vec2<i32>(1), vec2<i32>(0));
+    let pos = uv * vec2<f32>(dims) - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(pos));
+    let w = fract(pos);
+    if (w.x == 0.0 && w.y == 0.0) {
+        return textureLoad(color_page, clamp(base, vec2<i32>(0), max_coord), 0);
+    }
+    let t00 = textureLoad(color_page, clamp(base, vec2<i32>(0), max_coord), 0);
+    let t10 = textureLoad(color_page, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_coord), 0);
+    let t01 = textureLoad(color_page, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_coord), 0);
+    let t11 = textureLoad(color_page, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_coord), 0);
+    let p00 = vec4<f32>(t00.rgb * t00.a, t00.a);
+    let p10 = vec4<f32>(t10.rgb * t10.a, t10.a);
+    let p01 = vec4<f32>(t01.rgb * t01.a, t01.a);
+    let p11 = vec4<f32>(t11.rgb * t11.a, t11.a);
+    let pm = mix(mix(p00, p10, w.x), mix(p01, p11, w.x), w.y);
+    let rgb = select(
+        vec3<f32>(0.0),
+        clamp(pm.rgb / pm.a, vec3<f32>(0.0), vec3<f32>(1.0)),
+        pm.a > 0.0,
+    );
+    return vec4<f32>(rgb, pm.a);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv_fwidth = fwidth(in.uv);
@@ -100,7 +128,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let coverage = textureSampleLevel(mask_page, atlas_sampler, in.uv, 0.0).r;
         color = vec4<f32>(in.color.rgb, in.color.a * coverage);
     } else if (in.page == 1u) {
-        let texel = textureSampleLevel(color_page, atlas_sampler, in.uv, 0.0);
+        let texel = sampleColorGlyph(in.uv);
         color = vec4<f32>(texel.rgb, texel.a * in.color.a);
     } else if (in.page == 3u) {
         let texel = textureSampleLevel(color_page, atlas_sampler, in.uv, 0.0);

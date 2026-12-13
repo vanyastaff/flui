@@ -50,10 +50,19 @@ impl GpuReplay {
         let (vp_w, vp_h) = viewport.px;
         let logical_size = viewport.logical;
         let clear = scene.clear_color().to_rgba_f32_array();
+        let [cr, cg, cb] = if ctx.surface_format.is_srgb() {
+            [
+                flui_painting::styling::srgb_to_linear(clear[0].clamp(0.0, 1.0)),
+                flui_painting::styling::srgb_to_linear(clear[1].clamp(0.0, 1.0)),
+                flui_painting::styling::srgb_to_linear(clear[2].clamp(0.0, 1.0)),
+            ]
+        } else {
+            [clear[0], clear[1], clear[2]]
+        };
         let clear_wgpu = wgpu::Color {
-            r: f64::from(clear[0] * clear[3]),
-            g: f64::from(clear[1] * clear[3]),
-            b: f64::from(clear[2] * clear[3]),
+            r: f64::from(cr * clear[3]),
+            g: f64::from(cg * clear[3]),
+            b: f64::from(cb * clear[3]),
             a: f64::from(clear[3]),
         };
 

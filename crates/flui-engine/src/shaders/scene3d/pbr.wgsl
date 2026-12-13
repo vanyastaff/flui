@@ -177,7 +177,6 @@ fn directBrdf(
     alpha_roughness: f32,
     f0: vec3<f32>,
     diffuse_color: vec3<f32>,
-    metallic: f32,
 ) -> vec3<f32> {
     let h = safeNormalize(v + l_dir, n);
     let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
@@ -186,7 +185,7 @@ fn directBrdf(
     let d = dGgx(nDotH, alpha_roughness);
     let vis = vSmithGgxCorrelated(nDotV, nDotL, alpha_roughness);
     let f = fSchlick(vDotH, f0);
-    let kD = (vec3<f32>(1.0) - f) * (1.0 - metallic);
+    let kD = vec3<f32>(1.0) - f;
     return d * vis * f + kD * diffuse_color * (1.0 / PI);
 }
 
@@ -293,7 +292,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
             if (scene_u.counts.x != 0u && scene_u.light_dirs[i].w > 0.5) {
                 shadow = sampleShadowPcf(in.world_pos, nDotL);
             }
-            let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color, metallic);
+            let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
             radiance = radiance + brdf * scene_u.light_colors[i].xyz * (nDotL * shadow);
         }
     }
@@ -313,7 +312,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
         let window = clamp(1.0 - reach * reach, 0.0, 1.0);
         let falloff = window * window / max(distance_sq, 1e-4);
         let ramp = clamp(dot(light.direction.xyz, -l_dir) * light.cone.x + light.cone.y, 0.0, 1.0);
-        let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color, metallic);
+        let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
         radiance = radiance + brdf * light.color.xyz * (nDotL * falloff * ramp * ramp);
     }
 

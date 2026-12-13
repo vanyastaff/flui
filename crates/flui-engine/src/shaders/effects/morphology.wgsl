@@ -15,13 +15,13 @@
 // **Decal, not ClampToEdge.**
 // wgpu has no `AddressMode::Decal`.  This shader implements decal semantics
 // in-shader: any sample whose UV falls outside `u.content_rect_uv` is treated
-// as `vec4(0)` (transparent black) for dilate, or `vec4(1)` (opaque white) for
-// erode — i.e., the neutral element of the accumulation.  This ensures that the
-// filter does not bleed content from beyond the content rectangle into the output.
+// as `vec4(0)` (transparent black) for both dilate and erode, ensuring the
+// filter never bleeds content beyond the content rectangle and erodes edges
+// cleanly against transparent boundaries.
 //
 // **One shader, two ops.**
-// `u.op == 0.0` → dilate (init=`vec4(0)`, accumulate `max`).
-// `u.op == 1.0` → erode  (init=`vec4(1)`, accumulate `min`).
+// `u.op == 0.0` -> dilate (init=`vec4(0)`, accumulate `max`).
+// `u.op == 1.0` -> erode  (init=`vec4(65504, 65504, 65504, 1)`, accumulate `min`).
 // H/V passes are separate `apply_morphology` sub-calls on the CPU; the GPU sees
 // a single direction per draw.
 //
@@ -81,8 +81,8 @@ struct MorphUniforms {
     direction: f32,
     /// Content rectangle in UV space `[min_u, min_v, max_u, max_v]`.
     ///
-    /// Samples outside this rectangle are replaced by the neutral element
-    /// (vec4(0) for dilate, vec4(1) for erode) — decal semantics.
+    /// Samples outside this rectangle substitute transparent black `vec4(0)`
+    /// for both dilate and erode (decal semantics).
     content_rect_uv: vec4<f32>,
     /// Operation selector: 0.0 = dilate (max), 1.0 = erode (min).
     op: f32,
@@ -135,13 +135,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let dir: vec2<f32> = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5);
 
     // Integer kernel half-radius (rounded up so fractional radii include the
-    // partial-coverage texel — conservative morphology).
-    let r: i32 = i32(ceil(u.radius));
+    // partial-coverage texel, clamped to [0, 512]).
+    let r: i32 = clamp(i32(ceil(u.radius)), 0, 512);
 
     // Initialise the accumulator to the neutral element for the operation:
-    //   dilate (op ≈ 0): neutral = vec4(0) — max with 0 is transparent black.
-    //   erode  (op ≈ 1): neutral = vec4(1) — min with 1 is opaque white.
-    var acc: vec4<f32> = select(vec4<f32>(0.0), vec4<f32>(1.0), u.op > 0.5);
+    //   dilate (op = 0): neutral = vec4(0) for max.
+    //   erode  (op = 1): neutral = vec4(65504, 65504, 65504, 1) so HDR Rgba16Float
+    //                    channels above 1.0 are preserved under min while alpha stays in [0, 1].
+    var acc: vec4<f32> = select(
+        vec4<f32>(0.0),
+        vec4<f32>(65504.0, 65504.0, 65504.0, 1.0),
+        u.op > 0.5,
+    );
 
     // The source has one mip level, so the samples below read it at explicit
     // LOD 0 and take no derivative: the loop needs no uniformity argument, and

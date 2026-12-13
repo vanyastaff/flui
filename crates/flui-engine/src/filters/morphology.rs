@@ -21,9 +21,11 @@
 //!
 //! ## Decal semantics
 //!
-//! wgpu has no `AddressMode::Decal`.  The shader implements decal in-shader:
-//! samples outside `content_bounds_uv` return the neutral element (transparent
-//! black for dilate, opaque white for erode) rather than clamping the UV.
+//! wgpu has no `AddressMode::Decal`. The shader implements decal in-shader:
+//! samples outside `content_bounds_uv` return transparent black (`vec4(0)`) for
+//! both dilate and erode rather than clamping the UV, while `erode` initializes
+//! its accumulator to `vec4(65504, 65504, 65504, 1)` so HDR `Rgba16Float`
+//! channels above `1.0` survive `min`.
 
 use crate::pixel_space::AttachmentOrigin;
 use std::sync::Arc;

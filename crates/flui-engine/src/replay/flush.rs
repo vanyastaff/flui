@@ -35,6 +35,7 @@ struct PreparedTess {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     clip_bind_groups: Vec<wgpu::BindGroup>,
+    batch_clip_slots: Vec<u32>,
 }
 
 #[derive(Clone)]
@@ -149,42 +150,119 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> crate::error::Result<Option<PreparedTess>> {
+        use crate::record::command_ir::ClipUniform;
+        const CLIP_BYTES: usize = std::mem::size_of::<ClipUniform>();
+        const CLIP_INDEX_THRESHOLD: usize = 8;
+
         if segment.vertices.is_empty() || segment.tess_batches.is_empty() {
             return Ok(None);
         }
 
-        resources.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: segment.tess_batches.len()
-                * std::mem::size_of::<crate::record::command_ir::ClipUniform>(),
-            cpu_bytes: segment.tess_batches.len() * std::mem::size_of::<wgpu::BindGroup>(),
-            objects: segment.tess_batches.len() * 2,
-        })?;
-        // Build every batch's clip bind group BEFORE the vertex/index buffers.
-        //
-        // Two reasons it cannot happen inside the loop: `alloc` needs the
-        // resources borrow that the vertex/index buffers below hold for the
-        // rest of this function, and the pool hands out a buffer that must
-        // stay distinct for the whole submit — every tessellated batch lands
-        // in ONE submit, so a reused buffer would give them all the last clip
-        // written.
-        let clip_bind_groups: Vec<wgpu::BindGroup> = segment
+        let slots_cpu_bytes = segment
             .tess_batches
-            .iter()
-            .map(|batch| {
-                let uniform = crate::record::command_ir::ClipUniform::from_resolved(batch.clip);
-                let uniform_slice = resources
-                    .uniform_pool_mut()
-                    .alloc(bytemuck::bytes_of(&uniform));
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Tessellated Clip Bind Group"),
-                    layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform_slice.as_binding_resource(),
-                    }],
-                })
-            })
-            .collect();
+            .len()
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or(crate::error::Error::PreparedResourceLimit {
+                resource: "tessellated clip slot bytes",
+                requested: usize::MAX,
+                limit: usize::MAX - 1,
+            })?;
+        resources.reserve_prepared(crate::device::domain::PreparedCost {
+            gpu_bytes: 0,
+            cpu_bytes: slots_cpu_bytes,
+            objects: 0,
+        })?;
+        let mut batch_clip_slots: Vec<u32> = Vec::new();
+        batch_clip_slots
+            .try_reserve_exact(segment.tess_batches.len())
+            .map_err(|source| crate::error::Error::PreparedResourceAllocation {
+                resource: "tessellated clip slots",
+                source,
+            })?;
+
+        let mut unique_uniforms: smallvec::SmallVec<[[u8; CLIP_BYTES]; 2]> =
+            smallvec::SmallVec::new();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "ClipUniform bytes carry application-authored clip bounds, radii and transforms, so large segments hash with a per-process random SipHash seed"
+        )]
+        let mut uniform_slots: Option<std::collections::HashMap<[u8; CLIP_BYTES], u32>> = None;
+        for batch in &segment.tess_batches {
+            let uniform = ClipUniform::from_resolved(batch.clip);
+            let bytes: [u8; CLIP_BYTES] = bytemuck::cast(uniform);
+            let found = if let Some(map) = &uniform_slots {
+                map.get(&bytes).copied()
+            } else {
+                unique_uniforms
+                    .iter()
+                    .position(|u| u == &bytes)
+                    .and_then(|idx| u32::try_from(idx).ok())
+            };
+            let slot = if let Some(existing) = found {
+                existing
+            } else {
+                let idx = u32::try_from(unique_uniforms.len()).map_err(|_| {
+                    crate::error::Error::PreparedResourceLimit {
+                        resource: "tessellated unique clip count",
+                        requested: unique_uniforms.len().saturating_add(1),
+                        limit: u32::MAX as usize,
+                    }
+                })?;
+                let next_unique = unique_uniforms.len() + 1;
+                let map_entry_bytes = std::mem::size_of::<([u8; CLIP_BYTES], u32)>() + 16;
+                let extra_map_bytes = match next_unique.cmp(&(CLIP_INDEX_THRESHOLD + 1)) {
+                    std::cmp::Ordering::Equal => next_unique * 2 * map_entry_bytes,
+                    std::cmp::Ordering::Greater => map_entry_bytes,
+                    std::cmp::Ordering::Less => 0,
+                };
+                resources.reserve_prepared(crate::device::domain::PreparedCost {
+                    gpu_bytes: CLIP_BYTES,
+                    cpu_bytes: std::mem::size_of::<wgpu::BindGroup>()
+                        + CLIP_BYTES
+                        + extra_map_bytes,
+                    objects: 2,
+                })?;
+                unique_uniforms.push(bytes);
+                if let Some(map) = &mut uniform_slots {
+                    map.insert(bytes, idx);
+                } else if unique_uniforms.len() > CLIP_INDEX_THRESHOLD {
+                    #[expect(
+                        clippy::disallowed_types,
+                        reason = "SipHash random seed guards application-authored clip uniforms past linear scan threshold"
+                    )]
+                    let mut map =
+                        std::collections::HashMap::with_capacity(unique_uniforms.len() * 2);
+                    for (i, u) in unique_uniforms.iter().enumerate() {
+                        map.insert(*u, i as u32);
+                    }
+                    uniform_slots = Some(map);
+                }
+                idx
+            };
+            batch_clip_slots.push(slot);
+        }
+        // Build each distinct clip bind group BEFORE the vertex/index buffers:
+        // `alloc` needs the resources borrow and every tessellated batch lands
+        // in one submit, so distinct clips keep distinct ring offsets while
+        // batches sharing a clip reuse one uniform slice and one bind group.
+        let mut clip_bind_groups: Vec<wgpu::BindGroup> = Vec::new();
+        clip_bind_groups
+            .try_reserve_exact(unique_uniforms.len())
+            .map_err(|source| crate::error::Error::PreparedResourceAllocation {
+                resource: "tessellated clip bind groups",
+                source,
+            })?;
+        for uniform_bytes in &unique_uniforms {
+            let uniform_slice = resources.uniform_pool_mut().alloc(uniform_bytes);
+            clip_bind_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Tessellated Clip Bind Group"),
+                layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_slice.as_binding_resource(),
+                }],
+            }));
+        }
 
         let (vertex_buffer, index_buffer) = resources
             .buffer_pool_mut()
@@ -201,6 +279,7 @@ impl GpuReplay {
             vertex_buffer: vertex_buffer.clone(),
             index_buffer: index_buffer.clone(),
             clip_bind_groups,
+            batch_clip_slots,
         }))
     }
 
@@ -277,9 +356,10 @@ impl GpuReplay {
         render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
 
         let mut active_key: Option<PipelineKey> = None;
-        for (batch, clip_bind_group) in segment.tess_batches[range.clone()]
+        let mut active_clip_slot: Option<u32> = None;
+        for (batch, &clip_slot) in segment.tess_batches[range.clone()]
             .iter()
-            .zip(&prepared.clip_bind_groups[range])
+            .zip(&prepared.batch_clip_slots[range])
         {
             if active_key != Some(batch.pipeline_key) {
                 // `pipelines` and `device` are disjoint from the encoder/render_pass
@@ -299,7 +379,10 @@ impl GpuReplay {
                 continue;
             }
 
-            render_pass.set_bind_group(1, clip_bind_group, &[]);
+            if active_clip_slot != Some(clip_slot) {
+                render_pass.set_bind_group(1, &prepared.clip_bind_groups[clip_slot as usize], &[]);
+                active_clip_slot = Some(clip_slot);
+            }
 
             let start = batch.index_start;
             let end = start + batch.index_count;
@@ -311,6 +394,14 @@ impl GpuReplay {
     // Segment-cached images
     // =========================================================================
 
+    pub(crate) fn sync_texture_bind_group_epoch(&mut self, cache_epoch: u64) {
+        if self.cached_image_bind_group_epoch != cache_epoch {
+            self.cached_image_bind_group_epoch = cache_epoch;
+            self.cached_atlas_bind_groups.clear();
+            self.cached_standalone_bind_groups.clear();
+        }
+    }
+
     pub(super) fn prepare_segment_cached_images(
         &mut self,
         segment: &DrawSegment,
@@ -319,14 +410,9 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> Option<PreparedCachedImages> {
+        self.sync_texture_bind_group_epoch(resources.texture_cache().bind_group_epoch());
         if segment.cached_images.is_empty() {
             return None;
-        }
-        let cache_epoch = resources.texture_cache().bind_group_epoch();
-        if self.cached_image_bind_group_epoch != cache_epoch {
-            self.cached_image_bind_group_epoch = cache_epoch;
-            self.cached_atlas_bind_groups.clear();
-            self.cached_standalone_bind_groups.clear();
         }
         self.texture_batch.clear();
 

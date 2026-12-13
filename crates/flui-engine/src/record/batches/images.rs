@@ -178,7 +178,7 @@ impl ImageQuad {
             .with_original_image_uv(original_image_uv)
             .with_clip_id(clip_id);
         if hardware_sampled {
-            base
+            base.with_hardware_straight_source()
         } else {
             base.with_linear_straight_source()
         }
