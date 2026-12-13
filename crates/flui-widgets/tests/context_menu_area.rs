@@ -625,6 +625,53 @@ pub(crate) fn the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_
     live.t.finish();
 }
 
+/// An inset navigator that does not reach a window safe area does not deduct
+/// that safe area from its overlay, so a menu opens at the pointer; a safe area
+/// that partially overlaps the overlay deducts only the overlapping strip.
+#[test]
+fn an_inset_navigator_does_not_deduct_a_safe_area_it_does_not_reach() {
+    let height = menu_height();
+
+    // 1. Navigator inset 80 px top and bottom under a 60 px top/bottom safe area:
+    //    neither safe area reaches the overlay, so the menu opens at the pointer.
+    let inset_v = 80.0;
+    let safe_area = 60.0;
+    let tall = (2.0 * inset_v + height + 40.0).ceil();
+    let click = inset_v + 10.0;
+    let mut live = Scene::new().inset(20.0, inset_v).row_at(10.0, 0.0).live_in(
+        WindowSpec::new(400, tall as u32)
+            .safe_area(EdgeInsets::new(safe_area, 0.0, safe_area, 0.0)),
+    );
+    live.secondary_click(LogicalPoint::new(150.0, click));
+    let menu = live.menu().expect("the menu opens");
+    assert!(
+        (menu.y - click).abs() < 0.5,
+        "the menu opens at the pointer when the safe area does not reach the overlay: click={click}, menu={menu:?}"
+    );
+    live.t.finish();
+
+    // 2. Navigator inset 60 px under a 100 px bottom safe area: 40 px of the
+    //    safe area still overlaps the overlay, so a click within `height - 10`
+    //    of the safe area flips the menu above the pointer.
+    let inset_v = 60.0;
+    let safe_area = 100.0;
+    let tall = (2.0 * inset_v + 2.0 * height + 100.0).ceil();
+    let click = tall - safe_area - height + 10.0;
+    let mut live = Scene::new()
+        .inset(20.0, inset_v)
+        .row_at(10.0, click - inset_v - 25.0)
+        .live_in(
+            WindowSpec::new(400, tall as u32).safe_area(EdgeInsets::new(0.0, 0.0, safe_area, 0.0)),
+        );
+    live.secondary_click(LogicalPoint::new(150.0, click));
+    let menu = live.menu().expect("the menu opens");
+    assert!(
+        (menu.y + menu.height - click).abs() < 0.5,
+        "the menu flips above the click to clear the overlapping safe-area strip: click={click}, menu={menu:?}"
+    );
+    live.t.finish();
+}
+
 /// A menu pushed over the click by the window's bottom stays there while
 /// the window grows to leave room under the click only just, and goes back
 /// under the click once the room under it has some to spare.
