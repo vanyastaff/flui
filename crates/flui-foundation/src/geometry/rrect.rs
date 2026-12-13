@@ -605,9 +605,16 @@ pub(crate) fn radii_fit_factor(
     height: f64,
 ) -> f64 {
     let fitting = |a: f64, b: f64, extent: f64| {
+        if a.is_nan() || b.is_nan() || extent.is_nan() {
+            return 0.0;
+        }
+        let a = a.max(0.0);
+        let b = b.max(0.0);
         let maximum = a.max(b);
-        if maximum <= 0.0 {
+        if maximum == 0.0 {
             1.0
+        } else if extent <= 0.0 || !maximum.is_finite() {
+            0.0
         } else {
             ((extent / maximum) / (a / maximum + b / maximum)).min(1.0)
         }
@@ -652,5 +659,67 @@ mod tests {
         let squared = rrect.inset(10.0);
         assert_eq!(squared.top_left, Radius::circular(0.0));
         assert_eq!(squared.bottom_left, Radius::circular(0.0));
+    }
+
+    #[test]
+    fn radii_fit_factor_clamps_negative_and_non_finite_radii() {
+        let neg_and_pos = radii_fit_factor(
+            [
+                Radius::circular(-20.0),
+                Radius::circular(20.0),
+                Radius::ZERO,
+                Radius::ZERO,
+            ],
+            10.0,
+            10.0,
+        );
+        assert_eq!(
+            neg_and_pos, 0.5,
+            "a negative corner radius must not cancel out a positive adjacent radius"
+        );
+
+        let infinite_radius = radii_fit_factor(
+            [
+                Radius::circular(f64::INFINITY),
+                Radius::circular(10.0),
+                Radius::ZERO,
+                Radius::ZERO,
+            ],
+            20.0,
+            20.0,
+        );
+        assert_eq!(
+            infinite_radius, 0.0,
+            "an infinite corner radius must not produce NaN.min(1.0) == 1.0"
+        );
+
+        assert_eq!(
+            radii_fit_factor(
+                [
+                    Radius::circular(f64::NAN),
+                    Radius::ZERO,
+                    Radius::ZERO,
+                    Radius::ZERO
+                ],
+                20.0,
+                20.0
+            ),
+            0.0,
+            "NaN radius must clamp fit factor to 0.0"
+        );
+        assert_eq!(
+            radii_fit_factor(
+                [
+                    Radius::circular(10.0),
+                    Radius::ZERO,
+                    Radius::ZERO,
+                    Radius::ZERO
+                ],
+                -5.0,
+                20.0
+            ),
+            0.0,
+            "non-positive extent must clamp positive radius fit factor to 0.0"
+        );
     }
 }

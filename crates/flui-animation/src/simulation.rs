@@ -1438,6 +1438,9 @@ impl BouncingScrollSimulation {
         bounds: SimulationBounds,
         tolerance: Tolerance,
     ) -> Result<Self, SimulationError> {
+        if drag.is_nan() || drag <= 0.0 || drag >= 1.0 {
+            return Err(refused(SimulationParameter::Drag, drag));
+        }
         let edge_spring =
             |edge, from, v| SpringSimulation::try_new(spring, from, edge, v, tolerance);
         let position = finite(SimulationParameter::Position, position)?;
@@ -1474,7 +1477,7 @@ impl BouncingScrollSimulation {
             BouncingPhase::Spring(spring) => spring.rest_secs,
             BouncingPhase::Handoff {
                 spring, edge_secs, ..
-            } => edge_secs + spring.rest_secs,
+            } => representable(edge_secs + spring.rest_secs)?,
         };
         Ok(Self { phase, rest_secs })
     }
@@ -1492,6 +1495,8 @@ impl Simulation for BouncingScrollSimulation {
             } => {
                 if before_start(time) {
                     friction.position
+                } else if time >= self.rest_secs {
+                    spring.end
                 } else if time < *edge_secs {
                     friction.glide(time)
                 } else {
@@ -1512,6 +1517,8 @@ impl Simulation for BouncingScrollSimulation {
             } => {
                 if before_start(time) {
                     friction.velocity
+                } else if time >= self.rest_secs {
+                    0.0
                 } else if time < *edge_secs {
                     friction.speed(time)
                 } else {
@@ -1523,5 +1530,76 @@ impl Simulation for BouncingScrollSimulation {
 
     fn is_done(&self, time: f64) -> bool {
         time >= self.rest_secs
+    }
+}
+
+#[cfg(test)]
+mod bouncing_handoff_tests {
+    use super::*;
+
+    #[test]
+    fn bouncing_scroll_handoff_is_at_rest_at_rest_secs_and_validates_drag_out_of_bounds() {
+        let spring = SpringDescription::with_damping_ratio(1.0, 500.0, 0.75).expect("spring");
+        let bounds = SimulationBounds::try_new(0.0, 100.0).expect("bounds");
+
+        assert!(
+            BouncingScrollSimulation::try_new(
+                spring,
+                f64::NAN,
+                -10.0,
+                0.0,
+                bounds,
+                Tolerance::DEFAULT,
+            )
+            .is_err(),
+            "BouncingScrollSimulation::try_new must validate drag even when starting out of bounds"
+        );
+        assert!(
+            BouncingScrollSimulation::try_new(spring, 1.5, 110.0, 0.0, bounds, Tolerance::DEFAULT,)
+                .is_err(),
+            "out-of-range drag >= 1.0 must be rejected out of bounds too"
+        );
+
+        // Search a handoff case where IEEE-754 `(edge_secs + spring.rest_secs) - edge_secs` rounds
+        // below `spring.rest_secs`, or verify directly that at `rest_secs` the simulation rests at
+        // the edge with zero velocity.
+        let mut found_rounding_case = false;
+        for step in 1..=200 {
+            let drag = 0.9 + f64::from(step) * 0.00045;
+            let bounds_far = SimulationBounds::try_new(0.0, 5_000.0).expect("bounds");
+            let sim = BouncingScrollSimulation::try_new(
+                spring,
+                drag,
+                0.0,
+                1_200.0,
+                bounds_far,
+                Tolerance::DEFAULT,
+            )
+            .expect("sim");
+            if let BouncingPhase::Handoff {
+                spring: handoff_spring,
+                edge_secs,
+                ..
+            } = &sim.phase
+                && (sim.rest_secs - *edge_secs) < handoff_spring.rest_secs
+            {
+                found_rounding_case = true;
+            }
+            assert!(sim.is_done(sim.rest_secs));
+            assert_eq!(
+                sim.x(sim.rest_secs),
+                5_000.0,
+                "at rest_secs, x(rest_secs) must equal the resting bound (step={step})"
+            );
+            assert_eq!(
+                sim.dx(sim.rest_secs),
+                0.0,
+                "at rest_secs, dx(rest_secs) must be 0.0 (step={step})"
+            );
+        }
+        assert!(
+            found_rounding_case,
+            "the sweep must include at least one IEEE-754 rounding handoff case"
+        );
     }
 }

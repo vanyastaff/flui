@@ -80,11 +80,23 @@ fn ready(fd: &OwnedFd, flags: PollFlags, deadline: Instant) -> bool {
     }
 }
 
+fn set_nonblocking(fd: &OwnedFd) -> Result<(), Errno> {
+    let flags = rustix::fs::fcntl_getfl(fd)?;
+    if !flags.contains(rustix::fs::OFlags::NONBLOCK) {
+        rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?;
+    }
+    Ok(())
+}
+
 /// Everything the writer writes to `reader` until it closes its end, at
 /// most `limit` bytes: [`PipeError::Timeout`] when it is still writing at
 /// `deadline`, [`PipeError::TooLarge`] past `limit`, [`PipeError::Failed`]
 /// when the read fails.
 pub(crate) fn read(reader: OwnedFd, deadline: Instant, limit: usize) -> Result<Vec<u8>, PipeError> {
+    if let Err(error) = set_nonblocking(&reader) {
+        tracing::debug!(%error, "a Wayland transfer's read could not be made non-blocking");
+        return Err(PipeError::Failed);
+    }
     let mut bytes = Vec::new();
     let mut chunk = vec![0_u8; 64 * 1024];
     loop {
@@ -114,7 +126,7 @@ pub(crate) fn read(reader: OwnedFd, deadline: Instant, limit: usize) -> Result<V
 pub(crate) fn write(writer: OwnedFd, bytes: &[u8], deadline: Instant) {
     // A full pipe answers `AGAIN` instead of holding the thread past its
     // deadline.
-    if let Err(error) = rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK) {
+    if let Err(error) = set_nonblocking(&writer) {
         tracing::debug!(%error, "a Wayland transfer's write could not be made non-blocking");
         return;
     }
@@ -127,6 +139,10 @@ pub(crate) fn write(writer: OwnedFd, bytes: &[u8], deadline: Instant) {
         // A reader gone answers `PIPE`: Rust's runtime ignores `SIGPIPE`, so
         // the write fails instead of ending the process.
         match rustix::io::write(&writer, left) {
+            Ok(0) => {
+                tracing::debug!("a Wayland transfer's write made zero progress");
+                return;
+            }
             Ok(count) => left = &left[count..],
             Err(Errno::INTR | Errno::AGAIN) => {}
             Err(error) => {
@@ -207,5 +223,26 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "a closed reader ends the write before its deadline"
         );
+    }
+
+    #[test]
+    fn read_and_write_set_nonblock_while_preserving_existing_status_flags() {
+        let (reader, writer) = pipe();
+        let reader_before = rustix::fs::fcntl_getfl(&reader).expect("reader flags");
+        rustix::fs::fcntl_setfl(&reader, reader_before | rustix::fs::OFlags::APPEND)
+            .expect("set O_APPEND on reader");
+        let writer_before = rustix::fs::fcntl_getfl(&writer).expect("writer flags");
+        rustix::fs::fcntl_setfl(&writer, writer_before | rustix::fs::OFlags::APPEND)
+            .expect("set O_APPEND on writer");
+
+        set_nonblocking(&reader).expect("reader set_nonblocking");
+        set_nonblocking(&writer).expect("writer set_nonblocking");
+
+        let reader_after = rustix::fs::fcntl_getfl(&reader).expect("reader flags after");
+        let writer_after = rustix::fs::fcntl_getfl(&writer).expect("writer flags after");
+        assert!(reader_after.contains(rustix::fs::OFlags::NONBLOCK));
+        assert!(reader_after.contains(rustix::fs::OFlags::APPEND));
+        assert!(writer_after.contains(rustix::fs::OFlags::NONBLOCK));
+        assert!(writer_after.contains(rustix::fs::OFlags::APPEND));
     }
 }
