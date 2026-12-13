@@ -91,6 +91,12 @@ struct ClipBindingKey {
 /// coexist in the same call without an `&mut self` on the painter.
 // `wgpu::Device` / `wgpu::Queue` / `wgpu::Buffer` / `wgpu::BindGroup` /
 // `wgpu::Sampler` are opaque GPU handles with no useful `Debug` impl.
+pub(super) struct DepthAttachment {
+    pub(super) size: (u32, u32),
+    pub(super) _texture: wgpu::Texture,
+    pub(super) view: wgpu::TextureView,
+}
+
 pub(super) struct GpuReplay {
     // ── Static GPU plumbing moved from FramePainter ───────────────────────────
     /// Viewport uniform buffer (updated on resize, read by all instanced
@@ -122,9 +128,11 @@ pub(super) struct GpuReplay {
     gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
     gradient_stop_cursor: usize,
     gradient_stop_scratch: Vec<u8>,
-    /// Cached `Depth32Float` attachment for Painter's-Order Early-Z passes
-    /// (`StoreOp::Discard` keeps it tile-local on TBDR GPUs).
-    pub(super) depth_texture: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
+    /// 2-slot LRU cache of `Depth32Float` attachments for Painter's-Order
+    /// Early-Z passes (`StoreOp::Discard` keeps it tile-local on TBDR GPUs),
+    /// avoiding per-frame reallocation when alternating between main surface
+    /// and an offscreen layer of a different size.
+    pub(super) depth_textures: [Option<DepthAttachment>; 2],
     /// Reusable scratch buffers for Painter's-Order Z-Buffer compact instances.
     pub(super) z_opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
     pub(super) z_rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
@@ -343,7 +351,7 @@ impl GpuReplay {
             gradient_stop_pool: Vec::new(),
             gradient_stop_cursor: 0,
             gradient_stop_scratch: Vec::new(),
-            depth_texture: None,
+            depth_textures: [None, None],
             z_opaque_rects: Vec::new(),
             z_rounded_rects: Vec::new(),
             z_circles: Vec::new(),
@@ -408,7 +416,7 @@ impl GpuReplay {
             self.cached_standalone_bind_groups.shrink_to_fit();
             self.cached_atlas_bind_groups.clear();
             self.cached_atlas_bind_groups.shrink_to_fit();
-            self.depth_texture = None;
+            self.depth_textures = [None, None];
             self.gradient_stop_pool.clear();
             self.gradient_stop_pool.shrink_to_fit();
             self.unclipped_bindings.clear();

@@ -259,7 +259,12 @@ pub(crate) fn compile_graph(
             let mut can_fold = false;
             for &later_idx in &scratch.topo_order[pos + 1..] {
                 let later = &passes[later_idx];
-                if later.reads.contains(&target) {
+                if later.reads.contains(&target)
+                    || later
+                        .color_writes
+                        .iter()
+                        .any(|cw| cw.resolve_target == Some(target))
+                {
                     break;
                 }
                 if let Some(cw) = later.color_writes.iter().find(|cw| cw.target == target) {
@@ -345,9 +350,8 @@ pub(crate) fn compile_graph(
                 TextureBacking::Imported { exported: false } | TextureBacking::Transient(_) => {
                     let needed_later = scratch.last_reader_step[slot]
                         .is_some_and(|last_read| last_read > step)
-                        || (cw.resolve_target.is_none()
-                            && scratch.last_touch_step[slot]
-                                .is_some_and(|last_touch| last_touch > step));
+                        || scratch.last_touch_step[slot]
+                            .is_some_and(|last_touch| last_touch > step);
                     if needed_later {
                         wgpu::StoreOp::Store
                     } else {

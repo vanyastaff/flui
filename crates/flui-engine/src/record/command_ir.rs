@@ -1087,7 +1087,11 @@ impl SsaaPathOp {
             .extend_from_slice(&mut seg.budget, &self.vertices);
         seg.indices
             .extend_from_slice(&mut seg.budget, &self.indices);
-        seg.tess_batches.push(&mut seg.budget, self.batch.clone());
+        let mut batch = self.batch.clone();
+        if !self.blend.is_advanced() && self.blend != BlendMode::SrcOver {
+            batch.pipeline_key = crate::pipelines::variants::PipelineKey::with_blend(self.blend);
+        }
+        seg.tess_batches.push(&mut seg.budget, batch);
         seg.record_run(DrawRun::Tess(0..1), &self.clip);
         seg.recording_result()?;
         Ok(seg)

@@ -159,9 +159,12 @@ impl GpuReplay {
 
         // Step 2: Declare and compile the 3D pass DAG in `RenderGraph`
         // (`Shadow` -> `PBR` -> `WBOIT Accum` -> `WBOIT Resolve`).
+        // Only the first 4 lights are uploaded to `SceneUniforms`; scanning past
+        // index 3 would encode a 1024x1024 shadow pass that no light samples.
         let shadow_light = scene
             .lights()
             .iter()
+            .take(4)
             .enumerate()
             .find(|(_, l)| l.casts_shadows && l.intensity > 0.0);
         let has_shadow = shadow_light.is_some() && !instances.is_empty();
@@ -460,8 +463,9 @@ impl GpuReplay {
                 continue;
             };
             let at = region_index(SCENE_UNIFORMS_STRIDE + u64::from(position) * MESH_INSTANCE_SIZE);
-            region[at..at + std::mem::size_of::<MeshInstance>()]
-                .copy_from_slice(bytes_of(&mesh_instance(inst, views)));
+            region[at..at + std::mem::size_of::<MeshInstance>()].copy_from_slice(bytes_of(
+                &mesh_instance(inst, views, ctx.surface_format.is_srgb()),
+            ));
         }
         let written = s3d.frame_data.write(device, queue, &region);
         recording.scene_offset = u32::try_from(written.offset)
@@ -779,10 +783,14 @@ fn region_index(bytes: u64) -> usize {
 }
 
 /// The per-instance vertex data of `inst`, whose material resolved to `views`.
-fn mesh_instance(inst: &MeshInstance3d, views: &MaterialViews) -> MeshInstance {
+fn mesh_instance(
+    inst: &MeshInstance3d,
+    views: &MaterialViews,
+    surface_is_srgb: bool,
+) -> MeshInstance {
     let normal_cols = normal_matrix_cols(&inst.transform);
     let base_tex_mode = if views.is_live_premul {
-        2.0
+        if surface_is_srgb { 3.0 } else { 2.0 }
     } else if views.base.is_some() {
         1.0
     } else {

@@ -19,6 +19,16 @@ pub(super) struct TransformPipeline {
     sampler: wgpu::Sampler,
     vertex_buffer: wgpu::Buffer,
     params: wgpu::Buffer,
+    /// 2-slot LRU cache of `(working_texture, bind_group)` matching
+    /// `RetainedTarget` ping-ponging (eliminates per-frame `create_view` and
+    /// `create_bind_group` on color-managed / HDR presentation blits).
+    cached_bind_groups: [Option<(wgpu::Texture, wgpu::BindGroup)>; 2],
+}
+
+impl TransformPipeline {
+    pub(super) fn clear_bind_group_cache(&mut self) {
+        self.cached_bind_groups = [None, None];
+    }
 }
 
 impl SurfaceBlitter {
@@ -26,7 +36,7 @@ impl SurfaceBlitter {
         &mut self,
         format: wgpu::TextureFormat,
         asked: super::Asked,
-    ) -> &TransformPipeline {
+    ) -> &mut TransformPipeline {
         let device = &self.device;
         let gpu = super::creator(device, self.driver_cache.as_ref(), &self.demanded, asked);
         self.transform_pipelines.entry(format).or_insert_with(|| {
@@ -144,6 +154,7 @@ impl SurfaceBlitter {
                 sampler,
                 vertex_buffer,
                 params,
+                cached_bind_groups: [None, None],
             }
         })
     }
@@ -170,25 +181,40 @@ impl SurfaceBlitter {
             0,
             bytemuck::bytes_of(&OutputParams::new(transform)),
         );
-        let working_view = working.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Present Transform Bind Group"),
-            layout: &blit.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&working_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&blit.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: blit.params.as_entire_binding(),
-                },
-            ],
-        });
+        let bind_group = if let Some((tex, bg)) = &blit.cached_bind_groups[0]
+            && tex == working
+        {
+            bg.clone()
+        } else if let Some((tex, bg)) = &blit.cached_bind_groups[1]
+            && tex == working
+        {
+            let bg = bg.clone();
+            blit.cached_bind_groups.swap(0, 1);
+            bg
+        } else {
+            let working_view = working.create_view(&wgpu::TextureViewDescriptor::default());
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Present Transform Bind Group"),
+                layout: &blit.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&working_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&blit.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: blit.params.as_entire_binding(),
+                    },
+                ],
+            });
+            blit.cached_bind_groups[1] = blit.cached_bind_groups[0].take();
+            blit.cached_bind_groups[0] = Some((working.clone(), bg.clone()));
+            bg
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Present Transform Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
