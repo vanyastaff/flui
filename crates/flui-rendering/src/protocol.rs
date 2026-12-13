@@ -51,6 +51,7 @@ pub use child_rects::ChildRects;
 pub use context_api::{HitTestContextApi, LayoutContextApi};
 pub use into_render_object::IntoRenderObject;
 pub use protocol::{Protocol, UsageByParent};
+pub(crate) use sliver_protocol::DriverSliverChildLayoutCallback;
 pub(crate) use sliver_protocol::ErasedBoxChildLayoutCallback;
 pub use sliver_protocol::{
     BoxChildLayoutCallback, BoxChildSize, ChildLayout, DriverSliverLayoutContext,

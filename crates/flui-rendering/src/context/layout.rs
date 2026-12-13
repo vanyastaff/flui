@@ -585,6 +585,16 @@ where
         crate::protocol::ErasedSliverLayoutContext::descendant_layout_degraded(&self.inner)
     }
 
+    /// When the walk served sliver child `index`'s last committed geometry
+    /// instead of laying it out (because the child is layout-poisoned),
+    /// returns the constraints that served geometry was computed under;
+    /// returns `None` when the child laid out in this pass or never
+    /// committed a layout.
+    #[must_use]
+    pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
+        crate::protocol::ErasedSliverLayoutContext::served_child_constraints(&self.inner, index)
+    }
+
     /// Emits the retained logical-index band `[first, last)` for this
     /// element-owned sliver.
     ///
