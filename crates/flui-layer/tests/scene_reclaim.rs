@@ -780,3 +780,81 @@ fn steady_2d_transform_and_effect_clones_allocate_nothing() {
         "2D TransformLayer construction, try_inverse, OpacityLayer::new, and Effect::clone must allocate nothing: {heap:?}"
     );
 }
+
+/// A boundary that records one paint run, as most do, builds its content
+/// with one allocation, the stream's `Arc`, because its one entry sits inline;
+/// past that entry the entries take room for four, as a `Vec`'s first push
+/// does, and grow from there as a `Vec`'s do: four runs ask the heap once more
+/// and grow no further, and a fifth run grows them once, which the heap counts
+/// as one allocation and one reallocation.
+#[test]
+fn a_content_keeps_its_first_entry_inline_and_then_grows_as_a_vec_does() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut owner = SceneOwner::new();
+    let version = owner.writer().next_content_version().expect("a version");
+    for (runs, counts) in [(1_usize, (1_u64, 0_u64)), (4, (2, 0)), (5, (3, 1))] {
+        let chunks: Vec<_> = (0..runs).map(|owner| chunk(owner + 1, version)).collect();
+        let (heap, content) = HeapCounts::during(|| {
+            let mut builder = BoundaryContent::builder();
+            for run in chunks {
+                builder.chunk(run);
+            }
+            builder.finish()
+        });
+        assert_eq!(content.entries().len(), runs);
+        assert_eq!(
+            (heap.allocations, heap.reallocations),
+            counts,
+            "{runs} runs: the stream's Arc, then the entries as a Vec's: {heap:?}"
+        );
+    }
+}
+
+/// Publishes a root content of `runs` runs, each one rect, built through the
+/// owner's builder, and applies it.
+fn publish_root_runs(owner: &mut SceneOwner, runs: usize) {
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let mut content = writer.content_builder();
+    for owner_id in 0..runs {
+        content.chunk(chunk(owner_id + 1, version));
+    }
+    let content = content.finish_shared();
+    writer.push(SceneOp::Publish {
+        node: root,
+        content,
+    });
+    drop(owner.apply(SURFACE).expect("the content applies"));
+}
+
+/// An emptied content keeps its stream only while the stream's room is at
+/// most 1 024 elements, and the entry of a content of one run sits inline, so
+/// keeping that content pins no entry room: a root content of one run comes
+/// back holding none and one of three the four entries a first growth takes.
+/// Of 512 runs it comes back holding 547, room for 512 entries and their 35
+/// chunk blocks, and of 513 without its stream, whose 1 024 entries and their
+/// blocks pass the bound. The first spare is the owner's first root, which
+/// held no entry.
+#[test]
+fn an_emptied_content_keeps_its_stream_room_up_to_a_bound() {
+    for (runs, rooms) in [
+        (1_usize, vec![0_usize, 0]),
+        (3, vec![0, 4]),
+        (512, vec![0, 547]),
+        (513, vec![0]),
+    ] {
+        let mut owner = SceneOwner::new();
+        publish_root_runs(&mut owner, runs);
+        drop(repaint_root(&mut owner, 20.0));
+        show(&mut owner);
+        assert_eq!(
+            owner.spare_stream_rooms(),
+            rooms,
+            "{runs} runs: the stream room the replaced content keeps"
+        );
+    }
+}
