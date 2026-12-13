@@ -813,13 +813,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - No record decides the reuse of a clean subtree's entries without walking it: which flags say it is clean, and where its entries, effect slots and child slots lie in the previous content.
 - The entry closes when a record decides it and a perf scenario holds the paints of one changed node among clean ones in view.
 
-### A wrap that stops without an indicator leaves its hidden children in the focus order
-
-> **Environments:** all · **Who it hurts:** Keyboard users of a `Wrap` with `max_runs` and no `overflow_indicator`: Tab can move the focus to a child the wrap hides, which is not painted, and the hidden child's tickers keep running · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `Wrap::max_runs` without `overflow_indicator` keeps the widget stateless (`crates/flui-widgets/src/wrap/wrap.rs`), so it never reads the split its `RenderWrap` decides. The wrapper that builds a hidden child under `ExcludeFocus` and a disabled `TickerMode` belongs to the indicator's state (`crates/flui-widgets/src/wrap/overflow_indicator.rs`), whose `a_wrap_keeps_its_hidden_children_out_of_focus` holds it.
-- The entry closes when a wrap that stops reads its split with or without an indicator, with a widget test that Tab skips a hidden child of a wrap without one.
-
 ### A wrap's dry query answered before its layout keeps the room that layout replaced
 
 > **Environments:** all · **Who it hurts:** Apps that size a wrap with an overflow indicator by its dry layout or dry baseline (an intrinsic-sized parent, a parent that asks before it lays the wrap out): the answer can be one the wrap's own layout no longer gives, until the wrap is marked again · **Parity:** [Quality bar](platform-parity.md#quality-bar)
