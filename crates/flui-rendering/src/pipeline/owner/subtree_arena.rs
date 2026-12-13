@@ -1506,10 +1506,16 @@ fn layout_sliver_subtree_borrowed_impl(
         {
             // Serving a stand-in is a degradation (see the box twin).
             arena.note_degradation();
-            return Ok(frame
+            let mut geometry = frame
                 .node()
                 .geometry_sliver()
-                .unwrap_or(SliverGeometry::ZERO));
+                .unwrap_or(SliverGeometry::ZERO);
+            // Never replay a scroll offset correction from a served stand-in:
+            // the viewport already applied it on the pass that committed it,
+            // and a wrapper sliver would otherwise forward it again on every
+            // subsequent frame.
+            geometry.scroll_offset_correction = None;
+            return Ok(geometry);
         }
         arena.poison_retries.borrow_mut().insert(id);
     }
