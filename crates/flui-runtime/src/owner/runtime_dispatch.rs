@@ -112,7 +112,7 @@ pub(super) enum RuntimeWork {
         address: PresentationAddress,
         surface: flui_interaction::ids::InputSurface,
         input: flui_platform::PlatformInput,
-        reply: Rc<Cell<Option<bool>>>,
+        reply: Option<Rc<Cell<Option<bool>>>>,
     },
 }
 
@@ -312,7 +312,9 @@ impl RuntimeWork {
                 let handled = runtime.enter(|runtime| {
                     runtime.handle_input_on(address.presentation_id, surface, input)
                 });
-                reply.set(Some(handled));
+                if let Some(reply) = reply {
+                    reply.set(Some(handled));
+                }
             }
             Self::Runtime(_, RuntimeOperation::FontsChanged) => {
                 runtime.enter(UiRuntime::fonts_changed);

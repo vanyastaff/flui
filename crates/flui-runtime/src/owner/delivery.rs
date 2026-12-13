@@ -455,7 +455,7 @@ impl OwnerCore {
     /// Completion effects can change sources through retained capabilities.
     /// Visit the finite resident identity snapshot with no registry borrow held.
     fn refresh_resident_deadlines(self: &Rc<Self>, first: &mut FirstPanic) {
-        let ids: Vec<_> = {
+        let ids: smallvec::SmallVec<[UiRuntimeId; 2]> = {
             let state = self.state.borrow();
             state
                 .runtimes

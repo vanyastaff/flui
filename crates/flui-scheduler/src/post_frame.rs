@@ -378,8 +378,8 @@ impl OwnerCleanup {
             callbacks = lane.queue.take();
             callbacks.extend(lane.active.take());
         }
-        // Active entries are removed with swap_remove; neither collection
-        // alone retains registration order after a partial frame dispatch.
+        // Active entries are kept in descending id order and `queue` can mix
+        // blocked, re-entrantly ineligible, and newer entries.
         callbacks.sort_unstable_by_key(|entry| entry.id);
         let tasks = self
             .tasks
@@ -418,7 +418,7 @@ impl OwnerFrame {
     pub(crate) fn take_post_frame_queue_for(
         &self,
         scheduler: &UpdateScheduler,
-    ) -> Result<Vec<FrameCallbackId>, PostFrameScheduleError> {
+    ) -> Result<usize, PostFrameScheduleError> {
         let Some(owner) = self.scheduler.upgrade() else {
             tracing::error!(
                 driving_scheduler = scheduler.debug_ptr(),
@@ -436,16 +436,12 @@ impl OwnerFrame {
             );
             return Err(PostFrameScheduleError::WrongScheduler);
         }
-        let (eligible, blocked): (Vec<_>, Vec<_>) = self
-            .post_frame
-            .queue
-            .take()
-            .into_iter()
-            .partition(|entry| entry.target.eligible());
-        let ids = eligible.iter().map(|entry| entry.id).collect();
-        self.post_frame.queue.borrow_mut().extend(blocked);
-        self.post_frame.active.borrow_mut().extend(eligible);
-        Ok(ids)
+        let mut queue = self.post_frame.queue.borrow_mut();
+        let mut active = self.post_frame.active.borrow_mut();
+        active.extend(queue.extract_if(.., |entry| entry.target.eligible()));
+        // Descending id order lets dispatch pop the smallest id from the back in O(1).
+        active.sort_unstable_by_key(|a| std::cmp::Reverse(a.id));
+        Ok(active.len())
     }
 
     pub(crate) fn finish_post_frame_batch(&self) {
@@ -488,11 +484,17 @@ impl OwnerFrame {
         });
     }
 
-    /// Return an uninvoked tail to the already-validated queue. Original IDs
-    /// retain FIFO order ahead of newer registrations on the next drain.
+    /// Return an uninvoked tail to the already-validated queue, preserving
+    /// both buffers' capacity. Original IDs retain FIFO order ahead of newer
+    /// registrations on the next drain.
     pub(crate) fn restore_post_frame_queue(&self) {
-        let entries = self.post_frame.active.take();
-        self.post_frame.queue.borrow_mut().extend(entries);
+        let mut active = self.post_frame.active.borrow_mut();
+        if !active.is_empty() {
+            self.post_frame
+                .queue
+                .borrow_mut()
+                .extend(active.drain(..).rev());
+        }
     }
 
     /// Whether any post-frame callback waits for a later frame.
@@ -500,13 +502,17 @@ impl OwnerFrame {
         !self.post_frame.queue.borrow().is_empty()
     }
 
-    pub(crate) fn take_active_post_frame(&self, id: FrameCallbackId) -> Option<PostFrameEntry> {
+    /// Pop the next eligible callback in ascending `FrameCallbackId` order in `O(1)`.
+    /// Entries whose presentation became re-entrantly ineligible are moved back to `queue`.
+    pub(crate) fn pop_next_active_post_frame(&self) -> Option<PostFrameEntry> {
         let mut active = self.post_frame.active.borrow_mut();
-        let index = active.iter().position(|entry| entry.id == id)?;
-        if !active[index].target.eligible() {
-            return None;
+        while let Some(entry) = active.pop() {
+            if entry.target.eligible() {
+                return Some(entry);
+            }
+            self.post_frame.queue.borrow_mut().push(entry);
         }
-        Some(active.swap_remove(index))
+        None
     }
 }
 
@@ -873,12 +879,11 @@ impl PresentationFrameScope {
         };
         let mut retired = Vec::new();
         for storage in [&lane.queue, &lane.active] {
-            let (outgoing, retained): (Vec<_>, Vec<_>) = storage
-                .take()
-                .into_iter()
-                .partition(|entry| entry.target.belongs_to(&self.state));
-            storage.borrow_mut().extend(retained);
-            retired.extend(outgoing);
+            retired.extend(
+                storage
+                    .borrow_mut()
+                    .extract_if(.., |entry| entry.target.belongs_to(&self.state)),
+            );
         }
         retired.sort_unstable_by_key(|entry| entry.id);
         retired
