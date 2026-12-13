@@ -90,10 +90,11 @@ mod browser {
             if let Some(locales) = preferred_locales::from_language_tags(tags) {
                 preferences = preferences.with_locales(locales);
             }
-            if let Some(scale) = root_text_scale(&self.window)
-                && let Ok(updated) = preferences.with_text_scale(scale)
-            {
-                preferences = updated;
+            if let Some(scale) = root_text_scale(&self.window) {
+                preferences = preferences
+                    .clone()
+                    .with_text_scale(scale)
+                    .unwrap_or(preferences);
             }
             Ok(preferences.with_regional(regional_formats()))
         }
@@ -115,7 +116,7 @@ mod browser {
         let root = window.document()?.document_element()?;
         let style = window.get_computed_style(&root).ok()??;
         let font_size = style.get_property_value("font-size").ok()?;
-        media::parse_root_font_size_scale(&font_size)
+        super::media::parse_root_font_size_scale(&font_size)
     }
 
     /// The hour cycle of the browser's default time format and its default
