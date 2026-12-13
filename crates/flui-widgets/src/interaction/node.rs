@@ -1031,10 +1031,12 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         self.recognizers.init(ctx, self.tap.factory().as_slice());
         let record = self.focus_record();
         if let Some(focus) = &mut self.focus {
-            let anchor = self.anchor.clone();
+            let rect_anchor = self.anchor.clone();
+            let id_anchor = self.anchor.clone();
             focus.init(
                 ctx,
-                render_box_rect_provider(move || anchor.get(), ctx),
+                render_box_rect_provider(move || rect_anchor.get(), ctx),
+                Rc::new(move || id_anchor.get()),
                 record,
             );
         }

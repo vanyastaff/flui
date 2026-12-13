@@ -1334,6 +1334,7 @@ impl SemanticsOwner {
             let mut steps = Vec::new();
             let mut current = Some(target_id);
             let mut target_rect = node.reveal_rect();
+            let mut target_render_object = render_object;
             let mut ancestors = FxHashSet::default();
             while let Some(id) = current {
                 if !ancestors.insert(id) {
@@ -1361,9 +1362,13 @@ impl SemanticsOwner {
                             target_rect,
                             viewport_rect,
                             scroll_position: ancestor.config().scroll_position(),
+                            target_render_object,
                         },
                     ));
                     target_rect = viewport_rect;
+                    target_render_object = ancestor
+                        .source_render_id()
+                        .or_else(|| ancestor.hosted_region().map(|(host, _)| host));
                 }
                 if id == root {
                     if !steps.is_empty() {

@@ -1284,10 +1284,9 @@ observer: [design-beyond.md](design-beyond.md), W19.
 - One rule lays a stuck header out in a pass: inside the band the walk lays it out and measures
   it, and the sticky step only places and shows it; outside the band the sticky step lays it out,
   measures it, places and shows it, also when it is held (it has focus).
-- The list reports the stuck header's extent as its scroll obstruction. A focusable
-  varied-extent list reveals a row below the header through
-  `RenderSliverVariedExtentList::reveal_offset`; the other reveals do not yet
-  ([gaps.md](../../../gaps.md#a-reveal-inside-a-list-lands-a-row-behind-its-stuck-header)).
+- The list reports the stuck header's extent as its scroll obstruction, and reveals stop below it
+  across `RenderSliverVariedExtentList::reveal_offset`, `RenderSliverList::reveal_offset`,
+  semantics `ScrollIntoView`, and `ScrollReveal`.
 - Finding the header for an offset costs O(log n) in the number of headers.
 
 Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section` (the header

@@ -42,7 +42,7 @@ use crate::anchored_box::AnchoredSliver;
 use crate::interaction::focus::Focus;
 use crate::interaction::focus_reveal::{FocusRevealScope, SharedRevealTarget};
 use crate::semantics::{ExcludeSemantics, Semantics, SliverSemantics};
-use flui_objects::{RenderSliverVariedExtentList, SubtreeAnchor};
+use flui_objects::{RenderSliverList, RenderSliverVariedExtentList, SubtreeAnchor};
 use flui_semantics::{SemanticsConfiguration, SemanticsRole};
 
 // ============================================================================
@@ -293,7 +293,7 @@ impl ListFocusController {
 
     /// The scroll offset that brings row `index` to the leading edge, below
     /// its section's stuck header when the rows stick: the offset the anchored
-    /// varied-extent sliver reveals it at, past the slivers before it, or
+    /// lazy list reveals it at, past the slivers before it, or
     /// `extent_estimate` a row when the list anchors no such sliver or it is
     /// not laid out.
     fn row_offset(&self, reach: &Reach, index: usize) -> f64 {
@@ -301,8 +301,13 @@ impl ListFocusController {
             let (constraints, _) = owner.sliver_layout(anchor_id)?;
             let list_id = *owner.render_tree().children(anchor_id).first()?;
             let offset = owner
-                .render_object::<RenderSliverVariedExtentList>(list_id)?
-                .reveal_offset(index)?;
+                .render_object::<RenderSliverVariedExtentList>(list_id)
+                .and_then(|list| list.reveal_offset(index))
+                .or_else(|| {
+                    owner
+                        .render_object::<RenderSliverList>(list_id)
+                        .and_then(|list| list.reveal_offset(index))
+                })?;
             Some(constraints.preceding_scroll_extent + offset)
         });
         indexed.unwrap_or(reach.extent_estimate * index as f64)
@@ -350,7 +355,7 @@ impl ListFocusController {
             return false;
         };
         self.inner.pending.set(Some(index));
-        reveal.reveal(rect);
+        reveal.reveal(rect, None);
         true
     }
 

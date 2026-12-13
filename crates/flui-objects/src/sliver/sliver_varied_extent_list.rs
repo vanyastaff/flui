@@ -77,10 +77,9 @@ use super::item_extent::{ItemAnswers, ItemExtentDelegate, ItemExtentDimensions};
 use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
-use super::sticky_rows::{StickyRows, replace_sticky_rows};
+use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
-    AuthoredExtents, BandExtents, constraints_to_scroll_window, stored_extent,
-    walk_virtualizer_band,
+    AuthoredExtents, BandExtents, constraints_to_scroll_window, walk_virtualizer_band,
 };
 use crate::shown::{PartsBuilder, SliverParts};
 
@@ -203,23 +202,26 @@ impl RenderSliverVariedExtentList {
         (index < self.virtualizer.len()).then(|| self.virtualizer.offset_of(index))
     }
 
+    /// The scroll obstruction, in logical pixels, that this list's sticky header paints in front
+    /// of item `index`: `0.0` when the list has no sticky rows, `index` precedes the first
+    /// header, or `index` is itself the header.
+    ///
+    /// Complexity: `O(log n)` in the number of headers.
+    #[must_use]
+    pub fn obstruction_before_item(&self, index: usize) -> f64 {
+        sticky_obstruction_before(self.sticky.as_deref(), &self.virtualizer, index)
+    }
+
     /// The scroll offset, in logical pixels from the list's start, that reveals item `index` at
-    /// the leading edge: [`item_offset`](Self::item_offset), less the extent of the header of
-    /// its section when the list has sticky rows and the item is not that header, so the item
-    /// lands below the stuck header rather than behind it. Not below zero.
+    /// the leading edge: [`item_offset`](Self::item_offset), less
+    /// [`obstruction_before_item`](Self::obstruction_before_item), so the item lands below its
+    /// section's stuck header rather than behind it. Not below zero.
     ///
     /// Complexity: `O(log n)` in the item count and in the number of headers.
     #[must_use]
     pub fn reveal_offset(&self, index: usize) -> Option<f64> {
         let offset = self.item_offset(index)?;
-        let header = self
-            .sticky
-            .as_deref()
-            .and_then(|rows| rows.header_of(index))
-            .filter(|&header| header != index);
-        Some(header.map_or(offset, |header| {
-            (offset - stored_extent(&self.virtualizer, header)).max(0.0)
-        }))
+        Some((offset - self.obstruction_before_item(index)).max(0.0))
     }
 
     /// Sticks the header of the section at the leading edge, or none with `None`: the header
