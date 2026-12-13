@@ -5,12 +5,12 @@ use std::{
     num::NonZeroU64,
     sync::{
         Arc, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard, MappedCrossThreadMutexGuard};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{ElementId, RebuildReasons};
 use flui_foundation::{IdExhausted, IdMint};
 
@@ -61,14 +61,16 @@ enum BuildStamp {
     Untrackable,
 }
 
+/// Sentinel raw value for [`BuildStamp::Untrackable`].
+const UNTRACKABLE_PREMISE: u64 = u64::MAX;
+
 impl BuildStamp {
-    fn advance(&mut self) {
-        *self = match *self {
-            Self::Tracked(value) => value
-                .checked_add(1)
-                .map_or(Self::Untrackable, Self::Tracked),
-            Self::Untrackable => Self::Untrackable,
-        };
+    fn from_raw(raw: u64) -> Self {
+        if raw == UNTRACKABLE_PREMISE {
+            Self::Untrackable
+        } else {
+            Self::Tracked(raw)
+        }
     }
 
     fn compatible(self, saved: Self) -> bool {
@@ -153,26 +155,13 @@ impl PendingBuilds {
     }
 }
 
-/// Queue contents and accepted-input identity committed under one guard.
-struct PendingState {
-    builds: PendingBuilds,
-    premise: BuildStamp,
-}
-
-impl Default for PendingState {
-    fn default() -> Self {
-        Self {
-            builds: PendingBuilds::default(),
-            premise: BuildStamp::Tracked(0),
-        }
-    }
-}
-
 /// Shared external work and wake-retry state for one build owner.
 #[derive(Default)]
 pub(crate) struct ExternalBuildInbox {
     closed: AtomicBool,
-    pending: CrossThreadMutex<PendingState>,
+    has_pending: AtomicBool,
+    premise: AtomicU64,
+    pending: CrossThreadMutex<PendingBuilds>,
     current_wake: CrossThreadMutex<WakeLedger>,
     wake_state: CrossThreadMutex<WakeState>,
 }
@@ -182,25 +171,104 @@ impl ExternalBuildInbox {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// Lock-free check for whether any external rebuild requests are queued.
+    #[inline]
+    pub(crate) fn has_pending(&self) -> bool {
+        self.has_pending.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    fn advance_premise(&self) {
+        let _ = self
+            .premise
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_add(1));
+    }
+
     pub(crate) fn close(&self) {
         let mut pending = self.pending.lock();
         self.closed.store(true, Ordering::Release);
-        pending.builds.clear();
+        pending.clear();
+        self.has_pending.store(false, Ordering::Release);
         drop(pending);
         self.current_wake.lock().owed = None;
     }
 
-    /// Existing-work transport, without admitting a new build premise.
-    pub(crate) fn lock(&self) -> MappedCrossThreadMutexGuard<'_, PendingBuilds> {
-        CrossThreadMutexGuard::map(self.pending.lock(), |state| &mut state.builds)
+    /// Move all queued requests into `out`, returning `true` if any were moved.
+    ///
+    /// Takes no lock when the inbox is empty.
+    pub(crate) fn take_all_into(&self, out: &mut Vec<(ElementId, RebuildReasons)>) -> bool {
+        if !self.has_pending.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut pending = self.pending.lock();
+        if pending.is_empty() {
+            self.has_pending.store(false, Ordering::Release);
+            return false;
+        }
+        pending.take_into(out);
+        self.has_pending.store(false, Ordering::Release);
+        true
+    }
+
+    /// Return capped leftover requests to the inbox without advancing the build
+    /// premise (transport only).
+    pub(crate) fn restore_leftover(&self, leftover: &mut PendingBuilds) {
+        if leftover.is_empty() {
+            return;
+        }
+        let mut capped = Vec::new();
+        leftover.take_into(&mut capped);
+        let mut pending = self.pending.lock();
+        for (id, reasons) in capped {
+            pending.merge(id, reasons);
+        }
+        if !pending.is_empty() {
+            self.has_pending.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        if !self.has_pending() {
+            return 0;
+        }
+        self.pending.lock().len()
+    }
+
+    pub(crate) fn get(&self, id: ElementId) -> Option<RebuildReasons> {
+        if !self.has_pending() {
+            return None;
+        }
+        self.pending.lock().get(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn merge_transport(&self, id: ElementId, reasons: RebuildReasons) -> bool {
+        let mut pending = self.pending.lock();
+        let newly_queued = pending.merge(id, reasons);
+        if !pending.is_empty() {
+            self.has_pending.store(true, Ordering::Release);
+        }
+        newly_queued
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_for_test(&self) {
+        let mut pending = self.pending.lock();
+        pending.clear();
+        self.has_pending.store(false, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ids_for_test(&self) -> Vec<ElementId> {
+        self.pending.lock().ids().to_vec()
     }
 
     pub(crate) fn try_len(&self) -> Option<usize> {
-        self.pending.try_lock().map(|pending| pending.builds.len())
+        self.pending.try_lock().map(|pending| pending.len())
     }
 
     pub(crate) fn premise(self: &Arc<Self>) -> BuildPremise {
-        let stamp = self.pending.lock().premise;
+        let stamp = BuildStamp::from_raw(self.premise.load(Ordering::Acquire));
         BuildPremise {
             inbox: Arc::downgrade(self),
             stamp,
@@ -211,30 +279,31 @@ impl ExternalBuildInbox {
         if !Weak::ptr_eq(&Arc::downgrade(self), &saved.inbox) {
             return false;
         }
-        let pending = self.pending.lock();
-        !self.is_closed() && pending.premise.compatible(saved.stamp)
+        let now = BuildStamp::from_raw(self.premise.load(Ordering::Acquire));
+        !self.is_closed() && now.compatible(saved.stamp)
     }
 
     /// Commit accepted local state independently of dirty-heap deduplication.
+    #[inline]
     pub(crate) fn note_local_admission(&self) {
-        let mut pending = self.pending.lock();
         if !self.is_closed() {
-            pending.premise.advance();
+            self.advance_premise();
         }
     }
 
     /// Admit one complete batch before waking. A repeated queued element still
-    /// changes the authored premise; queue transport uses `lock` instead.
+    /// changes the authored premise; queue transport uses `restore_leftover` instead.
     pub(crate) fn admit_batch(&self, ids: &[ElementId], reasons: RebuildReasons) -> bool {
         let mut pending = self.pending.lock();
         if self.is_closed() || ids.is_empty() {
             return false;
         }
-        pending.premise.advance();
+        self.advance_premise();
         let mut newly_queued = false;
         for &id in ids {
-            newly_queued |= pending.builds.merge(id, reasons);
+            newly_queued |= pending.merge(id, reasons);
         }
+        self.has_pending.store(true, Ordering::Release);
         newly_queued
     }
 
@@ -352,9 +421,9 @@ impl ExternalBuildInbox {
 
 #[cfg(test)]
 mod tests {
-    use super::{BuildStamp, ExternalBuildInbox, WakeClaim, WakeLedger};
+    use super::{ExternalBuildInbox, UNTRACKABLE_PREMISE, WakeClaim, WakeLedger};
     use flui_foundation::{ElementId, RebuildReason, RebuildReasons};
-    use std::sync::Arc;
+    use std::sync::{Arc, atomic::Ordering};
 
     // A terminal stamp cannot be reached with public scheduling in a finite
     // test. Seed only the initial counter, then exercise actual admission,
@@ -362,7 +431,9 @@ mod tests {
     #[test]
     fn exhausted_build_premise_keeps_work_deliverable() {
         let inbox = Arc::new(ExternalBuildInbox::default());
-        inbox.pending.lock().premise = BuildStamp::Tracked(u64::MAX - 1);
+        inbox
+            .premise
+            .store(UNTRACKABLE_PREMISE - 2, Ordering::Relaxed);
         let first = ElementId::new(1);
         let second = ElementId::new(2);
         let reasons = RebuildReasons::from_reason(RebuildReason::StateChange);
@@ -374,15 +445,15 @@ mod tests {
         assert!(!inbox.accepts_premise(&exhausted));
         assert!(!inbox.accepts_premise(&last_tracked));
         let mut delivered = Vec::new();
-        inbox.lock().take_into(&mut delivered);
+        assert!(inbox.take_all_into(&mut delivered));
         assert_eq!(delivered.len(), 1);
         assert_eq!(delivered[0].0, first);
-        inbox.lock().merge(first, reasons);
+        inbox.merge_transport(first, reasons);
         inbox.note_local_admission();
         assert!(!inbox.accepts_premise(&exhausted));
         assert!(inbox.admit_batch(&[second], reasons));
         let mut delivered = Vec::new();
-        inbox.lock().take_into(&mut delivered);
+        assert!(inbox.take_all_into(&mut delivered));
         assert_eq!(delivered.len(), 2);
         assert_eq!(delivered[0].0, first);
         assert_eq!(delivered[1].0, second);

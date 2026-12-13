@@ -385,10 +385,10 @@ impl RSuperellipse {
         let factor = super::rrect::radii_fit_factor([tl, tr, br, bl], self.width(), self.height());
         Self {
             rect: self.rect,
-            tl_radius: tl.scale(factor),
-            tr_radius: tr.scale(factor),
-            br_radius: br.scale(factor),
-            bl_radius: bl.scale(factor),
+            tl_radius: super::rrect::sanitize_scaled_radius(tl, factor),
+            tr_radius: super::rrect::sanitize_scaled_radius(tr, factor),
+            br_radius: super::rrect::sanitize_scaled_radius(br, factor),
+            bl_radius: super::rrect::sanitize_scaled_radius(bl, factor),
         }
     }
 
