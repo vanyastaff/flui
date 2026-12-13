@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [navigation_bar_alone]
-allocations = 412
+allocations = 404
 bytes = 71605
 elements = 49
 reallocations = 4

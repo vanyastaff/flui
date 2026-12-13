@@ -7,6 +7,6 @@ bytes = 3429
 elements = 2
 reallocations = 1
 render_nodes = 1
-text_allocations = 34
+text_allocations = 32
 text_bytes = 7078
 text_reallocations = 0
