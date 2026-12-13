@@ -182,9 +182,15 @@ impl TrackedWindows for HeadlessWindows {
         let opening = options.geometry()?;
         let window_id = HEADLESS_WINDOW_IDS.lock().next()?;
         let handler = handler.take().expect("handler present once admitted");
-        let (capabilities, limits) = {
+        let (capabilities, limits, owner) = {
             let tracked = self.tracked.borrow_mut();
-            (tracked.capabilities, tracked.policy)
+            let owner = options.owner.filter(|owner_id| {
+                tracked
+                    .windows
+                    .iter()
+                    .any(|w| w.id() == *owner_id && !w.state.borrow().closed)
+            });
+            (tracked.capabilities, tracked.policy, owner)
         };
         // The window opens where its options place it, on a display the
         // system holds; otherwise at the corner of the primary display, as a
@@ -218,6 +224,7 @@ impl TrackedWindows for HeadlessWindows {
                 capabilities,
                 limits,
                 opening,
+                owner,
             },
             WindowDelivery::new(handler, input),
         );
@@ -708,6 +715,8 @@ struct HeadlessWindowSetup {
     limits: HeadlessWindowPolicy,
     /// The size, limits and position the options ask for, checked.
     opening: flui_platform::OpeningGeometry,
+    /// The live owner window resolved at open, if any.
+    owner: Option<WindowId>,
 }
 
 /// The mutable state of a [`HeadlessHostWindow`].
@@ -762,6 +771,8 @@ struct HeadlessHostWindowState {
     interaction: WindowInteraction,
     /// Where the accessibility bridge was last told the window lies.
     bridge_bounds: Option<ScreenBounds>,
+    /// The open window that owned this window at open, if any.
+    owner: Option<WindowId>,
 }
 
 /// A rectangle as the simulated window system holds it: the numbers a test
@@ -1040,6 +1051,7 @@ impl HeadlessHostWindow {
             capabilities,
             limits,
             opening,
+            owner,
         } = host;
         let display_bounds = display.as_ref().map(|display| display.bounds);
         let frame = display.as_ref().map(DesktopFrame::of);
@@ -1075,6 +1087,7 @@ impl HeadlessHostWindow {
             reported: None,
             interaction: WindowInteraction::None,
             bridge_bounds: None,
+            owner,
         };
         model.size = model.clamp_size(opening.content.get(), &limits);
         if capabilities.permits(&WindowCommand::SetMode(options.mode)) {
@@ -1128,6 +1141,13 @@ impl HeadlessHostWindow {
         };
         window.tell_bridge_bounds(frame);
         window
+    }
+
+    /// The open window that owned this window when it opened, or `None` if
+    /// unowned or if the requested owner was not open.
+    #[must_use]
+    pub fn owner(&self) -> Option<WindowId> {
+        self.state.borrow().owner
     }
 
     /// Display `id` as the platform describes it now; `None` when the
@@ -1946,5 +1966,72 @@ impl flui_platform::PlatformSystemChrome for HeadlessSystemChrome {
 impl host::Chrome<()> for HeadlessSystemChrome {
     fn for_window((): &()) -> Rc<dyn flui_platform::PlatformSystemChrome> {
         Rc::new(Self::default())
+    }
+}
+
+#[cfg(all(test, feature = "scripted"))]
+mod owner_tests {
+    use std::rc::Rc;
+
+    use flui_platform::{
+        CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput,
+        SurfaceChange, WindowHandler, WindowOptions,
+    };
+
+    use crate::Platform;
+    use crate::testing::HeadlessPlatform;
+
+    struct NoopHandler;
+    impl WindowHandler for NoopHandler {
+        fn input(&self, _: PlatformInput) -> DispatchEventResult {
+            DispatchEventResult::default()
+        }
+        fn state_changed(&self) {}
+        fn frame_requested(&self, _: FrameRequest) -> FrameOutcome {
+            FrameOutcome::Declined
+        }
+        fn close_requested(&self) -> CloseDecision {
+            CloseDecision::Close
+        }
+        fn closed(&self) {}
+        fn surface_changed(&self, _: SurfaceChange) {}
+        fn back_requested(&self) {}
+    }
+
+    #[test]
+    fn owned_window_records_live_owner_and_clears_closed_owner() {
+        let platform = HeadlessPlatform::new();
+        let parent = platform
+            .open_window(WindowOptions::default(), Rc::new(NoopHandler))
+            .expect("parent opens");
+        let child = platform
+            .open_window(
+                WindowOptions::default().owner(Some(parent.id())),
+                Rc::new(NoopHandler),
+            )
+            .expect("owned child opens");
+        let child_host = platform
+            .open_windows()
+            .get(child.id())
+            .expect("child is tracked");
+        assert_eq!(child_host.owner(), Some(parent.id()));
+
+        let parent_host = platform
+            .open_windows()
+            .get(parent.id())
+            .expect("parent is tracked");
+        parent_host.simulate_close();
+
+        let orphan = platform
+            .open_window(
+                WindowOptions::default().owner(Some(parent.id())),
+                Rc::new(NoopHandler),
+            )
+            .expect("window naming a closed owner still opens unowned");
+        let orphan_host = platform
+            .open_windows()
+            .get(orphan.id())
+            .expect("orphan is tracked");
+        assert_eq!(orphan_host.owner(), None);
     }
 }

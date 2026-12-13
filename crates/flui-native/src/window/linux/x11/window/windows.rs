@@ -409,6 +409,9 @@ impl X11Windows {
             | EventMask::FOCUS_CHANGE
             | EventMask::VISIBILITY_CHANGE
             | EventMask::EXPOSURE;
+        let owner_xid = options
+            .owner
+            .and_then(|owner_id| self.table.borrow().windows.get(&owner_id).map(|w| w.xid));
         xcb.create_window(
             x11rb::COPY_DEPTH_FROM_PARENT,
             xid,
@@ -428,6 +431,16 @@ impl X11Windows {
         .map_err(|error| failed(&error))?
         .check()
         .map_err(|error| failed(&error))?;
+
+        if let Some(parent_xid) = owner_xid {
+            let _ = xcb.change_property32(
+                PropMode::REPLACE,
+                xid,
+                AtomEnum::WM_TRANSIENT_FOR,
+                AtomEnum::WINDOW,
+                &[parent_xid],
+            );
+        }
 
         let window_ref = WindowRef { xid, id };
         let facets = self.positions.for_window(&window_ref);

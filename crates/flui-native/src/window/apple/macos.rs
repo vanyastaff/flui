@@ -52,8 +52,8 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSColor, NSEvent, NSScreen, NSUserInterfaceLayoutDirection,
-    NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask,
-    NSWindowTitleVisibility,
+    NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
@@ -853,6 +853,7 @@ impl MacOSWindow {
             window,
             visible: options.visible,
             mode: options.mode,
+            owner: options.owner,
         })
     }
 
@@ -878,6 +879,7 @@ pub(crate) struct UnshownWindow {
     window: Rc<MacOSWindow>,
     visible: bool,
     mode: WindowMode,
+    owner: Option<WindowId>,
 }
 
 impl UnshownWindow {
@@ -886,11 +888,12 @@ impl UnshownWindow {
     /// and the delegate's `windowDidBecomeKey:` publishes its first snapshot
     /// and runs the application's handler, which by then reaches a window
     /// that names its display, wakes its loop and is in the window map.
-    fn show(self, owner: &MacOSLoop) -> Rc<MacOSWindow> {
+    fn show(self, owner: &MacOSLoop, shared: &MacOSWindows) -> Rc<MacOSWindow> {
         let Self {
             window,
             visible,
             mode,
+            owner: owner_id,
         } = self;
         owner.notices.mark_stale_on_wake(window.state_cell());
         // What another thread raises for the window waits for an owner turn.
@@ -913,11 +916,21 @@ impl UnshownWindow {
             "BUG: a new window's key is held by no open window (a window leaves the map before \
              AppKit can reuse its address)"
         );
+        shared
+            .by_id
+            .borrow_mut()
+            .insert(window.id, Rc::downgrade(&window));
+        let parent_window = owner_id.and_then(|id| shared.window_of(id));
 
         // The rectangle the window returns to is what it has now, placed as
         // asked; then it is shown and enters the mode it opens in. A hidden
         // window enters it when it is first shown.
         window.state.borrow_mut().normal = window.outer_geometry();
+        if let Some(parent) = parent_window {
+            parent
+                .ns_window
+                .addChildWindow_ordered(&window.ns_window, NSWindowOrderingMode::Above);
+        }
         if visible {
             window.ns_window.makeKeyAndOrderFront(None);
             if mode != WindowMode::Normal {
@@ -1358,6 +1371,9 @@ pub struct MacOSWindows {
     /// that built the platform, never one twice: AppKit reuses the address
     /// of a released `NSWindow`, so an address is never an id.
     ids: RefCell<WindowIdMint>,
+    /// Live windows by `WindowId` (weak so closed windows release cleanly),
+    /// used by `WindowOptions::owner` to attach child windows via AppKit.
+    by_id: RefCell<rustc_hash::FxHashMap<WindowId, std::rc::Weak<MacOSWindow>>>,
     /// Why the machine's display tells no window when its frames reached the
     /// screen, read once with the platform; `None` where it tells.
     presentation: Option<flui_platform::CapabilityAbsence>,
@@ -1370,8 +1386,21 @@ impl MacOSWindows {
         Self {
             positions,
             ids: RefCell::new(WindowIdMint::new()),
+            by_id: RefCell::new(rustc_hash::FxHashMap::default()),
             presentation: appkit_presentation(hypervisor_guest()),
         }
+    }
+
+    fn window_of(&self, id: WindowId) -> Option<Rc<MacOSWindow>> {
+        let found = self
+            .by_id
+            .borrow()
+            .get(&id)
+            .and_then(std::rc::Weak::upgrade);
+        if found.is_none() {
+            self.by_id.borrow_mut().remove(&id);
+        }
+        found
     }
 }
 
@@ -1456,7 +1485,7 @@ impl host::Window<MacOSLoop> for MacOSWindow {
             windows,
             owner.view_hooks,
         )?;
-        Ok(window.show(owner))
+        Ok(window.show(owner, windows))
     }
 
     fn capabilities(_: &MacOSLoop, windows: &MacOSWindows) -> WindowCapabilities {

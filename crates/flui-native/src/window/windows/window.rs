@@ -261,6 +261,7 @@ impl WindowsWindow {
         } = shares;
         // A title bar of the application's is one this host draws the frame for.
         options.frame = options.frame.at_open(&windows.capabilities());
+        let owner_hwnd = options.owner.and_then(|id| windows.hwnd_of(id));
         // Admission refuses identity exhaustion before creating an HWND
         // whose ownership has not yet transferred to a context and wrapper.
         let (identity, created) = crate::owner::windows::WindowIdentity::admit(
@@ -269,6 +270,7 @@ impl WindowsWindow {
                 Self::create_native(
                     &options,
                     &opening,
+                    owner_hwnd,
                     displays.as_ref(),
                     &windows.system_scale_streak,
                 )
@@ -306,6 +308,7 @@ impl WindowsWindow {
     fn create_native(
         options: &WindowOptions,
         opening: &flui_platform::OpeningGeometry,
+        owner_hwnd: Option<HWND>,
         displays: &dyn crate::owner::windows::HostDisplays,
         system_scale_streak: &std::cell::Cell<crate::display::scale::ScaleStreak>,
     ) -> Result<(HWND, Size<i32>, f64, Option<RECT>), OpenWindowError> {
@@ -344,7 +347,13 @@ impl WindowsWindow {
                 options.resizable,
             ));
 
-            let ex_style = WS_EX_APPWINDOW;
+            // Owned top-level windows omit `WS_EX_APPWINDOW` so the taskbar
+            // groups them under their owner rather than adding a second button.
+            let ex_style = if owner_hwnd.is_some() {
+                windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0)
+            } else {
+                WS_EX_APPWINDOW
+            };
 
             // The options' size is the content size: ask Win32 for the outer
             // window that holds it at the target display's DPI, and place it
@@ -373,8 +382,8 @@ impl WindowsWindow {
                 spot.origin.map_or(CW_USEDEFAULT, |origin| origin.1),
                 width,
                 height,
-                None, // parent
-                None, // menu
+                owner_hwnd, // owner HWND (None for unowned top-level)
+                None,       // menu
                 Some(hinstance.into()),
                 None, // lpParam
             )

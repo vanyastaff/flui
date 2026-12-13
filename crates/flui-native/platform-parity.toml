@@ -392,8 +392,8 @@ note = "The contract's material (`WindowCommand::SetMaterial`, `WindowMaterial::
 [[group.section.row]]
 id = "owned-modal-and-popup-windows-always-on-top"
 feature = 'Owned, modal and popup windows; always on top'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "na", android = "na", web = "na", headless = "missing" }
-note = "Not in the contract, so menus, tooltips and dropdowns can't leave the window; Wayland needs `xdg_popup`"
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "na", android = "na", web = "na", headless = "yes" }
+note = "Always-on-top (`WindowLevel`) and owned/transient top-level windows (`WindowOptions::owner`: Win32 owner `HWND`, AppKit `addChildWindow`, Wayland `xdg_toplevel.set_parent`, X11 `WM_TRANSIENT_FOR`, headless `HeadlessHostWindow::owner`) are wired; anchored OS popup sub-surfaces (`xdg_popup` + `xdg_positioner`) and modal disabling remain open, so menus, tooltips and dropdowns still stay inside their parent window."
 
 [[group.section.row]]
 id = "window-icon"
