@@ -682,19 +682,6 @@ impl DrawSegment {
             }
         }
     }
-    pub(crate) fn try_clone_for_remap(&self) -> crate::error::Result<Self> {
-        self.recording_result()?;
-        let mut cloned = self.clone();
-        let (bytes, elems) = self.charged_footprint();
-        if !cloned.budget.charge(bytes, elems) {
-            return Err(cloned
-                .recording_result()
-                .expect_err("BUG: failed budget charge sets error"));
-        }
-        cloned.recording_result()?;
-        Ok(cloned)
-    }
-
     pub(crate) fn has_retained_capacity(&self) -> bool {
         self.charged_footprint().0 > 0
     }

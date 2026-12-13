@@ -627,6 +627,7 @@ impl GpuReplay {
                             resources,
                             encoder,
                             target,
+                            Some(segment_pool),
                         )?;
                     }
                     DrawItem::AdvancedShape(op) => {
@@ -666,6 +667,7 @@ impl GpuReplay {
                                 wgpu::LoadOp::Load,
                             )?;
                         }
+                        segment_pool.park_segment(op.segment.into_boxed());
                     }
                     DrawItem::SsaaPath(op) => {
                         self.render_ssaa_path(
@@ -743,6 +745,7 @@ impl GpuReplay {
                         resources,
                         encoder,
                         target,
+                        Some(segment_pool),
                     )?,
                 }
             }

@@ -351,6 +351,16 @@ impl GpuResources {
         permits
     }
 
+    pub(crate) fn drain_prepared_permits_into(
+        &mut self,
+        dst: &mut crate::device::domain::SubmissionPermits,
+    ) {
+        if !self.prepared.is_empty() {
+            dst.extend(self.prepared.drain(..));
+        }
+        self.prepared_epoch = self.prepared_epoch.and_then(|epoch| epoch.checked_add(1));
+    }
+
     pub(crate) fn retain_external_lease(
         &mut self,
         lease: ExternalAllocationLease,

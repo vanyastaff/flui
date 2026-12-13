@@ -201,7 +201,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The L2 gradient of `d` gives ~1 device-px AA at ANY radius, rotation, or scale.
     let d_radial = length(unit_pos) - 1.0;
     // L2 gradient magnitude: ~1-device-px AA at any angle/scale (no L1 overestimate).
-    let aa_radial = length(vec2<f32>(dpdx(d_radial), dpdy(d_radial))) * 0.5;
+    let aa_radial = max(length(vec2<f32>(dpdx(d_radial), dpdy(d_radial))) * 0.5, 1e-6);
     let radial_alpha = 1.0 - smoothstep(-aa_radial, aa_radial, d_radial);
 
     // Every derivative in this shader is taken HERE, before the first
@@ -264,7 +264,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     );
 
     // Screen-space AA width for the angular edge: ~1 device-px via L2 gradient.
-    let aa_angular = length(vec2<f32>(dpdx(angular_sdf), dpdy(angular_sdf))) * 0.5;
+    let aa_angular = max(length(vec2<f32>(dpdx(angular_sdf), dpdy(angular_sdf))) * 0.5, 1e-6);
     // Full circle (|sweep| ≥ 2π): no angular cut, pure circle.
     let angular_alpha = select(
         smoothstep(-aa_angular, aa_angular, angular_sdf),
