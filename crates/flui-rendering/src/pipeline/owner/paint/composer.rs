@@ -329,7 +329,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                 Some(None) | None => {}
             }
             self.staged.placed.remove(&id);
-            self.work.left_out.push(id);
+            self.work.left_out.insert(id);
         }
         self.work.served_order.truncate(mark.served);
     }
@@ -696,7 +696,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         }
         // A boundary left out for a clip keeps no record, whether or not a
         // content named it before, unless a later placement served it again.
-        for id in self.work.left_out.drain(..) {
+        for id in self.work.left_out.drain() {
             if self.work.served.contains(&id) {
                 continue;
             }

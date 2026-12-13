@@ -2108,7 +2108,11 @@ impl SemanticsOwner {
             }
         }
         self.relations.retain_live(&self.tree);
-        let mut anchors = self.relations.anchor_index(&self.tree);
+        let mut anchors = if self.relations.anchored.is_empty() {
+            crate::accesskit_translation::AnchorIndex::default()
+        } else {
+            self.relations.anchor_index(&self.tree)
+        };
         // A relation names only nodes the adapter holds: an anchored node the
         // last publication did not carry (an unattached one) is no target, or
         // the consumer would resolve an id it never received.

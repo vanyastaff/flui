@@ -284,10 +284,12 @@ impl SemanticsTree {
         Some(node)
     }
 
-    /// Removes `id` and every descendant, children before their parent
-    /// (each through [`Self::remove_shallow`], so parent links, the root,
-    /// the dirty set and the stable index stay consistent), and returns the
-    /// removed `id` node.
+    /// Removes `id` and every descendant in `O(N)`.
+    ///
+    /// Unlinks `id` from its external parent once (marking that parent dirty),
+    /// then evicts every node in the subtree from storage, `root`, `dirty`,
+    /// `memberships`, and the stable index before retiring removed descendants
+    /// under panic containment. Returns the removed `id` node.
     ///
     /// Returns `None` if `id` is not live, or — with a `tracing::warn!` and
     /// nothing removed — if the pre-walk meets a node twice. That is a
@@ -323,13 +325,44 @@ impl SemanticsTree {
             }
         }
 
-        // Drain in reverse: children are removed before their parents.
+        // Unlink the removed subtree's root from its external parent once,
+        // marking that parent dirty so incremental publishing reports the
+        // updated children list. Internal parent-child links inside the
+        // removed subtree are discarded directly in O(N) instead of O(N^2)
+        // per-child `SmallVec::retain` scans.
+        if let Some(parent_id) = self.get(id).and_then(SemanticsNode::parent)
+            && !visited.contains(&parent_id)
+            && let Some(parent) = self.node_mut_internal(parent_id)
+        {
+            parent.remove_child(id);
+        }
+
+        // Evict every node from tree indices before dropping any descendant
+        // so a panicking handler destructor cannot leave the tree half-removed.
         let mut removed_root = None;
+        let mut retired_descendants: SmallVec<[SemanticsNode; 16]> = SmallVec::new();
         for node_id in worklist.into_iter().rev() {
-            let removed = self.remove_shallow(node_id);
+            if self.root == Some(node_id) {
+                self.root = None;
+            }
+            let removed = self.nodes.try_remove(node_id.get() - 1);
+            self.memberships.get_mut().remove(&node_id);
+            self.dirty.remove(&node_id);
+            if let Some(stable) = removed.as_ref().and_then(SemanticsNode::accessibility_id) {
+                self.forget_stable(stable.as_u64(), node_id);
+            }
             if node_id == id {
                 removed_root = removed;
+            } else if let Some(node) = removed {
+                retired_descendants.push(node);
             }
+        }
+        if !retired_descendants.is_empty() {
+            let mut first = flui_foundation::panic::FirstPanic::new();
+            for node in retired_descendants {
+                first.retire(node);
+            }
+            first.resume();
         }
         removed_root
     }
@@ -1017,5 +1050,29 @@ mod slab_hygiene_tests {
         assert!(tree.unchecked_edges);
         tree.add_child(root2, c);
         assert_eq!(tree.get(root2).unwrap().children(), &[c]);
+    }
+
+    #[test]
+    fn remove_non_root_subtree_unlinks_parent_once_and_cleans_descendants() {
+        let mut tree = SemanticsTree::new();
+        let root = tree.insert(empty_node());
+        let sub_root = tree.insert(empty_node());
+        let child = tree.insert(empty_node());
+        let grandchild = tree.insert(empty_node());
+        tree.set_root(Some(root));
+        tree.add_child(root, sub_root);
+        tree.add_child(sub_root, child);
+        tree.add_child(child, grandchild);
+        tree.nodes[root.get() - 1].mark_clean();
+        tree.dirty.clear();
+
+        assert!(tree.remove(sub_root).is_some());
+        assert!(!tree.unchecked_edges);
+        assert_eq!(tree.get(root).unwrap().children(), []);
+        assert!(tree.get(root).unwrap().is_dirty());
+        assert!(!tree.contains(sub_root));
+        assert!(!tree.contains(child));
+        assert!(!tree.contains(grandchild));
+        assert_eq!(tree.len(), 1);
     }
 }
