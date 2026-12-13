@@ -421,6 +421,16 @@ define_class!(
             Self::input(self, "pressureChangeWithEvent:", event);
         }
 
+        #[unsafe(method(tabletPoint:))]
+        fn tablet_point(&self, event: &NSEvent) {
+            Self::input(self, "tabletPoint:", event);
+        }
+
+        #[unsafe(method(tabletProximity:))]
+        fn tablet_proximity(&self, event: &NSEvent) {
+            Self::input(self, "tabletProximity:", event);
+        }
+
         #[unsafe(method(beginGestureWithEvent:))]
         fn begin_gesture_with_event(&self, event: &NSEvent) {
             Self::input(self, "beginGestureWithEvent:", event);

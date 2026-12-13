@@ -1214,7 +1214,7 @@ impl host::Loop for AndroidLoop {
             self.deliver_host_entries();
             let gate = self.activity.standing().gate();
             let input_dispatched = self.process_input_events(gate.input);
-            if gate.input
+            if gate.input == InputDelivery::Dispatch
                 && let Some(ref w) = window
             {
                 w.deliver_system_back();

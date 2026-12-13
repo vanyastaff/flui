@@ -537,7 +537,13 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIPinchGestureRecognizer",
     "UIRotationGestureRecognizer",
     "UIGeometry",
+    # Hardware keyboard presses (`UIPress`, `UIPressesEvent`, `UIKey`, `UIKeyboardHIDUsage`,
+    # `UIKeyModifierFlags` from `UICommand`).
+    "UICommand",
     "UIKey",
+    "UIKeyConstants",
+    "UIPress",
+    "UIPressesEvent",
     "UIResponder",
     "UIScreen",
     "UIScreenMode",

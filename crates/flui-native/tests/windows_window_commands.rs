@@ -3167,6 +3167,72 @@ fn a_grab_is_held_while_focused_and_let_go_with_the_focus() {
     assert_eq!(cursor_clip_of(hwnd), CursorGrab::None);
 }
 
+/// Changing DPI while the pointer is locked scales the client-relative lock
+/// pixel from its logical anchor (even when `WM_DPICHANGED` carries no
+/// suggested rectangle and triggers no `WM_MOVE`/`WM_SIZE`) and returns to the
+/// exact original pixel on round-trip without drift.
+fn a_locked_grab_scales_its_anchor_on_dpi_change_without_drift() {
+    use flui_platform::CursorGrab;
+
+    let platform = platform();
+    let window = open(&platform, options());
+    let hwnd = hwnd_of(&window.window);
+    apply(&window, WindowCommand::SetSize(extent(200.0, 150.0)));
+    settle();
+    // SAFETY: a window of this thread, live while `window` is held.
+    let _ = unsafe { SetFocus(Some(hwnd)) };
+    settle();
+    apply(&window, WindowCommand::SetCursorGrab(CursorGrab::Locked));
+    settle();
+    assert_eq!(window.state().cursor_grab, CursorGrab::Locked);
+    let initial = locked_pixel(hwnd).expect("locked clip holds one pixel");
+    let (_, base_scale) = monitor_frame(&window.window);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "desktop DPI is positive and small"
+    )]
+    let base_dpi = (base_scale * 96.0).round() as u16;
+    let double_dpi = base_dpi.saturating_mul(2);
+    let orig_rect = rect(&window);
+    let doubled_rect = RECT {
+        left: orig_rect.left,
+        top: orig_rect.top,
+        right: orig_rect.left + (orig_rect.right - orig_rect.left) * 2,
+        bottom: orig_rect.top + (orig_rect.bottom - orig_rect.top) * 2,
+    };
+
+    dpi_changed(&window, usize::from(double_dpi), doubled_rect);
+    settle();
+    let scaled = locked_pixel(hwnd).expect("locked clip survives DPI scale-up");
+    assert_eq!(
+        (scaled.x, scaled.y),
+        (initial.x * 2, initial.y * 2),
+        "locked anchor scales proportionally with DPI"
+    );
+
+    dpi_changed(&window, usize::from(base_dpi), orig_rect);
+    settle();
+    let back = locked_pixel(hwnd).expect("locked clip survives DPI round-trip");
+    assert_eq!(
+        (back.x, back.y),
+        (initial.x, initial.y),
+        "returning to the original DPI restores the exact pixel without drift"
+    );
+
+    // Even with no suggested rectangle (no `WM_MOVE`/`WM_SIZE`), `change_dpi`
+    // re-clips to the new scale.
+    let wparam = usize::from(double_dpi) | (usize::from(double_dpi) << 16);
+    send(&window, WM_DPICHANGED, wparam, 0);
+    settle();
+    let no_rect = locked_pixel(hwnd).expect("locked clip survives null-rect WM_DPICHANGED");
+    assert_ne!(
+        (no_rect.x, no_rect.y),
+        (initial.x, initial.y),
+        "change_dpi updates the clip even without a suggested rectangle"
+    );
+}
+
 /// A resize by the frame is the user resizing the window from the loop's
 /// first sizing step to its end; the snapshot after the loop says the user
 /// no longer is.
@@ -3980,6 +4046,10 @@ fn native_window_commands() {
         (
             "a_grab_is_held_while_focused_and_let_go_with_the_focus",
             a_grab_is_held_while_focused_and_let_go_with_the_focus,
+        ),
+        (
+            "a_locked_grab_scales_its_anchor_on_dpi_change_without_drift",
+            a_locked_grab_scales_its_anchor_on_dpi_change_without_drift,
         ),
         (
             "a_resize_by_the_frame_is_a_live_resize_until_the_loop_ends",

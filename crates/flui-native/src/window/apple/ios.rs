@@ -47,9 +47,9 @@ use objc2_ui_kit::{
     UIKeyboardAnimationDurationUserInfoKey, UIKeyboardDidChangeFrameNotification,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
     UIKeyboardWillHideNotification, UIKeyboardWillShowNotification, UIPanGestureRecognizer,
-    UIPinchGestureRecognizer, UIRectEdge, UIRotationGestureRecognizer, UIScreen, UIScrollTypeMask,
-    UITouch, UITouchType, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView,
-    UIWindow, UIWindowScene,
+    UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer,
+    UIScreen, UIScrollTypeMask, UITouch, UITouchType, UITraitCollection, UITraitEnvironment,
+    UIUserInterfaceStyle, UIView, UIWindow, UIWindowScene,
 };
 
 use crate::host;
@@ -341,6 +341,71 @@ define_class!(
                 self.pin_for_native_callback();
                 self.dispatch_trackpad(recognizer, TrackpadGesture::Hover);
             });
+        }
+
+        #[unsafe(method(canBecomeFirstResponder))]
+        fn can_become_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(pressesBegan:withEvent:))]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry("pressesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
+                self.pin_for_native_callback();
+                let handled = self.with_input_frame(|| {
+                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Began)
+                });
+                if !handled {
+                    // SAFETY: forwarding unhandled presses to `super` lets UIKit
+                    // handle system shortcuts and non-keyboard presses.
+                    unsafe {
+                        let _: () = msg_send![super(self), pressesBegan: presses, withEvent: event];
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(pressesEnded:withEvent:))]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry("pressesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
+                self.pin_for_native_callback();
+                let handled = self.with_input_frame(|| {
+                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Ended)
+                });
+                if !handled {
+                    // SAFETY: forwarding unhandled presses to `super` matches UIKit's
+                    // responder contract.
+                    unsafe {
+                        let _: () = msg_send![super(self), pressesEnded: presses, withEvent: event];
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(pressesCancelled:withEvent:))]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry(
+                "pressesCancelled:withEvent:",
+                (),
+                AfterPanic::Answer(|()| ()),
+                || {
+                    self.pin_for_native_callback();
+                    let handled = self.with_input_frame(|| {
+                        self.dispatch_presses(
+                            presses,
+                            crate::input::apple::ios_keys::PressPhase::Cancelled,
+                        )
+                    });
+                    if !handled {
+                        // SAFETY: forwarding unhandled presses to `super` matches UIKit's
+                        // responder contract.
+                        unsafe {
+                            let _: () =
+                                msg_send![super(self), pressesCancelled: presses, withEvent: event];
+                        }
+                    }
+                },
+            );
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
@@ -775,6 +840,31 @@ impl FluiView {
                 self.delivery().dispatch_input(event);
             }
         });
+    }
+
+    /// Translate each hardware keyboard `UIPress` in `presses` and deliver it
+    /// to the window handler; returns `true` if any press produced a keyboard
+    /// event so the caller knows whether to forward to `super`.
+    fn dispatch_presses(
+        &self,
+        presses: &NSSet<UIPress>,
+        phase: crate::input::apple::ios_keys::PressPhase,
+    ) -> bool {
+        let mtm = self.mtm();
+        let mut events = Vec::new();
+        {
+            let mut input = self.ivars().input.borrow_mut();
+            for press in presses.to_vec() {
+                events.extend(input.press(&press, phase, mtm));
+            }
+        }
+        if events.is_empty() {
+            return false;
+        }
+        for event in events {
+            self.delivery().dispatch_input(event);
+        }
+        true
     }
 
     /// The view's traits changed, or it moved to another window: what the

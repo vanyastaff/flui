@@ -2325,6 +2325,9 @@ impl WindowContext {
         if !self.still_owns(hwnd) {
             return;
         }
+        // Keep a held pointer clip at the same logical client anchor under the
+        // new scale even when the rectangle did not trigger `WM_MOVE`/`WM_SIZE`.
+        self.hold_again(hwnd);
         drop(hold);
         self.publish_window_state(hwnd);
 
