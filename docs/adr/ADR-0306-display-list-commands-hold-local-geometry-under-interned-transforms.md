@@ -23,7 +23,7 @@
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) §1 (state is committed
   before user code runs); [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) §4 (the one
   `Matrix4`-to-glam edge, now crossed once per interned transform)
-- **Revised:** 2026-12-13 — §1 holds a list's first command inline, as its first transform, and
+- **Revised:** 2026-12-13: §1 holds a list's first command inline, as its first transform, and
   grows its buffer from there as a `Vec` would; §7 states how `clear` empties that buffer, since a
   small vector drops its items one at a time.
 
