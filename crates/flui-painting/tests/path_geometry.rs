@@ -1007,13 +1007,13 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
     assert_eq!(Path::new(), Path::new().translate(Offset::new(3.0, 4.0)));
 }
 
-pub(crate) fn boolean_union_of_dense_comb_completes_within_subquadratic_budget() {
+pub(crate) fn boolean_union_of_dense_comb_grows_subquadratically() {
     use flui_painting::paint::PathOp;
 
     // Build two orthogonal multi-tooth comb polygons producing > 2,500 split vertices and > 5,000
     // refined edges. Quadratic `O(V^2 + E^2)` vertex interning + T-junction + midpoint-clearance
     // scans take seconds in unoptimized test builds; spatial-grid interning + x-interval pruning
-    // finishes in tens of milliseconds while preserving exact geometry.
+    // takes a fraction of a second while preserving exact geometry.
     let build_horizontal_comb = |teeth: usize| -> Path {
         let mut pts = Vec::with_capacity(teeth * 4 + 2);
         pts.push(Point::new(0.0, 0.0));
@@ -1045,9 +1045,7 @@ pub(crate) fn boolean_union_of_dense_comb_completes_within_subquadratic_budget()
 
     let h = build_horizontal_comb(48);
     let v = build_vertical_comb(48);
-    let started = std::time::Instant::now();
     let united = Path::op(&h, &v, PathOp::Union).expect("boolean union succeeds");
-    let elapsed = started.elapsed();
     assert!(
         united.contains(Point::new(1.75, 1.75)),
         "tooth intersection lies inside union"
@@ -1056,8 +1054,31 @@ pub(crate) fn boolean_union_of_dense_comb_completes_within_subquadratic_budget()
         !united.contains(Point::new(3.25, 3.25)),
         "gap hole between teeth lies outside union"
     );
+
+    // The bound is on how the time grows, not on the time itself: a fixed budget holds on one
+    // machine and build and fails on a slower runner or at `opt-level = 0`. Four times the teeth
+    // makes sixteen times the crossings: the union takes 35 to 50 times as long at `opt-level` 0
+    // and 1, and the quadratic scans it replaced about 200 times. Each side is the fastest of a few
+    // runs, so a run slowed by a neighbouring test does not count.
+    let fastest_union = |teeth: usize, runs: usize| -> std::time::Duration {
+        let (h, v) = (build_horizontal_comb(teeth), build_vertical_comb(teeth));
+        (0..runs)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let united = Path::op(&h, &v, PathOp::Union).expect("boolean union succeeds");
+                let elapsed = started.elapsed();
+                std::hint::black_box(united);
+                elapsed
+            })
+            .min()
+            .expect("at least one run")
+    };
+    let sparse = fastest_union(12, 5);
+    let dense = fastest_union(48, 3);
+    let growth = dense.as_secs_f64() / sparse.as_secs_f64().max(1e-6);
     assert!(
-        elapsed < std::time::Duration::from_millis(750),
-        "dense 48x48 comb boolean union must run in subquadratic time (< 750 ms), took {elapsed:?}"
+        growth < 100.0,
+        "four times a comb's teeth must not grow the union's time quadratically in its vertices: \
+         12 teeth {sparse:?}, 48 teeth {dense:?}, {growth:.1}x"
     );
 }
