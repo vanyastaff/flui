@@ -1303,12 +1303,27 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
             }
 
             // Verify dry_baseline matches live baseline at target_constraints for both baseline kinds.
+            use flui_rendering::testing::RenderReads;
+            let live_alpha = run
+                .read::<RenderFlex, _>(flex_id, |flex| {
+                    flex.compute_distance_to_actual_baseline(TextBaseline::Alphabetic)
+                        .expect("laid-out RenderFlex answers its alphabetic baseline")
+                })
+                .expect("flex node exists");
+            let live_ideo = run
+                .read::<RenderFlex, _>(flex_id, |flex| {
+                    flex.compute_distance_to_actual_baseline(TextBaseline::Ideographic)
+                        .expect("laid-out RenderFlex answers its ideographic baseline")
+                })
+                .expect("flex node exists");
             let dry_alpha = run.dry_baseline(flex_id, target_constraints, TextBaseline::Alphabetic);
             let dry_ideo = run.dry_baseline(flex_id, target_constraints, TextBaseline::Ideographic);
             assert!(
-                dry_alpha.is_some(),
+                live_alpha.is_some(),
                 "AreaLeaf children report an alphabetic baseline"
             );
+            assert_eq!(dry_alpha, live_alpha);
+            assert_eq!(dry_ideo, live_ideo);
             assert_eq!(dry_ideo, None);
             if is_baseline {
                 // Under Baseline alignment on Alphabetic, every child shifts so its baseline lands at max_height == live_size.height.
