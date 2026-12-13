@@ -1570,7 +1570,12 @@ fn layout_sliver_subtree_borrowed_impl(
             .iter()
             .map(|&cid| crate::protocol::ErasedSliverChildState::new(cid)),
     );
-    child_states.seed(|cs, child| cs.offset = child.offset());
+    child_states.seed(|cs, child| {
+        cs.offset = child.offset();
+        cs.last_constraints = child
+            .as_sliver()
+            .and_then(|sliver_entry| sliver_entry.state().constraints().copied());
+    });
 
     let geometry = {
         let Some(entry) = frame.node_mut().as_sliver_mut() else {
@@ -1589,19 +1594,25 @@ fn layout_sliver_subtree_borrowed_impl(
 
         let cb_owned = move |child_id: RenderId,
                              child_constraints: SliverConstraints|
-              -> crate::error::RenderResult<SliverGeometry> {
-            outcomes.settle(
-                child_id,
-                Some(child_constraints.into()),
-                layout_sliver_subtree_borrowed(arena, child_id, child_constraints),
-                SliverGeometry::ZERO,
-                "layout_dirty_root: sliver descendant layout failed; \
-                 returning SliverGeometry::ZERO to caller's perform_layout. \
-                 The failure is recorded against the child's retry \
-                 budget (layout poison).",
-            )
+              -> crate::error::RenderResult<(SliverGeometry, bool)> {
+            let served = arena
+                .layout_poison
+                .serves_stand_in(child_id, child_constraints.into());
+            match layout_sliver_subtree_borrowed(arena, child_id, child_constraints) {
+                Ok(geometry) if served => Ok((geometry, true)),
+                outcome => outcomes.settle(
+                    child_id,
+                    Some(child_constraints.into()),
+                    outcome.map(|geometry| (geometry, false)),
+                    (SliverGeometry::ZERO, false),
+                    "layout_dirty_root: sliver descendant layout failed; \
+                     returning SliverGeometry::ZERO to caller's perform_layout. \
+                     The failure is recorded against the child's retry \
+                     budget (layout poison).",
+                ),
+            }
         };
-        let cb_ref: SliverChildLayoutCallback<'_> = &cb_owned;
+        let cb_ref: crate::protocol::DriverSliverChildLayoutCallback<'_> = &cb_owned;
 
         let box_cb_owned =
             move |child_id: RenderId,

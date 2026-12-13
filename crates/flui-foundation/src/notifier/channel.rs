@@ -184,6 +184,10 @@ struct ListenerStorage<Arg> {
     /// Listener identities: the owner-local mint whose refusal is sticky, so
     /// a listener id is never issued twice.
     next_id: IdMint<ListenerId>,
+    /// Monotonic count of listener withdrawals (saturating at `u32::MAX`).
+    /// Delivery uses this to skip per-listener membership checks when no
+    /// listener was removed during the round.
+    withdrawals: Cell<u32>,
     is_disposed: Cell<bool>,
 }
 
@@ -224,6 +228,12 @@ impl<Arg> Default for Retiring<Arg> {
 }
 
 impl<Arg> ListenerStorage<Arg> {
+    #[inline]
+    fn note_withdrawal(&self) {
+        self.withdrawals
+            .set(self.withdrawals.get().saturating_add(1));
+    }
+
     /// The lists of the delivery in progress, made on first use. The borrow
     /// is held only while a value is pushed: nothing is dropped under it.
     fn retiring(&self) -> std::cell::RefMut<'_, Retiring<Arg>> {
@@ -285,6 +295,7 @@ impl<Arg: 'static> SubscribedChannel for ListenerStorage<Arg> {
     fn detach_listener(&self, id: ListenerId) {
         let callback = self.entries.borrow_mut().withdraw(id);
         if let Some(callback) = callback {
+            self.note_withdrawal();
             if self.delivery_depth.get() != 0 {
                 self.retiring().removed.push((id, callback));
             } else {
@@ -361,6 +372,7 @@ impl<Arg> Notifier<Arg> {
                 failed: Cell::new(false),
                 retiring: RefCell::new(None),
                 next_id: IdMint::new(),
+                withdrawals: Cell::new(0),
                 is_disposed: Cell::new(self.disposed_unshared.get()),
             })
         })
@@ -526,7 +538,10 @@ impl<Arg> Notifier<Arg> {
     /// caller ever receives, and can drop, the extracted value.
     fn extract_locked<T>(&self, mutate: impl FnOnce(&mut Listeners<Arg>) -> T) -> T {
         match self.shared() {
-            Some(storage) => mutate(&mut storage.entries.borrow_mut()),
+            Some(storage) => {
+                storage.note_withdrawal();
+                mutate(&mut storage.entries.borrow_mut())
+            }
             // A channel without storage holds no listener: withdraw from an
             // empty list rather than make storage to empty.
             None => mutate(&mut Listeners::default()),
@@ -787,11 +802,16 @@ impl<Arg> Notifier<Arg> {
                     .collect();
             // Membership and capture custody precede optional observer reentry.
             // An observer failure joins the same round, preserving the tail.
+            let withdrawals_at_start = storage.withdrawals.get();
             recovery.run(before);
             for (id, callback) in &snapshot {
                 // Skip a listener individually removed mid-notify (by an earlier
                 // callback), and skip the tail once the channel is disposed.
-                if storage.is_disposed.get() || !storage.entries.borrow().contains(*id) {
+                if storage.is_disposed.get()
+                    || ((storage.withdrawals.get() != withdrawals_at_start
+                        || withdrawals_at_start == u32::MAX)
+                        && !storage.entries.borrow().contains(*id))
+                {
                     continue;
                 }
                 if let Err(caught) = crate::panic::catch(|| callback.invoke(arg, recovery)) {

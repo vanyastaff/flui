@@ -1,6 +1,6 @@
 //! Partitioning of the dirty queue by layout-builder scope, so a layout builder drains only its own subtree.
 
-use super::super::dirty_queue::DirtyElement;
+use super::super::dirty_queue::{DirtyElement, ScopeMemo};
 use super::BuildOwner;
 use crate::tree::ElementTree;
 use flui_foundation::{ElementId, SlotSet};
@@ -34,8 +34,8 @@ pub(crate) struct BuildScopeQueues {
     pub(super) isolated: FxHashMap<ElementId, BinaryHeap<Reverse<DirtyElement>>>,
     /// Reused while rerouting after scope removal or tree reparenting.
     scratch: Vec<DirtyElement>,
-    /// Nearest scope per element, reused by each repartition.
-    scope_memo: super::super::dirty_queue::ScopeMemo,
+    /// Nearest scope per element, reused by each repartition and scoped drain.
+    pub(super) scope_memo: ScopeMemo,
     /// Reusable set of live layout-builder scope IDs across build passes.
     live_scopes: SlotSet<ElementId>,
 }
@@ -99,25 +99,23 @@ impl BuildOwner {
         }
     }
 
-    pub(super) fn nearest_layout_builder_scope(
+    pub(super) fn nearest_layout_builder_scope_cached(
         tree: &ElementTree,
         element: ElementId,
         live_scopes: &SlotSet<ElementId>,
+        memo: &mut ScopeMemo,
     ) -> Option<ElementId> {
         #[cfg(test)]
         LAYOUT_SCOPE_CLASSIFICATIONS.with(|count| count.set(count.get() + 1));
-        let mut cursor = Some(element);
-        while let Some(candidate) = cursor {
-            #[cfg(test)]
-            LAYOUT_SCOPE_HOPS.with(|count| count.set(count.get() + 1));
-            if live_scopes.contains(candidate) && tree.contains(candidate) {
-                return Some(candidate);
-            }
-            cursor = tree
-                .get(candidate)
-                .and_then(crate::tree::ElementNode::parent);
-        }
-        None
+        memo.nearest(
+            element,
+            |id| live_scopes.contains(id) && tree.contains(id),
+            |id| {
+                #[cfg(test)]
+                LAYOUT_SCOPE_HOPS.with(|count| count.set(count.get() + 1));
+                tree.get(id).and_then(crate::tree::ElementNode::parent)
+            },
+        )
     }
 
     pub(super) fn defer_dirty_element(&mut self, scope: Option<ElementId>, dirty: DirtyElement) {

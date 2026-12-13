@@ -233,6 +233,22 @@ impl BuildOwner {
                 .copied()
                 .unwrap_or((0, usize::MAX));
 
+            struct OwedWakeGuard<'a> {
+                inbox: &'a super::super::external_build_inbox::ExternalBuildInbox,
+                owed: bool,
+            }
+            impl Drop for OwedWakeGuard<'_> {
+                fn drop(&mut self) {
+                    if self.owed {
+                        self.inbox.owe_frame(true);
+                    }
+                }
+            }
+            let mut wake_guard = OwedWakeGuard {
+                inbox: &self.external_inbox,
+                owed: false,
+            };
+
             // Inline split-borrow (same pattern as `build_scope` catch_unwind).
             let partitioned_dirty_count = self.partitioned_dirty_count();
             let mut inline_owner = super::super::ElementOwner {
@@ -246,7 +262,7 @@ impl BuildOwner {
                 inherited_dependencies: &mut self.inherited_dependencies,
                 keep_alive: self.keep_alive.clone(),
                 unmount_hooks: self.unmount_hooks.clone(),
-                frame_wake: super::super::element_owner::FrameWake::AfterPass,
+                frame_wake: super::super::element_owner::FrameWake::AfterPass(&mut wake_guard.owed),
                 external_inbox: &self.external_inbox,
                 external_request_frame: self.on_build_scheduled.as_ref(),
                 build_view: None,

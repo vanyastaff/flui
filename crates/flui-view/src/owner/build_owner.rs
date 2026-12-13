@@ -581,7 +581,7 @@ impl BuildOwner {
     /// Returns a count, never a guard — the lock stays private.
     #[must_use]
     pub fn pending_external_builds(&self) -> usize {
-        self.external_inbox.lock().len()
+        self.external_inbox.len()
     }
 
     /// Return the exact causes currently queued for `element`.
@@ -594,7 +594,7 @@ impl BuildOwner {
     #[must_use]
     pub fn pending_rebuild_reasons(&self, element: ElementId) -> Option<RebuildReasons> {
         let mut pending = self.dirty_reasons.get(&element).copied();
-        let external = self.external_inbox.lock().get(element);
+        let external = self.external_inbox.get(element);
         if let Some(external) = external {
             match &mut pending {
                 Some(reasons) => reasons.merge(external),
@@ -616,7 +616,7 @@ impl BuildOwner {
             // entry IS dirty work, and a frame gate that ignored it skipped
             // the very frame the handle's own frame-request hook woke: the
             // schedule stalled until some unrelated dirty state arrived.
-            || !self.external_inbox.lock().is_empty()
+            || self.external_inbox.has_pending()
     }
 
     /// Get the number of dirty elements.
@@ -795,7 +795,7 @@ mod tests {
             "the second hooked handle pays shared debt exactly once"
         );
 
-        inbox.lock().clear();
+        inbox.clear_for_test();
         recovered.schedule(element, RebuildReason::StateChange);
         assert_eq!(wake_calls.load(Ordering::Relaxed), 3);
     }
@@ -1587,7 +1587,7 @@ mod tests {
         let victim = insert_child(&mut tree, &mut owner, root, 0);
         owner.built_this_frame.insert(victim);
         owner.mid_drain_absorbs_left = 0;
-        owner.external_inbox.lock().merge(
+        owner.external_inbox.merge_transport(
             victim,
             RebuildReasons::from_reason(RebuildReason::StateChange),
         );

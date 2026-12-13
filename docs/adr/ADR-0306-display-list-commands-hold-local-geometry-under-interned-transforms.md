@@ -394,7 +394,5 @@ code, after the list is complete.
   chunk (ADR-0304), where the composed device scale is known. Revisit option 4 for the list itself
   only if a measured scene of 100,000 nodes, with retained chunks in place, holds more than a third
   of its resident bytes in commands.
-- `Matrix4` implements `Eq` over `f64`
-  (`crates/flui-foundation/src/geometry/matrix4.rs:812-818`), which ADR-0098 §4 forbids. The
-  transform table compares only matrices the canvas has already refused to record when
-  non-finite, so nothing here relies on that impl; removing it is a separate fix.
+- `Matrix4` no longer implements `Eq` over `f64` (ADR-0098 §4); the transform table compares only
+  matrices the canvas has already refused to record when non-finite.

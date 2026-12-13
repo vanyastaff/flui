@@ -1460,7 +1460,7 @@ where
 /// so the optimizer may keep one copy of it (ADR-0405 §2).
 fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
     if core.dirty.get() && core.lifecycle.can_build() {
-        tracing::info!(
+        tracing::trace!(
             "RenderBehavior::build_into_views START render_id={:?}",
             render_id
         );

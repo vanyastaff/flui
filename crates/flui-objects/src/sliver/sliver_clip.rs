@@ -488,9 +488,10 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
         self.shown = None;
         let constraints = *ctx.constraints();
         let geometry = pass_through::lay_out_child(ctx, constraints)?;
+        let effective = ctx.served_child_constraints(0).unwrap_or(constraints);
         self.shown = Some(ShownClip {
-            shape: self.shape_of(&constraints, &geometry),
-            frame: SliverFrame::new(&constraints, &geometry),
+            shape: self.shape_of(&effective, &geometry),
+            frame: SliverFrame::new(&effective, &geometry),
         });
         Ok(geometry)
     }
