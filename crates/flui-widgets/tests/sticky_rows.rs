@@ -878,7 +878,10 @@ fn focus_reveal_stops_below_the_sticky_header() {
 
         // Move focus onto the visible Row 39, then step backward with Shift+Tab into Row 36
         // behind Header 35.
-        t.semantics_action(&find::button("Row 39"), flui_protocol::wire::ActionName::Focus);
+        t.semantics_action(
+            &find::button("Row 39"),
+            flui_protocol::wire::ActionName::Focus,
+        );
         t.expect(&find::button("Row 39"), matcher::focused());
         t.press_keys(&["Shift+Tab"]);
         t.expect(&find::button("Row 38"), matcher::focused());
@@ -900,7 +903,10 @@ fn focus_reveal_stops_below_the_sticky_header() {
             .expect("no build is running");
         t.pump();
         let offset_before_header = controller.pixels();
-        t.semantics_action(&find::button("Header 35"), flui_protocol::wire::ActionName::Focus);
+        t.semantics_action(
+            &find::button("Header 35"),
+            flui_protocol::wire::ActionName::Focus,
+        );
         t.expect(&find::button("Header 35"), matcher::focused());
         assert_eq!(
             controller.pixels(),

@@ -1611,14 +1611,12 @@ fn obstruction_before_target(
             let mut child = target;
             let mut obstruction = 0.0_f64;
             while let Some(parent) = tree.parent(child) {
-                if let Some(viewport) = owner.render_object::<RenderViewport<ScrollPosition>>(parent)
+                if let Some(viewport) =
+                    owner.render_object::<RenderViewport<ScrollPosition>>(parent)
                 {
                     if viewport.offset().ptr_eq(&position) {
-                        let Some(child_index) =
-                            tree.children(parent).iter().position(|&id| id == child)
-                        else {
-                            return None;
-                        };
+                        let child_index =
+                            tree.children(parent).iter().position(|&id| id == child)?;
                         let before = viewport
                             .max_scroll_obstruction_extent_before(child_index)
                             .unwrap_or(0.0);
@@ -1638,7 +1636,8 @@ fn obstruction_before_target(
                     {
                         obstruction += list.obstruction_before_item(index);
                     }
-                } else if let Some(list) = owner.render_object::<RenderSliverVariedExtentList>(parent)
+                } else if let Some(list) =
+                    owner.render_object::<RenderSliverVariedExtentList>(parent)
                 {
                     if let Some(index) = tree
                         .get(child)
@@ -1976,8 +1975,12 @@ fn scroll_semantics(
         let (obstruction, reverse_half) = target_render_object.map_or((0.0, false), |id| {
             obstruction_before_target(pipeline.as_ref(), &reveal_controller, id)
         });
-        let (effective_start, effective_end) =
-            unobstructed_span(viewport_start, viewport_end, obstruction, reversed ^ reverse_half);
+        let (effective_start, effective_end) = unobstructed_span(
+            viewport_start,
+            viewport_end,
+            obstruction,
+            reversed ^ reverse_half,
+        );
         // A target larger than the unobstructed viewport already exposing both
         // edges stays put; otherwise move the nearest obscured edge into view.
         let delta = reveal_distance(start, end, effective_start, effective_end);
