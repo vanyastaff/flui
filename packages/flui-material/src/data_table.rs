@@ -514,23 +514,40 @@ struct ResolvedDataTableStyle {
 fn resolve_style(widget: &DataTable, theme: &ThemeData) -> ResolvedDataTableStyle {
     let table_theme = theme.data_table_theme.as_ref();
 
-    let horizontal_margin = widget
-        .horizontal_margin
-        .or_else(|| table_theme.and_then(|t| t.horizontal_margin))
-        .unwrap_or(DEFAULT_HORIZONTAL_MARGIN);
+    let sanitize = |raw: f64, fallback: f64| {
+        if raw.is_finite() && raw >= 0.0 {
+            raw
+        } else {
+            fallback
+        }
+    };
+    let horizontal_margin = sanitize(
+        widget
+            .horizontal_margin
+            .or_else(|| table_theme.and_then(|t| t.horizontal_margin))
+            .unwrap_or(DEFAULT_HORIZONTAL_MARGIN),
+        DEFAULT_HORIZONTAL_MARGIN,
+    );
     let checkbox_horizontal_margin = widget
         .checkbox_horizontal_margin
-        .or_else(|| table_theme.and_then(|t| t.checkbox_horizontal_margin));
+        .or_else(|| table_theme.and_then(|t| t.checkbox_horizontal_margin))
+        .filter(|v| v.is_finite() && *v >= 0.0);
     let checkbox_margin_start = checkbox_horizontal_margin.unwrap_or(horizontal_margin);
     let checkbox_margin_end = checkbox_horizontal_margin.unwrap_or(horizontal_margin / 2.0);
-    let column_spacing = widget
-        .column_spacing
-        .or_else(|| table_theme.and_then(|t| t.column_spacing))
-        .unwrap_or(DEFAULT_COLUMN_SPACING);
-    let divider_thickness = widget
-        .divider_thickness
-        .or_else(|| table_theme.and_then(|t| t.divider_thickness))
-        .unwrap_or(DEFAULT_DIVIDER_THICKNESS);
+    let column_spacing = sanitize(
+        widget
+            .column_spacing
+            .or_else(|| table_theme.and_then(|t| t.column_spacing))
+            .unwrap_or(DEFAULT_COLUMN_SPACING),
+        DEFAULT_COLUMN_SPACING,
+    );
+    let divider_thickness = sanitize(
+        widget
+            .divider_thickness
+            .or_else(|| table_theme.and_then(|t| t.divider_thickness))
+            .unwrap_or(DEFAULT_DIVIDER_THICKNESS),
+        DEFAULT_DIVIDER_THICKNESS,
+    );
     let raw_heading_height = widget
         .heading_row_height
         .or_else(|| table_theme.and_then(|t| t.heading_row_height))
@@ -1108,5 +1125,31 @@ impl StatelessView for DataTable {
             container = container.decoration(decoration);
         }
         container.child(material)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_style_sanitizes_negative_and_non_finite_metrics() {
+        let theme = ThemeData::light();
+        for bad in [-8.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let table = DataTable::new(
+                vec![DataColumn::new(flui_sdk::widgets::Text::new("Col"))],
+                vec![],
+            )
+            .horizontal_margin(bad)
+            .checkbox_horizontal_margin(bad)
+            .column_spacing(bad)
+            .divider_thickness(bad);
+            let style = resolve_style(&table, &theme);
+            assert_eq!(style.horizontal_margin, DEFAULT_HORIZONTAL_MARGIN);
+            assert_eq!(style.checkbox_margin_start, DEFAULT_HORIZONTAL_MARGIN);
+            assert_eq!(style.checkbox_margin_end, DEFAULT_HORIZONTAL_MARGIN / 2.0);
+            assert_eq!(style.column_spacing, DEFAULT_COLUMN_SPACING);
+            assert_eq!(style.divider_thickness, DEFAULT_DIVIDER_THICKNESS);
+        }
     }
 }

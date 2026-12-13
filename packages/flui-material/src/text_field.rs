@@ -461,7 +461,7 @@ impl ViewState<TextField> for MaterialTextFieldState {
         // listener registration out of step with the value this reads, and
         // one place deciding "which controller is mine" is what keeps the
         // two halves from disagreeing (see [`TextField`]'s docs).
-        let is_empty = self.controller.text().is_empty();
+        let is_empty = self.controller.is_empty();
         let focused = self.focus_node.has_focus();
 
         // Flutter's null-coalescing chain (`widget.enabled ??
