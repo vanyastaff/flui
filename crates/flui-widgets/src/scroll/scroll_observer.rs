@@ -22,7 +22,7 @@
 //! to it ([`ScrollObserver::observed`]); [`ScrollListener`](super::ScrollListener)
 //! follows every one ([`ScrollObserver::all_observed`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::panic::FirstPanic;
@@ -99,11 +99,23 @@ impl ScrollObserver {
         self.changed.listen(listener)
     }
 
+    /// Whether `entry` is the latest live scroll view attached to this observer.
+    fn is_observed(&self, entry: &Rc<RefCell<ObservedScroll>>) -> bool {
+        self.attached
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(Weak::upgrade)
+            .is_some_and(|active| Rc::ptr_eq(&active, entry))
+    }
+
     /// Seat `scroll` and tell the listeners. One that panics is told the
     /// scroll view left again, under `first`, and no seat is made.
     fn attach(
         self: &Rc<Self>,
         scroll: ObservedScroll,
+        paints_scrollbar: bool,
+        rebuild: Option<&RebuildHandle>,
         first: &mut FirstPanic,
     ) -> Option<ObserverSeat> {
         let entry = Rc::new(RefCell::new(scroll));
@@ -112,12 +124,30 @@ impl ScrollObserver {
             attached.retain(|weak| weak.strong_count() > 0);
             attached.push(Rc::downgrade(&entry));
         }
-        let seat = ObserverSeat {
+        let mut seat = ObserverSeat {
             observer: Rc::downgrade(self),
-            entry: Some(entry),
+            entry: Some(Rc::clone(&entry)),
+            paints_scrollbar,
+            shown_subscription: None,
         };
         // Listeners run with nothing borrowed.
         if first.contain(|| self.changed.notify_listeners()).is_some() {
+            if paints_scrollbar && let Some(rebuild) = rebuild {
+                let weak_observer = Rc::downgrade(self);
+                let weak_entry = Rc::downgrade(&entry);
+                let rebuild = rebuild.clone();
+                let was_shown = Cell::new(self.is_observed(&entry));
+                seat.shown_subscription = Some(self.changed.listen(Rc::new(move || {
+                    let Some((observer, entry)) = weak_observer.upgrade().zip(weak_entry.upgrade())
+                    else {
+                        return;
+                    };
+                    let now_shown = observer.is_observed(&entry);
+                    if was_shown.replace(now_shown) != now_shown {
+                        rebuild.schedule(RebuildReason::StateChange);
+                    }
+                })));
+            }
             Some(seat)
         } else {
             first.retire(seat);
@@ -138,6 +168,11 @@ pub(crate) struct ObserverSeat {
     observer: Weak<ScrollObserver>,
     /// Always `Some` until the seat drops.
     entry: Option<Rc<RefCell<ObservedScroll>>>,
+    /// Whether this observer paints the bar of the scroll view it observes.
+    paints_scrollbar: bool,
+    /// Subscribes to `observer.changed` when `paints_scrollbar` is true so the
+    /// scroll view rebuilds when it gains or loses active scrollbar ownership.
+    shown_subscription: Option<Subscription>,
 }
 
 impl std::fmt::Debug for ObserverSeat {
@@ -147,13 +182,24 @@ impl std::fmt::Debug for ObserverSeat {
                 "scroll",
                 &self.entry.as_ref().map(|entry| entry.borrow().clone()),
             )
+            .field("paints_scrollbar", &self.paints_scrollbar)
             .finish_non_exhaustive()
     }
 }
 
 impl ObserverSeat {
-    fn is_for(&self, observer: &Rc<ScrollObserver>) -> bool {
-        self.observer.as_ptr() == Rc::as_ptr(observer)
+    fn is_for(&self, observer: &Rc<ScrollObserver>, paints_scrollbar: bool) -> bool {
+        self.observer.as_ptr() == Rc::as_ptr(observer) && self.paints_scrollbar == paints_scrollbar
+    }
+
+    /// Whether this observer paints a scrollbar and currently observes this seat.
+    fn is_shown_by_scrollbar(&self) -> bool {
+        self.paints_scrollbar
+            && self
+                .observer
+                .upgrade()
+                .zip(self.entry.as_ref())
+                .is_some_and(|(observer, entry)| observer.is_observed(entry))
     }
 
     /// Point the seat at `scroll`; the observer hears it only when the
@@ -177,6 +223,8 @@ impl ObserverSeat {
 
 impl Drop for ObserverSeat {
     fn drop(&mut self) {
+        // Unsubscribe first so this seat never hears its own detach.
+        drop(self.shown_subscription.take());
         // The entry dies first, so the observer prunes it.
         drop(self.entry.take());
         if let Some(observer) = self.observer.upgrade() {
@@ -192,11 +240,20 @@ pub(crate) struct ObservedBy {
     /// A boxed slice: the list is as wide as a pointer and a length in every
     /// scroll view, and most hold no seat.
     seats: Box<[ObserverSeat]>,
-    /// Whether one of those observers paints this scroll view's bar.
-    under_scrollbar: bool,
+    /// Rebuilds the owning scroll view when an enclosing scrollbar starts or
+    /// stops following it.
+    rebuild: Option<RebuildHandle>,
 }
 
 impl ObservedBy {
+    /// Observation state bound to the scroll view's rebuild handle.
+    pub(crate) fn new(rebuild: RebuildHandle) -> Self {
+        Self {
+            seats: Box::default(),
+            rebuild: Some(rebuild),
+        }
+    }
+
     /// Attach `scroll` to every observer over `ctx`, if this scroll view is
     /// the one at depth zero under them; leave any other observer.
     pub(crate) fn sync(&mut self, ctx: &dyn BuildContext, scroll: &ObservedScroll) {
@@ -205,13 +262,12 @@ impl ObservedBy {
             self.clear();
             return;
         };
-        self.under_scrollbar = chain.iter().any(|link| link.paints_scrollbar);
         let kept = self.seats.len() == chain.len()
             && self
                 .seats
                 .iter()
                 .zip(chain.iter())
-                .all(|(seat, link)| seat.is_for(&link.observer));
+                .all(|(seat, link)| seat.is_for(&link.observer, link.paints_scrollbar));
         if kept {
             // Every seat is pointed at `scroll`, though an observer of an
             // earlier one panics.
@@ -230,14 +286,21 @@ impl ObservedBy {
         let mut seats = Vec::with_capacity(chain.len());
         let mut first = FirstPanic::new();
         for link in chain.iter() {
-            let held = outgoing.iter().position(|seat| seat.is_for(&link.observer));
+            let held = outgoing
+                .iter()
+                .position(|seat| seat.is_for(&link.observer, link.paints_scrollbar));
             let seat = match held {
                 Some(index) => {
                     let seat = outgoing.swap_remove(index);
                     first.contain(|| seat.update(scroll.clone()));
                     Some(seat)
                 }
-                None => link.observer.attach(scroll.clone(), &mut first),
+                None => link.observer.attach(
+                    scroll.clone(),
+                    link.paints_scrollbar,
+                    self.rebuild.as_ref(),
+                    &mut first,
+                ),
             };
             seats.extend(seat);
             if first.is_held() {
@@ -245,7 +308,6 @@ impl ObservedBy {
             }
         }
         if first.is_held() {
-            self.under_scrollbar = false;
             outgoing.append(&mut seats);
         } else {
             self.seats = seats.into_boxed_slice();
@@ -259,12 +321,11 @@ impl ObservedBy {
     /// Whether an observer this scroll view is attached to paints the bar of
     /// this very scroll view, so its behavior adds none.
     pub(crate) fn under_scrollbar(&self) -> bool {
-        !self.seats.is_empty() && self.under_scrollbar
+        self.seats.iter().any(ObserverSeat::is_shown_by_scrollbar)
     }
 
     /// Detach from every observer.
     pub(crate) fn clear(&mut self) {
-        self.under_scrollbar = false;
         let mut first = FirstPanic::new();
         detach(std::mem::take(&mut self.seats).into_vec(), &mut first);
         first.resume();
