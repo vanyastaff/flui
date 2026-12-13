@@ -2039,9 +2039,7 @@ group rows passed over the existing groups, so `sliver_main_axis_group.rs` and
 The child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge` is built with RC3,
 in its table (see RC3 below). The refusal of a child count states it only up to three (R7 asks
 for both numbers): `RenderError::ContractViolation` carries a static message, and an owned one is a
-change to `flui-rendering`. A defect found here that predates this task is in `docs/gaps.md`: a
-sliver under a pinned header in a main-axis group publishes the part the header covers
-([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)).
+change to `flui-rendering`.
 A poisoned node now counts a degradation on intrinsic queries and ancestors skip caching degraded
 intrinsic results (`box_intrinsic_query_borrowed_impl`), so a descendant that recovers on resize
 does not leave a stale zero-based intrinsic answer cached.

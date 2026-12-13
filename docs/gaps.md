@@ -921,15 +921,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The viewport withholds its dimensions only for a pass in which a descendant degraded (ADR-0054 §2, `descendant_layout_degraded`, an arena counter in `flui-rendering`), and nothing tells it that a builder's pass is provisional.
 - The entry closes when `flui-rendering` lets a builder's layout with a build still pending count as provisional, through the degradation counter or a counter of its own that the viewport reads the same way, so the viewport publishes no dimensions for that pass, with a row in `flui-widgets` that opens a scroll view of each builder at a non-zero offset.
 
-### A sliver under a pinned header in a main-axis group publishes the part the header covers
-
-> **Environments:** all · **Who it hurts:** Screen-reader users of a list grouped under a pinned header: focus on the item the header covers outlines it partly under the header, and an input region it reports reaches under the header, and of a grouped list whose `SliverFloatingHeader` returns over it: the item under the header is outlined whole · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- A viewport reports a clip for each sliver whose leading edge is pushed in by the overlap a preceding pinned sliver leaves (`describe_approximate_paint_clip` in `crates/flui-objects/src/sliver/viewport/core.rs`), so the semantics and input-region walks keep only the part below the header. `RenderSliverMainAxisGroup` (`crates/flui-objects/src/sliver/sliver_main_axis_group.rs`) passes the overlap of its own pinned child on to the slivers after it and paints that child on top, but reports no clip for them, so they publish what the header covers. A tap there reaches the header, which the group hit-tests first.
-- A floating header (`RenderSliverFloatingHeader`, `crates/flui-objects/src/sliver/child_sized_header.rs`, and the floating persistent headers) that returns over the content after it paints past its layout extent, so the group passes the slivers after it the same overlap (`paint_offset` in `sliver_main_axis_group.rs`) and they publish what the header covers. No test reads a floating header in a group yet.
-- `a_pinned_header_is_read_where_it_is_painted` (`crates/flui-widgets/tests/child_sized_header.rs`) reads the reading order in both cases and only the bottom edge of the covered item, because the top edge differs between them.
-- The entry closes when the group reports each child's clip from the overlap it passed that child, as the viewport does, that test reads the covered item's top edge at the header's bottom in both cases, and a row reads the item under a returning floating header in a group the same way.
-
 ### A floating header hears a nested scroll only once the nested scrollable reaches its start
 
 > **Environments:** all · **Who it hurts:** Apps whose `SliverFloatingHeader` sits above a box holding a scrollable list: a drag toward the start on the list scrolls the list back to its top before the header returns, where Flutter's `NestedScrollView` with `floatHeaderSlivers` returns the header first · **Parity:** [Quality bar](platform-parity.md#quality-bar)
