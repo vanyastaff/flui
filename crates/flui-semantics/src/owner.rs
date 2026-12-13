@@ -2080,8 +2080,9 @@ impl SemanticsOwner {
 
         let pruned: FxHashSet<accesskit::NodeId> = self
             .tree
-            .take_removed_accessibility_ids()
-            .into_iter()
+            .removed_accessibility_ids()
+            .iter()
+            .copied()
             .filter(|&raw| !self.tree.is_accessibility_id_live(raw))
             .map(accesskit::NodeId)
             .collect();
@@ -2241,6 +2242,12 @@ impl SemanticsOwner {
             held(id).is_none_or(|published| published.children() != node.children())
         });
         if reshaped {
+            changed.clear();
+            offer_updates.clear();
+            state.scratch = PublishScratch {
+                changed,
+                offers: offer_updates,
+            };
             return self.publish_full(transient);
         }
         // Resolution mirrors `tree_to_update`'s `focused_node` + stable-id
@@ -2274,6 +2281,7 @@ impl SemanticsOwner {
             // a rebuild that reproduced the same tree. The adapter hears
             // nothing; the dirt is simply consumed. A rebuilt handler behind
             // an unchanged action is still that action.
+            let _ = self.tree.take_removed_accessibility_ids();
             for id in &pruned {
                 state.forget(*id);
             }
@@ -2315,6 +2323,7 @@ impl SemanticsOwner {
         // reference, so the update has no further use for them.
         let delivered = update.nodes.len();
         state.nodes.extend(update.nodes.drain(..));
+        let _ = self.tree.take_removed_accessibility_ids();
         for id in &pruned {
             state.forget(*id);
         }
@@ -2876,6 +2885,65 @@ mod tests {
             owner.resolve_action(request(archive)).err(),
             refused,
             "an action the last update did not offer is not run"
+        );
+    }
+
+    #[test]
+    fn publish_incremental_retains_removed_ids_across_callback_panic() {
+        let should_panic = Rc::new(std::cell::Cell::new(false));
+        let flag = Rc::clone(&should_panic);
+        let mut owner = SemanticsOwner::new(Rc::new(move |_: &crate::TreeUpdate| {
+            assert!(!flag.get(), "injected semantics callback panic");
+        }));
+        let root_render = RenderId::new(1);
+        let removed_render = RenderId::new(2);
+        let sibling_render = RenderId::new(3);
+
+        let root_node = SemanticsNode::new().with_source_render_id(root_render);
+        let root = owner.insert(root_node);
+        owner.set_root(Some(root));
+
+        let mut doomed = SemanticsNode::new().with_source_render_id(removed_render);
+        doomed
+            .config_mut()
+            .add_custom_action("Archive", Rc::new(|_| {}));
+        let doomed_sid = owner.insert(doomed);
+        owner.add_child(root, doomed_sid);
+
+        let mut sibling = SemanticsNode::new().with_source_render_id(sibling_render);
+        sibling.config_mut().set_label("s1");
+        let sibling_sid = owner.insert(sibling);
+        owner.add_child(root, sibling_sid);
+
+        owner.flush();
+
+        // Replace `doomed_sid` in place with an unbound node (`accessibility_id() == None`, zero
+        // children so `unchecked_edges` remains false and `root` stays clean), recording
+        // `removed_render` in `removed_stable`, and mutate `sibling_sid` so `publish_incremental`
+        // enters callback delivery without escalating to `publish_full`.
+        owner
+            .tree_mut()
+            .replace_node(doomed_sid, SemanticsNode::new());
+        let mut updated_sibling = SemanticsNode::new().with_source_render_id(sibling_render);
+        updated_sibling.config_mut().set_label("s2");
+        owner.tree_mut().replace_node(sibling_sid, updated_sibling);
+
+        should_panic.set(true);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.flush();
+        }));
+        assert!(caught.is_err(), "panicking callback must unwind flush");
+
+        // Disarm the panic and retry `flush()`. The mirror (`published`) must prune the removed
+        // node's stable identity even though the first incremental attempt panicked before commit.
+        should_panic.set(false);
+        owner.flush();
+
+        let doomed_ak = accesskit::NodeId(AccessibilityNodeId::from(removed_render).as_u64());
+        let mirror = owner.published.as_ref().expect("published state");
+        assert!(
+            !mirror.nodes.contains_key(&doomed_ak),
+            "retry after callback panic must still prune removed accessibility IDs from the mirror"
         );
     }
 }

@@ -166,13 +166,16 @@ impl BuildOwner {
         let live_scopes = match target {
             BuildScopeTarget::All => None,
             BuildScopeTarget::Global | BuildScopeTarget::LayoutBuilder(_) => {
-                let live_scopes = self.live_layout_scope_ids(tree);
+                let live_scopes = self.take_live_layout_scope_ids(tree);
                 self.repartition_dirty(tree, &live_scopes);
                 self.activate_build_target(target);
                 Some(live_scopes)
             }
         };
         let _ = self.drain_prepared_build_target(tree, target, live_scopes.as_ref());
+        if let Some(live_scopes) = live_scopes {
+            self.recycle_live_layout_scope_ids(live_scopes);
+        }
     }
 
     /// Finish a parented lifecycle recovery once the panicking element is back in its slab slot.
@@ -578,9 +581,10 @@ impl BuildOwner {
                 result.any_rebuilt = true;
 
                 if !matches!(target, BuildScopeTarget::All) {
-                    let fresh_live_scopes = self.live_layout_scope_ids(tree);
+                    let fresh_live_scopes = self.take_live_layout_scope_ids(tree);
                     self.repartition_dirty(tree, &fresh_live_scopes);
                     self.activate_build_target(target);
+                    self.recycle_live_layout_scope_ids(fresh_live_scopes);
                 }
                 continue;
             };

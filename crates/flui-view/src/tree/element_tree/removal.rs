@@ -152,7 +152,25 @@ impl ElementTree {
             return;
         };
         out.extend_from_slice(node.child_ids());
-        out.extend(self.sparse_children(id, registry));
+        if node.element().hosts_sparse_children()
+            && let Some(render_id) = node.element().render_id()
+            && let Some(manager) = registry.borrow().get(&render_id).cloned()
+        {
+            let start = out.len();
+            manager.borrow().extend_children(out);
+            let mut write = start;
+            for read in start..out.len() {
+                let child = out[read];
+                if self
+                    .get(child)
+                    .is_some_and(|child_node| child_node.parent() == Some(id))
+                {
+                    out[write] = child;
+                    write += 1;
+                }
+            }
+            out.truncate(write);
+        }
     }
 
     /// Pushes `id`'s owned children onto a pre-order work `stack` reversed, so
@@ -166,32 +184,6 @@ impl ElementTree {
         let start = stack.len();
         self.extend_owned_children(id, registry, stack);
         stack[start..].reverse();
-    }
-
-    /// The lazy children a child manager registered under `id`'s render
-    /// object holds, which stay out of `child_ids`. Only children whose
-    /// element parent is still `id` count: a child the manager has not yet
-    /// forgotten after a GlobalKey move belongs to its new parent.
-    pub(super) fn sparse_children(
-        &self,
-        id: ElementId,
-        registry: &crate::element::child_manager::ChildManagerRegistry,
-    ) -> Vec<ElementId> {
-        let manager = self
-            .get(id)
-            .and_then(|node| node.element().render_id())
-            .and_then(|render_id| registry.borrow().get(&render_id).cloned());
-        let Some(manager) = manager else {
-            return Vec::new();
-        };
-        let sparse = manager.borrow().snapshot_children();
-        sparse
-            .into_iter()
-            .filter(|child| {
-                self.get(*child)
-                    .is_some_and(|node| node.parent() == Some(id))
-            })
-            .collect::<Vec<ElementId>>()
     }
 
     pub(crate) fn preflight_unmount(&self, ids: &[ElementId]) {

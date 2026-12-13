@@ -1198,7 +1198,14 @@ impl FrictionSimulation {
             return 0.0;
         }
         // x(t) = x0 + v*(d^t - 1)/ln d, so t = ln(1 + ln d*(x - x0)/v)/ln d.
-        let time = (self.drag_log * (x - self.position) / self.velocity).ln_1p() / self.drag_log;
+        // Scale by 0.5 when `x - self.position` overflows finite `f64` (e.g. near +-1e308).
+        let delta = x - self.position;
+        let ratio = if delta.is_finite() {
+            self.drag_log * delta / self.velocity
+        } else {
+            self.drag_log * ((0.5 * x) - (0.5 * self.position)) / (0.5 * self.velocity)
+        };
+        let time = ratio.ln_1p() / self.drag_log;
         if time > 0.0 { time } else { f64::INFINITY }
     }
 
@@ -1462,7 +1469,7 @@ impl BouncingScrollSimulation {
                 let edge_secs = if edge_secs.is_finite() {
                     edge_secs
                 } else {
-                    0.0
+                    friction.rest_secs
                 };
                 let spring = edge_spring(edge, edge, friction.speed(edge_secs))?;
                 BouncingPhase::Handoff {
@@ -1600,6 +1607,52 @@ mod bouncing_handoff_tests {
         assert!(
             found_rounding_case,
             "the sweep must include at least one IEEE-754 rounding handoff case"
+        );
+    }
+
+    #[test]
+    fn bouncing_scroll_near_boundary_handoff_is_continuous_at_t_zero() {
+        let spring = SpringDescription::with_damping_ratio(1.0, 500.0, 0.75).expect("spring");
+        let drag: f64 = 0.135;
+        // Start at `-1_000_000.0` aiming just past `0.0`: `final_x` near `1.0` has ULP `2^-52`
+        // while `edge_max - position` near `1_000_001.0` has ULP `2^-33`, so `edge_max < final_x`
+        // rounds `edge_max - position` above `-velocity / ln(drag)` and makes `time_at_x` `+inf`.
+        let position = -1_000_000.0;
+        let mut tested = 0;
+        for step in 1..=64 {
+            let target_final = 1.0 + f64::from(step) * 1e-11;
+            let velocity = -(target_final - position) * drag.ln();
+            let friction =
+                FrictionSimulation::try_new(drag, position, velocity, Tolerance::DEFAULT)
+                    .expect("f");
+            let edge_max = f64::from_bits(friction.final_x.to_bits() - 16);
+            if !edge_max.is_finite()
+                || edge_max >= friction.final_x
+                || friction.time_at_x(edge_max).is_finite()
+            {
+                continue;
+            }
+            tested += 1;
+            let bounds = SimulationBounds::try_new(position, edge_max).expect("bounds");
+            let sim = BouncingScrollSimulation::try_new(
+                spring,
+                drag,
+                position,
+                velocity,
+                bounds,
+                Tolerance::DEFAULT,
+            )
+            .expect("sim");
+
+            let early = sim.x(1e-6);
+            assert!(
+                (early - position).abs() < 10.0,
+                "x(1e-6) must stay continuous near start position {position} instead of teleporting 1e6 px to edge {edge_max}: got {early}"
+            );
+        }
+        assert!(
+            tested > 0,
+            "sweep must exercise at least one boundary rounding handoff where time_at_x is +inf"
         );
     }
 }

@@ -125,8 +125,9 @@ pub(crate) trait ChildManager {
         replacement: flui_foundation::ElementId,
     );
 
-    /// Ownership edges for lifecycle traversal, distinct from dense reconcile slots.
-    fn snapshot_children(&self) -> Vec<flui_foundation::ElementId>;
+    /// Appends ownership edges for lifecycle traversal into `out`, avoiding an
+    /// intermediate allocation.
+    fn extend_children(&self, out: &mut Vec<flui_foundation::ElementId>);
 
     /// Clear admitted retiring ownership before any descendant lifecycle hook.
     fn retire_children(&mut self);
