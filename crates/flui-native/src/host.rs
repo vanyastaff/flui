@@ -47,6 +47,14 @@ mod provider;
 ))]
 pub(crate) use clipboard::MAX_TEXT;
 pub(crate) use clipboard::SyncClipboard;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    target_arch = "wasm32",
+    wayland_host,
+    test
+))]
 pub(crate) use clipboard::admit_payload_bytes;
 #[cfg(any(target_arch = "wasm32", wayland_host, x11_host, test))]
 pub(crate) use clipboard::owned_text;

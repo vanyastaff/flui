@@ -15,7 +15,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use flui_foundation::panic::discard_payload;
+use flui_foundation::panic::{FirstPanic, discard_payload};
 use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardRead,
     ClipboardWrite, ClipboardWritten, capability::Resolver, transfer::data::Mime,
@@ -108,31 +108,31 @@ impl AppleClipboardWorker {
             .name(thread_name.to_owned())
             .spawn(move || {
                 while let Ok(task) = rx.recv() {
-                    let result =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match task {
-                            Task::ReadText(answer) => {
-                                let _ = answer.resolve(ops.read_text());
-                            }
-                            Task::ReadPayload { ask, answer } => {
-                                let _ = answer.resolve(ops.read_payload(&ask));
-                            }
-                            Task::Write {
-                                write,
-                                bytes,
-                                answer,
-                            } => {
-                                let outcome = ops.write(write);
-                                worker_bytes.fetch_sub(bytes, Ordering::AcqRel);
-                                let _ = answer.resolve(outcome);
-                            }
-                            Task::ClearExpired { entry, answer } => {
-                                let _ = answer.resolve(ops.clear_expired(entry));
-                            }
-                            Task::ClearBeforeExit { reply } => {
-                                let _ = reply.send(ops.clear_expired(ExpiredEntry::Any));
-                            }
-                        }));
-                    if let Err(payload) = result {
+                    let mut failure = FirstPanic::new();
+                    failure.contain(|| match task {
+                        Task::ReadText(answer) => {
+                            let _ = answer.resolve(ops.read_text());
+                        }
+                        Task::ReadPayload { ask, answer } => {
+                            let _ = answer.resolve(ops.read_payload(&ask));
+                        }
+                        Task::Write {
+                            write,
+                            bytes,
+                            answer,
+                        } => {
+                            let outcome = ops.write(write);
+                            worker_bytes.fetch_sub(bytes, Ordering::AcqRel);
+                            let _ = answer.resolve(outcome);
+                        }
+                        Task::ClearExpired { entry, answer } => {
+                            let _ = answer.resolve(ops.clear_expired(entry));
+                        }
+                        Task::ClearBeforeExit { reply } => {
+                            let _ = reply.send(ops.clear_expired(ExpiredEntry::Any));
+                        }
+                    });
+                    if let Some(payload) = failure.into_payload() {
                         tracing::error!("Apple clipboard worker caught a panic");
                         discard_payload(payload);
                     }

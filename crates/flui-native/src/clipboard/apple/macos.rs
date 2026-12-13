@@ -200,7 +200,7 @@ impl ApplePasteboardOps for MacOSPasteboard {
     }
 
     fn clear_expired(&mut self, entry: ExpiredEntry) -> ExpiredClear {
-        let count = self.with_pasteboard(|pasteboard| pasteboard.changeCount());
+        let count = self.with_pasteboard(NSPasteboard::changeCount);
         match self.expiring.decide(entry, &count) {
             ClearDecision::NotHeld => ExpiredClear::NotHeld,
             ClearDecision::Clear => {

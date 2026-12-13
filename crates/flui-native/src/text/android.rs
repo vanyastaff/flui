@@ -1513,7 +1513,7 @@ mod input {
             };
             {
                 let _entered = self.queue.enter();
-                let _ = contain_owner_callback(|| {
+                contain_owner_callback(|| {
                     store.perform_edit_command(command);
                 });
             }

@@ -136,12 +136,13 @@ fn read_selection(reader: OwnedFd) -> Result<Vec<u8>, ClipboardError> {
 /// a Wayland data offer.
 fn match_ask_offered(
     ask: &ClipboardAsk,
-    offered: &[String],
+    offer: &OfferTold,
 ) -> Option<(ClipboardFormat, Option<TextForm>, String)> {
+    let offered = offer.types();
     for fmt in ask.formats() {
         match fmt {
             ClipboardFormat::Text => {
-                if let Some((form, mime)) = preferred(offered) {
+                if let Some((form, mime)) = preferred(offer) {
                     return Some((ClipboardFormat::Text, Some(form), mime));
                 }
             }
@@ -649,6 +650,7 @@ impl NativeClipboard for SeatClipboard {
                 drop(answer.resolve(read_owned_payload(&text, &extra, &ask)));
             }
             RichRead::Offer(offer, fmt, form, mime) => {
+                use std::os::fd::AsFd as _;
                 let (reader, writer) =
                     match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
                         Ok(ends) => ends,
@@ -1252,7 +1254,8 @@ mod tests {
         for concealed in [false, true] {
             let offers = offered(concealed).collect::<Vec<&str>>();
             assert_eq!(offers.contains(&CONCEALED_HINT), concealed, "{concealed}");
-            let mut data = SourceContent::new(Arc::<str>::from("hunter2"), concealed, None);
+            let mut data =
+                SourceContent::new(Arc::<str>::from("hunter2"), Arc::from([]), concealed, None);
             assert_eq!(
                 data.answer(CONCEALED_HINT).as_deref(),
                 concealed.then_some(CONCEALED_HINT_VALUE),
@@ -1273,9 +1276,10 @@ mod tests {
         for (offered_hint, concealed) in
             [(false, false), (false, true), (true, false), (true, true)]
         {
-            let mut data = SourceContent::new(Arc::<str>::from("first"), offered_hint, None);
+            let mut data =
+                SourceContent::new(Arc::<str>::from("first"), Arc::from([]), offered_hint, None);
             assert_eq!(data.answer("UTF8_STRING").as_deref(), Some(&b"first"[..]));
-            data.replace(Arc::<str>::from("second"), concealed, None);
+            data.replace(Arc::<str>::from("second"), Arc::from([]), concealed, None);
             let row = format!("offered {offered_hint}, concealed {concealed}");
             assert_eq!(
                 data.answer("UTF8_STRING").as_deref(),
