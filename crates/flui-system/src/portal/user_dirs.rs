@@ -334,7 +334,7 @@ mod tests {
             drop(opened);
         });
         let _guard = FifoWriterGuard {
-            fifo: fifo.clone(),
+            fifo,
             writer: Some(writer),
         };
         ready.wait();
