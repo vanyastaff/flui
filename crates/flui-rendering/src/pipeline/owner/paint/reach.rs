@@ -57,11 +57,16 @@ impl Edge {
             return Self::UNMEASURED;
         }
         // The smaller singular value of the plane's 2 x 2 part: the least factor any
-        // direction is scaled by.
+        // direction is scaled by. It is the determinant over the larger one, which is a sum
+        // of terms of one sign; taking the smaller one as a difference loses half the
+        // digits where the two meet, as under a turn of an even scale.
         let [xx, yx, xy, yy] = [cells[0], cells[1], cells[4], cells[5]];
-        let sum = xx * xx + yx * yx + xy * xy + yy * yy;
-        let det = xx * yy - yx * xy;
-        let least = ((sum - (sum * sum - 4.0 * det * det).max(0.0).sqrt()) / 2.0).sqrt();
+        let across = xx * xx + yx * yx;
+        let down = xy * xy + yy * yy;
+        let skew = xx * xy + yx * yy;
+        let spread = (across - down).hypot(2.0 * skew);
+        let largest = ((across + down + spread) / 2.0).sqrt();
+        let least = (xx * yy - yx * xy).abs() / largest;
         if least.is_finite() && least > 0.0 {
             Self(self.0 / least.min(1.0))
         } else {
@@ -408,6 +413,32 @@ mod tests {
     }
 
     #[test]
+    fn a_rotation_leaves_the_edge_to_the_scale_it_turns() {
+        // (turn in radians, x scale, y scale, edge): a turn of a scale that is the same on
+        // both axes is where the plane's two scales meet, and the edge still reads the
+        // smaller one to the last digits of an f64.
+        for (turn, x, y, edge) in [
+            (0.7, 0.5, 0.5, 2.0),
+            (0.1, 0.5, 0.5, 2.0),
+            (1.0, 0.25, 0.25, 4.0),
+            (2.5, 0.8, 0.8, 1.25),
+            (-0.3, 0.1, 0.1, 10.0),
+            (0.7, 1.0, 1.0, 1.0),
+            (0.7, 0.5, 0.25, 4.0),
+            (0.7, 0.5, 4.0, 2.0),
+            (0.7, 0.5, 0.500_000_000_1, 2.0),
+            (1.3, 0.3, 0.300_000_000_001, 1.0 / 0.3),
+            (0.0, 0.5, 0.500_000_000_1, 2.0),
+        ] {
+            let turned = EDGE.under(&(Matrix4::rotation_z(turn) * Matrix4::scaling(x, y, 1.0)));
+            assert!(
+                ((turned.0 - edge) / edge).abs() < 1e-14,
+                "a turn of {turn} of ({x}, {y}): {turned:?}, not {edge}"
+            );
+        }
+    }
+
+    #[test]
     fn the_edge_under_a_transform_is_as_much_wider_as_the_transform_shrinks() {
         assert_eq!(EDGE.under(&Matrix4::translation(30.0, -4.0, 0.0)), EDGE);
         assert_eq!(EDGE.under(&Matrix4::scaling(0.25, 0.25, 1.0)), Edge(4.0));
@@ -417,11 +448,6 @@ mod tests {
             "the axis that shrinks most decides",
         );
         assert_eq!(EDGE.under(&Matrix4::scaling(3.0, 2.0, 1.0)), EDGE);
-        let turned = EDGE.under(&(Matrix4::rotation_z(0.7) * Matrix4::scaling(0.5, 0.5, 1.0)));
-        assert!(
-            (turned.0 - 2.0).abs() < 1e-9,
-            "a rotation scales nothing: {turned:?}"
-        );
         assert_eq!(Edge(2.0).under(&Matrix4::scaling(0.5, 0.5, 1.0)), Edge(4.0));
         assert_eq!(
             EDGE.under(&Matrix4::scaling(0.0, 1.0, 1.0)),
