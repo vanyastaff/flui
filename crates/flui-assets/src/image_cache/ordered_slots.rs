@@ -145,13 +145,12 @@ pub(crate) enum Reservation {
 }
 
 impl Reservation {
-    /// The slot, once the queue reaches this reservation.
-    pub(crate) async fn granted(self) -> Slot {
+    /// The slot, once the queue reaches this reservation, or `None` if the
+    /// reservation was cancelled before a slot was granted.
+    pub(crate) async fn granted(self) -> Option<Slot> {
         match self {
-            Self::Granted(slot) => slot,
-            Self::Queued(rx) => rx
-                .await
-                .expect("BUG: a queued waiter is only dropped after it is handed a slot"),
+            Self::Granted(slot) => Some(slot),
+            Self::Queued(rx) => rx.await.ok(),
         }
     }
 }
@@ -168,8 +167,12 @@ impl OrderedSlots {
     }
 
     /// Waits for a slot, behind every waiter of a higher level and every
-    /// waiter of its level admitted before `order`.
-    pub(crate) async fn acquire(self: &Arc<Self>, order: AdmissionOrder, rank: &Rank) -> Slot {
+    /// waiter of its level admitted before `order`; `None` if cancelled first.
+    pub(crate) async fn acquire(
+        self: &Arc<Self>,
+        order: AdmissionOrder,
+        rank: &Rank,
+    ) -> Option<Slot> {
         self.reserve(order, rank).granted().await
     }
 
@@ -217,6 +220,25 @@ impl OrderedSlots {
         if let Some(grant) = from.remove(&order) {
             to.insert(order, grant);
         }
+    }
+
+    /// Removes the queued waiter of `order`, if it has not been granted a slot
+    /// yet, and drops its grant outside the queue's lock.
+    pub(crate) fn cancel(&self, order: AdmissionOrder) {
+        let removed = {
+            let mut state = self.state.lock();
+            state
+                .visible
+                .remove(&order)
+                .or_else(|| state.prefetch.remove(&order))
+        };
+        drop(removed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued_len(&self) -> usize {
+        let state = self.state.lock();
+        state.visible.len() + state.prefetch.len()
     }
 
     /// A free slot, while no one waits for one.

@@ -542,24 +542,30 @@ impl ITextStoreACP_Impl for TsfStore_Impl {
         pacpnext: *mut i32,
     ) -> windows_core::Result<()> {
         TsfStore::document_method(self, "GetText", |state| {
-            // Only what the caller's buffer can hold is read and encoded.
-            let room = if pchplain.is_null() { 0 } else { cchplainreq };
-            let units = state
-                .slot
-                .read(|session| acp::text(session, acpstart, acpend, room))?;
-            let copied = units.len().min(usize::try_from(room).unwrap_or(usize::MAX));
+            let answer = state.slot.read(|session| {
+                acp::get_text(
+                    session,
+                    acpstart,
+                    acpend,
+                    !pchplain.is_null(),
+                    cchplainreq,
+                    !prgruninfo.is_null(),
+                    cruninforeq,
+                )
+            })?;
+            let copied = answer.plain.len();
             if copied > 0 {
-                // SAFETY: TSF's buffer holds `cchplainreq` units and
-                // `copied` is at most that; the source is our own vector.
-                unsafe { std::ptr::copy_nonoverlapping(units.as_ptr(), pchplain.0, copied) };
+                // SAFETY: `get_text` verified `!pchplain.is_null()` and returned
+                // at most `cchplainreq` units; the source is our own vector.
+                unsafe { std::ptr::copy_nonoverlapping(answer.plain.as_ptr(), pchplain.0, copied) };
             }
             let copied_u32 = u32::try_from(copied).unwrap_or(u32::MAX);
             put(pcchplainret, copied_u32);
-            if cruninforeq > 0 && copied > 0 {
+            if let Some(u_count) = answer.run_count {
                 put(
                     prgruninfo,
                     TS_RUNINFO {
-                        uCount: copied_u32,
+                        uCount: u_count,
                         r#type: TS_RT_PLAIN,
                     },
                 );
@@ -567,10 +573,7 @@ impl ITextStoreACP_Impl for TsfStore_Impl {
             } else {
                 put(pcruninforet, 0);
             }
-            put(
-                pacpnext,
-                acpstart.saturating_add(i32::try_from(copied).unwrap_or(i32::MAX)),
-            );
+            put(pacpnext, answer.next_acp);
             Ok(())
         })
     }

@@ -149,10 +149,8 @@ impl InputEpochs {
         self.next = ((index + 1) % MAX_COALESCED_INPUT_EPOCHS) as u8;
     }
 
-    /// The epochs stamped in `from..cut` and the rest, each oldest first. An overflow is the
-    /// oldest arrivals' loss, so it stays with the range when the range starts at the first
-    /// epoch and holds any, and with the rest otherwise.
-    fn split_range(self, from: u64, cut: u64) -> (Self, Self) {
+    /// Partition surviving epochs into those stamped in `from..cut` and the rest, each oldest first.
+    fn partition_range(self, from: u64, cut: u64) -> (Self, Self) {
         let mut before = Self::EMPTY;
         let mut after = Self::EMPTY;
         for epoch in self.iter() {
@@ -162,8 +160,6 @@ impl InputEpochs {
                 after.push(*epoch);
             }
         }
-        before.overflowed = self.overflowed && from == 0 && !before.is_empty();
-        after.overflowed = self.overflowed && !before.overflowed;
         (before, after)
     }
 
@@ -631,12 +627,26 @@ impl FrameTelemetryCut {
 pub(crate) struct PendingInputEpochs {
     next_id: u64,
     pending: InputEpochs,
+    /// Disjoint inclusive `(lo, hi)` ranges of epoch IDs evicted by ring wrap and not yet drained.
+    dropped: Vec<(u64, u64)>,
 }
 
 impl PendingInputEpochs {
     pub(crate) fn stamp(&mut self, arrival: Instant) -> InputEpochId {
         let id = InputEpochId(self.next_id);
         self.next_id += 1;
+        if self.pending.len() == MAX_COALESCED_INPUT_EPOCHS
+            && let Some(evicted) = self.pending.iter().next()
+        {
+            let evicted_id = evicted.id.0;
+            if let Some((_, hi)) = self.dropped.last_mut()
+                && hi.saturating_add(1) >= evicted_id
+            {
+                *hi = (*hi).max(evicted_id);
+            } else {
+                self.dropped.push((evicted_id, evicted_id));
+            }
+        }
         self.pending.push(InputEpoch { id, arrival });
         id
     }
@@ -646,6 +656,33 @@ impl PendingInputEpochs {
         self.next_id
     }
 
+    fn has_dropped_in(&self, from: u64, cut: u64) -> bool {
+        from < cut && self.dropped.iter().any(|&(lo, hi)| lo < cut && hi >= from)
+    }
+
+    fn take_dropped_in(&mut self, from: u64, cut: u64) -> bool {
+        if from >= cut || self.dropped.is_empty() {
+            return false;
+        }
+        let mut hit = false;
+        let mut remaining = Vec::with_capacity(self.dropped.len());
+        for (lo, hi) in self.dropped.drain(..) {
+            if hi < from || lo >= cut {
+                remaining.push((lo, hi));
+            } else {
+                hit = true;
+                if lo < from {
+                    remaining.push((lo, from - 1));
+                }
+                if hi >= cut {
+                    remaining.push((cut, hi));
+                }
+            }
+        }
+        self.dropped = remaining;
+        hit
+    }
+
     /// Take every pending epoch `cut` covers (stamped before it, and not before the cut of an
     /// earlier frame it was taken [`after`](FrameTelemetryCut::after)), leaving the rest
     /// pending — called when a frame cut at `cut` is recorded, so an epoch that arrives after
@@ -653,7 +690,11 @@ impl PendingInputEpochs {
     /// damage) stays pending for whichever later frame does carry its effect, rather than being
     /// attributed to a frame that could not contain it.
     pub(crate) fn drain(&mut self, cut: FrameTelemetryCut) -> InputEpochs {
-        let (before, after) = self.pending.split_range(cut.first_epoch, cut.next_epoch);
+        let (mut before, mut after) = self
+            .pending
+            .partition_range(cut.first_epoch, cut.next_epoch);
+        before.overflowed = self.take_dropped_in(cut.first_epoch, cut.next_epoch);
+        after.overflowed = !self.dropped.is_empty();
         self.pending = after;
         before
     }
@@ -665,6 +706,141 @@ impl PendingInputEpochs {
     /// failed attempt, so the frame that eventually reaches the screen would carry no
     /// attribution for them at all.
     pub(crate) fn peek(&self, cut: FrameTelemetryCut) -> InputEpochs {
-        self.pending.split_range(cut.first_epoch, cut.next_epoch).0
+        let mut before = self
+            .pending
+            .partition_range(cut.first_epoch, cut.next_epoch)
+            .0;
+        before.overflowed = self.has_dropped_in(cut.first_epoch, cut.next_epoch);
+        before
+    }
+}
+
+#[cfg(test)]
+mod overflow_split_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn pending_input_epochs_preserves_overflow_across_nonzero_and_fully_evicted_cuts() {
+        let t0 = Instant::now();
+        let mut pending = PendingInputEpochs::default();
+
+        // Frame 1 takes epochs 0..2 cleanly so `first_epoch` for Frame 2 is non-zero (2).
+        let _ = pending.stamp(t0);
+        let _ = pending.stamp(t0 + Duration::from_millis(1));
+        let f1 = pending.drain(FrameTelemetryCut {
+            produced: 1,
+            first_epoch: 0,
+            next_epoch: pending.cut(),
+        });
+        assert_eq!(f1.len(), 2);
+        assert!(!f1.overflowed());
+
+        // Frame 2 overflows with MAX_COALESCED_INPUT_EPOCHS + 4 inputs starting at id 2.
+        let f2_start = pending.cut();
+        for step in 0..(MAX_COALESCED_INPUT_EPOCHS + 4) {
+            let _ = pending.stamp(t0 + Duration::from_millis(2 + step as u64));
+        }
+        let f2_end = pending.cut();
+        let f2 = pending.drain(FrameTelemetryCut {
+            produced: 2,
+            first_epoch: f2_start,
+            next_epoch: f2_end,
+        });
+        assert!(
+            f2.overflowed(),
+            "overflow on a non-zero first_epoch cut must stay with that frame"
+        );
+
+        // Frame 3 stamps a single input and must not inherit a stale overflow flag.
+        let _ = pending.stamp(t0 + Duration::from_millis(100));
+        let f3 = pending.drain(FrameTelemetryCut {
+            produced: 3,
+            first_epoch: f2_end,
+            next_epoch: pending.cut(),
+        });
+        assert_eq!(f3.len(), 1);
+        assert!(
+            !f3.overflowed(),
+            "draining Frame 2's overflow must not poison subsequent frames"
+        );
+
+        // Pipelined eviction: Frame A cuts 4 inputs (0..4), then 16 inputs (4..20) arrive for
+        // Frame B before Frame A settles, evicting all 4 of Frame A's inputs while keeping all 16
+        // of Frame B's inputs intact.
+        let mut pipelined = PendingInputEpochs::default();
+        for step in 0..4 {
+            let _ = pipelined.stamp(t0 + Duration::from_millis(step));
+        }
+        let cut_a = FrameTelemetryCut {
+            produced: 1,
+            first_epoch: 0,
+            next_epoch: pipelined.cut(),
+        };
+        for step in 0..MAX_COALESCED_INPUT_EPOCHS {
+            let _ = pipelined.stamp(t0 + Duration::from_millis(10 + step as u64));
+        }
+        let cut_b = FrameTelemetryCut {
+            produced: 2,
+            first_epoch: 0,
+            next_epoch: pipelined.cut(),
+        }
+        .after(cut_a);
+
+        let drained_a = pipelined.drain(cut_a);
+        assert_eq!(drained_a.len(), 0);
+        assert!(
+            drained_a.overflowed(),
+            "Frame A lost all 4 of its inputs to ring eviction and must report overflowed"
+        );
+        let drained_b = pipelined.drain(cut_b);
+        assert_eq!(drained_b.len(), MAX_COALESCED_INPUT_EPOCHS);
+        assert!(
+            !drained_b.overflowed(),
+            "Frame B retained all 16 of its inputs and must not be marked overflowed"
+        );
+
+        // Out-of-order middle-hole drain: 28 inputs (0..28) evict 0..12; draining middle 4..10,
+        // then prefix 0..4, then suffix 10..28 must report overflow on all three and leave zero
+        // residue for a subsequent clean frame!
+        let mut ooo = PendingInputEpochs::default();
+        for step in 0..28_u64 {
+            let _ = ooo.stamp(t0 + Duration::from_millis(step));
+        }
+        assert!(
+            ooo.drain(FrameTelemetryCut {
+                produced: 2,
+                first_epoch: 4,
+                next_epoch: 10
+            })
+            .overflowed()
+        );
+        assert!(
+            ooo.drain(FrameTelemetryCut {
+                produced: 1,
+                first_epoch: 0,
+                next_epoch: 4
+            })
+            .overflowed()
+        );
+        assert!(
+            ooo.drain(FrameTelemetryCut {
+                produced: 3,
+                first_epoch: 10,
+                next_epoch: 28
+            })
+            .overflowed()
+        );
+        let _ = ooo.stamp(t0 + Duration::from_millis(50));
+        let clean_after_ooo = ooo.drain(FrameTelemetryCut {
+            produced: 4,
+            first_epoch: 0,
+            next_epoch: ooo.cut(),
+        });
+        assert_eq!(clean_after_ooo.len(), 1);
+        assert!(
+            !clean_after_ooo.overflowed(),
+            "draining all split sub-intervals out of order must leave no residual overflow"
+        );
     }
 }
