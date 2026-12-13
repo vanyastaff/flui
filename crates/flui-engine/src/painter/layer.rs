@@ -1055,8 +1055,12 @@ impl FramePainter {
             self.suppressed_layer_depth -= 1;
             return;
         }
-        // Capture the offscreen content drawn since save_layer.
+        // Capture the offscreen content drawn since save_layer, keeping a copy of
+        // its budget so any recording error latched inside the layer propagates
+        // onto the restored parent segment even when the layer is empty, clipped,
+        // or reintegrated.
         let offscreen_final_segment = self.take_current_segment();
+        let mut child_budget = offscreen_final_segment.budget.clone();
         let offscreen_items = std::mem::take(&mut self.draw_order);
 
         // Determine compositing bounds before calling pop_layer so the painter
@@ -1069,7 +1073,7 @@ impl FramePainter {
             || match self.filter_desired_output() {
                 Ok(bounds) => bounds,
                 Err(error) => {
-                    self.current_segment.budget.record_error(error);
+                    child_budget.record_error(error);
                     Rect::ZERO
                 }
             },
@@ -1216,6 +1220,7 @@ impl FramePainter {
                 self.draw_order = draw_order;
             }
         }
+        self.current_segment.budget.adopt_error_from(&child_budget);
 
         tracing::trace!(
             "FramePainter::restore_layer: restored opacity={:.3}",

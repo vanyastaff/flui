@@ -1869,3 +1869,44 @@ fn a_saves_new_file_is_never_more_readable_than_the_file_it_replaces() {
             .collect::<Vec<String>>()
     );
 }
+
+/// Saving over a read-only regular file fails with the system's permission error
+/// and leaves the read-only file intact on both Unix (`0o444`, where `rename`
+/// would otherwise unlink it if only the folder's bits were checked) and
+/// Windows (read-only attribute), removing any temporary sibling file.
+#[test]
+fn a_save_over_a_read_only_file_fails_and_leaves_it_whole() {
+    let folder = tempfile::tempdir().expect("a test folder");
+    let target = folder.path().join("protected.txt");
+    std::fs::write(&target, b"keep every byte").expect("a file to protect");
+    let mut perms = std::fs::metadata(&target)
+        .expect("target metadata")
+        .permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&target, perms.clone()).expect("read-only permissions set");
+
+    let saved = save_to(&target, b"overwritten");
+
+    // Restore write permission before `tempdir` drops on Windows.
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "test cleanup restores write permission so tempdir removal succeeds on Windows"
+    )]
+    perms.set_readonly(false);
+    let _ = std::fs::set_permissions(&target, perms);
+
+    assert!(
+        matches!(saved, Err(DialogError::Failed(SystemFailure::Os(_)))),
+        "saving over a read-only file must fail with an OS error, got {saved:?}"
+    );
+    assert_eq!(
+        std::fs::read(&target).expect("the protected file"),
+        b"keep every byte",
+        "the read-only file must remain untouched"
+    );
+    assert_eq!(
+        names_in(folder.path()),
+        ["protected.txt"],
+        "no temporary sibling file may remain"
+    );
+}

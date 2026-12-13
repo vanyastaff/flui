@@ -119,22 +119,102 @@ fn flatten_closed_segments(path: &Path, out: &mut Vec<RawSeg>) -> bool {
     !exceeded
 }
 
-fn flattened_contains(segs: &[RawSeg], fill_type: PathFillType, pt: [f64; 2]) -> bool {
-    let mut winding = 0i32;
-    for seg in segs {
-        let (x0, y0) = (seg.p0[0], seg.p0[1]);
-        let (x1, y1) = (seg.p1[0], seg.p1[1]);
-        if y0 <= pt[1] {
-            if y1 > pt[1] && cross2(x1 - x0, y1 - y0, pt[0] - x0, pt[1] - y0) > 0.0 {
-                winding += 1;
-            }
-        } else if y1 <= pt[1] && cross2(x1 - x0, y1 - y0, pt[0] - x0, pt[1] - y0) < 0.0 {
-            winding -= 1;
+#[derive(Clone, Copy)]
+struct WindingSeg {
+    p0: [f64; 2],
+    p1: [f64; 2],
+    min_y: f64,
+    max_y: f64,
+}
+
+/// Implicit binary interval tree over segments sorted by `min_y`, pruning
+/// subtrees whose y-span cannot cross a horizontal winding ray in `O(log S + k)`.
+struct WindingTree {
+    segs: Vec<WindingSeg>,
+    tree_max_y: Vec<f64>,
+    fill_type: PathFillType,
+}
+
+impl WindingTree {
+    fn new(raw: &[RawSeg], fill_type: PathFillType) -> Self {
+        let mut segs: Vec<WindingSeg> = raw
+            .iter()
+            .filter_map(|seg| {
+                let min_y = seg.p0[1].min(seg.p1[1]);
+                let max_y = seg.p0[1].max(seg.p1[1]);
+                (min_y < max_y).then_some(WindingSeg {
+                    p0: seg.p0,
+                    p1: seg.p1,
+                    min_y,
+                    max_y,
+                })
+            })
+            .collect();
+        segs.sort_unstable_by(|a, b| a.min_y.total_cmp(&b.min_y));
+        let mut tree_max_y = vec![f64::NEG_INFINITY; segs.len() * 4];
+        if !segs.is_empty() {
+            Self::build(&segs, &mut tree_max_y, 1, 0, segs.len() - 1);
+        }
+        Self {
+            segs,
+            tree_max_y,
+            fill_type,
         }
     }
-    match fill_type {
-        PathFillType::NonZero => winding != 0,
-        PathFillType::EvenOdd => winding.rem_euclid(2) != 0,
+
+    fn build(segs: &[WindingSeg], tree: &mut [f64], node: usize, l: usize, r: usize) -> f64 {
+        if l == r {
+            let m = segs[l].max_y;
+            tree[node] = m;
+            return m;
+        }
+        let mid = l + (r - l) / 2;
+        let left = Self::build(segs, tree, node * 2, l, mid);
+        let right = Self::build(segs, tree, node * 2 + 1, mid + 1, r);
+        let m = left.max(right);
+        tree[node] = m;
+        m
+    }
+
+    fn winding_in(
+        segs: &[WindingSeg],
+        tree: &[f64],
+        node: usize,
+        l: usize,
+        r: usize,
+        pt: [f64; 2],
+    ) -> i32 {
+        if segs[l].min_y > pt[1] || tree[node] <= pt[1] {
+            return 0;
+        }
+        if l == r {
+            let seg = &segs[l];
+            let (x0, y0) = (seg.p0[0], seg.p0[1]);
+            let (x1, y1) = (seg.p1[0], seg.p1[1]);
+            if y0 <= pt[1] {
+                if y1 > pt[1] && cross2(x1 - x0, y1 - y0, pt[0] - x0, pt[1] - y0) > 0.0 {
+                    return 1;
+                }
+            } else if y1 <= pt[1] && cross2(x1 - x0, y1 - y0, pt[0] - x0, pt[1] - y0) < 0.0 {
+                return -1;
+            }
+            return 0;
+        }
+        let mid = l + (r - l) / 2;
+        Self::winding_in(segs, tree, node * 2, l, mid, pt)
+            + Self::winding_in(segs, tree, node * 2 + 1, mid + 1, r, pt)
+    }
+
+    fn contains(&self, pt: [f64; 2]) -> bool {
+        let winding = if self.segs.is_empty() {
+            0
+        } else {
+            Self::winding_in(&self.segs, &self.tree_max_y, 1, 0, self.segs.len() - 1, pt)
+        };
+        match self.fill_type {
+            PathFillType::NonZero => winding != 0,
+            PathFillType::EvenOdd => winding.rem_euclid(2) != 0,
+        }
     }
 }
 
@@ -229,9 +309,14 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
         return Some(Path::with_fill_type(PathFillType::NonZero));
     }
 
-    // 1. Collect all pairwise intersection split parameters per segment.
+    // 1. Sort segments by `min_x` and collect pairwise intersection split parameters with
+    //    x-interval sweep pruning (`O(S log S + K)` instead of `O(S^2)`).
+    raw.sort_by(|a, b| a.p0[0].min(a.p1[0]).total_cmp(&b.p0[0].min(b.p1[0])));
     let seg_count = raw.len();
-    let mut splits: Vec<Vec<f64>> = vec![vec![0.0, 1.0]; seg_count];
+    let mut splits: Vec<smallvec::SmallVec<[f64; 4]>> =
+        vec![smallvec::smallvec![0.0, 1.0]; seg_count];
+    let mut splits_buf_i = Vec::new();
+    let mut splits_buf_j = Vec::new();
     for i in 0..seg_count {
         let b1_min = [
             raw[i].p0[0].min(raw[i].p1[0]),
@@ -241,37 +326,54 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
             raw[i].p0[0].max(raw[i].p1[0]),
             raw[i].p0[1].max(raw[i].p1[1]),
         ];
+        let x_limit = b1_max[0] + SNAP_EPS;
         for j in (i + 1)..seg_count {
-            let b2_min = [
-                raw[j].p0[0].min(raw[j].p1[0]),
-                raw[j].p0[1].min(raw[j].p1[1]),
-            ];
-            let b2_max = [
-                raw[j].p0[0].max(raw[j].p1[0]),
-                raw[j].p0[1].max(raw[j].p1[1]),
-            ];
-            if b1_max[0] + SNAP_EPS < b2_min[0]
-                || b2_max[0] + SNAP_EPS < b1_min[0]
-                || b1_max[1] + SNAP_EPS < b2_min[1]
-                || b2_max[1] + SNAP_EPS < b1_min[1]
-            {
+            let b2_min_x = raw[j].p0[0].min(raw[j].p1[0]);
+            if b2_min_x > x_limit {
+                break;
+            }
+            let b2_min_y = raw[j].p0[1].min(raw[j].p1[1]);
+            let b2_max_y = raw[j].p0[1].max(raw[j].p1[1]);
+            if b1_max[1] + SNAP_EPS < b2_min_y || b2_max_y + SNAP_EPS < b1_min[1] {
                 continue;
             }
-            let (left, right) = splits.split_at_mut(j);
-            segment_split_params(raw[i], raw[j], &mut left[i], &mut right[0]);
+            splits_buf_i.clear();
+            splits_buf_j.clear();
+            segment_split_params(raw[i], raw[j], &mut splits_buf_i, &mut splits_buf_j);
+            splits[i].extend_from_slice(&splits_buf_i);
+            splits[j].extend_from_slice(&splits_buf_j);
         }
     }
 
-    // 2. Snap split endpoints into a canonical vertex table and build unique undirected edges.
+    // 2. Snap split endpoints into a canonical vertex table via a spatial hash grid of cell size
+    //    `2 * SNAP_EPS` (returning the lowest matching index across the 3x3 neighborhood to stay
+    //    bit-identical to linear order) and build unique undirected edges.
+    const GRID_CELL: f64 = SNAP_EPS * 2.0;
+    const INV_GRID_CELL: f64 = 1.0 / GRID_CELL;
     let mut vertices: Vec<[f64; 2]> = Vec::new();
+    let mut grid: rustc_hash::FxHashMap<(i64, i64), smallvec::SmallVec<[usize; 2]>> =
+        rustc_hash::FxHashMap::default();
     let mut intern_vertex = |pt: [f64; 2]| -> usize {
-        for (idx, &existing) in vertices.iter().enumerate() {
-            if hypot2(pt, existing) <= SNAP_EPS {
-                return idx;
+        let cx = (pt[0] * INV_GRID_CELL).floor() as i64;
+        let cy = (pt[1] * INV_GRID_CELL).floor() as i64;
+        let mut best: Option<usize> = None;
+        for gx in cx.saturating_sub(1)..=cx.saturating_add(1) {
+            for gy in cy.saturating_sub(1)..=cy.saturating_add(1) {
+                if let Some(bucket) = grid.get(&(gx, gy)) {
+                    for &idx in bucket {
+                        if best.is_none_or(|b| idx < b) && hypot2(pt, vertices[idx]) <= SNAP_EPS {
+                            best = Some(idx);
+                        }
+                    }
+                }
             }
+        }
+        if let Some(idx) = best {
+            return idx;
         }
         let idx = vertices.len();
         vertices.push(pt);
+        grid.entry((cx, cy)).or_default().push(idx);
         idx
     };
 
@@ -303,24 +405,44 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
     undirected_edges.sort_unstable();
     undirected_edges.dedup();
 
-    // Second pass: split any edge whose interior passes within `SNAP_EPS` of an existing vertex
-    // (T-junction produced by endpoint snapping).
+    // Second pass: split any edge whose interior passes within `2 * SNAP_EPS` of an existing
+    // vertex (T-junction produced by endpoint snapping), querying x-sorted vertices in
+    // `O((E + V) log V)`.
+    let mut verts_by_x: Vec<(f64, f64, usize)> = vertices
+        .iter()
+        .enumerate()
+        .map(|(idx, &[x, y])| (x, y, idx))
+        .collect();
+    verts_by_x.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
     let mut refined_edges: Vec<(usize, usize)> = Vec::new();
+    let mut chain: smallvec::SmallVec<[(f64, usize); 8]> = smallvec::SmallVec::new();
     for &(u, v) in &undirected_edges {
         let pu = vertices[u];
         let pv = vertices[v];
         let dx = pv[0] - pu[0];
         let dy = pv[1] - pu[1];
         let len2 = dx * dx + dy * dy;
-        let mut chain: Vec<(f64, usize)> = vec![(0.0, u), (1.0, v)];
-        for (w, &pw) in vertices.iter().enumerate() {
-            if w == u || w == v {
+        chain.clear();
+        chain.push((0.0, u));
+        chain.push((1.0, v));
+        let x_lo = pu[0].min(pv[0]) - GRID_CELL;
+        let x_hi = pu[0].max(pv[0]) + GRID_CELL;
+        let y_lo = pu[1].min(pv[1]) - GRID_CELL;
+        let y_hi = pu[1].max(pv[1]) + GRID_CELL;
+        let start = verts_by_x.partition_point(|&(vx, _, _)| vx < x_lo);
+        for &(vx, vy, w) in &verts_by_x[start..] {
+            if vx > x_hi {
+                break;
+            }
+            if vy < y_lo || vy > y_hi || w == u || w == v {
                 continue;
             }
+            let pw = [vx, vy];
             let t = ((pw[0] - pu[0]) * dx + (pw[1] - pu[1]) * dy) / len2;
             if t > PARAM_EPS && t < 1.0 - PARAM_EPS {
                 let proj = [pu[0] + t * dx, pu[1] + t * dy];
-                if hypot2(pw, proj) <= SNAP_EPS * 2.0 {
+                if hypot2(pw, proj) <= GRID_CELL {
                     chain.push((t, w));
                 }
             }
@@ -342,7 +464,150 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
     refined_edges.dedup();
 
     // 3. Classify both sides of each undirected edge via open-disk midpoint normal clearance
-    //    and exact `kurbo` curve containment on `a` and `b`.
+    //    (pruned in `O(E log E)` via an implicit binary interval max-tree over `min_x`-sorted
+    //    bounding boxes, immune to wide spine segments) and y-interval winding trees on `lhs`
+    //    and `rhs`.
+    #[derive(Clone, Copy)]
+    struct EdgeBox {
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+        orig_idx: usize,
+        u: usize,
+        v: usize,
+    }
+    fn build_edge_max_x(
+        boxes: &[EdgeBox],
+        tree: &mut [f64],
+        node: usize,
+        l: usize,
+        r: usize,
+    ) -> f64 {
+        if l == r {
+            let m = boxes[l].max_x;
+            tree[node] = m;
+            return m;
+        }
+        let mid = l + (r - l) / 2;
+        let left = build_edge_max_x(boxes, tree, node * 2, l, mid);
+        let right = build_edge_max_x(boxes, tree, node * 2 + 1, mid + 1, r);
+        let m = left.max(right);
+        tree[node] = m;
+        m
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recursive interval-tree clearance query walks disjoint immutable slices without heap state"
+    )]
+    fn query_min_clearance(
+        boxes: &[EdgeBox],
+        tree_max_x: &[f64],
+        vertices: &[[f64; 2]],
+        node: usize,
+        l: usize,
+        r: usize,
+        edge_idx: usize,
+        mid: [f64; 2],
+        min_dist: &mut f64,
+    ) {
+        if boxes[l].min_x >= mid[0] + *min_dist || tree_max_x[node] <= mid[0] - *min_dist {
+            return;
+        }
+        if l == r {
+            let eb = &boxes[l];
+            if eb.orig_idx != edge_idx
+                && eb.min_y < mid[1] + *min_dist
+                && eb.max_y > mid[1] - *min_dist
+            {
+                let d = point_to_segment_distance(mid, vertices[eb.u], vertices[eb.v]);
+                if d < *min_dist {
+                    *min_dist = d;
+                }
+            }
+            return;
+        }
+        let split = l + (r - l) / 2;
+        if boxes[split + 1].min_x <= mid[0] {
+            query_min_clearance(
+                boxes,
+                tree_max_x,
+                vertices,
+                node * 2 + 1,
+                split + 1,
+                r,
+                edge_idx,
+                mid,
+                min_dist,
+            );
+            query_min_clearance(
+                boxes,
+                tree_max_x,
+                vertices,
+                node * 2,
+                l,
+                split,
+                edge_idx,
+                mid,
+                min_dist,
+            );
+        } else {
+            query_min_clearance(
+                boxes,
+                tree_max_x,
+                vertices,
+                node * 2,
+                l,
+                split,
+                edge_idx,
+                mid,
+                min_dist,
+            );
+            query_min_clearance(
+                boxes,
+                tree_max_x,
+                vertices,
+                node * 2 + 1,
+                split + 1,
+                r,
+                edge_idx,
+                mid,
+                min_dist,
+            );
+        }
+    }
+
+    let mut edge_boxes: Vec<EdgeBox> = refined_edges
+        .iter()
+        .enumerate()
+        .map(|(orig_idx, &(u, v))| {
+            let pu = vertices[u];
+            let pv = vertices[v];
+            EdgeBox {
+                min_x: pu[0].min(pv[0]),
+                max_x: pu[0].max(pv[0]),
+                min_y: pu[1].min(pv[1]),
+                max_y: pu[1].max(pv[1]),
+                orig_idx,
+                u,
+                v,
+            }
+        })
+        .collect();
+    edge_boxes.sort_unstable_by(|a, b| a.min_x.total_cmp(&b.min_x));
+    let mut edge_tree_max_x = vec![f64::NEG_INFINITY; edge_boxes.len() * 4];
+    if !edge_boxes.is_empty() {
+        build_edge_max_x(
+            &edge_boxes,
+            &mut edge_tree_max_x,
+            1,
+            0,
+            edge_boxes.len() - 1,
+        );
+    }
+    let lhs_winding = WindingTree::new(&lhs_segs, lhs.fill_type());
+    let rhs_winding = WindingTree::new(&rhs_segs, rhs.fill_type());
+
     let mut kept_half_edges: Vec<(usize, usize, f64)> = Vec::new();
     for (edge_idx, &(u, v)) in refined_edges.iter().enumerate() {
         let pu = vertices[u];
@@ -355,14 +620,18 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
             continue;
         }
         let mut min_dist = len * 0.5;
-        for (other_idx, &(ou, ov)) in refined_edges.iter().enumerate() {
-            if other_idx == edge_idx {
-                continue;
-            }
-            let d = point_to_segment_distance(mid, vertices[ou], vertices[ov]);
-            if d < min_dist {
-                min_dist = d;
-            }
+        if !edge_boxes.is_empty() {
+            query_min_clearance(
+                &edge_boxes,
+                &edge_tree_max_x,
+                &vertices,
+                1,
+                0,
+                edge_boxes.len() - 1,
+                edge_idx,
+                mid,
+                &mut min_dist,
+            );
         }
         let eps = (0.4 * min_dist).min(0.25 * len).max(1e-7);
         let nx = -dy / len;
@@ -370,14 +639,8 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
         let p_left = [mid[0] + eps * nx, mid[1] + eps * ny];
         let p_right = [mid[0] - eps * nx, mid[1] - eps * ny];
 
-        let left_in = op.eval(
-            flattened_contains(&lhs_segs, lhs.fill_type(), p_left),
-            flattened_contains(&rhs_segs, rhs.fill_type(), p_left),
-        );
-        let right_in = op.eval(
-            flattened_contains(&lhs_segs, lhs.fill_type(), p_right),
-            flattened_contains(&rhs_segs, rhs.fill_type(), p_right),
-        );
+        let left_in = op.eval(lhs_winding.contains(p_left), rhs_winding.contains(p_left));
+        let right_in = op.eval(lhs_winding.contains(p_right), rhs_winding.contains(p_right));
 
         if left_in && !right_in {
             kept_half_edges.push((u, v, dy.atan2(dx)));

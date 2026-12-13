@@ -55,7 +55,14 @@ fn geometry_bytes(vertices: &[[f32; 2]], indices: &[u32]) -> usize {
     )
 )]
 pub struct PathCache<S = RandomState> {
-    entries: HashTable<CachedPath>,
+    /// Hash table mapping key hash to slot index in [`Self::slots`].
+    entries: HashTable<u32>,
+    /// Slot arena of live cached tessellations linked into an `O(1)` doubly
+    /// linked recency queue (`lru_head` oldest .. `lru_tail` newest).
+    slots: Vec<Option<CacheNode>>,
+    free_slots: Vec<u32>,
+    lru_head: Option<u32>,
+    lru_tail: Option<u32>,
     /// Fast O(1) index from process-minted `(commands_ptr, fill_type, params)`
     /// to precomputed SipHash. Sound because every live `CachedPath` owns a
     /// clone of its `Path` (keeping the COW command buffer alive at that
@@ -119,6 +126,18 @@ struct GeometryParams {
     scale_bucket: u64,
 }
 
+struct CacheNode {
+    entry: CachedPath,
+    prev: Option<u32>,
+    next: Option<u32>,
+}
+
+enum InsertAction {
+    Reject,
+    ReplaceInPlace(u32, usize),
+    InsertFresh,
+}
+
 /// A single cached tessellation result and the key it answers.
 struct CachedPath {
     /// A clone of the drawn path: it shares the drawn path's curves, so the
@@ -176,8 +195,13 @@ impl<S: BuildHasher> PathCache<S> {
     /// hash with `hasher`.
     #[must_use]
     pub(crate) fn with_limits_and_hasher(max_entries: usize, max_bytes: usize, hasher: S) -> Self {
+        let initial = max_entries.min(512);
         Self {
-            entries: HashTable::with_capacity(max_entries.min(512)),
+            entries: HashTable::with_capacity(initial),
+            slots: Vec::with_capacity(initial),
+            free_slots: Vec::new(),
+            lru_head: None,
+            lru_tail: None,
             ptr_index: rustc_hash::FxHashMap::default(),
             hasher,
             max_entries,
@@ -261,22 +285,93 @@ impl<S: BuildHasher> PathCache<S> {
         )
     )]
     pub fn get(&mut self, key: &TessellationKey<'_>) -> Option<(&[[f32; 2]], &[u32])> {
-        let entry = self
-            .entries
-            .find_mut(key.hash, |entry| entry.answers(key))?;
-        entry.last_used_frame = self.current_frame;
-        Some((&entry.vertices, &entry.indices))
+        let slot = *self.entries.find(key.hash, |&slot| {
+            self.slots
+                .get(slot as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|node| node.entry.answers(key))
+        })?;
+        self.touch_slot(slot);
+        let node = self.slots.get(slot as usize)?.as_ref()?;
+        Some((&node.entry.vertices, &node.entry.indices))
+    }
+
+    fn link_tail(&mut self, slot: u32) {
+        let prev = self.lru_tail;
+        if let Some(tail) = prev {
+            if let Some(Some(tail_node)) = self.slots.get_mut(tail as usize) {
+                tail_node.next = Some(slot);
+            }
+        } else {
+            self.lru_head = Some(slot);
+        }
+        if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
+            node.prev = prev;
+            node.next = None;
+        }
+        self.lru_tail = Some(slot);
+    }
+
+    fn unlink_slot(&mut self, slot: u32) {
+        let Some(Some(node)) = self.slots.get_mut(slot as usize) else {
+            return;
+        };
+        let (prev, next) = (node.prev, node.next);
+        node.prev = None;
+        node.next = None;
+        if let Some(p) = prev {
+            if let Some(Some(prev_node)) = self.slots.get_mut(p as usize) {
+                prev_node.next = next;
+            }
+        } else {
+            self.lru_head = next;
+        }
+        if let Some(n) = next {
+            if let Some(Some(next_node)) = self.slots.get_mut(n as usize) {
+                next_node.prev = prev;
+            }
+        } else {
+            self.lru_tail = prev;
+        }
+    }
+
+    fn touch_slot(&mut self, slot: u32) {
+        let frame = self.current_frame;
+        if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
+            node.entry.last_used_frame = frame;
+        }
+        if self.lru_tail != Some(slot) {
+            self.unlink_slot(slot);
+            self.link_tail(slot);
+        }
+    }
+
+    fn retire_slot(&mut self, slot: u32) {
+        self.unlink_slot(slot);
+        let Some(removed_node) = self.slots.get_mut(slot as usize).and_then(Option::take) else {
+            return;
+        };
+        let removed = removed_node.entry;
+        self.free_slots.push(slot);
+        self.bytes = self
+            .bytes
+            .saturating_sub(geometry_bytes(&removed.vertices, &removed.indices));
+        if let Some(ptr) = removed.path.commands_ptr() {
+            self.ptr_index
+                .remove(&(ptr, removed.path.fill_type() as u8, removed.params));
+        }
     }
 
     /// Insert tessellated geometry for `key`, replacing an entry it already has.
     ///
     /// If the cache is at capacity the least recently used entry is evicted
     /// to make room.
+    #[cfg(any(test, feature = "testing"))]
     #[cfg_attr(
         not(feature = "testing"),
         expect(
             unreachable_pub,
-            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
+            reason = "`flui_engine::testing` re-exports it only under `testing`, while unit tests call it without `testing`"
         )
     )]
     pub fn insert(
@@ -286,54 +381,131 @@ impl<S: BuildHasher> PathCache<S> {
         indices: Vec<u32>,
     ) {
         let incoming_bytes = geometry_bytes(&vertices, &indices);
-        if let Ok(occupied) = self
-            .entries
-            .find_entry(key.hash, |entry| entry.answers(key))
-        {
-            let old_bytes = geometry_bytes(&occupied.get().vertices, &occupied.get().indices);
-            if self.max_entries == 0 || incoming_bytes > self.max_bytes {
-                let (removed, _) = occupied.remove();
-                self.bytes = self.bytes.saturating_sub(old_bytes);
-                if let Some(ptr) = removed.path.commands_ptr() {
-                    self.ptr_index
-                        .remove(&(ptr, removed.path.fill_type() as u8, removed.params));
+        match self.prepare_insert(key, incoming_bytes) {
+            InsertAction::Reject => {}
+            InsertAction::ReplaceInPlace(slot, new_bytes) => {
+                if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
+                    node.entry.vertices = vertices;
+                    node.entry.indices = indices;
                 }
-                return;
+                self.bytes = new_bytes;
+                self.touch_slot(slot);
+            }
+            InsertAction::InsertFresh => {
+                self.insert_fresh(key, incoming_bytes, vertices, indices);
+            }
+        }
+    }
+
+    /// Insert borrowed tessellated slices for `key`, checking admission bounds
+    /// before allocating any owned geometry buffers.
+    #[cfg_attr(
+        not(feature = "testing"),
+        expect(
+            unreachable_pub,
+            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
+        )
+    )]
+    pub fn insert_slices(
+        &mut self,
+        key: &TessellationKey<'_>,
+        vertices: &[[f32; 2]],
+        indices: &[u32],
+    ) {
+        let incoming_bytes = geometry_bytes(vertices, indices);
+        match self.prepare_insert(key, incoming_bytes) {
+            InsertAction::Reject => {}
+            InsertAction::ReplaceInPlace(slot, new_bytes) => {
+                if let Some(Some(node)) = self.slots.get_mut(slot as usize) {
+                    node.entry.vertices.clear();
+                    node.entry.vertices.extend_from_slice(vertices);
+                    node.entry.indices.clear();
+                    node.entry.indices.extend_from_slice(indices);
+                }
+                self.bytes = new_bytes;
+                self.touch_slot(slot);
+            }
+            InsertAction::InsertFresh => {
+                self.insert_fresh(key, incoming_bytes, vertices.to_vec(), indices.to_vec());
+            }
+        }
+    }
+
+    fn prepare_insert(&mut self, key: &TessellationKey<'_>, incoming_bytes: usize) -> InsertAction {
+        if self.entries.is_empty() && (self.max_entries == 0 || incoming_bytes > self.max_bytes) {
+            return InsertAction::Reject;
+        }
+        let existing_slot = self
+            .entries
+            .find(key.hash, |&slot| {
+                self.slots
+                    .get(slot as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|node| node.entry.answers(key))
+            })
+            .copied();
+
+        if let Some(slot) = existing_slot {
+            let old_bytes = self
+                .slots
+                .get(slot as usize)
+                .and_then(Option::as_ref)
+                .map_or(0, |node| {
+                    geometry_bytes(&node.entry.vertices, &node.entry.indices)
+                });
+            if self.max_entries == 0 || incoming_bytes > self.max_bytes {
+                if let Ok(occupied) = self.entries.find_entry(key.hash, |&s| s == slot) {
+                    let _ = occupied.remove();
+                }
+                self.retire_slot(slot);
+                return InsertAction::Reject;
             }
             let base_bytes = self.bytes.saturating_sub(old_bytes);
-            if base_bytes.saturating_add(incoming_bytes) <= self.max_bytes {
-                let entry = occupied.into_mut();
-                entry.vertices = vertices;
-                entry.indices = indices;
-                entry.last_used_frame = self.current_frame;
-                self.bytes = base_bytes.saturating_add(incoming_bytes);
-                return;
+            let new_bytes = base_bytes.saturating_add(incoming_bytes);
+            if new_bytes <= self.max_bytes {
+                return InsertAction::ReplaceInPlace(slot, new_bytes);
             }
-            let (removed, _) = occupied.remove();
-            self.bytes = base_bytes;
-            if let Some(ptr) = removed.path.commands_ptr() {
-                self.ptr_index
-                    .remove(&(ptr, removed.path.fill_type() as u8, removed.params));
+            if let Ok(occupied) = self.entries.find_entry(key.hash, |&s| s == slot) {
+                let _ = occupied.remove();
             }
+            self.retire_slot(slot);
+        } else if self.max_entries == 0 || incoming_bytes > self.max_bytes {
+            return InsertAction::Reject;
         }
-        if self.max_entries == 0 || incoming_bytes > self.max_bytes {
-            return;
-        }
+
+        InsertAction::InsertFresh
+    }
+
+    fn insert_fresh(
+        &mut self,
+        key: &TessellationKey<'_>,
+        incoming_bytes: usize,
+        vertices: Vec<[f32; 2]>,
+        indices: Vec<u32>,
+    ) {
         while !self.entries.is_empty()
             && (self.entries.len() >= self.max_entries
                 || self.bytes.saturating_add(incoming_bytes) > self.max_bytes)
         {
             self.evict_least_recently_used();
         }
+        let free_slot = self.free_slots.pop();
+        let next_slot = if let Some(free) = free_slot {
+            free
+        } else {
+            let Ok(idx) = u32::try_from(self.slots.len()) else {
+                return;
+            };
+            idx
+        };
         let cloned_path = key.path.clone();
         if let Some(ptr) = cloned_path.commands_ptr() {
             self.ptr_index
                 .insert((ptr, cloned_path.fill_type() as u8, key.params), key.hash);
         }
         self.bytes = self.bytes.saturating_add(incoming_bytes);
-        self.entries.insert_unique(
-            key.hash,
-            CachedPath {
+        let node = CacheNode {
+            entry: CachedPath {
                 path: cloned_path,
                 params: key.params,
                 hash: key.hash,
@@ -341,15 +513,28 @@ impl<S: BuildHasher> PathCache<S> {
                 indices,
                 last_used_frame: self.current_frame,
             },
-            |entry| entry.hash,
-        );
+            prev: None,
+            next: None,
+        };
+        if free_slot.is_some() {
+            if let Some(cell) = self.slots.get_mut(next_slot as usize) {
+                *cell = Some(node);
+            }
+        } else {
+            self.slots.push(Some(node));
+        }
+        self.link_tail(next_slot);
+        let slots = &self.slots;
+        self.entries.insert_unique(key.hash, next_slot, |&s| {
+            slots
+                .get(s as usize)
+                .and_then(Option::as_ref)
+                .map_or(0, |n| n.entry.hash)
+        });
     }
 
-    /// Advance the frame counter and evict stale entries.
-    ///
-    /// Entries not accessed within the last `EVICTION_THRESHOLD` (120) frames are
-    /// removed. Call this once per frame (typically at the start of
-    /// `FramePainter::render`).
+    /// Advance the frame counter and evict stale entries from the head of the
+    /// monotonically ordered recency queue in `O(evicted)` time.
     #[cfg_attr(
         not(feature = "testing"),
         expect(
@@ -361,20 +546,17 @@ impl<S: BuildHasher> PathCache<S> {
         self.current_frame += 1;
 
         let threshold = self.current_frame.saturating_sub(EVICTION_THRESHOLD);
-        let before = self.entries.len();
-        let ptr_index = &mut self.ptr_index;
-        let bytes = &mut self.bytes;
-        self.entries.retain(|entry| {
-            let keep = entry.last_used_frame >= threshold;
-            if !keep {
-                *bytes = bytes.saturating_sub(geometry_bytes(&entry.vertices, &entry.indices));
-                if let Some(ptr) = entry.path.commands_ptr() {
-                    ptr_index.remove(&(ptr, entry.path.fill_type() as u8, entry.params));
-                }
+        let mut evicted = 0usize;
+        while let Some(oldest) = self.lru_head {
+            let Some(Some(node)) = self.slots.get(oldest as usize) else {
+                break;
+            };
+            if node.entry.last_used_frame >= threshold {
+                break;
             }
-            keep
-        });
-        let evicted = before - self.entries.len();
+            self.evict_least_recently_used();
+            evicted += 1;
+        }
 
         if evicted > 0 {
             tracing::debug!(
@@ -385,25 +567,19 @@ impl<S: BuildHasher> PathCache<S> {
         }
     }
 
-    /// Removes one entry of the oldest last-used frame.
+    /// Removes the oldest entry at the head of the intrusive recency queue in `O(1)`.
     fn evict_least_recently_used(&mut self) {
-        let Some(oldest) = self.entries.iter().map(|entry| entry.last_used_frame).min() else {
+        let Some(oldest) = self.lru_head else {
             return;
         };
-        let mut evicted = false;
-        let ptr_index = &mut self.ptr_index;
-        let bytes = &mut self.bytes;
-        self.entries.retain(|entry| {
-            let evict = !evicted && entry.last_used_frame == oldest;
-            if evict {
-                *bytes = bytes.saturating_sub(geometry_bytes(&entry.vertices, &entry.indices));
-                if let Some(ptr) = entry.path.commands_ptr() {
-                    ptr_index.remove(&(ptr, entry.path.fill_type() as u8, entry.params));
-                }
-            }
-            evicted |= evict;
-            !evict
-        });
+        let Some(Some(node)) = self.slots.get(oldest as usize) else {
+            return;
+        };
+        let hash = node.entry.hash;
+        if let Ok(occupied) = self.entries.find_entry(hash, |&s| s == oldest) {
+            let _ = occupied.remove();
+        }
+        self.retire_slot(oldest);
     }
 
     /// Trim cached tessellations according to `level`.
@@ -418,7 +594,19 @@ impl<S: BuildHasher> PathCache<S> {
             }
         } else {
             self.entries.clear();
-            self.entries.shrink_to_fit(|entry| entry.hash);
+            let slots = &self.slots;
+            self.entries.shrink_to_fit(|&s| {
+                slots
+                    .get(s as usize)
+                    .and_then(Option::as_ref)
+                    .map_or(0, |n| n.entry.hash)
+            });
+            self.slots.clear();
+            self.slots.shrink_to_fit();
+            self.free_slots.clear();
+            self.free_slots.shrink_to_fit();
+            self.lru_head = None;
+            self.lru_tail = None;
             self.ptr_index.clear();
             self.ptr_index.shrink_to_fit();
             self.bytes = 0;
@@ -614,9 +802,12 @@ mod tests {
         assert!(cache.get(&cache.key(&huge, &paint, 1.0)).is_none());
         assert_eq!((cache.len(), cache.bytes()), (2, 112));
 
-        // Moderate memory pressure halves cached bytes; Critical drops all.
+        // Moderate memory pressure halves cached bytes, keeping most recently
+        // touched `p3` and evicting older `p1`; Critical drops all.
         cache.reclaim(MemoryPressureLevel::Moderate);
         assert_eq!((cache.len(), cache.bytes()), (1, 56));
+        assert!(cache.get(&cache.key(&p3, &paint, 1.0)).is_some());
+        assert!(cache.get(&cache.key(&p1, &paint, 1.0)).is_none());
         cache.reclaim(MemoryPressureLevel::Critical);
         assert!(cache.is_empty());
         assert_eq!(cache.bytes(), 0);
