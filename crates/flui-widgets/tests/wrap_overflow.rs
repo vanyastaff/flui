@@ -342,14 +342,13 @@ fn a_wrap_whose_count_did_not_change_rebuilds_nothing() {
     t.finish();
 }
 
-/// A wrap without an indicator stays stateless: a layout that changes what
-/// it hides schedules nothing, so the frame after it builds nothing.
+/// A wrap without `max_runs` never hides a child, so a layout that resizes a
+/// child schedules nothing and the frame after it builds nothing.
 #[test]
-fn a_wrap_without_an_indicator_schedules_nothing() {
+fn a_wrap_without_max_runs_schedules_nothing() {
     let first = Resizable::new(30.0);
-    let mut t = Tester::mount(Constrain::loose(WINDOW).child(
-        Wrap::new(chips(first.view(), 8, 30.0)).max_runs(NonZeroUsize::new(2).expect("two runs")),
-    ));
+    let mut t =
+        Tester::mount(Constrain::loose(WINDOW).child(Wrap::new(chips(first.view(), 8, 30.0))));
     t.pump();
     first.resize(&mut t, 10.0);
     t.pump();
@@ -400,6 +399,43 @@ fn a_wrap_keeps_its_hidden_children_out_of_focus() {
     t.expect(&find::button("b5"), matcher::gone());
 
     for name in &names[..5] {
+        t.press_keys(&["Tab"]);
+        t.expect(&find::button(*name), matcher::focused());
+    }
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("b0"), matcher::focused());
+    t.finish();
+}
+
+/// A `Wrap` with `max_runs` and no `overflow_indicator` still keeps its hidden
+/// children out of focus and stops their tickers from the frame after the
+/// layout that hid them: Tab moves through the shown buttons only and wraps
+/// back to the first.
+#[test]
+fn a_wrap_without_an_indicator_keeps_its_hidden_children_out_of_focus() {
+    let one = NonZeroUsize::new(1).expect("a maximum of at least one run");
+    let names = ["b0", "b1", "b2", "b3", "b4"];
+    let ticking = Rc::new(RefCell::new(Vec::new()));
+    let mut children = names
+        .iter()
+        .map(|name| {
+            SizedBox::new(30.0, 20.0)
+                .child(RawButton::new(Text::new(*name)).on_pressed(|_ctx| {}))
+                .boxed()
+        })
+        .collect::<Vec<BoxedView>>();
+    children.push(TickerReader(Rc::clone(&ticking)).boxed());
+    let mut t = Tester::mount(
+        Constrain::loose(Size::new(90.0, 80.0)).child(Wrap::new(children).max_runs(one)),
+    );
+    assert_eq!(
+        *ticking.borrow(),
+        [true, false],
+        "tickers run before the first layout and stop once max_runs hides the child"
+    );
+    t.expect(&find::button("b3"), matcher::gone());
+
+    for name in &names[..3] {
         t.press_keys(&["Tab"]);
         t.expect(&find::button(*name), matcher::focused());
     }
