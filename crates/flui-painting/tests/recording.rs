@@ -127,6 +127,26 @@ pub(crate) fn isolated_append_scopes_only_a_run_that_changes_replay_state() {
     assert_eq!(combined.bounds(), Some(first.union(&last)));
 }
 
+/// A first run of one clip becomes the list's own buffer: its scope leaves
+/// the inline command for one buffer with room for all three commands.
+pub(crate) fn an_isolated_first_run_of_one_command_spills_once() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the painting contracts count allocations"
+    );
+    let run = flui_painting::testing::record(|canvas| {
+        canvas.clip_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+    });
+    let mut combined = DisplayList::new();
+    let (spent, ()) = HeapCounts::during(|| combined.append_isolated(run));
+    assert_eq!(
+        (combined.len(), spent.allocations, spent.reallocations),
+        (3, 1, 0)
+    );
+}
+
 fn rect_paint(cmd: DrawCommand<'_>) -> &Arc<Paint> {
     match cmd.op {
         DrawOp::Rect { paint, .. } => paint,

@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [app_type_title]
-allocated_bytes = 23227
-allocations = 243
+allocated_bytes = 22651
+allocations = 241
 elements = 639
 instructions = 610995
 reallocations = 16
