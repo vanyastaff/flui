@@ -37,9 +37,9 @@ pub enum FlatpakInfo {
     /// No such file, or a system with no Flatpak: the process is no
     /// Flatpak, whatever its environment says.
     Absent,
-    /// The file is there, and holds this text: empty when it is no file or
-    /// larger than a description is, which leaves the sandbox its own
-    /// folders alone.
+    /// The file is there, and holds this text: empty when it is no file,
+    /// larger than a description is, or not UTF-8, which leaves the sandbox
+    /// its own folders alone.
     Present(String),
 }
 
@@ -267,7 +267,12 @@ pub fn is_plain(path: &Path) -> bool {
 #[must_use]
 pub fn join_subpath(base: &Path, rest: &str) -> Option<PathBuf> {
     // `Path::components` drops non-leading `.` (`"Projects/."` yields only `Normal("Projects")`).
-    if rest.split('/').any(|segment| segment == ".")
+    let has_dot = if cfg!(windows) {
+        rest.split(['/', '\\']).any(|segment| segment == ".")
+    } else {
+        rest.split('/').any(|segment| segment == ".")
+    };
+    if has_dot
         || !Path::new(rest)
             .components()
             .all(|component| matches!(component, Component::Normal(_)))

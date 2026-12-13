@@ -340,7 +340,7 @@ fn connect(address: &str) -> io::Result<Stream> {
 }
 
 #[cfg(windows)]
-fn bind(address: &str) -> io::Result<Listener> {
+pub(super) fn bind(address: &str) -> io::Result<Listener> {
     use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
     use interprocess::os::windows::security_descriptor::SecurityDescriptor;
 
@@ -361,7 +361,7 @@ fn bind(address: &str) -> io::Result<Listener> {
 }
 
 #[cfg(unix)]
-fn bind(address: &str) -> io::Result<Listener> {
+pub(super) fn bind(address: &str) -> io::Result<Listener> {
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
     use std::path::Path;
 
