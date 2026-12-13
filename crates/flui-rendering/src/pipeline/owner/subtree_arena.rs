@@ -389,7 +389,7 @@ pub(super) struct SubtreeArena<'tree> {
     degradation_events: Cell<u64>,
     /// Provisional layout events recorded during this walk (for example, a
     /// layout builder whose child build is still pending in this frame's
-    /// fixpoint), observed by enclosing viewports via [`ProvisionalProbe`].
+    /// fixpoint), observed by enclosing viewports via [`ProvisionalProbe`](crate::protocol::ProvisionalProbe).
     provisional_events: Cell<u64>,
     /// Nodes whose `perform_layout` called `invalidate_dry_cache`, so the
     /// owner drops cached dry queries on their ancestors once the walk ends.
