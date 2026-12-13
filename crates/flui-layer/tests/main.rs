@@ -702,3 +702,9 @@ fn motion_tracks() {
 fn sampling_a_track_allocates_nothing() {
     track::sampling_a_track_allocates_nothing();
 }
+
+/// Warm `LayerDiffer::diff` over 200 boundaries allocates zero heap blocks.
+#[test]
+fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
+    scene_damage::warm_layer_differ_over_200_boundaries_allocates_zero_heap();
+}

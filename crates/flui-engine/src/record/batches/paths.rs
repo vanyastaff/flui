@@ -977,8 +977,11 @@ impl DrawBatcher {
 
         match result {
             Ok((vertices, indices)) => {
-                let positions: Vec<[f32; 2]> = vertices.iter().map(|v| v.position).collect();
-                self.path_cache.insert(&key, positions, indices.to_vec());
+                self.scratch_positions.clear();
+                self.scratch_positions
+                    .extend(vertices.iter().map(|v| v.position));
+                self.path_cache
+                    .insert_slices(&key, &self.scratch_positions, indices);
 
                 if let Some(blend) = ssaa_blend {
                     Self::submit_transformed_and_divert_to_ssaa(
@@ -1026,9 +1029,6 @@ impl DrawBatcher {
         paint: &Paint,
         max_scale: f32,
     ) {
-        let positions_of = |vertices: &[Vertex]| -> Vec<[f32; 2]> {
-            vertices.iter().map(|v| v.position).collect::<Vec<_>>()
-        };
         if paint.style != PaintStyle::Fill
             && let Some(dash) = &paint.dash_pattern
         {
@@ -1068,9 +1068,19 @@ impl DrawBatcher {
         };
         match result {
             Ok((vertices, indices)) => {
-                let positions = positions_of(vertices);
-                Self::draw_shaded_mesh(segment, draw_order, state, &positions, indices, paint);
-                self.path_cache.insert(&key, positions, indices.to_vec());
+                self.scratch_positions.clear();
+                self.scratch_positions
+                    .extend(vertices.iter().map(|v| v.position));
+                Self::draw_shaded_mesh(
+                    segment,
+                    draw_order,
+                    state,
+                    &self.scratch_positions,
+                    indices,
+                    paint,
+                );
+                self.path_cache
+                    .insert_slices(&key, &self.scratch_positions, indices);
             }
             Err(e) => {
                 tracing::warn!("Failed to tessellate shaded path: {}", e);

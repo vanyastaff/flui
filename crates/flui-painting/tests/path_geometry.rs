@@ -1006,3 +1006,58 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
     assert_eq!(far_bounds, far.compute_bounds(), "far bounds: {built:?}");
     assert_eq!(Path::new(), Path::new().translate(Offset::new(3.0, 4.0)));
 }
+
+pub(crate) fn boolean_union_of_dense_comb_completes_within_subquadratic_budget() {
+    use flui_painting::paint::PathOp;
+
+    // Build two orthogonal multi-tooth comb polygons producing > 2,500 split vertices and > 5,000
+    // refined edges. Quadratic `O(V^2 + E^2)` vertex interning + T-junction + midpoint-clearance
+    // scans take seconds in unoptimized test builds; spatial-grid interning + x-interval pruning
+    // finishes in tens of milliseconds while preserving exact geometry.
+    let build_horizontal_comb = |teeth: usize| -> Path {
+        let mut pts = Vec::with_capacity(teeth * 4 + 2);
+        pts.push(Point::new(0.0, 0.0));
+        for i in 0..teeth {
+            let y0 = f64::from(i as u32) * 4.0;
+            pts.push(Point::new(0.0, y0 + 1.0));
+            pts.push(Point::new(260.0, y0 + 1.0));
+            pts.push(Point::new(260.0, y0 + 2.5));
+            pts.push(Point::new(0.0, y0 + 2.5));
+        }
+        pts.push(Point::new(-6.0, f64::from(teeth as u32) * 4.0));
+        pts.push(Point::new(-6.0, 0.0));
+        Path::polygon(&pts)
+    };
+    let build_vertical_comb = |teeth: usize| -> Path {
+        let mut pts = Vec::with_capacity(teeth * 4 + 2);
+        pts.push(Point::new(0.0, 0.0));
+        for i in 0..teeth {
+            let x0 = f64::from(i as u32) * 4.0;
+            pts.push(Point::new(x0 + 1.0, 0.0));
+            pts.push(Point::new(x0 + 1.0, 260.0));
+            pts.push(Point::new(x0 + 2.5, 260.0));
+            pts.push(Point::new(x0 + 2.5, 0.0));
+        }
+        pts.push(Point::new(f64::from(teeth as u32) * 4.0, -6.0));
+        pts.push(Point::new(0.0, -6.0));
+        Path::polygon(&pts)
+    };
+
+    let h = build_horizontal_comb(48);
+    let v = build_vertical_comb(48);
+    let started = std::time::Instant::now();
+    let united = Path::op(&h, &v, PathOp::Union).expect("boolean union succeeds");
+    let elapsed = started.elapsed();
+    assert!(
+        united.contains(Point::new(1.75, 1.75)),
+        "tooth intersection lies inside union"
+    );
+    assert!(
+        !united.contains(Point::new(3.25, 3.25)),
+        "gap hole between teeth lies outside union"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_millis(750),
+        "dense 48x48 comb boolean union must run in subquadratic time (< 750 ms), took {elapsed:?}"
+    );
+}

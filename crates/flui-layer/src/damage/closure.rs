@@ -16,6 +16,7 @@ use flui_painting::DamageExtent;
 use flui_painting::paint::ImageFilter;
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use crate::{BackdropGroupKey, DamageRect, DamageRegion, FullReason, Layer};
 
@@ -152,13 +153,28 @@ impl Closures {
         self.entries.push((closure, group));
     }
 
+    /// Replaces `self`'s entries and group table with `other`'s, reusing
+    /// existing storage capacity.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn copy_from(&mut self, other: &Closures) {
+        self.entries.clear();
+        self.entries.extend_from_slice(&other.entries);
+        self.groups.clear();
+        for (key, &index) in &other.groups {
+            self.groups.insert(key.clone(), index);
+        }
+    }
+
     /// Adds the grouped closures of `other`, another frame's, each joining
     /// the same group here: a member that joins or leaves a group between the
     /// two frames moves the group's capture, so the damage takes the group as
     /// either frame holds it.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn extend_groups(&mut self, other: &Closures) {
-        let mut remap = vec![0_u32; other.groups.len()];
+        if other.groups.is_empty() {
+            return;
+        }
+        let mut remap: SmallVec<[u32; 8]> = smallvec::smallvec![0_u32; other.groups.len()];
         for (key, &index) in &other.groups {
             remap[index as usize] = self.group_index(key);
         }
@@ -199,8 +215,9 @@ pub fn close_over(damage: DamageRegion, closures: &Closures, surface: (u32, u32)
     };
     // Each footprint, and what damage that meets it takes: itself, or the
     // rect over every member of its group.
-    let mut footprints: Vec<(DamageRect, Option<u32>)> = Vec::new();
-    let mut spans: Vec<Option<DamageRect>> = vec![None; closures.groups.len()];
+    let mut footprints: SmallVec<[(DamageRect, Option<u32>); 8]> = SmallVec::new();
+    let mut spans: SmallVec<[Option<DamageRect>; 8]> =
+        smallvec::smallvec![None; closures.groups.len()];
     for &(closure, group) in &closures.entries {
         match closure {
             Closure::None => {}

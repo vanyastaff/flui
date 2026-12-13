@@ -687,15 +687,27 @@ impl DrawBatcher {
         if segment.recording_result().is_err() {
             return;
         }
+        if !center.x.is_finite() || !center.y.is_finite() || !radius.is_finite() {
+            segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::NonFinite { context: "circle" },
+                ));
+            return;
+        }
+        if radius <= 0.0 {
+            return;
+        }
 
         // Shader/gradient fill — dispatch before any opacity or color work.
         // Advanced blend modes are handled inside dispatch_shader.
         if paint.style == PaintStyle::Fill && paint.has_shader() {
+            let diameter = f64::from(radius) * 2.0;
             let bounds = Rect::from_xywh(
                 center.x - f64::from(radius),
                 center.y - f64::from(radius),
-                f64::from(radius * 2.0),
-                f64::from(radius * 2.0),
+                diameter,
+                diameter,
             );
             if Self::dispatch_shader(
                 segment,
@@ -722,41 +734,95 @@ impl DrawBatcher {
             // non-SrcOver blend modes route through tessellation (aliased unless the
             // shape is large and tile-safe enough for the SSAA tile).
             if paint.blend_mode == BlendMode::SrcOver {
-                let m = state.current_transform();
+                let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+                let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
+                    Ok(affine) => affine,
+                    Err(error) => {
+                        segment
+                            .budget
+                            .record_error(crate::record::command_ir::RecordError::Geometry(error));
+                        return;
+                    }
+                };
+                if affine.is_empty() {
+                    return;
+                }
+                let r = f64::from(radius);
+                let origin = m * glam::dvec4(center.x, center.y, 0.0, 1.0);
+                let tx = origin.x as f32;
+                let ty = origin.y as f32;
                 let instance = if state.is_axis_aligned() {
-                    // Baked fast path: axis-aligned SrcOver, pre-baking the device-space
-                    // center and encoding the per-axis scale as diag(sx, sy).
-                    let transformed_center = state.apply_transform(center);
-                    let sx = m.x_axis.x.hypot(m.x_axis.y);
-                    let sy = m.y_axis.x.hypot(m.y_axis.y);
-                    crate::record::instancing::CircleInstance::new(
-                        transformed_center,
-                        radius,
-                        color,
-                        [sx, sy],
-                    )
+                    let sx = m.x_axis.x.hypot(m.x_axis.y) as f32;
+                    let sy = m.y_axis.x.hypot(m.y_axis.y) as f32;
+                    if sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0 {
+                        if !(tx.is_finite() && ty.is_finite()) {
+                            segment.budget.record_error(
+                                crate::record::command_ir::RecordError::Geometry(
+                                    crate::error::GeometryError::Unrepresentable {
+                                        context: "circle affine packing",
+                                    },
+                                ),
+                            );
+                            return;
+                        }
+                        crate::record::instancing::CircleInstance::new(
+                            Point::new(origin.x, origin.y),
+                            radius,
+                            color,
+                            [sx, sy],
+                        )
+                    } else {
+                        let linear_cols = [
+                            (m.x_axis.x * r) as f32,
+                            (m.x_axis.y * r) as f32,
+                            (m.y_axis.x * r) as f32,
+                            (m.y_axis.y * r) as f32,
+                        ];
+                        if !(linear_cols.iter().all(|v| v.is_finite())
+                            && tx.is_finite()
+                            && ty.is_finite())
+                        {
+                            segment.budget.record_error(
+                                crate::record::command_ir::RecordError::Geometry(
+                                    crate::error::GeometryError::Unrepresentable {
+                                        context: "circle affine packing",
+                                    },
+                                ),
+                            );
+                            return;
+                        }
+                        crate::record::instancing::CircleInstance::with_affine_transform(
+                            linear_cols,
+                            color,
+                            [tx, ty],
+                        )
+                    }
                 } else {
                     // Affine instanced path: rotated/skewed SrcOver circle.
                     //
                     // Encode the circle as a unit sphere (radius=1, center=origin) with
-                    // the full affine M_world * r baked into the linear columns so the
-                    // vertex shader places the device-space circle correctly.
-                    // The fragment evaluates `length(unit_pos) - 1.0`; fwidth gives
-                    // ~1-device-px AA at any scale/rotation.
+                    // the full affine M_world * r baked into the linear columns in f64
+                    // before f32 conversion so extreme opposite scale/extent factors do
+                    // not prematurely overflow or underflow.
                     let linear_cols = [
-                        m.x_axis.x * radius,
-                        m.x_axis.y * radius,
-                        m.y_axis.x * radius,
-                        m.y_axis.y * radius,
+                        (m.x_axis.x * r) as f32,
+                        (m.x_axis.y * r) as f32,
+                        (m.y_axis.x * r) as f32,
+                        (m.y_axis.y * r) as f32,
                     ];
-                    // Translation: M_world * center_local + t_world.
-                    // center is already in local space (pre-transform coordinates).
-                    let tx = m.x_axis.x * (center.x as f32)
-                        + m.y_axis.x * (center.y as f32)
-                        + m.w_axis.x;
-                    let ty = m.x_axis.y * (center.x as f32)
-                        + m.y_axis.y * (center.y as f32)
-                        + m.w_axis.y;
+                    if !(linear_cols.iter().all(|v| v.is_finite())
+                        && tx.is_finite()
+                        && ty.is_finite())
+                    {
+                        segment.budget.record_error(
+                            crate::record::command_ir::RecordError::Geometry(
+                                crate::error::GeometryError::Unrepresentable {
+                                    context: "circle affine packing",
+                                },
+                            ),
+                        );
+                        return;
+                    }
                     crate::record::instancing::CircleInstance::with_affine_transform(
                         linear_cols,
                         color,
@@ -882,10 +948,24 @@ impl DrawBatcher {
         if segment.recording_result().is_err() {
             return;
         }
+        if !rect.is_finite() {
+            segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::NonFinite { context: "oval" },
+                ));
+            return;
+        }
+        if !(rect.max.x > rect.min.x && rect.max.y > rect.min.y) {
+            return;
+        }
 
-        let center = rect.center();
-        let rx = rect.width() / 2.0;
-        let ry = rect.height() / 2.0;
+        let center = Point::new(
+            rect.min.x * 0.5 + rect.max.x * 0.5,
+            rect.min.y * 0.5 + rect.max.y * 0.5,
+        );
+        let rx = rect.max.x * 0.5 - rect.min.x * 0.5;
+        let ry = rect.max.y * 0.5 - rect.min.y * 0.5;
 
         // No instanced ellipse carries a shader: a gradient paints the
         // tessellated fill or stroke, whatever the blend mode.
@@ -918,22 +998,40 @@ impl DrawBatcher {
 
         if paint.style == PaintStyle::Fill && paint.blend_mode == BlendMode::SrcOver {
             // Instanced affine SDF path: encode the ellipse as a unit circle under
-            // M_world * diag(rx, ry).  Works for both axis-aligned and rotated ovals.
-            let m = state.current_transform();
-
-            // Combined linear: M_w * diag(rx, ry).
-            // x-col of M_w scaled by rx; y-col of M_w scaled by ry.
+            // M_world * diag(rx, ry) in f64 before f32 packing so extreme opposite
+            // scale/extent factors do not prematurely underflow or overflow in f32.
+            let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+            let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
+                Ok(affine) => affine,
+                Err(error) => {
+                    segment
+                        .budget
+                        .record_error(crate::record::command_ir::RecordError::Geometry(error));
+                    return;
+                }
+            };
+            if affine.is_empty() {
+                return;
+            }
             let linear_cols = [
-                m.x_axis.x * (rx as f32),
-                m.x_axis.y * (rx as f32),
-                m.y_axis.x * (ry as f32),
-                m.y_axis.y * (ry as f32),
+                (m.x_axis.x * rx) as f32,
+                (m.x_axis.y * rx) as f32,
+                (m.y_axis.x * ry) as f32,
+                (m.y_axis.y * ry) as f32,
             ];
-            // Translation: M_w * center_local + t_w.
-            let cx = center.x;
-            let cy = center.y;
-            let tx = m.x_axis.x * (cx as f32) + m.y_axis.x * (cy as f32) + m.w_axis.x;
-            let ty = m.x_axis.y * (cx as f32) + m.y_axis.y * (cy as f32) + m.w_axis.y;
+            let origin = m * glam::dvec4(center.x, center.y, 0.0, 1.0);
+            let tx = origin.x as f32;
+            let ty = origin.y as f32;
+            if !(linear_cols.iter().all(|v| v.is_finite()) && tx.is_finite() && ty.is_finite()) {
+                segment
+                    .budget
+                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "oval affine packing",
+                        },
+                    ));
+                return;
+            }
 
             let clip_id = Self::intern_state_clip(segment, draw_order, state);
             let instance = crate::record::instancing::CircleInstance::with_affine_transform(
@@ -961,13 +1059,13 @@ impl DrawBatcher {
             // coverage-destructive modes → tessellated (aliased, correct).
             let mode = paint.blend_mode;
             let fill_paint = Paint::fill(color).with_blend_mode(mode);
-            let radii = Point::new(rect.width() / 2.0, rect.height() / 2.0);
+            let radii = Point::new(rx, ry);
             self.prime_tessellator_scale(state);
             if let Ok((vertices, indices)) =
                 self.tessellator
                     .tessellate_ellipse(center, radii, &fill_paint)
             {
-                let device_area = rect.width() * rect.height() * f64::from(state.area_scale());
+                let device_area = 4.0 * rx * ry * f64::from(state.area_scale());
                 let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
                 if ssaa_eligible {
                     Self::submit_transformed_and_divert_to_ssaa(
@@ -1143,10 +1241,31 @@ impl DrawBatcher {
         if segment.recording_result().is_err() {
             return;
         }
+        if !rect.is_finite() || !start_angle.is_finite() || !sweep_angle.is_finite() {
+            segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::NonFinite { context: "arc" },
+                ));
+            return;
+        }
+        if !(rect.max.x > rect.min.x && rect.max.y > rect.min.y) || sweep_angle == 0.0 {
+            return;
+        }
 
         // No instanced arc carries a shader: a gradient paints the
         // tessellated fill or stroke, whatever the blend mode.
         if Self::shades_with_gradient_pipeline(paint) {
+            if !rect.width().is_finite() || !rect.height().is_finite() {
+                segment
+                    .budget
+                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "arc extent",
+                        },
+                    ));
+                return;
+            }
             self.prime_tessellator_scale(state);
             let tessellated =
                 self.tessellator
@@ -1163,9 +1282,12 @@ impl DrawBatcher {
             return;
         }
 
-        let center = rect.center();
-        let rx = rect.width() / 2.0;
-        let ry = rect.height() / 2.0;
+        let center = Point::new(
+            rect.min.x * 0.5 + rect.max.x * 0.5,
+            rect.min.y * 0.5 + rect.max.y * 0.5,
+        );
+        let rx = rect.max.x * 0.5 - rect.min.x * 0.5;
+        let ry = rect.max.y * 0.5 - rect.min.y * 0.5;
 
         if paint.style == PaintStyle::Fill {
             // Fold compositor layer opacity into the color alpha (the instanced
@@ -1189,24 +1311,43 @@ impl DrawBatcher {
             // - Non-reflected (`det >= 0`) — the angular sector is carved in local
             //   space and mapped by M; the math handles reflection, but the
             //   reflected path is untested, so we conservatively tessellate it.
-            let m = state.current_transform();
+            let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
             let det = m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x;
             if paint.blend_mode == BlendMode::SrcOver && use_center && det >= 0.0 {
-                // Encode the arc as a unit circle under M_world * diag(rx, ry)
-                // (elliptical when rx != ry, mirroring `oval`). The center goes
-                // into transform_translate (never scaled by M). Angles parameterise
-                // the unit circle, so they map to elliptical-arc angles.
+                let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
+                    Ok(affine) => affine,
+                    Err(error) => {
+                        segment
+                            .budget
+                            .record_error(crate::record::command_ir::RecordError::Geometry(error));
+                        return;
+                    }
+                };
+                if affine.is_empty() {
+                    return;
+                }
+                // Encode the arc as a unit circle under M_world * diag(rx, ry) in f64
+                // before f32 packing.
                 let linear_cols = [
-                    m.x_axis.x * (rx as f32),
-                    m.x_axis.y * (rx as f32),
-                    m.y_axis.x * (ry as f32),
-                    m.y_axis.y * (ry as f32),
+                    (m.x_axis.x * rx) as f32,
+                    (m.x_axis.y * rx) as f32,
+                    (m.y_axis.x * ry) as f32,
+                    (m.y_axis.y * ry) as f32,
                 ];
-                // Translation: M_world * center_local + t_world.
-                let cx = center.x;
-                let cy = center.y;
-                let tx = m.x_axis.x * (cx as f32) + m.y_axis.x * (cy as f32) + m.w_axis.x;
-                let ty = m.x_axis.y * (cx as f32) + m.y_axis.y * (cy as f32) + m.w_axis.y;
+                let origin = m * glam::dvec4(center.x, center.y, 0.0, 1.0);
+                let tx = origin.x as f32;
+                let ty = origin.y as f32;
+                if !(linear_cols.iter().all(|v| v.is_finite()) && tx.is_finite() && ty.is_finite())
+                {
+                    segment
+                        .budget
+                        .record_error(crate::record::command_ir::RecordError::Geometry(
+                            crate::error::GeometryError::Unrepresentable {
+                                context: "arc affine packing",
+                            },
+                        ));
+                    return;
+                }
                 let instance = crate::record::instancing::ArcInstance::with_affine_transform(
                     linear_cols,
                     start_angle,
@@ -1237,6 +1378,16 @@ impl DrawBatcher {
                 // Tile-safe and advanced modes → SSAA (AA'd edges).
                 // Coverage-destructive modes + use_center=false + reflections remain
                 // tessellated (aliased).
+                if !rect.width().is_finite() || !rect.height().is_finite() {
+                    segment
+                        .budget
+                        .record_error(crate::record::command_ir::RecordError::Geometry(
+                            crate::error::GeometryError::Unrepresentable {
+                                context: "arc extent",
+                            },
+                        ));
+                    return;
+                }
                 let mode = paint.blend_mode;
                 let fill_paint = Paint {
                     color,
@@ -1253,8 +1404,7 @@ impl DrawBatcher {
                     &fill_paint,
                 ) {
                     Ok((vertices, indices)) => {
-                        let device_area =
-                            rect.width() * rect.height() * f64::from(state.area_scale());
+                        let device_area = 4.0 * rx * ry * f64::from(state.area_scale());
                         let ssaa_eligible = mode != BlendMode::SrcOver
                             && variants::is_ssaa_eligible(mode, device_area as f32);
                         if ssaa_eligible {
@@ -1285,6 +1435,16 @@ impl DrawBatcher {
                 }
             }
         } else {
+            if !rect.width().is_finite() || !rect.height().is_finite() {
+                segment
+                    .budget
+                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "arc extent",
+                        },
+                    ));
+                return;
+            }
             self.prime_tessellator_scale(state);
             match self
                 .tessellator

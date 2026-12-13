@@ -268,6 +268,10 @@ fn path_geometry_contract() {
                 "a_shape_reads_alike_before_and_after_its_curves_are_built",
                 path_geometry::a_shape_reads_alike_before_and_after_its_curves_are_built,
             ),
+            (
+                "boolean_union_of_dense_comb_completes_within_subquadratic_budget",
+                path_geometry::boolean_union_of_dense_comb_completes_within_subquadratic_budget,
+            ),
         ],
     );
 }

@@ -4535,3 +4535,88 @@ fn segments_under_one_clip(
     let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     Ok((work, pixels))
 }
+
+#[test]
+fn degenerate_shapes_draw_no_pixels_and_non_finite_shapes_refuse() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::{paint::Paint, styling::Color};
+
+    let (device, queue) = test_device_and_queue();
+    let fill = Paint::fill(Color::RED);
+    let pixels = render_to_rgba(&device, &queue, 64, wgpu::Color::BLACK, |painter| {
+        painter.draw_circle(Point::new(32.0, 32.0), 0.0, &fill);
+        painter.draw_circle(Point::new(16.0, 16.0), -4.0, &fill);
+        painter.draw_oval(Rect::from_xywh(20.0, 20.0, 0.0, 24.0), &fill);
+        painter.draw_oval(Rect::from_xywh(20.0, 20.0, 24.0, -2.0), &fill);
+        painter.draw_arc(Rect::from_xywh(8.0, 8.0, 48.0, 48.0), 0.0, 0.0, true, &fill);
+        painter.draw_arc(Rect::from_xywh(8.0, 8.0, 0.0, 48.0), 0.0, 1.5, true, &fill);
+    });
+    for y in 0..64 {
+        for x in 0..64 {
+            assert_eq!(
+                pixel_at(&pixels, 64, x, y),
+                [0, 0, 0, 255],
+                "degenerate shape painted ghost pixel at ({x}, {y})"
+            );
+        }
+    }
+
+    let (_target, view) = crate::tests::support::create_target(
+        &device,
+        "non-finite shape refusal",
+        64,
+        64,
+        READBACK_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        READBACK_FORMAT,
+        (64, 64),
+    );
+    for draw_bad in [
+        (|p: &mut FramePainter, paint: &Paint| {
+            p.draw_circle(Point::new(f64::NAN, 16.0), 8.0, paint);
+        }) as fn(&mut FramePainter, &Paint),
+        |p, paint| {
+            p.draw_oval(Rect::from_xywh(f64::INFINITY, 0.0, 16.0, 16.0), paint);
+        },
+        |p, paint| {
+            p.draw_arc(
+                Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+                0.0,
+                f32::NAN,
+                true,
+                paint,
+            );
+        },
+        |p, paint| {
+            p.save_layer(None, paint);
+            p.draw_circle(Point::new(f64::NAN, 16.0), 8.0, paint);
+            p.restore_layer();
+        },
+        |p, paint| {
+            let translucent = Paint::fill(Color::RED.with_opacity(0.5));
+            p.save_layer(None, &translucent);
+            p.draw_circle(Point::new(f64::NAN, 16.0), 8.0, paint);
+            p.restore_layer();
+        },
+    ] {
+        painter.begin_frame().expect("frame begins");
+        draw_bad(&mut painter, &fill);
+        let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let err = painter.render_to_view(&view, &mut enc);
+        assert!(
+            matches!(
+                err,
+                Err(crate::error::Error::InvalidGeometry(
+                    crate::error::GeometryError::NonFinite { .. }
+                ))
+            ),
+            "expected NonFinite refusal, got {err:?}"
+        );
+        drop(enc);
+        painter.finish_frame();
+    }
+}
