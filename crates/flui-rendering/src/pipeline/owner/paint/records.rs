@@ -322,7 +322,8 @@ impl PipelineOwner {
             }
         }
         // Queued, not run: listeners run in the post-frame lane.
-        self.leader_watches.check(version)
+        self.leader_watches
+            .check(version, self.device_pixel_ratio())
     }
 
     /// Gives up a patch that was never applied: its contents go to `writer`,
