@@ -852,14 +852,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only `perf.yml`'s `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
 - The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf.yml` run on the branch.
 
-### A tree sliver publishes a list of unknown size, not a tree
-
-> **Environments:** all · **Who it hurts:** Screen reader users in a `TreeSliver`: each row is a tree item with its level, its position among its siblings and, for a node with children, its expanded state, but the node holding the rows is a list of unknown size, and no row says how many siblings it has · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `SemanticsCollectionKind` (`crates/flui-semantics/src/collection.rs`) has `List` and `Grid` and no tree kind, and a tree item's set is its siblings rather than the list's rows, so `TreeSliver` (`crates/flui-widgets/src/scroll/tree_sliver/mod.rs`) declares the list with `SetSize::Unknown`, makes no row a member of it, and publishes no set size on a row.
-- The development agent's outline carries a node's level only on a heading (`crates/flui-semantics/src/agent.rs`), so `a_tree_row_publishes_its_level_and_expanded_state` reads a row's level from its semantics configuration, not through `Tester`.
-- The entry closes when the semantics model has a tree collection whose members are the rows, a row publishes the size of its set, and the outline carries a tree item's level, with the widget test reading all three through `Tester`.
-
 ### A viewport keeps no row in place when a sliver above a list changes its extent
 
 > **Environments:** all · **Who it hurts:** Apps with a sliver above a list or a tree (a header, an adapter) whose extent changes while the sliver below shows a row far down: the viewport keeps its scroll offset, so that sliver shows what its new offset holds and the row the user was reading moves by the change · **Parity:** [Quality bar](platform-parity.md#quality-bar)

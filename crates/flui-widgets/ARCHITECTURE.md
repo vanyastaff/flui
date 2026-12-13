@@ -3126,9 +3126,9 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
 - **A row follows its node.** Each row is keyed by its node (`ValueKey`), and
   the sliver finds a key's row through the revision's node index, so a row's
   element and state move with it when rows are inserted or removed above it.
-  A row is a tree item whose level is its depth plus one, whose position is its
-  place among its siblings and which, with children, publishes whether it is
-  expanded ([gaps](../../docs/gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)).
+  A row is a tree item inside the sliver's `Tree` collection whose level is its
+  depth plus one, whose position and set size describe its place among its
+  siblings and which, with children, publishes whether it is expanded.
   A row of a block that is revealing or hiding is wrapped in an `ExcludeFocus`
   that excludes until the block settles: already-mounted residents stay out of
   focus while a reveal hides them, and absent rows hidden whole by the reveal

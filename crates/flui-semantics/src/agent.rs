@@ -781,8 +781,12 @@ pub(crate) fn wire_node(node: &NodeRef<'_>, id: ElementId, root_claims_focus: bo
         node.is_selected()
     };
     // AccessKit's level is zero-based; the wire's, like `aria-level`, starts at 1.
-    if ak_role == accesskit::Role::Heading {
+    if matches!(
+        ak_role,
+        accesskit::Role::Heading | accesskit::Role::TreeItem
+    ) {
         out.level = node
+            .data()
             .level()
             .and_then(|level| level.checked_add(1))
             .and_then(|level| u8::try_from(level).ok());

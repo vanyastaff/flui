@@ -42,28 +42,47 @@ pub(super) fn reconcile_collections(root: &mut BuiltSemanticsNode<'_>) {
         tables: &mut Vec<TableShape>,
     ) {
         ensure_stack(|| {
-            // A position is held to its own set's size only: one numbered for
-            // another set is that set's, and the total is withheld below.
-            let member_of_nearest = node.config.position_in_set().is_some()
+            // A position is held to its own set's size only: a node that
+            // carries its own set size (such as a tree item carrying its
+            // sibling count) is held to that size and does not read an
+            // ancestor's total; otherwise a position numbered for another set
+            // withholds the ancestor's total below.
+            let own_set_size = node.config.size_of_set();
+            let member_of_nearest = own_set_size.is_none()
+                && node.config.position_in_set().is_some()
                 && member_matches(node.config.index_origin(), sets.last());
-            hold_places_to_scopes(
-                &mut node.config,
-                sets.last().copied().filter(|_| member_of_nearest),
-                tables.last().copied(),
-            );
-            let own = node.config.size_of_set().map(|size| SetScope {
-                host: match node.source {
-                    SemanticsSource::Render(id) => Some(id),
-                    SemanticsSource::Region(_) => None,
-                },
-                size,
-                origin: node
-                    .config
-                    .collection_origin()
-                    .unwrap_or(SemanticsCollectionOrigin::Authored),
-                omit_total: false,
-            });
-            let unmatched_member = node.config.position_in_set().is_some() && !member_of_nearest;
+            let effective_set = if let Some(size) = own_set_size {
+                Some(SetScope {
+                    host: None,
+                    size,
+                    origin: SemanticsCollectionOrigin::Authored,
+                    omit_total: false,
+                })
+            } else {
+                sets.last().copied().filter(|_| member_of_nearest)
+            };
+            hold_places_to_scopes(&mut node.config, effective_set, tables.last().copied());
+            let own = node
+                .config
+                .position_in_set()
+                .is_none()
+                .then_some(own_set_size)
+                .flatten()
+                .map(|size| SetScope {
+                    host: match node.source {
+                        SemanticsSource::Render(id) => Some(id),
+                        SemanticsSource::Region(_) => None,
+                    },
+                    size,
+                    origin: node
+                        .config
+                        .collection_origin()
+                        .unwrap_or(SemanticsCollectionOrigin::Authored),
+                    omit_total: false,
+                });
+            let unmatched_member = own_set_size.is_none()
+                && node.config.position_in_set().is_some()
+                && !member_of_nearest;
             // Only a member that would read an unrelated total withholds it:
             // an unknown set with no positioned member below leaves the totals
             // above it alone, and one with members reaches here through them.

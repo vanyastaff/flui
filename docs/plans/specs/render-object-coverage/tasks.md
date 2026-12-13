@@ -3233,10 +3233,7 @@ the entries on a lazy sliver's corrections restated for the settlement's rule, a
 about a correction carried over a stopped pass removed, since the viewport applies it in that
 pass; the refusal of an authored extent names no index in its error, for
 the tree as for the varied-extent list
-([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)); the list
-publishes an unknown size, not a tree, no row publishes its set size, and the development
-agent's outline carries a level only on a heading
-([gaps](../../../gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)).
+([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
 
 Decisions the spec left open: the correction an edit, a reveal's progress or a walk's answers
 owe is one owner's, the `AnswerSettlement` the list already had. A layout takes the row its own

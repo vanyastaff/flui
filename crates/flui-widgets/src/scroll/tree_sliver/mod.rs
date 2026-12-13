@@ -48,7 +48,7 @@ use flui_interaction::focus::KeyEventResult;
 use flui_objects::{MAX_TREE_REVEALS, TreeIndentation, TreeReveal, TreeRowDelegate};
 use flui_platform::input::keyboard::{Key, KeyState, NamedKey};
 use flui_semantics::{SemanticsRole, SetSize};
-use flui_view::element::{SemanticSetMapping, SliverTree, SliverTreeConfig};
+use flui_view::element::{SliverTree, SliverTreeConfig};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, RebuildHandle, RebuildReason, ViewExt, ViewState};
@@ -464,9 +464,10 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
     /// The walk owns no node outside what the model holds for it: a source or a node that
     /// panics leaves every node walked so far to be released after the model's borrow.
     fn rows_of(&self, nodes: Vec<N>, depth: usize, room: usize, under: Option<&N>) -> Walk<N> {
-        let mut levels = self
-            .retired
-            .hold(vec![(depth, nodes.into_iter().enumerate())]);
+        let root_count = nodes.len();
+        let mut levels =
+            self.retired
+                .hold(vec![(depth, root_count, nodes.into_iter().enumerate())]);
         let mut rows = self.retired.hold(Vec::<Row<N>>::new());
         let mut starting = Vec::new();
         // The rows of the expanded nodes whose children this walk showed, by their nodes' hash.
@@ -474,8 +475,9 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
         let mut shown_here: FxHashMap<u64, SmallVec<[usize; 1]>> = FxHashMap::default();
         // Built when the walk first meets an expanded node, and only for a walk under a node.
         let mut shown = None;
-        while let Some((depth, level)) = levels.last_mut() {
+        while let Some((depth, sibling_count, level)) = levels.last_mut() {
             let depth = *depth;
+            let sibling_count = *sibling_count;
             let Some((position, node)) = level.next() else {
                 levels.pop();
                 continue;
@@ -493,6 +495,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
                 node,
                 depth,
                 position,
+                sibling_count,
                 has_children: false,
             });
             let node = &rows[at].node;
@@ -532,7 +535,8 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Model<N> {
             };
             rows[at].has_children = has_children;
             if !children.is_empty() {
-                levels.push((depth + 1, children.into_iter().enumerate()));
+                let child_count = children.len();
+                levels.push((depth + 1, child_count, children.into_iter().enumerate()));
             }
         }
         Walk { rows, starting }
@@ -1057,7 +1061,8 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
                 .container(true)
                 .role(SemanticsRole::TreeItem)
                 .level(level)
-                .position_in_set(row.position);
+                .position_in_set(row.position)
+                .size_of_set(SetSize::Known(row.sibling_count));
             if row.has_children {
                 semantics = semantics.expanded(tree_row.is_expanded);
             }
@@ -1108,15 +1113,13 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
                 .downcast_ref::<ValueKey<S::Node>>()
                 .and_then(|key| keys.index_of(key.value()))
         };
-        // A row publishes its own place among its siblings; the list numbers none of them.
-        let mapping =
-            SemanticSetMapping::interleaved(Rc::new(|_| None), 0).composed_at(0, SetSize::Unknown);
+        // The sliver declares a `Tree` collection whose members are the visible
+        // rows, while each row carries its own sibling position and set size.
         let sliver = SliverTree::new(
             SliverTreeConfig::new(revision, view.indentation, reveals),
             builder,
         )
         .find_index_by_key(find)
-        .semantics(mapping)
         .boxed();
         if focusable {
             let config = ListFocusConfig {
