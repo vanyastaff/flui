@@ -273,3 +273,108 @@ fn a_resize_offers_the_view_each_size_on_the_way() {
     );
     t.finish();
 }
+
+/// `TestPlatform` surfaces display scale, insets, keyboard motion, occlusion,
+/// execution state, system notices, cursor/clipboard/primary-selection access,
+/// and window close on the scenario tester.
+#[test]
+fn test_platform_delivers_scale_insets_keyboard_occlusion_notices_and_close() {
+    use std::time::Duration;
+
+    use flui_platform::{
+        Cursor, CursorIcon, InsetCurve, KeyboardPlacement, MemoryPressureLevel, SystemNotice,
+        WindowExecutionState, WindowInsets,
+    };
+    use flui_view::CloseReason;
+
+    #[derive(Clone, StatelessView)]
+    struct LatestMedia {
+        seen: Rc<RefCell<Option<MediaQueryData>>>,
+    }
+    impl StatelessView for LatestMedia {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            *self.seen.borrow_mut() = Some(MediaQuery::of(ctx));
+            SizedBox::new(40.0, 40.0)
+        }
+    }
+
+    let seen = Rc::new(RefCell::new(None));
+    let mut t = Tester::mount(LatestMedia {
+        seen: Rc::clone(&seen),
+    });
+
+    // Scale factor reaches MediaQuery on the next frame.
+    let scale2 = DevicePixelRatio::try_new(2.0).expect("2.0 is valid");
+    t.platform().set_scale_factor(scale2);
+    t.pump();
+    assert_eq!(
+        seen.borrow().as_ref().expect("built").device_pixel_ratio,
+        2.0
+    );
+
+    // Insets and moving keyboard reach MediaQuery.
+    let insets = WindowInsets::ZERO
+        .try_with_safe_area(EdgeInsets::new(24.0, 0.0, 16.0, 0.0))
+        .expect("valid safe area");
+    t.platform().set_window_insets(insets);
+    let _keyboard = t.platform().move_keyboard(
+        KeyboardPlacement::Docked {
+            inset: EdgeInsets::new(0.0, 0.0, 300.0, 0.0),
+        },
+        Duration::from_millis(200),
+        InsetCurve::Linear,
+    );
+    t.pump_for(Duration::from_millis(250));
+    let mq = seen.borrow().as_ref().expect("built").clone();
+    assert_eq!(mq.view_padding.top, 24.0);
+    assert!(
+        mq.view_insets.bottom > 200.0,
+        "keyboard inset reached MediaQuery: {}",
+        mq.view_insets.bottom
+    );
+
+    // Occlusion, execution state, and system notices deliver cleanly.
+    t.platform()
+        .set_window_occluded(true)
+        .set_window_occluded(false)
+        .set_window_execution(WindowExecutionState::Suspended)
+        .set_window_execution(WindowExecutionState::Running)
+        .notify(SystemNotice::MemoryPressure(MemoryPressureLevel::Moderate))
+        .notify(SystemNotice::Sleep)
+        .notify(SystemNotice::Wake);
+
+    // Cursor, clipboard, and primary selection are directly accessible.
+    assert_eq!(t.platform().cursor(), Cursor::Icon(CursorIcon::Default));
+    let _clipboard = t.platform().clipboard();
+    let _primary = t.platform().primary_selection();
+
+    assert!(!t.platform().is_closed());
+    assert!(t.platform().request_close(CloseReason::User));
+    assert!(t.platform().is_closed());
+    t.finish();
+}
+
+/// Cross-target IME composition verbs (`compose`, `commit_composition`,
+/// `cancel_composition`) drive a focused text field through `scenario::Tester`.
+#[test]
+fn scenario_tester_composes_commits_and_cancels_ime_text() {
+    use flui_widgets::{RawTextField, TextEditingController};
+
+    let controller = TextEditingController::new();
+    let mut t = Tester::mount(
+        Semantics::new()
+            .label("Input")
+            .identifier("ime-input")
+            .child(RawTextField::new(controller.clone())),
+    );
+    t.tap(&find::id("ime-input"));
+    t.compose("nihon", Some(5));
+    assert_eq!(controller.text(), "nihon");
+    t.commit_composition("日本");
+    assert_eq!(controller.text(), "日本");
+    t.compose("temp", Some(4));
+    assert_eq!(controller.text(), "日本temp");
+    t.cancel_composition();
+    assert_eq!(controller.text(), "日本");
+    t.finish();
+}

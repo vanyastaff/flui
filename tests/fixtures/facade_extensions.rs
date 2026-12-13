@@ -5,8 +5,8 @@ use flui::geometry::{Offset, Point, Rect, Size};
 use flui::painting::{Canvas, CustomPaintContext, CustomPainter, DrawOp, paint::Paint};
 use flui::prelude::*;
 use flui::rendering::{
-    BoxConstraints, BoxDryLayoutContext, BoxLayoutContext, BoxParentData, BoxProtocol, Leaf, PaintContext,
-    RenderBox, RenderUpdateImpact, Single,
+    BoxConstraints, BoxDryLayoutContext, BoxLayoutContext, BoxParentData, BoxProtocol, Leaf,
+    PaintContext, RenderBox, RenderUpdateImpact, Single,
 };
 use flui::testing::scenario::gesture::{Gesture, Pointer};
 use flui::testing::scenario::{Tester, find};
@@ -45,13 +45,15 @@ impl CustomPainter for RectanglePainter {
             config,
         )]
     }
-
 }
 
 #[test]
 fn custom_painter_records_a_rectangle() {
     let mut canvas = Canvas::new();
-    RectanglePainter.paint(&mut CustomPaintContext::without_text(&mut canvas, Size::new(24.0, 16.0)));
+    RectanglePainter.paint(&mut CustomPaintContext::without_text(
+        &mut canvas,
+        Size::new(24.0, 16.0),
+    ));
     let recording = canvas.finish();
     assert_eq!(recording.iter().len(), 1);
     let Some(DrawOp::Rect { rect, paint }) = recording.get(0).map(|command| command.op) else {
@@ -63,10 +65,13 @@ fn custom_painter_records_a_rectangle() {
     );
     assert_eq!(paint.color, Color::rgb(10, 20, 30));
 
-    let mut t = Tester::mount(Center::new().child(
-        flui::widgets::CustomPaint::new().painter(RectanglePainter)
-            .size(Size::new(24.0, 16.0)),
-    ));
+    let mut t = Tester::mount(
+        Center::new().child(
+            flui::widgets::CustomPaint::new()
+                .painter(RectanglePainter)
+                .size(Size::new(24.0, 16.0)),
+        ),
+    );
     let bounds = t.rect(&find::text("painted rectangle"));
     assert_eq!((bounds.width, bounds.height), (24.0, 16.0));
 }
@@ -96,7 +101,9 @@ impl CustomPainter for MotionPainter {
         );
     }
 
-    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool { false }
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        false
+    }
     fn repaint(&self) -> Option<Rc<dyn flui::foundation::Listenable>> {
         Some(Rc::new(self.0.clone()))
     }
@@ -122,10 +129,20 @@ impl StatefulView for MotionCard {
         use flui::animation::{AnimatedValue, Linear, MotionSpec, SharedCurve};
         let vsync = flui::view::environment::VsyncScope::maybe_of(ctx);
         let owner = AnimatedValue::try_new(
-            CardMotion(Appearance { position: Offset::ZERO, color: Color::rgb(255, 0, 0) }, 0.0),
-            MotionSpec::Curve { duration: Duration::from_secs(1), curve: SharedCurve::new(Linear) },
+            CardMotion(
+                Appearance {
+                    position: Offset::ZERO,
+                    color: Color::rgb(255, 0, 0),
+                },
+                0.0,
+            ),
+            MotionSpec::Curve {
+                duration: Duration::from_secs(1),
+                curve: SharedCurve::new(Linear),
+            },
             vsync.as_ref(),
-        ).expect("finite custom motion");
+        )
+        .expect("finite custom motion");
         let animation = owner.animation();
         *self.owner.borrow_mut() = Some(owner);
         MotionCardState { animation }
@@ -144,53 +161,98 @@ impl ViewState<MotionCard> for MotionCardState {
 #[test]
 fn nested_custom_motion_repaints_and_retargets_through_the_facade() {
     fn sample(t: &mut Tester) -> (Rect, Color) {
-        let drawn = t.frame().draw_commands(&find::id("card")).expect("the card paints");
-        let rectangles: Vec<_> = drawn.into_iter().filter_map(|command| {
-            match command.op {
+        let drawn = t
+            .frame()
+            .draw_commands(&find::id("card"))
+            .expect("the card paints");
+        let rectangles: Vec<_> = drawn
+            .into_iter()
+            .filter_map(|command| match command.op {
                 DrawOp::Rect { rect, paint } => Some((rect, paint.color)),
                 _ => None,
-            }
-        }).collect();
-        assert_eq!(rectangles.len(), 1, "one actual rectangle in the submitted scene");
+            })
+            .collect();
+        assert_eq!(
+            rectangles.len(),
+            1,
+            "one actual rectangle in the submitted scene"
+        );
         rectangles[0]
     }
 
-    let card = MotionCard { owner: Rc::default(), builds: Rc::default() };
-    let mut t = Tester::mount(Center::new().child(
-        flui::widgets::Semantics::new().container(true).role(SemanticsRole::Group).identifier("card").child(card.clone()),
-    ));
-    assert_eq!(sample(&mut t), (
-        Rect::from_origin_size(Point::ZERO, Size::new(10.0, 10.0)),
-        Color::rgb(255, 0, 0),
-    ));
+    let card = MotionCard {
+        owner: Rc::default(),
+        builds: Rc::default(),
+    };
+    let mut t = Tester::mount(
+        Center::new().child(
+            flui::widgets::Semantics::new()
+                .container(true)
+                .role(SemanticsRole::Group)
+                .identifier("card")
+                .child(card.clone()),
+        ),
+    );
+    assert_eq!(
+        sample(&mut t),
+        (
+            Rect::from_origin_size(Point::ZERO, Size::new(10.0, 10.0)),
+            Color::rgb(255, 0, 0),
+        )
+    );
     let builds = card.builds.get();
-    let first = card.owner.borrow_mut().as_mut().expect("mounted").animate_to(CardMotion(
-        Appearance { position: Offset::new(20.0, 40.0), color: Color::rgba(0, 0, 255, 0) },
-        1.0,
-    )).expect("first custom motion");
+    let first = card
+        .owner
+        .borrow_mut()
+        .as_mut()
+        .expect("mounted")
+        .animate_to(CardMotion(
+            Appearance {
+                position: Offset::new(20.0, 40.0),
+                color: Color::rgba(0, 0, 255, 0),
+            },
+            1.0,
+        ))
+        .expect("first custom motion");
     // The run starts at the frame after it was asked for: a read runs no
     // frame, so a pump anchors it before the measured half second.
     t.pump();
     t.pump_for(Duration::from_millis(500));
-    assert_eq!(card.builds.get(), builds, "custom motion only invalidates paint");
+    assert_eq!(
+        card.builds.get(),
+        builds,
+        "custom motion only invalidates paint"
+    );
     let seam = sample(&mut t);
-    assert_eq!(seam.0, Rect::from_origin_size(Point::new(10.0, 20.0), Size::new(15.0, 10.0)));
+    assert_eq!(
+        seam.0,
+        Rect::from_origin_size(Point::new(10.0, 20.0), Size::new(15.0, 10.0))
+    );
     let [red, _, blue, alpha] = seam.1.to_rgba_f32_array();
     assert!(red >= 0.999 && blue <= 0.001 && (alpha - 0.5).abs() <= 1e-6);
     let (velocity, second) = {
         let mut owner = card.owner.borrow_mut();
         let owner = owner.as_mut().expect("mounted");
         let velocity = owner.velocity();
-        let second = owner.animate_to(CardMotion(
-            Appearance { position: Offset::new(-20.0, -40.0), color: Color::rgb(0, 255, 0) },
-            2.0,
-        )).expect("interrupted custom motion");
+        let second = owner
+            .animate_to(CardMotion(
+                Appearance {
+                    position: Offset::new(-20.0, -40.0),
+                    color: Color::rgb(0, 255, 0),
+                },
+                2.0,
+            ))
+            .expect("interrupted custom motion");
         (velocity, second)
     };
     assert!(first.is_canceled() && second.is_pending());
     assert_eq!(sample(&mut t), seam, "the submitted frame keeps its seam");
     t.pump_for(Duration::from_micros(1));
-    assert_eq!(card.builds.get(), builds, "custom motion only invalidates paint");
+    assert_eq!(
+        card.builds.get(),
+        builds,
+        "custom motion only invalidates paint"
+    );
     let after = sample(&mut t);
     for (delta, incoming) in [
         (after.0.min.x - seam.0.min.x, velocity[0]),
@@ -199,12 +261,19 @@ fn nested_custom_motion_repaints_and_retargets_through_the_facade() {
         assert!((delta / 1e-6 - incoming).abs() < 0.001);
     }
     t.pump_for(Duration::from_secs(2));
-    assert_eq!(card.builds.get(), builds, "custom motion only invalidates paint");
+    assert_eq!(
+        card.builds.get(),
+        builds,
+        "custom motion only invalidates paint"
+    );
     assert!(second.is_complete());
-    assert_eq!(sample(&mut t), (
-        Rect::from_origin_size(Point::new(-20.0, -40.0), Size::new(30.0, 10.0)),
-        Color::rgb(0, 255, 0),
-    ));
+    assert_eq!(
+        sample(&mut t),
+        (
+            Rect::from_origin_size(Point::new(-20.0, -40.0), Size::new(30.0, 10.0)),
+            Color::rgb(0, 255, 0),
+        )
+    );
 }
 
 #[derive(Debug, flui::foundation::inspect::Inspect)]
@@ -217,7 +286,10 @@ impl RenderBox for SolidLeaf {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
-    fn perform_layout(&mut self, ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>) -> flui::rendering::RenderResult<Size> {
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> flui::rendering::RenderResult<Size> {
         Ok(ctx.constrain(Size::new(24.0, 16.0)))
     }
 
@@ -264,13 +336,17 @@ flui::view::impl_render_view!(LeafView);
 #[test]
 fn custom_render_view_mounts_lays_out_and_paints() {
     let paints = Rc::new(Cell::new(0));
-    let mut t = Tester::mount(Center::new().child(
-        flui::widgets::Semantics::new()
-            .container(true)
-            .role(SemanticsRole::Group)
-            .identifier("leaf")
-            .child(LeafView { paints: paints.clone() }),
-    ));
+    let mut t = Tester::mount(
+        Center::new().child(
+            flui::widgets::Semantics::new()
+                .container(true)
+                .role(SemanticsRole::Group)
+                .identifier("leaf")
+                .child(LeafView {
+                    paints: paints.clone(),
+                }),
+        ),
+    );
     let bounds = t.rect(&find::id("leaf"));
     assert_eq!((bounds.width, bounds.height), (24.0, 16.0));
     assert_eq!(paints.get(), 1);
@@ -310,7 +386,6 @@ fn proxy_macros_forward_live_and_dry_layout() {
     assert_eq!(run.dry_layout(root, BoxConstraints::tight(forced)), forced);
 }
 
-
 /// A caption shaped in layout through the context's text loan and painted
 /// from the committed geometry, all through the facade.
 #[derive(Debug, flui::foundation::inspect::Inspect)]
@@ -323,7 +398,9 @@ impl CaptionLeaf {
     fn new(caption: &str) -> Self {
         Self {
             painter: flui::painting::TextPainter::new()
-                .with_text(flui::painting::typography::TextSpan::new(caption.to_owned()))
+                .with_text(flui::painting::typography::TextSpan::new(
+                    caption.to_owned(),
+                ))
                 .with_text_direction(flui::foundation::TextDirection::Ltr),
         }
     }
@@ -333,7 +410,10 @@ impl RenderBox for CaptionLeaf {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
-    fn perform_layout(&mut self, ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>) -> flui::rendering::RenderResult<Size> {
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> flui::rendering::RenderResult<Size> {
         let constraints = *ctx.constraints();
         let mut text = ctx.text()?;
         text.measurement()
@@ -366,7 +446,10 @@ fn custom_render_object_shapes_and_paints_text_through_the_facade() {
         .run_frame();
     let root = run.root();
     let size = run.box_geometry(root);
-    assert!(size.width > 0.0 && size.height > 0.0, "the caption has no extent: {size:?}");
+    assert!(
+        size.width > 0.0 && size.height > 0.0,
+        "the caption has no extent: {size:?}"
+    );
     assert_eq!(
         run.dry_layout(root, BoxConstraints::loose(Size::new(200.0, 100.0))),
         size,
@@ -415,24 +498,30 @@ fn custom_painter_draws_text_through_the_facade() {
 fn gesture_recognizer_uses_headless_virtual_time() {
     let fired = Rc::new(Cell::new(0));
     let callback = fired.clone();
-    let mut t = Tester::mount(Center::new().child(
-        flui::widgets::Semantics::new()
-            .container(true)
-            .role(SemanticsRole::Group)
-            .identifier("press")
-            .child(
-                GestureDetector::new()
-                    .on_long_press(move |_ctx| {
-                        callback.set(callback.get() + 1);
-                    })
-                    .behavior(HitTestBehavior::Opaque)
-                    .child(SizedBox::new(40.0, 30.0)),
-            ),
-    ));
+    let mut t = Tester::mount(
+        Center::new().child(
+            flui::widgets::Semantics::new()
+                .container(true)
+                .role(SemanticsRole::Group)
+                .identifier("press")
+                .child(
+                    GestureDetector::new()
+                        .on_long_press(move |_ctx| {
+                            callback.set(callback.get() + 1);
+                        })
+                        .behavior(HitTestBehavior::Opaque)
+                        .child(SizedBox::new(40.0, 30.0)),
+                ),
+        ),
+    );
     // The long-press deadline runs on the test's clock: a press released
     // before 500 ms of it is no long press, one held past it is.
     let at = t.rect(&find::id("press")).center();
-    let press = |hold| Gesture::new().pointer(Pointer::touch(at).down().hold(hold).up()).build();
+    let press = |hold| {
+        Gesture::new()
+            .pointer(Pointer::touch(at).down().hold(hold).up())
+            .build()
+    };
     t.perform(&press(Duration::from_millis(300)));
     assert_eq!(fired.get(), 0);
     t.perform(&press(Duration::from_millis(550)));
@@ -458,14 +547,17 @@ fn pointer_input_schedules_a_widget_rebuild() {
                 notification.notify_listeners();
             })
             .behavior(HitTestBehavior::Opaque)
-            .child(SizedBox::new(
-                40.0 + read.get() as f64,
-                30.0,
-            ))
+            .child(SizedBox::new(40.0 + read.get() as f64, 30.0))
     });
-    let mut t = Tester::mount(Center::new().child(
-        flui::widgets::Semantics::new().container(true).role(SemanticsRole::Group).identifier("target").child(view),
-    ));
+    let mut t = Tester::mount(
+        Center::new().child(
+            flui::widgets::Semantics::new()
+                .container(true)
+                .role(SemanticsRole::Group)
+                .identifier("target")
+                .child(view),
+        ),
+    );
     let initial_builds = builds.get();
     assert_eq!(t.rect(&find::id("target")).width, 40.0);
     t.tap(&find::id("target"));
@@ -478,18 +570,24 @@ fn pointer_input_schedules_a_widget_rebuild() {
 fn typed_drag_down_callback_is_available_from_the_widget_surface() {
     let downs = Rc::new(Cell::new(0));
     let observed = downs.clone();
-    let mut t = Tester::mount(Center::new().child(
-        flui::widgets::Semantics::new().container(true).role(SemanticsRole::Group).identifier("drag").child(
-            GestureDetector::new()
-                .drag(flui::widgets::DragSlot::horizontal().on_down(
-                    move |_ctx, _details: flui::interaction::DragDownDetails| {
-                        observed.set(observed.get() + 1);
-                    },
-                ))
-                .behavior(HitTestBehavior::Opaque)
-                .child(SizedBox::new(40.0, 30.0)),
+    let mut t = Tester::mount(
+        Center::new().child(
+            flui::widgets::Semantics::new()
+                .container(true)
+                .role(SemanticsRole::Group)
+                .identifier("drag")
+                .child(
+                    GestureDetector::new()
+                        .drag(flui::widgets::DragSlot::horizontal().on_down(
+                            move |_ctx, _details: flui::interaction::DragDownDetails| {
+                                observed.set(observed.get() + 1);
+                            },
+                        ))
+                        .behavior(HitTestBehavior::Opaque)
+                        .child(SizedBox::new(40.0, 30.0)),
+                ),
         ),
-    ));
+    );
     // A press that never moves: the callback runs on the pointer's down,
     // with no drag accepted.
     t.tap(&find::id("drag"));
@@ -564,12 +662,14 @@ impl StatefulView for ArenaProbe {
         use flui::interaction::{ArenaMembership, PrimaryContact};
         let arena = flui::view::environment::GestureArenaScope::of(ctx);
         let recognizer = |threshold| {
-            Rc::new_cyclic(|this: &std::rc::Weak<DistanceRecognizer>| DistanceRecognizer {
-                contact: PrimaryContact::new(ArenaMembership::new(arena.clone(), this.clone())),
-                threshold,
-                accepted: Rc::new(Cell::new(0)),
-                rejected: Rc::new(Cell::new(0)),
-            })
+            Rc::new_cyclic(
+                |this: &std::rc::Weak<DistanceRecognizer>| DistanceRecognizer {
+                    contact: PrimaryContact::new(ArenaMembership::new(arena.clone(), this.clone())),
+                    threshold,
+                    accepted: Rc::new(Cell::new(0)),
+                    rejected: Rc::new(Cell::new(0)),
+                },
+            )
         };
         // The arena's sweep on the pointer's release awards the first
         // member, so the one that must win by distance is the second.
@@ -581,13 +681,17 @@ impl StatefulView for ArenaProbe {
 impl ViewState<ArenaProbe> for ArenaProbeState {
     fn build(&self, view: &ArenaProbe, _: &dyn BuildContext) -> impl IntoView {
         let recognizers = view.recognizers.borrow();
-        flui::widgets::Semantics::new().container(true).role(SemanticsRole::Group).identifier("arena").child(
-            flui::widgets::Listener::new()
-                .behavior(HitTestBehavior::Opaque)
-                .recognizer(&recognizers[0])
-                .recognizer(&recognizers[1])
-                .child(SizedBox::new(100.0, 30.0)),
-        )
+        flui::widgets::Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Group)
+            .identifier("arena")
+            .child(
+                flui::widgets::Listener::new()
+                    .behavior(HitTestBehavior::Opaque)
+                    .recognizer(&recognizers[0])
+                    .recognizer(&recognizers[1])
+                    .child(SizedBox::new(100.0, 30.0)),
+            )
     }
 }
 
@@ -595,7 +699,9 @@ impl ViewState<ArenaProbe> for ArenaProbeState {
 fn downstream_custom_recognizer_competes_in_the_arena() {
     use flui::interaction::GestureRecognizer;
 
-    let probe = ArenaProbe { recognizers: Rc::default() };
+    let probe = ArenaProbe {
+        recognizers: Rc::default(),
+    };
     let mut t = Tester::mount(Center::new().child(probe.clone()));
     // Past the near recognizer's threshold and short of the far one's: the
     // near one claims the contact and the arena rejects the far one, though
@@ -603,7 +709,12 @@ fn downstream_custom_recognizer_competes_in_the_arena() {
     let at = t.rect(&find::id("arena")).center();
     t.perform(
         &Gesture::new()
-            .pointer(Pointer::touch(at).down().move_by(15.0, 0.0, Duration::from_millis(100)).up())
+            .pointer(
+                Pointer::touch(at)
+                    .down()
+                    .move_by(15.0, 0.0, Duration::from_millis(100))
+                    .up(),
+            )
             .build(),
     );
     let recognizers = probe.recognizers.borrow();
@@ -621,8 +732,8 @@ fn downstream_custom_recognizer_competes_in_the_arena() {
 }
 
 use flui::scheduler::{
-    AsyncDriver, BoxedTask, FrameId, FrameTiming, Instant, PostFrameHandle,
-    PostFrameScheduleError, TaskToken,
+    AsyncDriver, BoxedTask, FrameId, FrameTiming, Instant, PostFrameHandle, PostFrameScheduleError,
+    TaskToken,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -753,8 +864,9 @@ use flui::interaction::{
     FocusManager, FocusNode, FocusNodeChangeCallback, FocusNodeId, FocusNodeRegistration,
     FocusRequestOutcome, FocusScopeNode, FocusTraversalPolicy, FocusTreeError, HitTestEntry,
     HitTestHandle, HitTestSnapshot, InteractionDispatchError, Key, KeyCancelHandler, KeyEvent,
-    KeyEventHandler, KeyEventResult, KeyState, Location, Modifiers, NamedKey, ReadingOrderPolicy, RectProvider,
-    ResolvedStep, TextInputClient, TextInputError, TextInputHandle, TraversalEdgeBehavior,
+    KeyEventHandler, KeyEventResult, KeyState, Location, Modifiers, NamedKey, ReadingOrderPolicy,
+    RectProvider, ResolvedStep, TextInputClient, TextInputError, TextInputHandle,
+    TraversalEdgeBehavior,
 };
 
 #[test]
@@ -866,7 +978,9 @@ struct LifecycleProbeState {
 impl StatefulView for LifecycleProbe {
     type State = LifecycleProbeState;
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let handle = ctx.lifecycle_handle().expect("a mounted application has a lifecycle");
+        let handle = ctx
+            .lifecycle_handle()
+            .expect("a mounted application has a lifecycle");
         let events = self.events.clone();
         let (initial, subscription) = handle
             .subscribe(move |state| events.borrow_mut().push(state))
@@ -878,7 +992,9 @@ impl StatefulView for LifecycleProbe {
             "no callback before token storage"
         );
         *self.captured.borrow_mut() = Some(handle);
-        LifecycleProbeState { _subscription: subscription }
+        LifecycleProbeState {
+            _subscription: subscription,
+        }
     }
 }
 impl ViewState<LifecycleProbe> for LifecycleProbeState {
@@ -888,21 +1004,18 @@ impl ViewState<LifecycleProbe> for LifecycleProbeState {
 }
 
 #[test]
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester; the scenario tester has no window close yet (docs/gaps.md)"
-)]
 fn presentation_lifecycle_subscription_runs_through_the_facade() {
-    use flui::testing::Tester;
-    use flui::view::{AppLifecycleState, LifecycleClosed};
+    use flui::testing::scenario::Tester;
+    use flui::view::{AppLifecycleState, CloseReason, LifecycleClosed};
     let view = LifecycleProbe {
         captured: Rc::default(),
         events: Rc::default(),
     };
     let mut t = Tester::mount(Center::new().child(view.clone()));
     let handle = view.captured.borrow().as_ref().expect("captured").clone();
-    t.set_window_focused(false);
-    t.set_window_visible(false);
+    t.platform()
+        .set_window_focused(false)
+        .set_window_visible(false);
     let extra = Rc::new(RefCell::new(Vec::new()));
     let recorded = extra.clone();
     let (snapshot, token) = handle
@@ -910,12 +1023,16 @@ fn presentation_lifecycle_subscription_runs_through_the_facade() {
         .expect("second subscriber");
     assert_eq!(snapshot, Some(AppLifecycleState::Hidden));
     assert!(extra.borrow().is_empty());
-    t.set_window_visible(true);
+    t.platform().set_window_visible(true);
     assert_eq!(handle.snapshot(), Ok(Some(AppLifecycleState::Inactive)));
     assert_eq!(*extra.borrow(), [AppLifecycleState::Inactive]);
     drop(token);
-    t.set_window_visible(false);
-    assert!(t.request_close(), "nothing holds the window open");
+    t.platform().set_window_visible(false);
+    assert!(
+        t.platform().request_close(CloseReason::User),
+        "nothing holds the window open"
+    );
+    assert!(t.platform().is_closed(), "window reports closed");
     assert_eq!(
         *extra.borrow(),
         [AppLifecycleState::Inactive],
@@ -934,6 +1051,7 @@ fn presentation_lifecycle_subscription_runs_through_the_facade() {
     );
     assert_eq!(handle.snapshot(), Err(LifecycleClosed));
     assert!(handle.subscribe(|_| {}).is_err());
+    t.finish();
 }
 
 #[test]
@@ -958,14 +1076,23 @@ fn semantics_vocabulary_is_named_through_the_facade() {
 
     let mut config = SemanticsConfiguration::new();
     config.set_sort_key(SemanticsSortKey::named(2.0, "toolbar"));
-    config.set_collection(SemanticsCollection::new(SemanticsCollectionKind::List, Some(3)));
+    config.set_collection(SemanticsCollection::new(
+        SemanticsCollectionKind::List,
+        Some(3),
+    ));
     let anchor = SemanticsAnchor::new();
     config.add_relation(SemanticsRelation::LabelledBy, anchor.clone());
 
-    assert_eq!(config.sort_key(), Some(&SemanticsSortKey::named(2.0, "toolbar")));
+    assert_eq!(
+        config.sort_key(),
+        Some(&SemanticsSortKey::named(2.0, "toolbar"))
+    );
     assert_eq!(
         config.collection().map(SemanticsCollection::count),
         Some(Some(3))
     );
-    assert_eq!(config.relations(), &[(SemanticsRelation::LabelledBy, anchor)]);
+    assert_eq!(
+        config.relations(),
+        &[(SemanticsRelation::LabelledBy, anchor)]
+    );
 }
