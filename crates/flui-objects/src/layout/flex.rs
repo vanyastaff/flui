@@ -68,6 +68,33 @@ pub enum CrossAxisAlignment {
     Baseline,
 }
 
+/// Inline child capacity before flex scratch buffers spill to the heap.
+const INLINE_FLEX_CHILDREN: usize = 8;
+
+type FlexVec<T> = smallvec::SmallVec<[T; INLINE_FLEX_CHILDREN]>;
+
+#[derive(Clone, Copy, Debug)]
+struct ChildFlexSpec {
+    /// Normalized non-negative flex factor (`0` for inflexible or non-positive values).
+    flex: i32,
+    fit: FlexFit,
+}
+
+impl ChildFlexSpec {
+    fn from_parent_data(parent_data: Option<&FlexParentData>) -> Self {
+        parent_data.map_or(
+            Self {
+                flex: 0,
+                fit: FlexFit::Loose,
+            },
+            |pd| Self {
+                flex: pd.flex.unwrap_or(0).max(0),
+                fit: pd.fit,
+            },
+        )
+    }
+}
+
 /// Intermediate result of the flex sizing pass, shared between
 /// `perform_layout` (which continues to positioning) and
 /// `compute_dry_layout` / `compute_dry_baseline` (which only need size /
@@ -76,26 +103,23 @@ struct FlexSizes {
     /// Constrained container size.
     size: Size,
     /// Per-child sized extents, indexed `0..child_count`.
-    /// `None` means the slot was not yet laid out (should not occur after
-    /// `compute_sizes` completes normally).
-    child_sizes: Vec<Option<Size>>,
+    child_sizes: FlexVec<Size>,
     /// Sum of every child's main-axis size plus all inter-child spacing.
     /// Needed by `perform_layout` to compute free-space distribution.
     total_main: f64,
-    /// The `BoxConstraints` that was passed to `measure` for each child,
-    /// indexed `0..child_count`.  Required by `compute_dry_baseline` to
-    /// query `ctx.child_dry_baseline(i, child_constraints[i], …)` using the
-    /// same constraint that was used during the sizing pass.
-    child_constraints: Vec<BoxConstraints>,
+    /// The `BoxConstraints` passed to `measure` for each child when
+    /// `track_constraints` is requested (`compute_dry_baseline`); empty on the
+    /// live and dry-size paths.
+    child_constraints: FlexVec<BoxConstraints>,
     /// Each child's distance to `self.text_baseline`, as reported right after
-    /// it was measured — `None` for a child with no such baseline, and
-    /// all-`None` unless the flex is baseline-aligned.
+    /// it was measured (`None` for a child with no such baseline, and empty
+    /// unless the flex is baseline-aligned).
     ///
     /// Sizing needs these (a baseline-aligned child contributes ascent +
     /// descent to the cross extent, not its raw cross size), and positioning
     /// needs the same values; they are collected once here so the two agree by
-    /// construction and each child is queried exactly once.
-    alignment_baselines: Vec<Option<f64>>,
+    /// construction and each child is queried once.
+    alignment_baselines: FlexVec<Option<f64>>,
 }
 
 /// A render object that lays out children in a flex layout (row or column).
@@ -407,8 +431,8 @@ impl RenderFlex {
 
         for i in 0..child_count {
             let flex = ctx.child_flex(i);
-            total_flex += flex;
             if flex > 0 {
+                total_flex += flex;
                 let size = child_size(ctx, i, cross_extent)?;
                 max_flex_fraction = max_flex_fraction.max(size / flex as f64);
             } else {
@@ -419,10 +443,19 @@ impl RenderFlex {
         Ok(max_flex_fraction * total_flex as f64 + inflexible_space)
     }
 
-    /// Folds child intrinsics along the cross axis (max of child cross sizes).
-    fn intrinsic_cross(
+    /// Folds child intrinsics along the cross axis (max of child cross sizes),
+    /// subtracting inflexible children's main intrinsics and inter-child
+    /// spacing from a finite `main_extent` before dividing the remaining main
+    /// space across flexible children in proportion to their flex factors.
+    fn fold_cross_axis_intrinsics(
+        &self,
         ctx: &mut BoxIntrinsicsContext<'_>,
         main_extent: f64,
+        mut child_max_main: impl FnMut(
+            &mut BoxIntrinsicsContext<'_>,
+            usize,
+            f64,
+        ) -> flui_rendering::RenderResult<f64>,
         mut child_cross: impl FnMut(
             &mut BoxIntrinsicsContext<'_>,
             usize,
@@ -433,11 +466,47 @@ impl RenderFlex {
         if child_count == 0 {
             return Ok(0.0);
         }
-        let mut max = 0.0_f64;
+        let can_flex = main_extent.is_finite();
+        let mut allocated_main = self.spacing * (child_count.saturating_sub(1)) as f64;
+        let mut total_flex = 0_i32;
+        let mut max_cross = 0.0_f64;
+
         for i in 0..child_count {
-            max = max.max(child_cross(ctx, i, main_extent)?);
+            let flex = ctx.child_flex(i);
+            if flex > 0 {
+                total_flex += flex;
+            } else {
+                let child_main = if can_flex {
+                    let extent = child_max_main(ctx, i, f64::INFINITY)?;
+                    allocated_main += extent;
+                    extent
+                } else {
+                    f64::INFINITY
+                };
+                max_cross = max_cross.max(child_cross(ctx, i, child_main)?);
+            }
         }
-        Ok(max)
+
+        if total_flex > 0 {
+            let free_main = if can_flex {
+                (main_extent - allocated_main).max(0.0)
+            } else {
+                0.0
+            };
+            for i in 0..child_count {
+                let flex = ctx.child_flex(i);
+                if flex > 0 {
+                    let child_main = if can_flex {
+                        free_main * (flex as f64 / total_flex as f64)
+                    } else {
+                        f64::INFINITY
+                    };
+                    max_cross = max_cross.max(child_cross(ctx, i, child_main)?);
+                }
+            }
+        }
+
+        Ok(max_cross)
     }
 
     /// Whether children are positioned by their baselines — only ever true for
@@ -467,14 +536,14 @@ impl RenderFlex {
     fn compute_sizes(
         &self,
         constraints: BoxConstraints,
-        flex_factors: &[Option<i32>],
-        flex_fits: &[FlexFit],
+        specs: &[ChildFlexSpec],
+        track_constraints: bool,
         mut measure: impl FnMut(
             usize,
             BoxConstraints,
         ) -> flui_rendering::RenderResult<(Size, Option<f64>)>,
     ) -> flui_rendering::RenderResult<FlexSizes> {
-        let child_count = flex_factors.len();
+        let child_count = specs.len();
 
         // ── Zero-child fast path ──────────────────────────────────────────────
         // The ideal main size is the max main extent when MainAxisSize::Max
@@ -495,10 +564,10 @@ impl RenderFlex {
             };
             return Ok(FlexSizes {
                 size: constraints.constrain(size),
-                child_sizes: Vec::new(),
+                child_sizes: FlexVec::new(),
                 total_main: 0.0,
-                child_constraints: Vec::new(),
-                alignment_baselines: Vec::new(),
+                child_constraints: FlexVec::new(),
+                alignment_baselines: FlexVec::new(),
             });
         }
 
@@ -526,18 +595,24 @@ impl RenderFlex {
             }
         };
 
-        // Per-child constraint tracking: defaults to non_flex_constraints; flex
-        // children under a bounded main axis get their allocated constraints below.
-        // Used by `compute_dry_baseline` to query dry child baselines with the
-        // exact constraints that were used during the sizing pass.
-        let mut child_constraints: Vec<BoxConstraints> = vec![non_flex_constraints; child_count];
+        let mut child_constraints = if track_constraints {
+            smallvec::smallvec![non_flex_constraints; child_count]
+        } else {
+            FlexVec::new()
+        };
 
         // ── Pass 1: size inflexible children ─────────────────────────────────
-        let total_flex: i32 = flex_factors.iter().filter_map(|&f| f).sum();
-        let mut child_sizes: Vec<Option<Size>> = vec![None; child_count];
+        let total_flex: i32 = specs.iter().map(|spec| spec.flex).sum();
+        let mut child_sizes: FlexVec<Size> = smallvec::smallvec![Size::ZERO; child_count];
         let mut inflexible_main = 0.0;
+        let mut flex_main = 0.0;
         let mut max_cross = 0.0;
-        let mut alignment_baselines: Vec<Option<f64>> = vec![None; child_count];
+        let baseline_aligned = self.is_baseline_aligned();
+        let mut alignment_baselines = if baseline_aligned {
+            smallvec::smallvec![None; child_count]
+        } else {
+            FlexVec::new()
+        };
         // Running (max ascent, max descent) over the children that reported a
         // baseline. `None` while no child has; folded into the cross extent
         // once every child is sized.
@@ -560,11 +635,13 @@ impl RenderFlex {
                 }
             };
 
-        for i in 0..child_count {
-            if flex_factors[i].is_none() || flex_factors[i] == Some(0) {
+        for (i, spec) in specs.iter().enumerate() {
+            if spec.flex == 0 {
                 let (child_size, baseline) = measure(i, non_flex_constraints)?;
-                child_sizes[i] = Some(child_size);
-                alignment_baselines[i] = baseline;
+                child_sizes[i] = child_size;
+                if baseline_aligned {
+                    alignment_baselines[i] = baseline;
+                }
                 inflexible_main += self.main_size(child_size);
                 accumulate_cross(child_size, baseline, &mut max_cross, &mut ascent_descent);
             }
@@ -582,11 +659,13 @@ impl RenderFlex {
         let can_flex = max_main.is_finite();
 
         if !can_flex && total_flex > 0 {
-            for i in 0..child_count {
-                if matches!(flex_factors[i], Some(f) if f > 0) {
+            for (i, spec) in specs.iter().enumerate() {
+                if spec.flex > 0 {
                     let (child_size, baseline) = measure(i, non_flex_constraints)?;
-                    child_sizes[i] = Some(child_size);
-                    alignment_baselines[i] = baseline;
+                    child_sizes[i] = child_size;
+                    if baseline_aligned {
+                        alignment_baselines[i] = baseline;
+                    }
                     inflexible_main += self.main_size(child_size);
                     accumulate_cross(child_size, baseline, &mut max_cross, &mut ascent_descent);
                 }
@@ -601,12 +680,10 @@ impl RenderFlex {
 
         // ── Pass 2: size flex children ────────────────────────────────────────
         if can_flex && total_flex > 0 {
-            for i in 0..child_count {
-                if let Some(flex) = flex_factors[i]
-                    && flex > 0
-                {
-                    let allocated = remaining * (flex as f64 / total_flex as f64);
-                    let allocated_constraints = match (self.direction, flex_fits[i]) {
+            for (i, spec) in specs.iter().enumerate() {
+                if spec.flex > 0 {
+                    let allocated = remaining * (spec.flex as f64 / total_flex as f64);
+                    let allocated_constraints = match (self.direction, spec.fit) {
                         (FlexDirection::Horizontal, FlexFit::Tight) => BoxConstraints::new(
                             allocated,
                             allocated,
@@ -626,32 +703,26 @@ impl RenderFlex {
                             BoxConstraints::new(child_cross_min, child_cross_max, 0.0, allocated)
                         }
                     };
-                    child_constraints[i] = allocated_constraints;
+                    if track_constraints {
+                        child_constraints[i] = allocated_constraints;
+                    }
                     let (child_size, baseline) = measure(i, allocated_constraints)?;
-                    child_sizes[i] = Some(child_size);
-                    alignment_baselines[i] = baseline;
+                    child_sizes[i] = child_size;
+                    if baseline_aligned {
+                        alignment_baselines[i] = baseline;
+                    }
+                    flex_main += self.main_size(child_size);
                     accumulate_cross(child_size, baseline, &mut max_cross, &mut ascent_descent);
                 }
             }
         }
 
-        // Baseline-aligned children stack ascent-above-descent rather than
-        // sitting flush at the cross start, so the extent they need is the
-        // tallest ascent plus the deepest descent — which can exceed every
-        // individual child's own cross size. Children with no baseline (and
-        // every child when the flex is not baseline-aligned) still contribute
-        // their raw cross size through `max_cross`, so a tall no-baseline child
-        // continues to win.
         if let Some((ascent, descent)) = ascent_descent {
             max_cross = max_cross.max(ascent + descent);
         }
 
         // ── Container size ────────────────────────────────────────────────────
-        let mut total_main = 0.0;
-        for s in child_sizes.iter().flatten() {
-            total_main += self.main_size(*s);
-        }
-        total_main += total_spacing;
+        let total_main = inflexible_main + flex_main;
 
         // MainAxisSize::Max claims the full bounded main extent; Min
         // shrink-wraps.
@@ -694,10 +765,10 @@ impl RenderFlex {
         &self,
         flex_sizes: &FlexSizes,
         alignment_baselines: &[Option<f64>],
-    ) -> Vec<Offset> {
+    ) -> FlexVec<Offset> {
         let child_count = flex_sizes.child_sizes.len();
         if child_count == 0 {
-            return Vec::new();
+            return FlexVec::new();
         }
 
         let main_extent = self.main_size(flex_sizes.size);
@@ -773,7 +844,7 @@ impl RenderFlex {
         // real child index occupying that position — the same sequence for
         // both orders, derived rather than boxed behind `dyn Iterator` so
         // this layout path stays allocation- and dispatch-free.
-        let mut offsets = vec![Offset::ZERO; child_count];
+        let mut offsets: FlexVec<Offset> = smallvec::smallvec![Offset::ZERO; child_count];
 
         let mut main_offset = leading_space;
         for step in 0..child_count {
@@ -782,14 +853,18 @@ impl RenderFlex {
             } else {
                 step
             };
-            let child_size = flex_sizes.child_sizes[i].unwrap_or(Size::ZERO);
+            let child_size = flex_sizes.child_sizes[i];
 
             let cross_offset = match effective_cross_axis_alignment {
                 CrossAxisAlignment::Start | CrossAxisAlignment::Stretch => 0.0,
                 CrossAxisAlignment::End => cross_extent - self.cross_size(child_size),
                 CrossAxisAlignment::Center => (cross_extent - self.cross_size(child_size)) / 2.0,
                 CrossAxisAlignment::Baseline => max_alignment_baseline.map_or(0.0, |max_dist| {
-                    alignment_baselines[i].map_or(0.0, |child_dist| max_dist - child_dist)
+                    alignment_baselines
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .map_or(0.0, |child_dist| max_dist - child_dist)
                 }),
             };
 
@@ -849,22 +924,16 @@ impl RenderBox for RenderFlex {
         let child_count = ctx.child_count();
         self.child_count = child_count;
 
-        // Collect flex factors and fits from each child's parent data.
-        let mut flex_factors: Vec<Option<i32>> = Vec::with_capacity(child_count);
-        let mut flex_fits: Vec<FlexFit> = Vec::with_capacity(child_count);
+        // Collect normalized flex factors and fits inline on the stack for <= 8 children.
+        let mut specs: FlexVec<ChildFlexSpec> = FlexVec::with_capacity(child_count);
         for i in 0..child_count {
-            let (flex, fit) = ctx
-                .child_parent_data(i)
-                .map_or((None, FlexFit::Loose), |pd| (pd.flex, pd.fit));
-            flex_factors.push(flex);
-            flex_fits.push(fit);
+            specs.push(ChildFlexSpec::from_parent_data(ctx.child_parent_data(i)));
         }
 
-        // Only queried when the flex is baseline-aligned; all-`None` otherwise
-        // (and then ignored by `compute_child_offsets`).
+        // Only queried when the flex is baseline-aligned; empty otherwise.
         let baseline_aligned = self.is_baseline_aligned();
         let text_baseline = self.text_baseline;
-        let flex_sizes = self.compute_sizes(constraints, &flex_factors, &flex_fits, |i, c| {
+        let flex_sizes = self.compute_sizes(constraints, &specs, false, |i, c| {
             let child_size = ctx.layout_child(i, c)?;
             let baseline = baseline_aligned
                 .then(|| ctx.child_distance_to_actual_baseline(i, text_baseline))
@@ -899,10 +968,7 @@ impl RenderBox for RenderFlex {
             let offset_dy = child_offset.dy;
             for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
                 let kind_index = baseline_kind_index(kind);
-                let child_baseline = if kind == self.text_baseline
-                    && self.cross_axis_alignment == CrossAxisAlignment::Baseline
-                    && self.direction == FlexDirection::Horizontal
-                {
+                let child_baseline = if kind == self.text_baseline && baseline_aligned {
                     alignment_baselines[i]
                 } else {
                     ctx.child_distance_to_actual_baseline(i, kind)?
@@ -938,23 +1004,17 @@ impl RenderBox for RenderFlex {
     ) -> flui_rendering::RenderResult<Size> {
         let child_count = ctx.child_count();
 
-        // Read per-child flex factors/fits via the erased parent-data accessor.
-        // Falls back to (None, Loose) for children without FlexParentData, which
-        // is the correct non-flex default (they are treated as inflexible).
-        let mut flex_factors: Vec<Option<i32>> = Vec::with_capacity(child_count);
-        let mut flex_fits: Vec<FlexFit> = Vec::with_capacity(child_count);
+        let mut specs: FlexVec<ChildFlexSpec> = FlexVec::with_capacity(child_count);
         for i in 0..child_count {
-            let (flex, fit) = ctx
-                .child_parent_data_as::<FlexParentData>(i)
-                .map_or((None, FlexFit::Loose), |pd| (pd.flex, pd.fit));
-            flex_factors.push(flex);
-            flex_fits.push(fit);
+            specs.push(ChildFlexSpec::from_parent_data(
+                ctx.child_parent_data_as::<FlexParentData>(i),
+            ));
         }
 
         let baseline_aligned = self.is_baseline_aligned();
         let text_baseline = self.text_baseline;
         Ok(self
-            .compute_sizes(constraints, &flex_factors, &flex_fits, |i, c| {
+            .compute_sizes(constraints, &specs, false, |i, c| {
                 let child_size = ctx.child_dry_layout(i, c)?;
                 let baseline = baseline_aligned
                     .then(|| ctx.child_dry_baseline(i, c, text_baseline))
@@ -998,19 +1058,16 @@ impl RenderBox for RenderFlex {
             return Ok(None);
         }
 
-        let mut flex_factors: Vec<Option<i32>> = Vec::with_capacity(child_count);
-        let mut flex_fits: Vec<FlexFit> = Vec::with_capacity(child_count);
+        let mut specs: FlexVec<ChildFlexSpec> = FlexVec::with_capacity(child_count);
         for i in 0..child_count {
-            let (flex, fit) = ctx
-                .child_parent_data_as::<FlexParentData>(i)
-                .map_or((None, FlexFit::Loose), |pd| (pd.flex, pd.fit));
-            flex_factors.push(flex);
-            flex_fits.push(fit);
+            specs.push(ChildFlexSpec::from_parent_data(
+                ctx.child_parent_data_as::<FlexParentData>(i),
+            ));
         }
 
         let baseline_aligned = self.is_baseline_aligned();
         let text_baseline = self.text_baseline;
-        let flex_sizes = self.compute_sizes(constraints, &flex_factors, &flex_fits, |i, c| {
+        let flex_sizes = self.compute_sizes(constraints, &specs, true, |i, c| {
             let child_size = ctx.child_dry_layout(i, c)?;
             let baseline = baseline_aligned
                 .then(|| ctx.child_dry_baseline(i, c, text_baseline))
@@ -1028,10 +1085,7 @@ impl RenderBox for RenderFlex {
         for (i, &child_offset) in child_offsets.iter().enumerate() {
             let offset_dy = child_offset.dy;
             // Reuse alignment baseline for the matching kind (avoids a second call).
-            let child_baseline = if baseline == self.text_baseline
-                && self.cross_axis_alignment == CrossAxisAlignment::Baseline
-                && self.direction == FlexDirection::Horizontal
-            {
+            let child_baseline = if baseline == self.text_baseline && baseline_aligned {
                 alignment_baselines[i]
             } else {
                 ctx.child_dry_baseline(i, flex_sizes.child_constraints[i], baseline)?
@@ -1077,9 +1131,12 @@ impl RenderBox for RenderFlex {
                     ctx.child_min_intrinsic_width(i, e)
                 })
             }
-            FlexDirection::Vertical => {
-                Self::intrinsic_cross(ctx, height, |ctx, i, e| ctx.child_min_intrinsic_width(i, e))
-            }
+            FlexDirection::Vertical => self.fold_cross_axis_intrinsics(
+                ctx,
+                height,
+                |ctx, i, e| ctx.child_max_intrinsic_height(i, e),
+                |ctx, i, e| ctx.child_min_intrinsic_width(i, e),
+            ),
         }
     }
 
@@ -1101,9 +1158,12 @@ impl RenderBox for RenderFlex {
                     ctx.child_max_intrinsic_width(i, e)
                 })
             }
-            FlexDirection::Vertical => {
-                Self::intrinsic_cross(ctx, height, |ctx, i, e| ctx.child_max_intrinsic_width(i, e))
-            }
+            FlexDirection::Vertical => self.fold_cross_axis_intrinsics(
+                ctx,
+                height,
+                |ctx, i, e| ctx.child_max_intrinsic_height(i, e),
+                |ctx, i, e| ctx.child_max_intrinsic_width(i, e),
+            ),
         }
     }
 
@@ -1123,9 +1183,12 @@ impl RenderBox for RenderFlex {
             FlexDirection::Vertical => self.fold_main_axis_intrinsics(ctx, width, |ctx, i, e| {
                 ctx.child_min_intrinsic_height(i, e)
             }),
-            FlexDirection::Horizontal => {
-                Self::intrinsic_cross(ctx, width, |ctx, i, e| ctx.child_min_intrinsic_height(i, e))
-            }
+            FlexDirection::Horizontal => self.fold_cross_axis_intrinsics(
+                ctx,
+                width,
+                |ctx, i, e| ctx.child_max_intrinsic_width(i, e),
+                |ctx, i, e| ctx.child_min_intrinsic_height(i, e),
+            ),
         }
     }
 
@@ -1145,9 +1208,12 @@ impl RenderBox for RenderFlex {
             FlexDirection::Vertical => self.fold_main_axis_intrinsics(ctx, width, |ctx, i, e| {
                 ctx.child_max_intrinsic_height(i, e)
             }),
-            FlexDirection::Horizontal => {
-                Self::intrinsic_cross(ctx, width, |ctx, i, e| ctx.child_max_intrinsic_height(i, e))
-            }
+            FlexDirection::Horizontal => self.fold_cross_axis_intrinsics(
+                ctx,
+                width,
+                |ctx, i, e| ctx.child_max_intrinsic_width(i, e),
+                |ctx, i, e| ctx.child_max_intrinsic_height(i, e),
+            ),
         }
     }
 
