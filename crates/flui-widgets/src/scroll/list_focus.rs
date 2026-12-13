@@ -42,7 +42,9 @@ use crate::anchored_box::AnchoredSliver;
 use crate::interaction::focus::Focus;
 use crate::interaction::focus_reveal::{FocusRevealScope, SharedRevealTarget};
 use crate::semantics::{ExcludeSemantics, Semantics, SliverSemantics};
-use flui_objects::{RenderSliverVariedExtentList, RenderTreeSliver, SubtreeAnchor};
+use flui_objects::{
+    RenderSliverList, RenderSliverVariedExtentList, RenderTreeSliver, SubtreeAnchor,
+};
 use flui_semantics::{SemanticsConfiguration, SemanticsRole};
 
 // ============================================================================
@@ -291,7 +293,7 @@ impl ListFocusController {
             .then_some((reach, controller))
     }
 
-    /// Looks up the exact row offset from an anchored varied-extent or tree
+    /// Looks up the exact row offset from an anchored lazy list or tree
     /// sliver, descending through single-child sliver proxies (such as
     /// `SliverSemantics`).
     fn indexed_row_offset(&self, index: usize) -> Option<(f64, f64)> {
@@ -302,6 +304,11 @@ impl ListFocusController {
                 if let Some(offset) = owner
                     .render_object::<RenderSliverVariedExtentList>(current)
                     .and_then(|list| list.reveal_offset(index))
+                    .or_else(|| {
+                        owner
+                            .render_object::<RenderSliverList>(current)
+                            .and_then(|list| list.reveal_offset(index))
+                    })
                     .or_else(|| {
                         owner
                             .render_object::<RenderTreeSliver>(current)
@@ -322,7 +329,7 @@ impl ListFocusController {
 
     /// The scroll offset that brings row `index` to the leading edge, below
     /// its section's stuck header when the rows stick: the offset the anchored
-    /// varied-extent or tree sliver reveals it at, past the slivers before it,
+    /// lazy list or tree sliver reveals it at, past the slivers before it,
     /// or `extent_estimate` a row when the list anchors no such sliver or it is
     /// not laid out.
     fn row_offset(&self, reach: &Reach, index: usize) -> f64 {
@@ -374,7 +381,7 @@ impl ListFocusController {
             return false;
         };
         self.inner.pending.set(Some(index));
-        reveal.reveal(rect);
+        reveal.reveal(rect, None);
         true
     }
 

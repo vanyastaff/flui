@@ -54,7 +54,7 @@ use super::band_parts::{BandParts, add_correction};
 use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
-use super::sticky_rows::{StickyRows, replace_sticky_rows};
+use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
     BandExtents, stored_extent, take_anchor_correction, walk_virtualizer_band,
 };
@@ -266,6 +266,38 @@ impl RenderSliverList {
     #[must_use]
     pub fn kept_outside_band(&self) -> Option<usize> {
         self.kept_outside_band
+    }
+
+    /// The scroll offset, in logical pixels from the list's start, where item `index` begins,
+    /// using measured extents where known and the default estimate elsewhere; `None` when
+    /// `index` is out of bounds.
+    ///
+    /// Complexity: `O(log n)`.
+    #[must_use]
+    pub fn item_offset(&self, index: usize) -> Option<f64> {
+        (index < self.virtualizer.len()).then(|| self.virtualizer.offset_of(index))
+    }
+
+    /// The scroll obstruction, in logical pixels, that this list's sticky header paints in front
+    /// of item `index`: `0.0` when the list has no sticky rows, `index` precedes the first
+    /// header, or `index` is itself the header.
+    ///
+    /// Complexity: `O(log n)` in the number of headers.
+    #[must_use]
+    pub fn obstruction_before_item(&self, index: usize) -> f64 {
+        sticky_obstruction_before(self.sticky.as_deref(), &self.virtualizer, index)
+    }
+
+    /// The scroll offset, in logical pixels from the list's start, that reveals item `index` at
+    /// the leading edge: [`item_offset`](Self::item_offset), less
+    /// [`obstruction_before_item`](Self::obstruction_before_item), so the item lands below its
+    /// section's stuck header rather than behind it. Not below zero.
+    ///
+    /// Complexity: `O(log n)` in the item count and in the number of headers.
+    #[must_use]
+    pub fn reveal_offset(&self, index: usize) -> Option<f64> {
+        let offset = self.item_offset(index)?;
+        Some((offset - self.obstruction_before_item(index)).max(0.0))
     }
 }
 

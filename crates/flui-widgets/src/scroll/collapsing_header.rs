@@ -484,7 +484,7 @@ struct HeaderReveal {
 }
 
 impl RevealTarget for HeaderReveal {
-    fn reveal(&self, rect: Rect<f64>) {
+    fn reveal(&self, rect: Rect<f64>, target: Option<flui_foundation::RenderId>) {
         let visible = self.header.rect();
         let mut shown = rect;
         if !visible.contains_rect(&rect) {
@@ -499,7 +499,7 @@ impl RevealTarget for HeaderReveal {
         }
         let parent = self.parent.borrow().clone();
         if let Some(parent) = parent {
-            parent.reveal(shown);
+            parent.reveal(shown, target);
         }
     }
 }

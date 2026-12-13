@@ -750,3 +750,229 @@ fn a_list_of_ten_thousand_sections_builds_only_its_window() {
     );
     t.finish();
 }
+
+/// A row named `name` with explicit height `height`, whose press is logged in `pressed`.
+fn sized_button(name: String, height: f64, pressed: &Pressed) -> BoxedView {
+    let pressed = Rc::clone(pressed);
+    let label = name.clone();
+    SizedBox::new(200.0, height)
+        .child(RawButton::new(Text::new(name)).on_pressed(move |_ctx| {
+            pressed.borrow_mut().push(label.clone());
+        }))
+        .boxed()
+}
+
+/// Semantics `ScrollIntoView` on a row partially or fully behind its section's stuck header
+/// scrolls the row out from under the header; asking to reveal the stuck header itself leaves the
+/// scroll offset unchanged.
+#[test]
+fn semantics_scroll_into_view_stops_below_the_sticky_header() {
+    use flui_protocol::wire::ActionName;
+
+    for kind in LISTS {
+        let pressed = Pressed::default();
+        let controller = ScrollController::new();
+        let rows = Rc::new(headers([0, 15]));
+        let names = Rc::clone(&rows);
+        let list = match kind {
+            Lazy::Measured => ListView::builder(40, ROW, move |index| {
+                let height = if index == 15 { 100.0 } else { ROW };
+                Some(sized_button(name(index, &names), height, &pressed))
+            }),
+            Lazy::Authored => ListView::varied_extent(
+                40,
+                TallAt {
+                    index: 15,
+                    extent: 100.0,
+                },
+                move |index| Some(button(name(index, &names), &pressed)),
+            ),
+        }
+        .sticky_rows(rows)
+        .controller(controller.clone());
+
+        let mut t = show(list);
+        // Scroll into section 15 so Header 15 (100 px tall) sticks at y = 0..100 and Row 16
+        // sits behind it (at y = 40..60).
+        controller
+            .jump_to(15.0 * ROW + 60.0)
+            .expect("no build is running");
+        t.pump();
+
+        let header = t.rect(&find::button("Header 15"));
+        assert_eq!(header.y, 0.0, "{kind:?}: Header 15 sticks");
+        assert_eq!(header.height, 100.0, "{kind:?}: Header 15 is 100 px tall");
+        let before = t.rect(&find::button("Row 16"));
+        assert!(
+            before.y < header.y + header.height,
+            "{kind:?}: Row 16 starts behind Header 15 (y={})",
+            before.y
+        );
+
+        // Revealing the stuck header itself does not scroll it away from the leading edge.
+        let offset_before_header = controller.pixels();
+        t.semantics_action(&find::button("Header 15"), ActionName::ScrollIntoView);
+        t.pump();
+        assert_eq!(
+            controller.pixels(),
+            offset_before_header,
+            "{kind:?}: revealing the stuck header itself leaves the scroll offset unchanged"
+        );
+
+        // Revealing Row 16 brings its top edge to the bottom of Header 15.
+        t.semantics_action(&find::button("Row 16"), ActionName::ScrollIntoView);
+        t.pump();
+        let after = t.rect(&find::button("Row 16"));
+        assert_eq!(
+            after.y,
+            header.y + header.height,
+            "{kind:?}: Row 16 stops below Header 15"
+        );
+        t.finish();
+    }
+}
+
+/// Moving keyboard focus onto a built row behind its section's stuck header reveals the row below
+/// the header through `ScrollReveal`; focusing the stuck header itself does not scroll.
+#[test]
+fn focus_reveal_stops_below_the_sticky_header() {
+    for kind in LISTS {
+        let pressed = Pressed::default();
+        let controller = ScrollController::new();
+        let rows = Rc::new(headers([0, 35]));
+        let names = Rc::clone(&rows);
+        let list = match kind {
+            Lazy::Measured => ListView::builder(60, ROW, move |index| {
+                let height = if index == 35 { 100.0 } else { ROW };
+                Some(sized_button(name(index, &names), height, &pressed))
+            }),
+            Lazy::Authored => ListView::varied_extent(
+                60,
+                TallAt {
+                    index: 35,
+                    extent: 100.0,
+                },
+                move |index| Some(button(name(index, &names), &pressed)),
+            ),
+        }
+        .sticky_rows(rows)
+        .controller(controller.clone());
+
+        let mut t = show(list);
+        // Scroll so Header 35 (100 px) sticks at y = 0..100, Row 36 sits at y = 40..60 (behind
+        // Header 35), and Row 39 sits visibly at y = 100..120 right below Header 35.
+        controller
+            .jump_to(35.0 * ROW + 60.0)
+            .expect("no build is running");
+        t.pump();
+
+        let header = t.rect(&find::button("Header 35"));
+        assert_eq!(header.y, 0.0, "{kind:?}: Header 35 sticks");
+        assert_eq!(header.height, 100.0, "{kind:?}: Header 35 is 100 px tall");
+        let row36_before = t.rect(&find::button("Row 36"));
+        assert!(
+            row36_before.y < header.y + header.height,
+            "{kind:?}: Row 36 starts behind Header 35 (y={})",
+            row36_before.y
+        );
+
+        // Move focus onto the visible Row 39, then step backward with Shift+Tab into Row 36
+        // behind Header 35.
+        t.semantics_action(
+            &find::button("Row 39"),
+            flui_protocol::wire::ActionName::Focus,
+        );
+        t.expect(&find::button("Row 39"), matcher::focused());
+        t.press_keys(&["Shift+Tab"]);
+        t.expect(&find::button("Row 38"), matcher::focused());
+        t.press_keys(&["Shift+Tab"]);
+        t.expect(&find::button("Row 37"), matcher::focused());
+        t.press_keys(&["Shift+Tab"]);
+        t.expect(&find::button("Row 36"), matcher::focused());
+
+        let row36_after = t.rect(&find::button("Row 36"));
+        assert_eq!(
+            row36_after.y,
+            header.y + header.height,
+            "{kind:?}: focusing Row 36 reveals it below Header 35"
+        );
+
+        // Moving focus onto Header 35 itself while it is stuck leaves the scroll offset unchanged.
+        controller
+            .jump_to(35.0 * ROW + 60.0)
+            .expect("no build is running");
+        t.pump();
+        let offset_before_header = controller.pixels();
+        t.semantics_action(
+            &find::button("Header 35"),
+            flui_protocol::wire::ActionName::Focus,
+        );
+        t.expect(&find::button("Header 35"), matcher::focused());
+        assert_eq!(
+            controller.pixels(),
+            offset_before_header,
+            "{kind:?}: focusing the stuck header itself leaves the scroll offset unchanged"
+        );
+        t.finish();
+    }
+}
+
+/// Every row `ROW` high except `index`, which is `extent` high.
+#[derive(Debug)]
+struct TallAt {
+    index: usize,
+    extent: f64,
+}
+
+impl ItemExtentDelegate for TallAt {
+    fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
+        if index == self.index {
+            self.extent
+        } else {
+            ROW
+        }
+    }
+
+    fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
+        false
+    }
+}
+
+/// A focusable measured `ListView::builder` reaches an unbuilt row with Page Down below its
+/// section's stuck header, even when the header is taller than `item_extent_estimate`.
+#[test]
+fn focusable_measured_list_reveals_unbuilt_row_below_sticky_header() {
+    let pressed = Pressed::default();
+    let rows = Rc::new(headers([0, 15]));
+    let names = Rc::clone(&rows);
+    let list = ListView::builder(40, ROW, move |index| {
+        let height = if index == 10 {
+            1_000.0
+        } else if index == 15 {
+            100.0
+        } else {
+            ROW
+        };
+        Some(sized_button(name(index, &names), height, &pressed))
+    })
+    .sticky_rows(rows)
+    .focusable(true);
+
+    let mut t = show(list);
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Header 0"), matcher::focused());
+    t.press_keys(&["PageDown"]);
+    t.expect(&find::button("Row 9"), matcher::focused());
+    assert!(!announces(&mut t, "Row 18"), "row 18 is not built yet");
+    t.press_keys(&["PageDown"]);
+    t.expect(&find::button("Row 18"), matcher::focused());
+    let header = t.rect(&find::button("Header 15"));
+    assert_eq!(header.y, 0.0, "the section's header sticks");
+    assert_eq!(header.height, 100.0);
+    assert_eq!(
+        t.rect(&find::button("Row 18")).y,
+        header.y + header.height,
+        "the revealed row starts below the header"
+    );
+    t.finish();
+}

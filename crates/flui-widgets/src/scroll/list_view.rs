@@ -461,7 +461,12 @@ impl ListView {
                     Some(rows) => sliver.sticky_rows(Rc::clone(rows)),
                     None => sliver,
                 };
-                self.configured(sliver, delegate)
+                let sliver = self.configured(sliver, delegate);
+                if self.focusable {
+                    RowOffsetsSliver::new(sliver).boxed()
+                } else {
+                    sliver
+                }
             }
         } else {
             // Static children go through the same lazy path as a builder:
