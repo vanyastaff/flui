@@ -952,14 +952,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - ADR-0209 says how a remainder moves an ancestor already past an extent (§6a) and how a fling residual reaches a bouncing one (§4), and nothing about whether a drag remainder may take an ancestor past its extent. Flutter's `NestedScrollView` has the same shortfall open (flutter/flutter#54059: the outer view is assumed never to overscroll).
 - The entry closes when ADR-0209 decides whether a drag remainder may take a bouncing ancestor past its extent, with a row in `flui-widgets` for a clamping list at the start of a bouncing one.
 
-### A fling handed to the scrollable around it stands still for a frame
-
-> **Environments:** all · **Who it hurts:** Apps with a scrollable inside a scrollable: a fling that carries past the inner one's edge stops for a frame at the boundary before the outer one goes on · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- Measured on the `list_in_list` layout of `crates/flui-widgets/tests/nested_scroll.rs`, 16 ms frames, touch: the frame in which the inner run reaches its end moves the inner list by what was left (8.1 px, against 12.6 px the frame before), the next frame moves neither list, and the outer list moves from the frame after, at the residual's speed (757 px/s offered, 745 px/s in its first moving frame). ADR-0209 §4 offers the residual at the frame the bounded run completes, not when the run crosses the edge; which step costs the further frame (the completion of the inner run, or the first tick of the run the outer list starts in `ScrollOwner::accept_fling`) is not traced.
-- `a_fling_handed_across_the_boundary_keeps_its_speed` pins the residual's speed and the outer list's first moving frame, and asserts nothing about which frame that is.
-- The entry closes when the outer list moves in the frame after the one in which the inner run ends, with that test asserting it.
-
 ### A fling is never handed from a scrollable to the one inside it
 
 > **Environments:** all · **Who it hurts:** Apps with a scrollable inside a scrollable: a fling the outer one runs stops at its edge instead of going on in the inner one · **Parity:** [Quality bar](platform-parity.md#quality-bar)

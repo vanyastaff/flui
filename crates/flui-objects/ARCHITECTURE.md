@@ -1532,11 +1532,9 @@ as follows.
   a residual the list leaves at its edge goes on in the header or in the scrollable around it
   under the same sequence (§4): `collapsing_header_inherits_the_fling_across_its_collapse`,
   `fling_handoff_inherits_sequence_across_three_levels`. The residual is the run's speed at the
-  edge and the outer list's first moving frame goes at it
-  (`a_fling_handed_across_the_boundary_keeps_its_speed`), but neither list moves in the frame
-  after the crossing
-  ([gaps](../../docs/gaps.md#a-fling-handed-to-the-scrollable-around-it-stands-still-for-a-frame)),
-  and no fling is handed the other way, from the outer list to the inner one
+  edge and the outer list moves at it on the frame right after the crossing
+  (`a_fling_handed_across_the_boundary_keeps_its_speed`), though no fling is handed the other way,
+  from the outer list to the inner one
   ([gaps](../../docs/gaps.md#a-fling-is-never-handed-from-a-scrollable-to-the-one-inside-it)).
 - **A snapping header under a pull to refresh**. `post_scroll` runs leaf to root, so a
   pull at the list's start opens the header before it reaches the indicator. The indicator decides at
