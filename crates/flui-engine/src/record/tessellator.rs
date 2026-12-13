@@ -487,6 +487,9 @@ impl Tessellator {
         self.geometry.indices.clear();
 
         // Extract stroke info from Paint; width 0.0 is a 1-device-pixel hairline (ADR-0098 §6).
+        if !paint.stroke_width.is_finite() {
+            return Ok((&[], &[]));
+        }
         let effective_width = if paint.stroke_width <= 0.0 {
             1.0 / self.max_scale.max(f32::EPSILON)
         } else {
@@ -558,6 +561,9 @@ impl Tessellator {
         radius: f32,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
+        if !center.x.is_finite() || !center.y.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return Ok((&[], &[]));
+        }
         let mut path_builder = Path::builder();
 
         path_builder.add_circle(
@@ -578,6 +584,14 @@ impl Tessellator {
         radii: Point<f64>,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
+        if ![center.x, center.y, radii.x, radii.y]
+            .into_iter()
+            .all(f64::is_finite)
+            || radii.x <= 0.0
+            || radii.y <= 0.0
+        {
+            return Ok((&[], &[]));
+        }
         let mut path_builder = Path::builder();
 
         path_builder.add_ellipse(
@@ -892,6 +906,9 @@ impl Tessellator {
         use lyon::path::iterator::PathIterator;
         use lyon::tessellation::{LineCap, LineJoin};
 
+        if !paint.stroke_width.is_finite() {
+            return Ok((&[], &[]));
+        }
         if !dash_pattern.is_valid() {
             return self.tessellate_stroke_events(make_events(), paint);
         }
@@ -1632,5 +1649,52 @@ mod tests {
                 .is_err(),
             "stalled phase walk must refuse the stroke"
         );
+    }
+
+    #[test]
+    fn non_finite_and_non_positive_inputs_return_empty_geometry() {
+        let mut tessellator = Tessellator::new();
+        let mut line = flui_painting::paint::Path::new();
+        line.move_to(Point::new(0.0, 0.0));
+        line.line_to(Point::new(20.0, 0.0));
+
+        // Solid stroke with NaN / Inf width.
+        for bad_width in [f64::NAN, f64::INFINITY] {
+            let mut paint = Paint::stroke(Color::WHITE, 2.0);
+            paint.stroke_width = bad_width;
+            let (v, i) = tessellator
+                .tessellate_line(Point::new(0.0, 0.0), Point::new(20.0, 0.0), &paint)
+                .expect("non-finite solid stroke returns empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+
+            // Dashed stroke with NaN / Inf width.
+            let dash = flui_painting::paint::DashPattern::new(vec![4.0, 4.0], 0.0);
+            let dashed_paint = paint.with_dash(vec![4.0, 4.0], 0.0);
+            let (v, i) = tessellator
+                .tessellate_flui_path_dashed_stroke(&line, &dashed_paint, &dash)
+                .expect("non-finite dashed stroke returns empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+        }
+
+        // Circle with NaN or non-positive radius.
+        let fill = Paint::fill(Color::WHITE);
+        for bad_radius in [f32::NAN, 0.0, -5.0] {
+            let (v, i) = tessellator
+                .tessellate_circle(Point::new(10.0, 10.0), bad_radius, &fill)
+                .expect("invalid circle radius returns empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+        }
+
+        // Ellipse with NaN or non-positive radii.
+        for bad_radii in [
+            Point::new(f64::NAN, 5.0),
+            Point::new(5.0, 0.0),
+            Point::new(-1.0, 5.0),
+        ] {
+            let (v, i) = tessellator
+                .tessellate_ellipse(Point::new(10.0, 10.0), bad_radii, &fill)
+                .expect("invalid ellipse radii return empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+        }
     }
 }

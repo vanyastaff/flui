@@ -157,7 +157,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         Arc::clone(&queue),
         PreparedIrLimits {
             cost: PreparedCost {
-                gpu_bytes: 128,
+                gpu_bytes: 64,
                 ..PreparedIrLimits::default().cost
             },
             ..Default::default()

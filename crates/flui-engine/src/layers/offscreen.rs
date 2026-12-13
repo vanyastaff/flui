@@ -338,11 +338,12 @@ impl GpuReplay {
         }
 
         // R3: Clear the offscreen target to fully transparent BEFORE drawing
-        // any layer content. When the first item is a `DrawItem::Segment`, it
-        // owns `LoadOp::Clear(TRANSPARENT)` in its first render pass, avoiding
-        // an empty clear-only render pass on every opacity/mask layer.
+        // any layer content. When the first draw is a `DrawItem::Segment` (or
+        // `items` is empty and `final_segment` is non-empty), that segment owns
+        // `LoadOp::Clear(TRANSPARENT)` in its first render pass, avoiding an
+        // empty clear-only render pass on every simple opacity/mask layer.
         let mut pending_clear = true;
-        let first_is_segment = matches!(layer.items.first(), Some(DrawItem::Segment(_)));
+        let first_is_segment = can_merge_initial_clear(&layer.items, &layer.final_segment);
         if !first_is_segment {
             let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opacity Layer Clear Pass"),
@@ -520,6 +521,11 @@ impl GpuReplay {
             }
         }
         if !layer.final_segment.is_empty() {
+            let load_op = if std::mem::take(&mut pending_clear) {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                wgpu::LoadOp::Load
+            };
             self.flush_segment(
                 &layer.final_segment,
                 viewport_size,
@@ -529,7 +535,7 @@ impl GpuReplay {
                 resources,
                 encoder,
                 offscreen_target,
-                wgpu::LoadOp::Load,
+                load_op,
             )?;
         }
         Ok(())
@@ -549,11 +555,12 @@ impl GpuReplay {
     ///
     /// ## R3 — LoadOp correctness
     ///
-    /// - The offscreen clear pass uses `LoadOp::Clear(TRANSPARENT)` so only
-    ///   actually-drawn pixels contribute to the composite.
-    /// - All other render passes (flush_segment, flush_texture_batch) use
-    ///   `LoadOp::Load` — preserving prior content in the target.
-    ///   A Clear↔Load swap here would blank or ghost a layer.
+    /// - When the first draw is a segment (either `items.first()` is a
+    ///   `DrawItem::Segment` or `items` is empty and `final_segment` is
+    ///   non-empty), that first segment owns `LoadOp::Clear(TRANSPARENT)`;
+    ///   otherwise an initial clear pass clears the offscreen target first.
+    /// - Every subsequent render pass uses `LoadOp::Load` so prior content in
+    ///   the offscreen target is preserved.
     ///
     /// ## R2 — `texture_batch` invariant in recursion
     ///
@@ -741,4 +748,45 @@ fn fold_layer_filter_chain(
         acc = next;
     }
     acc
+}
+
+/// Whether the initial `LoadOp::Clear(TRANSPARENT)` for an offscreen layer can
+/// be folded into its first segment pass instead of issuing a standalone clear pass.
+fn can_merge_initial_clear(items: &[DrawItem], final_segment: &DrawSegment) -> bool {
+    matches!(items.first(), Some(DrawItem::Segment(_)))
+        || (items.is_empty() && !final_segment.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::command_ir::DrawSegment;
+
+    #[test]
+    fn can_merge_initial_clear_folds_final_segment_when_items_empty() {
+        let empty_seg = DrawSegment::new();
+        assert!(
+            !can_merge_initial_clear(&[], &empty_seg),
+            "empty layer still needs a standalone clear pass"
+        );
+
+        let mut non_empty = DrawSegment::new();
+        non_empty.vertices.push(
+            &mut non_empty.budget,
+            crate::record::vertex::Vertex {
+                position: [0.0, 0.0],
+                color: [1.0, 0.0, 0.0, 1.0],
+                tex_coord: [0.0, 0.0],
+            },
+        );
+        assert!(
+            can_merge_initial_clear(&[], &non_empty),
+            "simple layer with only final_segment merges its initial clear"
+        );
+
+        assert!(
+            can_merge_initial_clear(&[DrawItem::Segment(DrawSegment::new().seal())], &empty_seg),
+            "layer starting with DrawItem::Segment merges its initial clear"
+        );
+    }
 }

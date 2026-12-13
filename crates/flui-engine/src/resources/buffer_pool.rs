@@ -359,34 +359,46 @@ impl BufferPool {
             self.staging_belt =
                 wgpu::util::StagingBelt::new((*self.device).clone(), STAGING_BELT_CHUNK_BYTES);
         }
-        while self.total_capacity_bytes() > budget_bytes {
-            // Find the oldest free entry (`index >= bucket.next_free`) across both pools.
-            let mut oldest: Option<(BufferKind, usize, usize, u64)> = None;
-            for (kind, pool) in [
-                (BufferKind::Vertex, &self.vertex_buffers),
-                (BufferKind::Index, &self.index_buffers),
-            ] {
-                for (b_idx, bucket) in pool.buckets.iter().enumerate() {
-                    for (index, entry) in bucket.entries.iter().enumerate().skip(bucket.next_free) {
-                        if oldest.is_none_or(|(_, _, _, frame)| entry.last_used_frame < frame) {
-                            oldest = Some((kind, b_idx, index, entry.last_used_frame));
-                        }
+        if self.total_capacity_bytes() > budget_bytes {
+            // Sort each bucket's free tail (`entries[next_free..]`) by descending
+            // `last_used_frame` so the oldest free entry sits at `last()` for O(1) pops.
+            for pool in [&mut self.vertex_buffers, &mut self.index_buffers] {
+                for bucket in &mut pool.buckets {
+                    if bucket.entries.len() > bucket.next_free + 1 {
+                        bucket.entries[bucket.next_free..]
+                            .sort_unstable_by_key(|e| std::cmp::Reverse(e.last_used_frame));
                     }
                 }
             }
+            while self.total_capacity_bytes() > budget_bytes {
+                let mut oldest: Option<(BufferKind, usize, u64)> = None;
+                for (kind, pool) in [
+                    (BufferKind::Vertex, &self.vertex_buffers),
+                    (BufferKind::Index, &self.index_buffers),
+                ] {
+                    for (b_idx, bucket) in pool.buckets.iter().enumerate() {
+                        if bucket.entries.len() > bucket.next_free
+                            && let Some(entry) = bucket.entries.last()
+                            && oldest.is_none_or(|(_, _, frame)| entry.last_used_frame < frame)
+                        {
+                            oldest = Some((kind, b_idx, entry.last_used_frame));
+                        }
+                    }
+                }
 
-            match oldest {
-                Some((BufferKind::Vertex, b_idx, index, _)) => {
-                    let removed = self.vertex_buffers.buckets[b_idx]
-                        .entries
-                        .swap_remove(index);
-                    self.vertex_buffers.total_capacity -= removed.capacity;
+                match oldest {
+                    Some((BufferKind::Vertex, b_idx, _)) => {
+                        if let Some(removed) = self.vertex_buffers.buckets[b_idx].entries.pop() {
+                            self.vertex_buffers.total_capacity -= removed.capacity;
+                        }
+                    }
+                    Some((BufferKind::Index, b_idx, _)) => {
+                        if let Some(removed) = self.index_buffers.buckets[b_idx].entries.pop() {
+                            self.index_buffers.total_capacity -= removed.capacity;
+                        }
+                    }
+                    None => break,
                 }
-                Some((BufferKind::Index, b_idx, index, _)) => {
-                    let removed = self.index_buffers.buckets[b_idx].entries.swap_remove(index);
-                    self.index_buffers.total_capacity -= removed.capacity;
-                }
-                None => break,
             }
         }
 
