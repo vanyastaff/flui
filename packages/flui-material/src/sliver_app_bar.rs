@@ -247,18 +247,28 @@ struct ExtentInputs {
     top_padding: f64,
 }
 
-fn extents(inputs: &ExtentInputs) -> (f64, f64) {
-    let collapsed = if inputs.pinned && inputs.floating && inputs.has_bottom {
-        inputs.collapsed_height.unwrap_or(0.0) + inputs.bottom_height + inputs.top_padding
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
     } else {
-        inputs.collapsed_height.unwrap_or(inputs.toolbar_height)
-            + inputs.bottom_height
-            + inputs.top_padding
+        0.0
+    }
+}
+
+fn extents(inputs: &ExtentInputs) -> (f64, f64) {
+    let toolbar_height = finite_non_negative(inputs.toolbar_height);
+    let bottom_height = finite_non_negative(inputs.bottom_height);
+    let top_padding = finite_non_negative(inputs.top_padding);
+    let collapsed_base = inputs.collapsed_height.map(finite_non_negative);
+    let expanded_base = inputs.expanded_height.map(finite_non_negative);
+
+    let collapsed = if inputs.pinned && inputs.floating && inputs.has_bottom {
+        finite_non_negative(collapsed_base.unwrap_or(0.0) + bottom_height + top_padding)
+    } else {
+        finite_non_negative(collapsed_base.unwrap_or(toolbar_height) + bottom_height + top_padding)
     };
-    let expanded = inputs.top_padding
-        + inputs
-            .expanded_height
-            .unwrap_or(inputs.toolbar_height + inputs.bottom_height);
+    let expanded =
+        finite_non_negative(top_padding + expanded_base.unwrap_or(toolbar_height + bottom_height));
     (collapsed, expanded.max(collapsed))
 }
 
@@ -445,5 +455,25 @@ mod tests {
             opacity.is_finite() && opacity == 0.0,
             "zero toolbar_height must return finite 0.0 opacity rather than NaN, got {opacity}"
         );
+    }
+
+    #[test]
+    fn extents_sanitizes_negative_and_non_finite_heights() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -24.0] {
+            let (min_e, max_e) = extents(&ExtentInputs {
+                toolbar_height: bad,
+                bottom_height: bad,
+                has_bottom: true,
+                expanded_height: Some(bad),
+                collapsed_height: Some(bad),
+                pinned: false,
+                floating: false,
+                top_padding: bad,
+            });
+            assert!(
+                min_e.is_finite() && min_e >= 0.0 && max_e.is_finite() && max_e >= min_e,
+                "extents must stay finite and non-negative for {bad:?}, got ({min_e}, {max_e})"
+            );
+        }
     }
 }

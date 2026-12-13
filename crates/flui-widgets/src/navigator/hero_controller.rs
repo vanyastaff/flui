@@ -102,8 +102,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use flui_animation::{Animatable, Animation, AnimationStatus, Curve, CurvedAnimation, SharedCurve};
-use flui_foundation::geometry::Size;
-use flui_foundation::geometry::{Matrix4, Rect};
+#[cfg(any(test, feature = "testing"))]
+use flui_foundation::geometry::Matrix4;
+use flui_foundation::geometry::{Rect, Size};
 
 use super::hero::{HeroHandle, HeroTag, RectTweenFactory};
 use super::hero_flight::{FlightEpoch, FlightManager, FlightPlan, finite_shuttle_rect};
@@ -164,6 +165,7 @@ impl FlightDirection {
 ///
 /// `pub` only so `crate::__test_access` can re-export it (ADR-0083 §4); the
 /// module is private, so nothing else names it.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Measurement {
     /// `None` when neither route was animating; see `FlightDirection::classify`.
@@ -251,13 +253,28 @@ pub struct HeroController {
 
 #[derive(Default)]
 struct HeroRecordings {
+    #[cfg(any(test, feature = "testing"))]
     measurements: RefCell<Vec<Measurement>>,
+    #[cfg(any(test, feature = "testing"))]
     manifests: RefCell<Vec<HeroFlightManifest>>,
 }
 
 impl HeroRecordings {
+    #[cfg(any(test, feature = "testing"))]
     fn record_manifests(&self, manifests: Vec<HeroFlightManifest>) {
         self.manifests.borrow_mut().extend(manifests);
+    }
+
+    #[cfg(not(any(test, feature = "testing")))]
+    #[inline]
+    #[expect(
+        clippy::unused_self,
+        reason = "signature matches the testing-enabled method that retains manifests"
+    )]
+    fn record_manifests(&self, manifests: Vec<HeroFlightManifest>) {
+        // Retire each manifest under FirstPanic containment so panicking user
+        // HeroTag destructors cannot double-panic and abort during drop.
+        drop(RetiredValues(manifests));
     }
 
     #[cfg(any(test, feature = "testing"))]
@@ -267,6 +284,7 @@ impl HeroRecordings {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl Drop for HeroRecordings {
     fn drop(&mut self) {
         let measurements = Terminal::new(std::mem::take(self.measurements.get_mut()));
@@ -536,33 +554,36 @@ impl MeasurementPass<'_> {
             return;
         }
 
-        // Read before `start_transition` restores offstage: this is the value the
-        // frame under measurement actually laid out with.
-        let to_animation_while_offstage = self.destination.primary_animation().value();
+        #[cfg(any(test, feature = "testing"))]
+        {
+            // Read before `start_transition` restores offstage: this is the value the
+            // frame under measurement actually laid out with.
+            let to_animation_while_offstage = self.destination.primary_animation().value();
 
-        let to_subtree = self.navigator.route_subtree(self.to);
-        let owner = self.navigator.render_tree();
+            let to_subtree = self.navigator.route_subtree(self.to);
+            let owner = self.navigator.render_tree();
 
-        let (to_size, to_transform) = match (to_subtree, owner) {
-            (Some(subtree), Some(owner)) => owner.with(|owner| {
-                let transform = owner
-                    .root_id()
-                    .and_then(|root| owner.transform_to(subtree.render_id, root));
-                (owner.box_size(subtree.render_id), transform)
-            }),
-            // An unmounted destination (`maintain_state == false` and covered) or an
-            // unmounted navigator: nothing to measure, and nothing to fake.
-            _ => (None, None),
-        };
+            let (to_size, to_transform) = match (to_subtree, owner) {
+                (Some(subtree), Some(owner)) => owner.with(|owner| {
+                    let transform = owner
+                        .root_id()
+                        .and_then(|root| owner.transform_to(subtree.render_id, root));
+                    (owner.box_size(subtree.render_id), transform)
+                }),
+                // An unmounted destination (`maintain_state == false` and covered) or an
+                // unmounted navigator: nothing to measure, and nothing to fake.
+                _ => (None, None),
+            };
 
-        recordings.measurements.borrow_mut().push(Measurement {
-            direction: self.direction,
-            from: self.from,
-            to: self.to,
-            to_size,
-            to_transform,
-            to_animation_while_offstage,
-        });
+            recordings.measurements.borrow_mut().push(Measurement {
+                direction: self.direction,
+                from: self.from,
+                to: self.to,
+                to_size,
+                to_transform,
+                to_animation_while_offstage,
+            });
+        }
 
         let started = self.start_transition();
         recordings.record_manifests(started);

@@ -499,14 +499,18 @@ impl EditableTextStore {
     /// observer.
     fn report_app_changes(&self, calls: &mut OwnerCalls) {
         let doc = self.read_doc();
-        let old = self.reported.borrow().clone();
-        let changed = old.text != doc.text;
-        let moved = changed || old.selection() != doc.selection();
-        let composition_changed = old.composing != doc.composing || old.origin != doc.origin;
         let observer = self.observer.borrow().clone();
+        let (changed, moved, composition_changed) = {
+            let old = self.reported.borrow();
+            let changed = old.text != doc.text;
+            let moved = changed || old.selection() != doc.selection();
+            let composition_changed = old.composing != doc.composing || old.origin != doc.origin;
+            (changed, moved, composition_changed)
+        };
         if (moved || composition_changed)
             && let Some(observer) = &observer
         {
+            let old = self.reported.borrow().clone();
             let change = if changed {
                 TextStoreChange::Text(text_change(&old.text, &doc.text))
             } else if composition_changed {
