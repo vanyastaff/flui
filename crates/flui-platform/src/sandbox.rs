@@ -247,15 +247,24 @@ pub enum Confinement {
     AppSandbox(AppSandbox),
 }
 
+#[cfg(windows)]
+const PATH_SEPARATORS: &[char] = &['/', '\\'];
+#[cfg(not(windows))]
+const PATH_SEPARATORS: &[char] = &['/'];
+
+#[cfg(windows)]
+const PATH_SEPARATOR_BYTES: &[u8] = b"/\\";
+#[cfg(not(windows))]
+const PATH_SEPARATOR_BYTES: &[u8] = b"/";
+
 /// Whether `path` is absolute and names its folders without `.` or `..`.
 #[must_use]
 pub fn is_plain(path: &Path) -> bool {
-    let separators: &[u8] = if cfg!(windows) { b"/\\" } else { b"/" };
     path.is_absolute()
         && !path
             .as_os_str()
             .as_encoded_bytes()
-            .split(|byte| separators.contains(byte))
+            .split(|byte| PATH_SEPARATOR_BYTES.contains(byte))
             .any(|segment| segment == b".")
         && path
             .components()
@@ -267,12 +276,7 @@ pub fn is_plain(path: &Path) -> bool {
 #[must_use]
 pub fn join_subpath(base: &Path, rest: &str) -> Option<PathBuf> {
     // `Path::components` drops non-leading `.` (`"Projects/."` yields only `Normal("Projects")`).
-    let has_dot = if cfg!(windows) {
-        rest.split(['/', '\\']).any(|segment| segment == ".")
-    } else {
-        rest.split('/').any(|segment| segment == ".")
-    };
-    if has_dot
+    if rest.split(PATH_SEPARATORS).any(|segment| segment == ".")
         || !Path::new(rest)
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
@@ -792,6 +796,28 @@ mod tests {
                 runtime.join("pipewire-0"),
             ]
         );
+        assert_eq!(
+            super::join_subpath(&home, "Projects/2026"),
+            Some(home.join("Projects/2026"))
+        );
+        assert_eq!(super::join_subpath(&home, ""), Some(home.clone()));
+        for rejected in ["/etc", "..", "a/../b", ".", "./here", "Projects/.", "a/./b"] {
+            assert_eq!(super::join_subpath(&home, rejected), None, "{rejected}");
+        }
+        assert!(super::is_plain(&home.join("Projects")));
+        assert!(!super::is_plain(&PathBuf::from("relative")));
+        assert!(!super::is_plain(&PathBuf::from(format!(
+            "{}/.",
+            home.display()
+        ))));
+        #[cfg(windows)]
+        {
+            assert_eq!(super::join_subpath(&home, r"Projects\."), None);
+            assert!(!super::is_plain(&PathBuf::from(format!(
+                r"{}\.",
+                home.display()
+            ))));
+        }
     }
 
     /// A manifest's entries are Linux paths: the table runs where they are
