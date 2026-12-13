@@ -191,6 +191,22 @@ where
         crate::protocol::ErasedBoxLayoutContext::descendant_layout_degraded(&self.inner)
     }
 
+    /// Marks this node's layout pass as provisional (for example, a layout
+    /// builder whose child build is still pending in this frame's fixpoint),
+    /// so an enclosing viewport withholds publishing scroll dimensions until
+    /// the real child is laid out.
+    #[inline]
+    pub fn note_provisional_layout(&mut self) {
+        crate::protocol::ErasedBoxLayoutContext::note_provisional_layout(&mut self.inner);
+    }
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    #[must_use]
+    pub fn descendant_layout_provisional(&self) -> bool {
+        crate::protocol::ErasedBoxLayoutContext::descendant_layout_provisional(&self.inner)
+    }
+
     /// The presentation's device pixel ratio, for a border or stroke width
     /// this node resolves in layout (ADR-0425 §5), so the inset it lays a
     /// child out at and the band it paints are one number. Reading it records
@@ -594,6 +610,20 @@ where
     #[must_use]
     pub fn descendant_layout_degraded(&self) -> bool {
         crate::protocol::ErasedSliverLayoutContext::descendant_layout_degraded(&self.inner)
+    }
+
+    /// Marks this sliver's layout pass as provisional (for example, a layout
+    /// builder whose child build is still pending in this frame's fixpoint).
+    #[inline]
+    pub fn note_provisional_layout(&mut self) {
+        crate::protocol::ErasedSliverLayoutContext::note_provisional_layout(&mut self.inner);
+    }
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    #[must_use]
+    pub fn descendant_layout_provisional(&self) -> bool {
+        crate::protocol::ErasedSliverLayoutContext::descendant_layout_provisional(&self.inner)
     }
 
     /// When the walk served sliver child `index`'s last committed geometry

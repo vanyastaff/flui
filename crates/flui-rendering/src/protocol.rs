@@ -44,7 +44,7 @@ pub use box_protocol::{
     ActualBaselineChildCallback, BoxChildIntrinsicCallback, BoxConstraintsCacheKey,
     BoxHitTestEntry, BoxHitTestResult, BoxProtocol, ChildState, DegradationProbe,
     DriverBoxLayoutContext, ErasedBoxLayoutContext, ErasedChildState, HitTestChildCallback,
-    RawBoxHitTestContext, RawBoxLayoutContext,
+    ProvisionalProbe, RawBoxHitTestContext, RawBoxLayoutContext,
 };
 #[doc(hidden)]
 pub use child_rects::ChildRects;

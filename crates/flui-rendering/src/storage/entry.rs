@@ -517,17 +517,25 @@ impl<P: Protocol> RenderEntry<P> {
         P::Constraints: Clone,
     {
         let mut dry_cache_invalidated = false;
-        self.layout_leaf_only_tracking(constraints, text, has_parent, &mut dry_cache_invalidated)
+        let mut provisional = false;
+        self.layout_leaf_only_tracking(
+            constraints,
+            text,
+            has_parent,
+            &mut dry_cache_invalidated,
+            &mut provisional,
+        )
     }
 
     /// Runs leaf layout like [`Self::layout_leaf_only`] and sets
-    /// `dry_cache_invalidated` when the node asked to drop cached dry queries.
+    /// `dry_cache_invalidated` / `provisional` when the node signalled them.
     pub(crate) fn layout_leaf_only_tracking(
         &mut self,
         constraints: P::Constraints,
         text: crate::pipeline::TextSource<'_>,
         has_parent: bool,
         dry_cache_invalidated: &mut bool,
+        provisional: &mut bool,
     ) -> crate::error::RenderResult<P::Geometry>
     where
         P::Geometry: Clone,
@@ -582,7 +590,7 @@ impl<P: Protocol> RenderEntry<P> {
         // becomes the closure's return) and maps `Err(panic_payload)`
         // into `Err(RenderError::Poisoned)` after logging the payload
         // message. Net: closure returns `Result<G, RenderError>`.
-        let (geometry_result, invalidated_dry) =
+        let (geometry_result, invalidated_dry, was_provisional) =
             <P as crate::protocol::Protocol>::with_leaf_erased_ctx(
                 constraints_for_ctx,
                 text,
@@ -597,6 +605,8 @@ impl<P: Protocol> RenderEntry<P> {
                         }));
                     let invalidated =
                         <P as crate::protocol::Protocol>::layout_invalidated_dry_cache(erased_ctx);
+                    let provisional_flag =
+                        <P as crate::protocol::Protocol>::layout_was_provisional(erased_ctx);
                     let result = match unwind_result {
                         // Inner Result propagates verbatim: Ok(geometry)
                         // or Err(RenderError::ContractViolation { ... } /
@@ -635,12 +645,15 @@ impl<P: Protocol> RenderEntry<P> {
                             ))
                         }
                     };
-                    (result, invalidated)
+                    (result, invalidated, provisional_flag)
                 },
             );
         if invalidated_dry {
             self.state.clear_dry_layout_cache();
             *dry_cache_invalidated = true;
+        }
+        if was_provisional {
+            *provisional = true;
         }
         let geometry = geometry_result?;
 

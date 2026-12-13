@@ -1779,10 +1779,6 @@ states which those are). The fraction of
 `SliverFractionalPadding` is not capped at 0.5: above it, the two insets together are longer
 than the viewport.
 
-Not built: a scroll offset set before the first frame is lost under a sliver builder, as under a
-box `LayoutBuilder` in a `SliverToBoxAdapter`; [gaps](../../../gaps.md#a-layout-builder-in-a-scroll-view-loses-the-scroll-offset-set-before-the-first-frame)
-holds it with what a fix needs.
-
 Tests. Harness (`crates/flui-objects/tests/harness/sliver_layout_builder.rs`, the family
 `family_sliver_layout_builder`): `harness_sliver_layout_builder_passes_its_dimensions_to_its_cell`
 (four axes, both inputs, a scroll and a resize),

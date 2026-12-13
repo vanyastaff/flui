@@ -241,6 +241,10 @@ impl Protocol for BoxProtocol {
     fn layout_invalidated_dry_cache(ctx: &Self::ErasedLayoutContext<'_>) -> bool {
         ctx.dry_cache_invalidated()
     }
+
+    fn layout_was_provisional(ctx: &Self::ErasedLayoutContext<'_>) -> bool {
+        ctx.provisional_layout()
+    }
 }
 
 /// Cache key for BoxConstraints.
@@ -375,6 +379,9 @@ enum BoxLayoutContextStorage<'ctx, P: ParentData + Default> {
         /// Set when the node's layout writes state that `compute_dry_layout`
         /// or `compute_dry_baseline` reads.
         dry_cache_invalidated: bool,
+        /// Set when the node's layout is provisional (a builder whose child
+        /// build is pending in this frame's fixpoint).
+        provisional_layout: bool,
     },
     /// Bridge path used by the `RenderObject<BoxProtocol>` blanket impl
     /// to reconstruct a typed view of an erased context.
@@ -408,6 +415,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 layout_child_callback: None,
                 text,
                 dry_cache_invalidated: false,
+                provisional_layout: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -430,6 +438,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 layout_child_callback: None,
                 text,
                 dry_cache_invalidated: false,
+                provisional_layout: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -458,6 +467,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 layout_child_callback: Some(layout_child_callback),
                 text,
                 dry_cache_invalidated: false,
+                provisional_layout: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -907,6 +917,24 @@ pub trait ErasedBoxLayoutContext {
     fn dry_cache_invalidated(&self) -> bool {
         false
     }
+
+    /// Marks this node's layout pass as provisional (a layout builder whose
+    /// child build is still pending in this frame's fixpoint), so an enclosing
+    /// viewport withholds publishing scroll dimensions until the real child is
+    /// laid out.
+    fn note_provisional_layout(&mut self) {}
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    fn descendant_layout_provisional(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Self::note_provisional_layout`] was called on this direct
+    /// leaf context.
+    fn provisional_layout(&self) -> bool {
+        false
+    }
 }
 
 impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutContext<'_, A, P> {
@@ -954,6 +982,36 @@ impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutC
                 ..
             } => *dry_cache_invalidated,
             BoxLayoutContextStorage::Proxy { erased, .. } => erased.dry_cache_invalidated(),
+        }
+    }
+
+    #[inline]
+    fn note_provisional_layout(&mut self) {
+        match &mut self.storage {
+            BoxLayoutContextStorage::Direct {
+                provisional_layout, ..
+            } => *provisional_layout = true,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.note_provisional_layout(),
+        }
+    }
+
+    #[inline]
+    fn descendant_layout_provisional(&self) -> bool {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct {
+                provisional_layout, ..
+            } => *provisional_layout,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_provisional(),
+        }
+    }
+
+    #[inline]
+    fn provisional_layout(&self) -> bool {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct {
+                provisional_layout, ..
+            } => *provisional_layout,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.provisional_layout(),
         }
     }
 
@@ -1221,6 +1279,38 @@ impl<'ctx> DegradationProbe<'ctx> {
     }
 }
 
+/// How a layout context records and observes a provisional descendant layout
+/// (for example, a layout builder whose child build is still pending in this
+/// frame's fixpoint).
+#[derive(Debug, Clone, Copy)]
+pub struct ProvisionalProbe<'ctx> {
+    events: &'ctx std::cell::Cell<u64>,
+    baseline: u64,
+}
+
+impl<'ctx> ProvisionalProbe<'ctx> {
+    /// A probe over the walk's provisional-layout counter, remembering its
+    /// current value.
+    #[must_use]
+    pub fn new(events: &'ctx std::cell::Cell<u64>) -> Self {
+        Self {
+            events,
+            baseline: events.get(),
+        }
+    }
+
+    /// Records a provisional layout event in this walk.
+    pub fn note(&self) {
+        self.events.set(self.events.get().saturating_add(1));
+    }
+
+    /// Whether a provisional layout event was recorded since the probe was taken.
+    #[must_use]
+    pub fn provisional(&self) -> bool {
+        self.events.get() > self.baseline
+    }
+}
+
 /// Driver-native, parent-data-erased implementation of
 /// [`ErasedBoxLayoutContext`] — the production layout walk's context.
 ///
@@ -1233,6 +1323,10 @@ pub struct DriverBoxLayoutContext<'ctx> {
     /// See [`DegradationProbe`]: how this context learns of a degraded
     /// descendant. `None` in contexts the production walk did not build.
     degradation: Option<DegradationProbe<'ctx>>,
+    /// See [`ProvisionalProbe`]: how this context records and observes a
+    /// provisional descendant layout. `None` in contexts the production walk
+    /// did not build.
+    provisional: Option<ProvisionalProbe<'ctx>>,
     children: &'ctx mut Vec<ErasedChildState>,
     child_ids: &'ctx [flui_foundation::RenderId],
     layout_child_callback: BoxChildLayoutCallback<'ctx>,
@@ -1306,6 +1400,7 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
         Self {
             constraints,
             degradation,
+            provisional: None,
             children,
             child_ids,
             layout_child_callback,
@@ -1315,6 +1410,13 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
             text,
             dry_cache_invalidated: false,
         }
+    }
+
+    /// Attaches the walk's provisional-layout probe.
+    #[must_use]
+    pub(crate) fn with_provisional(mut self, probe: ProvisionalProbe<'ctx>) -> Self {
+        self.provisional = Some(probe);
+        self
     }
 
     /// Whether the node laid out against this context called
@@ -1348,6 +1450,16 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
 
     fn dry_cache_invalidated(&self) -> bool {
         self.dry_cache_invalidated
+    }
+
+    fn note_provisional_layout(&mut self) {
+        if let Some(probe) = self.provisional {
+            probe.note();
+        }
+    }
+
+    fn descendant_layout_provisional(&self) -> bool {
+        self.provisional.is_some_and(|probe| probe.provisional())
     }
 
     fn child_count(&self) -> usize {
