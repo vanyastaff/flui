@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_platform::{
-    ClipboardEntryId, ClipboardError, ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment,
-    ExpiryClearing, capability::Resolver,
+    ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
+    ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
+    capability::Resolver,
+    transfer::data::{Mime, TransferLimits, TransferPayload},
 };
 
 /// The host's plain-text clipboard, owner-local: what
@@ -31,6 +33,15 @@ pub trait NativeClipboard {
     /// holds no text, a [`ClipboardError`](flui_platform::ClipboardError) when
     /// the host could not read it.
     fn read_text(&self, answer: Resolver<ClipboardRead>);
+
+    /// Read the first format in `ask` that the clipboard holds, enforcing
+    /// `ask.limits()` before copying (ADR-0312 §7).
+    ///
+    /// Default body answers `Ok(None)` so plain-text hosts keep compiling until
+    /// they implement multi-format reads.
+    fn read(&self, _ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
+        let _ = answer.resolve(Ok(None));
+    }
 
     /// Replace the clipboard's text with `write`'s, kept out of the
     /// clipboard's history and cloud sync when it is concealed as far as
@@ -242,12 +253,55 @@ pub(crate) fn host_text(text: String) -> ClipboardRead {
     Ok(Some(Arc::from(text)))
 }
 
+/// Enforce `limits.max_bytes` on a rich clipboard read before copying
+/// (ADR-0312 §7), returning [`ClipboardError::TooLarge`] when exceeded.
+pub(crate) fn admit_payload_bytes(
+    len: u64,
+    limits: TransferLimits,
+) -> Result<(), flui_platform::ClipboardError> {
+    if limits.enforce(len).is_err() {
+        tracing::warn!(
+            len,
+            limit = limits.max_bytes,
+            "a rich clipboard read past its byte limit was refused"
+        );
+        return Err(flui_platform::ClipboardError::TooLarge);
+    }
+    Ok(())
+}
+
+/// Convert a [`ClipboardRead`] into a [`ClipboardPayloadRead`] enforcing
+/// `limits` (ADR-0312 §7).
+pub(crate) fn text_read_as_payload(
+    read: ClipboardRead,
+    limits: TransferLimits,
+) -> ClipboardPayloadRead {
+    match read {
+        Ok(Some(text)) => {
+            admit_payload_bytes(text.len() as u64, limits)?;
+            Ok(Some(TransferPayload::Text(text.to_string())))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// A clipboard the operating system reads and writes synchronously on the
 /// owner thread, with no other process able to keep it waiting: its read
 /// and its write answer at once.
 pub(crate) trait SyncClipboard {
     /// The clipboard's text now, or why it could not be read.
     fn read_now(&self) -> ClipboardRead;
+
+    /// Read the first format in `ask` that the clipboard holds, enforcing
+    /// `ask.limits()` before copying (ADR-0312 §7).
+    fn read_payload_now(&self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
+        if ask.formats().contains(&ClipboardFormat::Text) {
+            text_read_as_payload(self.read_now(), ask.limits())
+        } else {
+            Ok(None)
+        }
+    }
 
     /// Replace the clipboard's text with `write`'s, or say why it could not.
     fn write_now(&self, write: ClipboardWrite) -> ClipboardWritten;
@@ -267,6 +321,10 @@ impl<C: SyncClipboard> NativeClipboard for C {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
         // A retired owner has nobody left to answer.
         let _ = answer.resolve(self.read_now());
+    }
+
+    fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
+        let _ = answer.resolve(self.read_payload_now(&ask));
     }
 
     fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
@@ -313,16 +371,39 @@ static_assertions::assert_not_impl_any!(MemoryClipboard: Sync);
 #[derive(Default)]
 struct MemoryState {
     text: Option<Arc<str>>,
-    /// How many writes changed the text, the token an expiring entry is
+    html: Option<Arc<str>>,
+    media: Vec<(Mime, Arc<[u8]>)>,
+    /// How many writes changed the clipboard, the token an expiring entry is
     /// recorded with.
     revision: u64,
     expiring: ExpiringRecord<u64>,
 }
 
 impl MemoryState {
-    /// Hold `text` from now on, a write that makes `entry` when it expires.
-    fn hold(&mut self, text: Option<Arc<str>>, entry: Option<ClipboardEntryId>) {
+    /// Hold `text` and any additional representations from now on, a write
+    /// that makes `entry` when it expires.
+    fn hold(
+        &mut self,
+        text: Option<Arc<str>>,
+        extra: Vec<TransferPayload>,
+        entry: Option<ClipboardEntryId>,
+    ) {
         self.text = text;
+        self.html = None;
+        self.media.clear();
+        for payload in extra {
+            match payload {
+                TransferPayload::Text(t) => self.text = Some(Arc::from(t)),
+                TransferPayload::Html(h) => self.html = Some(Arc::from(h)),
+                TransferPayload::Custom { mime, bytes } => {
+                    if let Some((_, existing)) = self.media.iter_mut().find(|(m, _)| *m == mime) {
+                        *existing = bytes;
+                    } else {
+                        self.media.push((mime, bytes));
+                    }
+                }
+            }
+        }
         self.revision = self
             .revision
             .checked_add(1)
@@ -340,9 +421,11 @@ impl MemoryClipboard {
     /// entry of this application's is there any more.
     #[cfg(test)]
     pub(crate) fn copy_from_elsewhere(&self, text: impl Into<String>) {
-        self.state
-            .borrow_mut()
-            .hold(Some(Arc::<str>::from(Into::<String>::into(text))), None);
+        self.state.borrow_mut().hold(
+            Some(Arc::<str>::from(Into::<String>::into(text))),
+            Vec::new(),
+            None,
+        );
     }
 }
 
@@ -350,8 +433,11 @@ impl std::fmt::Debug for MemoryClipboard {
     // Hand-written: the text may be private to the user. Whether it holds
     // any is safe to show.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.state.borrow();
         f.debug_struct("MemoryClipboard")
-            .field("has_text", &self.state.borrow().text.is_some())
+            .field("has_text", &state.text.is_some())
+            .field("has_html", &state.html.is_some())
+            .field("media_count", &state.media.len())
             .finish()
     }
 }
@@ -365,10 +451,62 @@ impl SyncClipboard for MemoryClipboard {
         text.as_ref().map_or(Ok(None), owned_text)
     }
 
+    fn read_payload_now(&self, ask: &ClipboardAsk) -> ClipboardPayloadRead {
+        enum Found {
+            Text(Arc<str>),
+            Html(Arc<str>),
+            Media(Mime, Arc<[u8]>),
+        }
+        let found = {
+            let state = self.state.borrow();
+            let mut matched = None;
+            for fmt in ask.formats() {
+                match fmt {
+                    ClipboardFormat::Text => {
+                        if let Some(text) = &state.text {
+                            matched = Some(Found::Text(Arc::clone(text)));
+                            break;
+                        }
+                    }
+                    ClipboardFormat::Html => {
+                        if let Some(html) = &state.html {
+                            matched = Some(Found::Html(Arc::clone(html)));
+                            break;
+                        }
+                    }
+                    ClipboardFormat::Media(mime) => {
+                        if let Some((_, bytes)) = state.media.iter().find(|(m, _)| m == mime) {
+                            matched = Some(Found::Media(mime.clone(), Arc::clone(bytes)));
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            matched
+        };
+        match found {
+            Some(Found::Text(text)) => {
+                admit_payload_bytes(text.len() as u64, ask.limits())?;
+                Ok(Some(TransferPayload::Text(text.to_string())))
+            }
+            Some(Found::Html(html)) => {
+                admit_payload_bytes(html.len() as u64, ask.limits())?;
+                Ok(Some(TransferPayload::Html(html.to_string())))
+            }
+            Some(Found::Media(mime, bytes)) => {
+                admit_payload_bytes(bytes.len() as u64, ask.limits())?;
+                Ok(Some(TransferPayload::Custom { mime, bytes }))
+            }
+            None => Ok(None),
+        }
+    }
+
     fn write_now(&self, write: ClipboardWrite) -> ClipboardWritten {
         let entry = write.entry();
-        let text = Arc::<str>::from(write.into_text());
-        self.state.borrow_mut().hold(Some(text), entry);
+        let (text, extra) = write.into_parts();
+        let text = Arc::<str>::from(text);
+        self.state.borrow_mut().hold(Some(text), extra, entry);
         Ok(())
     }
 
@@ -383,8 +521,8 @@ impl SyncClipboard for MemoryClipboard {
     }
 
     fn clear_expired_now(&self, entry: ExpiredEntry) -> ExpiredClear {
-        // The text cleared drops after the borrow: it holds no user code, but
-        // a secret is let go of with nothing held either way.
+        // The cleared payloads drop after the borrow: they hold no user code,
+        // but a secret is let go of with nothing held either way.
         let cleared = {
             let mut state = self.state.borrow_mut();
             let now = state.revision;
@@ -392,8 +530,10 @@ impl SyncClipboard for MemoryClipboard {
                 ClearDecision::NotHeld => return ExpiredClear::NotHeld,
                 ClearDecision::Clear => {
                     let text = state.text.take();
-                    state.hold(None, None);
-                    text
+                    let html = state.html.take();
+                    let media = std::mem::take(&mut state.media);
+                    state.hold(None, Vec::new(), None);
+                    (text, html, media)
                 }
             }
         };
@@ -665,5 +805,56 @@ mod owned_tests {
             Ok(())
         );
         assert_eq!(clipboard.read_now(), Err(ClipboardError::TooLarge));
+    }
+
+    #[test]
+    fn memory_clipboard_serves_rich_formats_and_enforces_limits() {
+        use std::sync::Arc;
+
+        use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+        use flui_platform::{ClipboardAsk, ClipboardFormat};
+
+        let clipboard = MemoryClipboard::new();
+        let custom_mime = Mime::new("application/x-flui-node");
+        let write = ClipboardWrite::text("plain")
+            .with(TransferPayload::Html("<em>rich</em>".into()))
+            .with(TransferPayload::Custom {
+                mime: custom_mime.clone(),
+                bytes: Arc::from([1_u8, 2, 3, 4, 5]),
+            });
+        assert_eq!(clipboard.write_now(write), Ok(()));
+
+        let html = clipboard.read_payload_now(&ClipboardAsk::new(
+            vec![ClipboardFormat::Html, ClipboardFormat::Text],
+            TransferLimits::default(),
+        ));
+        assert_eq!(
+            html,
+            Ok(Some(TransferPayload::Html("<em>rich</em>".into())))
+        );
+
+        let custom = clipboard.read_payload_now(&ClipboardAsk::new(
+            vec![ClipboardFormat::Media(custom_mime.clone())],
+            TransferLimits::default(),
+        ));
+        assert_eq!(
+            custom,
+            Ok(Some(TransferPayload::Custom {
+                mime: custom_mime.clone(),
+                bytes: Arc::from([1_u8, 2, 3, 4, 5]),
+            }))
+        );
+
+        let capped = clipboard.read_payload_now(&ClipboardAsk::new(
+            vec![ClipboardFormat::Media(custom_mime)],
+            TransferLimits::default().with_max_bytes(4),
+        ));
+        assert_eq!(capped, Err(ClipboardError::TooLarge));
+
+        let missing = clipboard.read_payload_now(&ClipboardAsk::new(
+            vec![ClipboardFormat::Media(Mime::new("image/png"))],
+            TransferLimits::default(),
+        ));
+        assert_eq!(missing, Ok(None));
     }
 }

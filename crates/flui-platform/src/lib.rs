@@ -203,8 +203,9 @@ pub use target_platform::TargetPlatform;
 pub use text::ime::ImeEvent;
 pub use text::input::PlatformTextInput;
 pub use transfer::clipboard::{
-    ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardExpiryError, ClipboardRead,
-    ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
+    ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardExpiryError,
+    ClipboardFormat, ClipboardPayloadRead, ClipboardRead, ClipboardWrite, ClipboardWritten,
+    Concealment, ExpiryClearing,
 };
 pub use unsupported::{Availability, CapabilityAbsence, Unsupported, UnsupportedReason};
 pub use window::brightness::Brightness;
