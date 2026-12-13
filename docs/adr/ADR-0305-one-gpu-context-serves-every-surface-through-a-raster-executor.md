@@ -180,11 +180,13 @@ pub struct GpuContext {
   implements on Vulkan alone (`wgpu-types/src/features.rs:1163-1172`), and every pipeline site
   creates through the context's cache (`crates/flui-engine/src/pipelines.rs`); elsewhere
   there is none. Its data lives in the application's machine-local storage under one name,
-  `gpu-pipeline-cache` (`crates/flui-engine/src/pipelines/store.rs`), loaded by
-  `GpuContext::load_pipeline_cache` before the first window attaches. The stored value is an
+  `gpu-pipeline-cache` (`flui_engine::PIPELINE_CACHE`, `crates/flui-engine/src/pipelines/store.rs`), loaded by
+  `GpuContext::load_pipeline_cache` before the first window attaches. That load is an
+  `unsafe fn`: its caller promises that nothing but the engine writes the name, and `flui-app`
+  keeps it so by refusing the name in the storage handle widgets get (`HostStorageProvider`). The stored value is an
   envelope: a tag, the adapter's `wgpu::util::pipeline_cache_key` (vendor and device), the
   payload's length and a 64-bit `FxHasher` digest over key and payload (a crate the engine
-  already has; the store has one writer, so the digest catches a torn or altered value, not a
+  already has; the name has one writer, so the digest catches a torn or altered value, not a
   forger), refused above 64 MiB. wgpu checks
   only the payload's header, so a truncated, extended or altered value, or another adapter's, is
   the envelope's to refuse; a refused value is emptied at once and the context starts cold,

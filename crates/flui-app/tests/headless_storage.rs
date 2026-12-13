@@ -99,6 +99,10 @@ fn headless_storage_reaches_app_lifecycle() {
                 "explicit disk root survives a fresh platform",
                 disk_survives_fresh_platform,
             ),
+            (
+                "the engine's pipeline cache is not a widget's to touch",
+                pipeline_cache_refused_to_widgets,
+            ),
         ],
     );
 }
@@ -288,4 +292,61 @@ fn disk_survives_fresh_platform() {
         run.join().expect("disk reader joins").exit,
         RunExit::Returned
     );
+}
+
+/// The driver reads the stored pipeline cache back as it was written
+/// (`flui_engine::GpuContext::load_pipeline_cache`), so a widget's storage
+/// refuses that name, for reading and copying as well as writing, and the
+/// value stays as the engine left it.
+///
+/// Red-check: hand widgets the host's storage itself in
+/// `HostStorageProvider::provide` and the widget's publish replaces the value.
+fn pipeline_cache_refused_to_widgets() {
+    let app = directory("pipeline-cache-storage");
+    let platform = HeadlessPlatform::new();
+    let store = platform.data_store(&app);
+    let engine = store
+        .write(&flui_engine::PIPELINE_CACHE, b"engine", WriteMode::Replace)
+        .expect("the engine's value written");
+    let executors = DeterministicExecutors::new();
+    let config = AppConfig::new()
+        .application_identity(identity())
+        .storage_dir(app);
+    let (run, storage) = start(config, platform, &executors);
+    let storage = storage.expect("the configured capability is available");
+    let refused = || {
+        Err(StorageError::Inaccessible {
+            kind: std::io::ErrorKind::PermissionDenied,
+        })
+    };
+    let name = flui_engine::PIPELINE_CACHE;
+    assert_eq!(
+        complete(
+            &executors,
+            storage.publish(&name, b"forged".to_vec(), WriteMode::Replace)
+        )
+        .map(drop),
+        refused(),
+        "a widget cannot write it"
+    );
+    assert_eq!(
+        complete(&executors, storage.read(&name, 64)).map(drop),
+        refused(),
+        "nor read it"
+    );
+    assert_eq!(
+        complete(&executors, storage.copy_aside(&name)).map(drop),
+        refused(),
+        "nor copy it aside"
+    );
+    let kept = store.read(&name, 64).expect("the engine's value reads");
+    assert_eq!(kept.bytes.as_deref(), Some(b"engine".as_slice()));
+    assert_eq!(kept.version, engine);
+    let other = StorageName::machine_local("gpu-pipeline-cache-notes");
+    complete(
+        &executors,
+        storage.publish(&other, b"notes".to_vec(), WriteMode::Replace),
+    )
+    .expect("every other name is the widget's");
+    assert_eq!(run.join().expect("run joins").exit, RunExit::Returned);
 }

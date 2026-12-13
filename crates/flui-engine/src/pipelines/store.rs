@@ -28,9 +28,15 @@ use std::sync::Arc;
 use flui_platform::{Storage, StorageError, StorageName, WriteMode};
 use std::hash::Hasher as _;
 
-/// The stored value: this machine's compiled pipelines, which another
-/// machine's driver cannot use.
-pub(crate) const PIPELINE_CACHE: StorageName = StorageName::machine_local("gpu-pipeline-cache");
+/// The [`Storage`] name the engine keeps the driver's pipeline cache under:
+/// this machine's compiled pipelines, which another machine's driver cannot
+/// use.
+///
+/// The engine alone writes it.
+/// [`GpuContext::load_pipeline_cache`](crate::GpuContext::load_pipeline_cache)
+/// hands the driver what it finds there, so a host that gives other code the
+/// same storage keeps this name from it.
+pub const PIPELINE_CACHE: StorageName = StorageName::machine_local("gpu-pipeline-cache");
 
 /// The longest envelope read or written, in bytes. A driver's cache for the
 /// engine's pipelines is a few megabytes at most; anything longer is not one.
@@ -40,8 +46,8 @@ pub(crate) const MAX_ENVELOPE_BYTES: u64 = 64 * 1024 * 1024;
 const TAG: [u8; 8] = *b"FLUIPLC1";
 
 /// The bytes of the envelope's digest, an `FxHasher` sum: it catches a value
-/// torn or altered by accident, which is what a store only its owner writes
-/// can suffer (see `create_cache`).
+/// torn or altered by accident, which is what a name only the engine writes
+/// can suffer (see [`PipelineStore::load`]).
 const DIGEST_BYTES: usize = 8;
 
 /// Why stored bytes are not a pipeline cache for this adapter.
@@ -187,7 +193,19 @@ impl PipelineStore {
     /// Never fails: a read error leaves the cache cold, and a value the
     /// envelope refuses is emptied as well, so the next run does not read it
     /// again.
-    pub(crate) async fn load(
+    ///
+    /// # Safety
+    ///
+    /// A value `storage` holds under [`PIPELINE_CACHE`] that decodes as an
+    /// envelope for `adapter` carries bytes that `wgpu::PipelineCache::get_data`
+    /// returned on an adapter with the same `pipeline_cache_key`: [`Self::save`]
+    /// wrote it. The envelope's digest catches a value torn or altered by
+    /// accident, not one forged, so no other code may write that name.
+    #[expect(
+        unsafe_code,
+        reason = "the stored bytes reach wgpu's unsafe `create_pipeline_cache`, whose contract only the storage's writer can keep"
+    )]
+    pub(crate) async unsafe fn load(
         device: &wgpu::Device,
         adapter: &wgpu::AdapterInfo,
         storage: Arc<dyn Storage>,
@@ -218,7 +236,13 @@ impl PipelineStore {
             None => None,
         };
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let (cache, seeded) = create_cache(device, payload);
+        // SAFETY: `payload` is `None`, or what `decode` returned: it returns
+        // a payload only from an envelope whose key equals this adapter's
+        // (both from `cache_key`) and whose digest over key and payload
+        // matches, and this function's contract says such an envelope
+        // carries bytes `get_data` returned for that key, which is
+        // `create_cache`'s contract.
+        let (cache, seeded) = unsafe { create_cache(device, payload) };
         let (cache, seeded) = match scope.pop().await {
             None => (cache, seeded),
             // wgpu refused data the driver did not make for this device
@@ -226,7 +250,7 @@ impl PipelineStore {
             // value, so a cold one replaces it.
             Some(error) => {
                 tracing::info!(%error, "wgpu refused the stored pipeline cache; starting cold");
-                create_cache(device, None)
+                (cold_cache(device), false)
             }
         };
         tracing::debug!(seeded, "pipeline cache created");
@@ -249,7 +273,7 @@ impl PipelineStore {
     ) -> Option<Self> {
         let key = cache_key(device, adapter)?;
         Some(Self {
-            cache: create_cache(device, None).0,
+            cache: cold_cache(device),
             key: key.into(),
             storage,
             #[cfg(test)]
@@ -319,22 +343,19 @@ fn empty(storage: &dyn Storage) {
 }
 
 /// A pipeline cache on `device`, from `data` when given, and whether it was.
+///
+/// # Safety
+///
+/// `data` is `None`, or bytes that `wgpu::PipelineCache::get_data` returned
+/// on an adapter with the same `pipeline_cache_key` as `device`'s, unaltered:
+/// wgpu checks only their header, and the driver reads the rest.
 #[expect(
     unsafe_code,
-    reason = "wgpu creates a pipeline cache only through an unsafe call; its bytes come from a checked envelope"
+    reason = "wgpu creates a pipeline cache only through an unsafe call"
 )]
-fn create_cache(device: &wgpu::Device, data: Option<&[u8]>) -> (wgpu::PipelineCache, bool) {
-    // SAFETY: `create_pipeline_cache` requires `data` to be bytes that
-    // `wgpu::PipelineCache::get_data` returned on an adapter with the same
-    // `pipeline_cache_key`. `data` is `None`, or the payload `decode`
-    // returned: `save` wrapped exactly what `get_data` returned with the key
-    // of the device's adapter, and `decode` returns it only when the stored
-    // key equals this adapter's key (`load` derives both with `cache_key`) and
-    // the digest over key and payload matches, so the bytes are the
-    // ones `get_data` returned for this adapter key, unaltered. The digest
-    // proves integrity, not origin: the value lives in the application's own
-    // machine-local data directory, which the platform store creates for its
-    // owner alone, so the only writer of an envelope is `save`.
+unsafe fn create_cache(device: &wgpu::Device, data: Option<&[u8]>) -> (wgpu::PipelineCache, bool) {
+    // SAFETY: this function's contract is `create_pipeline_cache`'s: `data`
+    // is `None` or bytes `get_data` returned for this adapter's key.
     let cache = unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
             label: Some("FLUI Pipeline Cache"),
@@ -343,6 +364,16 @@ fn create_cache(device: &wgpu::Device, data: Option<&[u8]>) -> (wgpu::PipelineCa
         })
     };
     (cache, data.is_some())
+}
+
+/// An empty pipeline cache on `device`.
+#[expect(
+    unsafe_code,
+    reason = "wgpu creates a pipeline cache only through an unsafe call"
+)]
+fn cold_cache(device: &wgpu::Device) -> wgpu::PipelineCache {
+    // SAFETY: no data is handed to the driver.
+    unsafe { create_cache(device, None) }.0
 }
 
 #[cfg(test)]

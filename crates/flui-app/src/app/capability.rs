@@ -473,7 +473,7 @@ struct HostStorageProvider {
 impl CapabilityProvider<StorageCapability> for HostStorageProvider {
     fn provide(&self, _ctx: &ProviderContext<'_>) -> Result<StorageHandle, Unsupported> {
         let refusal = match &*self.slot.storage.borrow() {
-            Ok(storage) => return Ok(StorageHandle::new(Arc::clone(storage))),
+            Ok(storage) => return Ok(StorageHandle::new(widget_storage(storage))),
             Err(refusal) => *refusal,
         };
         // The first widget refused for want of a directory says how to name
@@ -490,6 +490,73 @@ impl CapabilityProvider<StorageCapability> for HostStorageProvider {
             );
         }
         Err(refusal)
+    }
+}
+
+/// The host's storage as widgets reach it: every name but the engine's
+/// pipeline cache, [`flui_engine::PIPELINE_CACHE`], which the driver reads
+/// back as it was stored and so only the engine may write.
+#[cfg(not(target_arch = "wasm32"))]
+fn widget_storage(storage: &Arc<dyn Storage>) -> Arc<dyn Storage> {
+    Arc::new(WidgetStorage(Arc::clone(storage)))
+}
+
+/// The web keeps no pipeline cache.
+#[cfg(target_arch = "wasm32")]
+fn widget_storage(storage: &Arc<dyn Storage>) -> Arc<dyn Storage> {
+    Arc::clone(storage)
+}
+
+/// A storage that refuses [`flui_engine::PIPELINE_CACHE`] and forwards every
+/// other name.
+#[cfg(not(target_arch = "wasm32"))]
+struct WidgetStorage(Arc<dyn Storage>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl WidgetStorage {
+    /// The answer to any request for the engine's name.
+    fn refused<T: Send + 'static>() -> flui_platform::StorageFuture<T> {
+        Box::pin(std::future::ready(Err(
+            flui_platform::StorageError::Inaccessible {
+                kind: std::io::ErrorKind::PermissionDenied,
+            },
+        )))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Storage for WidgetStorage {
+    fn read(
+        &self,
+        name: &flui_platform::StorageName,
+        limit: u64,
+    ) -> flui_platform::StorageFuture<flui_platform::Stored> {
+        if *name == flui_engine::PIPELINE_CACHE {
+            return Self::refused();
+        }
+        self.0.read(name, limit)
+    }
+
+    fn publish(
+        &self,
+        name: &flui_platform::StorageName,
+        bytes: Vec<u8>,
+        mode: flui_platform::WriteMode,
+    ) -> flui_platform::StorageFuture<flui_platform::StoredVersion> {
+        if *name == flui_engine::PIPELINE_CACHE {
+            return Self::refused();
+        }
+        self.0.publish(name, bytes, mode)
+    }
+
+    fn copy_aside(
+        &self,
+        name: &flui_platform::StorageName,
+    ) -> flui_platform::StorageFuture<flui_platform::CopiedAside> {
+        if *name == flui_engine::PIPELINE_CACHE {
+            return Self::refused();
+        }
+        self.0.copy_aside(name)
     }
 }
 
