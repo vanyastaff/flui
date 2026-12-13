@@ -1044,3 +1044,80 @@ fn a_relayout_reshapes_into_the_layout_it_dropped() {
         first.allocations
     );
 }
+
+/// A recolour keeps the layout and asks the heap for the run colours it
+/// records, plus the decor of a paragraph that paints more than its glyphs.
+/// A plain paragraph builds no decor, and while its spans fit the painter's
+/// inline room (one style, two colours) the spans and colours it compares
+/// stay off the heap; a second span spills the styles of the old text and
+/// of the new.
+#[test]
+fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+    use flui_painting::Invalidation;
+    use flui_painting::styling::Color;
+    use flui_painting::typography::{InlineSpan, TextStyle};
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the painting contracts count allocations"
+    );
+    let fonts = FontCollection::new();
+    let filled_style = TextStyle {
+        background_color: Some(Color::BLACK),
+        ..TextStyle::default()
+    };
+    let plain = |color| TextSpan::styled("aaaa bbbb", TextStyle::default().with_color(color));
+    let filled = |color| TextSpan::styled("aaaa bbbb", filled_style.clone().with_color(color));
+    let two_spans = |color| plain(color).with_child(TextSpan::new(" cccc"));
+    type Fixture<'a> = &'a dyn Fn(Color) -> TextSpan;
+    let rows: [(&str, Fixture<'_>, u64); 3] = [
+        ("plain", &plain, 1),
+        ("filled", &filled, 3),
+        ("two spans", &two_spans, 3),
+    ];
+    for (name, in_color, allocations) in rows {
+        let mut painter = TextPainter::new()
+            .with_text(in_color(Color::BLACK))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, 400.0)
+            .expect("valid fixture lays out");
+        let recolored: Option<InlineSpan> = Some(in_color(Color::WHITE).into());
+        let (heap, invalidation) = HeapCounts::during(|| painter.set_text(recolored));
+        assert_eq!(
+            invalidation,
+            Invalidation::Paint,
+            "{name}: a recolour keeps the layout"
+        );
+        assert_eq!(heap.allocations, allocations, "{name}: {heap:?}");
+    }
+}
+
+/// A placeholder root is shaped as the one object replacement character a
+/// text root holding that character is shaped as.
+#[test]
+fn a_placeholder_root_lays_out_as_an_object_replacement_character() {
+    use flui_painting::typography::{InlineSpan, PlaceholderAlignment, PlaceholderSpan};
+
+    let fonts = FontCollection::new();
+    let laid_out = |text: InlineSpan| {
+        let mut painter = TextPainter::new()
+            .with_text(text)
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, 400.0)
+            .expect("valid fixture lays out");
+        painter.size()
+    };
+    let placeholder = laid_out(InlineSpan::from(PlaceholderSpan::new(
+        4.0,
+        4.0,
+        PlaceholderAlignment::Middle,
+    )));
+    assert!(placeholder.width > 0.0, "{placeholder:?}");
+    assert_eq!(
+        placeholder,
+        laid_out(InlineSpan::from(TextSpan::new("\u{FFFC}")))
+    );
+}
