@@ -719,10 +719,10 @@ impl PipelineOwner {
         let Some(constraints) = entry.state().constraints() else {
             return false;
         };
-        if position.main_axis < 0.0
-            || position.main_axis >= geometry.hit_test_extent
-            || position.cross_axis < 0.0
-            || position.cross_axis >= constraints.cross_axis_extent
+        if !(position.main_axis >= 0.0
+            && position.main_axis < geometry.hit_test_extent
+            && position.cross_axis >= 0.0
+            && position.cross_axis < constraints.cross_axis_extent)
         {
             return false;
         }

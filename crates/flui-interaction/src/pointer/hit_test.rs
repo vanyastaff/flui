@@ -549,6 +549,13 @@ impl HitTestResult {
         &self.path
     }
 
+    /// Consumes this result and moves its hit path out without cloning.
+    #[inline]
+    #[must_use]
+    pub(crate) fn into_path(mut self) -> Vec<HitTestEntry> {
+        std::mem::take(&mut self.path)
+    }
+
     /// Returns mutable path.
     #[inline]
     pub fn path_mut(&mut self) -> &mut Vec<HitTestEntry> {
@@ -1276,5 +1283,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn into_path_moves_entries_without_cloning() {
+        let mut result = HitTestResult::new();
+        result.add(HitTestEntry::new(RenderId::new(11)));
+        result.add(HitTestEntry::new(RenderId::new(22)));
+        let ptr = result.path().as_ptr();
+        let moved = result.into_path();
+        assert_eq!(moved.len(), 2);
+        assert_eq!(moved.as_ptr(), ptr);
     }
 }

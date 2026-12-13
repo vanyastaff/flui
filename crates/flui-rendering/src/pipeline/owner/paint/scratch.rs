@@ -68,6 +68,11 @@ impl PaintScratch {
         recycle_vec(&mut composer.orphans);
         recycle_vec(&mut composer.own_effects);
         recycle_vec(&mut composer.painted_slots);
+        recycle_vec(&mut composer.served_order);
+        recycle_set(&mut composer.unsettled);
+        recycle_set(&mut composer.left_out);
+        recycle_set(&mut composer.retaken);
+        recycle_vec(&mut composer.reach_moved);
         composer.chunk_index.recycle(KEPT_CAPACITY);
         composer.command_values.shrink_to(KEPT_VALUE_BYTES);
         let peak = std::mem::take(&mut composer.fragment_peak);
@@ -291,7 +296,7 @@ pub(super) struct ComposerScratch {
     pub(super) unsettled: FxHashSet<RenderId>,
     /// The boundaries the pass left out for a clip (ADR-0442 §1): they keep no record and no
     /// retained layer. Empty between passes.
-    pub(super) left_out: Vec<RenderId>,
+    pub(super) left_out: FxHashSet<RenderId>,
     /// The boundaries a take-back unserved after their serve painted or patched them: that
     /// serve spent their paint flags and layer requests, so a later placement in the pass
     /// paints them again. Empty between passes.
@@ -454,5 +459,31 @@ mod tests {
                 "room past twice the cap: {left:?}"
             );
         }
+    }
+
+    #[test]
+    fn paint_scratch_recycle_clears_and_caps_all_collections() {
+        let mut scratch = super::PaintScratch::default();
+        for i in 1..=(KEPT_CAPACITY + 64) {
+            let id = super::RenderId::new(i);
+            scratch.composer.served_order.push(id);
+            scratch.composer.unsettled.insert(id);
+            scratch.composer.left_out.insert(id);
+            scratch.composer.retaken.insert(id);
+            scratch.composer.reach_moved.push(id);
+        }
+
+        scratch.recycle();
+
+        assert_eq!(scratch.composer.served_order.len(), 0);
+        assert!(scratch.composer.served_order.capacity() <= KEPT_CAPACITY);
+        assert!(scratch.composer.unsettled.is_empty());
+        assert!(scratch.composer.unsettled.capacity() <= KEPT_CAPACITY);
+        assert!(scratch.composer.left_out.is_empty());
+        assert!(scratch.composer.left_out.capacity() <= KEPT_CAPACITY);
+        assert!(scratch.composer.retaken.is_empty());
+        assert!(scratch.composer.retaken.capacity() <= KEPT_CAPACITY);
+        assert_eq!(scratch.composer.reach_moved.len(), 0);
+        assert!(scratch.composer.reach_moved.capacity() <= KEPT_CAPACITY);
     }
 }

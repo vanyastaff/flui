@@ -1135,7 +1135,7 @@ impl HitTestHandle {
         self.probe.probe(position, kind, &mut result)?;
         Ok(HitTestSnapshot {
             position,
-            path: result.path().to_vec(),
+            path: result.into_path(),
         })
     }
 }
