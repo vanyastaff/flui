@@ -600,21 +600,36 @@ impl PresentationDispatcher {
         input: PlatformInput,
         effects: &dyn OwnerEffects,
     ) -> Result<InputOutcome, DispatchError> {
-        let keyboard = matches!(input, PlatformInput::Keyboard(_));
-        let reply = Rc::new(Cell::new(None));
-        core.deliver(
-            RuntimeWork::Input {
-                address: self.address,
-                surface,
-                input,
-                reply: Rc::clone(&reply),
-            },
-            effects,
-        )?;
-        match reply.get() {
-            Some(false) if keyboard => Ok(InputOutcome::Unhandled),
-            Some(_) => Ok(InputOutcome::Handled),
-            None => Ok(InputOutcome::Queued),
+        if matches!(input, PlatformInput::Keyboard(_)) {
+            let reply = Rc::new(Cell::new(None));
+            core.deliver(
+                RuntimeWork::Input {
+                    address: self.address,
+                    surface,
+                    input,
+                    reply: Some(Rc::clone(&reply)),
+                },
+                effects,
+            )?;
+            match reply.get() {
+                Some(false) => Ok(InputOutcome::Unhandled),
+                Some(true) => Ok(InputOutcome::Handled),
+                None => Ok(InputOutcome::Queued),
+            }
+        } else {
+            let delivery = core.deliver(
+                RuntimeWork::Input {
+                    address: self.address,
+                    surface,
+                    input,
+                    reply: None,
+                },
+                effects,
+            )?;
+            match delivery {
+                Delivery::Driven => Ok(InputOutcome::Handled),
+                Delivery::Queued => Ok(InputOutcome::Queued),
+            }
         }
     }
 }

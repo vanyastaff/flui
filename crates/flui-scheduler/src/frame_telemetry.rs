@@ -665,21 +665,33 @@ impl PendingInputEpochs {
             return false;
         }
         let mut hit = false;
-        let mut remaining = Vec::with_capacity(self.dropped.len());
-        for (lo, hi) in self.dropped.drain(..) {
+        let mut i = 0;
+        while i < self.dropped.len() {
+            let (lo, hi) = self.dropped[i];
             if hi < from || lo >= cut {
-                remaining.push((lo, hi));
+                i += 1;
             } else {
                 hit = true;
-                if lo < from {
-                    remaining.push((lo, from - 1));
-                }
-                if hi >= cut {
-                    remaining.push((cut, hi));
+                match (lo < from, hi >= cut) {
+                    (false, false) => {
+                        self.dropped.remove(i);
+                    }
+                    (true, false) => {
+                        self.dropped[i] = (lo, from - 1);
+                        i += 1;
+                    }
+                    (false, true) => {
+                        self.dropped[i] = (cut, hi);
+                        i += 1;
+                    }
+                    (true, true) => {
+                        self.dropped[i] = (lo, from - 1);
+                        self.dropped.insert(i + 1, (cut, hi));
+                        i += 2;
+                    }
                 }
             }
         }
-        self.dropped = remaining;
         hit
     }
 

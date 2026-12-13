@@ -757,7 +757,7 @@ impl UiRuntime {
     /// hidden or closing presentation is released at once.
     pub(crate) fn frame_rate_demands(
         &self,
-    ) -> Vec<(PresentationId, crate::frame_rate_demand::FrameRateDemand)> {
+    ) -> smallvec::SmallVec<[(PresentationId, crate::frame_rate_demand::FrameRateDemand); 2]> {
         let frames_enabled = self.scheduler.frames_enabled();
         self.presentations
             .iter()
@@ -874,15 +874,12 @@ impl UiRuntime {
         if let Some(at) = self.owner_frame.next_deadline() {
             visit(None, at);
         }
-        if let Some(deadline) = self.drag.next_deadline() {
+        if let Some(deadline) = self.drag.next_deadline()
+            && let Some(at) = self.instant_of(deadline)
+        {
             // A drag's spring-loading deadline is an event time; wakes are instants.
-            let epoch = flui_foundation::MonotonicClock::epoch(&self.clock);
-            visit(
-                None,
-                epoch
-                    .checked_add(std::time::Duration::from_nanos(deadline.as_nanos()))
-                    .unwrap_or(epoch),
-            );
+            // Unrepresentable future deadlines are omitted rather than clamping to `epoch`.
+            visit(None, at);
         }
     }
 

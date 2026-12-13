@@ -735,13 +735,15 @@ impl DesktopFrameDriver {
         // frame, even when the frame unwinds.
         let mut caught = FirstPanic::new();
         let presented = caught.contain(|| self.raster.pump(ui_runtime, now, display_color));
-        let window_seen = self
-            .reveal_window
-            .upgrade()
-            .is_none_or(|window| window.state().is_seen());
-        if !seen || !window_seen {
-            self.raster.show(false);
-        }
+        caught.contain(|| {
+            let window_seen = self
+                .reveal_window
+                .upgrade()
+                .is_none_or(|window| window.state().is_seen());
+            if !seen || !window_seen {
+                self.raster.show(false);
+            }
+        });
         caught.resume();
         let presented = presented.expect("BUG: the frame ran when no panic resumed");
 

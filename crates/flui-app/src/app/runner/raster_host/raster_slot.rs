@@ -373,16 +373,23 @@ impl RasterSlot {
         if repaint | self.settle_device(ui_runtime) {
             ui_runtime.mark_primary_needs_full_repaint();
         }
-        let mut sink = self.frame();
-        let presented = ui_runtime
-            .pump(&mut SampledClock(now), &mut sink)
-            .presented();
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        let presented = first
+            .contain(|| {
+                let mut sink = self.frame();
+                ui_runtime
+                    .pump(&mut SampledClock(now), &mut sink)
+                    .presented()
+            })
+            .unwrap_or(false);
         // Before the report, so a hook's panic is resumed with the frame's: an inline turn, in
         // the frame or before it, drew the tick the report came with.
-        let tracks = self.settle_tracks(ui_runtime);
-        self.report_frame_panic(ui_runtime);
-        let _ = self.settle_device(ui_runtime);
-        tracks.resume();
+        first.absorb(self.settle_tracks(ui_runtime));
+        first.contain(|| self.report_frame_panic(ui_runtime));
+        first.contain(|| {
+            let _ = self.settle_device(ui_runtime);
+        });
+        first.resume();
         presented
     }
 
