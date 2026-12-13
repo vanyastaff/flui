@@ -106,19 +106,22 @@ impl SpanDecor {
         if !paints.clone().any(|paint| paints_beside_glyphs(&paint)) {
             return None;
         }
-        let decorates = paints
-            .clone()
-            .any(|paint| drawn_decoration(&paint).is_some());
-        let mut backgrounds: Vec<Option<Color>> = Vec::with_capacity(paints.len());
         // Empty when no span draws a decoration.
-        let mut decorations: Vec<Option<TextDecoration>> =
-            Vec::with_capacity(if decorates { paints.len() } else { 0 });
+        let decorations: Box<[Option<TextDecoration>]> = if paints
+            .clone()
+            .any(|paint| drawn_decoration(&paint).is_some())
+        {
+            paints
+                .clone()
+                .map(|paint| drawn_decoration(&paint))
+                .collect()
+        } else {
+            Box::default()
+        };
+        let mut backgrounds: Vec<Option<Color>> = Vec::with_capacity(paints.len());
         let mut shadows: Vec<Casting> = Vec::new();
         for (index, paint) in paints.enumerate() {
             backgrounds.push(paint.background);
-            if decorates {
-                decorations.push(drawn_decoration(&paint));
-            }
             let Some(list) = paint.shadows.filter(|list| !list.is_empty()) else {
                 continue;
             };
@@ -134,7 +137,7 @@ impl SpanDecor {
         Some(Box::new(Self {
             backgrounds: backgrounds.into_boxed_slice(),
             shadows: shadows.into_boxed_slice(),
-            decorations: decorations.into_boxed_slice(),
+            decorations,
             cache: OnceLock::new(),
         }))
     }

@@ -459,15 +459,17 @@ pub(super) enum LineOverflow {
 /// style merges over its ancestors' (`TextStyle::merge`), so a bold
 /// child of a sized parent shapes bold at the parent's size.
 ///
-/// **Placeholder spans** are emitted as `\u{FFFC}` (Unicode Object
-/// Replacement Character) with the inherited style. The shaper gives
-/// it a glyph; the caller tracks placeholder positions separately for
-/// widget rendering.
+/// **A placeholder root** is emitted as `\u{FFFC}` (Unicode Object
+/// Replacement Character) with no style. The shaper gives it a glyph;
+/// the caller tracks placeholder positions separately for widget
+/// rendering.
+///
+/// Inheritance is merged before sizes are resolved, so the authored sizes
+/// remain available for an exact answer lookup; shaping never reconstructs
+/// them from scaled runs.
 ///
 /// Average and worst case O(total spans + text bytes): one pre-order
 /// walk.
-/// Merge inheritance before resolving size. The authored sizes remain available
-/// for an exact answer lookup; shaping never reconstructs them from scaled runs.
 pub(super) fn collect_authored_spans(span: &InlineSpan) -> Vec<(String, Option<TextStyle>)> {
     let mut out = Vec::new();
     for_each_authored(span, |text, style| {
