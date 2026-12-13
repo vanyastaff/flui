@@ -28,11 +28,14 @@ pub(crate) const IMAGE_TEXTURE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm
 const MAX_ATLAS_PAGES: usize = 4;
 
 #[derive(Debug, Clone)]
-pub(crate) struct TextureKey(Image);
+pub(crate) struct TextureKey {
+    image: Image,
+    mipmapped: bool,
+}
 
 impl PartialEq for TextureKey {
     fn eq(&self, other: &Self) -> bool {
-        self.0.data_ptr() == other.0.data_ptr()
+        self.image.data_ptr() == other.image.data_ptr() && self.mipmapped == other.mipmapped
     }
 }
 
@@ -40,13 +43,21 @@ impl Eq for TextureKey {}
 
 impl std::hash::Hash for TextureKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.data_ptr().hash(state);
+        self.image.data_ptr().hash(state);
+        self.mipmapped.hash(state);
     }
 }
 
 impl TextureKey {
     pub(crate) fn from_image(image: &Image) -> Self {
-        Self(image.clone_handle())
+        Self::with_options(image, false)
+    }
+
+    pub(crate) fn with_options(image: &Image, force_mipmaps: bool) -> Self {
+        Self {
+            image: image.clone_handle(),
+            mipmapped: image.wants_mipmaps() || force_mipmaps,
+        }
     }
 }
 
@@ -65,9 +76,10 @@ pub(crate) struct CachedTexture {
     pub uv_rect: Option<[f32; 4]>,
     pub atlas_slot: Option<AtlasSlotRef>,
     pub mip_count: u32,
-    /// `true` when sampling should use hardware `textureSampleGrad` (`source_mode = 0`)
-    /// rather than `textureLoad` mip-0 straight-alpha software bilinear (`source_mode = 2`):
-    /// true for mipmapped pyramids and hardware block-compressed `KTX2` textures.
+    /// `true` when sampling uses hardware `textureSampleGrad` followed by post-fetch
+    /// straight-to-premultiplied conversion (`source_mode = 3`) rather than `textureLoad`
+    /// mip-0 software bilinear (`source_mode = 2`): true for multi-level mip pyramids
+    /// and hardware block-compressed `KTX2` textures.
     pub hardware_sampled: bool,
 }
 
@@ -80,7 +92,7 @@ impl CachedTexture {
     ) -> Self {
         Self {
             view,
-            use_count: 0,
+            use_count: 1,
             drawn_last_frame: false,
             size_bytes,
             uv_rect: None,
@@ -100,7 +112,7 @@ impl CachedTexture {
         let size_bytes = width as usize * height as usize * 4;
         Self {
             view: atlas_view,
-            use_count: 0,
+            use_count: 1,
             drawn_last_frame: false,
             size_bytes,
             uv_rect: Some(uv_rect),
@@ -167,7 +179,7 @@ impl TextureCache {
         }
     }
 
-    /// Encodes any pending mipmap downsample blitz passes onto the frame's active
+    /// Encodes any pending mipmap downsample blit passes onto the frame's active
     /// `FrameEncoder` before textures are sampled, preserving the single-submission contract.
     pub(crate) fn encode_pending_mipmaps(
         &mut self,
@@ -195,29 +207,27 @@ impl TextureCache {
         !self.atlas_pages.is_empty()
     }
 
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn set_max_memory_bytes(&mut self, max_bytes: usize) {
+        self.max_memory_bytes = max_bytes;
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn textures_contains_test(&self, id: &TextureKey) -> bool {
+        self.textures.contains_key(id)
+    }
+
     /// Loads `image` into the GPU texture cache, using its `KTX2` payload or
-    /// mipmap request when present (or when `force_mipmaps` asks for a mip pyramid).
+    /// mipmap request when present (or when `force_mipmaps` asks for a standalone
+    /// texture / mip pyramid, keyed separately from any 2D atlas entry so both
+    /// representations can coexist within one frame and across `RecordingCache`).
     pub(crate) fn load_image_with_options(
         &mut self,
         image: &Image,
         force_mipmaps: bool,
     ) -> Result<&CachedTexture, String> {
-        let key = TextureKey::from_image(image);
         let wants_mipmaps = image.wants_mipmaps() || force_mipmaps;
-
-        // Upgrade an existing non-mipmapped standalone entry if a caller now asks for mipmaps.
-        let needs_mip_upgrade = self.textures.get(&key).is_some_and(|cached| {
-            wants_mipmaps && cached.mip_count <= 1 && image.width().max(image.height()) > 1
-        });
-        if needs_mip_upgrade {
-            if let Some(old) = self.textures.remove(&key)
-                && let Some(slot) = old.atlas_slot
-                && let Some(page) = self.atlas_pages.get_mut(slot.page)
-            {
-                page.deallocate(slot.image_id);
-            }
-            self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
-        }
+        let key = TextureKey::with_options(image, force_mipmaps);
 
         if self.textures.contains_key(&key) {
             self.cache_hits += 1;
@@ -235,7 +245,7 @@ impl TextureCache {
             return Ok(self.textures.entry(key).or_insert(cached));
         }
 
-        if wants_mipmaps && image.width().max(image.height()) > 1 {
+        if wants_mipmaps {
             self.cache_misses += 1;
             let cached = self.upload_mipmapped_rgba(image.width(), image.height(), image.data())?;
             return Ok(self.textures.entry(key).or_insert(cached));
@@ -248,6 +258,35 @@ impl TextureCache {
         self.load_image_with_options(image, false)
     }
 
+    fn validate_rgba_extent(
+        &self,
+        width: u32,
+        height: u32,
+        data_len: usize,
+    ) -> Result<usize, String> {
+        if width == 0 || height == 0 {
+            return Err(format!(
+                "invalid zero RGBA texture dimensions {width}x{height}"
+            ));
+        }
+        let max_dim = self.device.limits().max_texture_dimension_2d;
+        if width > max_dim || height > max_dim {
+            return Err(format!(
+                "RGBA texture dimensions {width}x{height} exceed max_texture_dimension_2d ({max_dim})"
+            ));
+        }
+        let expected_size = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| format!("RGBA byte count overflow for {width}x{height}"))?;
+        if data_len != expected_size {
+            return Err(format!(
+                "Invalid RGBA data size: expected {expected_size}, got {data_len}"
+            ));
+        }
+        Ok(expected_size)
+    }
+
     pub(crate) fn load_from_rgba(
         &mut self,
         id: TextureKey,
@@ -257,13 +296,7 @@ impl TextureCache {
     ) -> Result<&CachedTexture, String> {
         use std::collections::hash_map::Entry;
 
-        let expected_size = width as usize * height as usize * 4;
-        if data.len() != expected_size {
-            return Err(format!(
-                "Invalid RGBA data size: expected {expected_size}, got {}",
-                data.len()
-            ));
-        }
+        let expected_size = self.validate_rgba_extent(width, height, data.len())?;
 
         match self.textures.entry(id) {
             Entry::Occupied(mut entry) => {
@@ -360,8 +393,7 @@ impl TextureCache {
                 );
 
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let size_bytes = width as usize * height as usize * 4;
-                Ok(entry.insert(CachedTexture::new_standalone(view, size_bytes, 1, false)))
+                Ok(entry.insert(CachedTexture::new_standalone(view, expected_size, 1, false)))
             }
         }
     }
@@ -372,11 +404,12 @@ impl TextureCache {
         height: u32,
         data: &[u8],
     ) -> Result<CachedTexture, String> {
-        let expected_size = width as usize * height as usize * 4;
-        if data.len() != expected_size || width == 0 || height == 0 {
-            return Err("invalid RGBA dimensions for mipmapped upload".to_string());
-        }
+        let expected_size = self.validate_rgba_extent(width, height, data.len())?;
         let mip_count = width.max(height).ilog2() + 1;
+        let mut usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+        if mip_count > 1 {
+            usage |= TextureUsages::RENDER_ATTACHMENT;
+        }
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some("Cached Mipmapped Texture"),
             size: Extent3d {
@@ -388,9 +421,7 @@ impl TextureCache {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: IMAGE_TEXTURE_FORMAT,
-            usage: TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_DST
-                | TextureUsages::RENDER_ATTACHMENT,
+            usage,
             view_formats: &[],
         });
 
@@ -419,14 +450,23 @@ impl TextureCache {
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // Include ~4/3x mip chain footprint in memory budget accounting.
-        let size_bytes = (expected_size * 4) / 3;
+        let size_bytes = if mip_count > 1 {
+            expected_size.saturating_add(expected_size / 3)
+        } else {
+            expected_size
+        };
         Ok(CachedTexture::new_standalone(
-            view, size_bytes, mip_count, true,
+            view,
+            size_bytes,
+            mip_count,
+            mip_count > 1,
         ))
     }
 
     fn upload_ktx2_texture(&self, ktx2: &Ktx2Image) -> Result<CachedTexture, String> {
+        if ktx2.width() == 0 || ktx2.height() == 0 || ktx2.levels().is_empty() {
+            return Err("invalid empty KTX2 dimensions or mip chain".to_string());
+        }
         let max_dim = self.device.limits().max_texture_dimension_2d;
         if ktx2.width() > max_dim || ktx2.height() > max_dim {
             return Err("KTX2 dimensions exceed device max_texture_dimension_2d".to_string());
@@ -500,8 +540,18 @@ impl TextureCache {
         }
 
         // Software fallback for adapters lacking hardware block compression:
-        // upload decoded RGBA8 for every mip level present in the KTX2 container!
+        // decode every mip level to RGBA8 before creating the GPU texture so an
+        // unsupported format fails cleanly without allocating a GPU object.
         let levels = ktx2.levels();
+        let mut decoded_levels = Vec::with_capacity(levels.len());
+        let mut total_bytes = 0usize;
+        for mip_idx in 0..levels.len() {
+            let rgba = ktx2
+                .decode_level_rgba8(mip_idx)
+                .ok_or_else(|| format!("failed to decode KTX2 mip {mip_idx}"))?;
+            total_bytes = total_bytes.saturating_add(rgba.len());
+            decoded_levels.push(rgba);
+        }
         let mip_count = levels.len() as u32;
         let texture = self.device.create_texture(&TextureDescriptor {
             label: Some("Cached KTX2 Decoded Fallback Texture"),
@@ -518,11 +568,7 @@ impl TextureCache {
             view_formats: &[],
         });
 
-        let mut total_bytes = 0usize;
-        for (mip_idx, level) in levels.iter().enumerate() {
-            let rgba = ktx2
-                .decode_level_rgba8(mip_idx)
-                .ok_or_else(|| format!("failed to decode KTX2 mip {mip_idx}"))?;
+        for ((mip_idx, level), rgba) in levels.iter().enumerate().zip(&decoded_levels) {
             self.queue.write_texture(
                 TexelCopyTextureInfo {
                     texture: &texture,
@@ -530,7 +576,7 @@ impl TextureCache {
                     origin: Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                &rgba,
+                rgba,
                 TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(4 * level.width()),
@@ -542,7 +588,6 @@ impl TextureCache {
                     depth_or_array_layers: 1,
                 },
             );
-            total_bytes += rgba.len();
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -634,12 +679,16 @@ impl TextureCache {
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
         self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
         if level == MemoryPressureLevel::Moderate {
-            self.textures
-                .retain(|_, texture| texture.is_atlas_entry() || texture.drawn_last_frame);
+            self.textures.retain(|_, texture| {
+                texture.is_atlas_entry() || texture.drawn_last_frame || texture.use_count > 0
+            });
         } else {
             self.textures.clear();
+            self.textures.shrink_to_fit();
             self.atlas_pages.clear();
+            self.atlas_pages.shrink_to_fit();
             self.pending_mipmaps.clear();
+            self.pending_mipmaps.shrink_to_fit();
             self.atlas_full = false;
         }
     }

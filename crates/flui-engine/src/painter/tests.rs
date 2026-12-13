@@ -4404,6 +4404,7 @@ fn trim_evicts_image_textures_by_level() {
                 )
                 .expect("texture uploads");
         }
+        cache.end_frame_maintenance();
         // The last frame drew `drawn` and the icon, not `hidden`.
         cache.get(&TextureKey::from_image(&drawn));
         cache.get(&TextureKey::from_image(&icon));

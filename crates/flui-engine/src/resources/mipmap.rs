@@ -1,10 +1,10 @@
 //! GPU box-filter mipmap pyramid generator.
 //!
-//! One fullscreen blit pipeline, built with a context's `PipelineLibrary`
+//! One fullscreen downsample pipeline, built with a context's `PipelineLibrary`
 //! through the driver's pipeline cache (ADR-0420 §1) and cloned into the
 //! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates
-//! mip levels `1..mip_level_count` on the GPU via hardware bilinear `2x2` box
-//! downsampling.
+//! mip levels `1..mip_level_count` on the GPU by averaging `2x2` taps in
+//! premultiplied space and writing straight-alpha `Rgba8Unorm` texels.
 
 use wgpu::util::DeviceExt;
 
@@ -12,7 +12,6 @@ use wgpu::util::DeviceExt;
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
     quad_buffer: wgpu::Buffer,
 }
 
@@ -24,28 +23,22 @@ impl GpuMipmapGenerator {
         let device = gpu.device();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("FLUI Mipmap Downsample Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::BLIT)),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
+                crate::shaders::MIPMAP_DOWNSAMPLE,
+            )),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Mipmap BindGroupLayout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: false,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    },
-                    count: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+                count: None,
+            }],
         });
         let pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("FLUI Mipmap PipelineLayout"),
@@ -95,17 +88,9 @@ impl GpuMipmapGenerator {
             multiview_mask: None,
             cache: None,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("FLUI Mipmap Box Sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
         Self {
             layout,
             pipeline,
-            sampler,
             quad_buffer,
         }
     }
@@ -137,16 +122,10 @@ impl GpuMipmapGenerator {
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("FLUI Mipmap Level BindGroup"),
                 layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&views[dst_mip - 1]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&views[dst_mip - 1]),
+                }],
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("FLUI Mipmap Downsample Pass"),

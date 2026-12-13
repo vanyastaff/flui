@@ -131,26 +131,20 @@ impl super::GpuReplay {
                         }
                     }
                     DrawRun::LinearGradient(range) => {
-                        for batch in segment.linear_gradient_runs.iter().filter(|batch| {
-                            (batch.start as usize) < range.end
-                                && (batch.start + batch.count) as usize > range.start
-                        }) {
+                        for (_, batch) in spans_within(&segment.linear_gradient_runs, range.clone())
+                        {
                             check(batch.blend)?;
                         }
                     }
                     DrawRun::RadialGradient(range) => {
-                        for batch in segment.radial_gradient_runs.iter().filter(|batch| {
-                            (batch.start as usize) < range.end
-                                && (batch.start + batch.count) as usize > range.start
-                        }) {
+                        for (_, batch) in spans_within(&segment.radial_gradient_runs, range.clone())
+                        {
                             check(batch.blend)?;
                         }
                     }
                     DrawRun::SweepGradient(range) => {
-                        for batch in segment.sweep_gradient_runs.iter().filter(|batch| {
-                            (batch.start as usize) < range.end
-                                && (batch.start + batch.count) as usize > range.start
-                        }) {
+                        for (_, batch) in spans_within(&segment.sweep_gradient_runs, range.clone())
+                        {
                             check(batch.blend)?;
                         }
                     }

@@ -337,3 +337,139 @@ fn a_thousand_instances_lit_by_point_and_spot_lights_draw_their_analytic_radianc
         }
     }
 }
+
+#[test]
+fn partial_metallic_direct_brdf_avoids_double_attenuation_and_srgb_target_linearizes_clear() {
+    use std::sync::Arc;
+
+    use flui_foundation::geometry::Rect;
+    use flui_layer::SceneBuilder;
+    use flui_painting::Canvas;
+
+    use crate::painter::FramePainter;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    // 1. A white rough plane with `metallic = 0.5` has `f0 = mix(0.04, 1.0, 0.5) = 0.52`
+    //    and `diffuse_color = 1.0 * (1.0 - 0.5) = 0.5`. `directBrdf` must weight diffuse
+    //    by `(1.0 - f)` ONCE, not `(1.0 - f) * (1.0 - metallic)` a second time.
+    let metallic = 0.5_f32;
+    let f0 = 0.04 * (1.0 - metallic) + 1.0 * metallic;
+    let diffuse_color = 1.0 - metallic;
+    let above = [0.0, 0.0, 0.5];
+    let half_metal_plane = unlit(front_orthographic())
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(3.4, 2.2),
+            PbrMaterial::from_color(Color::WHITE, 1.0).metallic(metallic),
+            Matrix4::IDENTITY,
+        ))
+        .punctual_light(PointLight3d::new(above, [1.0; 3], 0.5));
+    let pixels = render_160x100(&renderer, half_metal_plane);
+
+    assert_rows(&pixels, "metallic(0.5) point light", |x, y| {
+        let point = world_at(x, y);
+        let to_light = sub(above, point);
+        let distance_sq = dot(to_light, to_light);
+        let light = normalize(to_light);
+        let view = normalize(sub(EYE, point));
+        let half = normalize([view[0] + light[0], view[1] + light[1], view[2] + light[2]]);
+        let (n_dot_v, n_dot_l, _n_dot_h) = (view[2], light[2], half[2]);
+        let v_dot_h = dot(view, half).clamp(0.0, 1.0);
+        let distribution = 1.0 / std::f32::consts::PI;
+        let visibility = 0.5 / (n_dot_l + n_dot_v);
+        let fresnel = f0 + (1.0 - f0) * (1.0 - v_dot_h).powi(5);
+        let brdf = distribution * visibility * fresnel
+            + (1.0 - fresnel) * diffuse_color / std::f32::consts::PI;
+        brdf * 0.5 * light[2] / distance_sq
+    });
+
+    // Pin the directional-light `directBrdf` call site (`pbr.wgsl` directional loop) at `metallic = 0.5`.
+    let dir_metal_plane = unlit(front_orthographic())
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(3.4, 2.2),
+            PbrMaterial::from_color(Color::WHITE, 1.0).metallic(metallic),
+            Matrix4::IDENTITY,
+        ))
+        .with_lights(vec![flui_painting::scene3d::DirectionalLight3d::new(
+            [0.0, 0.0, -1.0],
+            [1.0; 3],
+            1.5,
+        )]);
+    let dir_pixels = render_160x100(&renderer, dir_metal_plane);
+    assert_rows(&dir_pixels, "metallic(0.5) directional light", |x, y| {
+        let point = world_at(x, y);
+        let light = [0.0_f32, 0.0, 1.0];
+        let view = normalize(sub(EYE, point));
+        let half = normalize([view[0] + light[0], view[1] + light[1], view[2] + light[2]]);
+        let (n_dot_v, n_dot_l) = (view[2], light[2]);
+        let v_dot_h = dot(view, half).clamp(0.0, 1.0);
+        let distribution = 1.0 / std::f32::consts::PI;
+        let visibility = 0.5 / (n_dot_l + n_dot_v);
+        let fresnel = f0 + (1.0 - f0) * (1.0 - v_dot_h).powi(5);
+        let brdf = distribution * visibility * fresnel
+            + (1.0 - fresnel) * diffuse_color / std::f32::consts::PI;
+        brdf * 1.5 * n_dot_l
+    });
+
+    // 2. `Scene3d::with_clear_color` rendered onto an `Rgba8UnormSrgb` target must linearize
+    //    the sRGB clear colour before hardware `LoadOp::Clear` applies linear -> sRGB encoding,
+    //    matching `Rgba8Unorm` (`[128, 64, 192, 255]`) for opaque clear colours and matching
+    //    `pbr.wgsl`'s linear-premultiplied `out_mode == 1.0` convention (`[114, 56, 172, 200]`)
+    //    for translucent clear colours.
+    let (device, queue) = crate::tests::support::test_device_and_queue("Scene3dSrgbClear Device");
+    let mut srgb_painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        (16, 16),
+    );
+    let (srgb_target, srgb_view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "Scene3d Rgba8UnormSrgb target",
+        16,
+        16,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    );
+    for (clear_color, expected_srgb) in [
+        (Color::rgb(128, 64, 192), [128_u8, 64, 192, 255]),
+        (Color::rgba(128, 64, 192, 200), [114_u8, 56, 172, 200]),
+    ] {
+        let clear_scene_3d = unlit(front_orthographic()).with_clear_color(clear_color);
+        let mut sb = SceneBuilder::new();
+        let mut cv = Canvas::new();
+        cv.draw_scene3d(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), clear_scene_3d);
+        sb.add_picture(cv.finish());
+        let scene = sb.build();
+
+        crate::tests::support::clear_target(&device, &queue, &srgb_view, wgpu::Color::TRANSPARENT);
+        srgb_painter.begin_frame().expect("begin sRGB frame");
+        {
+            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut srgb_painter);
+            crate::layers::walk::record_scene(
+                scene.version(),
+                None,
+                crate::record::cache::CachePolicy::Enabled,
+                &mut dispatcher,
+            )
+            .expect("record sRGB Scene3d");
+        }
+        let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+        srgb_painter
+            .render_to_texture(&srgb_target, &mut enc)
+            .expect("render Scene3d on Rgba8UnormSrgb");
+        srgb_painter.submit_encoder(enc).expect("submit sRGB");
+        srgb_painter.finish_frame();
+
+        let srgb_bytes =
+            crate::tests::support::readback_bytes(&device, &queue, &srgb_target, 16, 16);
+        let p_srgb = pixel_at(&srgb_bytes, 16, 8, 8);
+        for ch in 0..4 {
+            assert!(
+                p_srgb[ch].abs_diff(expected_srgb[ch]) <= 2,
+                "Scene3d clear {clear_color:?} on Rgba8UnormSrgb got {p_srgb:?}, expected {expected_srgb:?}"
+            );
+        }
+    }
+}

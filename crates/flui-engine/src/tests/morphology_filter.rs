@@ -15,9 +15,9 @@
 //!
 //! ## Decal semantics
 //!
-//! Pixels outside the declared `content_bounds` in UV are treated as the neutral
-//! element (transparent-black for dilate, opaque-white for erode) — NOT clamped
-//! to the edge colour. **Unasserted:** no test pins this.
+//! Pixels outside the declared `content_bounds` in UV substitute transparent
+//! black (`vec4(0)`) for both dilate and erode rather than clamping to the edge
+//! colour.
 //!
 //! All tests use `testing` feature-gate and follow the same harness
 //! pattern as `tests::color_matrix_filter`.  The 64×64 surface avoids DX12

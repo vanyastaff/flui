@@ -1191,3 +1191,90 @@ fn msdf_transformed_text_and_colrv1_gradients_read_back() {
          (saw_red={saw_red}, saw_purple={saw_purple}, saw_blue={saw_blue})"
     );
 }
+
+#[test]
+fn colrv1_scaled_color_glyph_filters_premultiplied_without_dark_edge_halo() {
+    use flui_foundation::geometry::Rect;
+    use flui_painting::paint::Paint;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    let colr_fonts = FontCollection::new();
+    colr_fonts
+        .register_font(flui_painting::testing::colrv1_gradient_font())
+        .expect("synthetic COLRv1 font registers");
+    let colr_painter = laid_out(
+        &colr_fonts,
+        "A",
+        black(40.0).with_font_family("ColrTest"),
+        TextDirection::Ltr,
+        f64::INFINITY,
+    );
+
+    // Draw scaled 2.0x with a slight rotation over a pure red `[255, 0, 0, 255]` backdrop.
+    // Along the left vertical stem of `'A'`, every glyph texel is pure red `[255, 0, 0, 255]`
+    // bordering transparent `[0, 0, 0, 0]` gutter texels. Premultiplied bilinear filtering over
+    // a red backdrop must keep red `>= 252` across the entire left edge (`x = 12..30`), whereas
+    // straight-alpha hardware bilinear produces dark maroon fringes (`r ~= 191`).
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(WIDE.0), f64::from(WIDE.1)),
+        &Paint::fill(Color::rgb(255, 0, 0)),
+    );
+    canvas.save();
+    canvas.translate(20.5, 10.5);
+    canvas.rotate(0.05);
+    canvas.scale(2.0, 2.0);
+    colr_painter.paint(&mut canvas, Offset::ZERO);
+    canvas.restore();
+
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let pixels = renderer
+        .render_scene(&builder.build(), WIDE)
+        .expect("render scaled rotated COLRv1 glyph over red backdrop");
+
+    let mut min_red_on_left_edge = 255u8;
+    for y in 20..80 {
+        for x in 14..32 {
+            let p = pixel(&pixels, x, y);
+            // Left of the gradient transition (`blue < 8` ensures we only inspect the pure-red stem + left transparent edge).
+            if p[2] < 8 && p[1] == 0 {
+                min_red_on_left_edge = min_red_on_left_edge.min(p[0]);
+            }
+        }
+    }
+    assert!(
+        min_red_on_left_edge >= 246,
+        "scaled/rotated COLRv1 red stem over red backdrop must have no dark straight-alpha fringe, got min red {min_red_on_left_edge}"
+    );
+
+    // Also exercise the axis-aligned Early-Z compact glyph path (`glyph_compact_z.wgsl`:
+    // an opaque `draw_rect` followed by an axis-aligned subpixel-placed `COLRv1` glyph).
+    let mut ez_canvas = Canvas::new();
+    ez_canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, f64::from(WIDE.0), f64::from(WIDE.1)),
+        &Paint::fill(Color::rgb(255, 0, 0)),
+    );
+    colr_painter.paint(&mut ez_canvas, Offset::new(20.5, 10.5));
+    let mut ez_builder = SceneBuilder::new();
+    ez_builder.add_picture(ez_canvas.finish());
+    let ez_pixels = renderer
+        .render_scene(&ez_builder.build(), WIDE)
+        .expect("render axis-aligned Early-Z COLRv1 glyph over red backdrop");
+    let mut min_ez_red = 255u8;
+    for y in 16..50 {
+        for x in 18..28 {
+            let p = pixel(&ez_pixels, x, y);
+            if p[2] < 8 && p[1] == 0 {
+                min_ez_red = min_ez_red.min(p[0]);
+            }
+        }
+    }
+    assert!(
+        min_ez_red >= 246,
+        "Early-Z axis-aligned COLRv1 red stem over red backdrop must have no dark fringe, got min red {min_ez_red}"
+    );
+}
