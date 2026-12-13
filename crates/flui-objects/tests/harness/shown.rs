@@ -3764,7 +3764,7 @@ impl RenderBox for FallibleSizeLeaf {
 /// machine untouched: it neither starts animating toward the zero stand-in size
 /// from `Stable` nor locks `Start` onto zero on the first frame.
 #[test]
-fn harness_animated_size_does_not_move_toward_a_failed_childs_stand_in() {
+fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
     // 1. Settled at (80, 60), then child fails: must stay at (80, 60) with no motion.
     let (size_motion, driver, mut clock) = super::animated_size_motion();
     let mut run = RenderTester::mount(
