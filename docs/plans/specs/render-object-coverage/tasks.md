@@ -2042,11 +2042,9 @@ for both numbers): `RenderError::ContractViolation` carries a static message, an
 change to `flui-rendering`. A defect found here that predates this task is in `docs/gaps.md`: a
 sliver under a pinned header in a main-axis group publishes the part the header covers
 ([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)).
-A poisoned node answers an intrinsic query without degrading the pass, and only a change to
-`flui-rendering` can tell a parent so. The resizing header covers a poisoned child and a
-descendant that stays poisoned; a descendant of the child that recovers in the pass its poison
-answered is in `docs/gaps.md`
-([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+A poisoned node now counts a degradation on intrinsic queries and ancestors skip caching degraded
+intrinsic results (`box_intrinsic_query_borrowed_impl`), so a descendant that recovers on resize
+does not leave a stale zero-based intrinsic answer cached.
 
 Tests. Harness (`crates/flui-objects/tests/harness/child_sized_header.rs`, the family
 `family_child_sized_header`): `harness_pinned_header_takes_its_extent_from_its_child` (four

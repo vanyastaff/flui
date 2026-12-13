@@ -1218,9 +1218,9 @@ raised to the minimum. The child is laid out between the minimum and what the sc
 the maximum, and the obstruction is the minimum. Prototypes are laid out and have no part in
 the header's `SliverParts`, so they are not painted, hit or published. A size the walk
 substituted (`BoxChildSize::StandIn`), an intrinsic query after which the pass is degraded and
-a non-finite intrinsic measure nothing (ADR-0054). A poisoned child answers an intrinsic query
-without degrading the pass, so the child's answer counts only when its last layout under the
-header was measured in a pass that had not degraded ([gaps](../../docs/gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+a non-finite intrinsic measure nothing (ADR-0054). A poisoned node counts a degradation when
+answering an intrinsic query and ancestors do not cache degraded intrinsic answers, so the child's
+answer counts only when measured without degradation.
 Over a stand-in for a measure the header writes nothing, its `Layout` facts say
 `measured=false`, and it lays out with both extents of the last layout it wrote, or zero for
 each stand-in before it has one. The resizing header's own child is not one of its measures:

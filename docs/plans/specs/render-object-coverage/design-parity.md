@@ -648,11 +648,9 @@ same three behaviours with extents measured from children.
   sliver layout context's `box_child_intrinsic`, which `sliver_fill_remaining.rs` already uses.
   The query is asked before any child is laid out, so the layout context's
   `descendant_layout_degraded` after it says whether it failed: the pipeline answers a failed
-  query with a stand-in of zero, which is not a measure. A poisoned child answers from its
-  cache, or with zero, and degrades nothing, so the answer is a measure only when the child's
-  last layout under the header was measured in a pass that had not degraded; a descendant of
-  the child that recovers in the pass its poison answered is the case this misses
-  ([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)). A
+  query with a stand-in of zero, which is not a measure. A poisoned node also counts a degradation
+  when answering an intrinsic query and ancestors skip caching degraded intrinsic answers, so a
+  descendant that recovers on resize does not leave a stale zero-based answer cached. A
   measure the walk substituted for a prototype or a pinned header's child (`measure_box_child`
   answers `StandIn`), a failed or untrusted query and a non-finite answer leave the header on
   both extents of its last measured layout, and it writes nothing to its record and reports

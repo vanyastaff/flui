@@ -1351,6 +1351,9 @@ fn box_intrinsic_query_borrowed_impl(
     // computed answer; a miss falls back to 0.0, the same value the
     // error-swallow path used before the poison mechanism existed.
     if arena.layout_poison.is_poisoned(id) {
+        // Serving a stand-in intrinsic answer is a degradation: the caller acts
+        // on an extent this pass did not compute.
+        arena.note_degradation();
         let value = frame
             .node()
             .as_box()
@@ -1391,6 +1394,7 @@ fn box_intrinsic_query_borrowed_impl(
         .map(|opt| opt.as_deref())
         .collect();
 
+    let degradations_before = arena.degradation_count();
     let value = {
         let mut child_query = |index: usize, dim: crate::storage::IntrinsicDimension, ext: f64| {
             let Some(&child_id) = child_ids.get(index) else {
@@ -1423,10 +1427,15 @@ fn box_intrinsic_query_borrowed_impl(
             .intrinsic_raw(dimension, extent, &mut query)
     }?;
 
-    entry
-        .state_mut()
-        .layout_cache_mut()
-        .insert_intrinsic(dimension, extent, value);
+    // Only cache answers computed without a degraded descendant, so an extent
+    // built on a poisoned descendant's stand-in is never served as clean after
+    // that descendant recovers.
+    if arena.degradation_count() == degradations_before {
+        entry
+            .state_mut()
+            .layout_cache_mut()
+            .insert_intrinsic(dimension, extent, value);
+    }
     Ok(value)
 }
 
