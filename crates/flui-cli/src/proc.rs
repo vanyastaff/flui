@@ -70,6 +70,22 @@ pub(crate) fn keep_own_stdio_private() {
 /// The budget for a quick version/list probe of a well-behaved tool.
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Maximum bytes retained per captured pipe (`stdout` or `stderr`) of a tool;
+/// output past this bound is drained and discarded so the child never blocks.
+pub(crate) const MAX_CAPTURE_BYTES: usize = 8 << 20;
+
+/// Ensures a spawned child process is killed and reaped on early `Err` or unwind.
+struct ChildGuard(Option<Child>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// Run `command` to completion, capturing both streams, or kill it once
 /// `timeout` elapses.
 ///
@@ -84,15 +100,28 @@ pub(crate) fn output_with_timeout(command: &mut Command, timeout: Duration) -> i
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
+    let mut child = ChildGuard(Some(command.spawn()?));
 
     // Drain both pipes on their own threads: a child that fills one pipe
     // while we block on the other would deadlock a single-threaded reader.
     let deadline = Instant::now() + timeout;
-    let stdout = child.stdout.take().map(spawn_reader);
-    let stderr = child.stderr.take().map(spawn_reader);
+    let stdout = child
+        .0
+        .as_mut()
+        .and_then(|proc| proc.stdout.take())
+        .map(spawn_reader);
+    let stderr = child
+        .0
+        .as_mut()
+        .and_then(|proc| proc.stderr.take())
+        .map(spawn_reader);
 
-    let status = wait_with_deadline(&mut child, deadline)?;
+    let status = wait_with_deadline(
+        child.0.as_mut().expect("BUG: child present before wait"),
+        deadline,
+    )?;
+    // The child exited; disarm the kill-on-drop guard.
+    child.0 = None;
 
     // The drain is bounded by the same deadline. A child that exited
     // normally can still leave the pipe open through a grandchild that
@@ -140,41 +169,79 @@ pub(crate) fn probe_stdout(command: &mut Command, timeout: Duration) -> Option<S
 }
 
 /// A pipe being drained on its own thread, readable up to a deadline.
+///
+/// The shared slot holds `Some(bytes)` while capture is active and `None` once
+/// `finish` or `Drop` closes capture, so holding retained bytes after close is
+/// unrepresentable.
 struct PipeReader {
-    buffer: Arc<CrossThreadMutex<Vec<u8>>>,
+    captured: Option<Arc<CrossThreadMutex<Option<Vec<u8>>>>>,
     done: mpsc::Receiver<()>,
 }
 
 impl PipeReader {
-    /// Everything read by `deadline`; the thread is left to finish on its
-    /// own if the pipe is still open then.
-    fn finish(self, deadline: Instant) -> Vec<u8> {
+    /// Everything read by `deadline`, up to [`MAX_CAPTURE_BYTES`]; the thread
+    /// is left to drain and discard on its own if the pipe is still open then.
+    fn finish(mut self, deadline: Instant) -> Vec<u8> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let _ = self.done.recv_timeout(remaining);
         // A reader that panicked leaves what it appended.
-        let mut guard = self.buffer.lock();
-        std::mem::take(&mut *guard)
+        self.captured
+            .take()
+            .and_then(|slot| slot.lock().take())
+            .unwrap_or_default()
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> PipeReader {
-    let buffer = Arc::new(CrossThreadMutex::new(Vec::new()));
+impl Drop for PipeReader {
+    fn drop(&mut self) {
+        if let Some(slot) = self.captured.take() {
+            // Take under lock and free outside it so deallocation never extends lock hold time.
+            let retired = slot.lock().take();
+            drop(retired);
+        }
+    }
+}
+
+fn spawn_reader<R: Read + Send + 'static>(reader: R) -> PipeReader {
+    spawn_reader_bounded(reader, MAX_CAPTURE_BYTES)
+}
+
+fn spawn_reader_bounded<R: Read + Send + 'static>(mut reader: R, max_bytes: usize) -> PipeReader {
+    let captured = Arc::new(CrossThreadMutex::new(Some(Vec::new())));
     let (tx, done) = mpsc::channel();
-    let sink = Arc::clone(&buffer);
+    let sink = Arc::clone(&captured);
     thread::spawn(move || {
         let mut chunk = [0u8; 4096];
+        let mut discarding = max_bytes == 0;
         loop {
             match reader.read(&mut chunk) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Ok(0) | Err(_) => break,
+                Ok(_) if discarding => {}
                 Ok(n) => {
                     let mut guard = sink.lock();
-                    guard.extend_from_slice(&chunk[..n]);
+                    let Some(bytes) = guard.as_mut() else {
+                        discarding = true;
+                        continue;
+                    };
+                    if bytes.len() >= max_bytes {
+                        discarding = true;
+                    } else {
+                        let take = n.min(max_bytes - bytes.len());
+                        bytes.extend_from_slice(&chunk[..take]);
+                        if bytes.len() >= max_bytes {
+                            discarding = true;
+                        }
+                    }
                 }
             }
         }
         let _ = tx.send(());
     });
-    PipeReader { buffer, done }
+    PipeReader {
+        captured: Some(captured),
+        done,
+    }
 }
 
 fn wait_with_deadline(
@@ -202,8 +269,128 @@ fn wait_with_deadline(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use super::*;
+
+    struct ChannelReader {
+        rx: mpsc::Receiver<Vec<u8>>,
+        eof: mpsc::Sender<()>,
+        current: Vec<u8>,
+        offset: usize,
+    }
+
+    impl ChannelReader {
+        fn pair() -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<()>, Self) {
+            let (tx, rx) = mpsc::channel();
+            let (eof, eof_rx) = mpsc::channel();
+            (
+                tx,
+                eof_rx,
+                Self {
+                    rx,
+                    eof,
+                    current: Vec::new(),
+                    offset: 0,
+                },
+            )
+        }
+    }
+
+    impl Read for ChannelReader {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            while self.offset >= self.current.len() {
+                let Ok(next) = self.rx.recv() else {
+                    let _ = self.eof.send(());
+                    return Ok(0);
+                };
+                self.current = next;
+                self.offset = 0;
+            }
+            let count = out.len().min(self.current.len() - self.offset);
+            out[..count].copy_from_slice(&self.current[self.offset..self.offset + count]);
+            self.offset += count;
+            Ok(count)
+        }
+    }
+
+    fn wait_buffered_len(slot: &Arc<CrossThreadMutex<Option<Vec<u8>>>>, expected: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while slot.lock().as_ref().map_or(0, Vec::len) < expected {
+            assert!(
+                Instant::now() < deadline,
+                "pipe reader did not buffer {expected} bytes before deadline"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn pipe_reader_caps_captured_bytes_and_discards_late_writes_after_finish_or_drop() {
+        // 1. Cap at `MAX_CAPTURE_BYTES` (`8 MiB`) while continuing to drain excess bytes.
+        let (tx, eof_rx, stream) = ChannelReader::pair();
+        let reader = spawn_reader(stream);
+        let captured_probe = Arc::clone(reader.captured.as_ref().expect("open slot"));
+        let block = vec![b'x'; 1 << 20];
+        for _ in 0..9 {
+            tx.send(block.clone()).expect("reader drains");
+        }
+        wait_buffered_len(&captured_probe, MAX_CAPTURE_BYTES);
+        let captured = reader.finish(Instant::now() + Duration::from_millis(20));
+        assert_eq!(
+            captured.len(),
+            MAX_CAPTURE_BYTES,
+            "captured pipe output must be capped at 8 MiB"
+        );
+        tx.send(vec![b'y'; 65_536]).expect("reader still drains");
+        drop(tx);
+        eof_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reader drained late bytes to EOF");
+        assert_eq!(
+            *captured_probe.lock(),
+            None,
+            "late writes from a detached grandchild must not accumulate after finish"
+        );
+
+        // 2. `finish` below `max_bytes` transitions slot to `None`, so subsequent grandchild
+        // writes below `max_bytes` are discarded through the closed-slot branch.
+        let (tx_early, eof_early, stream_early) = ChannelReader::pair();
+        let reader_early = spawn_reader_bounded(stream_early, 64 * 1024);
+        let early_probe = Arc::clone(reader_early.captured.as_ref().expect("open slot"));
+        tx_early
+            .send(vec![b'a'; 16 * 1024])
+            .expect("reader buffers prefix");
+        wait_buffered_len(&early_probe, 16 * 1024);
+        let early_bytes = reader_early.finish(Instant::now() + Duration::from_millis(20));
+        assert_eq!(early_bytes.len(), 16 * 1024);
+        tx_early
+            .send(vec![b'b'; 16 * 1024])
+            .expect("reader drains post-finish bytes");
+        drop(tx_early);
+        eof_early
+            .recv_timeout(Duration::from_secs(5))
+            .expect("early reader drained to EOF");
+        assert_eq!(*early_probe.lock(), None);
+
+        // 3. Dropping `PipeReader` without calling `finish` (as on `TimedOut`) transitions slot
+        // to `None` immediately and discards subsequent detached writes.
+        let (tx_drop, eof_drop, stream_drop) = ChannelReader::pair();
+        let reader_drop = spawn_reader_bounded(stream_drop, 64 * 1024);
+        let drop_probe = Arc::clone(reader_drop.captured.as_ref().expect("open slot"));
+        tx_drop
+            .send(vec![b'z'; 32 * 1024])
+            .expect("reader buffers initial bytes");
+        wait_buffered_len(&drop_probe, 32 * 1024);
+        drop(reader_drop);
+        assert_eq!(*drop_probe.lock(), None);
+        tx_drop
+            .send(vec![b'w'; 32 * 1024])
+            .expect("reader drains after drop");
+        drop(tx_drop);
+        eof_drop
+            .recv_timeout(Duration::from_secs(5))
+            .expect("dropped reader drained to EOF");
+        assert_eq!(*drop_probe.lock(), None);
+    }
 
     /// A child that exits at once but leaves a grandchild holding its stdout
     /// (a daemon it started) must not hang the probe: the drain is bounded.

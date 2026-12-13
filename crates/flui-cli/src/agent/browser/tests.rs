@@ -1482,3 +1482,40 @@ fn firefox_is_driven_over_webdriver_bidi() {
     };
     drives_a_page(&firefox, Dialect::Bidi);
 }
+
+#[test]
+fn relay_closes_clients_past_max_clients_and_admits_again_once_one_leaves() {
+    let state = Arc::new(CrossThreadMutex::new(Page::default()));
+    let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
+
+    let mut held = Vec::with_capacity(super::relay::MAX_CLIENTS);
+    for idx in 0..super::relay::MAX_CLIENTS {
+        let mut client = Client::connect(&session);
+        let msg = format!("hi-{idx}");
+        client.send(&msg);
+        assert_eq!(client.next(), Some(format!("echo:{msg}")));
+        held.push(client);
+    }
+
+    let mut excess = Client::connect(&session);
+    excess.send_unless_closed("probe");
+    assert_eq!(
+        excess.next(),
+        None,
+        "a connection past the relay client cap must be closed at once"
+    );
+    assert!(
+        self::page(&state).abandon_tries.is_empty(),
+        "a rejected client must not owe any page abandon"
+    );
+    held[0].send("still-live");
+    assert_eq!(held[0].next(), Some("echo:still-live".to_owned()));
+
+    let dropped = held.pop().expect("one held client");
+    drop(dropped);
+    eventually(&state, |page| page.released.len() == 1);
+
+    let mut admitted = Client::connect(&session);
+    admitted.send("after-drop");
+    assert_eq!(admitted.next(), Some("echo:after-drop".to_owned()));
+}
