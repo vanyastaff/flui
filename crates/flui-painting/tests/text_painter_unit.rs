@@ -1063,12 +1063,12 @@ fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
         "the painting contracts count allocations"
     );
     let fonts = FontCollection::new();
-    let filled = TextStyle {
+    let filled_style = TextStyle {
         background_color: Some(Color::BLACK),
         ..TextStyle::default()
     };
     let plain = |color| TextSpan::styled("aaaa bbbb", TextStyle::default().with_color(color));
-    let filled = |color| TextSpan::styled("aaaa bbbb", filled.clone().with_color(color));
+    let filled = |color| TextSpan::styled("aaaa bbbb", filled_style.clone().with_color(color));
     let two_spans = |color| plain(color).with_child(TextSpan::new(" cccc"));
     type Fixture<'a> = &'a dyn Fn(Color) -> TextSpan;
     let rows: [(&str, Fixture<'_>, u64); 3] = [
