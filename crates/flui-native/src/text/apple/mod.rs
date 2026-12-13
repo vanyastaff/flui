@@ -19,6 +19,8 @@
     )
 )]
 pub(crate) mod client;
+#[cfg(any(target_os = "ios", test))]
+pub(crate) mod floating_cursor;
 #[cfg(target_os = "ios")]
 pub(crate) mod ios;
 #[cfg(target_os = "macos")]

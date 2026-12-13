@@ -357,6 +357,30 @@ pub(crate) mod ime {
                 Err(_) => Replayed::Refused,
             }
         }
+
+        /// Whether a context-menu edit command stamped with `base` is still
+        /// current for the focused field (no text-replacing publication or
+        /// focus change arrived since the view held `base`).
+        #[must_use]
+        pub fn accepts_command(&self, base: Publication) -> bool {
+            Some(base) >= self.0.lock().text_base
+        }
+    }
+
+    /// Decode a wire code from `FluiView.nativeImeEditCommand` into an
+    /// [`EditCommand`](flui_platform::text::store::EditCommand).
+    #[must_use]
+    pub const fn edit_command_from_wire(
+        code: i32,
+    ) -> Option<flui_platform::text::store::EditCommand> {
+        use flui_platform::text::store::EditCommand;
+        match code {
+            1 => Some(EditCommand::Cut),
+            2 => Some(EditCommand::Copy),
+            3 => Some(EditCommand::Paste),
+            4 => Some(EditCommand::SelectAll),
+            _ => None,
+        }
     }
 
     /// How the view takes a snapshot ([`Mirror::install`]).
@@ -455,6 +479,13 @@ pub(crate) mod ime {
             } else if self.editor != Some(snapshot.editor) {
                 self.editor_owed = true;
             }
+        }
+
+        /// The publication the mirror currently holds, used to stamp queued
+        /// context-menu edit commands against stale text replacements.
+        #[must_use]
+        pub const fn current_base(&self) -> Option<Publication> {
+            self.publication
         }
 
         /// Whether a status change the view could not take waits and nothing
@@ -1026,6 +1057,19 @@ mod input {
             }
         }
 
+        fn edit_command(&self, command: i32) -> Option<InputMethodReply> {
+            let cmd = ime::edit_command_from_wire(command)?;
+            let base = self.mirror.lock().current_base()?;
+            Some(InputMethodReply {
+                composing: None,
+                work: Box::new(move |window: &dyn ActivityWindow| {
+                    if let Some(input) = input_of(window) {
+                        input.perform_edit_command(base, cmd);
+                    }
+                }),
+            })
+        }
+
         fn pen_down(&self, window: &dyn ActivityWindow, at: Point<f64>) {
             if let Some(input) = input_of(window) {
                 input.offer_pen(at);
@@ -1450,6 +1494,28 @@ mod input {
                 Ok(LockOutcome::Deferred) => CompositionEnd::Deferred,
                 Err(_) => CompositionEnd::Abandoned,
             }
+        }
+
+        /// Execute a context-menu edit command (`Cut`/`Copy`/`Paste`/`SelectAll`)
+        /// on the focused store if `base` is still current, letting the store's
+        /// own rules (protected/concealed, ADR-0337 cut semantics) and observer
+        /// refresh the Java mirror (ADR-0348 §5).
+        fn perform_edit_command(
+            &self,
+            base: ime::Publication,
+            command: flui_platform::text::store::EditCommand,
+        ) {
+            if !self.publisher.ledger.accepts_command(base) {
+                return;
+            }
+            let Some(store) = self.focused() else {
+                return;
+            };
+            {
+                let _entered = self.queue.enter();
+                let _ = contain_owner_callback(|| store.perform_edit_command(command));
+            }
+            self.drain();
         }
 
         /// The input method performs its editor action (`performEditorAction`):
@@ -2280,6 +2346,57 @@ pub(crate) mod sizing {
                     ),
                 ],
             );
+        }
+
+        #[test]
+        fn android_context_menu_wire_codes_and_staleness() {
+            use crate::text::android::ime;
+            use flui_platform::text::store::{EditCommand, LockGrant, LockTiming, TextStore};
+            use flui_testing::text_store_kit::InMemoryTextStore;
+
+            assert_eq!(ime::edit_command_from_wire(1), Some(EditCommand::Cut));
+            assert_eq!(ime::edit_command_from_wire(2), Some(EditCommand::Copy));
+            assert_eq!(ime::edit_command_from_wire(3), Some(EditCommand::Paste));
+            assert_eq!(ime::edit_command_from_wire(4), Some(EditCommand::SelectAll));
+            assert_eq!(ime::edit_command_from_wire(0), None);
+            assert_eq!(ime::edit_command_from_wire(99), None);
+
+            let ledger = std::rc::Rc::new(ime::Ledger::default());
+            let mut mirror = ime::Mirror::default();
+            assert_eq!(mirror.current_base(), None);
+
+            let store = InMemoryTextStore::new("hello");
+            let publish = |change: ime::Change| -> ime::Snapshot {
+                let out = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let out_slot = std::rc::Rc::clone(&out);
+                let ledger_ref = std::rc::Rc::clone(&ledger);
+                let status = ime::EditorInfo::of(store.status());
+                let _ = store.request_lock(
+                    LockGrant::read(move |session| {
+                        *out_slot.borrow_mut() = Some(ledger_ref.publish(session, change, status));
+                    }),
+                    LockTiming::Sync,
+                );
+                let result = out.borrow_mut().take();
+                result.expect("publish snapshot")
+            };
+            let first = publish(ime::Change::Focus);
+            let install = mirror.install(&first);
+            mirror.take(&first, install);
+            let first_base = mirror
+                .current_base()
+                .expect("mirror holds first publication");
+            assert!(ledger.accepts_command(first_base));
+
+            // A text-replacing publication supersedes earlier queued commands.
+            let second = publish(ime::Change::Text);
+            assert!(!ledger.accepts_command(first_base));
+            let install = mirror.install(&second);
+            mirror.take(&second, install);
+            let second_base = mirror
+                .current_base()
+                .expect("mirror holds second publication");
+            assert!(ledger.accepts_command(second_base));
         }
     }
 }

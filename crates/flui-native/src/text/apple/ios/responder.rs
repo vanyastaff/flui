@@ -231,6 +231,8 @@ pub(super) struct ResponderIvars {
     /// Whether the system presents the edit menu through a
     /// `UIEditMenuInteraction`, from the version read when the view was made.
     edit_menu: Option<Since<EditMenuInteraction>>,
+    /// Active UIKit floating-cursor drag session (`beginFloatingCursorAtPoint:`).
+    floating_cursor: RefCell<crate::text::apple::floating_cursor::FloatingCursor>,
 }
 
 define_class!(
@@ -698,6 +700,52 @@ define_class!(
                 Some(Retained::into_super(TextRange::new(self.mtm(), range)))
             })
         }
+
+        #[unsafe(method(beginFloatingCursorAtPoint:))]
+        fn begin_floating_cursor_at_point(&self, point: CGPoint) {
+            os_entry("FluiTextInputView beginFloatingCursorAtPoint:", (), AfterPanic::Answer(|()| ()), || {
+                self.client().set_interacting(true);
+                let touch = Point::new(point.x, point.y);
+                let caret_center = self
+                    .client()
+                    .selected_range()
+                    .and_then(|range| self.client().caret_rect(range.end()))
+                    .map_or(touch, |rect| {
+                        Point::new(
+                            rect.origin.x + rect.size.width * 0.5,
+                            rect.origin.y + rect.size.height * 0.5,
+                        )
+                    });
+                self.ivars()
+                    .floating_cursor
+                    .borrow_mut()
+                    .begin(touch, caret_center);
+            });
+        }
+
+        #[unsafe(method(updateFloatingCursorAtPoint:))]
+        fn update_floating_cursor_at_point(&self, point: CGPoint) {
+            os_entry("FluiTextInputView updateFloatingCursorAtPoint:", (), AfterPanic::Answer(|()| ()), || {
+                let target = self
+                    .ivars()
+                    .floating_cursor
+                    .borrow_mut()
+                    .update(Point::new(point.x, point.y), None);
+                if let Some(target) = target
+                    && let Some(at) = self.client().character_index(target)
+                {
+                    self.client().select(Utf16Range::collapsed(at));
+                }
+            });
+        }
+
+        #[unsafe(method(endFloatingCursor))]
+        fn end_floating_cursor(&self) {
+            os_entry("FluiTextInputView endFloatingCursor", (), AfterPanic::Answer(|()| ()), || {
+                let _ = self.ivars().floating_cursor.borrow_mut().end();
+                self.client().set_interacting(false);
+            });
+        }
     }
 
     // SAFETY: the method below carries UIKit's selector and signature for
@@ -748,6 +796,9 @@ impl TextInputView {
             input_delegate: RefCell::new(None),
             interaction: OnceCell::new(),
             edit_menu: AppleVersion::read().since::<EditMenuInteraction>(),
+            floating_cursor: RefCell::new(
+                crate::text::apple::floating_cursor::FloatingCursor::default(),
+            ),
         }));
         // SAFETY: UIView's designated initializer, on a fresh allocation.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] };
