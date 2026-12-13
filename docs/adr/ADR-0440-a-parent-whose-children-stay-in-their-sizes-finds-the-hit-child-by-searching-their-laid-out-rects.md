@@ -89,13 +89,15 @@ tests every child from the last. Both paths enter children through
 
 §5 **Who uses it.** `RenderFlex` calls §4 when its spacing is not negative (a NaN fails the test):
 `compute_child_offsets` clamps the free space, so alignment only adds space between children, and
-negative spacing overlaps them. With negative spacing it scans as before. `RenderFlex`,
-`RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`, `RenderPadding`,
-`RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`, `RenderParagraph`,
-`RenderRepaintBoundary` and `RenderOpacity` declare §1: each one's `hit_test` misses outside its
-size before anything else (`ColoredBox`, `SizedBox` and `ConstrainedBox` through the default
-`hit_test`), and none has a hit-test transform or an expanded hit area. `RenderListBody`, `RenderWrap`, `RenderGrid`, `RenderTable` and
-the slivers do not search yet; each is a follow-up that needs its own ordering argument.
+negative spacing overlaps them. With negative spacing it scans as before. `RenderListBody` calls §4
+along its main axis, placing reversed directions forward from zero so offsets stay non-decreasing.
+`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
+`RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
+`RenderParagraph`, `RenderRepaintBoundary` and `RenderOpacity` declare §1: each one's `hit_test`
+misses outside its size before anything else (`ColoredBox`, `SizedBox` and `ConstrainedBox` through
+the default `hit_test`), and none has a hit-test transform or an expanded hit area. `RenderWrap`,
+`RenderGrid`, `RenderTable` and the slivers do not search yet; each is a follow-up that needs its
+own ordering argument.
 
 ### Consequences
 
