@@ -237,6 +237,10 @@ impl Protocol for BoxProtocol {
         let erased: &mut dyn ErasedBoxLayoutContext = &mut typed;
         f(erased)
     }
+
+    fn layout_invalidated_dry_cache(ctx: &Self::ErasedLayoutContext<'_>) -> bool {
+        ctx.dry_cache_invalidated()
+    }
 }
 
 /// Cache key for BoxConstraints.
@@ -368,6 +372,9 @@ enum BoxLayoutContextStorage<'ctx, P: ParentData + Default> {
         /// The pipeline's text context, lent to the render object this
         /// context lays out. A Proxy lends the one its erased context carries.
         text: TextSource<'ctx>,
+        /// Set when the node's layout writes state that `compute_dry_layout`
+        /// or `compute_dry_baseline` reads.
+        dry_cache_invalidated: bool,
     },
     /// Bridge path used by the `RenderObject<BoxProtocol>` blanket impl
     /// to reconstruct a typed view of an erased context.
@@ -400,6 +407,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 child_ids: None,
                 layout_child_callback: None,
                 text,
+                dry_cache_invalidated: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -421,6 +429,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 child_ids: None,
                 layout_child_callback: None,
                 text,
+                dry_cache_invalidated: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -448,6 +457,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
                 child_ids: Some(child_ids),
                 layout_child_callback: Some(layout_child_callback),
                 text,
+                dry_cache_invalidated: false,
             },
             _phantom: std::marker::PhantomData,
         }
@@ -886,6 +896,17 @@ pub trait ErasedBoxLayoutContext {
     ) -> crate::error::RenderResult<f64> {
         Ok(0.0)
     }
+
+    /// Signals that this node's layout updated state read by
+    /// `compute_dry_layout` or `compute_dry_baseline`, so cached dry answers
+    /// on this node and its ancestors must be dropped.
+    fn invalidate_dry_cache(&mut self) {}
+
+    /// Whether [`Self::invalidate_dry_cache`] was called during this layout
+    /// pass.
+    fn dry_cache_invalidated(&self) -> bool {
+        false
+    }
 }
 
 impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutContext<'_, A, P> {
@@ -911,6 +932,28 @@ impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutC
             // A direct context runs no walk, so nothing can have degraded.
             BoxLayoutContextStorage::Direct { .. } => false,
             BoxLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_degraded(),
+        }
+    }
+
+    #[inline]
+    fn invalidate_dry_cache(&mut self) {
+        match &mut self.storage {
+            BoxLayoutContextStorage::Direct {
+                dry_cache_invalidated,
+                ..
+            } => *dry_cache_invalidated = true,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.invalidate_dry_cache(),
+        }
+    }
+
+    #[inline]
+    fn dry_cache_invalidated(&self) -> bool {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct {
+                dry_cache_invalidated,
+                ..
+            } => *dry_cache_invalidated,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.dry_cache_invalidated(),
         }
     }
 
@@ -1214,6 +1257,9 @@ pub struct DriverBoxLayoutContext<'ctx> {
     intrinsics_child_callback: Option<BoxChildIntrinsicCallback<'ctx>>,
     /// The UI runtime's text context, lent to the node this context lays out.
     text: TextSource<'ctx>,
+    /// Set when the node's layout writes state read by `compute_dry_layout`
+    /// or `compute_dry_baseline`.
+    dry_cache_invalidated: bool,
 }
 
 impl std::fmt::Debug for DriverBoxLayoutContext<'_> {
@@ -1267,7 +1313,15 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
             sliver_layout_child_callback,
             intrinsics_child_callback,
             text,
+            dry_cache_invalidated: false,
         }
+    }
+
+    /// Whether the node laid out against this context called
+    /// [`ErasedBoxLayoutContext::invalidate_dry_cache`].
+    #[must_use]
+    pub(crate) fn dry_cache_invalidated(&self) -> bool {
+        self.dry_cache_invalidated
     }
 }
 
@@ -1286,6 +1340,14 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
 
     fn descendant_layout_degraded(&self) -> bool {
         self.degradation.is_some_and(|probe| probe.degraded())
+    }
+
+    fn invalidate_dry_cache(&mut self) {
+        self.dry_cache_invalidated = true;
+    }
+
+    fn dry_cache_invalidated(&self) -> bool {
+        self.dry_cache_invalidated
     }
 
     fn child_count(&self) -> usize {

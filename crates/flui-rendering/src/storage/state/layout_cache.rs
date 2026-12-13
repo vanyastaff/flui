@@ -170,6 +170,23 @@ impl BoxLayoutCache {
         };
         map.insert(constraints.into(), value);
     }
+    /// Drops cached dry-layout sizes and dry baselines, leaving cached
+    /// intrinsic dimensions intact. Returns `true` if any dry entry was
+    /// cleared.
+    pub fn clear_dry(&mut self) -> bool {
+        let Some(maps) = &mut self.maps else {
+            return false;
+        };
+        let had_dry = !maps.dry_layout_sizes.is_empty()
+            || !maps.alphabetic_baselines.is_empty()
+            || !maps.ideographic_baselines.is_empty();
+        if had_dry {
+            maps.dry_layout_sizes.clear();
+            maps.alphabetic_baselines.clear();
+            maps.ideographic_baselines.clear();
+        }
+        had_dry
+    }
 }
 
 /// Erased clear hook for the dirty-walk escalation; implemented by the
@@ -180,6 +197,12 @@ pub trait ProtocolLayoutCache: std::fmt::Debug + Default + Send + Sync + 'static
     /// intrinsics and the invalidation must escalate past relayout
     /// boundaries.
     fn clear(&mut self) -> bool;
+
+    /// Drops cached dry-layout sizes and dry baselines, keeping cached
+    /// intrinsic dimensions. Returns `true` if any dry entry was cleared.
+    fn clear_dry(&mut self) -> bool {
+        false
+    }
 }
 
 impl ProtocolLayoutCache for BoxLayoutCache {
@@ -201,6 +224,10 @@ impl ProtocolLayoutCache for BoxLayoutCache {
             maps.ideographic_baselines.clear();
         }
         had_cache
+    }
+
+    fn clear_dry(&mut self) -> bool {
+        Self::clear_dry(self)
     }
 }
 

@@ -2549,10 +2549,6 @@ No frozen crate changed. Recorded in `docs/gaps.md`: a `Wrap` with `max_runs` an
 stays stateless and never reads the split, so its hidden children stay in the focus order and
 their tickers run (a Tab reached a hidden button, which keeps the offset (0, 0) and sorts first)
 ([gaps](../../../gaps.md#a-wrap-that-stops-without-an-indicator-leaves-its-hidden-children-in-the-focus-order));
-a dry answer cached between a wrap's mark and its layout, or under an earlier layout's
-constraints, keeps the room it was computed from, since `flui-rendering` clears a node's layout
-cache only when the node is marked
-([gaps](../../../gaps.md#a-wraps-dry-query-answered-before-its-layout-keeps-the-room-that-layout-replaced));
 and a wrap commits what it shows from a pass whose child failed, which the hit and semantics
 walks reach before paint, and while a child its runs read stays poisoned what it shows follows
 each layout while the split, and the focus and ticker exclusion the widget builds from it, keep

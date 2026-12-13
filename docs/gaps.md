@@ -813,13 +813,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - No record decides the reuse of a clean subtree's entries without walking it: which flags say it is clean, and where its entries, effect slots and child slots lie in the previous content.
 - The entry closes when a record decides it and a perf scenario holds the paints of one changed node among clean ones in view.
 
-### A wrap's dry query answered before its layout keeps the room that layout replaced
-
-> **Environments:** all · **Who it hurts:** Apps that size a wrap with an overflow indicator by its dry layout or dry baseline (an intrinsic-sized parent, a parent that asks before it lays the wrap out): the answer can be one the wrap's own layout no longer gives, until the wrap is marked again · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- A `RenderWrap` with `max_runs` and an indicator keeps the room it holds for the indicator, with its key, from its last measured layout (`crates/flui-objects/src/layout/wrap.rs`), and its dry layout and dry baseline read it. `flui-rendering` clears a node's layout cache only when the node is marked (`crates/flui-rendering/src/pipeline/scheduler.rs`), so a dry answer cached after the mark and before the layout, or under the constraints of an earlier layout whose room a later layout under other constraints replaced, is served with the room it was computed from.
-- The entry closes when a node's layout can drop the cached answers that read what the layout writes, with a row in `flui-objects` that asks a wrap's dry layout before its layout and after it.
-
 ### A dry baseline query of an anchored placement writes the side it remembers
 
 > **Environments:** all · **Who it hurts:** Apps that put an `AnchoredLayout` under a parent that asks its dry baseline: the popup's next layout can start from a side chosen for the query's size rather than the side it is on · **Parity:** [Quality bar](platform-parity.md#quality-bar)

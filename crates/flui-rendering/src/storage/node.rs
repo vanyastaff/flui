@@ -373,6 +373,14 @@ impl RenderNode {
         with_entry!(self, entry => entry.state_mut().clear_layout_cache())
     }
 
+    /// Drops cached dry-layout sizes and dry baselines on this node, leaving
+    /// cached intrinsic dimensions intact. Returns `true` if any dry entry was
+    /// cleared.
+    #[inline]
+    pub(crate) fn clear_dry_layout_cache(&mut self) -> bool {
+        with_entry!(self, entry => entry.state_mut().clear_dry_layout_cache())
+    }
+
     /// Sets the `NEEDS_PAINT` flag on this node's state — flag-only,
     /// no propagation.
     ///
