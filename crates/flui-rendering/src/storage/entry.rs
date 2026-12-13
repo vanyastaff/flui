@@ -268,6 +268,37 @@ impl<P: Protocol> RenderEntry<P> {
 // ============================================================================
 
 impl<P: Protocol> RenderEntry<P> {
+    /// Returns an immutable reference to the render object, or `None` while
+    /// checked out for an unborrowed update.
+    #[inline]
+    pub(crate) fn try_render_object(&self) -> Option<&dyn RenderObject<P>> {
+        self.render_object.as_deref()
+    }
+
+    /// Returns a mutable reference to the render object, or `None` while
+    /// checked out for an unborrowed update.
+    #[inline]
+    pub(crate) fn try_render_object_mut(&mut self) -> Option<&mut dyn RenderObject<P>> {
+        self.render_object.as_deref_mut()
+    }
+
+    /// Checks out the render object from this entry, leaving the slot empty
+    /// until [`restore_render_object`](Self::restore_render_object) returns it.
+    #[inline]
+    pub(crate) fn take_render_object(&mut self) -> Option<Box<dyn RenderObject<P>>> {
+        self.render_object.take()
+    }
+
+    /// Returns a checked-out render object to this entry. Returns `Some(prev)`
+    /// only if another render object was already present.
+    #[inline]
+    pub(crate) fn restore_render_object(
+        &mut self,
+        object: Box<dyn RenderObject<P>>,
+    ) -> Option<Box<dyn RenderObject<P>>> {
+        self.render_object.replace(object)
+    }
+
     /// Returns an immutable reference to the render object.
     ///
     /// Always succeeds. No locking; the borrow checker enforces that no

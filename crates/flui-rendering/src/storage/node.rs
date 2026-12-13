@@ -831,7 +831,7 @@ impl RenderNode {
     /// lends it to an update this way and applies the impact the update returns.
     pub(crate) fn downcast_render_object_mut<T: std::any::Any>(&mut self) -> Option<&mut T> {
         with_entry!(self, entry => {
-            let object: &mut dyn std::any::Any = entry.render_object_mut();
+            let object: &mut dyn std::any::Any = entry.try_render_object_mut()?;
             object.downcast_mut::<T>()
         })
     }
@@ -839,11 +839,55 @@ impl RenderNode {
     /// Downcasts this node's render object to a concrete type `T` for reading:
     /// a read of the live render object's own state (a lazy sliver's item
     /// count, a configuration knob) without checking the node out mutably.
+    /// Returns `None` if the render object is another type or currently
+    /// checked out for an unborrowed update.
     pub fn downcast_render_object<T: std::any::Any>(&self) -> Option<&T> {
         with_entry!(self, entry => {
-            let object: &dyn std::any::Any = entry.render_object();
+            let object: &dyn std::any::Any = entry.try_render_object()?;
             object.downcast_ref::<T>()
         })
+    }
+
+    /// Checks out this node's render object when it is live and holds `T`,
+    /// leaving the entry's slot empty until [`restore_render_object`] returns
+    /// it. Leaves the entry untouched and returns `None` if the render object
+    /// is another type or already checked out.
+    pub(crate) fn checkout_render_object<T: std::any::Any>(&mut self) -> Option<CheckedOutObject> {
+        match self {
+            Self::Box(entry) => {
+                let object: &dyn std::any::Any = entry.try_render_object()?;
+                if !object.is::<T>() {
+                    return None;
+                }
+                entry.take_render_object().map(CheckedOutObject::Box)
+            }
+            Self::Sliver(entry) => {
+                let object: &dyn std::any::Any = entry.try_render_object()?;
+                if !object.is::<T>() {
+                    return None;
+                }
+                entry.take_render_object().map(CheckedOutObject::Sliver)
+            }
+        }
+    }
+
+    /// Restores a checked-out render object to this node. Returns `None` on
+    /// normal restore, or `Some(leftover)` if the protocol does not match or
+    /// the slot was already occupied so the caller can drop it outside the
+    /// pipeline borrow.
+    pub(crate) fn restore_render_object(
+        &mut self,
+        object: CheckedOutObject,
+    ) -> Option<CheckedOutObject> {
+        match (self, object) {
+            (Self::Box(entry), CheckedOutObject::Box(obj)) => {
+                entry.restore_render_object(obj).map(CheckedOutObject::Box)
+            }
+            (Self::Sliver(entry), CheckedOutObject::Sliver(obj)) => entry
+                .restore_render_object(obj)
+                .map(CheckedOutObject::Sliver),
+            (_, object) => Some(object),
+        }
     }
 
     /// Clears the needs_paint flag.
@@ -938,6 +982,30 @@ impl RenderNode {
         match self {
             Self::Box(entry) => entry.state().flags().clear_needs_semantics(),
             Self::Sliver(entry) => entry.state().flags().clear_needs_semantics(),
+        }
+    }
+}
+
+/// A render object temporarily checked out from its [`RenderNode`] slot so an
+/// update or unmount hook can run without holding the [`PipelineCell`](crate::pipeline::PipelineCell)
+/// borrow.
+pub(crate) enum CheckedOutObject {
+    Box(Box<dyn RenderObject<BoxProtocol>>),
+    Sliver(Box<dyn RenderObject<SliverProtocol>>),
+}
+
+impl CheckedOutObject {
+    /// Downcasts the checked-out render object to `&mut T`.
+    pub(crate) fn downcast_mut<T: std::any::Any>(&mut self) -> Option<&mut T> {
+        match self {
+            Self::Box(object) => {
+                let any: &mut dyn std::any::Any = object.as_mut();
+                any.downcast_mut::<T>()
+            }
+            Self::Sliver(object) => {
+                let any: &mut dyn std::any::Any = object.as_mut();
+                any.downcast_mut::<T>()
+            }
         }
     }
 }
