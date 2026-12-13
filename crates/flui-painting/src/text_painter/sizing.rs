@@ -577,7 +577,10 @@ impl TextSizing {
                 let (resolved, retained, missing) = {
                     let state = store.state.borrow();
                     let mut resolved = ResolvedSizes::with_capacity(requests.len());
-                    let mut retained = Vec::new();
+                    // The answers found, kept warm below: one for each request at
+                    // most, so a paragraph whose requests sit inline keeps them inline.
+                    let mut retained: SmallVec<[(TextSizeRequest, Rc<Answer>); INLINE_REQUESTS]> =
+                        SmallVec::new();
                     let mut missing = Vec::new();
                     let mut missing_keys = HashSet::new();
                     for request in requests {
