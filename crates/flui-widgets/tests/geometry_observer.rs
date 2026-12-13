@@ -784,3 +784,53 @@ fn an_observer_under_a_transform_that_scales_to_nothing_reports_nothing() {
     assert_eq!(placements(&reports), []);
     t.finish();
 }
+
+/// A scale-factor change that leaves a child stationary reports nothing, while
+/// a logical move canceled in device pixels (x = 20 at scale 1 to x = 10 at
+/// scale 2) is reported in logical pixels.
+#[test]
+fn a_scale_factor_change_reports_a_logical_move_and_not_a_stationary_child() {
+    use flui_foundation::geometry::DevicePixelRatio;
+
+    let reports = Reports::default();
+    let left = SharedSignal::new(20.0);
+    let mut t = Tester::mount(Align::new(Alignment::TOP_LEFT).child(Row::new(vec![
+        Square { side: left.clone() }.boxed(),
+        GeometryObserver::new(recording(&reports), SizedBox::new(20.0, 20.0)).boxed(),
+    ])));
+    assert_eq!(
+        placements(&reports),
+        [(square(20.0), Some(Point::new(20.0, 0.0)))]
+    );
+
+    // Scale 1 -> 2 with no logical move: stationary child is not reported.
+    t.platform()
+        .set_scale_factor(DevicePixelRatio::try_new(2.0).expect("valid dpr"));
+    t.settle();
+    assert_eq!(
+        placements(&reports),
+        [(square(20.0), Some(Point::new(20.0, 0.0)))],
+        "stationary child reports nothing on scale change"
+    );
+
+    // Reset to scale 1 (still stationary).
+    t.platform().set_scale_factor(DevicePixelRatio::ONE);
+    t.settle();
+    assert_eq!(placements(&reports).len(), 1);
+
+    // Move x = 20 -> 10 while scaling 1 -> 2: device x stays 20, logical x
+    // changes to 10 and must be reported.
+    left.set(10.0);
+    t.platform()
+        .set_scale_factor(DevicePixelRatio::try_new(2.0).expect("valid dpr"));
+    t.settle();
+    assert_eq!(
+        placements(&reports),
+        [
+            (square(20.0), Some(Point::new(20.0, 0.0))),
+            (square(20.0), Some(Point::new(10.0, 0.0))),
+        ],
+        "logical move canceled in device pixels is reported"
+    );
+    t.finish();
+}

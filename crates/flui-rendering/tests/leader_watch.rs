@@ -96,6 +96,14 @@ impl Scene {
             });
         });
     }
+
+    /// Sets the pipeline's device pixel ratio.
+    fn set_scale(&self, dpr: f64) {
+        let ratio = flui_foundation::geometry::DevicePixelRatio::try_new(dpr)
+            .expect("valid test scale factor");
+        self.cell
+            .with_mut(|owner| owner.set_device_pixel_ratio(ratio));
+    }
 }
 
 fn counted(watch: &LeaderWatch) -> (Rc<Cell<usize>>, flui_foundation::Subscription) {
@@ -405,5 +413,74 @@ fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
     assert!(
         drops.iter().all(|free| *free),
         "each annotation dropped with the pipeline free: {drops:?}"
+    );
+}
+
+/// `LeaderGeometry::origin` is in logical pixels: a scale-factor change alone
+/// queues nothing for a stationary leader, while a logical move whose device
+/// pixel corner stays unchanged (x = 20 at scale 1 to x = 10 at scale 2)
+/// queues a delivery and reports the new logical origin.
+#[test]
+fn logical_origin_survives_scale_factor_change() {
+    use flui_foundation::geometry::Point;
+
+    let scene = Scene::new(10.0);
+    scene.shift(20.0);
+    let watch = scene.watch(scene.link);
+    let (count, _listening) = counted(&watch);
+
+    scene.paint();
+    scene.complete();
+    assert_eq!(count.get(), 1);
+    assert_eq!(
+        watch.geometry().and_then(|g| g.origin),
+        Some(Point::new(20.0, 0.0)),
+        "initial logical origin at scale 1"
+    );
+
+    // Scale 1 -> 2 with no logical move: device origin moves 20 -> 40, but
+    // logical origin stays 20, so nothing is queued or delivered.
+    scene.set_scale(2.0);
+    scene.paint();
+    scene.complete();
+    assert_eq!(
+        count.get(),
+        1,
+        "stationary leader queues no delivery on scale change"
+    );
+    assert_eq!(
+        watch.geometry().and_then(|g| g.origin),
+        Some(Point::new(20.0, 0.0)),
+        "logical origin stays 20 at scale 2"
+    );
+
+    // Reset to scale 1 at x = 20 (still stationary logically).
+    scene.set_scale(1.0);
+    scene.paint();
+    scene.complete();
+    assert_eq!(count.get(), 1);
+
+    // Move x = 20 -> 10 while scaling 1 -> 2: device origin stays 20, yet the
+    // logical origin changed and must be delivered.
+    scene.shift(10.0);
+    scene.set_scale(2.0);
+    scene.paint();
+    scene.complete();
+    assert_eq!(
+        count.get(),
+        2,
+        "logical move canceled in device pixels is reported"
+    );
+    assert_eq!(
+        watch.geometry().and_then(|g| g.origin),
+        Some(Point::new(10.0, 0.0)),
+    );
+
+    // A watch registered after the frame at scale 2 reads the logical origin
+    // directly from the committed scene.
+    let late = scene.watch(scene.link);
+    assert_eq!(
+        late.geometry().and_then(|g| g.origin),
+        Some(Point::new(10.0, 0.0)),
     );
 }
