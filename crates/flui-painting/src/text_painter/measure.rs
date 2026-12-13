@@ -425,7 +425,7 @@ impl TextPainter {
 /// Owned typography shared by a measurement's committed and transient shapes.
 /// It never replaces the painter's authored span tree or crosses measurements.
 pub(super) struct ResolvedText {
-    pub(super) spans: Vec<(String, Option<TextStyle>)>,
+    pub(super) spans: AuthoredSpans,
     pub(super) default_style: Option<TextStyle>,
     pub(super) font_size: f32,
     pub(super) answers: Vec<super::TextResolvedSize>,
@@ -470,8 +470,8 @@ pub(super) enum LineOverflow {
 ///
 /// Average and worst case O(total spans + text bytes): one pre-order
 /// walk.
-pub(super) fn collect_authored_spans(span: &InlineSpan) -> Vec<(String, Option<TextStyle>)> {
-    let mut out = Vec::new();
+pub(super) fn collect_authored_spans(span: &InlineSpan) -> AuthoredSpans {
+    let mut out = AuthoredSpans::new();
     for_each_authored(span, |text, style| {
         out.push((text.to_owned(), style.clone()));
     });
@@ -486,6 +486,10 @@ pub(super) fn authored_styles(span: &InlineSpan) -> SpanStyles {
     for_each_authored(span, |_, style| out.push(style.clone()));
     out
 }
+
+/// Each shaped span's text and merged style, in shaping order; one span,
+/// the common paragraph, sits inline.
+pub(super) type AuthoredSpans = SmallVec<[(String, Option<TextStyle>); 1]>;
 
 /// The merged styles of a paragraph's shaped spans, in shaping order.
 pub(super) type SpanStyles = SmallVec<[Option<TextStyle>; 1]>;
