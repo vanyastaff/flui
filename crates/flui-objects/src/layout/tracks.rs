@@ -22,6 +22,14 @@
 //! - **`Intrinsic { flex }`**: the content's intrinsic extent is the track's floor, and a
 //!   `Some(flex)` also claims leftover room in the grow pass.
 
+use smallvec::SmallVec;
+
+/// Inline track capacity for stack-resident track resolution buffers.
+pub(crate) const INLINE_TRACKS: usize = 8;
+
+/// Resolved per-track extents stored inline up to [`INLINE_TRACKS`].
+pub(crate) type TrackExtents = SmallVec<[f64; INLINE_TRACKS]>;
+
 /// How one track's extent (a table column's width) is decided.
 ///
 /// The leaf variants (`Fixed`/`Flex`/`Intrinsic`/`Fraction`) are cheap value
@@ -207,14 +215,14 @@ pub(crate) fn resolve<'t>(
     min_extent: f64,
     max_extent: f64,
     mut query: impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
-) -> flui_rendering::RenderResult<Vec<f64>> {
+) -> flui_rendering::RenderResult<TrackExtents> {
     debug_assert!(gap.is_finite() && gap >= 0.0, "a gap of {gap}");
-    let tracks = tracks.into_iter().collect::<Vec<&TrackSize>>();
+    let tracks: SmallVec<[&TrackSize; INLINE_TRACKS]> = tracks.into_iter().collect();
     let min_room = room(tracks.len(), gap, min_extent);
     let max_room = room(tracks.len(), gap, max_extent);
-    let mut extents = Vec::with_capacity(tracks.len());
-    let mut floors = Vec::with_capacity(tracks.len());
-    let mut flexes: Vec<Option<f64>> = Vec::with_capacity(tracks.len());
+    let mut extents = TrackExtents::with_capacity(tracks.len());
+    let mut floors = TrackExtents::with_capacity(tracks.len());
+    let mut flexes: SmallVec<[Option<f64>; INLINE_TRACKS]> = SmallVec::with_capacity(tracks.len());
 
     // Pass 1: ideal extents, floors, flex.
     for (track, size) in tracks.into_iter().enumerate() {
@@ -408,7 +416,7 @@ mod tests {
         for (tracks, min_extent, max_extent, expected) in cases {
             let widths = resolve(tracks, 0.0, min_extent, max_extent, deny_query())
                 .expect("fraction tracks ask for no content");
-            assert_eq!(widths, expected, "{tracks:?}");
+            assert_eq!(widths.as_slice(), expected.as_slice(), "{tracks:?}");
         }
     }
 
@@ -428,6 +436,6 @@ mod tests {
         ];
         let widths = resolve(&tracks, 0.0, 0.0, 100.0, deny_query())
             .expect("these tracks ask for no content");
-        assert_eq!(widths, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0]);
+        assert_eq!(widths.as_slice(), &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0]);
     }
 }

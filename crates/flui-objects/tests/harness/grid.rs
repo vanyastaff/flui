@@ -1528,3 +1528,289 @@ pub(super) fn harness_grid_describes_its_tracks_alignment_and_direction() {
         assert!(grid.field("alignment").is_none());
     }
 }
+
+/// Laying out and dry-querying a `RenderGrid` within its inline `SmallVec`
+/// budget (`<= 8` tracks per axis, `<= 16` cells, including named cells,
+/// spanning content cells, flex tracks, and baselines) allocates zero heap
+/// blocks, and spilling past `INLINE_TRACKS` / `INLINE_CELLS` keeps dry and
+/// intrinsic queries equal to live layout.
+pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+    assert!(
+        CountingAllocator::is_installed(),
+        "render_object_harness must install CountingAllocator"
+    );
+
+    let last_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+    let last_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+    let last_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+
+    let grid = RenderGrid::new()
+        .with_columns(vec![
+            TrackSize::Fixed(40.0),
+            TrackSize::Intrinsic { flex: None },
+            TrackSize::Intrinsic { flex: Some(1.0) },
+            TrackSize::Flex(2.0),
+        ])
+        .with_rows(vec![
+            TrackSize::Intrinsic { flex: None },
+            TrackSize::Fixed(28.0),
+            TrackSize::Intrinsic { flex: Some(1.0) },
+        ])
+        .with_column_gap(6.0)
+        .with_row_gap(4.0);
+
+    let mut grid_tree = box_node(grid).label("grid");
+    for i in 0..8_usize {
+        grid_tree = grid_tree.child(
+            box_node(RenderTestBox::new(
+                16.0 + (i as f64) * 3.0,
+                32.0 + (i as f64) * 4.0,
+                12.0,
+                18.0,
+            ))
+            .label(["g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"][i]),
+        );
+    }
+
+    let probe = box_node(flui_rendering::testing::BoxLayoutHeapMeter {
+        layout: std::rc::Rc::clone(&last_layout),
+        dry_layout: std::rc::Rc::clone(&last_dry_layout),
+        dry_baseline: std::rc::Rc::clone(&last_dry_baseline),
+    })
+    .label("probe")
+    .child(grid_tree);
+
+    let mut run = RenderTester::mount(probe)
+        .with_constraints(BoxConstraints::new(0.0, 320.0, 0.0, 200.0))
+        .run_mount();
+    // Name an explicit cell and a 2-column spanning cell so `named`, `open`, and `spanning` all run.
+    for (label, pd) in [
+        ("g0", GridParentData::new().column(0).row(0)),
+        ("g1", GridParentData::new().column(1).row(0).column_span(2)),
+        ("g5", GridParentData::new().row(2).column_span(3)),
+    ] {
+        let id = run.id(label);
+        let _ = run.owner_mut().update_parent_data(id, |slot| {
+            slot.set(Box::new(pd));
+            RenderUpdateImpact::LAYOUT
+        });
+    }
+    run.relayout();
+
+    let probe_id = run.id("probe");
+    let grid_id = run.id("grid");
+    // Warm `PipelineOwner`'s per-node dry/intrinsic `FxHashMap` buckets across multiple widths
+    // so child intrinsic-height maps pre-size their buckets before the measured passes.
+    for warm_w in [280.0, 310.0, 340.0, 370.0] {
+        let warm_c = BoxConstraints::new(90.0, warm_w, 70.0, 210.0);
+        let _ = run.dry_layout(probe_id, warm_c);
+        let _ = run.dry_baseline(probe_id, warm_c, TextBaseline::Alphabetic);
+        let _ = run.min_intrinsic_height(grid_id, warm_w);
+        let _ = run.max_intrinsic_height(grid_id, warm_w);
+    }
+    let _ = run.min_intrinsic_width(grid_id, f64::INFINITY);
+    let _ = run.max_intrinsic_width(grid_id, f64::INFINITY);
+
+    run.owner_mut()
+        .set_root_constraints(Some(BoxConstraints::new(100.0, 360.0, 80.0, 220.0)));
+    for label in [
+        "g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "grid", "probe",
+    ] {
+        let id = run.id(label);
+        run.owner_mut().mark_needs_layout(id);
+    }
+    run.relayout();
+    assert_eq!(
+        last_layout.get().allocations,
+        0,
+        "RenderGrid perform_layout within inline budget must allocate 0 heap blocks, got {:?}",
+        last_layout.get()
+    );
+    assert_eq!(last_layout.get().allocated_bytes, 0);
+
+    let c2 = BoxConstraints::new(110.0, 380.0, 85.0, 230.0);
+    let dry_sz = run.dry_layout(probe_id, c2);
+    let _ = run.dry_baseline(probe_id, c2, TextBaseline::Alphabetic);
+    // `g0`, `g1`, and `g5` carry `Some(Box<GridParentData>)`, which `QueryWalk::child_parent_data`
+    // clones once per query miss (`3` allocations); `RenderGrid` and `query.rs` add `0` container
+    // allocations on top of those 3 parent-data clones, and `0` total on a cache hit or on an
+    // unseeded flow grid below.
+    assert_eq!(
+        last_dry_layout.get().allocations,
+        3,
+        "RenderGrid dry_layout with 3 explicit GridParentData slots must add 0 container allocations beyond 3 parent-data clones, got {:?}",
+        last_dry_layout.get()
+    );
+    assert_eq!(
+        last_dry_baseline.get().allocations,
+        3,
+        "RenderGrid dry_baseline with 3 explicit GridParentData slots must add 0 container allocations beyond 3 parent-data clones, got {:?}",
+        last_dry_baseline.get()
+    );
+    assert_eq!(dry_sz, run.dry_layout(grid_id, c2));
+    // Cache hit at `c2` allocates 0 heap blocks (`query.rs` checks the cache before reading children).
+    let before_hit = HeapCounts::now();
+    let _ = run.dry_layout(probe_id, c2);
+    assert_eq!(HeapCounts::now().since(before_hit).allocations, 0);
+
+    // On an 8-child flow grid with default (`None`) parent data, `dry_layout` and `dry_baseline`
+    // allocate 0 heap blocks (`0` bytes) end-to-end even on a cache miss!
+    let flow_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+    let flow_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+    let flow_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+    let mut flow_grid = box_node(
+        RenderGrid::new()
+            .with_columns(vec![
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Intrinsic { flex: Some(1.0) },
+                TrackSize::Flex(1.0),
+                TrackSize::Fixed(30.0),
+            ])
+            .with_column_gap(4.0)
+            .with_row_gap(4.0),
+    )
+    .label("flow_grid");
+    for i in 0..8_usize {
+        flow_grid = flow_grid.child(box_node(RenderTestBox::new(
+            12.0 + (i as f64) * 2.0,
+            24.0 + (i as f64) * 3.0,
+            10.0,
+            16.0,
+        )));
+    }
+    let mut flow_run = RenderTester::mount(
+        box_node(flui_rendering::testing::BoxLayoutHeapMeter {
+            layout: flow_layout,
+            dry_layout: std::rc::Rc::clone(&flow_dry_layout),
+            dry_baseline: std::rc::Rc::clone(&flow_dry_baseline),
+        })
+        .label("flow_probe")
+        .child(flow_grid),
+    )
+    .with_constraints(BoxConstraints::new(0.0, 300.0, 0.0, 180.0))
+    .run_layout();
+    let flow_probe_id = flow_run.id("flow_probe");
+    let flow_grid_id = flow_run.id("flow_grid");
+    for warm_w in [260.0, 290.0, 320.0, 350.0] {
+        let wc = BoxConstraints::new(80.0, warm_w, 60.0, 200.0);
+        let _ = flow_run.dry_layout(flow_probe_id, wc);
+        let _ = flow_run.dry_baseline(flow_probe_id, wc, TextBaseline::Alphabetic);
+        let _ = flow_run.min_intrinsic_height(flow_grid_id, warm_w);
+        let _ = flow_run.max_intrinsic_height(flow_grid_id, warm_w);
+        let _ = flow_run.min_intrinsic_width(flow_grid_id, warm_w);
+        let _ = flow_run.max_intrinsic_width(flow_grid_id, warm_w);
+    }
+    let fc = BoxConstraints::new(95.0, 335.0, 75.0, 210.0);
+    let _ = flow_run.dry_layout(flow_probe_id, fc);
+    let _ = flow_run.dry_baseline(flow_probe_id, fc, TextBaseline::Alphabetic);
+    assert_eq!(
+        flow_dry_layout.get().allocations,
+        0,
+        "8-child flow RenderGrid dry_layout miss must allocate 0 heap blocks, got {:?}",
+        flow_dry_layout.get()
+    );
+    assert_eq!(
+        flow_dry_baseline.get().allocations,
+        0,
+        "8-child flow RenderGrid dry_baseline miss must allocate 0 heap blocks, got {:?}",
+        flow_dry_baseline.get()
+    );
+
+    let before = HeapCounts::now();
+    let _ = flow_run.min_intrinsic_width(flow_grid_id, 250.0);
+    let min_w_counts = HeapCounts::now().since(before);
+    assert_eq!(
+        min_w_counts.allocations, 0,
+        "flow min_intrinsic_width allocs: {min_w_counts:?}"
+    );
+
+    let before = HeapCounts::now();
+    let _ = flow_run.max_intrinsic_width(flow_grid_id, 250.0);
+    let max_w_counts = HeapCounts::now().since(before);
+    assert_eq!(
+        max_w_counts.allocations, 0,
+        "flow max_intrinsic_width allocs: {max_w_counts:?}"
+    );
+
+    let before = HeapCounts::now();
+    let _ = flow_run.min_intrinsic_height(flow_grid_id, 335.0);
+    let min_h_counts = HeapCounts::now().since(before);
+    assert_eq!(
+        min_h_counts.allocations, 0,
+        "flow min_intrinsic_height allocs: {min_h_counts:?}"
+    );
+
+    let before = HeapCounts::now();
+    let _ = flow_run.max_intrinsic_height(flow_grid_id, 335.0);
+    let max_h_counts = HeapCounts::now().since(before);
+    assert_eq!(
+        max_h_counts.allocations, 0,
+        "flow max_intrinsic_height allocs: {max_h_counts:?}"
+    );
+
+    // And on `grid_id` with 3 explicit `GridParentData` boxes, intrinsic misses allocate only
+    // those 3 `Box<GridParentData>` clones (`0` container allocations in `RenderGrid` or `query.rs`).
+    let before = HeapCounts::now();
+    let _ = run.min_intrinsic_width(grid_id, 250.0);
+    assert_eq!(HeapCounts::now().since(before).allocations, 3);
+    // Repeated query is a cache hit -> 0 allocations.
+    let before = HeapCounts::now();
+    let _ = run.min_intrinsic_width(grid_id, 250.0);
+    assert_eq!(HeapCounts::now().since(before).allocations, 0);
+
+    // Spilling past `INLINE_TRACKS` (`10` columns) and `INLINE_CELLS` (`20` cells, `> 8`
+    // `INLINE_QUERY_CHILDREN`) preserves exact parity between `perform_layout`, `dry_layout`,
+    // `dry_baseline`, and intrinsic queries.
+    let spill_cols: Vec<TrackSize> = (0..10)
+        .map(|c| {
+            if c % 3 == 0 {
+                TrackSize::Intrinsic { flex: None }
+            } else if c % 3 == 1 {
+                TrackSize::Fixed(24.0)
+            } else {
+                TrackSize::Intrinsic { flex: Some(1.0) }
+            }
+        })
+        .collect();
+    let mut spill_grid = box_node(
+        RenderGrid::new()
+            .with_columns(spill_cols)
+            .with_column_gap(2.0)
+            .with_row_gap(3.0),
+    )
+    .label("spill_grid");
+    for i in 0..20_usize {
+        if i == 0 {
+            spill_grid = spill_grid.child(box_node(paragraph("baseline")));
+        } else {
+            spill_grid = spill_grid.child(box_node(RenderTestBox::new(
+                10.0 + (i % 5) as f64 * 4.0,
+                18.0 + (i % 5) as f64 * 4.0,
+                12.0,
+                16.0,
+            )));
+        }
+    }
+    let spill_c = BoxConstraints::new(0.0, 500.0, 0.0, 600.0);
+    let mut spill_run = RenderTester::mount(spill_grid)
+        .with_constraints(spill_c)
+        .run_layout();
+    let spill_id = spill_run.id("spill_grid");
+    let live_spill_size = spill_run.box_geometry(spill_id);
+    assert_eq!(spill_run.dry_layout(spill_id, spill_c), live_spill_size);
+    let live_spill_base =
+        edit_render_object::<RenderGrid, _>(spill_run.owner_mut(), spill_id, |g| {
+            g.compute_distance_to_actual_baseline(TextBaseline::Alphabetic)
+                .expect("actual baseline")
+        });
+    assert!(live_spill_base.is_some());
+    assert_eq!(
+        spill_run.dry_baseline(spill_id, spill_c, TextBaseline::Alphabetic),
+        live_spill_base
+    );
+    assert_eq!(
+        spill_run.max_intrinsic_height(spill_id, live_spill_size.width),
+        live_spill_size.height
+    );
+}

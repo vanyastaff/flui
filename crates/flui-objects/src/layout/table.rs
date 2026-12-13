@@ -332,7 +332,7 @@ impl RenderTable {
         min_width_constraint: f64,
         max_width_constraint: f64,
         mut cell_width: impl FnMut(usize, f64, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
-    ) -> flui_rendering::RenderResult<Vec<f64>> {
+    ) -> flui_rendering::RenderResult<tracks::TrackExtents> {
         let column_count = self.column_count;
         tracks::resolve(
             (0..column_count).map(|x| self.column_width_for(x)),

@@ -16831,6 +16831,14 @@ fn family_sliver_geometry() {
                 "sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset",
                 sliver_geometry::harness_sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset,
             ),
+            (
+                "sliver_padding_cache_offset_stops_at_cache_window_end",
+                sliver_geometry::harness_sliver_padding_cache_offset_stops_at_cache_window_end,
+            ),
+            (
+                "sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs",
+                sliver_geometry::harness_sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs,
+            ),
         ],
     );
 }
@@ -17502,6 +17510,10 @@ fn family_grid() {
             (
                 "grid_describes_its_tracks_alignment_and_direction",
                 grid::harness_grid_describes_its_tracks_alignment_and_direction,
+            ),
+            (
+                "grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget",
+                grid::harness_grid_perform_layout_and_dry_queries_allocate_nothing_within_inline_budget,
             ),
         ],
     );

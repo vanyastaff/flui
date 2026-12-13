@@ -963,67 +963,6 @@ pub(super) fn harness_flex_non_positive_flex_factor_lays_out_as_inflexible() {
 }
 
 #[derive(Debug)]
-struct ChildLayoutHeapProbe {
-    layout: std::rc::Rc<std::cell::Cell<flui_foundation::testing::heap::HeapCounts>>,
-    dry_layout: std::rc::Rc<std::cell::Cell<flui_foundation::testing::heap::HeapCounts>>,
-    dry_baseline: std::rc::Rc<std::cell::Cell<flui_foundation::testing::heap::HeapCounts>>,
-}
-
-impl Inspect for ChildLayoutHeapProbe {
-    fn kind(&self) -> &'static str {
-        "ChildLayoutHeapProbe"
-    }
-
-    fn inspect(&self, _out: &mut Fields<'_>) {}
-}
-
-impl RenderBox for ChildLayoutHeapProbe {
-    type Arity = flui_foundation::Single;
-    type ParentData = BoxParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, flui_foundation::Single, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        use flui_foundation::testing::heap::HeapCounts;
-
-        let constraints = *ctx.constraints();
-        let before = HeapCounts::now();
-        let size = ctx.layout_child(0, constraints)?;
-        self.layout.set(HeapCounts::now().since(before));
-        ctx.position_child(0, Offset::ZERO);
-        Ok(size)
-    }
-
-    fn compute_dry_layout(
-        &self,
-        constraints: BoxConstraints,
-        ctx: &mut BoxDryLayoutContext<'_>,
-    ) -> flui_rendering::RenderResult<Size> {
-        use flui_foundation::testing::heap::HeapCounts;
-
-        let before = HeapCounts::now();
-        let size = ctx.child_dry_layout(0, constraints)?;
-        self.dry_layout.set(HeapCounts::now().since(before));
-        Ok(size)
-    }
-
-    fn compute_dry_baseline(
-        &self,
-        constraints: BoxConstraints,
-        baseline: TextBaseline,
-        ctx: &mut BoxDryBaselineContext<'_>,
-    ) -> flui_rendering::RenderResult<Option<f64>> {
-        use flui_foundation::testing::heap::HeapCounts;
-
-        let before = HeapCounts::now();
-        let distance = ctx.child_dry_baseline(0, constraints, baseline)?;
-        self.dry_baseline.set(HeapCounts::now().since(before));
-        Ok(distance)
-    }
-}
-
-#[derive(Debug)]
 struct ZeroAllocDryReference {
     baseline_aligned: bool,
 }
@@ -1186,7 +1125,7 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
             };
 
             let mut run = RenderTester::mount(
-                box_node(ChildLayoutHeapProbe {
+                box_node(flui_rendering::testing::BoxLayoutHeapMeter {
                     layout: std::rc::Rc::clone(&last_layout),
                     dry_layout: std::rc::Rc::clone(&last_dry_layout),
                     dry_baseline: std::rc::Rc::clone(&last_dry_baseline),
@@ -1221,7 +1160,7 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
             let ref_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
             let ref_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
             let mut ref_run = RenderTester::mount(
-                box_node(ChildLayoutHeapProbe {
+                box_node(flui_rendering::testing::BoxLayoutHeapMeter {
                     layout: ref_layout,
                     dry_layout: std::rc::Rc::clone(&ref_dry_layout),
                     dry_baseline: std::rc::Rc::clone(&ref_dry_baseline),

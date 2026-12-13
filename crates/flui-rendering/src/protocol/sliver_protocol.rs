@@ -354,9 +354,6 @@ impl BoxChildSize {
     }
 }
 
-/// Dense per-child geometry cache used by Proxy storage.
-type ProxySliverChildGeometryCache = Vec<Option<SliverGeometry>>;
-
 /// Sliver layout context implementation.
 ///
 /// Carries two storage modes mirroring [`super::box_protocol::RawBoxLayoutContext`]:
@@ -368,9 +365,8 @@ type ProxySliverChildGeometryCache = Vec<Option<SliverGeometry>>;
 ///    `&mut dyn ErasedSliverLayoutContext` so the
 ///    `RenderObject<SliverProtocol>` blanket impl can reconstruct a typed
 ///    `RawSliverLayoutContext<T::Arity, T::ParentData>` from the erased GAT
-///    boundary and call `RenderSliver::perform_layout`. Completion writes
-///    through to the underlying context so both the local cache and the
-///    pipeline-side Direct ctx stay consistent.
+///    boundary and call `RenderSliver::perform_layout`. Child layout and
+///    child-geometry reads delegate directly to the underlying erased context.
 pub struct RawSliverLayoutContext<'ctx, A: Arity, P: ParentData + Default> {
     storage: SliverLayoutContextStorage<'ctx, P>,
     _phantom: std::marker::PhantomData<(A, P)>,
@@ -407,14 +403,11 @@ enum SliverLayoutContextStorage<'ctx, P: ParentData + Default> {
     ///
     /// Constraints are eagerly cached (`SliverConstraints` is `Copy`) so
     /// [`LayoutContextApi::constraints`] can return `&SliverConstraints`
-    /// against a stable storage slot rather than an ephemeral owned value.
-    ///
-    /// Completion writes through to the erased ctx in addition to filling
-    /// the local cache, keeping both views consistent.
+    /// against a stable storage slot rather than an ephemeral owned value;
+    /// child layout and geometry queries forward directly to `erased`.
     // Protocol-layout-erasure (the sliver leaf bridge)
     Proxy {
         constraints: SliverConstraints,
-        child_geometries: ProxySliverChildGeometryCache,
         erased: &'ctx mut dyn ErasedSliverLayoutContext,
     },
 }
@@ -508,11 +501,9 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawSliverLayoutContext<'ctx, A, P>
             std::any::TypeId::of::<P>(),
             std::any::type_name::<P>(),
         );
-        let child_count = erased.child_count();
         Self {
             storage: SliverLayoutContextStorage::Proxy {
                 constraints,
-                child_geometries: vec![None; child_count],
                 erased,
             },
             _phantom: std::marker::PhantomData,
@@ -684,16 +675,8 @@ impl<'ctx, A: Arity, P: ParentData + Default> LayoutContextApi<'ctx, SliverProto
                 }
                 Ok(SliverGeometry::ZERO)
             }
-            SliverLayoutContextStorage::Proxy {
-                erased,
-                child_geometries,
-                ..
-            } => {
-                let geometry = erased.layout_child(index, constraints)?;
-                if let Some(slot) = child_geometries.get_mut(index) {
-                    *slot = Some(geometry);
-                }
-                Ok(geometry)
+            SliverLayoutContextStorage::Proxy { erased, .. } => {
+                erased.layout_child(index, constraints)
             }
         }
     }
@@ -720,9 +703,8 @@ impl<'ctx, A: Arity, P: ParentData + Default> LayoutContextApi<'ctx, SliverProto
                 .as_ref()
                 .and_then(|c| c.get(index))
                 .map(|child| &child.geometry),
-            SliverLayoutContextStorage::Proxy {
-                child_geometries, ..
-            } => child_geometries.get(index).and_then(Option::as_ref),
+            // The erased context keeps the geometry its `layout_child` returned.
+            SliverLayoutContextStorage::Proxy { erased, .. } => erased.child_geometry(index),
         }
     }
 
@@ -789,6 +771,10 @@ pub trait ErasedSliverLayoutContext {
         index: usize,
         constraints: SliverConstraints,
     ) -> crate::error::RenderResult<SliverGeometry>;
+
+    /// The geometry child `index` committed in this pass, or `None` when out of
+    /// range or not laid out yet.
+    fn child_geometry(&self, index: usize) -> Option<&SliverGeometry>;
 
     /// Performs synchronous Box layout on child at `index` and says whether
     /// the child produced its size or the walk substituted one (see
@@ -907,6 +893,11 @@ impl<A: Arity, P: ParentData + Default> ErasedSliverLayoutContext
     }
 
     #[inline]
+    fn child_geometry(&self, index: usize) -> Option<&SliverGeometry> {
+        <Self as LayoutContextApi<'_, SliverProtocol, A, P>>::child_geometry(self, index)
+    }
+
+    #[inline]
     fn measure_box_child(
         &mut self,
         index: usize,
@@ -998,8 +989,8 @@ impl<A: Arity, P: ParentData + Default> ErasedSliverLayoutContext
 pub struct ErasedSliverChildState {
     /// Render ID of this child.
     pub id: RenderId,
-    /// Computed sliver geometry after layout.
-    pub geometry: SliverGeometry,
+    /// Computed sliver geometry after layout (`None` before `layout_child` runs).
+    pub geometry: Option<SliverGeometry>,
     /// Position offset set by parent.
     pub offset: Offset,
     /// Whether the parent laid this child out during this pass — see the box
@@ -1015,7 +1006,7 @@ impl ErasedSliverChildState {
     pub fn new(id: RenderId) -> Self {
         Self {
             id,
-            geometry: SliverGeometry::ZERO,
+            geometry: None,
             offset: Offset::ZERO,
             laid_out_this_pass: false,
             parent_data: None,
@@ -1134,9 +1125,13 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         let geometry = (self.layout_child_callback)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.laid_out_this_pass = true;
-            slot.geometry = geometry;
+            slot.geometry = Some(geometry);
         }
         Ok(geometry)
+    }
+
+    fn child_geometry(&self, index: usize) -> Option<&SliverGeometry> {
+        self.children.get(index)?.geometry.as_ref()
     }
 
     fn measure_box_child(
