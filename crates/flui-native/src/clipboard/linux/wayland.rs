@@ -219,8 +219,7 @@ fn read_wayland_payload_pipe(
             let text = match form {
                 Some(form) => form
                     .answer(bytes)?
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
+                    .map_or_else(String::new, |s| s.to_string()),
                 None => String::from_utf8(bytes).map_err(|_| ClipboardError::Malformed)?,
             };
             crate::host::admit_payload_bytes(text.len() as u64, limits)?;
