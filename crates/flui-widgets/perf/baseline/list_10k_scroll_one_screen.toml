@@ -3,26 +3,26 @@
 # counts, not timings.
 
 [list_10k_scroll_one_screen]
-allocated_bytes = 472981
-allocations = 1225
-builds_run = 126
+allocated_bytes = 366569
+allocations = 974
+builds_run = 90
 damage_full = 0
 damage_rects = 1
-elements_mounted = 126
-elements_rebuilt = 126
+elements_mounted = 90
+elements_rebuilt = 90
 elements_unmounted = 51
 frames_produced = 1
 hit_test_nodes_visited = 0
 instructions = 3651673
-layers_produced = 43
+layers_produced = 31
 layers_reused = 1
 layout_passes = 2
-layout_roots = 128
-nodes_laid_out = 132
-nodes_painted = 134
+layout_roots = 92
+nodes_laid_out = 96
+nodes_painted = 98
 paragraphs_shaped = 0
-reallocations = 153
-render_objects_created = 126
+reallocations = 140
+render_objects_created = 90
 scene_depth_updates = 30
 scene_nodes_visited = 11
 scene_ops = 104
