@@ -297,20 +297,28 @@ fn resolve_style(
     radius: Option<BorderRadius>,
 ) -> ResolvedDividerStyle {
     let divider_theme = theme.divider_theme.as_ref();
+    let sanitize = |raw: Option<f64>, fallback: f64| match raw {
+        Some(v) if v.is_finite() && v >= 0.0 => v,
+        _ => fallback,
+    };
 
     ResolvedDividerStyle {
-        space: space
-            .or_else(|| divider_theme.and_then(|t| t.space))
-            .unwrap_or(DEFAULT_SPACE),
-        thickness: thickness
-            .or_else(|| divider_theme.and_then(|t| t.thickness))
-            .unwrap_or(DEFAULT_THICKNESS),
-        indent: indent
-            .or_else(|| divider_theme.and_then(|t| t.indent))
-            .unwrap_or(DEFAULT_INDENT),
-        end_indent: end_indent
-            .or_else(|| divider_theme.and_then(|t| t.end_indent))
-            .unwrap_or(DEFAULT_END_INDENT),
+        space: sanitize(
+            space.or_else(|| divider_theme.and_then(|t| t.space)),
+            DEFAULT_SPACE,
+        ),
+        thickness: sanitize(
+            thickness.or_else(|| divider_theme.and_then(|t| t.thickness)),
+            DEFAULT_THICKNESS,
+        ),
+        indent: sanitize(
+            indent.or_else(|| divider_theme.and_then(|t| t.indent)),
+            DEFAULT_INDENT,
+        ),
+        end_indent: sanitize(
+            end_indent.or_else(|| divider_theme.and_then(|t| t.end_indent)),
+            DEFAULT_END_INDENT,
+        ),
         color: color
             .or_else(|| divider_theme.and_then(|t| t.color))
             .unwrap_or(theme.color_scheme.outline_variant),
@@ -344,4 +352,27 @@ fn decoration(
 enum DividerSide {
     Bottom,
     Left,
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_style_sanitizes_negative_and_non_finite_values() {
+        let theme = ThemeData::light();
+        let resolved = resolve_style(
+            &theme,
+            Some(f64::NAN),
+            Some(-2.0),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+            None,
+            None,
+        );
+        assert_eq!(resolved.space, DEFAULT_SPACE);
+        assert_eq!(resolved.thickness, DEFAULT_THICKNESS);
+        assert_eq!(resolved.indent, DEFAULT_INDENT);
+        assert_eq!(resolved.end_indent, DEFAULT_END_INDENT);
+    }
 }

@@ -627,12 +627,17 @@ impl SelectionModel {
             self.backward.set(*backward);
         }
         let covered = coverage.map(|(parts, _)| parts);
-        let selected = covered.as_ref().map(|covered| self.joined(covered));
+        let has_selection = covered.is_some();
         let take_focus = matches!(cause, SelectionChangeCause::User(_)) && selection.is_some();
         let selected_any = selection.is_some();
         *self.selection.borrow_mut() = selection;
         let rebuild = self.rebuild.borrow().clone();
         let listener = self.on_selection_changed.borrow().clone();
+        let selected = if listener.is_some() {
+            covered.as_ref().map(|covered| self.joined(covered))
+        } else {
+            None
+        };
         let primary = self.primary.borrow().clone();
         let controller = self.controller.borrow().clone();
         let mut failure = FirstPanic::new();
@@ -659,17 +664,18 @@ impl SelectionModel {
         // The claim reads the selection when another client asks, so it
         // answers with what the area holds selected then.
         failure.contain(|| {
-            primary.selection_changed(selected.is_some(), || {
+            primary.selection_changed(has_selection, || {
                 let this = Weak::clone(&self.this);
                 move || this.upgrade()?.selected_text()
             });
         });
-        let change = SelectionChange { selected, cause };
-        failure.contain(|| {
-            if let Some(listener) = listener {
+        if let Some(listener) = listener {
+            let change = SelectionChange { selected, cause };
+            failure.contain(|| {
                 listener(ctx, &change);
-            }
-        });
+            });
+            failure.retire(listener);
+        }
         if let Some(controller) = controller {
             controller.notify(&mut failure);
         }

@@ -338,13 +338,14 @@ impl View for TextField {
 pub struct MaterialTextFieldState {
     // The subscriptions are declared first so that they detach before the
     // controller and the node they listen to drop with the state.
-    /// Rebuilds on every edit of `controller`; re-made on the controller
+    /// Rebuilds when `controller.is_empty()` transitions; re-made on the controller
     /// `did_update_view` swaps in.
     controller_listener: Subscription,
     /// Rebuilds on every focus change of `focus_node`; re-made on the node
     /// `did_update_view` swaps in.
     focus_subscription: Subscription,
     controller: TextEditingController,
+    last_is_empty: Rc<std::cell::Cell<bool>>,
     focus_node: Rc<FocusNode>,
     rebuild: RebuildHandle,
 }
@@ -372,23 +373,34 @@ impl StatefulView for TextField {
             || FocusNode::with_debug_label("MaterialTextField"),
             Rc::clone,
         );
+        let last_is_empty = Rc::new(std::cell::Cell::new(controller.is_empty()));
         MaterialTextFieldState {
-            controller_listener: listen_for_edits(&controller, &rebuild),
+            controller_listener: listen_for_edits(&controller, &last_is_empty, &rebuild),
             focus_subscription: subscribe_focus(&focus_node, &rebuild),
             controller,
+            last_is_empty,
             focus_node,
             rebuild,
         }
     }
 }
 
-/// Rebuild on every edit of `controller`: `is_empty` (fed to
-/// `InputDecorator`) is recomputed fresh in `build`, so a text change must
-/// trigger one.
-fn listen_for_edits(controller: &TextEditingController, rebuild: &RebuildHandle) -> Subscription {
+/// Rebuild only when `controller.is_empty()` transitions: `InputDecorator`'s
+/// floating label depends solely on emptiness, while `EditableText` observes
+/// text and selection changes independently.
+fn listen_for_edits(
+    controller: &TextEditingController,
+    last_is_empty: &Rc<std::cell::Cell<bool>>,
+    rebuild: &RebuildHandle,
+) -> Subscription {
+    let controller_handle = controller.clone();
+    let last_is_empty = Rc::clone(last_is_empty);
     let rebuild = rebuild.clone();
     controller.listen(std::rc::Rc::new(move || {
-        rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
+        let now_empty = controller_handle.is_empty();
+        if last_is_empty.replace(now_empty) != now_empty {
+            rebuild.schedule(flui_sdk::view::RebuildReason::StateChange);
+        }
     }))
 }
 
@@ -411,7 +423,9 @@ impl ViewState<TextField> for MaterialTextFieldState {
             // The subscription withdraws through its own channel.
             std::mem::replace(&mut self.controller_listener, Subscription::inert()).detach();
             self.controller = new_view.controller.clone();
-            self.controller_listener = listen_for_edits(&self.controller, &self.rebuild);
+            self.last_is_empty.set(self.controller.is_empty());
+            self.controller_listener =
+                listen_for_edits(&self.controller, &self.last_is_empty, &self.rebuild);
             // `is_empty` feeds the decoration's floating label and is
             // recomputed in `build`; the replacement has not changed since
             // it was handed over, so nothing else would ask for that pass.
@@ -462,6 +476,7 @@ impl ViewState<TextField> for MaterialTextFieldState {
         // one place deciding "which controller is mine" is what keeps the
         // two halves from disagreeing (see [`TextField`]'s docs).
         let is_empty = self.controller.is_empty();
+        self.last_is_empty.set(is_empty);
         let focused = self.focus_node.has_focus();
 
         // Flutter's null-coalescing chain (`widget.enabled ??

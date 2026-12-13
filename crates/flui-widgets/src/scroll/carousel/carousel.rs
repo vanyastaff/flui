@@ -265,6 +265,9 @@ struct Shared {
     writer: WriterSource,
     /// Set while the state lives: a delivery queued past its teardown finds it gone.
     alive: Cell<bool>,
+    /// Whether the carousel currently has `autoplay` configured (even if
+    /// temporarily suspended by `TickerMode`, reduced motion, or missing vsync).
+    has_autoplay: Cell<bool>,
     /// Whether the autoplay timer is bound to frames: a timer with none settles at once, and
     /// a step it ends must not restart it.
     autoplays: Cell<bool>,
@@ -454,6 +457,7 @@ impl StatefulView for Carousel {
                 post_frame: RefCell::new(None),
                 writer: ctx.writer_source(),
                 alive: Cell::new(true),
+                has_autoplay: Cell::new(self.autoplay.is_some()),
                 autoplays: Cell::new(false),
             }),
             own,
@@ -615,13 +619,13 @@ impl ViewState<Carousel> for CarouselState {
         let manager = ctx.focus_manager();
         let focus = Rc::clone(&self.focus);
         let shared = Rc::downgrade(&self.shared);
-        let has_autoplay = self.autoplay.is_some();
         let listening = manager.listen(move |_previous, _next| {
-            if has_autoplay
-                && focus.has_focus()
+            if focus.has_focus()
                 && let Some(shared) = shared.upgrade()
+                && shared.has_autoplay.get()
             {
-                shared.controller.borrow().set_paused(true);
+                let controller = shared.controller.borrow().clone();
+                controller.set_paused(true);
             }
         });
         self.focus_manager = Some((manager, listening));
@@ -630,10 +634,11 @@ impl ViewState<Carousel> for CarouselState {
             let shared = Rc::downgrade(&self.shared);
             match lifecycle.subscribe(move |state| {
                 if state != flui_view::AppLifecycleState::Resumed
-                    && has_autoplay
                     && let Some(shared) = shared.upgrade()
+                    && shared.has_autoplay.get()
                 {
-                    shared.controller.borrow().set_paused(true);
+                    let controller = shared.controller.borrow().clone();
+                    controller.set_paused(true);
                 }
             }) {
                 Ok((_, subscription)) => self.lifecycle = Some(subscription),
@@ -705,6 +710,7 @@ impl ViewState<Carousel> for CarouselState {
         }
         if old_view.autoplay != new_view.autoplay {
             self.autoplay = new_view.autoplay;
+            self.shared.has_autoplay.set(self.autoplay.is_some());
             if let Some(autoplay) = new_view.autoplay {
                 self.timer.controller().set_duration(autoplay.period());
             }
@@ -764,7 +770,8 @@ impl ViewState<Carousel> for CarouselState {
         let shared = Rc::downgrade(&self.shared);
         let pause = move || {
             if let Some(shared) = shared.upgrade() {
-                shared.controller.borrow().set_paused(true);
+                let controller = shared.controller.borrow().clone();
+                controller.set_paused(true);
             }
         };
         let on_hover = pause.clone();
