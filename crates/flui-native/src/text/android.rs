@@ -1058,7 +1058,7 @@ mod input {
         }
 
         fn edit_command(&self, command: i32) -> Option<InputMethodReply> {
-            let cmd = ime::edit_command_from_wire(command)?;
+            let cmd = super::ime::edit_command_from_wire(command)?;
             let base = self.mirror.lock().current_base()?;
             Some(InputMethodReply {
                 composing: None,
@@ -1502,7 +1502,7 @@ mod input {
         /// refresh the Java mirror (ADR-0348 §5).
         fn perform_edit_command(
             &self,
-            base: ime::Publication,
+            base: super::ime::Publication,
             command: flui_platform::text::store::EditCommand,
         ) {
             if !self.publisher.ledger.accepts_command(base) {
@@ -1513,7 +1513,9 @@ mod input {
             };
             {
                 let _entered = self.queue.enter();
-                let _ = contain_owner_callback(|| store.perform_edit_command(command));
+                let _ = contain_owner_callback(|| {
+                    store.perform_edit_command(command);
+                });
             }
             self.drain();
         }
