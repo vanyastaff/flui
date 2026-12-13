@@ -227,14 +227,21 @@ impl TextResolvedSize {
     }
 }
 
-/// The sizes one measurement resolves, one for each request in order; a
-/// paragraph's default style and up to three spans sit inline.
-pub(super) type ResolvedSizes = SmallVec<[TextResolvedSize; 4]>;
+/// The size requests one paragraph makes without a heap list: its default
+/// style and three spans. A paragraph with more spans spills.
+pub(super) const INLINE_REQUESTS: usize = 4;
+
+/// The sizes one measurement resolves, one for each request in order.
+pub(super) type ResolvedSizes = SmallVec<[TextResolvedSize; INLINE_REQUESTS]>;
 
 /// The sizes of `resolved` that retain an exact answer, the only ones a
 /// committed layout keeps; a fixed or linear layout keeps none and asks the
-/// heap for nothing.
+/// heap for nothing. When every size holds one, as an exact layout's do, a
+/// spilled list hands over its own block.
 pub(super) fn leased(resolved: ResolvedSizes) -> Box<[TextResolvedSize]> {
+    if resolved.iter().all(|size| size.answer_lease.is_some()) {
+        return resolved.into_boxed_slice();
+    }
     resolved
         .into_iter()
         .filter(|size| size.answer_lease.is_some())
@@ -539,10 +546,13 @@ impl TextSizing {
         requests: &[TextSizeRequest],
     ) -> Result<ResolvedSizes, TextMeasurementError> {
         match &self.0 {
-            Policy::Fixed => Ok(requests
-                .iter()
-                .map(|request| TextResolvedSize::fixed(request.size))
-                .collect()),
+            Policy::Fixed => {
+                let sizes: ResolvedSizes = requests
+                    .iter()
+                    .map(|request| TextResolvedSize::fixed(request.size))
+                    .collect();
+                Ok(sizes)
+            }
             Policy::Linear(factor) => {
                 if !factor.is_finite() || *factor <= 0.0 {
                     return Err(crate::TextLayoutError::InvalidScale { factor: *factor }.into());
