@@ -98,6 +98,9 @@ impl SurfaceBlitter {
         for entry in self.blit_pipelines.values_mut() {
             entry.cached_bind_groups = [None, None];
         }
+        for entry in self.transform_pipelines.values_mut() {
+            entry.clear_bind_group_cache();
+        }
     }
 
     /// Release cached intermediate-texture bind groups under memory pressure.

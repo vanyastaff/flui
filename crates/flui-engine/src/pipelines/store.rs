@@ -250,6 +250,7 @@ impl PipelineStore {
             // value, so a cold one replaces it.
             Some(error) => {
                 tracing::info!(%error, "wgpu refused the stored pipeline cache; starting cold");
+                empty(&*storage);
                 (cold_cache(device), false)
             }
         };

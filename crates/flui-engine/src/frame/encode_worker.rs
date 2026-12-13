@@ -17,7 +17,11 @@
 //! the caller records it on its own thread.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::{marker::PhantomData, num::NonZeroU64};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -68,6 +72,7 @@ struct Answer<J> {
 struct Running<J> {
     jobs: Option<mpsc::SyncSender<Job<J>>>,
     answers: mpsc::Receiver<Answer<J>>,
+    stopping: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -268,13 +273,16 @@ fn spawn<J: SideRecording>(device: wgpu::Device) -> Option<Running<J>> {
     // An answer is sent only for a job taken from a queue of `CAPACITY`, and
     // the owner joins before it dispatches past that, so a send never waits.
     let (answer, answers) = mpsc::sync_channel::<Answer<J>>(CAPACITY);
+    let stopping = Arc::new(AtomicBool::new(false));
+    let worker_stopping = Arc::clone(&stopping);
     std::thread::Builder::new()
         .name("flui-encode".to_owned())
-        .spawn(move || serve(&device, &queue, &answer))
+        .spawn(move || serve(&device, &queue, &answer, &worker_stopping))
         .ok()
         .map(|thread| Running {
             jobs: Some(jobs),
             answers,
+            stopping,
             thread: Some(thread),
         })
 }
@@ -284,12 +292,16 @@ fn serve<J: SideRecording>(
     device: &wgpu::Device,
     queue: &mpsc::Receiver<Job<J>>,
     answer: &mpsc::SyncSender<Answer<J>>,
+    stopping: &AtomicBool,
 ) {
     while let Ok(Job {
         ticket,
         mut recording,
     }) = queue.recv()
     {
+        if stopping.load(Ordering::Acquire) {
+            return;
+        }
         let outcome = flui_foundation::panic::catch(move || {
             let mut encoder = FrameEncoder::new(device, Some(WORKER_ENCODER_LABEL));
             recording.record(device, &mut encoder);
@@ -309,7 +321,8 @@ fn serve<J: SideRecording>(
 #[cfg(not(target_arch = "wasm32"))]
 impl<J> Drop for Running<J> {
     fn drop(&mut self) {
-        // The worker finds its queue closed after the recording in progress.
+        // Signal the worker to abandon queued jobs after the one in progress.
+        self.stopping.store(true, Ordering::Release);
         self.jobs = None;
         if let Some(thread) = self.thread.take()
             && let Err(payload) = thread.join()

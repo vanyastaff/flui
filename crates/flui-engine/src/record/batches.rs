@@ -431,7 +431,7 @@ impl DrawBatcher {
                 index_count,
                 clip: state.active_clip(),
             },
-            &state.clip_chain(),
+            state.clip_chain_ref(),
         );
 
         // Draw-order contract: close the segment after any non-SrcOver blend.

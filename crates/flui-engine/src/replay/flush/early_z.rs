@@ -414,11 +414,17 @@ impl super::GpuReplay {
 
         self.prepare_viewport_binding(device, pipelines, resources)?;
 
-        let needs_depth = match &self.depth_texture {
-            Some((size, _, _)) => *size != viewport_size,
-            None => true,
-        };
-        if needs_depth {
+        if self.depth_textures[0]
+            .as_ref()
+            .is_some_and(|slot| slot.size == viewport_size)
+        {
+            // Cache hit in MRU slot 0.
+        } else if self.depth_textures[1]
+            .as_ref()
+            .is_some_and(|slot| slot.size == viewport_size)
+        {
+            self.depth_textures.swap(0, 1);
+        } else {
             let depth_bytes = (vp_w.max(1) as usize)
                 .saturating_mul(vp_h.max(1) as usize)
                 .saturating_mul(4);
@@ -450,7 +456,12 @@ impl super::GpuReplay {
                 view_formats: &[],
             });
             let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            self.depth_texture = Some((viewport_size, depth_tex, depth_view));
+            self.depth_textures[1] = self.depth_textures[0].take();
+            self.depth_textures[0] = Some(crate::replay::DepthAttachment {
+                size: viewport_size,
+                _texture: depth_tex,
+                view: depth_view,
+            });
         }
 
         let stop_binding = if has_linear {
@@ -623,10 +634,10 @@ impl super::GpuReplay {
             bytemuck::cast_slice(&self.z_linear_gradients),
         );
         let shadow_buffer = upload("Early-Z Shadows", bytemuck::cast_slice(&self.z_shadows));
-        let (_, _, depth_view) = self
-            .depth_texture
+        let depth_view = &self.depth_textures[0]
             .as_ref()
-            .expect("BUG: depth texture initialized above");
+            .expect("BUG: depth texture initialized above")
+            .view;
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Ordered Geometry Runs (Early-Z)"),

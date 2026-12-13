@@ -188,11 +188,10 @@ impl DrawBatcher {
                         // The device box of the mapped quad: a glyph a
                         // rotation or zoom carries out of the scissor costs
                         // no instance, as a grid glyph outside it does not.
-                        if let Some((x, y, w, h)) =
-                            field_quad_bounds(affine_linear, origin, dst_rect)
-                            && outside_scissor(cull, x, y, w, h)
-                        {
-                            continue;
+                        match field_quad_bounds(affine_linear, origin, dst_rect) {
+                            Some((x, y, w, h)) if outside_scissor(cull, x, y, w, h) => continue,
+                            None => continue,
+                            Some(_) => {}
                         }
                         let fill_rgba = resolve_fill_rgba(ink, run_color, opacity, default_rgba);
                         let mut instance = match slot.kind {
