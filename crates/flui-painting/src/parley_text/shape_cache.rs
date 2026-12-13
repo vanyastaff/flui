@@ -289,20 +289,105 @@ impl ShapeKey {
     }
 }
 
-/// A hash of the spec's text and sizes. Styles, alignment and direction are
-/// left to [`ShapeKey::matches`]: two paragraphs that differ only there share
-/// a hash and are told apart by the comparison.
+/// Hashes a canonical `f64` option so `-0.0` and `+0.0` hash identically,
+/// matching `PartialEq` in [`ShapeKey::matches`].
+fn hash_opt_f64(hasher: &mut rustc_hash::FxHasher, value: Option<f64>) {
+    match value {
+        Some(v) => {
+            hasher.write_u8(1);
+            let canonical = if v == 0.0 { 0.0_f64 } else { v };
+            hasher.write_u64(canonical.to_bits());
+        }
+        None => hasher.write_u8(0),
+    }
+}
+
+/// Hashes all layout-affecting fields of `style` plus glyph `color` into
+/// `hasher` without allocating, keeping identical text rendered with distinct
+/// weights, families, sizes, features, variations, or colours in separate
+/// [`ShapeCache`] slots.
+fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>) {
+    let Some(style) = style else {
+        hasher.write_u8(0);
+        return;
+    };
+    hasher.write_u8(1);
+    let TextStyle {
+        color,
+        font_size,
+        sizing,
+        font_weight,
+        font_style,
+        letter_spacing,
+        word_spacing,
+        height,
+        font_family,
+        font_family_fallback,
+        font_features,
+        font_variations,
+        // Paint-only fields; `ShapeKey::matches` still compares full equality.
+        background_color: _,
+        shadows: _,
+        decoration: _,
+    } = style;
+    if let Some(family) = font_family {
+        hasher.write_usize(family.len());
+        hasher.write(family.as_bytes());
+    } else {
+        hasher.write_usize(usize::MAX);
+    }
+    hasher.write_usize(font_family_fallback.len());
+    for fallback in font_family_fallback {
+        hasher.write_usize(fallback.len());
+        hasher.write(fallback.as_bytes());
+    }
+    hash_opt_f64(hasher, *font_size);
+    std::hash::Hash::hash(sizing, hasher);
+    hasher.write_u16(font_weight.map_or(u16::MAX, crate::typography::FontWeight::value));
+    hasher.write_u8(font_style.map_or(u8::MAX, |s| s as u8));
+    hash_opt_f64(hasher, *letter_spacing);
+    hash_opt_f64(hasher, *word_spacing);
+    hash_opt_f64(hasher, *height);
+    hasher.write_usize(font_features.len());
+    for feature in font_features {
+        hasher.write(&feature.tag.to_bytes());
+        hasher.write_u16(feature.value);
+    }
+    hasher.write_usize(font_variations.len());
+    for variation in font_variations {
+        hasher.write(&variation.axis.to_bytes());
+        let canonical = if variation.value == 0.0 {
+            0.0_f64
+        } else {
+            variation.value
+        };
+        hasher.write_u64(canonical.to_bits());
+    }
+    if let Some(color) = color {
+        hasher.write_u8(1);
+        std::hash::Hash::hash(color, hasher);
+    } else {
+        hasher.write_u8(0);
+    }
+}
+
+/// A hash of the spec's text, sizes, alignment, direction, and layout styles.
+/// [`ShapeKey::matches`] still performs full equality on lookup.
 fn spec_hash(spec: &ParagraphSpec<'_>) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write_usize(spec.spans.len());
-    for (text, _) in spec.spans {
+    for (text, style) in spec.spans {
         hasher.write_usize(text.len());
         hasher.write(text.as_bytes());
+        hash_text_style(&mut hasher, style.as_ref());
     }
+    hash_text_style(&mut hasher, spec.default_style);
     hasher.write_u32(spec.font_size.to_bits());
     hasher.write_i32(spec.font_weight_adjustment);
     hasher.write_u32(spec.max_width.map_or(u32::MAX, f32::to_bits));
     hasher.write_u32(spec.min_width.to_bits());
+    hasher.write_u8(spec.text_align as u8);
+    hasher.write_u8(spec.direction as u8);
     hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
     hasher.write_usize(spec.max_lines.unwrap_or(usize::MAX));
     match spec.ellipsis {
@@ -457,6 +542,9 @@ impl ShapeCache {
         metrics: &TextLayoutResult,
         spare: &mut Option<Layout<SpanBrush>>,
     ) {
+        if self.bounds.entries == 0 || self.bounds.seen == 0 {
+            return;
+        }
         if self.seen.pop(&miss.hash).is_none() {
             if self.seen.len() >= self.bounds.seen {
                 self.seen.pop_lru();
@@ -469,11 +557,16 @@ impl ShapeCache {
             return;
         }
         let key = ShapeKey::of(spec);
-        let bytes = paragraph_bytes + key.bytes();
+        let bytes = paragraph_bytes.saturating_add(key.bytes());
+        if bytes > self.bounds.bytes {
+            return;
+        }
         if let Some(replaced) = self.entries.pop(&miss.hash) {
             self.release(replaced, spare);
         }
-        while self.entries.len() >= self.bounds.entries || self.bytes + bytes > self.bounds.bytes {
+        while self.entries.len() >= self.bounds.entries
+            || self.bytes.saturating_add(bytes) > self.bounds.bytes
+        {
             let Some((_, oldest)) = self.entries.pop_lru() else {
                 break;
             };

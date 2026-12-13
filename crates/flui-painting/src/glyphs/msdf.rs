@@ -194,6 +194,10 @@ struct FlatSegment {
     p1: Point,
     dir: Point,
     len: f32,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
     color: u8,
     extend_start: bool,
     extend_end: bool,
@@ -322,14 +326,33 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
             let mut true_min = f32::INFINITY;
 
             for seg in &segments {
-                // NonZero horizontal ray winding test.
-                let y0 = seg.p0.y;
-                let y1 = seg.p1.y;
-                if (y0 <= py && y1 > py) || (y1 <= py && y0 > py) {
-                    let t_ray = (py - y0) / (y1 - y0);
-                    let x_hit = seg.p0.x + t_ray * (seg.p1.x - seg.p0.x);
-                    if x_hit > px {
-                        winding += if y1 > y0 { 1 } else { -1 };
+                // NonZero horizontal ray winding test (only segments straddling `py`).
+                if py >= seg.min_y && py <= seg.max_y {
+                    let y0 = seg.p0.y;
+                    let y1 = seg.p1.y;
+                    if (y0 <= py && y1 > py) || (y1 <= py && y0 > py) {
+                        let t_ray = (py - y0) / (y1 - y0);
+                        let x_hit = seg.p0.x + t_ray * (seg.p1.x - seg.p0.x);
+                        if x_hit > px {
+                            winding += if y1 > y0 { 1 } else { -1 };
+                        }
+                    }
+                }
+
+                // Prune segments whose AABB is strictly farther than the worst
+                // channel's current best distance (+ tie-break tolerance).
+                let worst_best = ch_r.dist.max(ch_g.dist).max(ch_b.dist);
+                let bound_sq = if worst_best.is_finite() {
+                    let b = worst_best + 2e-4;
+                    b * b
+                } else {
+                    f32::INFINITY
+                };
+                if bound_sq.is_finite() {
+                    let dx_box = (seg.min_x - px).max(0.0).max(px - seg.max_x);
+                    let dy_box = (seg.min_y - py).max(0.0).max(py - seg.max_y);
+                    if dx_box * dx_box + dy_box * dy_box > bound_sq {
+                        continue;
                     }
                 }
 
@@ -341,7 +364,11 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
                     seg.p0.y + seg.dir.y * clamped,
                 );
                 let diff = p - closest;
-                let euclid = diff.x.hypot(diff.y);
+                let dist_sq = diff.x * diff.x + diff.y * diff.y;
+                if dist_sq > bound_sq {
+                    continue;
+                }
+                let euclid = dist_sq.sqrt();
                 if euclid < true_min {
                     true_min = euclid;
                 }
@@ -606,15 +633,23 @@ impl FlatContourSink<'_> {
         if !len.is_finite() || len <= min_len {
             return false;
         }
-        *self.min_x = self.min_x.min(p0.x).min(p1.x);
-        *self.min_y = self.min_y.min(p0.y).min(p1.y);
-        *self.max_x = self.max_x.max(p0.x).max(p1.x);
-        *self.max_y = self.max_y.max(p0.y).max(p1.y);
+        let seg_min_x = p0.x.min(p1.x);
+        let seg_max_x = p0.x.max(p1.x);
+        let seg_min_y = p0.y.min(p1.y);
+        let seg_max_y = p0.y.max(p1.y);
+        *self.min_x = self.min_x.min(seg_min_x);
+        *self.min_y = self.min_y.min(seg_min_y);
+        *self.max_x = self.max_x.max(seg_max_x);
+        *self.max_y = self.max_y.max(seg_max_y);
         self.out.push(FlatSegment {
             p0,
             p1,
             dir: Point::new(d.x / len, d.y / len),
             len,
+            min_x: seg_min_x,
+            max_x: seg_max_x,
+            min_y: seg_min_y,
+            max_y: seg_max_y,
             color,
             extend_start,
             extend_end,

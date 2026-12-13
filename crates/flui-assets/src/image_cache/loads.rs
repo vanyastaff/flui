@@ -693,6 +693,23 @@ impl DecodedImages {
         source: &ImageSource,
         request: &ImageRequest,
     ) -> Option<DecodedImage> {
+        if request.is_full() {
+            let mut state = self.state.lock();
+            let covers = state.entries.peek(&source.key).is_some_and(|entry| {
+                let target = (
+                    entry.decoded.source_size.0.max(1),
+                    entry.decoded.source_size.1.max(1),
+                );
+                entry.decoded.covers(target)
+            });
+            if !covers {
+                return None;
+            }
+            return state
+                .entries
+                .get(&source.key)
+                .map(|entry| entry.decoded.clone());
+        }
         let kept = self
             .state
             .lock()
@@ -820,6 +837,7 @@ impl DecodedImages {
                 ticket,
                 id,
                 services.priority.as_ref(),
+                true,
             ));
         }
         let (waiter, channels) = Waiter::new(id, request.clone(), false);
@@ -861,6 +879,7 @@ impl DecodedImages {
             Arc::clone(&ticket),
             id,
             services.priority.as_ref(),
+            false,
         );
         // Reserved under the lock that assigned `order`, so load slots follow
         // admission order however late each load first runs. A load with no
@@ -948,8 +967,17 @@ impl DecodedImages {
                     }
                 }
                 Err(reason) => {
-                    images.refuse_lead(&source, &ticket, reason);
-                    shared.lock().take()
+                    let slot = held.lock().take();
+                    let unrun = shared.lock().take();
+                    let mut first = FirstPanic::new();
+                    first.contain(|| images.refuse_lead(&source, &ticket, reason));
+                    first.retire(unrun);
+                    if first.is_held() {
+                        first.retire(slot);
+                        first.resume();
+                        return None;
+                    }
+                    return slot;
                 }
             };
             let slot = held.lock().take();
@@ -1749,8 +1777,8 @@ impl Waiter {
 
 impl Subscription {
     /// The subscriber of `waiter`, voting for its load's level as `priority`
-    /// says, or as visible without one; a load already queued moves to the
-    /// level the vote leaves it at.
+    /// says, or as visible without one; when `reprioritize` is `true`, a load
+    /// already queued moves to the level the vote leaves it at.
     fn new(
         channels: Channels,
         images: Arc<DecodedImages>,
@@ -1758,12 +1786,15 @@ impl Subscription {
         ticket: Arc<LoadTicket>,
         waiter: WaiterId,
         priority: Option<&SharedPriority>,
+        reprioritize: bool,
     ) -> Self {
         let vote = match priority {
             Some(priority) => priority.vote(&ticket, &images),
             None => Vote::visible(&ticket, &images),
         };
-        images.reprioritize(&ticket);
+        if reprioritize {
+            images.reprioritize(&ticket);
+        }
         Self {
             rx: channels.settle,
             claim: Some(channels.claim),
