@@ -61,7 +61,7 @@ pub struct ElementTree {
     generations: GenSlots,
     /// Root element ID.
     root: Option<ElementId>,
-    /// Dirty render parents and unparented non-render roots whose direct render
+    /// Dirty render parents and parentless non-render roots whose direct render
     /// frontiers may have drifted from element-slot order during the current
     /// build drain; drained by [`reorder_render_children_after_build`].
     ///

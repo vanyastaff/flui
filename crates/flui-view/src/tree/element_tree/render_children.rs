@@ -6,7 +6,7 @@ use flui_rendering::{parent_data::SliverMultiBoxAdaptorParentData, pipeline::Pip
 
 use super::{ElementNode, ElementTree, InheritedScope, compute_inherited_scope};
 
-/// Render-bearing elements and unparented non-render roots whose direct render
+/// Render-bearing elements and parentless non-render roots whose direct render
 /// frontiers need post-build slot-order synchronization.
 #[derive(Debug, Default)]
 pub(super) struct DirtyRenderOrder {
@@ -144,7 +144,7 @@ impl ElementTree {
         visited
     }
 
-    /// Record the nearest enclosing render-bearing element (or the unparented
+    /// Record the nearest enclosing render-bearing element (or the parentless
     /// non-render root above `scope` when none exists) so the post-build pass
     /// settles its direct render frontier.
     pub(in crate::tree) fn mark_render_reorder_needed_for(&mut self, scope: ElementId) {
