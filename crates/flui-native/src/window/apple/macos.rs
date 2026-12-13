@@ -927,9 +927,17 @@ impl UnshownWindow {
         // window enters it when it is first shown.
         window.state.borrow_mut().normal = window.outer_geometry();
         if let Some(parent) = parent_window {
-            parent
-                .ns_window
-                .addChildWindow_ordered(&window.ns_window, NSWindowOrderingMode::Above);
+            #[expect(
+                unsafe_code,
+                reason = "NSWindow::addChildWindow_ordered is unsafe in objc2-app-kit; called on the main thread with two live windows"
+            )]
+            // SAFETY: Both `parent.ns_window` and `window.ns_window` are live
+            // AppKit windows owned by this main thread.
+            unsafe {
+                parent
+                    .ns_window
+                    .addChildWindow_ordered(&window.ns_window, NSWindowOrderingMode::Above);
+            }
         }
         if visible {
             window.ns_window.makeKeyAndOrderFront(None);
