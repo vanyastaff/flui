@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [chip_over_text]
-allocations = 98
-bytes = 16828
+allocations = 97
+bytes = 16830
 elements = 14
 reallocations = 2
 render_nodes = 9

@@ -322,7 +322,9 @@ fn show(owner: &mut SceneOwner) {
 fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
     for held in [false, true] {
         let mut owner = SceneOwner::new();
-        let (first, _, _) = repaint_root(&mut owner, 10.0);
+        // Two commands: one would sit in the list's inline room and leave no
+        // buffer to hand back.
+        let (first, _, _) = repaint_root_with(&mut owner, 0, &[10.0, 10.0]);
         let first_at = Arc::as_ptr(&first);
         let kept = held.then(|| Arc::clone(&first));
         drop(first);
@@ -348,7 +350,7 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
                 "the run is written into the reclaimed chunk"
             );
             assert!(
-                left.is_empty() && left.room() > 0,
+                left.is_empty() && left.room() > DisplayList::new().room(),
                 "the reclaimed chunk's emptied buffer comes back for the canvas"
             );
         }
@@ -386,7 +388,11 @@ fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
         );
         assert_eq!(
             left.room(),
-            if kept { room } else { 0 },
+            if kept {
+                room
+            } else {
+                DisplayList::new().room()
+            },
             "{rects} rects: the canvas gets the reclaimed chunk's emptied buffer only when it was kept"
         );
     }

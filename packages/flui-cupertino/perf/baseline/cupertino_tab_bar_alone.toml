@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [cupertino_tab_bar_alone]
-allocations = 151
-bytes = 48546
+allocations = 147
+bytes = 47675
 elements = 33
 reallocations = 3
 render_nodes = 19

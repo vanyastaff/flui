@@ -612,6 +612,10 @@ fn recording_contract() {
                 recording::isolated_append_scopes_only_a_run_that_changes_replay_state,
             ),
             (
+                "an_isolated_first_run_of_one_command_spills_once",
+                recording::an_isolated_first_run_of_one_command_spills_once,
+            ),
+            (
                 "ops_under_one_transform_share_its_entry",
                 recording::ops_under_one_transform_share_its_entry,
             ),
