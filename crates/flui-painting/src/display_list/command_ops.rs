@@ -351,6 +351,9 @@ impl DrawOp {
             | DrawOp::Vertices { .. } => self.local_bounds(payloads).map(DamageExtent::rect),
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
+                if atlas.transforms.iter().any(is_projective) {
+                    return Some(DamageExtent::Unbounded);
+                }
                 atlas
                     .sprites
                     .iter()
@@ -460,7 +463,9 @@ impl DrawOp {
                     .iter()
                     .zip(atlas.transforms.iter())
                     .map(|(sprite_rect, sprite_transform)| {
-                        sprite_transform.transform_rect(sprite_rect)
+                        let local =
+                            Rect::from_xywh(0.0, 0.0, sprite_rect.width(), sprite_rect.height());
+                        sprite_transform.transform_rect(&local)
                     })
                     .reduce(|acc, r| acc.union(&r))
             }

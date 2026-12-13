@@ -615,6 +615,17 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             }),
             Refusal::Unbounded,
         ),
+        (
+            "save_layer (paint)",
+            Box::new(move |c| {
+                let mut paint = fill().with_blend_mode(BlendMode::Multiply);
+                paint.stroke_width = NAN;
+                paint.dash_pattern = Some(DashPattern::new(vec![2.0, NAN], 0.0));
+                c.save_layer(Some(rect), &paint);
+                c.restore();
+            }),
+            Refusal::Unbounded,
+        ),
     ];
     rows
 }
@@ -690,10 +701,12 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
                 ops.as_slice(),
                 [
                     DrawOp::Save,
-                    DrawOp::SaveLayer { bounds: None, .. },
+                    DrawOp::SaveLayer { bounds: None, paint },
                     DrawOp::RestoreLayer,
                     DrawOp::Restore,
-                ]
+                ] if paint.stroke_width.is_finite()
+                    && paint.dash_pattern.is_none()
+                    && paint.shader.is_none()
             ),
         };
         let counted = list.non_finite().geometry == 1 && list.non_finite().transform == 0;
@@ -1769,4 +1782,86 @@ pub(crate) fn a_canvas_reports_that_its_placement_was_used_until_its_recording_e
     assert!(canvas.placement_used());
     let _ = canvas.take_recording();
     assert!(!canvas.placement_used());
+}
+
+/// Interning hundreds of distinct paints deduplicates equal paints (including
+/// `-0.0` vs `+0.0` floats, shaders, and dash patterns) without quadratic pool
+/// scans, and `take_recording` / `reset` release the auxiliary index capacity.
+pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders() {
+    use flui_foundation::geometry::Offset;
+    use flui_painting::paint::{BlendMode, DashPattern, Shader, TileMode};
+
+    let rect = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+    let mut canvas = Canvas::new();
+
+    // Record 256 distinct paints, then record all 256 again (with `-0.0` stroke width on the second pass).
+    for i in 0..=u8::MAX {
+        let mut paint = Paint::fill(Color::rgb(i, 255 - i, i / 2));
+        paint.stroke_width = 0.0;
+        if i % 16 == 0 {
+            paint.dash_pattern = Some(DashPattern::new(vec![4.0, 2.0], 0.0));
+        }
+        if i % 32 == 0 {
+            paint.shader = Some(Shader::linear_gradient(
+                Offset::ZERO,
+                Offset::new(10.0, 0.0),
+                vec![Color::rgb(i, 0, 0), Color::BLUE],
+                None,
+                TileMode::Clamp,
+            ));
+        }
+        canvas.draw_rect(rect, &paint);
+    }
+    for i in 0..=u8::MAX {
+        let mut paint = Paint::fill(Color::rgb(i, 255 - i, i / 2));
+        paint.stroke_width = -0.0;
+        if i % 16 == 0 {
+            paint.dash_pattern = Some(DashPattern::new(vec![4.0, -2.0 + 4.0], -0.0));
+        }
+        if i % 32 == 0 {
+            paint.shader = Some(Shader::linear_gradient(
+                Offset::new(-0.0, -0.0),
+                Offset::new(10.0, -0.0),
+                vec![Color::rgb(i, 0, 0), Color::BLUE],
+                None,
+                TileMode::Clamp,
+            ));
+        }
+        canvas.draw_rect(rect, &paint);
+    }
+
+    let list = canvas.take_recording();
+    let cmds: Vec<DrawCommand<'_>> = list.iter().collect();
+    assert_eq!(cmds.len(), 512);
+    for i in 0..256 {
+        assert!(
+            Arc::ptr_eq(rect_paint(cmds[i]), rect_paint(cmds[i + 256])),
+            "paint {i} must share one Arc across +0.0 and -0.0 fields"
+        );
+    }
+    let (paints, _) = canvas.kept_room();
+    assert!(
+        paints <= 4,
+        "take_recording shrinks paint pool room to {paints}"
+    );
+
+    // Also verify refused save_layer with non-finite paint preserves layer color and blend mode while sanitizing non-finite fields.
+    let mut bad_layer_paint =
+        Paint::fill(Color::rgba(10, 20, 30, 128)).with_blend_mode(BlendMode::Screen);
+    bad_layer_paint.stroke_width = f64::NAN;
+    canvas.save_layer(Some(rect), &bad_layer_paint);
+    canvas.restore();
+    let layer_list = canvas.finish();
+    let layer_cmds: Vec<DrawCommand<'_>> = layer_list.iter().collect();
+    match layer_cmds[0].op {
+        DrawOp::SaveLayer {
+            bounds: None,
+            paint,
+        } => {
+            assert_eq!(paint.color, Color::rgba(10, 20, 30, 128));
+            assert_eq!(paint.blend_mode, BlendMode::Screen);
+            assert!(paint.stroke_width.is_finite());
+        }
+        other => panic!("expected replacement SaveLayer, got {other:?}"),
+    }
 }

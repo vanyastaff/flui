@@ -87,10 +87,21 @@ pub(crate) fn refusal(op: DrawOp) -> Refused {
             clip_op: ClipOp::Intersect,
             clip_behavior,
         }),
-        DrawOp::SaveLayer { paint, .. } => Refused::Replaced(DrawOp::SaveLayer {
-            bounds: None,
-            paint,
-        }),
+        DrawOp::SaveLayer { paint, .. } => {
+            let paint = if paint_finite(&paint) {
+                paint
+            } else {
+                Arc::new(
+                    Paint::fill(paint.color)
+                        .with_blend_mode(paint.blend_mode)
+                        .with_anti_alias(paint.anti_alias),
+                )
+            };
+            Refused::Replaced(DrawOp::SaveLayer {
+                bounds: None,
+                paint,
+            })
+        }
         DrawOp::Save => Refused::Marker(DrawOp::Save),
         DrawOp::Restore => Refused::Marker(DrawOp::Restore),
         DrawOp::RestoreLayer => Refused::Marker(DrawOp::RestoreLayer),

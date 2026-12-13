@@ -273,7 +273,7 @@ pub(crate) fn atlas_extent_covers_the_sprite_destination() {
     let image = flui_painting::paint::Image::solid_color(64, 64, Color::RED);
     let list = flui_painting::testing::record(|canvas| {
         canvas.draw_atlas(
-            image,
+            image.clone(),
             vec![Rect::from_ltrb(50.0, 50.0, 60.0, 60.0)],
             vec![Matrix4::translation(100.0, 100.0, 0.0)],
             None,
@@ -281,10 +281,34 @@ pub(crate) fn atlas_extent_covers_the_sprite_destination() {
             None,
         );
     });
+    let expected = Rect::from_ltrb(100.0, 100.0, 110.0, 110.0);
+    assert_eq!(
+        list.bounds(),
+        Some(expected),
+        "DisplayList::bounds() maps the sprite's local (0, 0, w, h) quad, not its source UV offset"
+    );
     let extent = bounded(&list);
     assert!(
-        extent.contains_rect(&Rect::from_ltrb(100.0, 100.0, 110.0, 110.0)),
+        extent.contains_rect(&expected),
         "the sprite lands at the translation: {extent:?}"
+    );
+
+    // Projective per-sprite transform reports unbounded damage instead of dividing corners by w.
+    let mut projective = Matrix4::translation(10.0, 20.0, 0.0);
+    projective.m[3] = 0.05;
+    let projective_list = flui_painting::testing::record(|canvas| {
+        canvas.draw_atlas(
+            image,
+            vec![Rect::from_ltrb(32.0, 16.0, 48.0, 24.0)],
+            vec![projective],
+            None,
+            flui_painting::paint::BlendMode::SrcOver,
+            None,
+        );
+    });
+    assert_eq!(
+        projective_list.damage_extent(),
+        Some(flui_painting::DamageExtent::Unbounded)
     );
 }
 

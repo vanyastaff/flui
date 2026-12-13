@@ -65,7 +65,9 @@ Non-finite input is refused at record, by the op's kind
 (through a flag `Path`'s edits keep current) and its paint's values (checked
 once, when the canvas interns the paint). A refused draw is left out, a clip
 becomes an intersection with an empty rectangle, a save-layer opens
-unbounded, and a scope marker under a non-finite transform is kept under the
+unbounded (dropping any non-finite stroke, dash or shader from its paint while
+keeping its colour and blend mode), and a scope marker under a non-finite
+transform is kept under the
 identity, so every scope stays balanced and the list's extents stay finite.
 `DisplayList::non_finite` counts the refusals, `append` sums them and
 `Canvas::finish` warns once when one is not zero. The canvas has no
@@ -80,9 +82,11 @@ panics leaves an empty canvas (ADR-0306 §7).
 
 The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md)).
 
-`Paint` is interned per canvas: each `draw_*` scans a small pool of `Arc<Paint>`s
-for an equal paint and shares the `Arc` (`Canvas::intern_paint`,
-`src/canvas.rs`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
+`Paint` is interned per canvas (`Canvas::intern_paint`, `src/canvas.rs`):
+repeated draws check the last interned slot first, recordings up to eight
+distinct paints scan the inline `SmallVec` pool without allocating an index,
+and larger recordings populate an `FxHashMap` bucket index that
+`take_recording` and `reset` drop. `Path` is copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
