@@ -1255,8 +1255,9 @@ impl ContentBuilder {
     fn push(&mut self, entry: impl FnOnce(Option<EntryIndex>) -> Entry) -> EntryIndex {
         let index = EntryIndex::at(self.entries.len());
         if self.entries.len() == self.entries.inline_size() && !self.entries.spilled() {
-            // Leaving the inline entry, take the room a `Vec`'s first push
-            // takes, so a content of more entries grows as it did before.
+            // Leaving the inline entry, take room for `FIRST_SPILL` entries,
+            // the room a `Vec`'s first push takes, so past that entry the
+            // entries grow to 4, 8, 16 and on as a `Vec`'s do.
             self.entries.reserve_exact(FIRST_SPILL - self.entries.len());
         }
         self.entries.push(entry(self.open.last().copied()));
