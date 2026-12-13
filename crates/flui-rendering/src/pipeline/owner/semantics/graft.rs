@@ -1,16 +1,18 @@
 //! Mark-scoped graft of re-assembled subtrees into the persistent semantics arena; see the parent
 //! module doc for the model and its guarantees.
 
-use flui_foundation::RenderId;
+use std::ops::Range;
+
 use flui_foundation::arena::FrameVec;
 use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::{RenderId, SlotSet};
 use flui_semantics::{AccessibilityNodeId, SemanticsOwner, SemanticsTree};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::storage::{RenderNode, RenderTree};
 
 #[cfg(any(test, feature = "testing"))]
-use flui_foundation::{SlotSet, arena::FrameArena};
+use flui_foundation::arena::FrameArena;
 
 use super::{
     BuiltSemanticsNode, SemanticsAssemblyContext, SemanticsFragment, assembly_decisions,
@@ -30,6 +32,13 @@ use super::{
 
 /// Plans all marked subtrees without mutating the persistent arena. If any
 /// precondition fails the caller discards this plan and assembles the full tree.
+///
+/// Its sets and lists live in `scratch`, kept between passes, so a steady pass
+/// takes nothing from the global allocator for them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pass's inputs, its kept buffers and the regions it assembles into"
+)]
 pub(super) fn plan_graft_pass<'f>(
     tree: &RenderTree,
     pipeline_root: Option<RenderId>,
@@ -37,27 +46,30 @@ pub(super) fn plan_graft_pass<'f>(
     uncontained: Option<&FxHashSet<flui_foundation::SemanticsId>>,
     marked: &[RenderId],
     placed: &[RenderId],
+    scratch: &mut GraftScratch,
     regions: &mut AssemblyRegions<'f>,
 ) -> Option<FrameVec<'f, (flui_foundation::SemanticsId, BuiltSemanticsNode<'f>)>> {
     let pipeline_root = pipeline_root?;
-    let marked_set: FxHashSet<RenderId> = marked.iter().copied().collect();
+    scratch.marked.clear();
+    for &mark in marked {
+        scratch.marked.insert(mark);
+    }
 
     // Resolve every mark to its anchor. A mark whose ancestor chain holds
     // no anchored formed node (the root itself is marked, or the region
     // never published) forces the full rebuild.
-    let mut anchors: FxHashSet<RenderId> = FxHashSet::default();
-    for &mark in &marked_set {
-        let anchor = anchor_for(tree, owner.tree(), &marked_set, mark)?;
-        anchors.insert(anchor);
+    scratch.anchors.clear();
+    for &mark in scratch.marked.as_slice() {
+        let anchor = anchor_for(tree, owner.tree(), &scratch.marked, mark)?;
+        scratch.anchors.insert(anchor);
     }
     // A placement anchor formed last pass and its configuration has not
     // changed, so, unlike a marked node, it re-assembles in its own slot.
-    anchors.extend(
-        placed
-            .iter()
-            .copied()
-            .filter(|anchor| !marked_set.contains(anchor)),
-    );
+    for &anchor in placed {
+        if !scratch.marked.contains(anchor) {
+            scratch.anchors.insert(anchor);
+        }
+    }
 
     // Keep only top-most anchors: an anchor inside another anchor's render
     // subtree is fully covered by re-assembling the outer one. After this,
@@ -65,42 +77,54 @@ pub(super) fn plan_graft_pass<'f>(
     // own anchor would sit above it and swallow this one), which is what
     // makes the recomputed context and the "nothing above changes" argument
     // in the module doc hold.
-    let mut survivors: Vec<(Vec<usize>, RenderId)> = anchors
-        .iter()
-        .copied()
-        .filter(|&anchor| {
-            let mut cursor = tree.parent(anchor);
-            while let Some(ancestor) = cursor {
-                if anchors.contains(&ancestor) {
-                    return false;
-                }
-                cursor = tree.parent(ancestor);
-            }
-            true
-        })
-        .map(|anchor| (preorder_path(tree, anchor), anchor))
-        .collect();
+    scratch.survivors.clear();
+    scratch.paths.clear();
+    for &anchor in scratch.anchors.as_slice() {
+        if has_ancestor_in(tree, &scratch.anchors, anchor) {
+            continue;
+        }
+        let start = scratch.paths.len();
+        push_preorder_path(tree, anchor, &mut scratch.paths);
+        scratch.survivors.push((start..scratch.paths.len(), anchor));
+    }
 
     // Assemble the survivors in render preorder, the order the full walk
-    // visits them in. The set above iterates in hash order, and the plan
+    // visits them in. The anchors are listed in mark order, and the plan
     // records refusals (last one wins) and action handlers in visit order,
-    // so a hash order would make a graft name a different host than a
+    // so another order would make a graft name a different host than a
     // rebuild of the same tree.
-    survivors.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    let paths = &scratch.paths;
+    scratch
+        .survivors
+        .sort_unstable_by(|(left, _), (right, _)| paths[left.clone()].cmp(&paths[right.clone()]));
 
-    let mut grafts = Vec::with_capacity_in(survivors.len(), regions.built);
-    for (_, anchor) in survivors {
+    let mut grafts = Vec::with_capacity_in(scratch.survivors.len(), regions.built);
+    for index in 0..scratch.survivors.len() {
+        let anchor = scratch.survivors[index].1;
         grafts.push(plan_graft_anchor(
             tree,
             pipeline_root,
             owner,
             anchor,
+            scratch,
             regions,
         )?);
     }
     // A flag above an anchor that the grafts would leave stale needs the
     // node that holds it re-formed: the full rebuild.
     grafts_keep_clipping(owner.tree(), uncontained, &grafts).then_some(grafts)
+}
+
+/// Whether a proper render ancestor of `id` is in `anchors`.
+fn has_ancestor_in(tree: &RenderTree, anchors: &SlotSet<RenderId>, id: RenderId) -> bool {
+    let mut cursor = tree.parent(id);
+    while let Some(ancestor) = cursor {
+        if anchors.contains(ancestor) {
+            return true;
+        }
+        cursor = tree.parent(ancestor);
+    }
+    false
 }
 
 /// Resolves a placement mark — a node whose subtree moved while no
@@ -125,7 +149,7 @@ pub(super) fn placement_anchors(
     pipeline_root: Option<RenderId>,
     arena: &SemanticsTree,
     moved: RenderId,
-    scratch: &mut PlacementScratch,
+    scratch: &mut GraftScratch,
     anchors: &mut Vec<RenderId>,
     regions: &mut AssemblyRegions<'_>,
 ) -> bool {
@@ -241,12 +265,26 @@ struct PlacementStep {
     context: SemanticsAssemblyContext,
 }
 
-/// The placement walk's buffers, kept between passes so a steady pass
-/// allocates nothing for them.
+/// The buffers of the placement walk and of the graft plan, kept between
+/// passes so a steady pass allocates nothing for them.
 #[derive(Debug, Default)]
-pub(super) struct PlacementScratch {
+pub(super) struct GraftScratch {
+    /// The placement walk's stack.
     walk: Vec<PlacementStep>,
+    /// An ancestor chain, root last until reversed.
     chain: Vec<RenderId>,
+    /// The pass's marks, as a set.
+    marked: SlotSet<RenderId>,
+    /// The anchors of the marks and the placement anchors.
+    anchors: SlotSet<RenderId>,
+    /// The top-most anchors, each with its preorder path's range in `paths`.
+    survivors: Vec<(Range<usize>, RenderId)>,
+    /// The survivors' preorder paths, one after another.
+    paths: Vec<usize>,
+    /// The semantics nodes a collection check has passed.
+    seen: FxHashSet<flui_foundation::SemanticsId>,
+    /// The semantics nodes a collection check has still to look at.
+    pending: Vec<flui_foundation::SemanticsId>,
 }
 
 /// Whether re-assembling `anchor` in place keeps it where a full rebuild
@@ -261,22 +299,21 @@ pub(super) fn placement_keeps_order(arena: &SemanticsTree, anchor: RenderId) -> 
         None => true,
     }
 }
-/// `id`'s position in render preorder, as its child index at each level from
-/// the root down: comparing two paths lexicographically orders the nodes as a
-/// preorder walk visits them. Survivors never contain one another, so no path
-/// is a prefix of another's.
-fn preorder_path(tree: &RenderTree, id: RenderId) -> Vec<usize> {
-    let mut path = Vec::new();
+/// Appends `id`'s position in render preorder to `paths`, as its child index
+/// at each level from the root down: comparing two paths lexicographically
+/// orders the nodes as a preorder walk visits them. Survivors never contain
+/// one another, so no path is a prefix of another's.
+fn push_preorder_path(tree: &RenderTree, id: RenderId, paths: &mut Vec<usize>) {
+    let start = paths.len();
     let mut cursor = id;
     while let Some(parent) = tree.parent(cursor) {
         let index = tree
             .child_index(parent, cursor)
             .expect("BUG: a node is among its parent's children");
-        path.push(index);
+        paths.push(index);
         cursor = parent;
     }
-    path.reverse();
-    path
+    paths[start..].reverse();
 }
 
 /// The nearest ancestor of `mark` (strictly above it) that is unmarked and
@@ -290,12 +327,12 @@ fn preorder_path(tree: &RenderTree, id: RenderId) -> Vec<usize> {
 fn anchor_for(
     tree: &RenderTree,
     arena: &SemanticsTree,
-    marked: &FxHashSet<RenderId>,
+    marked: &SlotSet<RenderId>,
     mark: RenderId,
 ) -> Option<RenderId> {
     let mut cursor = tree.parent(mark)?;
     loop {
-        if !marked.contains(&cursor)
+        if !marked.contains(cursor)
             && arena
                 .find_by_accessibility_id(AccessibilityNodeId::from(cursor))
                 .is_some()
@@ -308,9 +345,9 @@ fn anchor_for(
 
 /// Recomputes the assembly inputs (context, accumulated transform, inherited
 /// action-blocking) the full walk would hand `target`, by folding the
-/// ancestor chain root→target through [`assembly_decisions`] — the same
-/// rules the walk itself applies, so the graft assembles under exactly the
-/// context a full rebuild would have used. Sound because every proper
+/// ancestor chain root→target, listed in the caller's `chain`, through
+/// [`assembly_decisions`]. Those are the rules the walk itself applies, so the
+/// graft assembles under exactly the context a full rebuild would have used. Sound because every proper
 /// ancestor of a surviving anchor is unmarked: their configs are the ones
 /// the last pass already used.
 ///
@@ -319,16 +356,6 @@ fn anchor_for(
 /// `target` assembles merged into an ancestor without being a nested merger
 /// (which forms its own node there) — each contradicts the
 /// anchor's arena presence, so the caller falls back to the full rebuild.
-fn assembly_inputs_for(
-    tree: &RenderTree,
-    pipeline_root: RenderId,
-    target: RenderId,
-    regions: &mut AssemblyRegions<'_>,
-) -> Option<(SemanticsAssemblyContext, Matrix4, SemanticsClips, bool)> {
-    assembly_inputs_into(tree, pipeline_root, target, regions, &mut Vec::new())
-}
-
-/// [`assembly_inputs_for`] over a caller's buffer for the ancestor chain.
 fn assembly_inputs_into(
     tree: &RenderTree,
     pipeline_root: RenderId,
@@ -416,16 +443,17 @@ fn plan_graft_anchor<'f>(
     pipeline_root: RenderId,
     owner: &SemanticsOwner,
     anchor: RenderId,
+    scratch: &mut GraftScratch,
     regions: &mut AssemblyRegions<'f>,
 ) -> Option<(flui_foundation::SemanticsId, BuiltSemanticsNode<'f>)> {
     let anchor_sid = owner
         .tree()
         .find_by_accessibility_id(AccessibilityNodeId::from(anchor))?;
-    if collection_affects_graft(owner.tree(), anchor_sid) {
+    if collection_affects_graft(owner.tree(), anchor_sid, scratch) {
         return None;
     }
     let (context, transform, clips, blocks_user_actions) =
-        assembly_inputs_for(tree, pipeline_root, anchor, regions)?;
+        assembly_inputs_into(tree, pipeline_root, anchor, regions, &mut scratch.chain)?;
     let fragments = build_semantics_fragments(
         tree,
         anchor,
@@ -451,7 +479,7 @@ fn plan_graft_anchor<'f>(
         _ => return None,
     };
 
-    if has_collection_metadata(&built) {
+    if has_collection_metadata(&built, regions.arena) {
         return None;
     }
     // A changed key affects siblings outside this graft. Rebuild from the
@@ -464,8 +492,13 @@ fn plan_graft_anchor<'f>(
 
 /// A collection change can affect a counted ancestor outside the graft. Inspect
 /// only this anchor's ancestors and replaced subtree, not unrelated branches.
-fn collection_affects_graft(tree: &SemanticsTree, anchor: flui_foundation::SemanticsId) -> bool {
-    let mut seen = FxHashSet::default();
+fn collection_affects_graft(
+    tree: &SemanticsTree,
+    anchor: flui_foundation::SemanticsId,
+    scratch: &mut GraftScratch,
+) -> bool {
+    let seen = &mut scratch.seen;
+    seen.clear();
     let mut cursor = Some(anchor);
     while let Some(id) = cursor {
         if !seen.insert(id) {
@@ -480,7 +513,9 @@ fn collection_affects_graft(tree: &SemanticsTree, anchor: flui_foundation::Seman
         cursor = node.parent();
     }
     seen.clear();
-    let mut pending = vec![anchor];
+    let pending = &mut scratch.pending;
+    pending.clear();
+    pending.push(anchor);
     while let Some(id) = pending.pop() {
         if !seen.insert(id) {
             return true;

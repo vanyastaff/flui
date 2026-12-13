@@ -4,6 +4,7 @@
 use std::num::NonZeroUsize;
 
 use flui_foundation::RenderId;
+use flui_foundation::arena::FrameArena;
 use flui_semantics::{
     SemanticsCollectionOrigin, SemanticsConfiguration, SemanticsIndexOrigin, SetSize, TableShape,
 };
@@ -193,8 +194,11 @@ pub(super) fn declares_collection_scope(config: &SemanticsConfiguration) -> bool
     config.size_of_set().is_some() || config.table_shape().is_some()
 }
 
-pub(super) fn has_collection_metadata(root: &BuiltSemanticsNode<'_>) -> bool {
-    let mut pending = vec![root];
+/// Whether a node of `root`'s subtree declares a set or a table; the walk's stack is taken from
+/// `scratch`.
+pub(super) fn has_collection_metadata(root: &BuiltSemanticsNode<'_>, scratch: &FrameArena) -> bool {
+    let mut pending = Vec::new_in(scratch);
+    pending.push(root);
     while let Some(node) = pending.pop() {
         if declares_collection_scope(&node.config) {
             return true;
