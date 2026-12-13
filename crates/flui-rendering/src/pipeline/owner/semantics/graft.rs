@@ -345,9 +345,9 @@ fn anchor_for(
 
 /// Recomputes the assembly inputs (context, accumulated transform, inherited
 /// action-blocking) the full walk would hand `target`, by folding the
-/// ancestor chain root→target, listed in the caller's `chain`, through [`assembly_decisions`] — the same
-/// rules the walk itself applies, so the graft assembles under exactly the
-/// context a full rebuild would have used. Sound because every proper
+/// ancestor chain root→target, listed in the caller's `chain`, through
+/// [`assembly_decisions`]. Those are the rules the walk itself applies, so the
+/// graft assembles under exactly the context a full rebuild would have used. Sound because every proper
 /// ancestor of a surviving anchor is unmarked: their configs are the ones
 /// the last pass already used.
 ///
