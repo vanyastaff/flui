@@ -1355,7 +1355,10 @@ fn a_bind_failure_leaves_the_ui_runtime_running() {
     // A token too short makes no launch, so nothing is created.
     assert!(Launch::try_new(Address::new().address, "short".to_owned(), false).is_none());
 
-    // A socket in a directory others can enter is refused.
+    // A socket in a directory others can enter, or reached through a symlink, is refused before
+    // binding: neither attaches an agent when the path is free, and calling `endpoint::bind`
+    // directly with a planted sentinel returns `PermissionDenied` (rather than `AddrInUse` from
+    // `create_sync()`) while leaving the sentinel untouched.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1368,10 +1371,46 @@ fn a_bind_failure_leaves_the_ui_runtime_running() {
         let (agent, _, _) = driver_agent(launch);
         let mut owner = Owner::new(agent);
         assert!(!owner.is_attached());
-        assert!(!path.exists(), "the refused socket is removed");
+        assert!(!path.exists(), "no socket is created in a shared directory");
         assert!(connect(&at).is_err());
         let ui_runtime = owner.ui_runtime.as_mut().expect("the ui_runtime is open");
         let _ = ui_runtime.pump(Duration::from_millis(16));
+
+        std::fs::write(&path, b"sentinel").expect("sentinel planted");
+        let err = super::endpoint::bind(&at).expect_err("shared directory refused before bind");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            std::fs::read(&path).expect("sentinel untouched"),
+            b"sentinel",
+            "bind refused before touching the shared directory"
+        );
+
+        let private = tempfile::tempdir().expect("a private target directory");
+        std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("the mode is set");
+        let outer = tempfile::tempdir().expect("an outer directory");
+        let link = outer.path().join("linked");
+        std::os::unix::fs::symlink(private.path(), &link).expect("symlink created");
+        let via_link = link.join("agent.sock");
+        let at = via_link.to_str().expect("a UTF-8 path").to_owned();
+        let launch = Launch::try_new(at.clone(), TOKEN.to_owned(), false).expect("a long token");
+        let (agent, _, _) = driver_agent(launch);
+        let owner = Owner::new(agent);
+        assert!(!owner.is_attached(), "a symlinked directory is refused");
+        assert!(
+            !private.path().join("agent.sock").exists(),
+            "no socket is created behind a symlinked parent"
+        );
+
+        let target_sentinel = private.path().join("agent.sock");
+        std::fs::write(&target_sentinel, b"sentinel").expect("sentinel planted");
+        let err = super::endpoint::bind(&at).expect_err("symlinked parent refused before bind");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            std::fs::read(&target_sentinel).expect("sentinel untouched"),
+            b"sentinel",
+            "bind refused before touching the symlinked parent"
+        );
     }
 }
 

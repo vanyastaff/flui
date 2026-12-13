@@ -201,31 +201,18 @@ fn the_page_scripts_install_the_launch_and_report_by_connection() {
 }
 
 #[test]
-fn the_pipe_admits_the_user_whoami_names_by_sid() {
-    let sid = "S-1-5-21-1004336348-1177238915-682003330-1001";
-    for (table, expected) in [
-        (
-            format!(
-                "\r\nUSER INFORMATION\r\n----------------\r\n\r\nUser Name      SID\r\n\
-                 ============== =============================================\r\n\
-                 desk\\user      {sid}\r\n"
-            ),
-            Some(sid),
-        ),
-        (
-            format!(
-                "\r\nBENUTZERINFORMATIONEN\r\n\r\nBenutzername   SID\r\n\
-                 desk\\a b c     {sid}\r\n"
-            ),
-            Some(sid),
-        ),
-        ("\r\nUSER INFORMATION\r\n".to_owned(), None),
-    ] {
-        assert_eq!(
-            crate::agent::listener::sid_in_whoami(&table),
-            expected,
-            "{table}"
-        );
+fn the_endpoint_admits_the_current_user() {
+    use interprocess::local_socket::traits::Stream as _;
+
+    let (_dir, address) = crate::agent::private_endpoint("relay-acl").expect("an endpoint");
+    let listener = crate::agent::listener::bind(&address).expect("binds private endpoint");
+    let _client =
+        Stream::connect(crate::agent::client::name(&address).expect("a name")).expect("admitted");
+    drop(listener);
+    #[cfg(windows)]
+    {
+        let sid = crate::agent::listener::current_user_sid().expect("process token SID");
+        assert!(sid.starts_with("S-1-"), "{sid}");
     }
 }
 
@@ -1085,15 +1072,28 @@ fn letting_go_of_a_connection_waits_no_longer_than_the_upkeep() {
 fn each_unanswered_connect_is_abandoned_before_the_next_clients_turn() {
     let (hold, held) = mpsc::channel::<()>();
     let state = Arc::new(CrossThreadMutex::new(Page {
-        connect_timeouts: 2,
-        events_held: Some(held),
+        absent_for: usize::MAX,
         ..Page::default()
     }));
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
-    eventually(&state, |page| page.events_held.is_none());
-    // Both clients wait while the relay is held between two turns: the next turn takes both.
+    // Accept each client while the page export is still absent so both sit in `Page::Waiting`
+    // without requiring two unaccepted pipe instances at once on Windows.
     let mut first = Client::connect(&session);
     let mut second = Client::connect(&session);
+    eventually(&state, |page| page.absent_for <= usize::MAX - 2);
+    {
+        let mut page = page(&state);
+        page.events_held = Some(held);
+    }
+    eventually(&state, |page| page.events_held.is_none());
+    // Wait past `CONNECT_RETRY` while the relay is held between two turns so the next turn
+    // retries both waiting clients in one batch.
+    std::thread::sleep(Duration::from_millis(120));
+    {
+        let mut page = page(&state);
+        page.absent_for = 0;
+        page.connect_timeouts = 2;
+    }
     hold.send(()).expect("the relay waits for the tab's events");
     assert_eq!(first.next(), None);
     assert_eq!(second.next(), None);

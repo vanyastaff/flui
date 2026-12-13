@@ -338,7 +338,7 @@ pub use owner::frame_timing::{frame_request_aged, frame_request_now, frame_reque
 // Each has this one path (ADR-0151 §9).
 pub use host_window::HostWindow;
 pub use platform::{AppHandler, ExitAnswer, Platform, QuitAnswer};
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 pub use process::current_user_id;
 #[cfg(windows)]
 pub use process::current_user_sid;

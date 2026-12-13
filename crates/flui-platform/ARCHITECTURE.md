@@ -846,12 +846,13 @@ the branch that needs it, so an unconfined process, or an App Sandbox whose `HOM
 container, never asks the database. The description is judged a file within the bound before
 it is opened, and opened without blocking on Unix, so a FIFO at its name never blocks the
 reader. What both callers need is public (the variants, their accessors, `is_flatpak`,
-`is_plain`, `usable_temporary`); the description's path, fields and bound are not.
+`is_plain`, `join_subpath`, `usable_temporary`); the description's path, fields and bound are not.
 **Tests:** `a_flatpak_is_a_process_with_its_description_whatever_its_environment_says`,
 `the_description_is_read_on_linux_alone_and_within_its_bound`,
 `a_description_out_of_reach_is_no_answer_and_still_a_sign_of_flatpak`,
 `a_description_that_is_no_file_is_never_opened` (Unix),
 `the_user_database_is_asked_only_when_a_sandbox_needs_it_and_never_home`,
 `a_key_file_list_is_split_where_its_writer_did_not_escape`,
+`a_manifests_relative_entries_never_leave_their_base`,
 `a_manifests_filesystems_name_what_the_flatpak_reaches`,
 `an_app_sandbox_keeps_to_its_container_whatever_its_environment_names`.

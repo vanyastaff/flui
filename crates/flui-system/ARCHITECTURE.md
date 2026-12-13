@@ -285,10 +285,13 @@ on a pipe or a device (a pipe's writer is let through, a terminal may become the
 opened following links, without blocking and without taking a terminal
 (`O_NONBLOCK | O_NOCTTY | O_CLOEXEC`: a node swapped in between must neither hold the work item's
 place nor become the controlling terminal), and what the descriptor holds is examined again
-(`fstat`). Its final path
-(`F_GETPATH`) is judged: the name floor (`runs_when_opened`), an execute bit on a regular file, and
-a folder Launch Services calls an application (`NSURLIsApplicationKey`) are `NotADocument`; only
-then is the final path handed to `openURL:`, while the file is still open. Reveal is
+(`fstat`). Its final path (`F_GETPATH`) and ancestor directory stamps are snapshotted, the path is
+resolved to a file reference URL (`fileReferenceURL`, refusing `NotADocument` if none can be made),
+and `verify_opened_at_path` confirms that the leaf, its ancestor directories and the open
+descriptor's kind and link count are unchanged before judging: the name floor (`runs_when_opened`),
+an execute bit on a regular file, and a folder Launch Services calls an application
+(`NSURLIsApplicationKey`) are `NotADocument`; only then is the file reference URL handed to
+`openURL:`, while the file is still open. Reveal is
 `activateFileViewerSelectingURLs:` once the path exists; trash is `NSFileManager`
 `trashItemAtURL:`, a volume with no trash `NotOnThisDevice`. A volume that stops answering holds a
 request's place until it answers.
