@@ -1781,3 +1781,108 @@ pub(super) fn harness_sliver_main_axis_group_propagates_cache_correction_obstruc
         );
     }
 }
+
+/// A `RenderSliverList` whose walk fails partway through after measuring a
+/// child that shifted the shown row must return that correction only to a next
+/// layout whose offset still names that row, and not to a layout at another
+/// row's offset.
+#[test]
+fn sliver_list_returns_failed_walk_correction_only_at_same_row() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_foundation::Leaf;
+    use flui_foundation::inspect::{Fields, Inspect};
+    use flui_rendering::context::BoxLayoutContext;
+    use flui_rendering::error::RenderError;
+    use flui_rendering::parent_data::BoxParentData;
+    use flui_rendering::traits::RenderBox;
+    use flui_rendering::view::{CacheExtentStyle, ViewportOffset};
+
+    #[derive(Debug)]
+    struct FailWhenArmed {
+        height: f64,
+        armed: Rc<Cell<bool>>,
+    }
+
+    impl Inspect for FailWhenArmed {
+        fn kind(&self) -> &'static str {
+            "FailWhenArmed"
+        }
+
+        fn inspect(&self, _out: &mut Fields<'_>) {}
+    }
+
+    impl RenderBox for FailWhenArmed {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> flui_rendering::RenderResult<Size> {
+            if self.armed.get() {
+                return Err(RenderError::TextContextBusy);
+            }
+            Ok(ctx
+                .constraints()
+                .constrain(Size::new(VIEWPORT_CROSS, self.height)))
+        }
+    }
+
+    for (case, retry_offset, expected_offset) in [
+        ("same row offset keeps the correction", 200.0, 230.0),
+        (
+            "another row offset drops the stale correction",
+            400.0,
+            400.0,
+        ),
+    ] {
+        let armed = Rc::new(Cell::new(false));
+        let items = (0..12).map(|index| {
+            if index == 5 {
+                box_node(FailWhenArmed {
+                    height: 50.0,
+                    armed: Rc::clone(&armed),
+                })
+            } else {
+                let height = if index == 3 { 80.0 } else { 50.0 };
+                sized(TopToBottom, height)
+            }
+        });
+        let list = seeded(sliver_node(RenderSliverList::new(12, 50.0)), items).label("list");
+        let (position, writer) = ScrollPosition::with_writer(0.0);
+        let mut vp = RenderViewport::with_offset(TopToBottom, LeftToRight, position.clone());
+        let _ = vp.set_cache_extent(0.0, CacheExtentStyle::Pixel);
+        let mut run = RenderTester::mount(box_node(vp).label("vp").child(list))
+            .with_size(Size::new(VIEWPORT_CROSS, VIEWPORT_MAIN))
+            .run_layout();
+        let vp_id = run.id("vp");
+
+        // Layout 1 ran at offset 0 with cache_extent 0 (so only rows 0..2 were
+        // measured, leaving row 3 at its 50.0 estimate). Now arm row 5 to fail
+        // with a recoverable error, set cache_extent 60, and move to offset 200
+        // (row 4): the walk measures row 3 (80.0, shifting row 4 by +30.0) and
+        // fails at row 5.
+        armed.set(true);
+        writer.set_pixels(200.0, OffsetWriteCause::UserInput);
+        run.update::<RenderViewport<ScrollPosition>>(vp_id, |viewport| {
+            let _ = viewport.set_cache_extent(60.0, CacheExtentStyle::Pixel);
+        });
+        assert!(
+            run.owner_mut().layout_pass().run_layout().is_err(),
+            "{case}: premise: the walk fails partway at row 5"
+        );
+
+        // Disarm row 5 and lay out at `retry_offset`.
+        armed.set(false);
+        writer.set_pixels(retry_offset, OffsetWriteCause::UserInput);
+        run.update::<RenderViewport<ScrollPosition>>(vp_id, |_| {});
+        run.relayout();
+        assert!(
+            (position.pixels() - expected_offset).abs() < 0.5,
+            "{case}: got offset {}, expected {expected_offset}",
+            position.pixels()
+        );
+    }
+}
