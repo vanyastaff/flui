@@ -6,6 +6,19 @@ use kurbo::PathEl;
 
 use super::{Path, PathFillType};
 
+// The candidates the arrangement's scans visited on this thread: segment pairs, vertices near a
+// snapped point, vertices near an edge and edges near a midpoint. A count of the work, not of its
+// time, so a test can bound how it grows with the input on any machine and build.
+#[cfg(test)]
+thread_local! {
+    static CANDIDATES_VISITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn visit_candidate() {
+    CANDIDATES_VISITED.with(|visited| visited.set(visited.get() + 1));
+}
+
 /// Constructive boolean operation combining two [`Path`]s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -332,6 +345,8 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
             if b2_min_x > x_limit {
                 break;
             }
+            #[cfg(test)]
+            visit_candidate();
             let b2_min_y = raw[j].p0[1].min(raw[j].p1[1]);
             let b2_max_y = raw[j].p0[1].max(raw[j].p1[1]);
             if b1_max[1] + SNAP_EPS < b2_min_y || b2_max_y + SNAP_EPS < b1_min[1] {
@@ -361,6 +376,8 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
             for gy in cy.saturating_sub(1)..=cy.saturating_add(1) {
                 if let Some(bucket) = grid.get(&(gx, gy)) {
                     for &idx in bucket {
+                        #[cfg(test)]
+                        visit_candidate();
                         if best.is_none_or(|b| idx < b) && hypot2(pt, vertices[idx]) <= SNAP_EPS {
                             best = Some(idx);
                         }
@@ -435,6 +452,8 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
             if vx > x_hi {
                 break;
             }
+            #[cfg(test)]
+            visit_candidate();
             if vy < y_lo || vy > y_hi || w == u || w == v {
                 continue;
             }
@@ -511,6 +530,8 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
         mid: [f64; 2],
         min_dist: &mut f64,
     ) {
+        #[cfg(test)]
+        visit_candidate();
         if boxes[l].min_x >= mid[0] + *min_dist || tree_max_x[node] <= mid[0] - *min_dist {
             return;
         }
@@ -711,4 +732,66 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
     }
 
     Some(Path::from_bezpath_internal(out_bez, PathFillType::NonZero))
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::Point;
+
+    use super::{CANDIDATES_VISITED, Path, PathOp};
+
+    /// Two orthogonal combs of `teeth` teeth each, whose teeth cross `teeth * teeth` times.
+    fn combs(teeth: u32) -> (Path, Path) {
+        let mut across = vec![Point::new(0.0, 0.0)];
+        let mut down = vec![Point::new(0.0, 0.0)];
+        for i in 0..teeth {
+            let at = f64::from(i) * 4.0;
+            across.extend([
+                Point::new(0.0, at + 1.0),
+                Point::new(260.0, at + 1.0),
+                Point::new(260.0, at + 2.5),
+                Point::new(0.0, at + 2.5),
+            ]);
+            down.extend([
+                Point::new(at + 1.0, 0.0),
+                Point::new(at + 1.0, 260.0),
+                Point::new(at + 2.5, 260.0),
+                Point::new(at + 2.5, 0.0),
+            ]);
+        }
+        let end = f64::from(teeth) * 4.0;
+        across.extend([Point::new(-6.0, end), Point::new(-6.0, 0.0)]);
+        down.extend([Point::new(end, -6.0), Point::new(0.0, -6.0)]);
+        (Path::polygon(&across), Path::polygon(&down))
+    }
+
+    fn candidates_visited_by_union(teeth: u32) -> u64 {
+        let (across, down) = combs(teeth);
+        CANDIDATES_VISITED.with(|visited| visited.set(0));
+        let united = Path::op(&across, &down, PathOp::Union).expect("boolean union succeeds");
+        assert!(
+            united.contains(Point::new(1.75, 1.75)),
+            "a crossing of two teeth is inside"
+        );
+        assert!(
+            !united.contains(Point::new(3.25, 3.25)),
+            "a gap between teeth is outside"
+        );
+        CANDIDATES_VISITED.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn the_union_of_two_combs_visits_far_fewer_candidates_than_a_quadratic_scan() {
+        // Four times the teeth makes sixteen times the crossings, and the vertices and edges with
+        // them. The vertex and edge scans prune by x alone, so each edge visits the column of
+        // crossings beside it: 51 times as many candidates at 48 teeth as at 12. A scan of every
+        // vertex or edge against every other would visit 256 times as many.
+        let sparse = candidates_visited_by_union(12);
+        let dense = candidates_visited_by_union(48);
+        let growth = dense as f64 / sparse as f64;
+        assert!(
+            growth < 128.0,
+            "12 teeth visit {sparse} candidates, 48 teeth {dense}: {growth:.1}x"
+        );
+    }
 }

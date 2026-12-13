@@ -269,8 +269,8 @@ fn path_geometry_contract() {
                 path_geometry::a_shape_reads_alike_before_and_after_its_curves_are_built,
             ),
             (
-                "boolean_union_of_dense_comb_grows_subquadratically",
-                path_geometry::boolean_union_of_dense_comb_grows_subquadratically,
+                "boolean_union_of_dense_comb_keeps_its_crossings_and_gaps",
+                path_geometry::boolean_union_of_dense_comb_keeps_its_crossings_and_gaps,
             ),
         ],
     );
