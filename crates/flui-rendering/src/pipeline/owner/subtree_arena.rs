@@ -49,6 +49,26 @@ pub(super) struct LayoutBuffers {
     child_ids: BufferPool<RenderId>,
     box_children: BufferPool<crate::protocol::ErasedChildState>,
     sliver_children: BufferPool<crate::protocol::ErasedSliverChildState>,
+    /// The list a walk records its laid-out repaint boundaries into (see
+    /// [`SubtreeArena::laid_out`]), lent to each walk and given back empty
+    /// once the owner has marked them for paint.
+    laid_out: RefCell<Vec<RenderId>>,
+}
+
+impl LayoutBuffers {
+    /// Gives back the list [`SubtreeArena::take_laid_out`] handed out, for
+    /// the next walk to record into.
+    pub(super) fn keep_laid_out(&self, mut laid_out: Vec<RenderId>) {
+        laid_out.clear();
+        *self.laid_out.borrow_mut() = laid_out;
+    }
+
+    /// Where the kept laid-out list lives, its capacity and its length.
+    #[cfg(test)]
+    pub(super) fn laid_out_list(&self) -> (*const RenderId, usize, usize) {
+        let laid_out = self.laid_out.borrow();
+        (laid_out.as_ptr(), laid_out.capacity(), laid_out.len())
+    }
 }
 
 // ============================================================================
@@ -385,7 +405,7 @@ impl<'tree> SubtreeArena<'tree> {
             current: Cell::new(None),
             pending_child_requests: RefCell::new(Vec::new()),
             pending_retain_bands: RefCell::new(Vec::new()),
-            laid_out: RefCell::new(Vec::new()),
+            laid_out: RefCell::new(buffers.laid_out.take()),
             laid_out_count: Cell::new(0),
             acquired_count: Cell::new(0),
             layout_poison,
@@ -423,6 +443,8 @@ impl<'tree> SubtreeArena<'tree> {
     }
 
     /// Drains the ids this walk actually laid out — see [`Self::laid_out`].
+    /// The list came from [`LayoutBuffers`]; the owner gives it back with
+    /// [`LayoutBuffers::keep_laid_out`].
     pub(super) fn take_laid_out(&self) -> Vec<flui_foundation::RenderId> {
         std::mem::take(&mut *self.laid_out.borrow_mut())
     }
