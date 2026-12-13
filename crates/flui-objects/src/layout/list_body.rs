@@ -16,6 +16,7 @@ use flui_rendering::{
     parent_data::BoxParentData,
     traits::{RenderBox, TextBaseline},
 };
+use smallvec::SmallVec;
 
 /// Maps a [`TextBaseline`] kind into compact per-kind storage.
 #[inline]
@@ -36,7 +37,8 @@ const fn baseline_kind_index(baseline: TextBaseline) -> usize {
 pub struct RenderListBody {
     axis_direction: AxisDirection,
     child_count: usize,
-    /// Baselines recorded during layout using the first-child-in-list rule.
+    /// Baselines recorded during layout: minimum across all children on horizontal
+    /// axes, or the first visual child from the top on vertical axes.
     reported_baselines: [Option<f64>; 2],
 }
 
@@ -215,39 +217,112 @@ impl RenderBox for RenderListBody {
         self.reported_baselines = [None; 2];
 
         let child_constraints = self.child_constraints(constraints);
-        let mut child_sizes = Vec::with_capacity(self.child_count);
         let mut main_extent = 0.0;
 
-        for i in 0..self.child_count {
-            let size = ctx.layout_child(i, child_constraints)?;
-            main_extent += self.child_main_extent(size);
-            child_sizes.push(size);
-        }
+        match self.axis_direction {
+            LeftToRight | TopToBottom => {
+                for i in 0..self.child_count {
+                    let child_size = ctx.layout_child(i, child_constraints)?;
+                    let offset = match self.axis_direction {
+                        LeftToRight => Offset::new(main_extent, 0.0),
+                        TopToBottom => Offset::new(0.0, main_extent),
+                        RightToLeft | BottomToTop => unreachable!(),
+                    };
+                    ctx.position_child(i, offset);
+                    main_extent += self.child_main_extent(child_size);
 
-        let size = self.constrain_size(constraints, main_extent);
-        let mut forward_position = 0.0;
-        for (i, child_size) in child_sizes.iter().copied().enumerate() {
-            let child_extent = self.child_main_extent(child_size);
-            let offset = match self.axis_direction {
-                LeftToRight => Offset::new(forward_position, 0.0),
-                TopToBottom => Offset::new(0.0, forward_position),
-                RightToLeft => Offset::new(main_extent - forward_position - child_extent, 0.0),
-                BottomToTop => Offset::new(0.0, main_extent - forward_position - child_extent),
-            };
-            ctx.position_child(i, offset);
-            forward_position += child_extent;
-
-            for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
-                let slot = baseline_kind_index(kind);
-                if self.reported_baselines[slot].is_none() {
-                    self.reported_baselines[slot] = ctx
-                        .child_distance_to_actual_baseline(i, kind)?
-                        .map(|baseline| baseline + offset.dy);
+                    for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
+                        let slot = baseline_kind_index(kind);
+                        match self.axis_direction {
+                            LeftToRight => {
+                                if let Some(baseline) =
+                                    ctx.child_distance_to_actual_baseline(i, kind)?
+                                {
+                                    let distance = baseline + offset.dy;
+                                    self.reported_baselines[slot] = Some(
+                                        self.reported_baselines[slot]
+                                            .map_or(distance, |best| best.min(distance)),
+                                    );
+                                }
+                            }
+                            TopToBottom => {
+                                if self.reported_baselines[slot].is_none() {
+                                    self.reported_baselines[slot] = ctx
+                                        .child_distance_to_actual_baseline(i, kind)?
+                                        .map(|baseline| baseline + offset.dy);
+                                }
+                            }
+                            RightToLeft | BottomToTop => unreachable!(),
+                        }
+                    }
                 }
+                Ok(self.constrain_size(constraints, main_extent))
+            }
+            RightToLeft | BottomToTop => {
+                let mut child_sizes: SmallVec<[Size; 16]> =
+                    SmallVec::with_capacity(self.child_count);
+                for i in 0..self.child_count {
+                    let size = ctx.layout_child(i, child_constraints)?;
+                    main_extent += self.child_main_extent(size);
+                    child_sizes.push(size);
+                }
+
+                let size = self.constrain_size(constraints, main_extent);
+                let mut forward_position = 0.0;
+                let mut offsets_y: SmallVec<[f64; 16]> = SmallVec::with_capacity(self.child_count);
+                for (i, child_size) in child_sizes.iter().copied().enumerate() {
+                    let child_extent = self.child_main_extent(child_size);
+                    let offset = match self.axis_direction {
+                        RightToLeft => {
+                            Offset::new(main_extent - forward_position - child_extent, 0.0)
+                        }
+                        BottomToTop => {
+                            Offset::new(0.0, main_extent - forward_position - child_extent)
+                        }
+                        LeftToRight | TopToBottom => unreachable!(),
+                    };
+                    ctx.position_child(i, offset);
+                    offsets_y.push(offset.dy);
+                    forward_position += child_extent;
+                }
+
+                match self.axis_direction {
+                    RightToLeft => {
+                        for i in 0..self.child_count {
+                            for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
+                                let slot = baseline_kind_index(kind);
+                                if let Some(baseline) =
+                                    ctx.child_distance_to_actual_baseline(i, kind)?
+                                {
+                                    let distance = baseline + offsets_y[i];
+                                    self.reported_baselines[slot] = Some(
+                                        self.reported_baselines[slot]
+                                            .map_or(distance, |best| best.min(distance)),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    BottomToTop => {
+                        // Visual top-to-bottom order for `BottomToTop` runs in reverse
+                        // child order (`(0..child_count).rev()`), matching `compute_dry_baseline`.
+                        for i in (0..self.child_count).rev() {
+                            for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
+                                let slot = baseline_kind_index(kind);
+                                if self.reported_baselines[slot].is_none() {
+                                    self.reported_baselines[slot] = ctx
+                                        .child_distance_to_actual_baseline(i, kind)?
+                                        .map(|baseline| baseline + offsets_y[i]);
+                                }
+                            }
+                        }
+                    }
+                    LeftToRight | TopToBottom => unreachable!(),
+                }
+
+                Ok(size)
             }
         }
-
-        Ok(size)
     }
 
     fn compute_dry_layout(

@@ -531,18 +531,33 @@ fn resolve_style(widget: &DataTable, theme: &ThemeData) -> ResolvedDataTableStyl
         .divider_thickness
         .or_else(|| table_theme.and_then(|t| t.divider_thickness))
         .unwrap_or(DEFAULT_DIVIDER_THICKNESS);
-    let heading_row_height = widget
+    let raw_heading_height = widget
         .heading_row_height
         .or_else(|| table_theme.and_then(|t| t.heading_row_height))
         .unwrap_or(DEFAULT_HEADING_ROW_HEIGHT);
-    let data_row_min_height = widget
+    let heading_row_height = if raw_heading_height.is_finite() && raw_heading_height >= 0.0 {
+        raw_heading_height
+    } else {
+        DEFAULT_HEADING_ROW_HEIGHT
+    };
+    let raw_min_height = widget
         .data_row_min_height
         .or_else(|| table_theme.and_then(|t| t.data_row_min_height))
         .unwrap_or(DEFAULT_DATA_ROW_HEIGHT);
-    let data_row_max_height = widget
+    let data_row_min_height = if raw_min_height.is_finite() && raw_min_height >= 0.0 {
+        raw_min_height
+    } else {
+        DEFAULT_DATA_ROW_HEIGHT
+    };
+    let raw_max_height = widget
         .data_row_max_height
         .or_else(|| table_theme.and_then(|t| t.data_row_max_height))
         .unwrap_or(DEFAULT_DATA_ROW_HEIGHT);
+    let data_row_max_height = if !raw_max_height.is_nan() && raw_max_height >= 0.0 {
+        raw_max_height.max(data_row_min_height)
+    } else {
+        DEFAULT_DATA_ROW_HEIGHT.max(data_row_min_height)
+    };
     let heading_text_style = widget
         .heading_text_style
         .clone()

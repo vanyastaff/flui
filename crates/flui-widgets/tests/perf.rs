@@ -2328,3 +2328,43 @@ fn perf_a_change_in_a_window_without_boundaries_damages_only_its_row() {
     assert_eq!(counter(&report, "damage_full"), 0, "{report:#?}");
     assert_eq!(counter(&report, "damage_rects"), 1, "{report:#?}");
 }
+
+#[test]
+fn overlay_rebuild_avoids_cloning_covered_offstage_entries() {
+    use flui_testing::heap::HeapCounts;
+    use flui_widgets::__test_access::OverlayEntryProbe;
+    use flui_widgets::{InsertPosition, Overlay, OverlayEntry, OverlayHandle};
+
+    let measure_overlay_rebuild = |covered_count: usize| -> HeapCounts {
+        let handle = OverlayHandle::new();
+        for _ in 0..covered_count {
+            let entry = OverlayEntry::new(|_ctx| SizedBox::new(10.0, 10.0).boxed());
+            handle.insert(&entry, &InsertPosition::Top);
+        }
+        let top = OverlayEntry::new(|_ctx| SizedBox::new(20.0, 20.0).boxed()).with_opaque(true);
+        handle.insert(&top, &InsertPosition::Top);
+
+        let mut t = Tester::mount_unobserved(Overlay::new(handle.clone()), TestWindow::default());
+        for _ in 0..2 {
+            let extra = OverlayEntry::new(|_ctx| SizedBox::new(8.0, 8.0).boxed());
+            handle.insert(&extra, &InsertPosition::Top);
+            t.pump();
+            extra.remove();
+            t.pump();
+        }
+        let extra = OverlayEntry::new(|_ctx| SizedBox::new(8.0, 8.0).boxed());
+        let (counts, ()) = HeapCounts::during(|| {
+            handle.insert(&extra, &InsertPosition::Top);
+            t.pump();
+        });
+        t.finish();
+        counts
+    };
+
+    let one_covered = measure_overlay_rebuild(1);
+    let many_covered = measure_overlay_rebuild(64);
+    assert_eq!(
+        many_covered.allocated_bytes, one_covered.allocated_bytes,
+        "OverlayState::build must not clone 64 covered non-maintained OverlayEntry handles on rebuild: many={many_covered:?} vs one={one_covered:?}"
+    );
+}

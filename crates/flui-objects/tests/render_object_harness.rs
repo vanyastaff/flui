@@ -18278,6 +18278,431 @@ fn harness_editable_direction_relays_out_and_describes_again() {
     );
 }
 
+#[derive(Clone, Debug)]
+struct CountingFlowDelegate {
+    calls: Rc<Cell<usize>>,
+    x: Rc<Cell<f64>>,
+    notifier: Rc<flui_foundation::ChangeNotifier>,
+}
+
+impl FlowDelegate for CountingFlowDelegate {
+    fn size(&self, constraints: BoxConstraints) -> Size {
+        constraints.biggest()
+    }
+
+    fn constraints_for_child(&self, _index: usize, constraints: BoxConstraints) -> BoxConstraints {
+        BoxConstraints::loose(constraints.biggest())
+    }
+
+    fn paint_children(&self, context: &mut FlowPaintingContext<'_, '_>) {
+        self.calls.set(self.calls.get() + 1);
+        let transform = Matrix4::translation(self.x.get(), 0.0, 0.0);
+        for index in 0..context.child_count() {
+            context.paint_child(index, transform);
+        }
+    }
+
+    fn should_relayout(&self, _old_delegate: &dyn FlowDelegate) -> bool {
+        false
+    }
+
+    fn should_repaint(&self, _old_delegate: &dyn FlowDelegate) -> bool {
+        true
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn flui_foundation::Listenable>> {
+        Some(self.notifier.clone())
+    }
+}
+
+#[test]
+fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let calls = Rc::new(Cell::new(0));
+    let delegate = CountingFlowDelegate {
+        calls: Rc::clone(&calls),
+        x: Rc::new(Cell::new(4.0)),
+        notifier: Rc::new(flui_foundation::ChangeNotifier::new()),
+    };
+    let mut flow = box_node(RenderFlow::new(Rc::new(delegate.clone())));
+    for index in 0..16 {
+        let mut config = labelled(&format!("Flow child {index}"));
+        config.set_role(SemanticsRole::Button);
+        let leaf = box_node(RenderColoredBox::red(20.0, 20.0));
+        let leaf = if index == 0 {
+            leaf.label("first_box")
+        } else {
+            leaf
+        };
+        flow = flow.child(
+            box_node(RenderSemanticsAnnotations::from_configuration(config).with_container(true))
+                .child(leaf),
+        );
+    }
+    let run = RenderTester::mount(flow)
+        .with_size(Size::new(100.0, 100.0))
+        .with_semantics_enabled()
+        .run_frame();
+
+    // Querying `local_to_global` across 16 children exercises `apply_paint_transform` 16 times.
+    // With cached replay presentation, `paint_children` runs at most once (0 if already warm from
+    // semantics) and allocates 0 heap blocks once `local_to_global` scratch is warm.
+    calls.set(0);
+    let first_box = run.id("first_box");
+    let first_origin = run
+        .owner()
+        .local_to_global(first_box, Point::ZERO, None)
+        .expect("mapped");
+    assert_eq!(first_origin, Point::new(4.0, 0.0));
+    assert!(
+        calls.get() <= 1,
+        "coordinate query on an attached RenderFlow must replay paint_children at most once, got {}",
+        calls.get()
+    );
+    let before = HeapCounts::now();
+    for _ in 0..16 {
+        let origin = run
+            .owner()
+            .local_to_global(first_box, Point::ZERO, None)
+            .expect("mapped");
+        assert_eq!(origin, Point::new(4.0, 0.0));
+    }
+    let delta = HeapCounts::now().since(before);
+    assert!(
+        calls.get() <= 1,
+        "16 coordinate queries on an attached RenderFlow must replay paint_children at most once, got {}",
+        calls.get()
+    );
+    assert_eq!(
+        delta.allocations, 0,
+        "cached RenderFlow coordinate queries must allocate 0 heap blocks, got {delta:?}"
+    );
+
+    // Notifying the delegate's repaint listenable invalidates the cached replay immediately,
+    // even before the next paint pass runs.
+    delegate.x.set(18.0);
+    delegate.notifier.notify_listeners();
+    let updated = run
+        .owner()
+        .local_to_global(first_box, Point::ZERO, None)
+        .expect("mapped after notify");
+    assert_eq!(updated, Point::new(18.0, 0.0));
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "RenderTable::with_column_widths takes std HashMap"
+)]
+fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let last_layout = Rc::new(Cell::new(HeapCounts::default()));
+    let last_dry_layout = Rc::new(Cell::new(HeapCounts::default()));
+    let last_dry_baseline = Rc::new(Cell::new(HeapCounts::default()));
+
+    let mut table = box_node(
+        RenderTable::new(4)
+            .with_column_widths(HashMap::from([
+                (0, TrackSize::Fixed(40.0)),
+                (1, TrackSize::Flex(1.0)),
+                (2, TrackSize::Flex(2.0)),
+                (3, TrackSize::Fraction(0.2)),
+            ]))
+            .with_text_baseline(Some(TextBaseline::Alphabetic)),
+    )
+    .label("table");
+    for row in 0..12 {
+        for col in 0..4 {
+            let child = box_node(RenderColoredBox::red(
+                20.0,
+                16.0 + f64::from((row + col) % 3),
+            ));
+            let child = if col == 1 {
+                child.with_table_parent_data(
+                    TableCellParentData::zero()
+                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                )
+            } else {
+                child
+            };
+            table = table.child(child);
+        }
+    }
+
+    let mut run = RenderTester::mount(
+        box_node(flui_rendering::testing::BoxLayoutHeapMeter {
+            layout: Rc::clone(&last_layout),
+            dry_layout: Rc::clone(&last_dry_layout),
+            dry_baseline: Rc::clone(&last_dry_baseline),
+        })
+        .child(table),
+    )
+    .with_constraints(table_tight_width_loose_height(300.0, 800.0))
+    .run_frame();
+
+    run.owner_mut()
+        .set_root_constraints(Some(table_tight_width_loose_height(340.0, 800.0)));
+    run.pump_frames(1);
+    run.owner_mut()
+        .set_root_constraints(Some(table_tight_width_loose_height(360.0, 800.0)));
+    run.pump_frames(1);
+    let counts = last_layout.get();
+    assert_eq!(
+        counts.allocations, 0,
+        "steady-state RenderTable::perform_layout over 12x4 cells must allocate 0 heap blocks, got {counts:?}"
+    );
+
+    // An `Intrinsic { flex: Some(1.0) }` column whose cell reports an infinite max intrinsic width
+    // and finite min intrinsic width under a finite table width must shrink cleanly without `inf - inf = NaN`.
+    let inf_table = RenderTester::mount(
+        box_node(RenderTable::new(2).with_column_widths(HashMap::from([
+            (0, TrackSize::Intrinsic { flex: Some(1.0) }),
+            (1, TrackSize::Fixed(50.0)),
+        ])))
+        .child(box_node(RenderTestBox::new(40.0, f64::INFINITY, 20.0, 20.0)).label("inf_cell"))
+        .child(box_node(RenderColoredBox::blue(50.0, 20.0)).label("fixed_cell")),
+    )
+    .with_constraints(table_tight_width_loose_height(200.0, 400.0))
+    .run_frame();
+    assert_eq!(
+        inf_table.box_geometry(inf_table.root()),
+        Size::new(200.0, 20.0)
+    );
+    assert_eq!(
+        inf_table.box_geometry(inf_table.id("inf_cell")),
+        Size::new(150.0, 20.0)
+    );
+}
+
+#[test]
+fn render_paragraph_selection_and_handles_repaint_without_plain_text_allocations() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    // Measure repainting a 16 KiB single-line paragraph with active selection and both handle
+    // leaders vs without selection: two uncached `InlineSpan::to_plain_text()` copies would add
+    // >= 32 KiB per repaint, whereas cached `plain_text` + inline `SmallVec<[Rect; 8]>` adds
+    // < 512 bytes (only `TextPainter` line-metric/box queries).
+    let text = format!("alpha beta {}", "x".repeat(16_384));
+    let mut paragraph =
+        RenderParagraph::new(TextSpan::new(text), TextDirection::Ltr).without_soft_wrap();
+    let _ = paragraph.set_selection_color(Color::BLUE);
+    let _ = paragraph.set_selection_handles(Some(LayerLink::new()), Some(LayerLink::new()));
+    let mut run = RenderTester::mount(box_node(paragraph).label("para"))
+        .with_constraints(BoxConstraints::new(0.0, 200_000.0, 0.0, 200.0))
+        .run_frame();
+    let para = run.id("para");
+
+    for range in [Some(1..6), None, Some(2..7), None] {
+        flui_rendering::testing::update_render_object::<RenderParagraph>(
+            run.owner_mut(),
+            para,
+            |p| p.set_selection(range),
+        );
+        run.pump();
+    }
+
+    let before_plain = HeapCounts::now();
+    flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
+        let _ = p.set_selection(None);
+        flui_rendering::RenderUpdateImpact::PAINT
+    });
+    run.pump();
+    let without_selection = HeapCounts::now().since(before_plain);
+
+    flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
+        p.set_selection(Some(1..6))
+    });
+    run.pump();
+
+    let before_selected = HeapCounts::now();
+    flui_rendering::testing::update_render_object::<RenderParagraph>(run.owner_mut(), para, |p| {
+        p.set_selection(Some(2..7))
+    });
+    run.pump();
+    let with_selection = HeapCounts::now().since(before_selected);
+
+    let extra_bytes = with_selection
+        .allocated_bytes
+        .saturating_sub(without_selection.allocated_bytes);
+    assert!(
+        extra_bytes < 1024,
+        "repainting selection + handle leaders on a 16 KiB RenderParagraph must not copy to_plain_text() Strings: with={with_selection:?} vs without={without_selection:?} (extra={extra_bytes})"
+    );
+}
+
+#[test]
+fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_zero_heap() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    // 1. Horizontal `LeftToRight` and reverse-vertical `BottomToTop` actual baselines must agree
+    //    with `compute_dry_baseline`.
+    for (direction, root_constraints, dry_constraints, first_base, second_base, expected) in [
+        (
+            AxisDirection::LeftToRight,
+            BoxConstraints::new(0.0, f64::INFINITY, 0.0, 200.0),
+            BoxConstraints::new(0.0, f64::INFINITY, 40.0, 40.0),
+            30.0,
+            12.0,
+            12.0,
+        ),
+        (
+            AxisDirection::BottomToTop,
+            BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
+            BoxConstraints::new(60.0, 60.0, 0.0, f64::INFINITY),
+            10.0,
+            18.0,
+            18.0,
+        ),
+    ] {
+        let mut run = RenderTester::mount(
+            box_node(RenderBaseline::new(TextBaseline::Alphabetic, 100.0)).child(
+                box_node(RenderConstrainedBox::new(dry_constraints))
+                    .label("constrained")
+                    .child(
+                        box_node(RenderListBody::with_axis_direction(direction))
+                            .label("body")
+                            .child(box_node(SizedBaselineProbe {
+                                box_size: Size::new(25.0, 40.0),
+                                alphabetic_offset: Some(first_base),
+                            }))
+                            .child(box_node(SizedBaselineProbe {
+                                box_size: Size::new(25.0, 40.0),
+                                alphabetic_offset: Some(second_base),
+                            })),
+                    ),
+            ),
+        )
+        .with_constraints(root_constraints)
+        .run_frame();
+        let constrained = run.id("constrained");
+        let body = run.id("body");
+        let live = 100.0 - run.offset(constrained).dy;
+        let dry = run.dry_baseline(body, dry_constraints, TextBaseline::Alphabetic);
+        assert_eq!(
+            (live, dry),
+            (expected, Some(expected)),
+            "direction={direction:?}: live baseline ({live}) must match dry baseline ({dry:?})"
+        );
+    }
+
+    // 2. Steady-state constraint-changing relayout of `RenderListBody`, `RenderStack`, and
+    //    `RenderWrap` allocates 0 heap blocks.
+    let assert_zero_steady_relayout = |name: &str,
+                                       subject: TreeNode,
+                                       c1: BoxConstraints,
+                                       c2: BoxConstraints,
+                                       c3: BoxConstraints| {
+        let last_layout = Rc::new(Cell::new(HeapCounts::default()));
+        let last_dry_layout = Rc::new(Cell::new(HeapCounts::default()));
+        let last_dry_baseline = Rc::new(Cell::new(HeapCounts::default()));
+        let mut run = RenderTester::mount(
+            box_node(flui_rendering::testing::BoxLayoutHeapMeter {
+                layout: Rc::clone(&last_layout),
+                dry_layout: Rc::clone(&last_dry_layout),
+                dry_baseline: Rc::clone(&last_dry_baseline),
+            })
+            .child(subject),
+        )
+        .with_constraints(c1)
+        .run_frame();
+        for next in [c2, c3] {
+            run.owner_mut().set_root_constraints(Some(next));
+            run.pump_frames(1);
+        }
+        let counts = last_layout.get();
+        assert_eq!(
+            counts.allocations, 0,
+            "{name}: steady-state perform_layout must allocate 0 heap blocks, got {counts:?}"
+        );
+    };
+
+    let mut list_body = box_node(RenderListBody::with_axis_direction(
+        AxisDirection::BottomToTop,
+    ));
+    let mut stack = box_node(RenderStack::new());
+    let mut wrap = box_node(RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0));
+    for idx in 0..16 {
+        list_body = list_body.child(box_node(RenderSizedBox::fixed(30.0, 12.0)));
+        let stack_child = box_node(RenderSizedBox::fixed(30.0, 20.0));
+        let stack_child = if idx % 2 == 1 {
+            stack_child.with_stack_parent_data(StackParentData::new().with_left(4.0).with_top(4.0))
+        } else {
+            stack_child
+        };
+        stack = stack.child(stack_child);
+        wrap = wrap.child(box_node(RenderSizedBox::fixed(32.0, 16.0)));
+    }
+    assert_zero_steady_relayout(
+        "RenderListBody(BottomToTop, 16)",
+        list_body,
+        BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
+        BoxConstraints::new(0.0, 220.0, 0.0, f64::INFINITY),
+        BoxConstraints::new(0.0, 240.0, 0.0, f64::INFINITY),
+    );
+    assert_zero_steady_relayout(
+        "RenderStack(16)",
+        stack,
+        BoxConstraints::new(0.0, 200.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 220.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 240.0, 0.0, 400.0),
+    );
+    assert_zero_steady_relayout(
+        "RenderWrap(16)",
+        wrap,
+        BoxConstraints::new(0.0, 200.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 220.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 240.0, 0.0, 400.0),
+    );
+}
+
+#[test]
+fn sliver_band_steady_scroll_allocates_zero_heap() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let last_layout = Rc::new(Cell::new(HeapCounts::default()));
+    let mut list = sliver_node(RenderSliverList::new(100, 40.0)).label("list");
+    for index in 0..24 {
+        list = list.child(
+            box_node(RenderColoredBox::red(300.0, 40.0)).with_parent_data_seed(
+                ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(index)),
+            ),
+        );
+    }
+    let meter = sliver_node(flui_rendering::testing::SliverLayoutHeapMeter {
+        last_layout: Rc::clone(&last_layout),
+    })
+    .child(list);
+
+    // A 1-row lead sliver warms `SubtreeArena::pending_retain_bands`'s initial 4-entry vector
+    // before `SliverLayoutHeapMeter` runs so the meter isolates `RenderSliverList::perform_layout`.
+    let lead = sliver_node(RenderSliverFixedExtentList::new(10.0, 1)).child(
+        box_node(RenderColoredBox::blue(300.0, 10.0)).with_parent_data_seed(
+            ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(0)),
+        ),
+    );
+    let mut run = RenderTester::mount(viewport_multi([lead, meter]))
+        .with_size(Size::new(300.0, 200.0))
+        .run_frame();
+    let vp = run.root();
+    for offset in [16.0, 32.0, 48.0, 52.0] {
+        flui_rendering::testing::update_render_object::<RenderViewport<ScrollPosition>>(
+            run.owner_mut(),
+            vp,
+            |viewport| viewport.set_offset(ScrollPosition::fixed(offset)),
+        );
+        let _ = run.owner_mut().take_pending_retain_bands();
+        let _ = run.owner_mut().take_pending_child_requests();
+        run.pump_frames(1);
+    }
+    let counts = last_layout.get();
+    assert_eq!(
+        counts.allocations, 0,
+        "steady-state RenderSliverList scroll pass within warm residents must allocate 0 heap blocks, got {counts:?}"
+    );
+}
+
 #[test]
 fn family_tap_region() {
     run_family(

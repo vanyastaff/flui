@@ -50,7 +50,7 @@ mod indentation;
 mod reveal;
 mod roster;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
@@ -72,6 +72,7 @@ use flui_rendering::{
 use self::reveal::{RevealMap, RevealedRows, RowPlace};
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions};
+use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::Placed;
 use super::virtualized_band::{
@@ -167,7 +168,7 @@ pub struct RenderTreeSliver {
     /// The offset index: one entry per row of `laid`.
     virtualizer: Virtualizer,
     /// Logical → dense-slot map rebuilt on every pass; a field to reuse the allocation.
-    logical_to_slot: BTreeMap<usize, usize>,
+    logical_to_slot: LogicalSlotMap,
     /// What the changes of the rows owe the viewport, and the answers of pinned rows outside
     /// the band.
     settlement: AnswerSettlement,
@@ -196,7 +197,7 @@ impl RenderTreeSliver {
             collection_label: None,
             dimensions: None,
             virtualizer: Virtualizer::new(len, FIRST_ESTIMATE),
-            logical_to_slot: BTreeMap::new(),
+            logical_to_slot: LogicalSlotMap::new(),
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,

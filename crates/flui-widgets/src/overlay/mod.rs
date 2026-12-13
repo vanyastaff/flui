@@ -526,7 +526,7 @@ fn insertion_index(entries: &[OverlayEntry], position: &InsertPosition) -> usize
 pub(crate) struct OnstagePlan {
     /// Indices into the entry list, bottom → top. A covered entry without
     /// `maintain_state` is absent.
-    pub(crate) build: Vec<usize>,
+    pub(crate) build: smallvec::SmallVec<[usize; 8]>,
     /// How many leading entries of `build` are covered by an opaque entry.
     pub(crate) skip_count: usize,
     /// How many leading entries of `build` sit below the topmost onstage modal
@@ -541,7 +541,7 @@ pub(crate) struct OnstagePlan {
 /// the end, which is why the covered entries land at the front of the list and
 /// `skip_count` counts a *prefix*.
 pub(crate) fn onstage_plan(entries: &[OverlayEntry]) -> OnstagePlan {
-    let mut build = Vec::new();
+    let mut build: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
     let mut onstage = true;
     let mut onstage_count = 0usize;
 
@@ -754,24 +754,31 @@ impl ViewState<Overlay> for OverlayState {
             // A second concurrent mount of one handle: see `claim_rebuild`.
             return Theater::new(Vec::new(), 0).boxed();
         }
-        // A clone of the list, so nothing stays borrowed while the views are
-        // made and returned.
-        let entries: Vec<OverlayEntry> = self.shared.entries.borrow().clone();
-        let plan = onstage_plan(&entries);
+        // Select only the entries `onstage_plan` includes and release the borrow
+        // before constructing views, avoiding cloning covered non-maintained entries.
+        let (selected, skip_count, semantics_blocked) = {
+            let entries = self.shared.entries.borrow();
+            let plan = onstage_plan(&entries);
+            let selected: smallvec::SmallVec<[OverlayEntry; 8]> = plan
+                .build
+                .iter()
+                .map(|&index| entries[index].clone())
+                .collect();
+            (selected, plan.skip_count, plan.semantics_blocked)
+        };
         // The handle every entry's `OverlayScope` marker provides to
         // `Overlay::of`/`maybe_of` — the same `Rc` this `OverlayState` was
         // constructed from, so `OverlayHandle::is_same` matches it.
         let handle = OverlayHandle {
             shared: Rc::clone(&self.shared),
         };
-        let children: Vec<BoxedView> = plan
-            .build
-            .iter()
-            .map(|&index| OverlayEntryView::new(entries[index].clone(), handle.clone()).boxed())
+        let children: Vec<BoxedView> = selected
+            .into_iter()
+            .map(|entry| OverlayEntryView::new(entry, handle.clone()).boxed())
             .collect();
         AnchoredBox::new(
             self.shared.anchor.clone(),
-            Theater::new(children, plan.skip_count).semantics_blocked(plan.semantics_blocked),
+            Theater::new(children, skip_count).semantics_blocked(semantics_blocked),
         )
         .boxed()
     }

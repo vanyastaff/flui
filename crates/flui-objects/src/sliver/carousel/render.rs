@@ -2,9 +2,9 @@
 //! keyline it passes.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 use std::fmt;
 use std::rc::Rc;
 
@@ -22,6 +22,7 @@ use flui_rendering::{
 use super::geometry::{CarouselGeometry, mask_rect};
 use super::layout::CarouselLayout;
 use crate::shown::{PartsBuilder, SliverParts};
+use crate::sliver::logical_slot_map::LogicalSlotMap;
 use crate::sliver::pinned::{PinnedChildren, PinnedPlace};
 
 /// Where each laid-out item of a carousel was last masked, for the item's own content to
@@ -157,7 +158,7 @@ pub struct RenderSliverCarousel {
     frames: CarouselItemFrames,
     /// The geometry of the last pass, kept while viewport, configuration and count stay.
     geometry: Option<(f64, CarouselGeometry)>,
-    logical_to_slot: BTreeMap<usize, usize>,
+    logical_to_slot: LogicalSlotMap,
     /// The items the last layout shows, each masked, the largest last; and its pinned
     /// residents, announced.
     shown: SliverParts,
@@ -181,7 +182,7 @@ impl RenderSliverCarousel {
             item_count,
             frames,
             geometry: None,
-            logical_to_slot: BTreeMap::new(),
+            logical_to_slot: LogicalSlotMap::new(),
             shown: SliverParts::new(),
             axis: Axis::Horizontal,
             warned_unbounded: false,
@@ -377,9 +378,10 @@ impl RenderSliverCarousel {
         }
         let extent = geometry.item_extent();
         let child_constraints = constraints.as_box_constraints(extent, extent, None);
-        let mut placed = Vec::new();
+        let mut placed: SmallVec<[(usize, usize, f64, super::geometry::CarouselItemPlacement); 8]> =
+            SmallVec::new();
         for index in first..=last {
-            if let Some(&slot) = self.logical_to_slot.get(&index) {
+            if let Some(slot) = self.logical_to_slot.get(index) {
                 ctx.layout_box_child(slot, child_constraints)?;
                 let placement = geometry.place_with(&keylines, index, offset);
                 let layout_offset = offset + placement.center - extent / 2.0;
@@ -415,8 +417,8 @@ impl RenderSliverCarousel {
         // the sliver's coordinates. An item whose mask is empty is laid out and not shown: a
         // centred hero layout whose spacing leaves its large keyline no room gives the item on
         // it no extent (`hero` in `keylines.rs`).
-        let mut masked = Vec::with_capacity(placed.len());
-        let mut frames = Vec::with_capacity(placed.len());
+        let mut masked: SmallVec<[(f64, usize, Rect); 8]> = SmallVec::with_capacity(placed.len());
+        let mut frames: SmallVec<[(usize, ItemFrame); 8]> = SmallVec::with_capacity(placed.len());
         for (index, slot, layout_offset, placement) in placed {
             let paint_offset = child_paint_offset(&constraints, &sliver, layout_offset, extent);
             ctx.position_child(slot, paint_offset);
