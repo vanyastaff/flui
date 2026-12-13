@@ -154,6 +154,10 @@
     reason = "row functions are plain `fn`s, which clippy does not treat as `#[test]` bodies where `unwrap` is allowed"
 )]
 
+#[global_allocator]
+static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
+    flui_foundation::testing::heap::CountingAllocator;
+
 // Single-binary consolidation (`autotests = false` in `Cargo.toml`): the
 // snapshot dogfood suite compiles as a module of this target instead of
 // linking the full dependency stack a second time. Its insta snapshots are
@@ -16842,6 +16846,9 @@ fn family_layout_geometry() {
             ("flex_cross_axis_alignment_places_children_across", layout_geometry::harness_flex_cross_axis_alignment_places_children_across),
             ("flex_main_axis_size_decides_the_main_extent", layout_geometry::harness_flex_main_axis_size_decides_the_main_extent),
             ("flex_factors_split_the_remaining_space", layout_geometry::harness_flex_factors_split_the_remaining_space),
+            ("flex_cross_intrinsics_allocate_remaining_main_extent_by_flex", layout_geometry::harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_flex),
+            ("flex_non_positive_flex_factor_lays_out_as_inflexible", layout_geometry::harness_flex_non_positive_flex_factor_lays_out_as_inflexible),
+            ("flex_perform_layout_allocates_nothing_up_to_eight_children", layout_geometry::harness_flex_perform_layout_allocates_nothing_up_to_eight_children),
             ("stack_aligns_its_non_positioned_children", layout_geometry::harness_stack_aligns_its_non_positioned_children),
             ("stack_fit_decides_its_non_positioned_constraints", layout_geometry::harness_stack_fit_decides_its_non_positioned_constraints),
             ("stack_positioned_insets_place_and_size_children", layout_geometry::harness_stack_positioned_insets_place_and_size_children),
