@@ -57,12 +57,12 @@ pub struct RenderConstrainedBox {
 impl RenderConstrainedBox {
     /// Creates a render object with the given additional constraints.
     ///
-    /// The constraints are rounded for caching via
-    /// [`BoxConstraints::round_for_cache`] to prevent layout drift caused by
-    /// floating-point noise in user-supplied bounds.
+    /// The constraints are normalized via [`BoxConstraints::normalize`] and
+    /// rounded via [`BoxConstraints::round_for_cache`] to prevent layout drift
+    /// and unnormalized bounds.
     pub fn new(additional_constraints: BoxConstraints) -> Self {
         Self {
-            additional_constraints: additional_constraints.round_for_cache(),
+            additional_constraints: additional_constraints.normalize().round_for_cache(),
             has_child: false,
         }
     }
@@ -75,13 +75,14 @@ impl RenderConstrainedBox {
 
     /// Replaces the additional constraints applied to the child.
     ///
-    /// Re-rounds the constraints before storing them. The pipeline should
-    /// Returns layout impact when the rounded value actually changes.
+    /// Normalizes via [`BoxConstraints::normalize`] and rounds via
+    /// [`BoxConstraints::round_for_cache`] before storing. Returns layout
+    /// impact when the stored value changes.
     pub fn set_additional_constraints(
         &mut self,
         additional_constraints: BoxConstraints,
     ) -> flui_rendering::RenderUpdateImpact {
-        let rounded = additional_constraints.round_for_cache();
+        let rounded = additional_constraints.normalize().round_for_cache();
         if self.additional_constraints == rounded {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
@@ -282,3 +283,24 @@ impl RenderBox for RenderConstrainedBox {
 // ===========================================================================
 // Tests
 // ===========================================================================
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+
+    #[test]
+    fn new_and_setter_normalize_inverted_negative_and_nan_bounds() {
+        let mut bx = RenderConstrainedBox::new(BoxConstraints::new(120.0, 40.0, f64::NAN, -5.0));
+        assert_eq!(
+            bx.additional_constraints(),
+            BoxConstraints::new(120.0, 120.0, 0.0, 0.0)
+        );
+
+        let impact = bx.set_additional_constraints(BoxConstraints::new(-3.0, f64::NAN, 80.0, 20.0));
+        assert_eq!(impact, flui_rendering::RenderUpdateImpact::LAYOUT);
+        assert_eq!(
+            bx.additional_constraints(),
+            BoxConstraints::new(0.0, 0.0, 80.0, 80.0)
+        );
+    }
+}

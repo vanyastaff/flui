@@ -497,10 +497,12 @@ impl PipelineOwner {
             if walk.expands(id) {
                 for probe in expanded_probes(position, own_size) {
                     let mark = result.len();
+                    let slop = walk.mark();
                     if hit_node(result, walk, probe) {
                         return true;
                     }
-                    result.path_mut().truncate(mark);
+                    walk.discard(result.path_mut().split_off(mark));
+                    walk.roll_back(slop);
                 }
                 return false;
             }
@@ -734,6 +736,7 @@ impl PipelineOwner {
         // driver-owned (checked above), so the sliver context ignores it.
         let own_size = entry.state().absolute_paint_size();
 
+        let entries_before = result.len();
         let mut hit_child = |index: usize,
                              override_pos: Option<MainAxisPosition>,
                              // The sliver protocol's ctx-level transform stack is a
@@ -762,6 +765,9 @@ impl PipelineOwner {
             // regardless of how the caller derived the position, because
             // every call site both repositions and pushes.
             if child_node.as_sliver().is_some() {
+                if !Self::sliver_child_is_visible(child_node) {
+                    return false;
+                }
                 if let Some(child_position) = override_pos {
                     // NOT moved into a new frame: an override caller already
                     // hands back sliver-local coordinates. Holds today only
@@ -821,7 +827,8 @@ impl PipelineOwner {
         let hit = render_object.hit_test_raw(position, children.len(), own_size, &mut hit_child);
         if hit.add_self {
             let entry = flui_interaction::pointer::HitTestEntry::new(id)
-                .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()));
+                .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()))
+                .subtree_entries(result.len() - entries_before);
             let entry = match render_object.mouse_tracker_annotation(id) {
                 Some(annotation) => entry.mouse_annotation(annotation),
                 None => entry,
@@ -836,6 +843,9 @@ impl PipelineOwner {
                 None => entry,
             };
             result.add(entry);
+            if render_object.blocks_hit_slop() {
+                walk.record_barrier();
+            }
         }
         hit.blocks_below
     }

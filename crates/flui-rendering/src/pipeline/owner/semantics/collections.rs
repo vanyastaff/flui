@@ -38,8 +38,8 @@ struct SetScope {
 pub(super) fn reconcile_collections(root: &mut BuiltSemanticsNode<'_>) {
     fn visit(
         node: &mut BuiltSemanticsNode<'_>,
-        sets: &mut Vec<SetScope>,
-        tables: &mut Vec<TableShape>,
+        sets: &mut smallvec::SmallVec<[SetScope; 8]>,
+        tables: &mut smallvec::SmallVec<[TableShape; 4]>,
     ) {
         ensure_stack(|| {
             // A position is held to its own set's size only: one numbered for
@@ -106,7 +106,11 @@ pub(super) fn reconcile_collections(root: &mut BuiltSemanticsNode<'_>) {
             }
         });
     }
-    visit(root, &mut Vec::new(), &mut Vec::new());
+    visit(
+        root,
+        &mut smallvec::SmallVec::new(),
+        &mut smallvec::SmallVec::new(),
+    );
 }
 
 /// Whether a member's position belongs to the nearest set above it: a lazy
