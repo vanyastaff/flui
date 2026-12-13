@@ -61,9 +61,8 @@ impl ObservedGeometry {
 /// places a leader around the child, a compositing layer the scene records
 /// the child's placement in. A child taken out of the painted scene
 /// (offstage) is not reported while it is out, and when it is painted again
-/// it is reported, even at the place it left, unless a delivery put off by a
-/// panic (below) runs after it left and came back: the watch coalesces the two
-/// moves, the observer never sees the removal, and it reports nothing. A presentation that draws no
+/// it is reported, even at the place it left and even when a delivery put off
+/// by a panic (below) spans the round trip. A presentation that draws no
 /// frame while it is hidden or minimised keeps the scene it last drew, so
 /// the report that stands is the last one, and the frame it paints when it
 /// shows again reports only a size or a place that changed meanwhile. An
@@ -166,26 +165,27 @@ struct Observation {
     writer: WriterSource,
     /// The callback of the observer's latest build.
     on_change: RefCell<ValueCallback<ObservedGeometry>>,
-    /// The geometry the last report carried, in logical pixels: `None` before
-    /// the first and after a report found the leader out of the scene. The
-    /// watch compares each applied scene with the scene before it, not with
-    /// what the callback heard: a delivery a panic put off to the next frame
-    /// reads the watch then, after that frame may have moved the leader back.
-    reported: Cell<Option<ObservedGeometry>>,
+    /// The geometry and `LeaderWatch::absence_epoch` the last report carried,
+    /// in logical pixels: `None` before the first and after a report found the
+    /// leader out of the scene. Comparing the epoch alongside the geometry
+    /// ensures an offstage round trip spanned by a deferred delivery still
+    /// reports the return.
+    reported: Cell<Option<(ObservedGeometry, u64)>>,
 }
 
 impl Observation {
     /// Reports the watch's geometry, which changed in the frame whose
     /// post-frame lane runs this or in one before it. A leader that left the
-    /// scene, or whose logical geometry equals the last report's, is not
-    /// reported.
+    /// scene, or whose logical geometry and absence epoch equal the last
+    /// report's, is not reported.
     fn report(&self) {
         let Some(geometry) = self.watch.geometry() else {
             self.reported.set(None);
             return;
         };
         let observed = ObservedGeometry::of_leader(geometry);
-        if self.reported.replace(Some(observed)) == Some(observed) {
+        let key = (observed, self.watch.absence_epoch());
+        if self.reported.replace(Some(key)) == Some(key) {
             return;
         }
         commit(&self.on_change, |on_change, outbox| {

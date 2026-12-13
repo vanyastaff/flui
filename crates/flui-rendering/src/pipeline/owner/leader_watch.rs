@@ -53,6 +53,10 @@ pub struct LeaderWatch(Rc<WatchEntry>);
 struct WatchEntry {
     link: LayerLink,
     geometry: Cell<Option<LeaderGeometry>>,
+    /// Incremented each time the leader leaves the painted scene (`Some` to
+    /// `None`), so listeners whose delivery was deferred past an offstage round
+    /// trip still observe that the leader left and returned.
+    absence_epoch: Cell<u64>,
     /// Whether a delivery waits in the post-frame lane. Cleared before the
     /// listeners run, so a change during them queues another delivery.
     queued: Cell<bool>,
@@ -72,6 +76,15 @@ impl LeaderWatch {
     #[must_use]
     pub fn geometry(&self) -> Option<LeaderGeometry> {
         self.0.geometry.get()
+    }
+
+    /// How many times the leader has left the painted scene since this watch
+    /// started. Listeners that deduplicate against their last report compare
+    /// this alongside [`Self::geometry`] so an offstage round trip spanned by a
+    /// deferred delivery is not coalesced away.
+    #[must_use]
+    pub fn absence_epoch(&self) -> u64 {
+        self.0.absence_epoch.get()
     }
 }
 
@@ -112,6 +125,7 @@ impl LeaderWatches {
                     .as_ref()
                     .and_then(|(version, dpr)| leader_geometry(version, link, *dpr)),
             ),
+            absence_epoch: Cell::new(0),
             queued: Cell::new(false),
             lane,
             notifier: ChangeNotifier::new(),
@@ -139,8 +153,14 @@ impl LeaderWatches {
         };
         for entry in live {
             let geometry = leader_geometry(version, entry.link, device_pixel_ratio);
-            if entry.geometry.get() == geometry {
+            let previous = entry.geometry.get();
+            if previous == geometry {
                 continue;
+            }
+            if previous.is_some() && geometry.is_none() {
+                entry
+                    .absence_epoch
+                    .set(entry.absence_epoch.get().wrapping_add(1));
             }
             entry.geometry.set(geometry);
             if entry.queued.replace(true) {

@@ -484,3 +484,59 @@ fn logical_origin_survives_scale_factor_change() {
         Some(Point::new(10.0, 0.0)),
     );
 }
+
+/// Leaving the scene and returning at the same geometry before a deferred
+/// post-frame delivery runs advances `absence_epoch`, so listeners can tell an
+/// offstage round trip apart from a steady leader.
+#[test]
+fn absence_epoch_advances_across_deferred_offstage_round_trip() {
+    use flui_objects::RenderOffstage;
+
+    let link = LayerLink::new();
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let (root, registry) = tree::mount(
+        &mut owner,
+        box_node(RenderOffstage::new(false)).label("gate").child(
+            box_node(RenderLeaderLayer::new(link))
+                .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
+        ),
+    );
+    owner.set_root_id(Some(root));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
+    let cell = PipelineCell::new(owner);
+    let mut host = SceneHost::new();
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("no live owner frame");
+    let gate = registry.get("gate").expect("labelled");
+    let watch = cell.watch_leader(link, frame.post_frame_handle());
+    let (count, _listening) = counted(&watch);
+
+    host.run_cell_frame(&cell).expect("frame 1");
+    frame
+        .drive_frame(Instant::now(), || {}, || {})
+        .expect("complete 1");
+    assert_eq!(count.get(), 1);
+    let initial_geometry = watch.geometry();
+    let initial_epoch = watch.absence_epoch();
+    assert!(initial_geometry.is_some());
+
+    // Leave the scene without draining the post-frame lane (simulating a
+    // deferred delivery), then return at the exact same geometry.
+    cell.with_mut(|owner| {
+        update_render_object::<RenderOffstage>(owner, gate, |g| g.set_offstage(true));
+    });
+    host.run_cell_frame(&cell).expect("frame 2 (offstage)");
+    cell.with_mut(|owner| {
+        update_render_object::<RenderOffstage>(owner, gate, |g| g.set_offstage(false));
+    });
+    host.run_cell_frame(&cell).expect("frame 3 (returned)");
+
+    // Now drain the deferred delivery: geometry matches initial, yet
+    // absence_epoch has incremented by 1.
+    frame
+        .drive_frame(Instant::now(), || {}, || {})
+        .expect("complete deferred");
+    assert_eq!(count.get(), 2);
+    assert_eq!(watch.geometry(), initial_geometry);
+    assert_eq!(watch.absence_epoch(), initial_epoch + 1);
+}

@@ -991,13 +991,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `crates/flui-rendering/ARCHITECTURE.md`, "A follower's build hears its leader's geometry after paint", still states that the owner compares each watch with the applied version's `leader(link)` (the code reads `SceneVersion::leader_size` and `leader_origin`, the origin by a walk to the scene's root), that a watch costs one lookup per live watch and nothing while the value holds, and that a per-frame post-frame check would request frames itself (ADR-0367: registering asks for none). The crate is frozen; the next change to it corrects that record.
 - The entry closes when a composited-layer update of a boundary asks the heap for nothing per leader the boundary holds, the watch pass allocates nothing per applied scene, the flui-rendering record states what the pass reads and costs, and the scenario holds both windows with `Baselines::hold_scaling` at an empty heap.
 
-### A leader watch coalesces an offstage round trip that a deferred delivery spans
-
-> **Environments:** all · **Who it hurts:** `GeometryObserver` callbacks after a post-frame callback panicked: a child that leaves the scene and returns at its former place before the next frame is not reported on its return · **Parity:** none (layout has no row)
-
-- The watch (`crates/flui-rendering/src/pipeline/owner/leader_watch.rs`) queues one delivery and compares each applied scene with the one before it. When an earlier post-frame callback panics, the delivery that follows waits for the next frame; if the child left the scene and came back at its former place meanwhile, the watch reads the same geometry on both sides, the observer's `reported` never saw the `None` of the removal, and the return is suppressed although an offstage round trip otherwise reports.
-- The observer cannot see a removal the watch coalesced. The entry closes when the watch delivers each transition, or the delivery carries the sequence of scenes it spans, so the observer clears its last report on the removal.
-
 ### The notification transport has no production listener or sender
 
 > **Environments:** all · **Who it hurts:** Widgets that would report a change of their own layout to an ancestor as a notification (Flutter's `LayoutChangedNotification`); a size or placement reaches application code through `GeometryObserver` instead · **Parity:** none yet
