@@ -834,3 +834,89 @@ fn a_scale_factor_change_reports_a_logical_move_and_not_a_stationary_child() {
     );
     t.finish();
 }
+
+/// A child that goes offstage in a frame whose earlier post-frame callback
+/// panics, and returns onstage at its former place before the deferred
+/// delivery runs, still reports its return.
+#[test]
+fn an_offstage_round_trip_spanned_by_a_deferred_delivery_reports_the_return() {
+    #[derive(Clone, StatefulView)]
+    struct Gate {
+        offstage: SharedSignal<bool>,
+        child: BoxedView,
+    }
+
+    struct GateState {
+        offstage: Signal<bool>,
+    }
+
+    impl StatefulView for Gate {
+        type State = GateState;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            GateState {
+                offstage: self.offstage.bind(ctx),
+            }
+        }
+    }
+
+    impl ViewState<Gate> for GateState {
+        fn build(&self, view: &Gate, ctx: &dyn BuildContext) -> impl IntoView {
+            Offstage::new()
+                .offstage(self.offstage.get(ctx))
+                .child(view.child.clone())
+        }
+    }
+
+    let first_side = SharedSignal::new(20.0);
+    let offstage = SharedSignal::new(false);
+    let panics = Rc::new(Cell::new(false));
+    let second = Reports::default();
+    let failing = {
+        let panics = Rc::clone(&panics);
+        move |_ctx: &mut EventContext<'_>, _geometry: ObservedGeometry| {
+            assert!(!panics.get(), "observer failure");
+        }
+    };
+    let mut t = Tester::mount(at_ten(
+        Column::new((
+            GeometryObserver::new(
+                failing,
+                Square {
+                    side: first_side.clone(),
+                },
+            ),
+            Gate {
+                offstage: offstage.clone(),
+                child: GeometryObserver::new(recording(&second), SizedBox::new(20.0, 20.0)).boxed(),
+            },
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Start),
+    ));
+    assert_eq!(second.borrow().len(), 1, "initial report");
+
+    // Frame 1: first observer panics in the post-frame lane while second goes
+    // offstage, deferring second's removal delivery to the next frame.
+    panics.set(true);
+    first_side.set(30.0);
+    offstage.set(true);
+    let raised = catch(|| t.pump()).expect_err("first observer panics");
+    assert!(
+        format!("{raised:?}").contains("observer failure"),
+        "{raised:?}"
+    );
+    panics.set(false);
+    assert_eq!(second.borrow().len(), 1, "deferred by panic");
+
+    // Before frame 2 paints, restore first_side and bring second back onstage
+    // at its exact former place.
+    first_side.set(20.0);
+    offstage.set(false);
+    t.settle();
+    assert_eq!(
+        second.borrow().len(),
+        2,
+        "return from offstage is reported even when a deferred delivery spanned the round trip"
+    );
+    t.finish_unchecked("a frame of the test raised a panic on purpose");
+}
