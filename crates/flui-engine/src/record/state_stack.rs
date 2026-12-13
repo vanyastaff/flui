@@ -763,6 +763,7 @@ impl GpuStateStack {
     /// copy of this arithmetic would let the per-draw and at-composite routes
     /// disagree about where the same clip is, with nothing failing.
     fn rsuperellipse_slots(rse: flui_foundation::geometry::RSuperellipse) -> [f32; 12] {
+        let rse = rse.normalized();
         let rect = rse.outer_rect();
         let tl_r = rse.tl_radius();
         let tr_r = rse.tr_radius();

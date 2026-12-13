@@ -1740,3 +1740,68 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
         "after the panicking wake",
     );
 }
+
+/// Asking a wrap's dry layout or dry baseline before its layout replaces the
+/// kept indicator reserve must not serve the stale cached answer after layout.
+#[test]
+fn wrap_dry_queries_drop_stale_reserve_after_layout() {
+    let mut sizes = [CHIP; 8];
+    sizes[1] = Size::new(30.0, 10.0);
+    let chips = Chips::new(&sizes, Some(Size::new(50.0, 20.0)));
+    let mut run = mount(
+        up_to(100.0),
+        chips.tree(RenderWrap::new().with_max_runs(max_runs(1))),
+    );
+    let wrap_id = run.id("wrap");
+    let limit_id = run.id("limit");
+
+    // Shrink the indicator to 10: layout keeps the 50 reserve under up_to(100.0),
+    // so only 1 chip (30) + indicator (10) = 40x20 fits, with alphabetic baseline 16.0.
+    chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
+    run.pump();
+    assert_eq!(run.box_geometry(wrap_id), Size::new(40.0, 20.0));
+
+    // Change the parent's constraints to up_to(110.0), then query dry_layout and
+    // dry_baseline under up_to(100.0) BEFORE pumping: both the wrap and its
+    // parent cache the 40x20 / 16.0 answer computed from the old 50 reserve.
+    limit_to(&mut run, up_to(110.0));
+    assert_eq!(
+        run.dry_layout(wrap_id, up_to(100.0)),
+        Size::new(40.0, 20.0),
+        "premise: dry layout before layout reads the kept 50 reserve"
+    );
+    assert_eq!(
+        run.dry_baseline(wrap_id, up_to(100.0), TextBaseline::Alphabetic),
+        Some(16.0),
+        "premise: dry baseline before layout reads the kept 50 reserve"
+    );
+    assert_eq!(
+        run.dry_layout(limit_id, up_to(100.0)),
+        Size::new(40.0, 20.0),
+        "premise: ancestor dry layout caches the wrap's pre-layout answer"
+    );
+
+    // Pump layout under up_to(110.0): this replaces the wrap's kept reserve
+    // with one keyed to up_to(110.0) (extent 10.0) and must invalidate cached
+    // dry answers on the wrap and its ancestors.
+    run.pump();
+    assert_eq!(facts(&run).reserve, Some(10.0), "premise: reserve replaced");
+
+    // Under up_to(100.0), the old 50 reserve is gone, so 3 chips (90) +
+    // indicator (10) = 100x20 fit, and the short second chip sets baseline 6.0.
+    assert_eq!(
+        run.dry_layout(wrap_id, up_to(100.0)),
+        Size::new(100.0, 20.0),
+        "dry layout after layout must not serve the stale cached 50-reserve answer"
+    );
+    assert_eq!(
+        run.dry_baseline(wrap_id, up_to(100.0), TextBaseline::Alphabetic),
+        Some(6.0),
+        "dry baseline after layout must not serve the stale cached 50-reserve answer"
+    );
+    assert_eq!(
+        run.dry_layout(limit_id, up_to(100.0)),
+        Size::new(100.0, 20.0),
+        "ancestor dry layout after layout must not serve the stale cached answer"
+    );
+}
