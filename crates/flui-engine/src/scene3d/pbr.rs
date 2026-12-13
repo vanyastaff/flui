@@ -30,7 +30,7 @@ use super::{
         ColorTarget, DepthTarget, MeshBatch, PbrPass, Scene3dPass, ShadowBatch, ShadowPass,
         TimestampSlots, WboitAccumPass, WboitResolvePass,
     },
-    resources::{AttachmentKey, CachedAttachment, MaterialViews, Scene3dResources},
+    resources::{AttachmentKey, MaterialViews, Scene3dResources},
     uniforms::{MESH_INSTANCE_SIZE, MeshInstance, SCENE_UNIFORMS_STRIDE, Scene3dUniforms},
 };
 
@@ -506,9 +506,15 @@ impl GpuReplay {
                 s3d.mesh_buffers(&key.mesh)
                     .expect("BUG: a batched mesh was resident when it was batched")
             };
-            if has_shadow {
-                // A mesh's batches are adjacent, so its instances form one run.
-                if shadow_mesh == Some(key.mesh) {
+            if has_shadow && !key.translucent {
+                // Coalesce adjacent opaque runs of the same mesh when their
+                // instance ranges are contiguous.
+                let merged = shadow_mesh == Some(key.mesh)
+                    && recording
+                        .shadow_batches
+                        .last()
+                        .is_some_and(|last| last.instances.end == positions.start);
+                if merged {
                     if let Some(last) = recording.shadow_batches.last_mut() {
                         last.instances.end = positions.end;
                     }
@@ -543,7 +549,7 @@ impl GpuReplay {
         let (depth_view, msaa_view, wboit_views) = {
             let s3d = resources.scene3d_mut();
             let frame = s3d.current_frame();
-            let attachment = |slot: &mut Option<CachedAttachment>,
+            let attachment = |slot: &mut super::resources::AttachmentCache,
                               label: &'static str,
                               format: wgpu::TextureFormat,
                               samples: u32,
