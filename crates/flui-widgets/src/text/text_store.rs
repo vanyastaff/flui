@@ -974,6 +974,33 @@ impl Session<'_> {
 /// a rect query and a point query ([`rendered_offset_at`]) agree even inside
 /// a cluster the shaper drew as several glyphs sharing one byte range, where
 /// the boxes of a sub-range span every glyph of the cluster.
+/// Combine `start` and `end` caret rects with the shaper's `boxes` union.
+///
+/// On a single line, the horizontal extent comes from caret positions so
+/// sub-cluster queries stay consistent with `rendered_offset_at`. Across
+/// multiple lines, the horizontal extent comes from the union of all line
+/// boxes (`RangeRect` contract).
+fn combine_range_rect(start: Rect, end: Rect, boxes: Rect) -> Rect {
+    let multi_line =
+        (start.top() - end.top()).abs() > 0.5 || (start.bottom() - end.bottom()).abs() > 0.5;
+    let (left, right) = if multi_line {
+        (
+            boxes.left().min(start.left()).min(end.left()),
+            boxes.right().max(start.right()).max(end.right()),
+        )
+    } else if start.left() <= end.left() {
+        (start.left(), end.left())
+    } else {
+        (end.left(), start.left())
+    };
+    Rect::from_ltrb(
+        left,
+        boxes.top().min(start.top()).min(end.top()),
+        right,
+        boxes.bottom().max(start.bottom()).max(end.bottom()),
+    )
+}
+
 fn local_rect(editable: &RenderEditable, rendered: Range<usize>) -> Option<Rect> {
     let start = editable.local_rect_for_range(rendered.start..rendered.start)?;
     if rendered.is_empty() {
@@ -981,17 +1008,7 @@ fn local_rect(editable: &RenderEditable, rendered: Range<usize>) -> Option<Rect>
     }
     let end = editable.local_rect_for_range(rendered.end..rendered.end)?;
     let boxes = editable.local_rect_for_range(rendered).unwrap_or(start);
-    let (left, right) = if start.left() <= end.left() {
-        (start.left(), end.left())
-    } else {
-        (end.left(), start.left())
-    };
-    Some(Rect::from_ltrb(
-        left,
-        boxes.top().min(start.top()),
-        right,
-        boxes.bottom().max(start.bottom()),
-    ))
+    Some(combine_range_rect(start, end, boxes))
 }
 
 impl TextStoreRead for Session<'_> {
@@ -1192,6 +1209,29 @@ pub(super) struct FieldPlacement {
 /// point outside every box answers the nearest scalar boundary with
 /// [`PointMode::nearest_when_outside`], and is outside the text otherwise.
 /// Always a scalar boundary of the rendered text.
+/// Pick the boundary nearest `(x, y)`, prioritising the line whose vertical
+/// band is closest to `y` before comparing horizontal distance to `x`.
+fn nearest_boundary(boundaries: &[(usize, Rect)], x: f64, y: f64) -> usize {
+    let distance_key = |rect: Rect| -> (f64, f64) {
+        let dy = if y < rect.top() {
+            rect.top() - y
+        } else if y > rect.bottom() {
+            y - rect.bottom()
+        } else {
+            0.0
+        };
+        (dy, (rect.left() - x).abs())
+    };
+    boundaries
+        .iter()
+        .min_by(|a, b| {
+            let (ay, ax) = distance_key(a.1);
+            let (by, bx) = distance_key(b.1);
+            ay.total_cmp(&by).then_with(|| ax.total_cmp(&bx))
+        })
+        .map_or(0, |&(byte, _)| byte)
+}
+
 fn rendered_offset_at(
     editable: &RenderEditable,
     point: Offset<f64>,
@@ -1199,38 +1239,34 @@ fn rendered_offset_at(
     mode: PointMode,
 ) -> Result<usize, TextStoreError> {
     let text = editable.plain_text();
-    let boundaries: Vec<(usize, f64)> = text
+    let boundaries: Vec<(usize, Rect)> = text
         .char_indices()
         .map(|(byte, _)| byte)
         .chain([text.len()])
         .map(|byte| {
             editable
                 .local_rect_for_range(byte..byte)
-                .map(|caret| (byte, caret.left()))
+                .map(|caret| (byte, caret))
                 .ok_or(TextStoreError::NoLayout)
         })
         .collect::<Result<_, _>>()?;
-    // The line box: the text's, or the caret's when there is no text.
-    let line = editable
-        .local_rect_for_range(0..text.len())
-        .or_else(|| editable.local_rect_for_range(0..0))
-        .ok_or(TextStoreError::NoLayout)?;
     let (x, y) = (point.dx, point.dy);
-    let nearest = |candidates: &[(usize, f64)]| {
-        candidates
-            .iter()
-            .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
-            .map_or(0, |&(byte, _)| byte)
-    };
-    let inside_line = visible && line.top() <= y && y < line.bottom();
-    let containing = boundaries
-        .windows(2)
-        .find(|pair| pair[0].1.min(pair[1].1) <= x && x < pair[0].1.max(pair[1].1))
-        .filter(|_| inside_line);
+    let containing = visible
+        .then(|| {
+            boundaries.windows(2).find(|pair| {
+                let same_line = (pair[0].1.top() - pair[1].1.top()).abs() <= 0.5;
+                let line_top = pair[0].1.top().min(pair[1].1.top());
+                let line_bottom = pair[0].1.bottom().max(pair[1].1.bottom());
+                let left = pair[0].1.left().min(pair[1].1.left());
+                let right = pair[0].1.left().max(pair[1].1.left());
+                same_line && line_top <= y && y < line_bottom && left <= x && x < right
+            })
+        })
+        .flatten();
     match containing {
-        Some(pair) if mode.round_to_nearest_edge => Ok(nearest(pair)),
+        Some(pair) if mode.round_to_nearest_edge => Ok(nearest_boundary(pair, x, y)),
         Some(pair) => Ok(pair[0].0),
-        None if mode.nearest_when_outside => Ok(nearest(&boundaries)),
+        None if mode.nearest_when_outside => Ok(nearest_boundary(&boundaries, x, y)),
         None => Err(TextStoreError::PointOutside),
     }
 }
@@ -1266,5 +1302,42 @@ impl TextStoreEdit for Session<'_> {
         let range = self.doc.composing.as_ref().map(|(range, _)| range.clone());
         self.ledger.set_composition(range);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::Rect;
+
+    use super::{combine_range_rect, nearest_boundary};
+
+    #[test]
+    fn combine_range_rect_uses_caret_span_on_one_line_and_boxes_union_across_lines() {
+        // Single line: sub-cluster horizontal span comes from start..end carets.
+        let start = Rect::from_ltrb(50.0, 0.0, 51.0, 20.0);
+        let end = Rect::from_ltrb(80.0, 0.0, 81.0, 20.0);
+        let boxes = Rect::from_ltrb(40.0, 0.0, 120.0, 20.0);
+        let single = combine_range_rect(start, end, boxes);
+        assert_eq!(single, Rect::from_ltrb(50.0, 0.0, 80.0, 20.0));
+
+        // Multi-line: start on line 1 (x=50), end on line 2 (x=30), line 1 extends to x=200.
+        let line1_start = Rect::from_ltrb(50.0, 0.0, 51.0, 20.0);
+        let line2_end = Rect::from_ltrb(30.0, 20.0, 31.0, 40.0);
+        let multi_boxes = Rect::from_ltrb(0.0, 0.0, 200.0, 40.0);
+        let multi = combine_range_rect(line1_start, line2_end, multi_boxes);
+        assert_eq!(multi, Rect::from_ltrb(0.0, 0.0, 200.0, 40.0));
+    }
+
+    #[test]
+    fn nearest_boundary_picks_matching_line_before_horizontal_distance() {
+        let boundaries = [
+            (0, Rect::from_ltrb(0.0, 0.0, 1.0, 20.0)),
+            (5, Rect::from_ltrb(50.0, 0.0, 51.0, 20.0)),
+            (6, Rect::from_ltrb(0.0, 20.0, 1.0, 40.0)),
+            (10, Rect::from_ltrb(45.0, 20.0, 46.0, 40.0)),
+        ];
+        assert_eq!(nearest_boundary(&boundaries, 48.0, 10.0), 5);
+        assert_eq!(nearest_boundary(&boundaries, 48.0, 30.0), 10);
+        assert_eq!(nearest_boundary(&boundaries, 2.0, 25.0), 6);
     }
 }

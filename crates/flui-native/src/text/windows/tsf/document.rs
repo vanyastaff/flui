@@ -111,6 +111,13 @@ pub(super) struct DocumentState {
     pub(super) poisoned: Cell<bool>,
     /// The last rect `GetTextExt` answered, for diagnostics.
     pub(super) last_text_ext: Cell<Option<ScreenRect>>,
+    /// Number of active TSF compositions on this document (`OnStartComposition`
+    /// minus `OnEndComposition`).
+    composition_depth: Cell<u32>,
+    /// A static status change (`protected` or `purpose`) arrived while a
+    /// composition was active and waits until the composition ends before
+    /// reopening the document (`TextStoreObserver::status_changed`).
+    pending_reopen: Cell<bool>,
 }
 
 struct AdvisedSink {
@@ -137,7 +144,28 @@ impl DocumentState {
             closed: Cell::new(false),
             poisoned: Cell::new(false),
             last_text_ext: Cell::new(None),
+            composition_depth: Cell::new(0),
+            pending_reopen: Cell::new(false),
         })
+    }
+
+    /// Reopen the document if a static status change (`protected` or `purpose`)
+    /// was deferred during an active composition and the composition has now
+    /// ended. Called only outside any TSF edit session / lock.
+    fn flush_pending_reopen(self: &Rc<Self>) {
+        if self.composition_depth.get() > 0
+            || self.closed.get()
+            || !self.pending_reopen.replace(false)
+        {
+            return;
+        }
+        let now = self.store.status();
+        if now.protected == self.protected && now.text_input.purpose == self.text_input.purpose {
+            return;
+        }
+        if let Some(services) = self.services.upgrade() {
+            services.reopen(self);
+        }
     }
 
     /// The store's status as TSF last read it: the protection and options it
@@ -441,7 +469,9 @@ impl ITextStoreACP_Impl for TsfStore_Impl {
                 ?answer,
                 "RequestLock"
             );
-            Ok(HRESULT::from(answer?))
+            let result = Ok(HRESULT::from(answer?));
+            state.flush_pending_reopen();
+            result
         })
     }
 
@@ -882,6 +912,9 @@ impl ITfContextOwnerCompositionSink_Impl for TsfStore_Impl {
             let span = range_extent(&range)?;
             tracing::debug!(target: "flui_native::tsf", ?span, "OnStartComposition");
             set_composition(state, Some(span))?;
+            state
+                .composition_depth
+                .set(state.composition_depth.get().saturating_add(1));
             Ok(true.into())
         })
     }
@@ -909,6 +942,9 @@ impl ITfContextOwnerCompositionSink_Impl for TsfStore_Impl {
     ) -> windows_core::Result<()> {
         TsfStore::document_method(self, "OnEndComposition", |state| {
             tracing::debug!(target: "flui_native::tsf", "OnEndComposition");
+            state
+                .composition_depth
+                .set(state.composition_depth.get().saturating_sub(1));
             set_composition(state, None)
         })
     }
@@ -988,6 +1024,9 @@ impl TextStoreObserver for SinkObserver {
         self.notify(TS_AS_SEL_CHANGE, "OnSelectionChange", |sink| unsafe {
             sink.OnSelectionChange()
         });
+        if let Some(state) = self.state.upgrade() {
+            state.flush_pending_reopen();
+        }
     }
 
     fn layout_changed(&self) {
@@ -1008,10 +1047,15 @@ impl TextStoreObserver for SinkObserver {
             return;
         };
         let now = state.store.status();
-        if state.closed.get()
-            || (now.protected == state.protected
-                && now.text_input.purpose == state.text_input.purpose)
-        {
+        if state.closed.get() {
+            return;
+        }
+        if now.protected == state.protected && now.text_input.purpose == state.text_input.purpose {
+            state.pending_reopen.set(false);
+            return;
+        }
+        if state.composition_depth.get() > 0 {
+            state.pending_reopen.set(true);
             return;
         }
         if let Some(services) = state.services.upgrade() {

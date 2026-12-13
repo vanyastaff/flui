@@ -25,11 +25,6 @@ final class FluiContentReceiver implements OnReceiveContentListener {
         view.setOnReceiveContentListener(MIME_TYPES, new FluiContentReceiver());
     }
 
-    static void paste(FluiView view, ClipData clip) {
-        view.performReceiveContent(new ContentInfo.Builder(clip, ContentInfo.SOURCE_CLIPBOARD)
-                .build());
-    }
-
     @Override
     public ContentInfo onReceiveContent(View target, ContentInfo payload) {
         FluiView view = (FluiView) target;
