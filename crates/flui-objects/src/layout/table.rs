@@ -100,6 +100,11 @@ pub struct RenderTable {
     /// Latches the irregular-grid warning, cleared by a child count that
     /// divides evenly again.
     irregular_grid_warned: bool,
+    /// Whether every cell placed by the last layout stayed inside its row's
+    /// `[row_tops[y], row_tops[y + 1])` interval. Cleared when a `Baseline`
+    /// cell without a baseline shifts past `row_tops[y + 1]`, so `hit_test`
+    /// falls back to scanning.
+    rows_disjoint: bool,
 }
 
 impl RenderTable {
@@ -126,6 +131,7 @@ impl RenderTable {
             table_width: 0.0,
             baseline_distance: None,
             irregular_grid_warned: false,
+            rows_disjoint: true,
         }
     }
 
@@ -416,6 +422,7 @@ impl flui_foundation::inspect::Inspect for RenderTable {
 impl RenderBox for RenderTable {
     type Arity = Variable;
     type ParentData = TableCellParentData;
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn perform_layout(
         &mut self,
@@ -431,6 +438,7 @@ impl RenderBox for RenderTable {
             self.interior_column_lefts.clear();
             self.table_width = 0.0;
             self.baseline_distance = None;
+            self.rows_disjoint = true;
             return Ok(constraints.constrain(Size::ZERO));
         }
 
@@ -494,6 +502,7 @@ impl RenderBox for RenderTable {
         self.spare_row_tops.clear();
         self.spare_row_tops.reserve(row_count + 1);
         let mut next_baseline_distance = None;
+        let mut next_rows_disjoint = true;
         let mut row_top = 0.0_f64;
         let mut alignments: SmallVec<[TableCellVerticalAlignment; 16]> =
             SmallVec::with_capacity(column_count);
@@ -593,7 +602,11 @@ impl RenderBox for RenderTable {
                 let offset = match alignments[x] {
                     TableCellVerticalAlignment::Baseline => {
                         let delta = before_baseline - baselines[x];
-                        Offset::new(left, row_top + if delta.is_finite() { delta } else { 0.0 })
+                        let dy = if delta.is_finite() { delta } else { 0.0 };
+                        if dy + cell_sizes[x].height > row_height {
+                            next_rows_disjoint = false;
+                        }
+                        Offset::new(left, row_top + dy)
                     }
                     TableCellVerticalAlignment::Top => Offset::new(left, row_top),
                     TableCellVerticalAlignment::Middle => {
@@ -628,6 +641,7 @@ impl RenderBox for RenderTable {
         self.interior_column_lefts.extend_from_slice(next_interior);
         self.table_width = table_width;
         self.baseline_distance = next_baseline_distance;
+        self.rows_disjoint = next_rows_disjoint;
 
         Ok(constraints.constrain(Size::new(table_width, row_top)))
     }
@@ -924,11 +938,58 @@ impl RenderBox for RenderTable {
         }
         let row_count = self.row_tops.len().saturating_sub(1);
         let child_count = row_count * self.column_count;
+        if child_count == 0 {
+            return false;
+        }
+        if self.rows_disjoint
+            && let Some(hit) = self.hit_test_rows_in_sequence(ctx, row_count)
+        {
+            return hit;
+        }
         for i in (0..child_count).rev() {
             if ctx.hit_test_child_at_layout_offset(i) {
                 return true;
             }
         }
         false
+    }
+}
+
+impl RenderTable {
+    /// Searches the row tops for the rows that can hold `ctx.position().dy`
+    /// and binary-searches each candidate row's cells along the horizontal
+    /// axis when the walk lent their laid-out rects (ADR-0440). Returns
+    /// `None` when rects are not lent or a cell has no rect, telling
+    /// `hit_test` to fall back to the linear scan.
+    fn hit_test_rows_in_sequence(
+        &self,
+        ctx: &mut BoxHitTestContext<'_, Variable, TableCellParentData>,
+        row_count: usize,
+    ) -> Option<bool> {
+        let dy = ctx.position().dy;
+        let first_after = self.row_tops[..row_count].partition_point(|&top| top <= dy);
+        if first_after == 0 {
+            return ctx.try_hit_test_children_in_sequence(
+                0..0,
+                flui_foundation::geometry::Axis::Horizontal,
+            );
+        }
+        let mut row = first_after;
+        let mut non_empty_rows = 0;
+        while row > 0 && non_empty_rows < 2 {
+            row -= 1;
+            let row_start = row * self.column_count;
+            let row_end = row_start + self.column_count;
+            if self.row_tops[row + 1] > self.row_tops[row] {
+                non_empty_rows += 1;
+            }
+            if ctx.try_hit_test_children_in_sequence(
+                row_start..row_end,
+                flui_foundation::geometry::Axis::Horizontal,
+            )? {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 }
