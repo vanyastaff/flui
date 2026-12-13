@@ -436,6 +436,16 @@ mod tests {
                 "a turn of {turn} of ({x}, {y}): {turned:?}, not {edge}"
             );
         }
+        // A shear, whose columns (1, 0) and (1, 1) are not at right angles: it stretches the
+        // plane by the golden ratio one way and shrinks it by as much the other.
+        let mut shear = Matrix4::scaling(1.0, 1.0, 1.0);
+        shear.m[4] = 1.0;
+        let golden = f64::midpoint(1.0, 5.0_f64.sqrt());
+        let sheared = EDGE.under(&shear);
+        assert!(
+            ((sheared.0 - golden) / golden).abs() < 1e-14,
+            "a shear: {sheared:?}, not {golden}"
+        );
     }
 
     #[test]
