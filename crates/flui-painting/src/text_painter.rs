@@ -374,16 +374,17 @@ impl TextPainter {
         }
         let recolor = match (&self.text, &text) {
             (Some(old), Some(new)) if old.layout_affecting_eq(new) => {
-                let spans = measure::collect_authored_spans(new);
+                let styles = measure::authored_styles(new);
                 let root = new.style().and_then(crate::text_layout::paint_color);
-                let colors = Self::paint_colors_of(new, &spans);
+                let colors = Self::paint_colors_of(new, &styles);
                 let old_root = old.style().and_then(crate::text_layout::paint_color);
                 // The cached paragraph paints each span in its own colour or,
                 // where that is the root's, in the command's: it already
                 // paints `new` when the colours agree relative to each root.
-                let painted = Self::relative_to_root(&Self::span_paint_colors(old), old_root)
-                    == Self::relative_to_root(&colors, root);
-                Some((root, colors, painted, decor::SpanDecor::of(&spans)))
+                let painted =
+                    Self::paint_alike(&Self::span_paint_colors(old), old_root, &colors, root);
+                let decor = decor::SpanDecor::of(styles.iter().map(Option::as_ref));
+                Some((root, colors, painted, decor))
             }
             // Appearing/disappearing text, or new geometry, is a layout change.
             _ => None,

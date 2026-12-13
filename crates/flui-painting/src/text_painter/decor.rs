@@ -94,16 +94,31 @@ impl PartialEq for Casting {
 }
 
 impl SpanDecor {
-    /// What `spans` (the merged styles the paragraph is shaped from) paint
-    /// besides their glyphs, or `None` when that is nothing.
-    pub(super) fn of(spans: &[(String, Option<TextStyle>)]) -> Option<Box<Self>> {
-        let mut backgrounds: Vec<Option<Color>> = Vec::with_capacity(spans.len());
-        let mut decorations: Vec<Option<TextDecoration>> = Vec::with_capacity(spans.len());
+    /// What `styles` (the merged styles the paragraph's spans are shaped
+    /// from, in shaping order) paint besides their glyphs, or `None` when
+    /// that is nothing.
+    pub(super) fn of<'a>(
+        styles: impl ExactSizeIterator<Item = Option<&'a TextStyle>> + Clone,
+    ) -> Option<Box<Self>> {
+        let paints = styles.map(|style| style.map_or_default(SpanPaint::of));
+        // Most paragraphs paint their glyphs alone: they ask the heap for
+        // nothing here.
+        if !paints.clone().any(|paint| paints_beside_glyphs(&paint)) {
+            return None;
+        }
+        let decorates = paints
+            .clone()
+            .any(|paint| drawn_decoration(&paint).is_some());
+        let mut backgrounds: Vec<Option<Color>> = Vec::with_capacity(paints.len());
+        // Empty when no span draws a decoration.
+        let mut decorations: Vec<Option<TextDecoration>> =
+            Vec::with_capacity(if decorates { paints.len() } else { 0 });
         let mut shadows: Vec<Casting> = Vec::new();
-        for (index, (_, style)) in spans.iter().enumerate() {
-            let paint = style.as_ref().map_or_default(SpanPaint::of);
+        for (index, paint) in paints.enumerate() {
             backgrounds.push(paint.background);
-            decorations.push(paint.decoration.filter(|decoration| !decoration.is_none()));
+            if decorates {
+                decorations.push(drawn_decoration(&paint));
+            }
             let Some(list) = paint.shadows.filter(|list| !list.is_empty()) else {
                 continue;
             };
@@ -115,12 +130,6 @@ impl SpanDecor {
                     cached_silhouette: OnceLock::new(),
                 }),
             }
-        }
-        if decorations.iter().all(Option::is_none) {
-            decorations.clear();
-        }
-        if backgrounds.iter().all(Option::is_none) && shadows.is_empty() && decorations.is_empty() {
-            return None;
         }
         Some(Box::new(Self {
             backgrounds: backgrounds.into_boxed_slice(),
@@ -206,4 +215,17 @@ impl SpanDecor {
             }
         }
     }
+}
+
+/// Whether a span painted as `paint` fills a background, casts a shadow or
+/// draws a decoration.
+fn paints_beside_glyphs(paint: &SpanPaint<'_>) -> bool {
+    paint.background.is_some()
+        || paint.shadows.is_some_and(|list| !list.is_empty())
+        || drawn_decoration(paint).is_some()
+}
+
+/// The decoration a span painted as `paint` draws, if it draws one.
+fn drawn_decoration(paint: &SpanPaint<'_>) -> Option<TextDecoration> {
+    paint.decoration.filter(|decoration| !decoration.is_none())
 }

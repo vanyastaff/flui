@@ -1,6 +1,8 @@
 //! `TextPainter` layout and measurement: `layout`, the cached metrics it
 //! produces, and the size / baseline / overflow queries over them.
 
+use smallvec::SmallVec;
+
 use crate::typography::{InlineSpan, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
@@ -66,7 +68,8 @@ impl TextPainter {
         // A fresh layout: its run colours are those of the text it shaped,
         // and `set_text` keeps them current while the layout is cached.
         let paragraph = layout.painted(root);
-        let decor = super::decor::SpanDecor::of(&resolved.spans);
+        let decor =
+            super::decor::SpanDecor::of(resolved.spans.iter().map(|(_, style)| style.as_ref()));
 
         // The intrinsic widths come from the same shaping unless an ellipsis
         // replaced the text it shaped.
@@ -98,34 +101,41 @@ impl TextPainter {
     /// order: what a layout of `text` holds as its run colours
     /// (`crate::parley_text::span_paint_color` over the spans
     /// [`collect_authored_spans`] gives, the root's style the default).
-    pub(super) fn span_paint_colors(text: &InlineSpan) -> Vec<Option<crate::styling::Color>> {
-        Self::paint_colors_of(text, &collect_authored_spans(text))
+    pub(super) fn span_paint_colors(text: &InlineSpan) -> SpanColors {
+        Self::paint_colors_of(text, &authored_styles(text))
     }
 
-    /// [`Self::span_paint_colors`] over `spans`, the spans
-    /// [`collect_authored_spans`] gives for `text`.
+    /// [`Self::span_paint_colors`] over `styles`, the styles
+    /// [`authored_styles`] gives for `text`.
     pub(super) fn paint_colors_of(
         text: &InlineSpan,
-        spans: &[(String, Option<crate::typography::TextStyle>)],
-    ) -> Vec<Option<crate::styling::Color>> {
+        styles: &[Option<crate::typography::TextStyle>],
+    ) -> SpanColors {
         let root = text.style();
-        spans
+        styles
             .iter()
-            .map(|(_, style)| crate::parley_text::span_paint_color(style.as_ref(), root))
-            .collect::<Vec<Option<crate::styling::Color>>>()
+            .map(|style| crate::parley_text::span_paint_color(style.as_ref(), root))
+            .collect::<SpanColors>()
     }
 
-    /// `colors` relative to `root`: a span painted in the root's colour is
-    /// `None`, as the paragraph command paints it. Two texts whose relative
-    /// colours agree paint one cached paragraph alike.
-    pub(super) fn relative_to_root(
+    /// Whether span colours `colors` over a root colour `root` paint alike
+    /// with `other` over `other_root`, compared relative to each root: a
+    /// span painted in its root's colour counts as `None`, as the paragraph
+    /// command paints it. Two texts that paint alike paint one cached
+    /// paragraph alike.
+    pub(super) fn paint_alike(
         colors: &[Option<crate::styling::Color>],
         root: Option<crate::styling::Color>,
-    ) -> Vec<Option<crate::styling::Color>> {
+        other: &[Option<crate::styling::Color>],
+        other_root: Option<crate::styling::Color>,
+    ) -> bool {
+        let relative = |root: Option<crate::styling::Color>| {
+            move |color: &Option<crate::styling::Color>| color.filter(|color| Some(*color) != root)
+        };
         colors
             .iter()
-            .map(|color| color.filter(|color| Some(*color) != root))
-            .collect::<Vec<Option<crate::styling::Color>>>()
+            .map(relative(root))
+            .eq(other.iter().map(relative(other_root)))
     }
 
     /// Shapes resolved typography on Parley through `text_ctx`, with the
@@ -459,10 +469,37 @@ pub(super) enum LineOverflow {
 /// Merge inheritance before resolving size. The authored sizes remain available
 /// for an exact answer lookup; shaping never reconstructs them from scaled runs.
 pub(super) fn collect_authored_spans(span: &InlineSpan) -> Vec<(String, Option<TextStyle>)> {
+    let mut out = Vec::new();
+    for_each_authored(span, |text, style| {
+        out.push((text.to_owned(), style.clone()));
+    });
+    out
+}
+
+/// The merged style of each span [`collect_authored_spans`] gives for
+/// `span`, in the same order, without copying their text. One span's
+/// style sits inline.
+pub(super) fn authored_styles(span: &InlineSpan) -> SpanStyles {
+    let mut out = SpanStyles::new();
+    for_each_authored(span, |_, style| out.push(style.clone()));
+    out
+}
+
+/// The merged styles of a paragraph's shaped spans, in shaping order.
+pub(super) type SpanStyles = SmallVec<[Option<TextStyle>; 1]>;
+
+/// The colour each of a paragraph's shaped spans paints with, in shaping
+/// order; up to two sit inline.
+pub(super) type SpanColors = SmallVec<[Option<crate::styling::Color>; 2]>;
+
+/// Visits each shaped span of `span` in document order with its text and
+/// its style merged over its ancestors'; a placeholder is visited as
+/// `\u{FFFC}` with no style.
+fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, &Option<TextStyle>)) {
     fn walk(
         span: &crate::typography::TextSpan,
         inherited: Option<&TextStyle>,
-        out: &mut Vec<(String, Option<TextStyle>)>,
+        visit: &mut dyn FnMut(&str, &Option<TextStyle>),
     ) {
         let merged: Option<TextStyle> = match (inherited, span.style.as_ref()) {
             (Some(parent), Some(own)) => Some(parent.merge(own)),
@@ -473,22 +510,17 @@ pub(super) fn collect_authored_spans(span: &InlineSpan) -> Vec<(String, Option<T
         if let Some(text) = &span.text
             && !text.is_empty()
         {
-            out.push((text.clone(), merged.clone()));
+            visit(text, &merged);
         }
         for child in &span.children {
-            walk(child, merged.as_ref(), out);
+            walk(child, merged.as_ref(), visit);
         }
     }
 
-    let mut out = Vec::new();
     match span {
-        InlineSpan::Text(root) => walk(root, None, &mut out),
-        InlineSpan::Placeholder(_placeholder) => {
-            // Emit a Unicode Object Replacement Character (\u{FFFC})
-            // as a placeholder. The shaper gives it a glyph; we track
-            // its position separately for widget rendering.
-            out.push(("\u{FFFC}".to_string(), None));
-        }
+        InlineSpan::Text(root) => walk(root, None, &mut visit),
+        // The shaper gives the replacement character a glyph; its position
+        // is tracked separately for widget rendering.
+        InlineSpan::Placeholder(_placeholder) => visit("\u{FFFC}", &None),
     }
-    out
 }

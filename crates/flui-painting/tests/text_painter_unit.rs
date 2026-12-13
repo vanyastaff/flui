@@ -1044,3 +1044,43 @@ fn a_relayout_reshapes_into_the_layout_it_dropped() {
         first.allocations
     );
 }
+
+/// A recolour keeps the layout and asks the heap for the run colours it
+/// records, plus the decor of a paragraph that paints more than its glyphs:
+/// a plain paragraph builds no decor, and the spans and colours the painter
+/// compares stay off the heap.
+#[test]
+fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+    use flui_painting::Invalidation;
+    use flui_painting::styling::Color;
+    use flui_painting::typography::TextStyle;
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the painting contracts count allocations"
+    );
+    let fonts = FontCollection::new();
+    let plain = TextStyle::default();
+    let filled = TextStyle {
+        background_color: Some(Color::BLACK),
+        ..TextStyle::default()
+    };
+    for (style, allocations) in [(plain, 1_u64), (filled, 3)] {
+        let in_color = |color| TextSpan::styled("aaaa bbbb", style.clone().with_color(color));
+        let mut painter = TextPainter::new()
+            .with_text(in_color(Color::BLACK))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, 400.0)
+            .expect("valid fixture lays out");
+        let recolored = Some(in_color(Color::WHITE).into());
+        let (heap, invalidation) = HeapCounts::during(|| painter.set_text(recolored));
+        assert_eq!(
+            invalidation,
+            Invalidation::Paint,
+            "a recolour keeps the layout"
+        );
+        assert_eq!(heap.allocations, allocations, "{style:?}: {heap:?}");
+    }
+}
