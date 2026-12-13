@@ -316,9 +316,10 @@ mod tests {
         let board = test_board("concealed");
         let clipboard = MacOSClipboard::for_test(board);
         assert_eq!(
-            crate::testing::clipboard::a_concealed_write_stays_out_of_history(&clipboard, |cb| {
-                crate::testing::clipboard::read_within(cb, Duration::from_secs(2))
-            },),
+            crate::testing::clipboard::a_concealed_write_stays_out_of_history(
+                &clipboard,
+                crate::testing::clipboard::read_within(Duration::from_secs(2)),
+            ),
             Ok(())
         );
         let marked = objc2::rc::autoreleasepool(|_pool| {
@@ -360,8 +361,7 @@ mod tests {
                     ClipboardWrite::text(format!("payload-{i}")),
                 );
                 let read =
-                    crate::testing::clipboard::read_within(&clipboard, Duration::from_secs(2))
-                        .expect("a pasteboard read on the worker succeeds");
+                    crate::testing::clipboard::read_within(Duration::from_secs(2))(&clipboard);
                 assert!(
                     read.is_some(),
                     "Read must never be None on the serialized worker"
@@ -383,10 +383,7 @@ mod tests {
         let final_guard = MacOSClipboard::for_test(board);
         crate::testing::clipboard::write_unobserved(&final_guard, ClipboardWrite::text("final"));
         assert_eq!(
-            crate::testing::clipboard::read_within(&final_guard, Duration::from_secs(2))
-                .ok()
-                .flatten()
-                .as_deref(),
+            crate::testing::clipboard::read_within(Duration::from_secs(2))(&final_guard).as_deref(),
             Some("final")
         );
     }
