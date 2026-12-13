@@ -13,13 +13,13 @@ use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::traits::RenderBox;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::tree::nodes_below_window;
-use flui_testing::scenario::{Tester, find, matcher};
+use flui_testing::scenario::{HeldPointer, Tester, find, matcher};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     CustomScrollView, HeaderFrame, HeaderLayout, PinnedHeaderSliver, RawButton, ScrollController,
-    ScrollView, SizedBox, SliverMainAxisGroup, SliverResizingHeader, SliverToBoxAdapter, Text,
-    TickerMode,
+    ScrollView, SizedBox, SliverFloatingHeader, SliverMainAxisGroup, SliverResizingHeader,
+    SliverToBoxAdapter, Text, TickerMode,
 };
 
 /// The window the scroll views fill.
@@ -482,14 +482,17 @@ fn a_pinned_header_is_read_where_it_is_painted() {
         let mut t = Tester::mount(scroll_view(&controller, sliver, items));
         scroll_to(&mut t, &controller, 25.0);
         // Item 0 lies from 15 to 65 and the 40-pixel header covers it to 40.
-        // The viewport publishes only the part below the header; a group
-        // publishes the covered part too (docs/gaps.md), so only the bottom
-        // edge is read here.
+        // Both the viewport and a main-axis group clip Item 0's leading edge
+        // to the header's bottom edge at 40.
         let item = t.rect(&find::text("Item 0"));
         assert_eq!(
-            (t.rect(&find::text("Header")).y, item.y + item.height),
-            (0.0, 65.0),
-            "{case}: premise: the header is pinned over Item 0"
+            (
+                t.rect(&find::text("Header")).y,
+                item.y,
+                item.y + item.height
+            ),
+            (0.0, 40.0, 65.0),
+            "{case}: the header covers Item 0 down to 40 and clips its published top edge"
         );
         let snapshot = t.snapshot();
         let names: Vec<&str> = nodes_below_window(&snapshot)
@@ -504,6 +507,59 @@ fn a_pinned_header_is_read_where_it_is_painted() {
         );
         t.finish();
     }
+}
+
+/// A returning `SliverFloatingHeader` inside a `SliverMainAxisGroup` clips the
+/// published top edge of the item it covers to the returning header's bottom.
+#[test]
+fn a_floating_header_in_a_group_clips_the_covered_item_where_it_returns() {
+    let header = SliverFloatingHeader::new(
+        SizedBox::new(WINDOW.width, 40.0).child(Text::new("FloatHeader")),
+    );
+    let mut group_children = vec![header.into_view().boxed()];
+    for i in 0..12 {
+        group_children.push(item(&format!("Item {i}")));
+    }
+    let grouped = SliverMainAxisGroup::new(group_children).into_view().boxed();
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view(&controller, grouped, 12..12));
+
+    // Jump to 200 so the floating header is fully scrolled away, then drag
+    // toward the start by 30 px so 30 px of the 40-tall header returns over
+    // the content at y = 0..30.
+    // At offset 170 (200 - 30): Header is 40 tall, Item 0 is 40..90, Item 1 is
+    // 90..140, Item 2 is 140..190 (so in viewport coords Item 2 lies at -30..20,
+    // fully covered by the 30 px header) and Item 3 is 190..240 (viewport
+    // coords 20..70, covered from 20..30 by the returning header).
+    scroll_to(&mut t, &controller, 200.0);
+    let finger = HeldPointer::touch();
+    finger.press(
+        &mut t,
+        flui_protocol::geometry::LogicalPoint::new(150.0, 200.0),
+    );
+    finger.move_to(
+        &mut t,
+        flui_protocol::geometry::LogicalPoint::new(150.0, 230.0),
+    );
+    t.pump();
+
+    let header_rect = t.rect(&find::text("FloatHeader"));
+    let covered = t.rect(&find::text("Item 3"));
+    let header_bottom = header_rect.y + header_rect.height;
+    assert!(
+        (header_bottom - 30.0).abs() < 1.0,
+        "premise: 30 px of the floating header returned: {header_rect:?}"
+    );
+    assert!(
+        (covered.y - header_bottom).abs() < 1.0,
+        "covered item's published top edge must start at the returning header's bottom ({header_bottom}), got {covered:?}"
+    );
+    assert!(
+        ((covered.y + covered.height) - 70.0).abs() < 1.0,
+        "covered item's bottom edge stays at 70: {covered:?}"
+    );
+    finger.release(&mut t);
+    t.finish();
 }
 
 /// Records whether the ticker modes above it let animations run, at each
