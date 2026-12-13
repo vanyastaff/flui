@@ -113,6 +113,9 @@ struct Accepting {
     key: LocalPayloadTarget,
     receiver: Rc<dyn DropReceiver>,
     action: TransferActions,
+    /// Full bitmask of actions (`answer.accept & view.allowed()`) the receiver
+    /// agreed to accept, validated when the OS delivers `Dropped` (ADR-0211 §16).
+    accepted_mask: TransferActions,
 }
 
 /// What a finished tracker did with a drop.
@@ -314,15 +317,14 @@ impl DropTracker {
         for (key, receiver, lane, answer) in answers {
             if accepted.is_none()
                 && still_registered(&lane, &key, &receiver)
-                && let Some(action) = answer
-                    .accept
-                    .map(|accept| accept & view.allowed())
-                    .and_then(single_action)
+                && let Some(accepted_mask) = answer.accept.map(|accept| accept & view.allowed())
+                && let Some(action) = single_action(accepted_mask)
             {
                 accepted = Some(Accepting {
                     key,
                     receiver,
                     action,
+                    accepted_mask,
                 });
             } else {
                 failure.retire(receiver);
@@ -375,14 +377,18 @@ impl DropTracker {
             let accepting = state.accepting.take();
             let mut entered = std::mem::take(&mut state.entered);
             let recipient = match (drop, accepting) {
-                (Some(action), Some(accepting)) if !action.is_empty() => entered
-                    .iter()
-                    .position(|e| {
-                        e.is(&accepting.key, &accepting.receiver)
-                            && e.announced
-                            && e.is_registered()
-                    })
-                    .map(|index| (entered.remove(index), action)),
+                (Some(action), Some(accepting))
+                    if !action.is_empty() && accepting.accepted_mask.contains(action) =>
+                {
+                    entered
+                        .iter()
+                        .position(|e| {
+                            e.is(&accepting.key, &accepting.receiver)
+                                && e.announced
+                                && e.is_registered()
+                        })
+                        .map(|index| (entered.remove(index), action))
+                }
                 _ => None,
             };
             (recipient, entered)
@@ -414,6 +420,21 @@ impl DropTracker {
         let scrolled = self.autoscroll_frame(view, now, &mut failure);
         failure.finish();
         Ticked { scrolled }
+    }
+
+    /// Whether `hits` names the exact same entered receivers at the same local
+    /// positions as the last move, so a resting-pointer recheck after a repaint
+    /// does not trigger redundant `drag_moved` callbacks or frame loops.
+    pub(crate) fn matches_entered(&self, hits: &[ResolvedReceiver]) -> bool {
+        let state = self.0.borrow();
+        if state.ended || state.entered.len() != hits.len() {
+            return false;
+        }
+        state.entered.iter().zip(hits.iter()).all(|(entered, hit)| {
+            entered.is(&hit.key, &hit.receiver)
+                && entered.point.local == hit.local
+                && entered.is_registered()
+        })
     }
 
     /// Forget the receiver that accepted the last move once its ticket no longer holds it, so no
@@ -743,6 +764,83 @@ mod tests {
             assert_eq!(
                 tracker2.finish(&view, Some(TransferActions::COPY)),
                 Dropped::NoRecipient
+            );
+        });
+    }
+
+    /// `DropTracker::finish` validates the OS-resolved drop action against the
+    /// accepting receiver's accepted mask (ADR-0211 §16): an action the
+    /// receiver never accepted delivers `drag_left` and never calls `dropped`.
+    #[test]
+    fn finish_refuses_action_not_accepted_by_receiver() {
+        struct CopyOnlyReceiver {
+            dropped: std::cell::Cell<bool>,
+            left: std::cell::Cell<bool>,
+        }
+        impl DropReceiver for CopyOnlyReceiver {
+            fn drag_entered(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+                DropFeedback {
+                    accept: Some(TransferActions::COPY),
+                }
+            }
+            fn drag_moved(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+                DropFeedback {
+                    accept: Some(TransferActions::COPY),
+                }
+            }
+            fn drag_left(&self, _: &DragView<'_>) {
+                self.left.set(true);
+            }
+            fn dropped(&self, _: &DragView<'_>, _: DragPoint, _: TransferActions) {
+                self.dropped.set(true);
+            }
+        }
+
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let tracker = DropTracker::default();
+        let concrete = Rc::new(CopyOnlyReceiver {
+            dropped: std::cell::Cell::new(false),
+            left: std::cell::Cell::new(false),
+        });
+        let receiver: Rc<dyn DropReceiver> = concrete.clone();
+        let view = DragView {
+            data: None,
+            offer: None,
+            key: None,
+            scope: DragScope::External,
+            allowed: TransferActions::COPY | TransferActions::MOVE,
+            source: None,
+            in_flight: None,
+            pointer: PointerKind::Mouse,
+        };
+
+        lane.enter(|| {
+            let key = handle
+                .register_local_payload(Rc::new(DropReceiverSlot(Rc::clone(&receiver))))
+                .expect("register");
+            let hit = ResolvedReceiver {
+                key,
+                receiver: Rc::clone(&receiver),
+                lane: handle.clone(),
+                local: Offset::new(4.0, 4.0),
+            };
+            assert_eq!(
+                tracker.update(vec![hit], &view, Offset::new(4.0, 4.0), None),
+                Some(TransferActions::COPY)
+            );
+            assert_eq!(
+                tracker.finish(&view, Some(TransferActions::MOVE)),
+                Dropped::NoRecipient,
+                "receiver only accepted COPY, so MOVE must be rejected"
+            );
+            assert!(
+                !concrete.dropped.get(),
+                "dropped must not run on unaccepted action"
+            );
+            assert!(
+                concrete.left.get(),
+                "receiver must receive drag_left when drop is rejected"
             );
         });
     }

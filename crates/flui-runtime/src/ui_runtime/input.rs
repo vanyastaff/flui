@@ -833,14 +833,36 @@ impl UiRuntime {
         if presentation.frame_commit_state() != FrameCommitState::Committed {
             return;
         }
-        if self.drag.held_count(presentation.id()) == 0 {
+        let has_held = self.drag.held_count(presentation.id()) > 0;
+        let has_resting = self.drag.resting_offer_count(presentation.id()) > 0;
+        if !has_held && !has_resting {
             return;
         }
         let clock = presentation.clock();
-        clock.stamp_input_epoch(clock.now());
-        let mut release = FirstPanic::new();
-        self.release_held_drags_contained(presentation, &mut release);
-        self.finish_addressed_input_dispatch(presentation, release);
+        if has_held {
+            clock.stamp_input_epoch(clock.now());
+            let mut release = FirstPanic::new();
+            self.release_held_drags_contained(presentation, &mut release);
+            self.finish_addressed_input_dispatch(presentation, release);
+        }
+        if self.drag.resting_offer_count(presentation.id()) > 0 {
+            let mut hit_panic = FirstPanic::new();
+            let mut recheck = FirstPanic::new();
+            let mut changed = false;
+            recheck.contain(|| {
+                changed =
+                    self.drag
+                        .recheck_resting_offers(presentation.id(), &mut |position, kind| {
+                            Self::drag_hit_test(presentation, position, kind, &mut hit_panic)
+                        });
+            });
+            hit_panic.absorb(recheck);
+            if changed {
+                self.finish_addressed_input_dispatch(presentation, hit_panic);
+            } else {
+                hit_panic.resume();
+            }
+        }
     }
 
     /// Move each OS drag hover `presentation` holds, one at a time, into `failures`: a hover's
