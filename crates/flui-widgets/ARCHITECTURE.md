@@ -3130,9 +3130,9 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
   place among its siblings and which, with children, publishes whether it is
   expanded ([gaps](../../docs/gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)).
   A row of a block that is revealing or hiding is wrapped in an `ExcludeFocus`
-  that excludes until the block settles: the reveal may hide the row whole,
-  and its element is built all the same
-  ([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)).
+  that excludes until the block settles: already-mounted residents stay out of
+  focus while a reveal hides them, and absent rows hidden whole by the reveal
+  are not built.
 
 The tests of `tests/tree_sliver.rs` pin these through mounted trees.
 
