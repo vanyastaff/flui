@@ -64,6 +64,8 @@ workspace = true
 
 [dev-dependencies]
 criterion = { workspace = true }
+# `HeapCounts` and its counting allocator, for what a step asks of the heap.
+flui-foundation = { workspace = true, features = ["testing"] }
 # A read tree round-trips through JSON in the agent tests.
 flui-protocol = { workspace = true, features = ["serde"] }
 serde_json = { workspace = true }

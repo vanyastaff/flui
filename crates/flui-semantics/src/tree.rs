@@ -13,6 +13,11 @@ use std::rc::{Rc, Weak};
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
 
+/// The most dirty ids [`SemanticsTree::mark_all_clean`] keeps room for: a
+/// frame that changes a few nodes reuses the set, and one grown by a full
+/// republish of a large tree is let go.
+const KEPT_DIRTY_ROOM: usize = 256;
+
 // ============================================================================
 // SEMANTICS TREE
 // ============================================================================
@@ -816,14 +821,22 @@ impl SemanticsTree {
     }
 
     /// Marks all nodes as clean.
+    ///
+    /// The dirty set keeps its room while it is at most [`KEPT_DIRTY_ROOM`]
+    /// ids, so a frame that changes a few nodes marks them without asking the
+    /// heap for a new set; a set grown past that, by a full republish, is let
+    /// go rather than pinned for the tree's life.
     pub fn mark_all_clean(&mut self) {
         // Bits are cleared through the set, not a full-arena sweep: only
         // members can have a set bit (every bit-setting seam also inserts),
         // so this is O(dirty).
-        for id in std::mem::take(&mut self.dirty) {
+        for id in self.dirty.drain() {
             if let Some(node) = self.nodes.get_mut(id.get() - 1) {
                 node.mark_clean();
             }
+        }
+        if self.dirty.capacity() > KEPT_DIRTY_ROOM {
+            self.dirty = FxHashSet::default();
         }
     }
 

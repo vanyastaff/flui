@@ -15,6 +15,8 @@ mod assistive_focus;
 mod audit;
 #[path = "delta.rs"]
 mod delta;
+#[path = "dirty_room.rs"]
+mod dirty_room;
 #[path = "fixture.rs"]
 mod fixture;
 #[path = "identifier.rs"]
@@ -33,3 +35,7 @@ mod route_change;
 mod text_runs;
 #[path = "wait.rs"]
 mod wait;
+
+#[global_allocator]
+static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
+    flui_foundation::testing::heap::CountingAllocator;
