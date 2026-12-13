@@ -15,11 +15,11 @@ use flui_interaction::pointer::HitTestResult;
 use flui_objects::{
     CrossAxisAlignment, MainAxisAlignment, MainAxisSize, RenderColoredBox, RenderContainer,
     RenderFlex, RenderFractionalTranslation, RenderHitSlop, RenderListBody, RenderPadding,
-    RenderTransform, TranslationFraction, VerticalDirection,
+    RenderTable, RenderTransform, TrackSize, TranslationFraction, VerticalDirection,
 };
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::context::{BoxLayoutContext, PaintContext};
-use flui_rendering::parent_data::BoxParentData;
+use flui_rendering::parent_data::{BoxParentData, TableCellVerticalAlignment};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{LayoutRun, PipelineProbes, Probe, RenderTester, TreeNode, box_node};
@@ -752,5 +752,191 @@ fn harness_list_body_hit_search_matches_the_linear_scan() {
         run.hit_first(10.0, 2.0),
         Some(run.id("first")),
         "first is still hit above shifted's translated bounds"
+    );
+}
+
+/// A `RenderTable` whose children all declare `HIT_TEST_STAYS_IN_SIZE` finds the cell under a
+/// point by searching its row tops and then binary-searching the row's laid-out rects, entering
+/// at most the table and one cell per hit test. Compares against a twin forced to scan across
+/// `Ltr` and `Rtl`, empty rows, empty columns, fractional widths, vertical alignments, and
+/// checks fallback when a child is a `RenderTransform` shifted into another row.
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
+)]
+fn harness_table_hit_search_matches_the_linear_scan() {
+    use std::collections::HashMap;
+
+    const ROWS: usize = 8;
+    const COLS: usize = 6;
+    // Per searched row (at most 2 non-empty rows, past at most 1 empty row): 2 endpoints + 3
+    // binary-search steps over 6 columns + 3 read-back steps = 8 per row, up to 3 rows = 24.
+    const MOST_TABLE_RECTS_READ: u64 = 24;
+
+    let column_widths = || {
+        HashMap::from([
+            (0, TrackSize::Fixed(17.25)),
+            (1, TrackSize::Fixed(0.0)),
+            (2, TrackSize::Fixed(23.75)),
+            (3, TrackSize::Fixed(11.5)),
+            (4, TrackSize::Fixed(19.0)),
+            (5, TrackSize::Fixed(13.5)),
+        ])
+    };
+    let row_height_for = |row: usize| -> f64 {
+        if row == 3 {
+            0.0
+        } else {
+            9.0 + f64::from((row * 5) as u32 % 13) + 0.25
+        }
+    };
+
+    for text_direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        for alignment in [
+            TableCellVerticalAlignment::Top,
+            TableCellVerticalAlignment::Middle,
+            TableCellVerticalAlignment::Bottom,
+            TableCellVerticalAlignment::IntrinsicHeight,
+        ] {
+            let cell_labels = &LABELS[..ROWS * COLS];
+            let build = |force_scan: bool| {
+                let mut node = box_node(
+                    RenderTable::new(COLS)
+                        .with_column_widths(column_widths())
+                        .with_text_direction(text_direction)
+                        .with_default_vertical_alignment(alignment),
+                )
+                .label("table");
+                for row in 0..ROWS {
+                    let row_h = row_height_for(row);
+                    for col in 0..COLS {
+                        let idx = row * COLS + col;
+                        let label = cell_labels[idx];
+                        let cell_h = if row_h == 0.0 {
+                            0.0
+                        } else if col % 2 == 0 {
+                            row_h
+                        } else {
+                            (row_h * 0.5).max(1.0)
+                        };
+                        let child = if force_scan && idx == ROWS * COLS - 1 {
+                            box_node(UndeclaredLeaf(Size::new(10.0, cell_h))).label(label)
+                        } else {
+                            box_node(RenderColoredBox::red(10.0, cell_h)).label(label)
+                        };
+                        node = node.child(child);
+                    }
+                }
+                let run = RenderTester::mount(node)
+                    .with_constraints(BoxConstraints::loose(Size::new(200.0, 2000.0)))
+                    .run_layout();
+                let labels: Vec<(RenderId, String)> =
+                    std::iter::once((run.id("table"), "table".into()))
+                        .chain(cell_labels.iter().map(|l| (run.id(l), (*l).into())))
+                        .collect();
+                (run, labels)
+            };
+
+            let (searched, searched_labels) = build(false);
+            let (scanned, scanned_labels) = build(true);
+
+            let mut max_rects_read = 0_u64;
+            for &label in cell_labels {
+                let id = searched.id(label);
+                let offset = searched.offset(id);
+                let size = searched.box_geometry(id);
+                let xs = [
+                    offset.dx - 0.25,
+                    offset.dx,
+                    offset.dx + size.width * 0.5,
+                    (offset.dx + size.width).next_down(),
+                    offset.dx + size.width,
+                ];
+                let ys = [
+                    offset.dy,
+                    offset.dy + size.height * 0.5,
+                    (offset.dy + size.height).next_down(),
+                ];
+                for x in xs {
+                    for y in ys {
+                        let got = named_path(&searched, &searched_labels, x, y);
+                        let expected = named_path(&scanned, &scanned_labels, x, y);
+                        assert_eq!(
+                            got, expected,
+                            "dir={text_direction:?}, align={alignment:?}, cell={label}, point=({x}, {y}) disagreed with linear scan"
+                        );
+                        let counts = probes_at(searched.owner(), x, y);
+                        assert!(
+                            counts.hit_test_nodes_visited <= 2,
+                            "dir={text_direction:?}, align={alignment:?}, cell={label}, point=({x}, {y}): visited {} nodes (expected <= 2)",
+                            counts.hit_test_nodes_visited,
+                        );
+                        assert!(
+                            counts.hit_test_child_rects_read <= MOST_TABLE_RECTS_READ,
+                            "dir={text_direction:?}, align={alignment:?}, cell={label}, point=({x}, {y}): read {} rects (expected <= {MOST_TABLE_RECTS_READ})",
+                            counts.hit_test_child_rects_read,
+                        );
+                        max_rects_read = max_rects_read.max(counts.hit_test_child_rects_read);
+                    }
+                }
+            }
+            assert!(
+                max_rects_read > 0,
+                "dir={text_direction:?}, align={alignment:?}: search must have read child rects instead of scanning"
+            );
+        }
+    }
+
+    // Fallback: a cell moved into an earlier row's slot by RenderTransform is still hit
+    // because RenderTransform does not declare HIT_TEST_STAYS_IN_SIZE.
+    let run = RenderTester::mount(
+        box_node(RenderTable::new(2).with_column_widths(HashMap::from([
+            (0, TrackSize::Fixed(40.0)),
+            (1, TrackSize::Fixed(40.0)),
+        ])))
+        .label("table")
+        .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("r0c0"))
+        .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("r0c1"))
+        .child(
+            box_node(RenderTransform::new(Matrix4::translation(0.0, -15.0, 0.0)))
+                .child(box_node(RenderColoredBox::green(40.0, 20.0)).label("shifted")),
+        )
+        .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("r1c1")),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+    .run_layout();
+    assert_eq!(
+        run.hit_first(10.0, 10.0),
+        Some(run.id("shifted")),
+        "shifted cell (row 1 moved up into row 0) must be hit on top of r0c0"
+    );
+    assert_eq!(
+        run.hit_first(10.0, 2.0),
+        Some(run.id("r0c0")),
+        "r0c0 is still hit above shifted's translated bounds"
+    );
+
+    // A Column of RenderTables searches its tables because RenderTable declares
+    // HIT_TEST_STAYS_IN_SIZE.
+    let mut col = box_node(RenderFlex::column()).label("col");
+    for i in 0..12 {
+        col = col.child(
+            box_node(
+                RenderTable::new(1)
+                    .with_column_widths(HashMap::from([(0, TrackSize::Fixed(40.0))])),
+            )
+            .label(LABELS[i])
+            .child(box_node(RenderColoredBox::red(40.0, 10.0)).label(LABELS[12 + i])),
+        );
+    }
+    let col_run = RenderTester::mount(col)
+        .with_size(Size::new(40.0, 120.0))
+        .run_layout();
+    let counts = probes_at(col_run.owner(), 10.0, 5.0);
+    assert!(
+        counts.hit_test_nodes_visited <= 3,
+        "Column -> RenderTable -> cell should visit <= 3 nodes, got {}",
+        counts.hit_test_nodes_visited
     );
 }
