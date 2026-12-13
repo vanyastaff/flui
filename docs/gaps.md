@@ -867,13 +867,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A lazy sliver keeps in place the row its own scroll offset names (`AnswerSettlement::begin`, `crates/flui-objects/src/sliver/answer_settlement.rs`, ADR-0417 §1), and that offset is the viewport's less the extents of the slivers above it. When one of them changes its extent (a header that grows), the sliver is handed an offset that names another row, and `RenderViewport` (`crates/flui-objects/src/sliver/viewport/viewport.rs`) moves nothing to compensate: `harness_tree_sliver_a_change_in_a_frame_that_moves_the_offset_keeps_the_top_row` holds the row the new offset names, not the one shown before. Holding the row that was shown is scroll anchoring across slivers, a rule of the viewport that no ADR decides yet.
 - The entry closes when the viewport keeps a row in place across a change of extent of the slivers above it, with a harness row for a sliver above a list that changes its extent.
 
-### A sliver list returns a failed walk's correction at any offset
-
-> **Environments:** all · **Who it hurts:** Apps whose `SliverList` child fails its layout part-way through a walk: the next layout returns the correction the failed walk had gathered, at whatever offset it runs, so the viewport moves by an amount nothing owes there · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `RenderSliverList` (`crates/flui-objects/src/sliver/sliver_list.rs`) keeps `pending_correction` across layouts and hands it to `walk_virtualizer_band`, which clears it only when the walk returns. The varied-extent list and the tree sliver fix the same class through `AnswerSettlement`: a layout that fails keeps the row it took, and the next layout measures from it only while its offset names that row (ADR-0417 §3; `harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change`, the failed-walk cases, and `harness_tree_sliver_a_failed_layout_keeps_its_row_while_the_offset_names_it`). The nearest `SliverList` row is `harness_sliver_list_records_each_child_at_its_own_extent`, which has no failing child.
-- The entry closes when the sliver list returns a failed walk's correction only to a layout whose offset names the row that walk showed, with a row that fails a child part-way and lays out again at the same offset and at another row's.
-
 ### flui-rendering documents a splice's correction as the scroll correction of an edit
 
 > **Environments:** all · **Who it hurts:** Contributors who add a second sliver that edits its rows and read the offset index's own documentation: it tells them to return the sum of the splices' corrections, the rule ADR-0417 replaced because it is wrong by what a part-hidden block hides · **Parity:** none (documents of a frozen crate)
