@@ -28,6 +28,8 @@ use super::{
 #[derive(Debug, Clone)]
 pub struct Effect(Layer);
 
+const _: () = assert!(std::mem::size_of::<Effect>() <= 64);
+
 impl Effect {
     /// The layer it opens.
     #[must_use]

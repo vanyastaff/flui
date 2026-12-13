@@ -734,3 +734,49 @@ fn a_version_finds_a_region_past_many_runs_without_allocating() {
     );
     assert_eq!(heap.allocations, 0, "{heap:?}");
 }
+
+/// Steady 2D `TransformLayer` updates (`at_rest`, `moving`, `try_inverse`),
+/// untracked `OpacityLayer` construction, and `Effect::clone` across inline and
+/// `Arc`-shared variants allocate nothing on the heap.
+#[test]
+fn steady_2d_transform_and_effect_clones_allocate_nothing() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let shared_region = Effect::from(AnnotatedRegionLayer::new(
+        Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+        Arc::new(42_u32),
+    ));
+    let (heap, (inv, alpha, cloned_region)) = HeapCounts::during(|| {
+        let slide = TransformLayer::moving(Matrix4::translation(18.5, -4.0, 0.0));
+        let spin = TransformLayer::at_rest(Matrix4::rotation_z(0.5));
+        let inv = spin.try_inverse().expect("rotation is invertible");
+        let slide_effect = Effect::from(slide);
+        let cloned_slide = slide_effect.clone();
+        std::hint::black_box((&slide_effect, &cloned_slide));
+        let fade = Effect::from(flui_layer::OpacityLayer::new(0.65));
+        let cloned_fade = fade.clone();
+        std::hint::black_box(&fade);
+        let alpha = match cloned_fade.as_layer() {
+            flui_layer::Layer::Opacity(layer) => layer.alpha(),
+            _ => unreachable!(),
+        };
+        let cloned_region = shared_region.clone();
+        (inv, alpha, cloned_region)
+    });
+    assert!((alpha - 0.65).abs() < 1e-12);
+    assert_eq!(cloned_region.as_layer().kind_name(), "AnnotatedRegion");
+    assert_eq!(
+        (inv.transform() * Matrix4::rotation_z(0.5))
+            .transform_point(4.0, 0.0)
+            .0
+            .round(),
+        4.0
+    );
+    assert_eq!(
+        (heap.allocations, heap.reallocations),
+        (0, 0),
+        "2D TransformLayer construction, try_inverse, OpacityLayer::new, and Effect::clone must allocate nothing: {heap:?}"
+    );
+}

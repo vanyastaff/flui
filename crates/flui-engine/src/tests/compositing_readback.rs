@@ -292,7 +292,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
     );
     let follower_id = tree.push_child(
         branch_b,
-        Layer::Follower(FollowerLayer::new(link).with_size(Size::new(10.0, 10.0))),
+        Layer::from(FollowerLayer::new(link).with_size(Size::new(10.0, 10.0))),
     );
 
     // The follower's child: a 10×10 opaque red rect at its own local origin.
@@ -398,7 +398,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
 
     let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
     let shader = Shader::solid(Color::rgba(10, 20, 30, 128));
-    let mut tree = LayerTree::new(Layer::ShaderMask(ShaderMaskLayer::new(
+    let mut tree = LayerTree::new(Layer::from(ShaderMaskLayer::new(
         shader,
         BlendMode::SrcOver,
         bounds,

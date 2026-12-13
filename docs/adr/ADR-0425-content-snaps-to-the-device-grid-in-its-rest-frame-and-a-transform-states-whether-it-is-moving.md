@@ -167,7 +167,7 @@ each change builds"). *new* marks a test that does not exist at `8803f09`. The h
 | The same offsets, once the chunks are admitted | `chunks_recorded` is 0 in every later frame, across 4096 device pixels of travel | `a_moving_translation_replays_its_recordings`, engine readback, *new* | grid |
 | A frame that repaints one boundary under a moving translation | its pixels equal a full frame's | `a_damaged_frame_under_a_moving_scope_matches_a_full_one`, engine readback with `mismatches` (`damage_readback.rs:842`), *new* | grid |
 | The flip of a statement | a patch that changes only the motion is one damage, of the scope's footprint with its kernel | `a_motion_flip_damages_the_scope_once`, scene, *new* | grid |
-| The cost of the statement | a frame under a moving scope allocates what the same frame allocates at rest, and its `RasterCounters::render_passes` (`crates/flui-foundation/src/raster_counters.rs:18`) equal the frame's at rest; `size_of::<TransformLayer>() <= size_of::<Matrix4>() + 8` and `size_of::<Ctm>() <= size_of::<glam::DMat4>() + 56`, asserted in `const` | `a_frame_under_a_moving_scope_allocates_what_it_does_at_rest`, heap, *new*; `a_moving_scope_adds_no_pass`, engine readback, *new*; the two `const` assertions; `a_steady_state_frame_allocates_nothing` (`crates/flui-animation/tests/tick_allocation.rs`) and the `slide_transition_tick` perf scenario (`crates/flui-widgets/tests/perf.rs`) keep their counts | statement (the layer's size, the two kept counts), grid |
+| The cost of the statement | a frame under a moving scope allocates what the same frame allocates at rest, and its `RasterCounters::render_passes` (`crates/flui-foundation/src/raster_counters.rs:18`) equal the frame's at rest; `size_of::<TransformLayer>() <= 64` and `size_of::<Ctm>() <= size_of::<glam::DMat4>() + 56`, asserted in `const` | `a_frame_under_a_moving_scope_allocates_what_it_does_at_rest`, heap, *new*; `a_moving_scope_adds_no_pass`, engine readback, *new*; the two `const` assertions; `a_steady_state_frame_allocates_nothing` (`crates/flui-animation/tests/tick_allocation.rs`) and the `slide_transition_tick` perf scenario (`crates/flui-widgets/tests/perf.rs`) keep their counts | statement (the layer's size, the two kept counts), grid |
 | Recording cost per command | the first-frame and update rows of the `raster_share` bench (`crates/flui-app`) within 2% of `main` | a run by hand on a machine with an adapter and a display server, on the branch and on `main`, dated in the change; no job holds it | grid |
 | A list scrolled at a fractional speed at a ratio of 1.25 | each row keeps its device height over 16 frames, and the last row meets the viewport's end | `scrolled_rows_keep_their_device_heights`, facade readback in `sliver_clip_readbacks`, *new* | scroll |
 | A border of one logical pixel | each side covers one device row or column at ratios 1.25 and 1.5, at three fractional origins, and a child inset by `ResolvedBorder::insets` meets it | `a_one_logical_pixel_border_is_one_device_pixel`, batcher over `paint_border`, *new* | widths |
@@ -243,10 +243,11 @@ pub enum Motion {
 }
 impl Motion { pub const fn when(moving: bool) -> Self; }
 
-pub struct TransformLayer { transform: Matrix4, motion: Motion }
+pub struct TransformLayer { /* inline 2D affine [f64; 6] or Arc<Matrix4>, Motion, Option<Arc<TransformTrack>> */ }
 impl TransformLayer {
-    pub const fn at_rest(transform: Matrix4) -> Self;
-    pub const fn moving(transform: Matrix4) -> Self;
+    pub fn at_rest(transform: Matrix4) -> Self;
+    pub fn moving(transform: Matrix4) -> Self;
+    pub fn transform(&self) -> Matrix4;
     pub const fn motion(&self) -> Motion;
     /// The inverse, with this layer's motion; `None` when the matrix is singular.
     pub fn try_inverse(&self) -> Option<TransformLayer>;

@@ -128,7 +128,7 @@ impl TransformLayer {
     pub fn sample(&self, at: TrackTime) -> (Matrix4, Motion);
 }
 impl OpacityLayer {
-    pub fn tracked(track: MotionTrack, offset: Offset<f64>) -> Self;
+    pub fn tracked(track: impl Into<Arc<MotionTrack>>, offset: Offset<f64>) -> Self;
     pub fn alpha_at(&self, at: TrackTime) -> f64;
 }
 ```

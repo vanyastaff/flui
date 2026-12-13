@@ -33,6 +33,69 @@ impl Motion {
     }
 }
 
+#[derive(Clone)]
+enum StoredTransform {
+    /// 2D affine matrix `[m0, m1, m4, m5, m12, m13]` with Z and W identity.
+    /// Covers 2D translations, scales, rotations and shears inline with zero heap allocation.
+    Affine2d { coeffs: [f64; 6], motion: Motion },
+    /// General 4x4 3D or perspective matrix.
+    Full {
+        matrix: Arc<Matrix4>,
+        motion: Motion,
+    },
+}
+
+impl StoredTransform {
+    #[inline]
+    fn new(transform: Matrix4, motion: Motion) -> Self {
+        let m = &transform.m;
+        if m[2] == 0.0
+            && m[3] == 0.0
+            && m[6] == 0.0
+            && m[7] == 0.0
+            && m[8] == 0.0
+            && m[9] == 0.0
+            && m[10] == 1.0
+            && m[11] == 0.0
+            && m[14] == 0.0
+            && m[15] == 1.0
+        {
+            Self::Affine2d {
+                coeffs: [m[0], m[1], m[4], m[5], m[12], m[13]],
+                motion,
+            }
+        } else {
+            Self::Full {
+                matrix: Arc::new(transform),
+                motion,
+            }
+        }
+    }
+
+    #[inline]
+    fn matrix(&self) -> Matrix4 {
+        match self {
+            Self::Affine2d {
+                coeffs: [m0, m1, m4, m5, m12, m13],
+                ..
+            } => Matrix4 {
+                m: [
+                    *m0, *m1, 0.0, 0.0, *m4, *m5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, *m12, *m13, 0.0,
+                    1.0,
+                ],
+            },
+            Self::Full { matrix, .. } => **matrix,
+        }
+    }
+
+    #[inline]
+    const fn motion(&self) -> Motion {
+        match self {
+            Self::Affine2d { motion, .. } | Self::Full { motion, .. } => *motion,
+        }
+    }
+}
+
 /// Layer that applies a full matrix transformation to its children, with the
 /// [`Motion`] its driver states.
 ///
@@ -76,29 +139,47 @@ impl Motion {
 /// let layer = TransformLayer::moving(matrix);
 /// assert_eq!(layer.motion(), Motion::Moving);
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub struct TransformLayer {
-    /// The transformation matrix.
-    transform: Matrix4,
-    /// Whether a run or a gesture is changing `transform`.
-    motion: Motion,
+    stored: StoredTransform,
     /// The translation's motion, for a layer whose matrix is where that motion rests. Shared:
     /// a clone of the layer points at the same track.
     track: Option<Arc<TransformTrack>>,
 }
 
-/// The motion and the track each add one word to the matrix (ADR-0425 and ADR-0439,
-/// "Targets").
-const _: () = assert!(size_of::<TransformLayer>() <= size_of::<Matrix4>() + 16);
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "Debug shows the matrix and motion that StoredTransform encodes"
+)]
+impl std::fmt::Debug for TransformLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransformLayer")
+            .field("transform", &self.transform())
+            .field("motion", &self.motion())
+            .field("track", &self.track)
+            .finish()
+    }
+}
+
+impl PartialEq for TransformLayer {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.motion() == other.motion()
+            && self.track == other.track
+            && self.transform() == other.transform()
+    }
+}
+
+/// Inline 2D affine representation plus motion and optional track fits in one 64-byte cache line.
+const _: () = assert!(size_of::<TransformLayer>() <= 64);
 
 impl TransformLayer {
     /// Transforms the subtree by `transform`, which holds its value.
     #[inline]
     #[must_use]
-    pub const fn at_rest(transform: Matrix4) -> Self {
+    pub fn at_rest(transform: Matrix4) -> Self {
         Self {
-            transform,
-            motion: Motion::AtRest,
+            stored: StoredTransform::new(transform, Motion::AtRest),
             track: None,
         }
     }
@@ -106,10 +187,9 @@ impl TransformLayer {
     /// Transforms the subtree by `transform`, which a run or a gesture is changing.
     #[inline]
     #[must_use]
-    pub const fn moving(transform: Matrix4) -> Self {
+    pub fn moving(transform: Matrix4) -> Self {
         Self {
-            transform,
-            motion: Motion::Moving,
+            stored: StoredTransform::new(transform, Motion::Moving),
             track: None,
         }
     }
@@ -125,8 +205,10 @@ impl TransformLayer {
         let track = Into::<Arc<TransformTrack>>::into(track);
         let rest = track.rest();
         Self {
-            transform: Matrix4::translation(rest.dx, rest.dy, 0.0) * base,
-            motion: Motion::Moving,
+            stored: StoredTransform::new(
+                Matrix4::translation(rest.dx, rest.dy, 0.0) * base,
+                Motion::Moving,
+            ),
             track: Some(track),
         }
     }
@@ -145,13 +227,14 @@ impl TransformLayer {
     /// from then on; any other layer answers what it states, at every time. No allocation.
     #[must_use]
     pub fn sample(&self, at: TrackTime) -> (Matrix4, Motion) {
+        let transform = self.transform();
         match &self.track {
-            None => (self.transform, self.motion),
-            Some(track) if track.is_settled(at) => (self.transform, Motion::AtRest),
+            None => (transform, self.motion()),
+            Some(track) if track.is_settled(at) => (transform, Motion::AtRest),
             Some(track) => {
                 let (offset, rest) = (track.offset_at(at), track.rest());
                 let ahead = Matrix4::translation(offset.dx - rest.dx, offset.dy - rest.dy, 0.0);
-                (ahead * self.transform, Motion::Moving)
+                (ahead * transform, Motion::Moving)
             }
         }
     }
@@ -187,15 +270,15 @@ impl TransformLayer {
     /// The matrix applied to the subtree.
     #[inline]
     #[must_use]
-    pub const fn transform(&self) -> &Matrix4 {
-        &self.transform
+    pub fn transform(&self) -> Matrix4 {
+        self.stored.matrix()
     }
 
     /// Whether a run or a gesture is changing the matrix.
     #[inline]
     #[must_use]
     pub const fn motion(&self) -> Motion {
-        self.motion
+        self.stored.motion()
     }
 
     /// Whether the layer is the identity at every time: its matrix is, and no track moves it
@@ -203,14 +286,14 @@ impl TransformLayer {
     #[inline]
     #[must_use]
     pub fn is_identity(&self) -> bool {
-        self.track.is_none() && self.transform.is_identity()
+        self.track.is_none() && self.transform().is_identity()
     }
 
     /// `point` mapped through the matrix.
     #[inline]
     #[must_use]
     pub fn transform_point(&self, point: Point<f64>) -> Point<f64> {
-        let (x, y) = self.transform.transform_point(point.x, point.y);
+        let (x, y) = self.transform().transform_point(point.x, point.y);
         Point::new(x, y)
     }
 
@@ -219,10 +302,9 @@ impl TransformLayer {
     #[inline]
     #[must_use]
     pub fn try_inverse(&self) -> Option<TransformLayer> {
-        let inverse = self.transform.try_inverse()?;
+        let inverse = self.transform().try_inverse()?;
         Some(Self {
-            transform: inverse,
-            motion: self.motion,
+            stored: StoredTransform::new(inverse, self.motion()),
             track: None,
         })
     }

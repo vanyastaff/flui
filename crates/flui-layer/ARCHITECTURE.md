@@ -41,10 +41,14 @@ is the contract with `flui-engine`, whose wgpu backend matches every variant. A 
 that match and lands its GPU lowering in the same change. There is no third-party `impl Layer`
 extension point, and plugin authors cannot define layer types — the accepted trade-off.
 
-Every payload is inline: `Picture` (`Arc` + `Rect`) and `ClipPath` (a `Path`, whose clones share its
-built curves) are small, so a sealed picture run costs no heap allocation beyond its `Arc`. A
-`Layer` is 160 B on x86_64, the size of its largest effect; re-measure before boxing anything.
-**Unasserted:** no test pins this.
+Hot-path payloads (`Picture` at 8 B, `Offset` at 16 B, `ClipRect` at 40 B, `Leader` at 40 B,
+`Opacity` at 40 B with its optional track behind `Arc`, and `Transform` at 64 B storing 2D affine
+matrices inline in `[f64; 6]` and general 3D matrices behind `Arc<Matrix4>`) sit inline, so a
+sealed picture run, a boundary offset, a rectangle clip, an opacity update or a 2D transform tick
+allocates nothing; the ten larger clip, filter, follower, annotation and surface payloads sit
+behind `Arc` so `Layer` and `Effect` fit in one 64 B cache line on 64-bit targets and clone without
+heap allocation. Pinned by compile-time assertions and
+`layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
 
 ### 2. Append-only `LayerTree` with a leader index, not a mutable tree plus a side registry
 

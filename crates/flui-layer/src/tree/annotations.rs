@@ -60,7 +60,7 @@ impl LayerTree {
     /// placement cannot be inverted or resolved.
     fn point_in_layer(&self, id: LayerId, layer: &Layer, point: Point<f64>) -> Option<Point<f64>> {
         let transform = match layer {
-            Layer::Transform(transform) => *transform.transform(),
+            Layer::Transform(transform) => transform.transform(),
             Layer::Follower(_) => resolve_follower_transform(self, id)?,
             _ => {
                 let offset = layer.local_translation();

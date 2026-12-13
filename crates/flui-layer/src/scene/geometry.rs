@@ -27,10 +27,9 @@ use crate::{LayerLink, LeaderClip};
 /// outward.
 ///
 /// A step names its map rather than holding one: a placement or a layer's
-/// offset is a translation, a transform layer's matrix is borrowed from the
-/// layer, and a follower's resolved map is held once by its chain
-/// ([`Links`]), so a step stays the size of a rect and a chain copies no
-/// matrices.
+/// offset is a translation, a transform layer is borrowed by reference, and a
+/// follower's resolved map is held once by its chain ([`Links`]), so a step
+/// stays the size of a rect and a chain copies no matrices.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Link<'v> {
     /// The inner space is the outer one moved by this offset.
@@ -39,7 +38,7 @@ pub(crate) enum Link<'v> {
     /// with the motion its driver states: the engine carries a moving
     /// translation in whole device pixels, which can land what it holds up
     /// to half a pixel from its true place (ADR-0425 §3).
-    Matrix(&'v Matrix4, Motion),
+    Matrix(&'v crate::TransformLayer),
     /// The inner space's map into the outer one, a follower's: the resolved
     /// map at this index of its chain.
     Resolved(usize),
@@ -63,7 +62,12 @@ impl Link<'_> {
     /// matrix and adds nothing.
     fn carried(&self) -> f64 {
         match self {
-            Self::Matrix(matrix, Motion::Moving) if matrix.as_translation().is_some() => 1.0,
+            Self::Matrix(layer)
+                if layer.motion() == Motion::Moving
+                    && layer.transform().as_translation().is_some() =>
+            {
+                1.0
+            }
             _ => 0.0,
         }
     }
@@ -79,9 +83,9 @@ pub(crate) struct Links<'v> {
 
 /// The map one step applies.
 #[derive(Clone, Copy)]
-enum Map<'m> {
+enum Map {
     Translate(Offset),
-    Matrix(&'m Matrix4),
+    Matrix(Matrix4),
 }
 
 impl<'v> Links<'v> {
@@ -101,11 +105,11 @@ impl<'v> Links<'v> {
 
     /// The map `link`, a step of this chain, applies; `None` for a step that
     /// maps nothing.
-    fn map(&self, link: &Link<'v>) -> Option<Map<'_>> {
+    fn map(&self, link: &Link<'v>) -> Option<Map> {
         match *link {
             Link::Translate(offset) => Some(Map::Translate(offset)),
-            Link::Matrix(matrix, _) => Some(Map::Matrix(matrix)),
-            Link::Resolved(index) => Some(Map::Matrix(&self.resolved[index])),
+            Link::Matrix(layer) => Some(Map::Matrix(layer.transform())),
+            Link::Resolved(index) => Some(Map::Matrix(self.resolved[index])),
             Link::Clip(_) | Link::Filter(_) | Link::Extent(_) | Link::Everywhere | Link::Hidden => {
                 None
             }
@@ -113,12 +117,12 @@ impl<'v> Links<'v> {
     }
 }
 
-impl Map<'_> {
+impl Map {
     /// `rect` mapped by this map, covered by a rect.
     fn rect(self, rect: Rect<f64>) -> Reach {
         match self {
             Self::Translate(offset) => translated(rect, offset),
-            Self::Matrix(matrix) => mapped(matrix, rect),
+            Self::Matrix(matrix) => mapped(&matrix, rect),
         }
     }
 
@@ -132,7 +136,7 @@ impl Map<'_> {
                     ctm.m[12 + row] += ctm.m[row] * offset.dx + ctm.m[4 + row] * offset.dy;
                 }
             }
-            Self::Matrix(matrix) => *ctm *= *matrix,
+            Self::Matrix(matrix) => *ctm *= matrix,
         }
     }
 }
@@ -192,7 +196,7 @@ impl Scope {
         for link in &links.steps {
             shrink.push(scale);
             if let Some(Map::Matrix(matrix)) = links.map(link) {
-                scale *= least_scale(matrix);
+                scale *= least_scale(&matrix);
             }
         }
         links
@@ -264,7 +268,7 @@ pub(crate) fn least_scale_of(links: &Links<'_>) -> f64 {
         .steps
         .iter()
         .filter_map(|link| match links.map(link) {
-            Some(Map::Matrix(matrix)) => Some(least_scale(matrix)),
+            Some(Map::Matrix(matrix)) => Some(least_scale(&matrix)),
             Some(Map::Translate(_)) | None => None,
         })
         .product()
@@ -710,7 +714,7 @@ impl<'v> Geometry<'v> {
     ) {
         match layer {
             Layer::Transform(transform) => {
-                out.push(Link::Matrix(transform.transform(), transform.motion()));
+                out.push(Link::Matrix(transform));
                 // A track moves what is inside with time alone: it can land anywhere the
                 // clips outside it allow, so no cull drops it and a change to it reaches
                 // them all (ADR-0439 §5).
@@ -901,7 +905,7 @@ impl<'v> Geometry<'v> {
                         kernel: 0.0,
                     });
                     let scale = match content.layers()[next_effect].as_layer() {
-                        Layer::Transform(transform) => least_scale(transform.transform()),
+                        Layer::Transform(transform) => least_scale(&transform.transform()),
                         // Resolved once here, for its scale and its links.
                         Layer::Follower(_) => {
                             let resolution = self.resolve(

@@ -71,7 +71,7 @@ pub fn opacity_alphas(tree: &LayerTree) -> Vec<f64> {
 #[must_use]
 pub fn transform_matrices(tree: &LayerTree) -> Vec<Matrix4> {
     collect(tree, |layer| match layer {
-        Layer::Transform(transform) => Some(*transform.transform()),
+        Layer::Transform(transform) => Some(transform.transform()),
         _ => None,
     })
 }
@@ -83,10 +83,10 @@ pub fn transform_matrices(tree: &LayerTree) -> Vec<Matrix4> {
 pub fn transform_matrices_at(tree: &LayerTree, at: TrackTime) -> Vec<Matrix4> {
     collect(tree, |layer| match layer {
         Layer::Transform(transform) => Some(transform.track().map_or_else(
-            || *transform.transform(),
+            || transform.transform(),
             |track| {
                 let offset = track.offset_at(at);
-                Matrix4::translation(offset.dx, offset.dy, 0.0) * *transform.transform()
+                Matrix4::translation(offset.dx, offset.dy, 0.0) * transform.transform()
             },
         )),
         _ => None,
@@ -97,7 +97,7 @@ pub fn transform_matrices_at(tree: &LayerTree, at: TrackTime) -> Vec<Matrix4> {
 #[must_use]
 pub fn first_transform_matrix(tree: &LayerTree) -> Option<Matrix4> {
     find_first(tree, |layer| match layer {
-        Layer::Transform(transform) => Some(*transform.transform()),
+        Layer::Transform(transform) => Some(transform.transform()),
         _ => None,
     })
 }

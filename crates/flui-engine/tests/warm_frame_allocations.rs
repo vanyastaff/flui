@@ -638,7 +638,7 @@ fn a_track_tick_allocates_nothing() {
     };
     let track = TransformTrack::translation(axis(120.0), axis(0.0));
     assert!(track.settles_at() > start.saturating_add(INTERVAL * 200));
-    let scene = Scene::new(LayerTree::new(Layer::Transform(TransformLayer::tracked(
+    let scene = Scene::new(LayerTree::new(Layer::from(TransformLayer::tracked(
         Matrix4::IDENTITY,
         track,
     ))));

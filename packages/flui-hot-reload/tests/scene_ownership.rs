@@ -43,10 +43,10 @@ thread_local! {
 fn build_scene(_: f64, _: f64) -> Scene {
     let next = NEXT_BUILD.with(|slot| slot.borrow().clone());
     match next {
-        NextBuild::Payload(drops) => Scene::new(LayerTree::new(Layer::AnnotatedRegion(
+        NextBuild::Payload(drops) => Scene::new(LayerTree::new(Layer::from(
             AnnotatedRegionLayer::sized_by_parent(Arc::new(Payload(drops))),
         ))),
-        NextBuild::PanickingDrop(drops) => Scene::new(LayerTree::new(Layer::AnnotatedRegion(
+        NextBuild::PanickingDrop(drops) => Scene::new(LayerTree::new(Layer::from(
             AnnotatedRegionLayer::sized_by_parent(Arc::new(PanickingPayload(drops))),
         ))),
         NextBuild::Empty => Scene::default(),
@@ -215,11 +215,9 @@ mod app_drop_ownership {
     #[test]
     fn app_drop_destroys_payloads_contains_panics_and_ignores_null() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let counted = Box::into_raw(Box::new(Scene::new(LayerTree::new(
-            Layer::AnnotatedRegion(AnnotatedRegionLayer::sized_by_parent(Arc::new(Payload(
-                Arc::clone(&drops),
-            )))),
-        ))))
+        let counted = Box::into_raw(Box::new(Scene::new(LayerTree::new(Layer::from(
+            AnnotatedRegionLayer::sized_by_parent(Arc::new(Payload(Arc::clone(&drops)))),
+        )))))
         .cast::<std::ffi::c_void>();
         // SAFETY: uniquely owned `Box<Scene>` allocated in this image.
         unsafe { flui_app_drop(counted) };
@@ -233,11 +231,9 @@ mod app_drop_ownership {
         unsafe { flui_app_drop(std::ptr::null_mut()) };
         assert_eq!(drops.load(Ordering::SeqCst), 1);
 
-        let panicking = Box::into_raw(Box::new(Scene::new(LayerTree::new(
-            Layer::AnnotatedRegion(AnnotatedRegionLayer::sized_by_parent(Arc::new(
-                PanickingPayload(Arc::clone(&drops)),
-            ))),
-        ))))
+        let panicking = Box::into_raw(Box::new(Scene::new(LayerTree::new(Layer::from(
+            AnnotatedRegionLayer::sized_by_parent(Arc::new(PanickingPayload(Arc::clone(&drops)))),
+        )))))
         .cast::<std::ffi::c_void>();
         // SAFETY: uniquely owned `Box<Scene>` allocated in this image; its
         // payload panics on drop and must stay contained inside `flui_app_drop`.

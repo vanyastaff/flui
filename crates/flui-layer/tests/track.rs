@@ -354,7 +354,7 @@ pub(crate) fn a_tracked_layer_samples_its_matrix_and_alpha() {
     assert_eq!(layer.motion(), Motion::Moving);
     assert_eq!(layer.track(), Some(&track));
     assert_eq!(
-        *layer.transform(),
+        layer.transform(),
         Matrix4::translation(300.0, 40.0, 0.0) * base
     );
 
@@ -373,11 +373,11 @@ pub(crate) fn a_tracked_layer_samples_its_matrix_and_alpha() {
     assert_eq!(first.transform_point(0.0, 0.0), (0.0, 0.0));
     assert_eq!(
         layer.sample(track.settles_at()),
-        (*layer.transform(), Motion::AtRest)
+        (layer.transform(), Motion::AtRest)
     );
     assert_eq!(
         layer.sample(TrackTime::REST),
-        (*layer.transform(), Motion::AtRest)
+        (layer.transform(), Motion::AtRest)
     );
     // A layer that states its matrix alone answers it at every time.
     let fixed = TransformLayer::moving(base);
@@ -548,7 +548,7 @@ pub(crate) fn sampling_a_track_allocates_nothing() {
     let root = writer.current().root();
     let mut content = BoundaryContent::builder();
     content.push_effect(Effect::from(layer.clone()), RenderId::new(2), 0);
-    content.push_effect(Effect::from(opacity), RenderId::new(3), 0);
+    content.push_effect(Effect::from(opacity.clone()), RenderId::new(3), 0);
     content.chunk(chunk(4, version));
     writer.push(SceneOp::Publish {
         node: root,
