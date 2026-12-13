@@ -904,7 +904,8 @@ impl SemanticsOwner {
             // Focus and reveal move the cursor or the viewport, not the
             // control, so they stay available on a disabled element, as the
             // owner's rule has it.
-            if wire.disabled
+            if (self.is_element_or_ancestor_disabled(element.get())
+                || actionability::disabled_through_ancestors(&node))
                 && !matches!(
                     request.action,
                     ActionName::Focus | ActionName::ScrollIntoView

@@ -296,16 +296,21 @@ impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
         );
 
         let tab_layers: Vec<BoxedView> = {
-            let mut should_build = self.should_build_tab.borrow_mut();
-            should_build.resize(tab_count, false);
-            if let Some(flag) = should_build.get_mut(current_index) {
-                *flag = true;
-            }
+            let flags: Vec<bool> = {
+                let mut should_build = self.should_build_tab.borrow_mut();
+                should_build.resize(tab_count, false);
+                if let Some(flag) = should_build.get_mut(current_index) {
+                    *flag = true;
+                }
+                should_build.clone()
+            };
 
-            (0..tab_count)
-                .map(|index| {
+            flags
+                .into_iter()
+                .enumerate()
+                .map(|(index, build_tab)| {
                     let active = index == current_index;
-                    let content = if should_build[index] {
+                    let content = if build_tab {
                         (view.tab_builder)(ctx, index)
                     } else {
                         SizedBox::shrink().boxed()
@@ -385,5 +390,68 @@ impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
                 .bottom(0.0)
                 .boxed(),
         ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CupertinoTabBarItem;
+    use flui_sdk::widgets::{Icon, IconData};
+    use flui_testing::scenario::{TestWindow, Tester};
+    use std::cell::Cell;
+
+    type ContextBuild = Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
+
+    #[derive(Clone, StatelessView)]
+    struct ContextHost(ContextBuild);
+
+    impl StatelessView for ContextHost {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            (self.0)(ctx)
+        }
+    }
+
+    #[test]
+    fn reentrant_should_build_access_inside_tab_builder_does_not_panic_on_refcell_borrow() {
+        let controller = CupertinoTabController::new(0);
+        let state_slot: Rc<RefCell<Option<Rc<CupertinoTabScaffoldState>>>> =
+            Rc::new(RefCell::new(None));
+        let slot_for_builder = Rc::clone(&state_slot);
+        let ran = Rc::new(Cell::new(false));
+        let ran_for_builder = Rc::clone(&ran);
+
+        let bar = CupertinoTabBar::new(vec![
+            CupertinoTabBarItem::new(Icon::new(IconData::new(0xF3A1))).label("A"),
+            CupertinoTabBarItem::new(Icon::new(IconData::new(0xF3A2))).label("B"),
+        ]);
+        let view = CupertinoTabScaffold::new(bar, controller, move |_ctx, _index| {
+            if let Some(state) = slot_for_builder.borrow().as_ref() {
+                assert!(
+                    state.should_build_tab.try_borrow_mut().is_ok(),
+                    "CupertinoTabScaffoldState::should_build_tab must not be borrowed across user tab_builder"
+                );
+                ran_for_builder.set(true);
+            }
+            SizedBox::shrink().into_view().boxed()
+        });
+        let state = Rc::new(CupertinoTabScaffoldState {
+            should_build_tab: RefCell::new(Vec::new()),
+            build_phase: BuildPhase::new(),
+        });
+        *state_slot.borrow_mut() = Some(Rc::clone(&state));
+
+        let state_for_host = Rc::clone(&state);
+        let t = Tester::mount_in(
+            ContextHost(Rc::new(move |ctx| {
+                state_for_host.build(&view, ctx).into_view().boxed()
+            })),
+            TestWindow::default(),
+        );
+        assert!(
+            ran.get(),
+            "tab_builder executed without holding should_build_tab borrow"
+        );
+        t.finish();
     }
 }

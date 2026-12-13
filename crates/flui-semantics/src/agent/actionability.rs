@@ -396,7 +396,7 @@ fn is_self_or_under(node: &NodeRef<'_>, ancestor: &NodeRef<'_>) -> bool {
 }
 
 /// Whether the node or any ancestor refuses interaction.
-fn disabled_through_ancestors(node: &NodeRef<'_>) -> bool {
+pub(super) fn disabled_through_ancestors(node: &NodeRef<'_>) -> bool {
     let mut current = Some(*node);
     while let Some(candidate) = current {
         if candidate.is_disabled() {

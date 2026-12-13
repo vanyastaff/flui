@@ -136,12 +136,22 @@ impl Drop for SwipeCallbacks {
     }
 }
 
-struct SwipeState {
+struct SwipeTracking {
     accepted: bool,
     /// The contact crossed the slop on the swipe's axis, the admitted way.
     crossed: bool,
     timeline: EventTimeline,
     velocity: VelocityTracker,
+}
+
+enum SwipeState {
+    Tracking(Box<SwipeTracking>),
+    /// Retained after release when the contact crossed slop with a valid fling
+    /// before the arena resolved, so a win delivered on or after `Up` still fires.
+    Released {
+        entry: crate::gesture::GestureArenaEntry,
+        details: SwipeDetails,
+    },
 }
 
 /// Recognizes a swipe; see the `swipe` module documentation.
@@ -284,15 +294,15 @@ impl SwipeGestureRecognizer {
         let now = self.contact.arena().sample_now();
         let claim = {
             let mut state = self.state.borrow_mut();
-            let Some(state) = state.as_mut() else {
+            let Some(SwipeState::Tracking(tracking)) = state.as_mut() else {
                 return;
             };
             for (sample_stamp, sample) in history {
-                let time = state.timeline.instant(sample_stamp, now);
-                state.velocity.add_position(time, sample);
+                let time = tracking.timeline.instant(sample_stamp, now);
+                tracking.velocity.add_position(time, sample);
             }
-            let time = state.timeline.instant(stamp, now);
-            state.velocity.add_position(time, position);
+            let time = tracking.timeline.instant(stamp, now);
+            tracking.velocity.add_position(time, position);
             let travel = component(
                 slop_travel(position - snapshot.local, global - snapshot.global),
                 axis,
@@ -301,10 +311,10 @@ impl SwipeGestureRecognizer {
                 Axis::Horizontal => snapshot.settings.pan_slop_horizontal_for(snapshot.kind),
                 Axis::Vertical => snapshot.settings.pan_slop_vertical_for(snapshot.kind),
             };
-            if state.crossed || travel.abs() <= slop {
+            if tracking.crossed || travel.abs() <= slop {
                 None
             } else if self.start.admits(PhysicalEdge::towards(axis, travel)) {
-                state.crossed = true;
+                tracking.crossed = true;
                 Some(true)
             } else {
                 Some(false)
@@ -327,48 +337,55 @@ impl SwipeGestureRecognizer {
             return;
         };
         let now = self.contact.arena().sample_now();
-        // A swipe that never crossed its slop recognized nothing: it leaves
-        // the contest, so the Up sweep cannot hand it the contact.
-        let end = if self
-            .state
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.crossed || state.accepted)
-        {
-            ContactEnd::Contending
-        } else {
-            ContactEnd::Withdrawn
-        };
-        let swipe = self.state.take().and_then(|mut state| {
-            if !(state.accepted && state.crossed) {
-                return None;
+        let contact_entry = self.contact.entry();
+        let (end, ready) = {
+            let mut slot = self.state.borrow_mut();
+            match slot.take() {
+                Some(SwipeState::Tracking(mut tracking)) if tracking.crossed => {
+                    let time = tracking.timeline.instant(event_time(event), now);
+                    let axis = self.start.axis();
+                    let raw = Velocity::new(on_rail(
+                        tracking.velocity.velocity_at(time).pixels_per_second,
+                        Some(axis),
+                    ));
+                    let velocity = snapshot.settings.resolve_fling_velocity(snapshot.kind, raw);
+                    let along = component(velocity.pixels_per_second, axis);
+                    let towards = PhysicalEdge::towards(axis, along);
+                    let details =
+                        (along != 0.0 && self.start.admits(towards)).then_some(SwipeDetails {
+                            towards,
+                            velocity,
+                            kind: snapshot.kind,
+                        });
+                    if tracking.accepted {
+                        (ContactEnd::Contending, details)
+                    } else if let (Some(entry), Some(details)) = (contact_entry, details) {
+                        *slot = Some(SwipeState::Released { entry, details });
+                        (ContactEnd::Contending, None)
+                    } else {
+                        (ContactEnd::Withdrawn, None)
+                    }
+                }
+                Some(SwipeState::Tracking(tracking)) if tracking.accepted => {
+                    (ContactEnd::Contending, None)
+                }
+                _ => (ContactEnd::Withdrawn, None),
             }
-            let time = state.timeline.instant(event_time(event), now);
-            let axis = self.start.axis();
-            let rail = Some(axis);
-            let raw = Velocity::new(on_rail(
-                state.velocity.velocity_at(time).pixels_per_second,
-                rail,
-            ));
-            let velocity = snapshot.settings.resolve_fling_velocity(snapshot.kind, raw);
-            let along = component(velocity.pixels_per_second, axis);
-            let towards = PhysicalEdge::towards(axis, along);
-            (along != 0.0 && self.start.admits(towards)).then_some(SwipeDetails {
-                towards,
-                velocity,
-                kind: snapshot.kind,
-            })
-        });
+        };
         self.contact.finish(end);
-        if let Some(details) = swipe {
-            invoke_callback(
-                self.callbacks.on_swipe.clone(),
-                || {},
-                |callback| {
-                    callback(details);
-                },
-            );
+        if let Some(details) = ready {
+            self.deliver_swipe(details);
         }
+    }
+
+    fn deliver_swipe(&self, details: SwipeDetails) {
+        invoke_callback(
+            self.callbacks.on_swipe.clone(),
+            || {},
+            |callback| {
+                callback(details);
+            },
+        );
     }
 }
 
@@ -438,8 +455,8 @@ impl GestureRecognizer for SwipeGestureRecognizer {
     }
 
     fn cancel(&self) -> CancelOutcome {
-        self.state.replace(None);
-        if self.contact.cancel().is_some() {
+        let lifted = self.retire_lifted();
+        if self.contact.cancel().is_some() || lifted {
             CancelOutcome::Cancelled
         } else {
             CancelOutcome::Idle
@@ -448,11 +465,25 @@ impl GestureRecognizer for SwipeGestureRecognizer {
 }
 
 impl SwipeGestureRecognizer {
+    fn retire_lifted(&self) -> bool {
+        let lifted = if matches!(*self.state.borrow(), Some(SwipeState::Released { .. })) {
+            self.state.replace(None)
+        } else {
+            None
+        };
+        if let Some(SwipeState::Released { entry, .. }) = lifted {
+            super::callback_containment::withdraw_cancelled(&entry, self.contact.arena());
+            return true;
+        }
+        false
+    }
+
     /// Open the contact a primary Down or a touchpad swipe's start begins.
     fn admit(&self, down: crate::pointer::PointerDispatch<'_>) {
         let Some(position) = down.local.position() else {
             return;
         };
+        self.retire_lifted();
         let kind = admission_kind(down.local);
         let settings = self.settings.snapshot_for(kind);
         let estimator = settings.velocity_estimator();
@@ -463,21 +494,35 @@ impl SwipeGestureRecognizer {
         let mut timeline = EventTimeline::default();
         let mut velocity = VelocityTracker::for_gesture(kind, estimator);
         velocity.add_position(timeline.instant(event_time(down.local), now), position);
-        self.state.replace(Some(SwipeState {
-            accepted: false,
-            crossed: false,
-            timeline,
-            velocity,
-        }));
+        self.state
+            .replace(Some(SwipeState::Tracking(Box::new(SwipeTracking {
+                accepted: false,
+                crossed: false,
+                timeline,
+                velocity,
+            }))));
     }
 }
 
 impl GestureArenaMember for SwipeGestureRecognizer {
     fn accept_gesture(&self, contest: GestureContest) {
-        if self.contact.tracks_contest(contest)
-            && let Some(state) = self.state.borrow_mut().as_mut()
+        let mut ready = None;
         {
-            state.accepted = true;
+            let mut slot = self.state.borrow_mut();
+            match slot.as_mut() {
+                Some(SwipeState::Tracking(tracking)) if self.contact.tracks_contest(contest) => {
+                    tracking.accepted = true;
+                }
+                Some(SwipeState::Released { entry, .. }) if entry.contest() == contest => {
+                    if let Some(SwipeState::Released { details, .. }) = slot.take() {
+                        ready = Some(details);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(details) = ready {
+            self.deliver_swipe(details);
         }
     }
 
@@ -485,6 +530,127 @@ impl GestureArenaMember for SwipeGestureRecognizer {
         if self.contact.tracks_contest(contest) {
             self.state.replace(None);
             self.contact.withdraw();
+        } else {
+            let matches_lifted = matches!(
+                &*self.state.borrow(),
+                Some(SwipeState::Released { entry, .. }) if entry.contest() == contest
+            );
+            if matches_lifted {
+                self.state.replace(None);
+            }
         }
+    }
+}
+
+impl Drop for SwipeGestureRecognizer {
+    fn drop(&mut self) {
+        if let Some(SwipeState::Released { entry, .. }) = self.state.get_mut().take() {
+            entry.withdraw_deferred();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{
+        PointerButton, PointerButtons, PointerEvent, PointerMove, PointerPosition, PointerPress,
+        PointerRelease, PointerRole, PointerSample, PointerSource,
+    };
+    use crate::gesture::recognizers::contact::ArenaMembership;
+    use crate::ids::PointerId;
+    use crate::pointer::PointerDispatch;
+    use flui_foundation::geometry::Point;
+    use flui_platform::EventTime;
+    use std::cell::Cell;
+
+    struct PassiveContender;
+    impl GestureArenaMember for PassiveContender {
+        fn accept_gesture(&self, _: GestureContest) {}
+        fn reject_gesture(&self, _: GestureContest) {}
+    }
+
+    fn sample_at(x: f64, y: f64, micros: u64) -> PointerSample {
+        PointerSample::new(
+            EventTime::from_nanos(micros * 1_000),
+            PointerPosition::try_new(Point::new(x, y)).unwrap(),
+        )
+    }
+
+    #[test]
+    fn contending_swipe_winning_arena_sweep_on_up_fires_on_swipe() {
+        use crate::gesture::{GestureComposition, GestureDisposition};
+
+        let arena = GestureArena::new();
+        let (preferred_arena, fallback_arena) = arena
+            .compose(GestureComposition::RequireFailure)
+            .expect("compose")
+            .into_branches();
+        let swiped = Rc::new(Cell::new(0_usize));
+        let swiped_cb = Rc::clone(&swiped);
+        let swipe =
+            SwipeGestureRecognizer::builder(fallback_arena, SwipeStart::Anywhere(Axis::Horizontal))
+                .on_swipe(move |_| swiped_cb.set(swiped_cb.get() + 1))
+                .build();
+
+        let preferred: Rc<dyn GestureArenaMember> = Rc::new(PassiveContender);
+        let preferred_membership = ArenaMembership::new(preferred_arena, Rc::downgrade(&preferred));
+
+        let id = PointerId::try_from(1_u64).unwrap();
+        let source = PointerSource::new(id, PointerKind::Touch).with_role(PointerRole::Primary);
+        let down = PointerEvent::Down(PointerPress::new(
+            source,
+            PointerButton::PRIMARY,
+            PointerButtons::NONE,
+            sample_at(10.0, 10.0, 1_000),
+        ));
+        let preferred_entry = preferred_membership.join(id).expect("preferred joins");
+        preferred_entry.hold();
+        swipe.add_pointer(PointerDispatch::at_root(&down));
+        arena.close(id);
+
+        // Two moves give VelocityTracker >= 3 samples; RequireFailure keeps `swipe`
+        // blocked (`state.crossed == true`, `state.accepted == false`) through `Up`!
+        for (x, micros) in [(110.0, 10_000), (210.0, 20_000)] {
+            let mv = PointerEvent::Move(PointerMove::new(
+                source,
+                PointerButtons::only(PointerButton::PRIMARY),
+                sample_at(x, 10.0, micros),
+            ));
+            swipe.handle_event(PointerDispatch::at_root(&mv));
+        }
+        // A second primary Down arriving while the first contact is still active must be ignored
+        // without clobbering `SwipeState::Tracking`.
+        let id2 = PointerId::try_from(2_u64).unwrap();
+        let source2 = PointerSource::new(id2, PointerKind::Touch).with_role(PointerRole::Primary);
+        let second_down = PointerEvent::Down(PointerPress::new(
+            source2,
+            PointerButton::PRIMARY,
+            PointerButtons::NONE,
+            sample_at(15.0, 15.0, 21_000),
+        ));
+        swipe.add_pointer(PointerDispatch::at_root(&second_down));
+        assert!(
+            matches!(
+                &*swipe.state.borrow(),
+                Some(SwipeState::Tracking(tracking)) if !tracking.accepted && tracking.crossed
+            ),
+            "preferred RequireFailure branch keeps swipe unaccepted before Up and second Down preserves Tracking state"
+        );
+
+        let up = PointerEvent::Up(PointerRelease::new(
+            source,
+            PointerButton::PRIMARY,
+            PointerButtons::only(PointerButton::PRIMARY),
+            sample_at(260.0, 10.0, 25_000),
+        ));
+        swipe.handle_event(PointerDispatch::at_root(&up));
+        preferred_entry.resolve(GestureDisposition::Rejected);
+        preferred_entry.release();
+        assert_eq!(
+            swiped.get(),
+            1,
+            "SwipeGestureRecognizer winning the arena on or after Up must invoke on_swipe"
+        );
     }
 }
