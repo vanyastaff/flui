@@ -841,6 +841,11 @@ impl SemanticsTree {
         self.stable_index.contains_key(&raw)
     }
 
+    /// Views the pending removed stable accessibility IDs without draining them.
+    pub(crate) fn removed_accessibility_ids(&self) -> &[u64] {
+        &self.removed_stable
+    }
+
     /// Drains the stable identities removed since the last drain.
     ///
     /// The publish path's O(removed) prune feed — see the `removed_stable`

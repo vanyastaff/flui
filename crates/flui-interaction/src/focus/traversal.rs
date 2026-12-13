@@ -8,6 +8,8 @@ use super::{
 use crate::ids::FocusNodeId;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Rect;
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use std::{
     cmp::Ordering,
     rc::{Rc, Weak},
@@ -76,12 +78,13 @@ struct GroupSnapshot {
 /// Membership is frozen before any policy callback can mutate the tree.
 pub(super) struct GroupOrderSnapshot {
     groups: Vec<GroupSnapshot>,
-    paths: Vec<(FocusNodeId, Vec<FocusNodeId>)>,
+    group_by_id: FxHashMap<FocusNodeId, usize>,
+    paths: FxHashMap<FocusNodeId, Vec<FocusNodeId>>,
 }
 
 impl GroupOrderSnapshot {
     pub(super) fn new(nodes: &[Rc<FocusNode>], boundary: &Rc<FocusNode>) -> Self {
-        let groups = boundary
+        let groups: Vec<GroupSnapshot> = boundary
             .descendants()
             .filter_map(|node| {
                 node.traversal_group_snapshot().map(|config| GroupSnapshot {
@@ -90,6 +93,11 @@ impl GroupOrderSnapshot {
                     config,
                 })
             })
+            .collect();
+        let group_by_id = groups
+            .iter()
+            .enumerate()
+            .map(|(idx, group)| (group.id, idx))
             .collect();
         let paths = nodes
             .iter()
@@ -104,7 +112,11 @@ impl GroupOrderSnapshot {
                 (node.id(), path)
             })
             .collect();
-        Self { groups, paths }
+        Self {
+            groups,
+            group_by_id,
+            paths,
+        }
     }
 
     pub(super) fn order(
@@ -124,40 +136,40 @@ impl GroupOrderSnapshot {
         failure: &mut FocusClosePanic,
     ) {
         let mut output = Vec::with_capacity(nodes.len());
-        let mut visited = Vec::new();
+        let mut visited = FxHashSet::default();
         for node in nodes.iter() {
             let group = self
                 .paths
-                .iter()
-                .find(|(id, _)| *id == node.id())
-                .and_then(|(_, path)| path.get(depth))
+                .get(&node.id())
+                .and_then(|path| path.get(depth))
                 .copied();
             let Some(id) = group else {
                 output.push(Rc::clone(node));
                 continue;
             };
-            if visited.contains(&id) {
+            if !visited.insert(id) {
                 continue;
             }
-            visited.push(id);
             let mut members: Vec<_> = nodes
                 .iter()
                 .filter(|candidate| {
-                    self.paths.iter().any(|(node_id, path)| {
-                        *node_id == candidate.id() && path.get(depth) == Some(&id)
-                    })
+                    self.paths
+                        .get(&candidate.id())
+                        .and_then(|path| path.get(depth))
+                        == Some(&id)
                 })
                 .cloned()
                 .collect();
             if let Some((_, order)) = cache.iter().find(|(cached, _)| *cached == id) {
-                members.sort_by_key(|node| {
-                    order
-                        .iter()
-                        .position(|id| *id == node.id())
-                        .unwrap_or(usize::MAX)
-                });
+                let mut ranks: FxHashMap<FocusNodeId, usize> =
+                    FxHashMap::with_capacity_and_hasher(order.len(), rustc_hash::FxBuildHasher);
+                for (rank, &node_id) in order.iter().enumerate() {
+                    ranks.entry(node_id).or_insert(rank);
+                }
+                members.sort_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
             } else {
-                if let Some(group) = self.groups.iter().find(|group| group.id == id) {
+                if let Some(&group_idx) = self.group_by_id.get(&id) {
+                    let group = &self.groups[group_idx];
                     failure.run(|| {
                         group
                             .config
@@ -225,12 +237,12 @@ fn group_order(
     }
     let snapshot = GroupOrderSnapshot::new(&nodes, group);
     if let Some((_, order)) = cache.iter().find(|(id, _)| *id == group.id()) {
-        nodes.sort_by_key(|node| {
-            order
-                .iter()
-                .position(|id| *id == node.id())
-                .unwrap_or(usize::MAX)
-        });
+        let mut ranks: FxHashMap<FocusNodeId, usize> =
+            FxHashMap::with_capacity_and_hasher(order.len(), rustc_hash::FxBuildHasher);
+        for (rank, &node_id) in order.iter().enumerate() {
+            ranks.entry(node_id).or_insert(rank);
+        }
+        nodes.sort_by_key(|node| ranks.get(&node.id()).copied().unwrap_or(usize::MAX));
     } else {
         failure.run(|| config.policy.order(&mut nodes, config.direction));
         snapshot.order(&mut nodes, cache, failure);
@@ -542,8 +554,8 @@ pub(super) fn directional_step(
 ) -> ResolvedStep {
     // Retain every backing node and freeze edges before a provider can replace
     // registrations, release the last external owner, or reparent a subtree.
-    let mut scopes = Vec::new();
-    let mut boundaries = Vec::new();
+    let mut scopes: SmallVec<[Rc<FocusScopeNode>; 8]> = SmallVec::new();
+    let mut boundaries: SmallVec<[SpatialBoundary; 8]> = SmallVec::new();
     for node in current.ancestors() {
         if let Some(scope) = node.as_scope() {
             boundaries.push(SpatialBoundary {
@@ -555,10 +567,17 @@ pub(super) fn directional_step(
             boundaries.push(SpatialBoundary { node, edge });
         }
     }
-    let mut candidates: Vec<_> = manager
-        .root_scope()
-        .as_focus_node()
-        .descendants()
+    // Only boundaries up to the first non-`ParentScope` edge can ever be searched,
+    // so collect candidates solely from that outermost reachable boundary rather
+    // than materializing the entire root tree.
+    let outermost_reachable = boundaries
+        .iter()
+        .position(|boundary| !matches!(boundary.edge, TraversalEdgeBehavior::ParentScope))
+        .unwrap_or_else(|| boundaries.len().saturating_sub(1));
+    let mut candidates: SmallVec<[SpatialCandidate; 16]> = boundaries
+        .get(outermost_reachable)
+        .into_iter()
+        .flat_map(|boundary| boundary.node.descendants())
         .map(|node| SpatialCandidate {
             node,
             geometry: GeometrySnapshot::Unqueried,
@@ -575,7 +594,11 @@ pub(super) fn directional_step(
             source,
             direction,
         };
-        for (index, boundary) in boundaries.iter().enumerate() {
+        for (index, boundary) in boundaries
+            .iter()
+            .enumerate()
+            .take(outermost_reachable.saturating_add(1))
+        {
             if let Some(target) = spatial_target(
                 &search,
                 &boundary.node,

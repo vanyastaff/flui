@@ -6,6 +6,14 @@ use super::{
 };
 use flui_foundation::panic::{FailureClass, RecoveryScope};
 
+struct DeliveringGuard<'a>(&'a std::cell::RefCell<super::AnimationControllerInner>);
+
+impl Drop for DeliveringGuard<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().delivering = false;
+    }
+}
+
 impl AnimationController {
     /// Logical teardown has already committed. Physical custody waits for the
     /// active value, status, continuation or waiter round to finish catching its
@@ -90,6 +98,7 @@ impl AnimationController {
         drain: bool,
         retirement: &mut RecoveryScope<'_>,
     ) {
+        let _delivering = drain.then(|| DeliveringGuard(&self.inner));
         retirement.run_classified(FailureClass::Delivery, |retirement| {
             if value_change == ValueChange::Notify {
                 self.notify_value_listeners(retirement);
@@ -123,6 +132,7 @@ impl AnimationController {
 
     /// The outermost caller drains accepted work; reentry only appends to it.
     fn drain_delivery(&self, retirement: &mut RecoveryScope<'_>) {
+        let _delivering = DeliveringGuard(&self.inner);
         let mut settled = false;
         loop {
             let delivery = {
@@ -152,7 +162,6 @@ impl AnimationController {
                         });
                         continue;
                     }
-                    inner.delivering = false;
                     return;
                 }
             };
@@ -227,5 +236,33 @@ impl AnimationController {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_foundation::panic::discard_payload;
+    use std::time::Duration;
+
+    #[test]
+    fn delivering_guard_resets_delivering_flag_on_unwind() {
+        let controller = AnimationController::builder(Duration::from_millis(100)).build();
+        controller.inner.borrow_mut().delivering = true;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test code catches a panic to assert on it (ADR-0303 §5)"
+        )]
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = DeliveringGuard(&controller.inner);
+            assert!(controller.inner.borrow().delivering);
+            panic!("unwind inside delivery scope");
+        }));
+        let payload = unwound.expect_err("closure panicked");
+        discard_payload(payload);
+        assert!(
+            !controller.inner.borrow().delivering,
+            "DeliveringGuard must clear delivering on unwind"
+        );
     }
 }

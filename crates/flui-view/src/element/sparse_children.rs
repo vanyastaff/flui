@@ -11,10 +11,9 @@
 //! from parent-data alone (ADR-0003), so children may be attached in any order —
 //! there is no insertion cursor.
 
-use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::any::TypeId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId, SaltedKey, ViewKey};
@@ -365,12 +364,13 @@ impl SparseChildren {
                 }
             })
             .collect();
-        let mut targets: BTreeSet<usize> = residents
+        let mut targets: Vec<usize> = residents
             .iter()
             .filter(|r| !r.carried_over)
             .map(|r| r.index)
             .collect();
         if let Some(find) = find_index_by_key {
+            let mut added_any = false;
             for resident in &residents {
                 if let Some(key) = resident_key(tree, resident.id)
                     && let Some(new_index) = find_index_or_none(
@@ -382,8 +382,13 @@ impl SparseChildren {
                     )
                     && new_index < item_count
                 {
-                    targets.insert(new_index);
+                    targets.push(new_index);
+                    added_any = true;
                 }
+            }
+            if added_any {
+                targets.sort_unstable();
+                targets.dedup();
             }
         }
         let mut end_reached_at: Option<usize> = None;
@@ -405,16 +410,13 @@ impl SparseChildren {
         // ── Phase 2: match built views to residents ──
         // `matched[k] = Some(resident position)` for built entry `k`. Keyed
         // residents are bucketed by key hash (decided by `key_eq` inside the
-        // bucket, as the dense reconciler does) and keyless ones by index, so
-        // each built view costs O(1) expected rather than a scan of the band.
+        // bucket, as the dense reconciler does); keyless ones are searched via
+        // `residents.binary_search_by_key`, since `residents` comes from
+        // `BTreeMap` in strictly ascending logical-index order.
         let mut keyed_by_hash = KeyHashIndex::over(residents.len());
-        let mut keyless_by_index: FxHashMap<usize, usize> = FxHashMap::default();
         for (pos, resident) in residents.iter().enumerate() {
-            match resident.key_hash {
-                Some(key_hash) => keyed_by_hash.insert(key_hash, pos),
-                None => {
-                    keyless_by_index.insert(resident.index, pos);
-                }
+            if let Some(key_hash) = resident.key_hash {
+                keyed_by_hash.insert(key_hash, pos);
             }
         }
         let mut matched: Vec<Option<usize>> = vec![None; built.len()];
@@ -430,10 +432,10 @@ impl SparseChildren {
                         && resident_key(tree, resident.id).is_some_and(|rk| rk.key_eq(key))
                 })
             } else {
-                keyless_by_index
-                    .get(index)
-                    .copied()
-                    .filter(|&pos| !residents[pos].claimed)
+                residents
+                    .binary_search_by_key(index, |r| r.index)
+                    .ok()
+                    .filter(|&pos| residents[pos].key_hash.is_none() && !residents[pos].claimed)
             };
             if let Some(pos) = candidate
                 && resident_type_matches(tree, residents[pos].id, view)
