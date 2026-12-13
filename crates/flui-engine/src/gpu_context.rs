@@ -910,6 +910,9 @@ impl GpuContext {
         }
         let removed = self.slots.remove(slot).is_some();
         if removed {
+            if let Some(blit) = self.blit.as_mut() {
+                blit.clear_bind_group_cache();
+            }
             self.reclaim_if_all_windows_hidden();
         }
         removed
@@ -2064,6 +2067,9 @@ impl RasterBackend for GpuContext {
     fn release(&mut self, slot: SlotId) {
         if let Some((window, _)) = self.window_slot(slot) {
             window.release();
+            if let Some(blit) = self.blit.as_mut() {
+                blit.clear_bind_group_cache();
+            }
         }
     }
 
@@ -2109,6 +2115,9 @@ impl RasterBackend for GpuContext {
             return;
         }
         if !shown {
+            if let Some(blit) = self.blit.as_mut() {
+                blit.clear_bind_group_cache();
+            }
             self.reclaim_if_all_windows_hidden();
         }
     }
