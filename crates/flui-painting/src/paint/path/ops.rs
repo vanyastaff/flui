@@ -300,6 +300,157 @@ fn point_to_segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     hypot2(p, proj)
 }
 
+/// An axis-aligned box: a point when its corners coincide.
+#[derive(Clone, Copy)]
+struct Bounds {
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+}
+
+impl Bounds {
+    const EMPTY: Self = Self {
+        min_x: f64::INFINITY,
+        min_y: f64::INFINITY,
+        max_x: f64::NEG_INFINITY,
+        max_y: f64::NEG_INFINITY,
+    };
+
+    fn of_segment(a: [f64; 2], b: [f64; 2]) -> Self {
+        Self {
+            min_x: a[0].min(b[0]),
+            min_y: a[1].min(b[1]),
+            max_x: a[0].max(b[0]),
+            max_y: a[1].max(b[1]),
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min_x: self.min_x.min(other.min_x),
+            min_y: self.min_y.min(other.min_y),
+            max_x: self.max_x.max(other.max_x),
+            max_y: self.max_y.max(other.max_y),
+        }
+    }
+
+    /// Whether the two boxes share a point, edges included.
+    fn meets(self, other: Self) -> bool {
+        self.min_x <= other.max_x
+            && other.min_x <= self.max_x
+            && self.min_y <= other.max_y
+            && other.min_y <= self.max_y
+    }
+
+    /// Whether any point of the box lies strictly closer than `reach` to `at` along each axis.
+    fn within(self, at: [f64; 2], reach: f64) -> bool {
+        self.min_x < at[0] + reach
+            && self.max_x > at[0] - reach
+            && self.min_y < at[1] + reach
+            && self.max_y > at[1] - reach
+    }
+}
+
+/// A static two-dimensional tree over boxes: each node bounds the boxes of its range, and its two
+/// children split the range at the median centre along the node's wider side. A query descends
+/// only into nodes its test admits, so it reaches the boxes near a thin or small region, not the
+/// whole column of boxes that shares its x range: `O(log n + k)` for a region that meets `k`
+/// boxes and is no larger than the boxes around it.
+struct BoxTree {
+    /// The boxes, by the index the caller gave them.
+    boxes: Vec<Bounds>,
+    /// The box indices, each node's range contiguous.
+    order: Vec<usize>,
+    nodes: Vec<BoxNode>,
+}
+
+struct BoxNode {
+    bounds: Bounds,
+    start: usize,
+    end: usize,
+    /// The node's two children, `None` for a leaf.
+    children: Option<(usize, usize)>,
+}
+
+impl BoxTree {
+    /// The most boxes a leaf holds.
+    const LEAF: usize = 8;
+
+    fn new(boxes: Vec<Bounds>) -> Self {
+        let mut tree = Self {
+            order: (0..boxes.len()).collect(),
+            boxes,
+            nodes: Vec::new(),
+        };
+        if !tree.boxes.is_empty() {
+            tree.build(0, tree.boxes.len());
+        }
+        tree
+    }
+
+    fn build(&mut self, start: usize, end: usize) -> usize {
+        let bounds = self.order[start..end]
+            .iter()
+            .fold(Bounds::EMPTY, |acc, &i| acc.union(self.boxes[i]));
+        let node = self.nodes.len();
+        self.nodes.push(BoxNode {
+            bounds,
+            start,
+            end,
+            children: None,
+        });
+        if end - start > Self::LEAF {
+            let along_x = bounds.max_x - bounds.min_x >= bounds.max_y - bounds.min_y;
+            let boxes = &self.boxes;
+            let centre = |i: usize| {
+                let b = boxes[i];
+                if along_x {
+                    b.min_x + b.max_x
+                } else {
+                    b.min_y + b.max_y
+                }
+            };
+            let mid = start + (end - start) / 2;
+            self.order[start..end]
+                .select_nth_unstable_by(mid - start, |&a, &b| centre(a).total_cmp(&centre(b)));
+            let left = self.build(start, mid);
+            let right = self.build(mid, end);
+            self.nodes[node].children = Some((left, right));
+        }
+        node
+    }
+
+    /// Call `each` with the index of every box `admits` accepts, descending only into nodes whose
+    /// bounds it accepts. `admits` may narrow as `each` runs: it is asked again at each node.
+    fn visit(&self, admits: impl Fn(Bounds) -> bool, mut each: impl FnMut(usize)) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack: smallvec::SmallVec<[usize; 32]> = smallvec::smallvec![0];
+        while let Some(node) = stack.pop() {
+            #[cfg(test)]
+            visit_candidate();
+            let node = &self.nodes[node];
+            if !admits(node.bounds) {
+                continue;
+            }
+            match node.children {
+                Some((left, right)) => stack.extend([right, left]),
+                None => {
+                    for &i in &self.order[node.start..node.end] {
+                        #[cfg(test)]
+                        visit_candidate();
+                        if admits(self.boxes[i]) {
+                            each(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path> {
     if !lhs.is_finite() || !rhs.is_finite() {
         return None;
@@ -423,17 +574,26 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
     undirected_edges.dedup();
 
     // Second pass: split any edge whose interior passes within `2 * SNAP_EPS` of an existing
-    // vertex (T-junction produced by endpoint snapping), querying x-sorted vertices in
-    // `O((E + V) log V)`.
+    // vertex (T-junction produced by endpoint snapping), querying a 2D tree of the vertices with
+    // each edge's box, so an edge reaches the vertices near it, not every vertex in its x range.
+    // The vertices it finds are tried in x order, the order a scan of x-sorted vertices met them,
+    // so vertices at equal parameters join the chain as they always have.
     let mut verts_by_x: Vec<(f64, f64, usize)> = vertices
         .iter()
         .enumerate()
         .map(|(idx, &[x, y])| (x, y, idx))
         .collect();
     verts_by_x.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let vertex_tree = BoxTree::new(
+        verts_by_x
+            .iter()
+            .map(|&(x, y, _)| Bounds::of_segment([x, y], [x, y]))
+            .collect(),
+    );
 
     let mut refined_edges: Vec<(usize, usize)> = Vec::new();
     let mut chain: smallvec::SmallVec<[(f64, usize); 8]> = smallvec::SmallVec::new();
+    let mut near: Vec<usize> = Vec::new();
     for &(u, v) in &undirected_edges {
         let pu = vertices[u];
         let pv = vertices[v];
@@ -443,18 +603,19 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
         chain.clear();
         chain.push((0.0, u));
         chain.push((1.0, v));
-        let x_lo = pu[0].min(pv[0]) - GRID_CELL;
-        let x_hi = pu[0].max(pv[0]) + GRID_CELL;
-        let y_lo = pu[1].min(pv[1]) - GRID_CELL;
-        let y_hi = pu[1].max(pv[1]) + GRID_CELL;
-        let start = verts_by_x.partition_point(|&(vx, _, _)| vx < x_lo);
-        for &(vx, vy, w) in &verts_by_x[start..] {
-            if vx > x_hi {
-                break;
-            }
-            #[cfg(test)]
-            visit_candidate();
-            if vy < y_lo || vy > y_hi || w == u || w == v {
+        let edge = Bounds::of_segment(pu, pv);
+        let reach = Bounds {
+            min_x: edge.min_x - GRID_CELL,
+            min_y: edge.min_y - GRID_CELL,
+            max_x: edge.max_x + GRID_CELL,
+            max_y: edge.max_y + GRID_CELL,
+        };
+        near.clear();
+        vertex_tree.visit(|b| b.meets(reach), |at| near.push(at));
+        near.sort_unstable();
+        for &at in &near {
+            let (vx, vy, w) = verts_by_x[at];
+            if w == u || w == v {
                 continue;
             }
             let pw = [vx, vy];
@@ -483,149 +644,14 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
     refined_edges.dedup();
 
     // 3. Classify both sides of each undirected edge via open-disk midpoint normal clearance
-    //    (pruned in `O(E log E)` via an implicit binary interval max-tree over `min_x`-sorted
-    //    bounding boxes, immune to wide spine segments) and y-interval winding trees on `lhs`
-    //    and `rhs`.
-    #[derive(Clone, Copy)]
-    struct EdgeBox {
-        min_x: f64,
-        max_x: f64,
-        min_y: f64,
-        max_y: f64,
-        orig_idx: usize,
-        u: usize,
-        v: usize,
-    }
-    fn build_edge_max_x(
-        boxes: &[EdgeBox],
-        tree: &mut [f64],
-        node: usize,
-        l: usize,
-        r: usize,
-    ) -> f64 {
-        if l == r {
-            let m = boxes[l].max_x;
-            tree[node] = m;
-            return m;
-        }
-        let mid = l + (r - l) / 2;
-        let left = build_edge_max_x(boxes, tree, node * 2, l, mid);
-        let right = build_edge_max_x(boxes, tree, node * 2 + 1, mid + 1, r);
-        let m = left.max(right);
-        tree[node] = m;
-        m
-    }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "recursive interval-tree clearance query walks disjoint immutable slices without heap state"
-    )]
-    fn query_min_clearance(
-        boxes: &[EdgeBox],
-        tree_max_x: &[f64],
-        vertices: &[[f64; 2]],
-        node: usize,
-        l: usize,
-        r: usize,
-        edge_idx: usize,
-        mid: [f64; 2],
-        min_dist: &mut f64,
-    ) {
-        #[cfg(test)]
-        visit_candidate();
-        if boxes[l].min_x >= mid[0] + *min_dist || tree_max_x[node] <= mid[0] - *min_dist {
-            return;
-        }
-        if l == r {
-            let eb = &boxes[l];
-            if eb.orig_idx != edge_idx
-                && eb.min_y < mid[1] + *min_dist
-                && eb.max_y > mid[1] - *min_dist
-            {
-                let d = point_to_segment_distance(mid, vertices[eb.u], vertices[eb.v]);
-                if d < *min_dist {
-                    *min_dist = d;
-                }
-            }
-            return;
-        }
-        let split = l + (r - l) / 2;
-        if boxes[split + 1].min_x <= mid[0] {
-            query_min_clearance(
-                boxes,
-                tree_max_x,
-                vertices,
-                node * 2 + 1,
-                split + 1,
-                r,
-                edge_idx,
-                mid,
-                min_dist,
-            );
-            query_min_clearance(
-                boxes,
-                tree_max_x,
-                vertices,
-                node * 2,
-                l,
-                split,
-                edge_idx,
-                mid,
-                min_dist,
-            );
-        } else {
-            query_min_clearance(
-                boxes,
-                tree_max_x,
-                vertices,
-                node * 2,
-                l,
-                split,
-                edge_idx,
-                mid,
-                min_dist,
-            );
-            query_min_clearance(
-                boxes,
-                tree_max_x,
-                vertices,
-                node * 2 + 1,
-                split + 1,
-                r,
-                edge_idx,
-                mid,
-                min_dist,
-            );
-        }
-    }
-
-    let mut edge_boxes: Vec<EdgeBox> = refined_edges
-        .iter()
-        .enumerate()
-        .map(|(orig_idx, &(u, v))| {
-            let pu = vertices[u];
-            let pv = vertices[v];
-            EdgeBox {
-                min_x: pu[0].min(pv[0]),
-                max_x: pu[0].max(pv[0]),
-                min_y: pu[1].min(pv[1]),
-                max_y: pu[1].max(pv[1]),
-                orig_idx,
-                u,
-                v,
-            }
-        })
-        .collect();
-    edge_boxes.sort_unstable_by(|a, b| a.min_x.total_cmp(&b.min_x));
-    let mut edge_tree_max_x = vec![f64::NEG_INFINITY; edge_boxes.len() * 4];
-    if !edge_boxes.is_empty() {
-        build_edge_max_x(
-            &edge_boxes,
-            &mut edge_tree_max_x,
-            1,
-            0,
-            edge_boxes.len() - 1,
-        );
-    }
+    //    (the nearest other edge to its midpoint, found in a 2D tree of the edges' boxes) and
+    //    y-interval winding trees on `lhs` and `rhs`.
+    let edge_tree = BoxTree::new(
+        refined_edges
+            .iter()
+            .map(|&(u, v)| Bounds::of_segment(vertices[u], vertices[v]))
+            .collect(),
+    );
     let lhs_winding = WindingTree::new(&lhs_segs, lhs.fill_type());
     let rhs_winding = WindingTree::new(&rhs_segs, rhs.fill_type());
 
@@ -640,20 +666,22 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
         if len <= SNAP_EPS {
             continue;
         }
-        let mut min_dist = len * 0.5;
-        if !edge_boxes.is_empty() {
-            query_min_clearance(
-                &edge_boxes,
-                &edge_tree_max_x,
-                &vertices,
-                1,
-                0,
-                edge_boxes.len() - 1,
-                edge_idx,
-                mid,
-                &mut min_dist,
-            );
-        }
+        // The distance from the midpoint to the nearest other edge, at most half this edge's
+        // length; a box no nearer than the best so far along an axis holds no nearer edge.
+        let min_dist = std::cell::Cell::new(len * 0.5);
+        edge_tree.visit(
+            |b| b.within(mid, min_dist.get()),
+            |other| {
+                if other != edge_idx {
+                    let (a, b) = refined_edges[other];
+                    let d = point_to_segment_distance(mid, vertices[a], vertices[b]);
+                    if d < min_dist.get() {
+                        min_dist.set(d);
+                    }
+                }
+            },
+        );
+        let min_dist = min_dist.get();
         let eps = (0.4 * min_dist).min(0.25 * len).max(1e-7);
         let nx = -dy / len;
         let ny = dx / len;
@@ -780,17 +808,46 @@ mod tests {
         CANDIDATES_VISITED.with(std::cell::Cell::get)
     }
 
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Path {
+        Path::polygon(&[
+            Point::new(x0, y0),
+            Point::new(x1, y0),
+            Point::new(x1, y1),
+            Point::new(x0, y1),
+        ])
+    }
+
+    #[test]
+    fn a_union_keeps_the_sliver_of_gap_between_two_long_edges() {
+        // Each long edge is classified by probing its two sides a little way from its midpoint.
+        // The other square's edge is a hundredth away, so a probe that went a quarter of the
+        // edge's length out would land inside the other square and drop the edge.
+        let united = Path::op(
+            &rect(0.0, 0.0, 100.0, 100.0),
+            &rect(0.0, 100.01, 100.0, 200.0),
+            PathOp::Union,
+        )
+        .expect("boolean union succeeds");
+        assert!(united.contains(Point::new(50.0, 50.0)));
+        assert!(united.contains(Point::new(50.0, 150.0)));
+        assert!(
+            !united.contains(Point::new(50.0, 100.005)),
+            "the gap between the squares stays outside"
+        );
+    }
+
     #[test]
     fn the_union_of_two_combs_visits_far_fewer_candidates_than_a_quadratic_scan() {
         // Four times the teeth makes sixteen times the crossings, and the vertices and edges with
-        // them. The vertex and edge scans prune by x alone, so each edge visits the column of
-        // crossings beside it: 51 times as many candidates at 48 teeth as at 12. A scan of every
-        // vertex or edge against every other would visit 256 times as many.
+        // them. The vertex and edge queries descend a 2D tree to the few boxes near each edge, so
+        // the candidates grow about as the crossings do, 20 times. A scan of every vertex or
+        // edge against every other would visit 256 times as many; one that pruned by x alone
+        // visited each edge's column of crossings, 51 times as many.
         let sparse = candidates_visited_by_union(12);
         let dense = candidates_visited_by_union(48);
         let growth = dense as f64 / sparse as f64;
         assert!(
-            growth < 128.0,
+            growth < 32.0,
             "12 teeth visit {sparse} candidates, 48 teeth {dense}: {growth:.1}x"
         );
     }
