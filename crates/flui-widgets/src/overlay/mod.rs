@@ -141,6 +141,11 @@ pub(crate) struct OverlayShared {
     /// entry placed at a point given in another node's space (a context
     /// menu at a pointer) converts that point into.
     anchor: SubtreeAnchor,
+
+    /// The serving `Overlay`'s pipeline cell, claimed and released with
+    /// `rebuild` so floating placements can map window coordinates into the
+    /// overlay's space during build.
+    pipeline: RefCell<Option<flui_rendering::pipeline::PipelineCell>>,
 }
 
 impl Drop for OverlayShared {
@@ -148,8 +153,10 @@ impl Drop for OverlayShared {
         let entries =
             crate::support::retirement::RetiredValues(std::mem::take(self.entries.get_mut()));
         let rebuild = crate::support::retirement::Terminal::new(self.rebuild.get_mut().take());
+        let pipeline = self.pipeline.get_mut().take();
         drop(entries);
         drop(rebuild);
+        drop(pipeline);
     }
 }
 
@@ -184,7 +191,11 @@ impl OverlayShared {
     /// holds the slot, the claim is refused (logged, never a panic, per
     /// PANIC-POLICY) and the caller builds nothing. Re-claiming by the element
     /// that holds it is a no-op success.
-    fn claim_rebuild(&self, handle: &RebuildHandle) -> bool {
+    fn claim_rebuild(
+        &self,
+        handle: &RebuildHandle,
+        pipeline: Option<&flui_rendering::pipeline::PipelineCell>,
+    ) -> bool {
         // Decided under the borrow; the refusal is logged and the replaced
         // handle dropped after it ends.
         let claim = {
@@ -196,6 +207,9 @@ impl OverlayShared {
         };
         match claim {
             Ok(previous) => {
+                let prev_pipeline =
+                    std::mem::replace(&mut *self.pipeline.borrow_mut(), pipeline.cloned());
+                drop(prev_pipeline);
                 drop(previous);
                 true
             }
@@ -225,7 +239,13 @@ impl OverlayShared {
                 None
             }
         };
+        let released_pipeline = if released.is_some() {
+            self.pipeline.borrow_mut().take()
+        } else {
+            None
+        };
         // Dropped once the borrow has ended.
+        drop(released_pipeline);
         drop(released);
     }
 
@@ -335,6 +355,7 @@ impl OverlayHandle {
                 entries: RefCell::new(Vec::new()),
                 rebuild: RefCell::new(None),
                 anchor: SubtreeAnchor::new(),
+                pipeline: RefCell::new(None),
             }),
         }
     }
@@ -343,6 +364,12 @@ impl OverlayHandle {
     /// its entries are laid out in; `None` while none is mounted.
     pub(crate) fn render_id(&self) -> Option<RenderId> {
         self.shared.anchor.get()
+    }
+
+    /// The pipeline cell of the [`Overlay`] serving this handle; `None` while
+    /// unmounted or mounted without a pipeline.
+    pub(crate) fn pipeline_owner(&self) -> Option<flui_rendering::pipeline::PipelineCell> {
+        self.shared.pipeline.borrow().clone()
     }
 
     /// Whether the [`Overlay`] this handle names is mounted right now, i.e. its
@@ -675,6 +702,7 @@ impl StatefulView for Overlay {
         OverlayState {
             shared: crate::support::retirement::Terminal::new(Rc::clone(&self.handle.shared)),
             rebuild: ctx.rebuild_handle(),
+            pipeline: ctx.pipeline_owner(),
             serving: false,
         }
     }
@@ -695,6 +723,8 @@ pub struct OverlayState {
     /// replacement handle (`did_update_view`) and be released only by its
     /// holder (`dispose`).
     rebuild: RebuildHandle,
+    /// The pipeline cell this overlay is mounted under.
+    pipeline: Option<flui_rendering::pipeline::PipelineCell>,
     /// Whether this state holds `shared`'s rebuild slot. `false` for a second
     /// concurrent mount of one handle, which builds nothing.
     serving: bool,
@@ -722,7 +752,9 @@ impl ViewState<Overlay> for OverlayState {
     /// Publish the rebuild capability so [`OverlayHandle`] mutations, which run
     /// outside any frame phase, can schedule this element.
     fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
-        self.serving = self.shared.claim_rebuild(&self.rebuild);
+        self.serving = self
+            .shared
+            .claim_rebuild(&self.rebuild, self.pipeline.as_ref());
     }
 
     /// A rebuild that hands this element a *different* handle moves the
@@ -737,7 +769,9 @@ impl ViewState<Overlay> for OverlayState {
             self.shared.release_rebuild(self.rebuild.element_id());
         }
         let previous = std::mem::replace(&mut *self.shared, Rc::clone(&new.handle.shared));
-        self.serving = self.shared.claim_rebuild(&self.rebuild);
+        self.serving = self
+            .shared
+            .claim_rebuild(&self.rebuild, self.pipeline.as_ref());
         // The old handle's state may be released here, its entries with it,
         // once this state is consistent again.
         drop(previous);
