@@ -3727,20 +3727,20 @@ pub struct RenderK<
 
 /// A leaf whose layout can be switched to fail with a contract violation.
 #[derive(Debug)]
-struct FailableSizeLeaf {
+struct FallibleSizeLeaf {
     size: Size,
     fail: bool,
 }
 
-impl Inspect for FailableSizeLeaf {
+impl Inspect for FallibleSizeLeaf {
     fn kind(&self) -> &'static str {
-        "FailableSizeLeaf"
+        "FallibleSizeLeaf"
     }
 
     fn inspect(&self, _: &mut Fields<'_>) {}
 }
 
-impl RenderBox for FailableSizeLeaf {
+impl RenderBox for FallibleSizeLeaf {
     type Arity = Leaf;
     type ParentData = BoxParentData;
 
@@ -3750,7 +3750,7 @@ impl RenderBox for FailableSizeLeaf {
     ) -> RenderResult<Size> {
         if self.fail {
             return Err(flui_rendering::RenderError::contract_violation(
-                "FailableSizeLeaf",
+                "FallibleSizeLeaf",
                 "induced layout failure",
             ));
         }
@@ -3775,7 +3775,7 @@ fn harness_animated_size_does_not_move_toward_a_failed_childs_stand_in() {
         ))
         .label("box")
         .child(
-            box_node(FailableSizeLeaf {
+            box_node(FallibleSizeLeaf {
                 size: Size::new(80.0, 60.0),
                 fail: false,
             })
@@ -3789,7 +3789,7 @@ fn harness_animated_size_does_not_move_toward_a_failed_childs_stand_in() {
     let child_id = run.id("child");
     assert_eq!(run.box_geometry(box_id), Size::new(80.0, 60.0));
 
-    flui_rendering::testing::update_render_object::<FailableSizeLeaf>(
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
         run.owner_mut(),
         child_id,
         |leaf| {
@@ -3818,7 +3818,7 @@ fn harness_animated_size_does_not_move_toward_a_failed_childs_stand_in() {
     );
 
     // Recovery to (120, 60) animates from (80, 60) toward (120, 60).
-    flui_rendering::testing::update_render_object::<FailableSizeLeaf>(
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
         run.owner_mut(),
         child_id,
         |leaf| {
@@ -3848,7 +3848,7 @@ fn harness_animated_size_does_not_move_toward_a_failed_childs_stand_in() {
         ))
         .label("box")
         .child(
-            box_node(FailableSizeLeaf {
+            box_node(FallibleSizeLeaf {
                 size: Size::new(80.0, 60.0),
                 fail: true,
             })
@@ -3868,7 +3868,7 @@ fn harness_animated_size_does_not_move_toward_a_failed_childs_stand_in() {
         AnimatedSizeState::Start,
         "a failing first layout must leave the state machine in Start"
     );
-    flui_rendering::testing::update_render_object::<FailableSizeLeaf>(
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
         run.owner_mut(),
         child_id,
         |leaf| {
