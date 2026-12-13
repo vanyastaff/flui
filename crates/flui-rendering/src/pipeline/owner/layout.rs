@@ -683,7 +683,7 @@ impl PipelineOwner {
         let layout_failures = arena.take_layout_failures();
         let layout_successes = arena.take_layout_successes();
         let baseline_reads = arena.take_baseline_reads();
-        let laid_out = arena.take_laid_out();
+        let mut laid_out = arena.take_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
         let walk_degraded = arena.degraded();
@@ -766,9 +766,10 @@ impl PipelineOwner {
         // Needs-paint is marked per object that laid out, applied once per
         // walk to exactly the boundaries that reached layout. Anything else is
         // covered by `mark_needs_paint` finding its enclosing boundary.
-        for id in laid_out {
+        for id in laid_out.drain(..) {
             *queued |= self.scheduler.commit_needs_paint(&self.render_tree, id);
         }
+        self.layout_buffers.keep_laid_out(laid_out);
 
         // A node that lays out re-publishes its semantics geometry. Without
         // that, a frame that only

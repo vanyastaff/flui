@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [filter_3000_memo_rows]
-allocated_bytes = 1165961
-allocations = 3196
+allocated_bytes = 1165929
+allocations = 3195
 builds_run = 21
 damage_full = 0
 damage_rects = 1

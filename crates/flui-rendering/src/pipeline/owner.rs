@@ -648,6 +648,71 @@ mod tests {
         }
     }
 
+    /// A fixed-size leaf that is its own repaint boundary.
+    #[derive(Debug)]
+    struct BoundaryLeaf;
+
+    impl flui_foundation::inspect::Inspect for BoundaryLeaf {
+        fn kind(&self) -> &'static str {
+            "BoundaryLeaf"
+        }
+
+        fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+    }
+
+    impl RenderBox for BoundaryLeaf {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> crate::RenderResult<Size> {
+            Ok(ctx.constraints().constrain(Size::new(10.0, 10.0)))
+        }
+
+        fn is_repaint_boundary(&self) -> bool {
+            true
+        }
+    }
+
+    /// A layout walk records the repaint boundaries it laid out into the list
+    /// the owner keeps, and the owner gives the list back empty once it has
+    /// marked them for paint, so a steady relayout allocates none.
+    #[test]
+    fn a_relayout_records_its_boundaries_into_the_list_the_owner_keeps() {
+        let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(SemanticBox::empty()));
+        owner.set_root_constraints(Some(crate::constraints::BoxConstraints::tight(Size::new(
+            100.0, 100.0,
+        ))));
+        let leaf = owner
+            .insert_child_render_object(root, Box::new(BoundaryLeaf))
+            .expect("BUG: the root is live");
+        let mut scene = crate::testing::SceneHost::new();
+        let mut frame = |owner: &mut PipelineOwner| {
+            scene
+                .run_frame(owner)
+                .expect("BUG: the leaf lays out and paints");
+        };
+        frame(&mut owner);
+
+        owner.mark_needs_layout(leaf);
+        frame(&mut owner);
+        let kept = owner.layout_buffers.laid_out_list();
+        assert!(kept.1 > 0, "the walk handed back the list it recorded into");
+
+        for _ in 0..3 {
+            owner.mark_needs_layout(leaf);
+            frame(&mut owner);
+            assert_eq!(
+                owner.layout_buffers.laid_out_list(),
+                (kept.0, kept.1, 0),
+                "a relayout records into the same list and leaves it empty"
+            );
+        }
+    }
+
     // test_pipeline_owner_hierarchy removed along with the
     // adopt_child/drop_child/child_count/children API. Multi-PipelineOwner
     // scenarios (multi-window) are now owned by flui-app side-by-side.
