@@ -21,6 +21,57 @@ pub(crate) fn polled(stream: Stream) -> io::Result<PolledStream<Stream>> {
     Ok(PolledStream::new(stream))
 }
 
+/// Snapshot of a parent directory's identity and mode around socket `bind`.
+#[cfg(any(unix, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirSnapshot {
+    is_dir: bool,
+    dev: u64,
+    ino: u64,
+    uid: u32,
+    mode: u32,
+}
+
+/// Snapshot of the bound Unix socket entry itself.
+#[cfg(any(unix, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SocketSnapshot {
+    is_socket: bool,
+    uid: u32,
+    mode: u32,
+}
+
+/// Whether the post-bind parent directory and socket entry still belong to the same `0700`
+/// directory owned by `owner` with no group or world permissions on the socket. Any mismatch
+/// refuses without unlinking `path`, since the entry or its parent may have been swapped.
+#[cfg(any(unix, test))]
+#[expect(
+    clippy::verbose_bit_mask,
+    reason = "0o077 names the Unix group and world permission bits directly"
+)]
+const fn post_bind_valid(
+    owner: u32,
+    before: DirSnapshot,
+    after: Option<DirSnapshot>,
+    socket: Option<SocketSnapshot>,
+) -> bool {
+    let Some(after) = after else {
+        return false;
+    };
+    if !after.is_dir
+        || after.dev != before.dev
+        || after.ino != before.ino
+        || after.uid != owner
+        || (after.mode & 0o077) != 0
+    {
+        return false;
+    }
+    let Some(socket) = socket else {
+        return false;
+    };
+    socket.is_socket && socket.uid == owner && (socket.mode & 0o077) == 0
+}
+
 /// The session's endpoint, private to the current user: a socket in the session's `0700`
 /// directory, or a pipe whose DACL grants the current user alone.
 #[cfg(unix)]
@@ -42,29 +93,66 @@ pub(crate) fn bind(endpoint: &str) -> io::Result<Listener> {
             "the socket's directory must be a real 0700 directory owned by the current user",
         )
     };
-    let before = std::fs::symlink_metadata(parent)?;
-    if !before.is_dir() || before.uid() != owner || before.mode() & 0o077 != 0 {
-        return Err(refused());
-    }
-    let mut listener = ListenerOptions::new()
-        .name(name(endpoint)?)
-        .nonblocking(ListenerNonblockingMode::Both)
-        .create_sync()?;
-    let Ok(after) = std::fs::symlink_metadata(parent) else {
-        listener.do_not_reclaim_name_on_drop();
-        return Err(refused());
+    let dir_snapshot = |meta: &std::fs::Metadata| DirSnapshot {
+        is_dir: meta.is_dir(),
+        dev: meta.dev(),
+        ino: meta.ino(),
+        uid: meta.uid(),
+        mode: meta.mode(),
     };
-    if !after.is_dir() || after.dev() != before.dev() || after.ino() != before.ino() {
-        listener.do_not_reclaim_name_on_drop();
+    let socket_snapshot = |meta: &std::fs::Metadata| SocketSnapshot {
+        is_socket: meta.file_type().is_socket(),
+        uid: meta.uid(),
+        mode: meta.mode(),
+    };
+    let before_meta = std::fs::symlink_metadata(parent)?;
+    let before = dir_snapshot(&before_meta);
+    if !before.is_dir || before.uid != owner || before.mode & 0o077 != 0 {
         return Err(refused());
     }
-    let socket = std::fs::symlink_metadata(path)?;
-    if after.uid() != owner
-        || after.mode() & 0o077 != 0
-        || !socket.file_type().is_socket()
-        || socket.uid() != owner
+    let options = ListenerOptions::new()
+        .name(name(endpoint)?)
+        .nonblocking(ListenerNonblockingMode::Both);
+    #[cfg(any(target_os = "android", target_os = "freebsd", target_os = "linux"))]
+    let options = {
+        use interprocess::os::unix::local_socket::ListenerOptionsExt as _;
+        options.mode(0o600)
+    };
+    let mut listener = options.create_sync()?;
+
+    #[cfg(not(any(target_os = "android", target_os = "freebsd", target_os = "linux")))]
     {
-        drop(listener);
+        use rustix::fs::{AtFlags, Mode, OFlags, chmodat, open};
+        if let Some(file_name) = path.file_name()
+            && let Ok(dir_fd) = open(
+                parent,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+                Mode::empty(),
+            )
+        {
+            let dir_file = std::fs::File::from(dir_fd);
+            if let Ok(meta) = dir_file.metadata()
+                && meta.dev() == before.dev
+                && meta.ino() == before.ino
+            {
+                let _ = chmodat(
+                    &dir_file,
+                    file_name,
+                    Mode::from_raw_mode(0o600),
+                    AtFlags::SYMLINK_NOFOLLOW,
+                );
+            }
+        }
+    }
+
+    let after = std::fs::symlink_metadata(parent)
+        .ok()
+        .map(|meta| dir_snapshot(&meta));
+    let socket = std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| socket_snapshot(&meta));
+    if !post_bind_valid(owner, before, after, socket) {
+        listener.do_not_reclaim_name_on_drop();
         return Err(refused());
     }
     Ok(listener)
@@ -187,7 +275,7 @@ mod tests {
     use interprocess::local_socket::traits::{Listener as _, Stream as _};
     use interprocess::local_socket::{Listener, Stream};
 
-    use super::{bind, polled};
+    use super::{DirSnapshot, SocketSnapshot, bind, polled, post_bind_valid};
     use crate::agent::client::name;
     use crate::testing::until_ready;
 
@@ -272,10 +360,96 @@ mod tests {
         assert_eq!(read, reply, "the client reads the reply whole and in order");
     }
 
+    #[test]
+    fn post_bind_valid_rejects_swapped_parent_or_non_socket_or_permissive_mode() {
+        let owner = 1000;
+        let dir = DirSnapshot {
+            is_dir: true,
+            dev: 7,
+            ino: 42,
+            uid: owner,
+            mode: 0o040_700,
+        };
+        let sock = SocketSnapshot {
+            is_socket: true,
+            uid: owner,
+            mode: 0o140_600,
+        };
+        assert!(post_bind_valid(owner, dir, Some(dir), Some(sock)));
+        assert!(!post_bind_valid(owner, dir, None, Some(sock)));
+        assert!(!post_bind_valid(
+            owner,
+            dir,
+            Some(DirSnapshot {
+                is_dir: false,
+                ..dir
+            }),
+            Some(sock),
+        ));
+        assert!(!post_bind_valid(
+            owner,
+            dir,
+            Some(DirSnapshot { dev: 8, ..dir }),
+            Some(sock),
+        ));
+        assert!(!post_bind_valid(
+            owner,
+            dir,
+            Some(DirSnapshot { ino: 43, ..dir }),
+            Some(sock),
+        ));
+        assert!(!post_bind_valid(
+            owner,
+            dir,
+            Some(DirSnapshot {
+                uid: owner + 1,
+                ..dir
+            }),
+            Some(sock),
+        ));
+        assert!(!post_bind_valid(
+            owner,
+            dir,
+            Some(DirSnapshot {
+                mode: 0o040_755,
+                ..dir
+            }),
+            Some(sock),
+        ));
+        assert!(!post_bind_valid(owner, dir, Some(dir), None));
+        assert!(!post_bind_valid(
+            owner,
+            dir,
+            Some(dir),
+            Some(SocketSnapshot {
+                is_socket: false,
+                ..sock
+            }),
+        ));
+        assert!(!post_bind_valid(
+            owner,
+            dir,
+            Some(dir),
+            Some(SocketSnapshot {
+                uid: owner + 1,
+                ..sock
+            }),
+        ));
+        assert!(!post_bind_valid(
+            owner,
+            dir,
+            Some(dir),
+            Some(SocketSnapshot {
+                mode: 0o140_644,
+                ..sock
+            }),
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn bind_refuses_a_shared_or_symlinked_directory_without_creating_the_socket() {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
         let shared = tempfile::tempdir().expect("shared dir");
         let shared_sock = shared.path().join("run.sock");
@@ -303,6 +477,15 @@ mod tests {
         assert_eq!(
             std::fs::read(&target_sentinel).expect("sentinel untouched"),
             b"sentinel"
+        );
+
+        let valid_sock = private.path().join("private.sock");
+        let _listener = bind(valid_sock.to_str().expect("utf-8")).expect("0700 real dir binds");
+        let meta = std::fs::symlink_metadata(&valid_sock).expect("socket metadata");
+        assert_eq!(
+            meta.mode() & 0o077,
+            0,
+            "bound Unix socket mode must grant no group or world permissions"
         );
     }
 }
