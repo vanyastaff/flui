@@ -162,14 +162,15 @@ pub(crate) fn push<V, A, R>(
     };
     let ctx = update_context(core.state(), owner);
     let mut caught = FirstPanic::new();
-    let updated = pipeline_owner.with_mut(|pipeline_owner| {
-        pipeline_owner.update_render_object::<R>(render_id, |render_object| {
-            // A panic here replaces the element with an ErrorView, through the
-            // caller; the failed update reports no impact, so none is applied.
-            caught
-                .contain(|| update(&ctx, render_object))
-                .unwrap_or(RenderUpdateImpact::NONE)
-        })
+    // `PipelineCell::update_render_object` checks the render object out of its
+    // tree slot before invoking `update`, so application code inside `update`
+    // (delegates, replaced values' `Drop`s) runs with no pipeline borrow held.
+    let updated = pipeline_owner.update_render_object::<R>(render_id, |render_object| {
+        // A panic here replaces the element with an ErrorView, through the
+        // caller; the failed update reports no impact, so none is applied.
+        caught
+            .contain(|| update(&ctx, render_object))
+            .unwrap_or(RenderUpdateImpact::NONE)
     });
     assert!(
         updated.is_some(),
@@ -278,12 +279,11 @@ pub(crate) fn unmount<V, A, R>(
             Some(owner.reactive),
             owner.collects_semantics,
         );
-        pipeline_owner.with_mut(|pipeline_owner| {
-            // The node is removed below; releasing it schedules no work.
-            let _ = pipeline_owner.update_render_object::<R>(render_id, |render_object| {
-                let _ = caught.contain(|| release(&ctx, render_object));
-                RenderUpdateImpact::NONE
-            });
+        // The node is removed below; releasing it schedules no work and runs
+        // with no pipeline borrow held.
+        let _ = pipeline_owner.update_render_object::<R>(render_id, |render_object| {
+            let _ = caught.contain(|| release(&ctx, render_object));
+            RenderUpdateImpact::NONE
         });
     }
     finish_unmount(

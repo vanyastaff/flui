@@ -253,6 +253,92 @@ impl PipelineCell {
         result
     }
 
+    /// Lends the render object at `id` to `update` with no borrow of this cell
+    /// held, then restores it and applies the returned
+    /// [`RenderUpdateImpact`](crate::RenderUpdateImpact).
+    ///
+    /// Checking the render object out of its tree slot before calling `update`
+    /// lets application code inside `update` (including a delegate method or a
+    /// replaced value's `Drop`) read the pipeline through this cell without
+    /// hitting a borrow conflict. If `update` panics, the render object is
+    /// still restored with no impact applied and the panic continues unwinding.
+    ///
+    /// Returns `Some(impact)` when `id` names a live node holding `R`, and
+    /// `None` when `id` is stale, holds another type, or is already checked
+    /// out.
+    pub fn update_render_object<R: 'static>(
+        &self,
+        id: flui_foundation::RenderId,
+        update: impl FnOnce(&mut R) -> crate::RenderUpdateImpact,
+    ) -> Option<crate::RenderUpdateImpact> {
+        use crate::RenderUpdateImpact;
+        use crate::storage::CheckedOutObject;
+
+        let checked_out = self.with_mut(|owner| {
+            owner
+                .render_tree
+                .get_mut(id)
+                .and_then(crate::storage::RenderNode::checkout_render_object::<R>)
+        })?;
+
+        struct RestoreGuard<'a> {
+            cell: &'a PipelineCell,
+            id: flui_foundation::RenderId,
+            object: Option<CheckedOutObject>,
+            impact: RenderUpdateImpact,
+        }
+
+        impl Drop for RestoreGuard<'_> {
+            fn drop(&mut self) {
+                let Some(object) = self.object.take() else {
+                    return;
+                };
+                let leftover = self.cell.with_mut(|owner| {
+                    let leftover = match owner.render_tree.get_mut(self.id) {
+                        Some(node) => node.restore_render_object(object),
+                        None => Some(object),
+                    };
+                    if leftover.is_none() && self.impact != RenderUpdateImpact::NONE {
+                        owner.apply_render_update_impact(self.id, self.impact);
+                    }
+                    leftover
+                });
+                // Drop any un-restorable object outside the pipeline borrow.
+                drop(leftover);
+            }
+        }
+
+        let mut guard = RestoreGuard {
+            cell: self,
+            id,
+            object: Some(checked_out),
+            impact: RenderUpdateImpact::NONE,
+        };
+        let render_object = guard
+            .object
+            .as_mut()
+            .and_then(CheckedOutObject::downcast_mut::<R>)
+            .expect("BUG: checkout_render_object verified concrete type R");
+        let impact = update(render_object);
+        guard.impact = impact;
+        drop(guard);
+        Some(impact)
+    }
+
+    /// Removes the render subtree rooted at `id` and drops the removed render
+    /// objects outside this cell's borrow, so their `Drop` implementations
+    /// (and any delegates they own) can read the pipeline cleanly.
+    #[must_use]
+    pub fn remove_render_object(&self, id: flui_foundation::RenderId) -> usize {
+        let mut removed_nodes = self.with_mut(|owner| owner.take_removed_render_object(id));
+        let count = removed_nodes.len();
+        removed_nodes.clear();
+        if removed_nodes.capacity() > 0 {
+            self.with_mut(|owner| owner.restore_removed_nodes_buffer(removed_nodes));
+        }
+        count
+    }
+
     /// Runs `f`, during which every
     /// [`remove_render_object`](PipelineOwner::remove_render_object) of a
     /// child of `parent` on this owner removes its subtree but leaves the

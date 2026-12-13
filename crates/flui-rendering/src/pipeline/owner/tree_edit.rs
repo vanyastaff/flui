@@ -176,6 +176,22 @@ impl PipelineOwner {
     /// parent's removal takes it. Must not run mid-phase — the layout/paint
     /// walks hold raw borrows into the slab.
     pub fn remove_render_object(&mut self, id: RenderId) -> usize {
+        let mut removed_nodes = self.take_removed_render_object(id);
+        let count = removed_nodes.len();
+        // Destructors run last, against a committed tree and owner (ADR-0252,
+        // ADR-0287): one that panics leaves nothing half-removed; in a batch,
+        // the stale list stays recorded for the compaction.
+        // `clear` drops every node even when one panics; the buffer is kept
+        // only when none did.
+        removed_nodes.clear();
+        self.restore_removed_nodes_buffer(removed_nodes);
+        count
+    }
+
+    pub(super) fn take_removed_render_object(
+        &mut self,
+        id: RenderId,
+    ) -> Vec<crate::storage::RenderNode> {
         debug_assert!(
             !self.scheduler.is_laying_out() && !self.scheduler.is_painting(),
             "remove_render_object during an active layout/paint phase — \
@@ -183,7 +199,7 @@ impl PipelineOwner {
              between-frame work",
         );
         if self.teardown_takes(id) {
-            return 0;
+            return Vec::new();
         }
         let former_parent = self.render_tree.parent(id);
         let batched = former_parent.is_some() && former_parent == self.removal_batch.parent;
@@ -203,14 +219,16 @@ impl PipelineOwner {
         }
         let count = removed_nodes.len();
         tracing::debug!(?id, count, "remove_render_object: subtree disposed");
-        // Destructors run last, against a committed tree and owner (ADR-0252,
-        // ADR-0287): one that panics leaves nothing half-removed; in a batch,
-        // the stale list stays recorded for the compaction.
-        // `clear` drops every node even when one panics; the buffer is kept
-        // only when none did.
-        removed_nodes.clear();
-        self.removed_nodes = removed_nodes;
-        count
+        removed_nodes
+    }
+
+    pub(super) fn restore_removed_nodes_buffer(
+        &mut self,
+        removed_nodes: Vec<crate::storage::RenderNode>,
+    ) {
+        if removed_nodes.capacity() > self.removed_nodes.capacity() {
+            self.removed_nodes = removed_nodes;
+        }
     }
 
     /// Opens a removal batch for the children of `parent`: until the

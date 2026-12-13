@@ -93,6 +93,8 @@ mod recovered_panic_context;
 mod recovered_panics;
 #[path = "reload.rs"]
 mod reload;
+#[path = "render_update_borrow.rs"]
+mod render_update_borrow;
 #[path = "runtime_seam.rs"]
 mod runtime_seam;
 #[path = "seam_record.rs"]
