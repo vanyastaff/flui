@@ -59,14 +59,15 @@ const ADAPTIVE_ESTIMATE_RELATIVE_TOLERANCE: f64 = 0.05;
 /// | `offset`             | `scroll_offset`                                           |
 /// | `main_extent`        | `remaining_paint_extent`                                  |
 /// | `cache_before`       | `(-cache_origin).max(0)` — cache behind the leading edge  |
-/// | `cache_after`        | `(remaining_cache_extent - remaining_paint_extent).max(0)`|
+/// | `cache_after`        | `(remaining_cache_extent + cache_origin - remaining_paint_extent).max(0)` |
 ///
 /// This is a free function that lives *outside* the `virtualization` module
 /// (which must stay protocol-agnostic).
 #[inline]
 pub(super) fn constraints_to_scroll_window(c: &SliverConstraints) -> ScrollWindow {
     let cache_before = (-c.cache_origin).max(0.0);
-    let cache_after = (c.remaining_cache_extent - c.remaining_paint_extent).max(0.0);
+    let cache_after =
+        (c.remaining_cache_extent + c.cache_origin - c.remaining_paint_extent).max(0.0);
     ScrollWindow {
         offset: c.scroll_offset,
         main_extent: c.remaining_paint_extent,
@@ -549,8 +550,8 @@ impl BandExtents<'_> {
 /// under `constraints`: painted and cached where the window and the cache
 /// reach, overflowing when it is longer than the window or scrolled.
 pub(super) fn band_geometry(constraints: &SliverConstraints, scroll_extent: f64) -> SliverGeometry {
-    let paint_extent = calc_paint_offset(constraints, 0.0, scroll_extent);
-    let cache_extent = calc_cache_offset(constraints, 0.0, scroll_extent);
+    let paint_extent = constraints.calculate_paint_offset(0.0, scroll_extent);
+    let cache_extent = constraints.calculate_cache_offset(0.0, scroll_extent);
     SliverGeometry::new(scroll_extent, paint_extent, 0.0)
         .with_max_paint_extent(scroll_extent)
         .with_cache_extent(cache_extent)
@@ -591,27 +592,6 @@ pub(super) fn take_anchor_correction(pending_correction: &mut f64) -> Option<f64
         *pending_correction = 0.0;
         Some(out)
     }
-}
-
-// Pure-function mirrors of `RenderSliver::calculate_paint_offset` /
-// `calculate_cache_offset`.  Identical formulae, but free functions avoid
-// requiring `&self` in the shared walk.
-#[inline]
-fn calc_paint_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
-    debug_assert!(from <= to);
-    let a = c.scroll_offset;
-    let b = c.scroll_offset + c.remaining_paint_extent;
-    (to.min(b) - from.max(a)).max(0.0)
-}
-
-#[inline]
-fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
-    debug_assert!(from <= to);
-    let a = c.scroll_offset + c.cache_origin;
-    let b = c.scroll_offset + c.remaining_cache_extent;
-    (to.min(b) - from.max(a))
-        .max(0.0)
-        .min(c.remaining_cache_extent)
 }
 
 // ============================================================================

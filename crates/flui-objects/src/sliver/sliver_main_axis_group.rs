@@ -27,6 +27,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::Offset;
 use flui_foundation::inspect::{Fields, Inspect};
+use smallvec::{SmallVec, smallvec};
 
 use flui_rendering::{
     constraints::{GrowthDirection, SliverConstraints, SliverGeometry},
@@ -34,6 +35,10 @@ use flui_rendering::{
     parent_data::SliverPhysicalParentData,
     traits::RenderSliver,
 };
+
+/// Inline capacity for per-child scratch offsets in [`RenderSliverMainAxisGroup`]:
+/// groups of up to eight slivers lay out without touching the heap.
+const INLINE_GROUP_CHILDREN: usize = 8;
 
 /// Absolute values below this threshold collapse to zero, guarding the
 /// running subtractions in the child constraint derivation against f64 drift.
@@ -103,13 +108,6 @@ impl RenderSliver for RenderSliverMainAxisGroup {
             return Ok(SliverGeometry::ZERO);
         }
 
-        // Growth-direction iteration order: forward walks 0..n, reverse
-        // walks n..0.
-        let order: Vec<usize> = match constraints.growth_direction {
-            GrowthDirection::Forward => (0..child_count).collect(),
-            GrowthDirection::Reverse => (0..child_count).rev().collect(),
-        };
-
         let mut scroll_offset = 0.0_f64;
         let mut layout_offset = 0.0_f64;
         let mut max_paint_extent = 0.0_f64;
@@ -120,10 +118,16 @@ impl RenderSliver for RenderSliverMainAxisGroup {
 
         // Per-child main-axis paint offsets, committed after the correction
         // passes below.
-        let mut child_paint_offsets = vec![0.0_f64; child_count];
-        let mut child_paint_extents = vec![0.0_f64; child_count];
+        let mut child_paint_offsets: SmallVec<[f64; INLINE_GROUP_CHILDREN]> =
+            smallvec![0.0_f64; child_count];
+        let mut child_paint_extents: SmallVec<[f64; INLINE_GROUP_CHILDREN]> =
+            smallvec![0.0_f64; child_count];
 
-        for (walked, &index) in order.iter().enumerate() {
+        for walked in 0..child_count {
+            let index = match constraints.growth_direction {
+                GrowthDirection::Forward => walked,
+                GrowthDirection::Reverse => child_count - 1 - walked,
+            };
             let before_offset_paint_extent =
                 self.calculate_paint_offset(&constraints, 0.0, scroll_offset);
 
@@ -138,7 +142,8 @@ impl RenderSliver for RenderSliverMainAxisGroup {
                 fix_precision_error(paint_offset - before_offset_paint_extent).max(0.0);
             child_constraints.remaining_paint_extent = fix_precision_error(
                 constraints.remaining_paint_extent - before_offset_paint_extent,
-            );
+            )
+            .max(0.0);
             child_constraints.remaining_cache_extent =
                 fix_precision_error(remaining_cache_extent + cache_extent_correction).max(0.0);
             child_constraints.preceding_scroll_extent =
@@ -165,13 +170,14 @@ impl RenderSliver for RenderSliverMainAxisGroup {
 
             if child_geometry.cache_extent != 0.0 {
                 remaining_cache_extent = fix_precision_error(
-                    remaining_cache_extent - child_geometry.cache_extent - cache_extent_correction,
-                );
+                    remaining_cache_extent - child_geometry.cache_extent + cache_extent_correction,
+                )
+                .max(0.0);
                 cache_origin = (corrected_cache_origin + child_geometry.cache_extent).min(0.0);
             }
 
             debug_assert!(
-                walked + 1 == order.len() || max_paint_extent.is_finite(),
+                walked + 1 == child_count || max_paint_extent.is_finite(),
                 "unreachable sliver: a sliver follows a sliver with an \
              infinite max paint extent"
             );
@@ -198,11 +204,7 @@ impl RenderSliver for RenderSliverMainAxisGroup {
             }
         }
 
-        let cache_extent = self.calculate_cache_offset(
-            &constraints,
-            constraints.scroll_offset.min(0.0),
-            scroll_offset,
-        );
+        let cache_extent = self.calculate_cache_offset(&constraints, 0.0, scroll_offset);
         let paint_extent = paint_offset.clamp(0.0, constraints.remaining_paint_extent);
 
         // Reversed effective axes (up/left) place each child from the far
@@ -226,6 +228,7 @@ impl RenderSliver for RenderSliverMainAxisGroup {
 
         Ok(SliverGeometry::new(scroll_offset, paint_extent, 0.0)
             .with_max_paint_extent(max_paint_extent)
+            .with_max_scroll_obstruction(max_scroll_obstruction_extent)
             .with_cache_extent(cache_extent)
             .with_visual_overflow(
                 scroll_offset > constraints.remaining_paint_extent

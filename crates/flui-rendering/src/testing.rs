@@ -71,6 +71,7 @@ pub mod assertions;
 pub mod frame;
 mod frame_paint;
 mod harness;
+pub mod heap;
 pub mod inspect;
 pub mod parent_data;
 mod predictions;
@@ -95,6 +96,7 @@ pub use harness::{
     CompositingRun, FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
     update_render_object,
 };
+pub use heap::{BoxLayoutHeapMeter, SliverLayoutHeapMeter};
 pub use inspect::{Probe, hit_path_with_transforms, localize_hit_point};
 pub use parent_data::ParentDataSeed;
 pub use predictions::{

@@ -26,10 +26,10 @@
 //!   `child_parent_data_mut` calls.
 //! * `set_padding` returns the exact pipeline impact.
 //!   `mark_needs_layout` short-circuit.
-//! * Sliver-protocol calculate_paint_offset / calculate_cache_offset are
-//!   inlined as private associated functions (`paint_offset`,
-//!   `cache_offset`) so helpers can be `&self`-free pure functions and
-//!   remain test-friendly.
+//! * Paint- and cache-window extents come directly from
+//!   [`SliverConstraints::calculate_paint_offset`] and
+//!   [`SliverConstraints::calculate_cache_offset`], keeping the pure
+//!   helpers `&self`-free without duplicating window math.
 
 use flui_foundation::Single;
 use flui_foundation::geometry::Axis;
@@ -164,63 +164,39 @@ impl RenderSliverPadding {
         (before, after, main, cross)
     }
 
-    /// Sliver paint-offset calculation inlined as a pure function so the math
-    /// helpers below stay independent of `self`. Mirrors the trait default in
-    /// [`RenderSliver::calculate_paint_offset`].
-    #[inline]
-    fn paint_offset(constraints: &SliverConstraints, from: f64, to: f64) -> f64 {
-        debug_assert!(
-            from <= to,
-            "paint_offset: from ({from}) must be <= to ({to})"
-        );
-        let a = constraints.scroll_offset;
-        let b = constraints.scroll_offset + constraints.remaining_paint_extent;
-        (to.min(b) - from.max(a)).max(0.0)
-    }
-
-    /// Sliver cache-offset calculation inlined as a pure function. Mirrors
-    /// the trait default in [`RenderSliver::calculate_cache_offset`].
-    #[inline]
-    fn cache_offset(constraints: &SliverConstraints, from: f64, to: f64) -> f64 {
-        debug_assert!(
-            from <= to,
-            "cache_offset: from ({from}) must be <= to ({to})"
-        );
-        let a = constraints.scroll_offset + constraints.cache_origin;
-        let b = constraints.scroll_offset + constraints.remaining_cache_extent;
-        (to.min(b) - from.max(a))
-            .max(0.0)
-            .min(constraints.remaining_cache_extent)
-    }
-
     /// Computes the sliver child's constraints given the parent
     /// constraints and the padding insets.
     ///
     /// The child gets a copy of the parent constraints with:
     /// - `scroll_offset` reduced by the leading padding (clamped to 0),
-    /// - `cache_origin` extended by the leading padding (clamped to 0
-    ///   on the high side — `cache_origin` is always <= 0),
+    /// - `cache_origin` advanced by the leading cache padding and clamped into
+    ///   `-child_scroll_offset..=0.0`,
     /// - positive `overlap` reduced by the leading paint padding,
-    /// - `remaining_paint_extent` reduced by the leading paint padding,
-    /// - `remaining_cache_extent` reduced by the leading cache padding,
+    /// - `remaining_paint_extent` reduced by the leading paint padding (clamped to 0),
+    /// - `remaining_cache_extent` reduced by the leading cache padding and any
+    ///   `cache_origin` clamp correction (clamped to 0),
     /// - `cross_axis_extent` reduced by the total cross padding
     ///   (clamped to 0),
     /// - `preceding_scroll_extent` extended by the leading padding.
     pub fn child_constraints(&self, parent: &SliverConstraints) -> SliverConstraints {
         let (before, _after, _main, cross) = self.resolve(parent);
-        let before_pad_paint = Self::paint_offset(parent, 0.0, before);
-        let before_pad_cache = Self::cache_offset(parent, 0.0, before);
+        let before_pad_paint = parent.calculate_paint_offset(0.0, before);
+        let before_pad_cache = parent.calculate_cache_offset(0.0, before);
 
         let mut cc = *parent;
         cc.scroll_offset = (parent.scroll_offset - before).max(0.0);
-        cc.cache_origin = (parent.cache_origin + before).min(0.0);
+        let cache_origin_after_before = (parent.cache_origin + before_pad_cache).min(0.0);
+        let rce_after_before = (parent.remaining_cache_extent - before_pad_cache).max(0.0);
+        let corrected_cache_origin = cache_origin_after_before.max(-cc.scroll_offset);
+        let cache_extent_correction = cache_origin_after_before - corrected_cache_origin;
+        cc.cache_origin = corrected_cache_origin;
         cc.overlap = if parent.overlap > 0.0 {
             (parent.overlap - before_pad_paint).max(0.0)
         } else {
             parent.overlap
         };
-        cc.remaining_paint_extent = parent.remaining_paint_extent - before_pad_paint;
-        cc.remaining_cache_extent = parent.remaining_cache_extent - before_pad_cache;
+        cc.remaining_paint_extent = (parent.remaining_paint_extent - before_pad_paint).max(0.0);
+        cc.remaining_cache_extent = (rce_after_before + cache_extent_correction).max(0.0);
         cc.cross_axis_extent = (parent.cross_axis_extent - cross).max(0.0);
         cc.preceding_scroll_extent = parent.preceding_scroll_extent + before;
         cc
@@ -231,8 +207,10 @@ impl RenderSliverPadding {
     /// extent, paints (up to the remaining paint budget), and caches.
     pub fn empty_geometry(&self, parent: &SliverConstraints) -> SliverGeometry {
         let (_before, _after, main, _cross) = self.resolve(parent);
-        let paint_extent = Self::paint_offset(parent, 0.0, main).min(parent.remaining_paint_extent);
-        let cache_extent = Self::cache_offset(parent, 0.0, main);
+        let paint_extent = parent
+            .calculate_paint_offset(0.0, main)
+            .min(parent.remaining_paint_extent);
+        let cache_extent = parent.calculate_cache_offset(0.0, main);
 
         SliverGeometry::new(main, paint_extent, 0.0)
             .with_max_paint_extent(main)
@@ -253,15 +231,13 @@ impl RenderSliverPadding {
         let axis = parent.axis();
         let (before, _after, main, _cross) = self.resolve(parent);
 
-        let before_pad_paint = Self::paint_offset(parent, 0.0, before);
-        let before_pad_cache = Self::cache_offset(parent, 0.0, before);
-        let after_pad_paint = Self::paint_offset(
-            parent,
+        let before_pad_paint = parent.calculate_paint_offset(0.0, before);
+        let before_pad_cache = parent.calculate_cache_offset(0.0, before);
+        let after_pad_paint = parent.calculate_paint_offset(
             before + child_geometry.scroll_extent,
             main + child_geometry.scroll_extent,
         );
-        let after_pad_cache = Self::cache_offset(
-            parent,
+        let after_pad_cache = parent.calculate_cache_offset(
             before + child_geometry.scroll_extent,
             main + child_geometry.scroll_extent,
         );
@@ -293,18 +269,16 @@ impl RenderSliverPadding {
             .growth_direction
             .apply_to_axis_direction(parent.axis_direction);
         let calculated_offset = match effective_axis_direction {
-            AxisDirection::BottomToTop => Self::paint_offset(
-                parent,
+            AxisDirection::BottomToTop => parent.calculate_paint_offset(
                 self.padding.bottom + child_geometry.scroll_extent,
                 self.padding.vertical_total() + child_geometry.scroll_extent,
             ),
-            AxisDirection::RightToLeft => Self::paint_offset(
-                parent,
+            AxisDirection::RightToLeft => parent.calculate_paint_offset(
                 self.padding.right + child_geometry.scroll_extent,
                 self.padding.horizontal_total() + child_geometry.scroll_extent,
             ),
-            AxisDirection::LeftToRight => Self::paint_offset(parent, 0.0, self.padding.left),
-            AxisDirection::TopToBottom => Self::paint_offset(parent, 0.0, self.padding.top),
+            AxisDirection::LeftToRight => parent.calculate_paint_offset(0.0, self.padding.left),
+            AxisDirection::TopToBottom => parent.calculate_paint_offset(0.0, self.padding.top),
         };
 
         let cross_before = match axis {
@@ -377,7 +351,7 @@ impl RenderSliver for RenderSliverPadding {
         _child: &dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::SliverProtocol>,
     ) -> f64 {
         let (before, _, _, _) = self.resolve(constraints);
-        Self::paint_offset(constraints, 0.0, before)
+        constraints.calculate_paint_offset(0.0, before)
     }
 
     fn child_cross_axis_position(
