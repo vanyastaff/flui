@@ -866,7 +866,10 @@ impl GpuContext {
     /// in `storage`. The driver trusts the cache data it is handed, and the
     /// stored envelope's digest proves the data unaltered by accident, not
     /// unforged: a value another writer put there with a matching digest
-    /// reaches the driver as it is.
+    /// reaches the driver as it is. Where `storage` is files in the
+    /// application's own data directory, a host keeps the name from the
+    /// storage it hands other code; a program that writes those files
+    /// directly is trusted as with any file the application reads back.
     #[cfg(not(target_arch = "wasm32"))]
     #[expect(
         unsafe_code,

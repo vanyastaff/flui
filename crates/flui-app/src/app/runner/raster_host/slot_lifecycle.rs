@@ -426,8 +426,12 @@ impl RasterHost {
             // SAFETY: the host's storage is the platform store over the
             // application's own data directory, and widgets reach it only
             // through `HostStorageProvider`, whose handle refuses
-            // `flui_engine::PIPELINE_CACHE`; in this process only the engine
-            // writes that name.
+            // `flui_engine::PIPELINE_CACHE`, so no storage this crate hands
+            // out writes that name but the engine's. Code that writes the
+            // application's data files itself (`std::fs`, a `DataStore` of
+            // its own) is outside what a storage handle can refuse: those
+            // files carry the same trust as every other file the application
+            // reads back from its own data directory.
             let load = unsafe { bootstrap.context.load_pipeline_cache(Arc::clone(&storage)) };
             let loaded = wait_within(load, PIPELINE_CACHE_LOAD_BOUND);
             if loaded.is_none() {

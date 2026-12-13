@@ -2415,8 +2415,9 @@ pub(super) fn cached_context_or_skip(
         return None;
     }
     // SAFETY: the tests put under the pipeline cache's name only what the
-    // engine saved, an empty value, or an envelope whose digest no longer
-    // matches its payload, which `decode` refuses.
+    // engine saved, an empty value, bytes that are not an envelope, or an
+    // envelope whose digest no longer matches its payload; `decode` refuses
+    // all but the first.
     pollster::block_on(unsafe {
         context.load_pipeline_cache(std::sync::Arc::new(storage.clone()))
     });
