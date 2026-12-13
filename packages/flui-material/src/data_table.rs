@@ -998,11 +998,18 @@ impl StatelessView for DataTable {
             } else {
                 Some(all_checked)
             };
-            let rows_snapshot: Vec<(bool, Option<RowSelectCallback>)> = self
-                .rows
-                .iter()
-                .map(|row| (row.selected, row.on_select_changed.clone()))
-                .collect();
+            let rows_snapshot: Vec<(bool, RowSelectCallback)> = if self.on_select_all.is_some() {
+                Vec::new()
+            } else {
+                self.rows
+                    .iter()
+                    .filter_map(|row| {
+                        row.on_select_changed
+                            .as_ref()
+                            .map(|handler| (row.selected, handler.clone()))
+                    })
+                    .collect()
+            };
             let on_select_all = self.on_select_all.clone();
             heading_cells.push(header_checkbox_cell(
                 checked,
@@ -1012,9 +1019,7 @@ impl StatelessView for DataTable {
                         handler(ctx, effective);
                     } else {
                         for (selected, handler) in &rows_snapshot {
-                            if let Some(handler) = handler
-                                && *selected != effective
-                            {
+                            if *selected != effective {
                                 handler(ctx, effective);
                             }
                         }
@@ -1051,7 +1056,10 @@ impl StatelessView for DataTable {
             style.heading_row_color,
             border_side,
         );
-        let mut table_rows = vec![TableRow::new(heading_cells).decoration(heading_decoration)];
+        let mut table_rows = Vec::with_capacity(self.rows.len() + 1);
+        table_rows.push(TableRow::new(heading_cells).decoration(heading_decoration));
+        let row_localizations = display_checkbox_column
+            .then(|| flui_sdk::widgets::BoxedWidgetsLocalizations::maybe_of(ctx));
 
         // ---- data rows ----
         for (row_index, row) in self.rows.iter().enumerate() {
@@ -1066,13 +1074,18 @@ impl StatelessView for DataTable {
 
             let mut cells: Vec<BoxedView> = Vec::with_capacity(column_count);
             if display_checkbox_column {
+                let row_label = match row_localizations.as_ref().and_then(Option::as_ref) {
+                    Some(strings) => strings.select_row_label(row_index + 1),
+                    None => flui_sdk::widgets::DefaultWidgetsLocalizations
+                        .select_row_label(row_index + 1),
+                };
                 cells.push(row_checkbox_cell(
                     row.selected,
                     row.on_select_changed.clone(),
                     style.checkbox_margin_start,
                     style.checkbox_margin_end,
                     direction,
-                    localized(ctx, |strings| strings.select_row_label(row_index + 1)),
+                    row_label,
                     overlay.clone(),
                 ));
             }

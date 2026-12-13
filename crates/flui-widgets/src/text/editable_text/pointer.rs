@@ -61,8 +61,14 @@ impl EditableTextState {
                 // plain_text()` (masked on an obscured field) — see
                 // `source_offset_at_global`'s doc for why passing the wrong
                 // one silently corrupts every obscured-field tap.
-                let source_text = controller.borrow().text();
-                source_offset_at_global(owner.as_ref()?, &anchor, global, obscuring, &source_text)
+                let source_text = obscuring.map(|_| controller.borrow().text());
+                source_offset_at_global(
+                    owner.as_ref()?,
+                    &anchor,
+                    global,
+                    obscuring,
+                    source_text.as_deref().unwrap_or(""),
+                )
             }
         };
 
@@ -154,7 +160,8 @@ impl EditableTextState {
                     drag_anchor.set(Some(drag));
                     let _ = focus_node.request_focus();
                     if drag_anchor.get() == Some(drag) {
-                        controller.borrow().set_caret_byte_offset(offset);
+                        let ctrl = controller.borrow().clone();
+                        ctrl.set_caret_byte_offset(offset);
                     }
                 });
                 calls.resume();
@@ -179,7 +186,8 @@ impl EditableTextState {
                 // The anchor stays where the drag began; the caret follows the
                 // pointer, including backwards. `set_selection` is a no-op
                 // when neither moved, which a move stream reports constantly.
-                controller.borrow().set_selection(drag.source_anchor, to);
+                let ctrl = controller.borrow().clone();
+                ctrl.set_selection(drag.source_anchor, to);
             }
         };
 
@@ -294,23 +302,24 @@ impl EditableTextState {
                 let Some(owner) = owner.as_ref() else {
                     return;
                 };
-                let source_text = controller.borrow().text();
+                let source_text = obscuring.map(|_| controller.borrow().text());
                 let Some(range) = source_word_range_at_global(
                     owner,
                     &anchor,
                     details.global_position,
                     obscuring,
-                    &source_text,
+                    source_text.as_deref().unwrap_or(""),
                 ) else {
                     return;
                 };
-                controller.borrow().set_selection(range.start, range.end);
                 drag_anchor.set(None);
+                let ctrl = controller.borrow().clone();
+                let mut failure = FirstPanic::new();
+                failure.contain(|| ctrl.set_selection(range.start, range.end));
                 if details.kind == flui_platform::input::pointer::PointerKind::Touch {
-                    let mut failure = FirstPanic::new();
                     handles.show_for_touch(false, &mut failure);
-                    failure.resume();
                 }
+                failure.resume();
             });
         }
         // A tap the arena gives the field (not a drag, a scroll or a press on

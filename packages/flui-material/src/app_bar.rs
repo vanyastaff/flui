@@ -244,7 +244,11 @@ impl AppBar {
     /// Sets the toolbar's height. Defaults to [`DEFAULT_TOOLBAR_HEIGHT`].
     #[must_use]
     pub fn toolbar_height(mut self, toolbar_height: f64) -> Self {
-        self.toolbar_height = toolbar_height;
+        self.toolbar_height = if toolbar_height.is_finite() && toolbar_height >= 0.0 {
+            toolbar_height
+        } else {
+            DEFAULT_TOOLBAR_HEIGHT
+        };
         self
     }
 
@@ -280,7 +284,12 @@ impl AppBar {
     /// contract, for the same reason (see that method's doc comment).
     #[must_use]
     pub fn bottom(mut self, bottom: impl PreferredSizeView) -> Self {
-        self.bottom_preferred_height = bottom.preferred_size().height;
+        let height = bottom.preferred_size().height;
+        self.bottom_preferred_height = if height.is_finite() && height >= 0.0 {
+            height
+        } else {
+            0.0
+        };
         self.bottom = Some(bottom.boxed());
         self
     }
@@ -372,9 +381,10 @@ fn resolve_style(
     let foreground_color = foreground_color
         .or_else(|| app_bar_theme.and_then(|t| t.foreground_color))
         .unwrap_or(theme.color_scheme.on_surface);
-    let elevation = elevation
-        .or_else(|| app_bar_theme.and_then(|t| t.elevation))
-        .unwrap_or(0.0);
+    let elevation = match elevation.or_else(|| app_bar_theme.and_then(|t| t.elevation)) {
+        Some(v) if v.is_finite() && v >= 0.0 => v,
+        _ => 0.0,
+    };
     let toolbar_text_style = theme
         .text_theme
         .title_large
