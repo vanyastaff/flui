@@ -360,3 +360,82 @@ fn tree_row_delegate_can_read_pipeline_during_update_and_drop() {
     drop(updated_3);
     let _removed = tree.remove(root, &mut build_owner.element_owner_mut());
 }
+
+#[test]
+fn an_update_lends_only_a_render_object_of_its_type_that_is_in_its_slot() {
+    use flui_objects::RenderSliverToBoxAdapter;
+    use flui_rendering::protocol::SliverProtocol;
+    use flui_rendering::traits::RenderObject;
+
+    let pipeline = new_pipeline();
+    let (sized, sliver) = pipeline.with_mut(|owner| {
+        let sized =
+            owner
+                .insert(Box::new(RenderSizedBox::fixed(10.0, 20.0))
+                    as Box<dyn RenderObject<BoxProtocol>>);
+        let sliver = owner
+            .insert(Box::new(RenderSliverToBoxAdapter) as Box<dyn RenderObject<SliverProtocol>>);
+        (sized, sliver)
+    });
+    let lent = Cell::new(0);
+    let lend = || {
+        lent.set(lent.get() + 1);
+        RenderUpdateImpact::NONE
+    };
+
+    // Another type is not lent, on a box node or a sliver node.
+    assert_eq!(
+        pipeline.update_render_object::<RenderSliverToBoxAdapter>(sized, |_| lend()),
+        None
+    );
+    assert_eq!(
+        pipeline.update_render_object::<RenderSizedBox>(sliver, |_| lend()),
+        None
+    );
+    assert_eq!(
+        lent.get(),
+        0,
+        "no update ran on a render object of another type"
+    );
+
+    // Its own type is lent once, and while it is lent, it is not in its slot to lend again.
+    for (id, nested) in [(sized, sized), (sliver, sliver)] {
+        let impact = if id == sized {
+            pipeline.update_render_object::<RenderSizedBox>(id, |_| {
+                assert_eq!(
+                    pipeline.update_render_object::<RenderSizedBox>(nested, |_| lend()),
+                    None,
+                    "a lent render object is not lent again"
+                );
+                lend()
+            })
+        } else {
+            pipeline.update_render_object::<RenderSliverToBoxAdapter>(id, |_| {
+                assert_eq!(
+                    pipeline.update_render_object::<RenderSliverToBoxAdapter>(nested, |_| lend()),
+                    None,
+                    "a lent render object is not lent again"
+                );
+                lend()
+            })
+        };
+        assert_eq!(impact, Some(RenderUpdateImpact::NONE));
+    }
+    assert_eq!(
+        lent.get(),
+        2,
+        "each update ran once, on its own render object"
+    );
+
+    // Restored, each is lent again.
+    assert!(
+        pipeline
+            .update_render_object::<RenderSizedBox>(sized, |_| lend())
+            .is_some()
+    );
+    assert!(
+        pipeline
+            .update_render_object::<RenderSliverToBoxAdapter>(sliver, |_| lend())
+            .is_some()
+    );
+}
