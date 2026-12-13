@@ -137,6 +137,34 @@ impl BandRows for RowsFrame<'_> {
         self.indentation
             .inset(self.rows.depth(index), cross_axis_extent)
     }
+
+    fn is_hidden(&self, virtualizer: &Virtualizer, index: usize) -> bool {
+        if self.reveals.is_empty() {
+            return false;
+        }
+        RevealMap::new(self.reveals, virtualizer)
+            .row(virtualizer, index)
+            .hidden()
+    }
+
+    fn next_visible(&self, virtualizer: &Virtualizer, index: usize, last: usize) -> usize {
+        if self.reveals.is_empty() {
+            return index.min(last);
+        }
+        RevealMap::new(self.reveals, virtualizer).next_visible(virtualizer, index, last)
+    }
+
+    fn previous_visible(
+        &self,
+        virtualizer: &Virtualizer,
+        index: usize,
+        first: usize,
+    ) -> Option<usize> {
+        if self.reveals.is_empty() {
+            return (index > first).then(|| index - 1);
+        }
+        RevealMap::new(self.reveals, virtualizer).previous_visible(virtualizer, index, first)
+    }
 }
 
 /// A lazy list of the visible rows of a tree (see the module documentation).

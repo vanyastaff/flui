@@ -1122,8 +1122,9 @@ else of the tree.
   the cross axis runs backward the inset is on the far side and the row starts
   at the leading edge.
 
-The rows a block hides are still built while it animates
-([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)). The rows
+Rows hidden whole by a reveal clip are skipped during band cutting and
+absent-row requests, so a large revealing block does not build hidden rows or
+starve visible rows after it. The rows
 of `tests/harness/tree_sliver.rs` (`family_tree_sliver`)
 pin these rules, and the tree sliver is one of the shown family's lazy slivers
 (`tests/harness/shown.rs`).

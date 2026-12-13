@@ -261,6 +261,76 @@ impl RevealMap {
         virtualizer.total_extent().value() - self.hidden_before.last().copied().unwrap_or(0.0)
     }
 
+    /// The first row in `index..last` not hidden whole by a reveal clip, or `last`.
+    ///
+    /// Complexity: `O((log n + R) log n)` when crossing a hidden run, `O(1)` when no reveal
+    /// is active.
+    pub(super) fn next_visible(
+        &self,
+        virtualizer: &Virtualizer,
+        mut index: usize,
+        last: usize,
+    ) -> usize {
+        if self.is_identity() || index >= last {
+            return index.min(last);
+        }
+        while index < last {
+            let place = self.row(virtualizer, index);
+            if !place.hidden() {
+                return index;
+            }
+            let pos = place.visible().1;
+            let (mut low, mut high) = (index + 1, last);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if self.row(virtualizer, middle).visible().1 > pos {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            index = low;
+        }
+        last
+    }
+
+    /// The last row in `first..index` not hidden whole by a reveal clip.
+    ///
+    /// Complexity: `O((log n + R) log n)` when crossing a hidden run, `O(1)` when no reveal
+    /// is active.
+    pub(super) fn previous_visible(
+        &self,
+        virtualizer: &Virtualizer,
+        mut index: usize,
+        first: usize,
+    ) -> Option<usize> {
+        if index <= first {
+            return None;
+        }
+        if self.is_identity() {
+            return Some(index - 1);
+        }
+        while index > first {
+            let before = index - 1;
+            let place = self.row(virtualizer, before);
+            if !place.hidden() {
+                return Some(before);
+            }
+            let pos = place.visible().0;
+            let (mut low, mut high) = (first, before);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if self.row(virtualizer, middle).visible().0 < pos {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            index = low;
+        }
+        None
+    }
+
     /// The offset in the index that lies where the rows as laid out reach `position`: inside
     /// the first row whose visible part ends after `position`, as far into it as `position`
     /// lies past its start. Before the first row it is `position`; past the last it is the
