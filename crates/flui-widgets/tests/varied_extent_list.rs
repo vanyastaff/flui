@@ -219,3 +219,40 @@ fn a_focusable_varied_extent_list_mounted_twice_reaches_a_row_by_its_own_index()
     t.expect(&find::button("Row 999"), matcher::focused());
     t.finish();
 }
+
+/// A `SliverVariedExtentList` wrapped in `FocusableSliver` inside a
+/// `CustomScrollView` is one Tab stop whose arrow keys and End reach unbuilt
+/// rows through the scroll view.
+#[test]
+fn a_focusable_varied_extent_sliver_in_a_custom_scroll_view_reaches_its_last_row() {
+    use flui_widgets::{Column, CustomScrollView, FocusableSliver, SizedBox, SliverToBoxAdapter};
+
+    let sliver = SliverVariedExtentList::builder(1_000, QuarterOfWidth, |index| {
+        Some(
+            RawButton::new(Text::new(format!("Row {index}")))
+                .on_pressed(|_ctx| {})
+                .boxed(),
+        )
+    });
+    let view = Column::new((
+        SizedBox::new(400.0, 200.0).child(CustomScrollView::new((
+            SliverToBoxAdapter::new().child(RawButton::new(Text::new("Header")).on_pressed(|_| {})),
+            FocusableSliver::new(sliver),
+        ))),
+        RawButton::new(Text::new("After")).on_pressed(|_| {}),
+    ));
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 300.0)).child(view));
+    t.pump();
+
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Header"), matcher::focused());
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Row 0"), matcher::focused());
+    t.press_keys(&["ArrowDown"]);
+    t.expect(&find::button("Row 1"), matcher::focused());
+    t.press_keys(&["End"]);
+    t.expect(&find::button("Row 999"), matcher::focused());
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("After"), matcher::focused());
+    t.finish();
+}
