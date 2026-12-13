@@ -408,6 +408,10 @@ impl RasterHost {
     /// a driver without a disk cache of its own does not compile every
     /// pipeline again at each launch.
     #[cfg(not(target_arch = "wasm32"))]
+    #[expect(
+        unsafe_code,
+        reason = "loads the stored pipeline cache, an `unsafe fn`"
+    )]
     fn bootstrap_now(first: Arc<dyn SurfaceTarget>) -> Result<flui_engine::GpuInit, EngineError> {
         let display =
             super::super::host::with_owner_platform(flui_native::OwnerPlatform::display_connection)
@@ -419,10 +423,13 @@ impl RasterHost {
             // the owner thread itself drives: past the bound the context
             // starts with a cold cache rather than wait for a read that
             // cannot come, and its warm-up still saves for the next launch.
-            let loaded = wait_within(
-                bootstrap.context.load_pipeline_cache(Arc::clone(&storage)),
-                PIPELINE_CACHE_LOAD_BOUND,
-            );
+            // SAFETY: the host's storage is the platform store over the
+            // application's own data directory, and widgets reach it only
+            // through `HostStorageProvider`, whose handle refuses
+            // `flui_engine::PIPELINE_CACHE`; in this process only the engine
+            // writes that name.
+            let load = unsafe { bootstrap.context.load_pipeline_cache(Arc::clone(&storage)) };
+            let loaded = wait_within(load, PIPELINE_CACHE_LOAD_BOUND);
             if loaded.is_none() {
                 tracing::warn!(
                     target: "flui.gpu",

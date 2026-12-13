@@ -2397,6 +2397,7 @@ fn a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices() {
 /// A context whose pipeline cache `storage` keeps, with its adapter's
 /// cache key; `None` off Vulkan, where no device has a pipeline cache.
 #[cfg(not(target_arch = "wasm32"))]
+#[expect(unsafe_code, reason = "loads a stored pipeline cache, an `unsafe fn`")]
 pub(super) fn cached_context_or_skip(
     storage: &flui_platform::testing::MemoryStorage,
 ) -> Option<(GpuContext, String)> {
@@ -2413,7 +2414,12 @@ pub(super) fn cached_context_or_skip(
         eprintln!("skipping: the Vulkan adapter offers no pipeline cache");
         return None;
     }
-    pollster::block_on(context.load_pipeline_cache(std::sync::Arc::new(storage.clone())));
+    // SAFETY: the tests put under the pipeline cache's name only what the
+    // engine saved, an empty value, or an envelope whose digest no longer
+    // matches its payload, which `decode` refuses.
+    pollster::block_on(unsafe {
+        context.load_pipeline_cache(std::sync::Arc::new(storage.clone()))
+    });
     assert!(
         context.is_pipeline_cache_seeded().is_some(),
         "a device on an adapter that offers PIPELINE_CACHE asks for it and keeps a cache"

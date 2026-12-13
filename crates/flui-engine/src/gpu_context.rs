@@ -859,10 +859,26 @@ impl GpuContext {
     /// Vulkan). It never fails: a value that cannot be read starts the cache
     /// cold, and one that is not this adapter's cache is emptied as well, so
     /// it is not read again.
+    ///
+    /// # Safety
+    ///
+    /// Nothing but this engine writes [`PIPELINE_CACHE`](crate::PIPELINE_CACHE)
+    /// in `storage`. The driver trusts the cache data it is handed, and the
+    /// stored envelope's digest proves the data unaltered by accident, not
+    /// unforged: a value another writer put there with a matching digest
+    /// reaches the driver as it is.
     #[cfg(not(target_arch = "wasm32"))]
-    pub async fn load_pipeline_cache(&mut self, storage: Arc<dyn flui_platform::Storage>) {
+    #[expect(
+        unsafe_code,
+        reason = "the driver trusts the stored cache data, which only the storage's writers can keep honest"
+    )]
+    pub async unsafe fn load_pipeline_cache(&mut self, storage: Arc<dyn flui_platform::Storage>) {
         let adapter = self.adapter.get_info();
-        self.pipeline_store = PipelineStore::load(self.domain.device(), &adapter, storage).await;
+        // SAFETY: this function's contract is `PipelineStore::load`'s: only
+        // the engine's `save` writes the name, so an envelope for this
+        // adapter carries the bytes a cache's `get_data` returned for it.
+        self.pipeline_store =
+            unsafe { PipelineStore::load(self.domain.device(), &adapter, storage) }.await;
     }
 
     /// A cold pipeline cache saved to `storage`, for a context whose stored
