@@ -445,6 +445,17 @@ impl SceneOwner {
             .sum()
     }
 
+    /// The stream room of each emptied content the owner holds that kept a
+    /// stream of its own, in the order it took them back.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn spare_stream_rooms(&self) -> Vec<usize> {
+        self.spare_streams
+            .iter()
+            .map(|spare| spare.stream_room())
+            .collect()
+    }
+
     /// Starts over under a new lineage: the version holds an empty root, the
     /// slots and the pending log restart, every id of the old lineage is
     /// refused as [`SceneError::ForeignNode`], and the next publication is

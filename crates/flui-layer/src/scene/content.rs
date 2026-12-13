@@ -979,6 +979,13 @@ impl BoundaryContent {
         self.layers.capacity()
     }
 
+    /// The elements the content's stream holds room for on the heap, summed
+    /// over its vectors: what keeping the stream emptied pins.
+    #[cfg(feature = "testing")]
+    pub(crate) fn stream_room(&self) -> usize {
+        self.stream.room()
+    }
+
     /// A content to write [`Self::effects_into`] into when no reclaimed one
     /// is held: `self`'s stream, room for its layers, none written yet.
     pub(crate) fn blank(&self) -> Self {

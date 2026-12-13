@@ -806,3 +806,74 @@ fn a_content_of_one_run_keeps_its_entry_inline() {
         "only the stream's Arc: {heap:?}"
     );
 }
+
+/// Publishes a root content of `runs` runs, each one rect, built through the
+/// owner's builder, and applies it.
+fn publish_root_runs(owner: &mut SceneOwner, runs: usize) {
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let mut content = writer.content_builder();
+    for owner_id in 0..runs {
+        content.chunk(chunk(owner_id + 1, version));
+    }
+    let content = content.finish_shared();
+    writer.push(SceneOp::Publish {
+        node: root,
+        content,
+    });
+    drop(owner.apply(SURFACE).expect("the content applies"));
+}
+
+/// An emptied content keeps its stream only while the stream's room is at
+/// most 1 024 elements, and the entry of a content of one run sits inline, so
+/// keeping that content pins no entry room: a root content of one run comes
+/// back holding none, one of three the four entries a first growth takes, and
+/// one of 2 000 without its stream. The first spare is the owner's first root,
+/// which held no entry.
+#[test]
+fn an_emptied_content_keeps_its_stream_room_up_to_a_bound() {
+    for (runs, rooms) in [
+        (1_usize, vec![0_usize, 0]),
+        (3, vec![0, 4]),
+        (2_000, vec![0]),
+    ] {
+        let mut owner = SceneOwner::new();
+        publish_root_runs(&mut owner, runs);
+        drop(repaint_root(&mut owner, 20.0));
+        show(&mut owner);
+        assert_eq!(
+            owner.spare_stream_rooms(),
+            rooms,
+            "{runs} runs: the stream room the replaced content keeps"
+        );
+    }
+}
+
+/// A content's entries leave the inline one for room for four, as a `Vec`'s
+/// first push takes: a content of four runs asks the heap once for its
+/// entries and grows no further, and a fifth run grows them once.
+#[test]
+fn a_content_past_its_inline_entry_grows_as_a_vec_does() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut owner = SceneOwner::new();
+    let version = owner.writer().next_content_version().expect("a version");
+    for (runs, reallocations) in [(4_usize, 0_u64), (5, 1)] {
+        let chunks: Vec<_> = (0..runs).map(|owner| chunk(owner + 1, version)).collect();
+        let (heap, content) = HeapCounts::during(|| {
+            let mut builder = BoundaryContent::builder();
+            for run in chunks {
+                builder.chunk(run);
+            }
+            builder.finish()
+        });
+        assert_eq!(content.entries().len(), runs);
+        assert_eq!(
+            heap.reallocations, reallocations,
+            "{runs} runs: the entries grow as a Vec's do: {heap:?}"
+        );
+    }
+}
