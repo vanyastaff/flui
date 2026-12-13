@@ -112,6 +112,10 @@ impl Listenable for LeaderWatch {
 #[derive(Default)]
 pub(crate) struct LeaderWatches {
     entries: RefCell<Vec<Weak<WatchEntry>>>,
+    /// Scratch buffer reused by [`Self::check`] so steady-state scene
+    /// applications allocate nothing; drained before returning so no
+    /// `Rc<WatchEntry>` is retained past the pass.
+    scratch: RefCell<Vec<Rc<WatchEntry>>>,
     committed: RefCell<Option<(SceneVersion, DevicePixelRatio)>>,
 }
 
@@ -146,12 +150,14 @@ impl LeaderWatches {
         version: &SceneVersion,
         device_pixel_ratio: DevicePixelRatio,
     ) -> Option<SceneVersion> {
-        let live: Vec<Rc<WatchEntry>> = {
+        let mut live = self.scratch.borrow_mut();
+        live.clear();
+        {
             let mut entries = self.entries.borrow_mut();
             entries.retain(|entry| entry.strong_count() > 0);
-            entries.iter().filter_map(Weak::upgrade).collect()
-        };
-        for entry in live {
+            live.extend(entries.iter().filter_map(Weak::upgrade));
+        }
+        for entry in live.drain(..) {
             let geometry = leader_geometry(version, entry.link, device_pixel_ratio);
             let previous = entry.geometry.get();
             if previous == geometry {

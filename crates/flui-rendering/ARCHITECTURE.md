@@ -1635,14 +1635,18 @@ subtree is drawn and hit (`a_box_under_a_follower_maps_into_the_root_where_it_is
 line) watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenable` with
 `geometry() -> Option<LeaderGeometry>`. The watches live in a registry the cell and the owner
 share, so registering never checks the owner out, and an owner replaced through `with_mut` takes
-the cell's registry. After a paint's patch is applied, the owner compares each live watch with
-the applied version's `leader(link)` and schedules a delivery into the watch's post-frame lane only when the value
-changed; the listeners run there, outside every render-tree borrow.
+the cell's registry. After a paint's patch is applied, the owner reads each live watch's leader
+through `SceneVersion::leader_size(link)` and `SceneVersion::leader_origin(link)` (walking the
+leader's boundary chain to the scene root) and schedules a delivery into the watch's post-frame
+lane only when the logical geometry changed; the listeners run there, outside every render-tree
+borrow.
 
-**Why.** The leader's size is already in the applied scene, so a watch costs one lookup
-per live watch per painted frame and nothing while the value holds: a steady layout queues no
-delivery and requests no frame (`leader_watch::a_watch_hears_only_changes`). A per-frame
-post-frame check would request frames itself; a value each render object reports from
+**Why.** The leader's size and origin are already in the applied scene, so the watch pass reuses
+its scratch buffer across applied scenes (allocating nothing once warmed up,
+`transform_allocations::a_warm_leader_watch_check_allocates_nothing`), costs one size lookup and
+one root-ward origin walk per live watch per applied scene, and queues no delivery and requests no
+frame while the value holds (`leader_watch::a_watch_hears_only_changes`). Reading at scene apply
+checks only when a patch is applied, whereas a value each render object reports from
 `perform_layout` needs an opt-in per object and a flush hook beside it.
 
 A leader in a boundary that is kept without repainting is still found in the applied version, so a
