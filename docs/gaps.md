@@ -889,13 +889,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only `perf.yml`'s `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
 - The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf.yml` run on the branch.
 
-### A varied-extent sliver has no focusable form in a custom scroll view
-
-> **Environments:** all · **Who it hurts:** Apps that put a `SliverVariedExtentList` in a `CustomScrollView` and want it to be one Tab stop whose arrow keys move between rows: `FocusableSliver::new` does not take it, so its rows are separate Tab stops; a focusable `ListView::varied_extent` is the form that has them · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), implemented for `SliverList`, `SliverGrid` and `SliverFixedExtentList`; `SliverCarousel` is not in the set either. `RenderSliverVariedExtentList` already takes the pinned indices a focused row needs.
-- The entry closes when `IntoFocusableSliver` is implemented for `SliverVariedExtentList`, with a test that tabs into it in a `CustomScrollView` and reaches its last row.
-
 ### A tree sliver has no keyboard traversal
 
 > **Environments:** all · **Who it hurts:** Keyboard users of a `TreeSliver`: its rows are separate Tab stops, no arrow key moves between them or expands and collapses a node, and an unbuilt row cannot be focused, where the focusable list (ADR-0265) makes a list one Tab stop whose arrow keys move between rows · **Parity:** [Quality bar](platform-parity.md#quality-bar)

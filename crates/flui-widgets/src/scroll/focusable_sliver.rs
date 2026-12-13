@@ -97,11 +97,12 @@ pub struct FocusableSliverParts {
 }
 
 /// A lazy sliver [`FocusableSliver`] can make focusable: [`SliverList`],
-/// [`SliverGrid`] and [`SliverFixedExtentList`].
+/// [`SliverGrid`], [`SliverFixedExtentList`] and [`SliverVariedExtentList`].
 ///
 /// [`SliverList`]: crate::SliverList
 /// [`SliverGrid`]: crate::SliverGrid
 /// [`SliverFixedExtentList`]: crate::SliverFixedExtentList
+/// [`SliverVariedExtentList`]: crate::SliverVariedExtentList
 pub trait IntoFocusableSliver: sealed::Sealed {
     /// The sliver with its rows inside focus markers, its row count and
     /// whether its rows are grid tiles.
@@ -114,6 +115,7 @@ mod sealed {
     impl Sealed for crate::scroll::SliverList {}
     impl Sealed for crate::scroll::SliverGrid {}
     impl Sealed for crate::scroll::SliverFixedExtentList {}
+    impl Sealed for crate::scroll::SliverVariedExtentList {}
 }
 
 /// Each built row inside its focus marker, which carries the row's key.
@@ -142,6 +144,17 @@ impl IntoFocusableSliver for crate::scroll::SliverGrid {
 }
 
 impl IntoFocusableSliver for crate::scroll::SliverFixedExtentList {
+    fn into_parts(self) -> FocusableSliverParts {
+        let adaptor = self.adaptor();
+        FocusableSliverParts {
+            item_count: adaptor.resolved_item_count(),
+            sliver: adaptor.map_children(marked).boxed(),
+            grid: false,
+        }
+    }
+}
+
+impl IntoFocusableSliver for crate::scroll::SliverVariedExtentList {
     fn into_parts(self) -> FocusableSliverParts {
         let adaptor = self.adaptor();
         FocusableSliverParts {
