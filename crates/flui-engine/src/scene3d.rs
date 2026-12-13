@@ -353,7 +353,7 @@ impl GpuReplay {
     pub(super) fn rasterize_isolated_surface(
         &mut self,
         sub: IsolatedSurface,
-        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let dim = (sub.width.max(1), sub.height.max(1));
@@ -389,6 +389,7 @@ impl GpuReplay {
             ctx.pipelines,
             ctx.resources,
             ctx.encoder,
+            segment_pool.as_deref_mut(),
         );
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_size;

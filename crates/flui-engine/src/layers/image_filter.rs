@@ -47,6 +47,7 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
+        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
@@ -68,6 +69,7 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
+            segment_pool,
         )?;
         let output = Self::apply_image_filter_passes(
             op, input, pipelines, resources, device, queue, encoder,
@@ -127,6 +129,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         let previous_depth = self.filter_attachment_depth;
         self.filter_attachment_depth += 1;
@@ -161,7 +164,7 @@ impl GpuReplay {
                 composite_clip: None,
                 stage: None,
             };
-            self.render_layer_to_offscreen(
+            let res = self.render_layer_to_offscreen(
                 &mut layer,
                 destination,
                 op.fb_dim,
@@ -171,7 +174,12 @@ impl GpuReplay {
                 pipelines,
                 resources,
                 encoder,
-            )
+                segment_pool.as_deref_mut(),
+            );
+            if let Some(pool) = segment_pool {
+                pool.park_segment(layer.final_segment.into_boxed());
+            }
+            res
         };
         self.filter_attachment_depth = previous_depth;
         self.attachment_origin = previous_origin;

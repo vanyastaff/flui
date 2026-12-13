@@ -677,16 +677,9 @@ impl GpuReplay {
         resources.layer_texture_pool_mut().release(super_tex);
         let isolated = match coverage_backdrop {
             Some(backdrop) => {
-                let mut membership = match remapped_segment.try_clone_for_remap() {
-                    Ok(seg) => seg,
-                    Err(err) => {
-                        let pool = resources.layer_texture_pool_mut();
-                        backdrop.release(pool);
-                        pool.release(one_x_tile);
-                        return Err(err);
-                    }
-                };
-                for vertex in &mut membership.vertices {
+                // `remapped_segment` is no longer read after this pass: reuse
+                // its vertex buffer in place instead of cloning the segment.
+                for vertex in &mut remapped_segment.vertices {
                     vertex.color = [1.0; 4];
                 }
                 let supersampled =
@@ -695,7 +688,7 @@ impl GpuReplay {
                         .acquire(bucket_w, bucket_h, surface_format);
                 self.attachment_origin = AttachmentOrigin::ROOT;
                 let membership_result = self.flush_segment(
-                    &membership,
+                    &remapped_segment,
                     (supersample_w, supersample_h),
                     device,
                     queue,

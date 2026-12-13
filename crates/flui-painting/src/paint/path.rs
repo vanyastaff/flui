@@ -226,10 +226,6 @@ fn from_kurbo(point: kurbo::Point) -> Point<f64> {
     Point::new(point.x, point.y)
 }
 
-fn to_kurbo_rect(rect: Rect<f64>) -> kurbo::Rect {
-    kurbo::Rect::new(rect.left(), rect.top(), rect.right(), rect.bottom())
-}
-
 /// One segment a stroke traces, with its place in its contour.
 #[derive(Clone, Copy)]
 struct Segment {
@@ -1012,8 +1008,22 @@ impl Path {
     /// Adds the oval inscribed in `rect` as a closed contour of its own, clockwise from its
     /// rightmost point (y-down), like [`Self::add_rect`].
     pub fn add_oval(&mut self, rect: Rect<f64>) {
-        let ellipse = kurbo::Ellipse::from_rect(to_kurbo_rect(rect));
-        self.edit(|path| path.extend(ellipse.path_elements(CURVE_TOLERANCE)));
+        if !rect.is_finite() || !rect.width().is_finite() || !rect.height().is_finite() {
+            self.edit(|path| path.move_to((f64::NAN, f64::NAN)));
+            return;
+        }
+        let center = rect.center();
+        let rx = (rect.width() * 0.5).abs();
+        let ry = (rect.height() * 0.5).abs();
+        let tolerance = CURVE_TOLERANCE.max(rx.max(ry) * 1e-6);
+        let arc = kurbo::Arc::new(
+            kurbo::Point::new(center.x, center.y),
+            kurbo::Vec2::new(rx, ry),
+            0.0,
+            std::f64::consts::TAU,
+            0.0,
+        );
+        self.edit(|path| path.extend(arc.path_elements(tolerance)));
         // kurbo leaves the ellipse's contour open; a standalone shape is closed.
         self.close();
     }
@@ -1030,9 +1040,23 @@ impl Path {
     /// contour open the arc starts its own. A caller wanting a fresh contour calls
     /// [`Self::move_to`] to the arc's start first.
     pub fn add_arc(&mut self, rect: Rect<f64>, start_angle: f64, sweep_angle: f64) {
+        if !rect.is_finite()
+            || !rect.width().is_finite()
+            || !rect.height().is_finite()
+            || !start_angle.is_finite()
+            || !sweep_angle.is_finite()
+        {
+            self.edit(|path| path.move_to((f64::NAN, f64::NAN)));
+            return;
+        }
+        let rx = rect.width() * 0.5;
+        let ry = rect.height() * 0.5;
+        let tau = std::f64::consts::TAU;
+        let sweep_angle = sweep_angle.clamp(-tau, tau);
+        let center = rect.center();
         let arc = kurbo::Arc::new(
-            to_kurbo_rect(rect).center(),
-            kurbo::Vec2::new(rect.width() / 2.0, rect.height() / 2.0),
+            kurbo::Point::new(center.x, center.y),
+            kurbo::Vec2::new(rx, ry),
             start_angle,
             sweep_angle,
             0.0,
@@ -1049,7 +1073,8 @@ impl Path {
         } else {
             self.edit(|path| path.move_to(start));
         }
-        self.edit(|path| path.extend(arc.append_iter(CURVE_TOLERANCE)));
+        let tolerance = CURVE_TOLERANCE.max(rx.abs().max(ry.abs()) * 1e-6);
+        self.edit(|path| path.extend(arc.append_iter(tolerance)));
     }
 
     /// The path's elements in order.
@@ -1612,11 +1637,13 @@ fn append_conic(
     }
 
     let inv_denom = 1.0 / (1.0 + weight);
-    let mid = kurbo::Point::new(
-        (p0.x + 2.0 * weight * p1.x + p2.x) * 0.5 * inv_denom,
-        (p0.y + 2.0 * weight * p1.y + p2.y) * 0.5 * inv_denom,
-    );
+    let p_frac = inv_denom;
+    let w_frac = weight * inv_denom;
     let chord_mid = kurbo::Point::new(f64::midpoint(p0.x, p2.x), f64::midpoint(p0.y, p2.y));
+    let mid = kurbo::Point::new(
+        chord_mid.x * p_frac + p1.x * w_frac,
+        chord_mid.y * p_frac + p1.y * w_frac,
+    );
     let dx = p0.x - 2.0 * p1.x + p2.x;
     let dy = p0.y - 2.0 * p1.y + p2.y;
     let err = ((weight - 1.0).abs() * 0.125 * inv_denom) * dx.hypot(dy);
@@ -1627,14 +1654,9 @@ fn append_conic(
     }
 
     let sub_weight = f64::midpoint(1.0, weight).sqrt();
-    let left_ctrl = kurbo::Point::new(
-        (p0.x + weight * p1.x) * inv_denom,
-        (p0.y + weight * p1.y) * inv_denom,
-    );
-    let right_ctrl = kurbo::Point::new(
-        (weight * p1.x + p2.x) * inv_denom,
-        (weight * p1.y + p2.y) * inv_denom,
-    );
+    let left_ctrl = kurbo::Point::new(p0.x * p_frac + p1.x * w_frac, p0.y * p_frac + p1.y * w_frac);
+    let right_ctrl =
+        kurbo::Point::new(p1.x * w_frac + p2.x * p_frac, p1.y * w_frac + p2.y * p_frac);
     append_conic(path, p0, left_ctrl, mid, sub_weight, depth + 1);
     append_conic(path, mid, right_ctrl, p2, sub_weight, depth + 1);
 }
@@ -1931,5 +1953,70 @@ mod tests {
             flui_foundation::geometry::Radius::circular(10.0),
         );
         assert!(!Path::from_rsuperellipse(nan_rse).is_finite());
+    }
+
+    #[test]
+    fn add_arc_bounds_sweep_and_rejects_non_finite_inputs() {
+        let rect = Rect::from_xywh(0.0, 0.0, 40.0, 40.0);
+
+        let mut huge = Path::new();
+        huge.add_arc(rect, 0.0, 1e12);
+        assert!(huge.is_finite());
+        assert!(
+            huge.commands().len() <= 16,
+            "clamped sweep must emit a bounded number of curves, got {}",
+            huge.commands().len()
+        );
+
+        let mut neg_huge = Path::new();
+        neg_huge.add_arc(rect, 0.0, -1e12);
+        assert!(neg_huge.is_finite());
+        assert!(neg_huge.commands().len() <= 16);
+
+        let mut inf_sweep = Path::new();
+        inf_sweep.add_arc(rect, 0.0, f64::INFINITY);
+        assert!(!inf_sweep.is_finite());
+
+        let mut nan_start = Path::new();
+        nan_start.add_arc(rect, f64::NAN, 1.0);
+        assert!(!nan_start.is_finite());
+
+        let mut huge_rect = Path::new();
+        huge_rect.add_arc(Rect::from_ltrb(-1e308, 0.0, 1e308, 10.0), 0.0, 1.0);
+        assert!(!huge_rect.is_finite());
+
+        let mut giant_finite_arc = Path::new();
+        giant_finite_arc.add_arc(Rect::from_xywh(0.0, 0.0, 1e60, 1e60), 0.0, 1.0);
+        assert!(giant_finite_arc.is_finite());
+        assert!(giant_finite_arc.commands().len() <= 16);
+
+        let mut giant_oval = Path::new();
+        giant_oval.add_oval(Rect::from_xywh(0.0, 0.0, 1e200, 1e200));
+        assert!(giant_oval.is_finite());
+        assert!(giant_oval.commands().len() <= 16);
+
+        let mut shifted_oval = Path::new();
+        shifted_oval.add_oval(Rect::from_ltrb(1e308, 0.0, 1.5e308, 10.0));
+        assert!(shifted_oval.is_finite());
+        assert!(shifted_oval.commands().len() <= 16);
+
+        let mut overflow_oval = Path::new();
+        overflow_oval.add_oval(Rect::from_ltrb(-1e308, 0.0, 1e308, 10.0));
+        assert!(!overflow_oval.is_finite());
+
+        let mut nan_oval = Path::new();
+        nan_oval.add_oval(Rect::from_xywh(f64::NAN, 0.0, 10.0, 10.0));
+        assert!(!nan_oval.is_finite());
+    }
+
+    #[test]
+    fn conic_to_with_large_finite_weight_stays_finite() {
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.conic_to(Point::new(50.0, 100.0), Point::new(100.0, 0.0), 1e308);
+        assert!(
+            path.is_finite(),
+            "large finite conic weight must not overflow to Inf/NaN"
+        );
     }
 }

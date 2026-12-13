@@ -332,6 +332,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
             resources.admit_foreground_target(viewport_size, surface_format, 1)?;
@@ -397,6 +398,9 @@ impl GpuReplay {
                         offscreen_target,
                         load_op,
                     )?;
+                    if let Some(pool) = segment_pool.as_deref_mut() {
+                        pool.park_segment(seg.into_boxed());
+                    }
                 }
                 DrawItem::OpacityLayer(nested) => {
                     // Recursively handle nested opacity layers.
@@ -411,6 +415,7 @@ impl GpuReplay {
                         resources,
                         encoder,
                         offscreen_target,
+                        segment_pool.as_deref_mut(),
                     )?;
                 }
                 DrawItem::AdvancedShape(op) => {
@@ -451,6 +456,9 @@ impl GpuReplay {
                             wgpu::LoadOp::Load,
                         )?;
                     }
+                    if let Some(pool) = segment_pool.as_deref_mut() {
+                        pool.park_segment(op.segment.into_boxed());
+                    }
                 }
                 DrawItem::PathShadow(op) => {
                     let mut ctx = crate::replay::ReplayContext {
@@ -463,6 +471,9 @@ impl GpuReplay {
                         encoder,
                     };
                     self.render_path_shadow(&op, &mut ctx, offscreen_target)?;
+                    if let Some(pool) = segment_pool.as_deref_mut() {
+                        pool.park_ssaa_buffers(op.vertices, op.indices);
+                    }
                 }
                 DrawItem::ShaderFill(op) => {
                     let mut ctx = crate::replay::ReplayContext {
@@ -486,7 +497,13 @@ impl GpuReplay {
                         resources,
                         encoder,
                     };
-                    self.replay_spatial(&mut op, None, None, &mut ctx, offscreen_target)?;
+                    self.replay_spatial(
+                        &mut op,
+                        None,
+                        segment_pool.as_deref_mut(),
+                        &mut ctx,
+                        offscreen_target,
+                    )?;
                 }
                 DrawItem::Filter(mut op) => self.replay_filter(
                     &mut op,
@@ -498,6 +515,7 @@ impl GpuReplay {
                     resources,
                     encoder,
                     offscreen_target,
+                    segment_pool.as_deref_mut(),
                 )?,
                 DrawItem::SsaaPath(op) => {
                     self.render_ssaa_path(
@@ -512,6 +530,9 @@ impl GpuReplay {
                         offscreen_target.view,
                         offscreen_target.texture,
                     )?;
+                    if let Some(pool) = segment_pool.as_deref_mut() {
+                        pool.park_ssaa_buffers(op.vertices, op.indices);
+                    }
                     tracing::trace!(
                         mode = ?op.blend,
                         bounds = ?op.device_bounds,
@@ -583,6 +604,7 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         main_target: RenderTarget<'_>,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         // Zero-size viewports produce no visible pixels; skip GPU work entirely.
         // The UV composite below divides by vp_w/vp_h, so proceeding would push
@@ -592,6 +614,9 @@ impl GpuReplay {
         let Some((tight_origin, tight_dim)) =
             Self::tight_attachment_bounds(layer.bounds, self.attachment_origin, viewport_size)
         else {
+            if let Some(pool) = segment_pool {
+                pool.park_segment(layer.final_segment.into_boxed());
+            }
             return Ok(());
         };
 
@@ -610,6 +635,7 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
+            segment_pool.as_deref_mut(),
         );
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
@@ -668,7 +694,7 @@ impl GpuReplay {
             (local_bounds.right() / f64::from(tight_dim.0)) as f32,
             (local_bounds.bottom() / f64::from(tight_dim.1)) as f32,
         ];
-        self.composite_group_texture(
+        let composite_result = self.composite_group_texture(
             &offscreen.view,
             composite_bounds,
             uv,
@@ -687,7 +713,11 @@ impl GpuReplay {
             encoder,
             main_target,
             None,
-        )
+        );
+        if let Some(pool) = segment_pool {
+            pool.park_segment(layer.final_segment.into_boxed());
+        }
+        composite_result
     }
 }
 

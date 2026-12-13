@@ -1375,10 +1375,7 @@ impl FramePainter {
         self.resources
             .pass_profiler_mut()
             .resolve_before_submit(&mut encoder);
-        let extra_permits = self.resources.take_prepared_permits();
-        if !extra_permits.is_empty() {
-            permits.extend(extra_permits);
-        }
+        self.resources.drain_prepared_permits_into(&mut permits);
         let leases = self.resources.take_external_leases();
         let prepared =
             match self
