@@ -559,6 +559,12 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIDevice",
     # Whether the system holds a scene's pointer locked (iPadOS 14).
     "UIPointerLockState",
+    # iPadOS 13.4+ pointer style interaction.
+    "UIPointerInteraction",
+    "UIPointerStyle",
+    "UIPointerRegion",
+    "UIGeometry",
+    "UIInteraction",
     # The feedback generators, the window's haptic actuator (ADR-0210).
     "UIFeedbackGenerator",
     "UIImpactFeedbackGenerator",
