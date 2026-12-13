@@ -365,6 +365,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         }
         let mut first = FirstPanic::new();
         let mut adopted = false;
+        let mut refused_inboxes: smallvec::SmallVec<[Arc<SlotInbox>; 2]> =
+            smallvec::SmallVec::new();
         if let Some(level) = self.shared.take_trim() {
             first.contain(|| self.backend.reclaim(level));
         }
@@ -384,7 +386,20 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     config,
                     generation,
                     inbox,
-                } => self.attach(slot, target, config, generation, inbox, &mut first),
+                } => {
+                    let settled = self.attach(
+                        slot,
+                        target,
+                        config,
+                        generation,
+                        Arc::clone(&inbox),
+                        &mut first,
+                    );
+                    if settled > 0 && self.attached(slot).is_none() {
+                        refused_inboxes.push(inbox);
+                    }
+                    settled
+                }
                 Lifecycle::Release { slot } => {
                     self.release(slot, &mut first);
                     0
@@ -437,6 +452,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
             if first.contain(|| (self.wake)()).is_some() {
                 for slot in self.slots.iter().flatten() {
                     slot.inbox.lock().announce();
+                }
+                for inbox in &refused_inboxes {
+                    inbox.lock().announce();
                 }
             }
         }
@@ -933,7 +951,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
         };
         let (settled, extra) = {
             let mut state = held.inbox.lock();
-            state.surface = state.surface.on(event);
+            state.pending_restores = state.pending_restores.saturating_sub(1);
+            // Do not clobber a newer `Restore` that arrived while this one ran
+            // (`Restore #1 -> Release -> Restore #2`).
+            if state.pending_restores == 0 {
+                state.surface = state.surface.on(event);
+            }
             let settled = state.generation == generation && state.surface.size.is_settled();
             let extra = match failure {
                 Some(error) => state.hold_failure(SlotFailure::Refused(error)),
@@ -982,10 +1005,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // deadline, then returned) no further backend call of this service
         // runs: the owner gave its windows up (ADR-0305 §9).
         let died = || shared.health() == ExecutorHealth::Died;
-        let (size, generation, visibility, color, latency, frame, queued_at) = {
+        let (size, generation, restoring, visibility, color, latency, frame, queued_at) = {
             let mut state = slot.inbox.lock();
+            // While a newer `Lifecycle::Restore` is queued (not yet drained by
+            // this turn), leave pending resize and frames for that surface in
+            // the inbox so `service` never resizes the old surface or advances
+            // `slot.applied` past the unexecuted restore.
+            let restoring = state.pending_restores > 0;
             // A full ring holds the next frame where it is.
-            let (frame, queued_at) = if state.settlements.len() < slot.inbox.depth {
+            let (frame, queued_at) = if !restoring && state.settlements.len() < slot.inbox.depth {
                 state.frame.take().unzip()
             } else {
                 (None, None)
@@ -993,6 +1021,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             (
                 pending_size(state.surface.size),
                 state.generation,
+                restoring,
                 state.visibility.take(),
                 state.color.take(),
                 state.latency.take(),
@@ -1051,6 +1080,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut answer = None;
         let mut resize_report = None;
         if let Some(size) = size
+            && !restoring
             && !died()
         {
             let mut caught = FirstPanic::new();

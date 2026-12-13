@@ -95,6 +95,30 @@ pub(crate) enum LayerFilter {
     Gamma(GammaDirection),
 }
 
+impl LayerFilter {
+    /// Returns `true` when applying this filter to transparent black
+    /// `(0, 0, 0, 0)` can produce non-zero alpha.
+    #[must_use]
+    pub(crate) fn modifies_transparent_black(&self) -> bool {
+        match self {
+            Self::ColorMatrix(m) => m[19] > 0.0,
+            Self::Mode { color, blend_mode } => {
+                color[3] > 0.0
+                    && !matches!(
+                        blend_mode,
+                        flui_painting::paint::BlendMode::Clear
+                            | flui_painting::paint::BlendMode::Dst
+                            | flui_painting::paint::BlendMode::SrcIn
+                            | flui_painting::paint::BlendMode::DstIn
+                            | flui_painting::paint::BlendMode::DstOut
+                            | flui_painting::paint::BlendMode::SrcAtop
+                    )
+            }
+            Self::Gamma(_) => false,
+        }
+    }
+}
+
 /// An inline-storage chain of [`LayerFilter`]s folded in `flush_opacity_layer`.
 ///
 /// Inline capacity N=2 covers the overwhelmingly common cases:
@@ -184,6 +208,21 @@ pub(crate) enum ImageFilterSpec {
     /// Inline capacity 4 covers realistic `Compose` depth; heap-spills beyond 4
     /// are supported.
     Chain(SmallVec<[ImageFilterPass; 4]>),
+}
+
+impl ImageFilterSpec {
+    /// Returns `true` when applying this image filter to a transparent
+    /// offscreen can produce non-zero alpha.
+    #[must_use]
+    pub(crate) fn modifies_transparent_black(&self) -> bool {
+        match self {
+            Self::Lut(lut) => lut.modifies_transparent_black(),
+            Self::Chain(passes) => passes
+                .iter()
+                .any(ImageFilterPass::modifies_transparent_black),
+            Self::Blur { .. } | Self::Morph { .. } => false,
+        }
+    }
 }
 
 /// A lowered, flattened image-filter pass.
@@ -282,6 +321,24 @@ pub(crate) enum ImageFilterPass {
     /// row (ADR-0437). Moves its support as [`Self::Resample`] does, through a
     /// projective map whose bounds are cut at the camera plane.
     Projective(Box<ProjectivePass>),
+}
+
+impl ImageFilterPass {
+    /// Returns `true` when applying this pass to transparent black can produce
+    /// non-zero alpha. Exhaustive over all variants so new passes must declare
+    /// their transparency behavior explicitly.
+    #[must_use]
+    pub(crate) fn modifies_transparent_black(&self) -> bool {
+        match self {
+            Self::ColorMatrix(m) => m[19] > 0.0,
+            Self::Lut(lut) => lut.modifies_transparent_black(),
+            Self::Identity
+            | Self::Morph { .. }
+            | Self::Blur { .. }
+            | Self::Resample { .. }
+            | Self::Projective(_) => false,
+        }
+    }
 }
 
 /// The pass a transform layer with a perspective row lowers to (ADR-0437).

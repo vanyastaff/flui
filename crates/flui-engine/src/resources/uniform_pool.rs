@@ -58,6 +58,9 @@ pub(crate) struct UniformPool {
     ring: Option<wgpu::Buffer>,
     ring_capacity: u64,
     ring_cursor: u64,
+    /// Consecutive frames where uniform usage stayed well below `ring_capacity`,
+    /// allowing oversized post-spike rings to shrink back to `INITIAL_RING_CAPACITY`.
+    low_usage_frames: u32,
     retired_rings: Vec<wgpu::Buffer>,
 }
 
@@ -71,6 +74,7 @@ impl UniformPool {
             ring: None,
             ring_capacity: 0,
             ring_cursor: 0,
+            low_usage_frames: 0,
             retired_rings: Vec::new(),
         }
     }
@@ -134,8 +138,20 @@ impl UniformPool {
     ///
     /// Call once per frame after the final submit (`FramePainter::end_frame_maintenance`).
     pub(crate) fn reset_frame(&mut self) {
+        const SHRINK_HYSTERESIS_FRAMES: u32 = 120;
+        let used = self.ring_cursor;
         self.ring_cursor = 0;
         self.retired_rings.clear();
+        if self.ring_capacity > INITIAL_RING_CAPACITY * 4 && used * 4 <= self.ring_capacity {
+            self.low_usage_frames = self.low_usage_frames.saturating_add(1);
+            if self.low_usage_frames >= SHRINK_HYSTERESIS_FRAMES {
+                self.ring = None;
+                self.ring_capacity = 0;
+                self.low_usage_frames = 0;
+            }
+        } else {
+            self.low_usage_frames = 0;
+        }
     }
 
     /// Release retained uniform-ring capacity according to `level`.

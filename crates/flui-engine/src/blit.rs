@@ -92,11 +92,17 @@ impl SurfaceBlitter {
         self.demanded.replace(0)
     }
 
-    /// Release cached intermediate-texture bind groups under memory pressure.
-    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+    /// Drop cached intermediate-texture bind groups so released retained
+    /// targets do not stay pinned in VRAM.
+    pub(crate) fn clear_bind_group_cache(&mut self) {
         for entry in self.blit_pipelines.values_mut() {
             entry.cached_bind_groups = [None, None];
         }
+    }
+
+    /// Release cached intermediate-texture bind groups under memory pressure.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        self.clear_bind_group_cache();
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
             self.blit_pipelines.clear();
             self.transform_pipelines.clear();

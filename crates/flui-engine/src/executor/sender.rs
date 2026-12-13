@@ -587,7 +587,9 @@ impl RasterSender {
             surface,
             generation,
         });
-        if sent.is_err() {
+        if sent.is_ok() {
+            state.pending_restores = state.pending_restores.saturating_add(1);
+        } else {
             state.generation = previous;
             state.surface = state
                 .surface
