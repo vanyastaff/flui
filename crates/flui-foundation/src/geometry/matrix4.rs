@@ -88,7 +88,7 @@
 //! let m1 = Matrix4::translation(1.0, 2.0, 0.0);
 //! let m2 = Matrix4::translation(1.0000001, 2.0, 0.0);
 //!
-//! // Exact equality (bitwise)
+//! // Element-wise IEEE-754 equality comparison
 //! assert_ne!(m1, m2);
 //!
 //! // Approximate equality (with epsilon)
@@ -594,7 +594,9 @@ impl Matrix4 {
             && self.m[14] == 0.0
             && self.m[15] == 1.0;
 
-        is_identity_basis.then(|| (self.m[12], self.m[13]))
+        is_identity_basis
+            .then_some((self.m[12], self.m[13]))
+            .filter(|(tx, ty)| tx.is_finite() && ty.is_finite())
     }
 
     /// Returns whether this matrix represents only a translation, using
@@ -610,6 +612,13 @@ impl Matrix4 {
     /// Checks that the 3x3 upper-left submatrix is identity (within epsilon)
     /// and the perspective row is [0, 0, 0, 1].
     pub fn is_translation_only_with_epsilon(&self, epsilon: f64) -> bool {
+        if !epsilon.is_finite()
+            || !self.m[12].is_finite()
+            || !self.m[13].is_finite()
+            || !self.m[14].is_finite()
+        {
+            return false;
+        }
         // Column-major layout:
         // m[0..3]   = column 0 (should be [1, 0, 0, 0])
         // m[4..7]   = column 1 (should be [0, 1, 0, 0])
@@ -990,7 +999,7 @@ impl Default for Matrix4 {
     }
 }
 
-/// Exact equality comparison (bitwise).
+/// Element-wise IEEE-754 equality comparison (`-0.0 == 0.0`, `NaN != NaN`).
 ///
 /// For floating-point tolerance comparison, use `approx_eq` or `approx_eq_eps`.
 impl PartialEq for Matrix4 {
@@ -998,8 +1007,6 @@ impl PartialEq for Matrix4 {
         self.m == other.m
     }
 }
-
-impl Eq for Matrix4 {}
 
 impl Matrix4 {
     /// Checks approximate equality with a custom epsilon.
@@ -1237,5 +1244,21 @@ mod glam_backend_tests {
         assert!((view_origin[0] - 0.0).abs() < 1e-12);
         assert!((view_origin[1] - 0.0).abs() < 1e-12);
         assert!((view_origin[2] - -5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn non_finite_translation_and_epsilon_are_rejected() {
+        let nan_tx = Matrix4::translation(f64::NAN, 1.0, 0.0);
+        let inf_ty = Matrix4::translation(1.0, f64::INFINITY, 0.0);
+        let inf_tz = Matrix4::translation(1.0, 2.0, f64::NEG_INFINITY);
+        assert_eq!(nan_tx.as_translation(), None);
+        assert_eq!(inf_ty.as_translation(), None);
+        assert!(!nan_tx.is_translation_only());
+        assert!(!inf_ty.is_translation_only());
+        assert!(!inf_tz.is_translation_only());
+
+        let scaled = Matrix4::scaling(2.0, 2.0, 1.0);
+        assert!(!scaled.is_translation_only_with_epsilon(f64::INFINITY));
+        assert!(!scaled.is_translation_only_with_epsilon(f64::NAN));
     }
 }

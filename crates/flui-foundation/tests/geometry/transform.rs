@@ -32,7 +32,7 @@ fn anisotropic_shear(sign: f64) {
     matrix.m[1] = 1e150;
     matrix.m[4] = 0.0;
     matrix.m[5] = 1e150;
-    let (_, _, _, sx, sy) = Transform::Matrix(matrix).decompose();
+    let (_, _, _, sx, sy) = Transform::from_matrix(matrix).decompose();
     assert_eq!(sx, 1e150);
     assert!(
         (sy / (sign * 1e-200) - 1.0).abs() < 1e-15,
