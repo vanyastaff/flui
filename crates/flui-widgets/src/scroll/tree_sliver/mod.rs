@@ -35,14 +35,18 @@ use std::hash::{BuildHasher, Hash, RandomState};
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_animation::{
     Animation, AnimationController, AnimationStatus, DrivenController, Vsync, VsyncUpdate,
 };
+use flui_foundation::geometry::Axis;
 use flui_foundation::panic::commit;
-use flui_foundation::{Subscription, ValueKey, ViewKey};
-use flui_objects::{MAX_TREE_REVEALS, TreeIndentation, TreeReveal};
+use flui_foundation::{Subscription, TextDirection, ValueKey, ViewKey};
+use flui_interaction::focus::KeyEventResult;
+use flui_objects::{MAX_TREE_REVEALS, TreeIndentation, TreeReveal, TreeRowDelegate};
+use flui_platform::input::keyboard::{Key, KeyState, NamedKey};
 use flui_semantics::{SemanticsRole, SetSize};
 use flui_view::element::{SemanticSetMapping, SliverTree, SliverTreeConfig};
 use flui_view::environment::VsyncScope;
@@ -55,7 +59,9 @@ use self::expansion::Expansion;
 use self::retired::{Held, Retired};
 pub use self::roster::TreeRowExtent;
 use self::roster::{Roster, Row};
-use crate::interaction::ExcludeFocus;
+use crate::Directionality;
+use crate::interaction::{ExcludeFocus, Focus};
+use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus};
 use crate::semantics::Semantics;
 
 /// How long a block takes to reveal or hide when the tree names no duration.
@@ -821,6 +827,8 @@ pub struct TreeSliver<S: TreeNodeSource> {
     indentation: TreeIndentation,
     duration: Duration,
     controller: Option<TreeSliverController<S::Node>>,
+    focusable: bool,
+    empty_label: Option<Arc<str>>,
 }
 
 impl<S: TreeNodeSource> Clone for TreeSliver<S> {
@@ -832,6 +840,8 @@ impl<S: TreeNodeSource> Clone for TreeSliver<S> {
             indentation: self.indentation,
             duration: self.duration,
             controller: self.controller.clone(),
+            focusable: self.focusable,
+            empty_label: self.empty_label.clone(),
         }
     }
 }
@@ -865,7 +875,19 @@ impl<S: TreeNodeSource> TreeSliver<S> {
             indentation: TreeIndentation::STANDARD,
             duration: DEFAULT_TREE_TOGGLE_DURATION,
             controller: None,
+            focusable: false,
+            empty_label: None,
         }
+    }
+
+    pub(crate) fn with_focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    pub(crate) fn with_empty_label(mut self, label: Option<Arc<str>>) -> Self {
+        self.empty_label = label;
+        self
     }
 
     /// How far each level sets its rows in (default [`TreeIndentation::STANDARD`]).
@@ -983,7 +1005,7 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
         });
     }
 
-    fn build(&self, view: &TreeSliver<S>, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, view: &TreeSliver<S>, ctx: &dyn BuildContext) -> impl IntoView {
         let (revision, reveals, animating, expanded) = commit_model(&self.model, |model| {
             model.settle();
             let revision = model.roster.revision();
@@ -1006,6 +1028,13 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
             (revision, reveals, animating, expanded)
         });
 
+        let item_count = revision.len();
+        let focusable = view.focusable;
+        let direction = if focusable {
+            Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr)
+        } else {
+            TextDirection::Ltr
+        };
         let rows = Rc::clone(&revision);
         let row_builder = Rc::clone(&view.row_builder);
         let controller = self.controller.clone();
@@ -1032,14 +1061,43 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
             if row.has_children {
                 semantics = semantics.expanded(tree_row.is_expanded);
             }
+            let inner = ExcludeFocus::new(row_builder(&tree_row)).excluding(hidden_by_a_reveal);
+            let content = if focusable {
+                let node = row.node.clone();
+                let has_children = row.has_children;
+                let is_expanded = tree_row.is_expanded;
+                let key_controller = controller.clone();
+                let (expand_key, collapse_key) = match direction {
+                    TextDirection::Ltr => (NamedKey::ArrowRight, NamedKey::ArrowLeft),
+                    TextDirection::Rtl => (NamedKey::ArrowLeft, NamedKey::ArrowRight),
+                };
+                let with_keys = Focus::new(inner)
+                    .can_request_focus(false)
+                    .on_key_event(move |_ctx, event| {
+                        if !has_children || !matches!(event.state, KeyState::Down(_)) {
+                            return KeyEventResult::Ignored;
+                        }
+                        match event.key {
+                            Key::Named(key) if key == expand_key && !is_expanded => {
+                                let _ = key_controller.expand(&node);
+                                KeyEventResult::Handled
+                            }
+                            Key::Named(key) if key == collapse_key && is_expanded => {
+                                let _ = key_controller.collapse(&node);
+                                KeyEventResult::Handled
+                            }
+                            _ => KeyEventResult::Ignored,
+                        }
+                    })
+                    .boxed();
+                ListItemFocus::new(index, semantics.child(with_keys).boxed(), false).boxed()
+            } else {
+                semantics.child(inner).boxed()
+            };
             Some(
                 KeyedRow {
                     key: ValueKey::new(row.node.clone()),
-                    child: semantics
-                        .child(
-                            ExcludeFocus::new(row_builder(&tree_row)).excluding(hidden_by_a_reveal),
-                        )
-                        .boxed(),
+                    child: content,
                 }
                 .boxed(),
             )
@@ -1053,12 +1111,28 @@ impl<S: TreeNodeSource> ViewState<TreeSliver<S>> for TreeSliverState<S::Node> {
         // A row publishes its own place among its siblings; the list numbers none of them.
         let mapping =
             SemanticSetMapping::interleaved(Rc::new(|_| None), 0).composed_at(0, SetSize::Unknown);
-        SliverTree::new(
+        let sliver = SliverTree::new(
             SliverTreeConfig::new(revision, view.indentation, reveals),
             builder,
         )
         .find_index_by_key(find)
         .semantics(mapping)
+        .boxed();
+        if focusable {
+            let config = ListFocusConfig {
+                item_count,
+                axis: Axis::Vertical,
+                reversed: false,
+                position: None,
+                extent_estimate: 0.0,
+                empty_list_label: view.empty_label.clone(),
+                sliver: true,
+                grid: false,
+            };
+            FocusableList::new(config, sliver).boxed()
+        } else {
+            sliver
+        }
     }
 
     fn dispose(&mut self) {

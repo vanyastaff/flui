@@ -2021,3 +2021,57 @@ fn a_new_roster_keeps_the_row_at_the_top_by_its_node() {
     assert_eq!(top(&mut t, "R70"), 0.0, "more edits than the log keeps");
     t.finish();
 }
+
+/// A `TreeSliver` wrapped in `FocusableSliver` inside a `CustomScrollView` is
+/// one Tab stop whose Up/Down arrows move between rows, Right/Left arrows
+/// expand and collapse the focused node, and End scrolls to and focuses an
+/// unbuilt row.
+#[test]
+fn a_focusable_tree_sliver_traverses_expands_collapses_and_reaches_unbuilt_rows() {
+    use flui_widgets::{Column, FocusableSliver, RawButton, SizedBox, SliverToBoxAdapter};
+
+    let mut roots: Vec<String> = vec!["A".to_owned()];
+    roots.extend((0..200).map(|i| format!("R{i}")));
+    let root_names: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let source = Folders::new(&root_names, &[("A", &["A1", "A2"])]);
+    let controller = TreeSliverController::new();
+    let tree = TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(40.0), |row| {
+        RawButton::new(Text::new(row.node.clone()))
+            .on_pressed(|_ctx| {})
+            .boxed()
+    })
+    .controller(controller)
+    .duration(Duration::ZERO);
+
+    let view = Column::new((
+        SizedBox::new(400.0, 200.0).child(CustomScrollView::new((
+            SliverToBoxAdapter::new().child(RawButton::new(Text::new("Header")).on_pressed(|_| {})),
+            FocusableSliver::new(tree),
+        ))),
+        RawButton::new(Text::new("After")).on_pressed(|_| {}),
+    ));
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 300.0)).child(view));
+    t.pump();
+
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Header"), matcher::focused());
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("A"), matcher::focused());
+
+    // Expand A with ArrowRight, move into its child A1, then back up and collapse.
+    t.press_keys(&["ArrowRight"]);
+    t.expect(&find::button("A1"), matcher::visible());
+    t.press_keys(&["ArrowDown"]);
+    t.expect(&find::button("A1"), matcher::focused());
+    t.press_keys(&["ArrowUp"]);
+    t.expect(&find::button("A"), matcher::focused());
+    t.press_keys(&["ArrowLeft"]);
+    t.expect(&find::button("A1"), matcher::gone());
+
+    // Reach unbuilt last row R199 with End, then Tab exits in one stop to After.
+    t.press_keys(&["End"]);
+    t.expect(&find::button("R199"), matcher::focused());
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("After"), matcher::focused());
+    t.finish();
+}
