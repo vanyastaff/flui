@@ -119,14 +119,18 @@ impl ScrollObserver {
         first: &mut FirstPanic,
     ) -> Option<ObserverSeat> {
         let entry = Rc::new(RefCell::new(scroll));
+        let weak_entry = Rc::downgrade(&entry);
         {
             let mut attached = self.attached.borrow_mut();
             attached.retain(|weak| weak.strong_count() > 0);
-            attached.push(Rc::downgrade(&entry));
+            attached.push(weak_entry.clone());
         }
+        // `seat` must be the sole strong owner of `entry` so that retiring it
+        // on a listener panic drops `entry` before `detached()` prunes
+        // `self.attached`.
         let mut seat = ObserverSeat {
             observer: Rc::downgrade(self),
-            entry: Some(Rc::clone(&entry)),
+            entry: Some(entry),
             paints_scrollbar,
             shown_subscription: None,
         };
@@ -134,9 +138,8 @@ impl ScrollObserver {
         if first.contain(|| self.changed.notify_listeners()).is_some() {
             if paints_scrollbar && let Some(rebuild) = rebuild {
                 let weak_observer = Rc::downgrade(self);
-                let weak_entry = Rc::downgrade(&entry);
                 let rebuild = rebuild.clone();
-                let was_shown = Cell::new(self.is_observed(&entry));
+                let was_shown = Cell::new(seat.is_shown_by_scrollbar());
                 seat.shown_subscription = Some(self.changed.listen(Rc::new(move || {
                     let Some((observer, entry)) = weak_observer.upgrade().zip(weak_entry.upgrade())
                     else {
