@@ -42,7 +42,7 @@ impl Capability for ClipboardCapability {
 /// back into the handle.
 pub trait ClipboardBackend: 'static {
     /// Read the clipboard's text and answer `answer`: `Ok(None)` when it
-    /// holds no text, a [`ClipboardError`](flui_platform::ClipboardError)
+    /// holds no text, a [`ClipboardError`]
     /// when the host could not read it. The handle asks one read at a time
     /// and shares its answer with every reader that asked meanwhile.
     fn read_text(&self, answer: Resolver<ClipboardRead>);
@@ -136,7 +136,7 @@ impl ClipboardHandle {
     /// [`concealment`](Self::concealment) says (ADR-0152 §6).
     ///
     /// The completion settles at an owner turn once the clipboard holds the
-    /// text, or with the [`ClipboardError`](flui_platform::ClipboardError)
+    /// text, or with the [`ClipboardError`]
     /// the host gave up with: another application held the clipboard past
     /// the host's patience, a concealed write could not be marked, the
     /// platform refused the write (ADR-0337). A caller that has nothing to
