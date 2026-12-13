@@ -854,7 +854,7 @@ impl RenderNode {
     /// the entry untouched and returns `None` if the render object is another
     /// type or already checked out.
     ///
-    /// The type comes as a value, so this is compiled once for every render
+    /// The type comes as a value, so this is compiled once, whatever render
     /// object type a caller checks out.
     pub(crate) fn checkout_render_object(
         &mut self,

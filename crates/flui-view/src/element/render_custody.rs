@@ -139,11 +139,11 @@ fn adopt<P>(
 ///
 /// `update` is user code. It runs under `catch_unwind` on the render object
 /// checked out of its slot, with no borrow of the pipeline held, and the object
-/// is back in its slot before the unwind resumes. A caught panic is staged through the armed
-/// lifecycle handoff, so the `build_scope` seam replaces the element with the
-/// registered `ErrorView` (ADR-0287) and the half-applied render object goes
-/// with it; the impact of a failed update is not applied. With no handoff
-/// armed the unwind reaches the caller's own containment window.
+/// is back in its slot before the unwind resumes. A caught panic is staged
+/// through the armed lifecycle handoff, so the `build_scope` seam replaces the
+/// element with the registered `ErrorView` (ADR-0287) and the half-applied
+/// render object goes with it; the impact of a failed update is not applied.
+/// With no handoff armed the unwind reaches the caller's own containment window.
 ///
 /// With neither a render id nor a `PipelineOwner` there is nothing to update
 /// (see [`mount`]). Every other half-state is a broken invariant.
