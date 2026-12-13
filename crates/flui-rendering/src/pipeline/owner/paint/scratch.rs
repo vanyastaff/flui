@@ -289,9 +289,13 @@ pub(super) struct ComposerScratch {
     /// so on: their reaches may grow with the content this pass gives the queued one. Empty
     /// between passes.
     pub(super) unsettled: FxHashSet<RenderId>,
-    /// The boundaries the pass left out for a clip (ADR-0411 §5): they keep no record and no
+    /// The boundaries the pass left out for a clip (ADR-0442 §1): they keep no record and no
     /// retained layer. Empty between passes.
     pub(super) left_out: Vec<RenderId>,
+    /// The boundaries a take-back unserved after their serve painted or patched them: that
+    /// serve spent their paint flags and layer requests, so a later placement in the pass
+    /// paints them again. Empty between passes.
+    pub(super) retaken: FxHashSet<RenderId>,
     /// The boundaries the pass served alone whose reach is not the one their record kept:
     /// the content that slots them placed them by the old one. Empty between passes.
     pub(super) reach_moved: Vec<RenderId>,
@@ -340,6 +344,7 @@ impl ComposerScratch {
         self.served_order.clear();
         self.unsettled.clear();
         self.left_out.clear();
+        self.retaken.clear();
         self.reach_moved.clear();
         self.chunk_index.recycle(KEPT_CAPACITY);
         self.command_values.shrink_to(KEPT_VALUE_BYTES);

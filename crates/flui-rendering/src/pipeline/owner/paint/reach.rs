@@ -136,6 +136,15 @@ impl Reach {
         }
     }
 
+    /// The reach grown by `margin` on every side: where something that has to be in the
+    /// scene before it shows, as a repaint boundary's layer does, counts as reaching.
+    pub(super) fn grown(self, margin: f64) -> Self {
+        match self {
+            Self::Within(rect) => Self::Within(rect.expand(margin)),
+            Self::Nothing | Self::Unbounded | Self::Pinned => self,
+        }
+    }
+
     /// The reach under a transform, which this module does not map: anything drawn may land
     /// anywhere.
     pub(super) fn transformed(self) -> Self {

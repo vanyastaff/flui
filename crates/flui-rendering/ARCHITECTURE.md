@@ -359,7 +359,7 @@ clip, an unclipped child, and the resumed parent run through a real frame and GP
 
 The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
 and carries down the rect the fragment clips open around a child leave visible (`Cull`). At a
-parent with several children, a child that is not a repaint boundary and whose reach misses that
+parent with several children, a child whose reach misses that
 rect by more than a device pixel (and at least a logical one of the content) is not in the
 boundary's content
 ([ADR-0411](../../docs/adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md)): a clean
@@ -367,8 +367,18 @@ one with a kept reach is not walked, and any other is painted and then taken out
 `Composer::leave_out`. The content therefore depends on the tree alone, not on which paints came
 before, which is what `Tester::recompute` compares.
 
+A repaint boundary child is placed by its content's reach, moved to where it sits and grown by a
+viewport's 250-unit cache extent (`KEPT_BOUNDARY_MARGIN`), and is left out past that: the pass
+takes back its serve (`Composer::take_back`), and it keeps no record and no retained layer, so a
+mark for paint inside it walks on to the boundary above
+([ADR-0442](../../docs/adr/ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md)).
+A parent keeps the placement its record's reach gave until it is painted again; a boundary served
+alone whose reach moved marks the records above it stale (`reach_stale`), and the first content up
+the chain that placed one under a clip is painted again next frame. A row that slotted a boundary
+the clips let show is `Pinned`.
+
 Three things keep a subtree in whatever the clips are. It is `Pinned` when the scene reads it
-besides its pixels: a repaint boundary, a leader, a follower, an annotated region, a shader mask
+besides its pixels: a leader, a follower, an annotated region, a shader mask
 or a backdrop filter, a paint that read its anchor. A transform scope or the node's own transform
 effect opens the cull below it, since the clip is not mapped through the transform. And a clip
 declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update

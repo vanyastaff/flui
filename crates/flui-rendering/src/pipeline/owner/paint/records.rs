@@ -35,12 +35,12 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
     /// The boundaries the content slots.
     pub(super) children: SmallVec<[(RenderId, SceneNodeId); 4]>,
     /// How far the content's ink reaches, in its own space: what a parent's clips are held
-    /// against to leave the boundary out (ADR-0411 §5). A composited-layer update keeps it:
+    /// against to leave the boundary out (ADR-0442 §1). A composited-layer update keeps it:
     /// the walk reads no effect of a node's own as a bound.
     pub(super) reach: Reach,
     /// Whether `reach` may no longer hold: a boundary the content slots, or one slotted
     /// below it, reaches elsewhere since this content was painted. The next paint that
-    /// places the boundary paints it again first (ADR-0411 §5).
+    /// places the boundary paints it again first (ADR-0442 §3).
     pub(super) reach_stale: bool,
     /// Dropped by the residue scan: a paint was owed and never made, so the
     /// next frame that reaches the boundary repaints it into the same node.
@@ -65,6 +65,10 @@ impl BoundaryRecord {
 /// composited-layer update at its placement, which keeps every other field
 /// of that record.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a pass's staged value, moved into the committed records when the pass commits; boxing the repainted record would add an allocation for each boundary a frame repaints"
+)]
 pub(super) enum Refreshed {
     /// Painted afresh: the record replaces the committed one.
     Repainted(BoundaryRecord),
@@ -109,7 +113,7 @@ pub(super) struct Placed {
     /// Its node's offset in the parent's content: `origin` plus its position.
     pub(super) placement: Offset,
     /// Whether a clip the parent's content opens around the slot may hide it: the parent
-    /// placed it by its reach (ADR-0411 §5).
+    /// placed it by its reach (ADR-0442 §3).
     pub(super) clipped: bool,
 }
 

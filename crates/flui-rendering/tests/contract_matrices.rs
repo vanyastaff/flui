@@ -133,6 +133,8 @@ fn paint_matrix() {
         ("paint_reach::a_clip_that_does_not_bound_the_children_hides_none_of_them", crate::paint_reach::a_clip_that_does_not_bound_the_children_hides_none_of_them),
         ("paint_reach::a_hidden_repaint_boundary_is_left_out_with_its_layer", crate::paint_reach::a_hidden_repaint_boundary_is_left_out_with_its_layer),
         ("paint_reach::a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent", crate::paint_reach::a_change_inside_a_hidden_repaint_boundary_is_painted_by_the_parent),
+        ("paint_reach::a_boundary_left_out_at_one_place_is_placed_at_another", crate::paint_reach::a_boundary_left_out_at_one_place_is_placed_at_another),
+        ("paint_reach::a_row_whose_boundary_moved_its_ink_is_walked_again", crate::paint_reach::a_row_whose_boundary_moved_its_ink_is_walked_again),
         ("paint_reach::a_boundary_whose_ink_leaves_the_clip_is_left_out_by_the_next_frame", crate::paint_reach::a_boundary_whose_ink_leaves_the_clip_is_left_out_by_the_next_frame),
         ("paint_reach::a_boundary_that_changes_with_its_parent_is_placed_by_its_new_reach", crate::paint_reach::a_boundary_that_changes_with_its_parent_is_placed_by_its_new_reach),
         ("paint_reach::a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view", crate::paint_reach::a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view),

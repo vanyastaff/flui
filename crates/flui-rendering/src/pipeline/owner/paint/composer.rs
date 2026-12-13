@@ -290,17 +290,25 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     /// Takes back what the pass did for the boundaries it served since `mark`: a boundary
     /// that a clip of the content placing it hides whole, and every boundary its fresh
-    /// content slotted (ADR-0411 §5).
+    /// content slotted (ADR-0442 §1).
     ///
-    /// Their publishes, placements and staged records go; a committed record the content
-    /// that slotted it no longer names is retired with its node when the pass finishes, like
-    /// any boundary a repaint stops slotting. Each keeps no retained layer: a later mark for
-    /// paint inside one walks on to the boundary that can serve it.
+    /// Their publishes, placements and staged records go, and each is served no longer: a
+    /// later placement in the pass, one that shows it, serves it again, and paints it again
+    /// when this serve spent its paint flags or layer requests. One that no placement shows
+    /// keeps no record and no retained layer when the pass finishes: a committed record the
+    /// content that slotted it no longer names is retired with its node, like any boundary a
+    /// repaint stops slotting, and a later mark for paint inside one walks on to the boundary
+    /// that can serve it.
     pub(super) fn take_back(&mut self, owner: &PipelineOwner, mark: ServeMark) {
         self.work.publishes.truncate(mark.publishes);
         self.work.places.truncate(mark.places);
         for at in mark.served..self.work.served_order.len() {
             let id = self.work.served_order[at];
+            self.work.served.remove(&id);
+            let spent = matches!(self.staged.records.get(&id), Some(Some(_)));
+            if spent {
+                self.work.retaken.insert(id);
+            }
             match self.staged.records.remove(&id) {
                 Some(Some(Refreshed::Repainted(mut record))) => {
                     for (_, node) in &record.children {
@@ -323,6 +331,18 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             self.staged.placed.remove(&id);
             self.work.left_out.push(id);
         }
+        self.work.served_order.truncate(mark.served);
+    }
+
+    /// Whether a take-back left `id` out earlier in the pass.
+    pub(super) fn was_left_out(&self, id: RenderId) -> bool {
+        self.work.left_out.contains(&id)
+    }
+
+    /// Whether a take-back unserved `id` after its serve spent its paint flags or layer
+    /// requests: serving it again paints it again.
+    pub(super) fn retaken(&self, id: RenderId) -> bool {
+        self.work.retaken.contains(&id)
     }
 
     /// The node of a boundary served this pass.
@@ -675,11 +695,15 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             }
         }
         // A boundary left out for a clip keeps no record, whether or not a
-        // content named it before.
+        // content named it before, unless a later placement served it again.
         for id in self.work.left_out.drain(..) {
+            if self.work.served.contains(&id) {
+                continue;
+            }
             self.staged.records.entry(id).or_insert(None);
             drop_retained_layer(owner, id);
         }
+        self.work.retaken.clear();
         self.work.served_order.clear();
         self.work.unsettled.clear();
         // Nodes of a scene whose records the owner dropped: retired while the
