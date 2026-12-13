@@ -271,6 +271,30 @@ impl PipelineCell {
         id: flui_foundation::RenderId,
         update: impl FnOnce(&mut R) -> crate::RenderUpdateImpact,
     ) -> Option<crate::RenderUpdateImpact> {
+        let mut update = Some(update);
+        self.update_checked_out(id, std::any::TypeId::of::<R>(), &mut |object| {
+            let render_object = object
+                .downcast_mut::<R>()
+                .expect("BUG: the checkout compared the render object's type with R's");
+            let update = update
+                .take()
+                .expect("BUG: a checked-out render object is lent to its update once");
+            update(render_object)
+        })
+    }
+
+    /// The part of [`update_render_object`](Self::update_render_object) that
+    /// does not depend on the render object's type: the checkout, the lending
+    /// and the restore. It is compiled once, so each render object type an
+    /// element updates adds only the downcast and its own update; inlined, it
+    /// would be copied into every view type's element (ADR-0405).
+    #[inline(never)]
+    fn update_checked_out(
+        &self,
+        id: flui_foundation::RenderId,
+        type_id: std::any::TypeId,
+        update: &mut dyn FnMut(&mut dyn std::any::Any) -> crate::RenderUpdateImpact,
+    ) -> Option<crate::RenderUpdateImpact> {
         use crate::RenderUpdateImpact;
         use crate::storage::CheckedOutObject;
 
@@ -278,7 +302,7 @@ impl PipelineCell {
             owner
                 .render_tree
                 .get_mut(id)
-                .and_then(crate::storage::RenderNode::checkout_render_object::<R>)
+                .and_then(|node| node.checkout_render_object(type_id))
         })?;
 
         struct RestoreGuard<'a> {
@@ -317,8 +341,8 @@ impl PipelineCell {
         let render_object = guard
             .object
             .as_mut()
-            .and_then(CheckedOutObject::downcast_mut::<R>)
-            .expect("BUG: checkout_render_object verified concrete type R");
+            .map(CheckedOutObject::as_any_mut)
+            .expect("BUG: the guard holds the object until it drops");
         let impact = update(render_object);
         guard.impact = impact;
         drop(guard);

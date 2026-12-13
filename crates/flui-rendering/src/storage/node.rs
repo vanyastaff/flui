@@ -848,23 +848,29 @@ impl RenderNode {
         })
     }
 
-    /// Checks out this node's render object when it is live and holds `T`,
-    /// leaving the entry's slot empty until
+    /// Checks out this node's render object when it is live and its type is
+    /// `type_id`, leaving the entry's slot empty until
     /// [`restore_render_object`](Self::restore_render_object) returns it. Leaves
     /// the entry untouched and returns `None` if the render object is another
     /// type or already checked out.
-    pub(crate) fn checkout_render_object<T: std::any::Any>(&mut self) -> Option<CheckedOutObject> {
+    ///
+    /// The type comes as a value, so this is compiled once for every render
+    /// object type a caller checks out.
+    pub(crate) fn checkout_render_object(
+        &mut self,
+        type_id: std::any::TypeId,
+    ) -> Option<CheckedOutObject> {
         match self {
             Self::Box(entry) => {
                 let object: &dyn std::any::Any = entry.try_render_object()?;
-                if !object.is::<T>() {
+                if object.type_id() != type_id {
                     return None;
                 }
                 entry.take_render_object().map(CheckedOutObject::Box)
             }
             Self::Sliver(entry) => {
                 let object: &dyn std::any::Any = entry.try_render_object()?;
-                if !object.is::<T>() {
+                if object.type_id() != type_id {
                     return None;
                 }
                 entry.take_render_object().map(CheckedOutObject::Sliver)
@@ -996,17 +1002,11 @@ pub(crate) enum CheckedOutObject {
 }
 
 impl CheckedOutObject {
-    /// Downcasts the checked-out render object to `&mut T`.
-    pub(crate) fn downcast_mut<T: std::any::Any>(&mut self) -> Option<&mut T> {
+    /// The checked-out render object, for a caller to downcast to its type.
+    pub(crate) fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         match self {
-            Self::Box(object) => {
-                let any: &mut dyn std::any::Any = object.as_mut();
-                any.downcast_mut::<T>()
-            }
-            Self::Sliver(object) => {
-                let any: &mut dyn std::any::Any = object.as_mut();
-                any.downcast_mut::<T>()
-            }
+            Self::Box(object) => object.as_mut(),
+            Self::Sliver(object) => object.as_mut(),
         }
     }
 }
