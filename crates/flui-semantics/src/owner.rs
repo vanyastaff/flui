@@ -621,6 +621,20 @@ struct PublishedState {
     /// What each published node offered beyond its payload; a node with
     /// nothing to record has no entry.
     offers: FxHashMap<accesskit::NodeId, OfferRecord>,
+    /// The lists an incremental publish fills, kept empty between flushes.
+    scratch: PublishScratch,
+}
+
+/// The lists an incremental publish fills and empties on every flush. The
+/// mirror keeps them, so a steady flush reuses what the last one grew instead
+/// of allocating both again; a full publish builds a new mirror and starts
+/// them over.
+#[derive(Default)]
+struct PublishScratch {
+    /// The nodes whose translation differs from the mirror, in delivery order.
+    changed: Vec<(accesskit::NodeId, accesskit::Node)>,
+    /// What each examined node now offers beyond its payload.
+    offers: Vec<(accesskit::NodeId, OfferRecord)>,
 }
 
 impl PublishedState {
@@ -640,6 +654,7 @@ impl PublishedState {
             focus: update.focus,
             nodes: update.nodes.into_iter().collect(),
             offers: FxHashMap::default(),
+            scratch: PublishScratch::default(),
         }
     }
 
@@ -2016,6 +2031,17 @@ impl SemanticsOwner {
         // resolution reads the mirror as what it holds. The liveness re-check
         // protects a node that returned: its removal notice is stale, not its
         // entry.
+        // Taken before `held` borrows the mirror, and returned on every path
+        // that keeps this mirror; the full publish builds a new one.
+        let PublishScratch {
+            mut changed,
+            offers: mut offer_updates,
+        } = std::mem::take(&mut state.scratch);
+        debug_assert!(
+            changed.is_empty() && offer_updates.is_empty(),
+            "BUG: a flush left its publish lists filled"
+        );
+
         let pruned: FxHashSet<accesskit::NodeId> = self
             .tree
             .take_removed_accessibility_ids()
@@ -2059,10 +2085,9 @@ impl SemanticsOwner {
             examined += self.relations.anchored.len();
         }
 
-        let mut changed: Vec<(accesskit::NodeId, accesskit::Node)> = Vec::new();
-        // What each examined node now offers beyond its payload, recorded once
+        // `changed` collects what differs from the mirror; `offer_updates`
+        // what each examined node now offers beyond its payload, recorded once
         // the update carrying it is delivered (or found unchanged).
-        let mut offer_updates: Vec<(accesskit::NodeId, OfferRecord)> = Vec::new();
         let mut findings: Vec<SemanticsDiagnostic> = Vec::new();
         for sid in dirty {
             // The set is a conservative superset: skip members that died
@@ -2216,15 +2241,19 @@ impl SemanticsOwner {
             for id in &pruned {
                 state.forget(*id);
             }
-            for (id, record) in offer_updates {
+            for (id, record) in offer_updates.drain(..) {
                 state.update_offers(id, record);
             }
+            state.scratch = PublishScratch {
+                changed,
+                offers: offer_updates,
+            };
             self.tree.mark_all_clean();
             self.queue_diagnostics(findings);
             return Some(0);
         }
 
-        let update = crate::TreeUpdate {
+        let mut update = crate::TreeUpdate {
             nodes: changed,
             tree: None,
             tree_id: accesskit::TreeId::ROOT,
@@ -2246,16 +2275,21 @@ impl SemanticsOwner {
         });
         // The mirror describes delivery, not the attempted update. A failed
         // callback leaves the dirty nodes available to retry unchanged input.
-        for (id, node) in &update.nodes {
-            state.nodes.insert(*id, node.clone());
-        }
+        // Delivered, the nodes move into the mirror: the adapter read them by
+        // reference, so the update has no further use for them.
+        let delivered = update.nodes.len();
+        state.nodes.extend(update.nodes.drain(..));
         for id in &pruned {
             state.forget(*id);
         }
-        for (id, record) in offer_updates {
+        for (id, record) in offer_updates.drain(..) {
             state.update_offers(id, record);
         }
         state.focus = focus;
+        state.scratch = PublishScratch {
+            changed: update.nodes,
+            offers: offer_updates,
+        };
 
         self.tree.mark_all_clean();
         self.queue_diagnostics(findings);
@@ -2264,7 +2298,7 @@ impl SemanticsOwner {
             self.check_identifier_clashes();
         }
         self.revision = self.next_revision();
-        Some(update.nodes.len())
+        Some(delivered)
     }
 
     /// How many arena entries the last flush inspected — the scaling
@@ -2459,6 +2493,85 @@ mod tests {
             owner.examined_last_flush(),
             1 + 1 + sources.len(),
             "one dirty node, the anchored title and every clean relation source"
+        );
+    }
+
+    /// An incremental flush hands its lists back to the mirror empty, so the
+    /// next flush fills what this one grew, and the mirror then holds exactly
+    /// the nodes the adapter was given: moved there, not copied.
+    #[test]
+    fn an_incremental_flush_keeps_its_lists_and_moves_what_it_delivered() {
+        let delivered = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = Rc::clone(&delivered);
+        let mut owner = SemanticsOwner::new(Rc::new(move |update: &crate::TreeUpdate| {
+            sink.borrow_mut().push(update.nodes.clone());
+        }));
+        let labelled = |render: usize, label: &str| {
+            let mut node = SemanticsNode::new().with_source_render_id(RenderId::new(render));
+            node.config_mut().set_label(label);
+            node
+        };
+        let root = owner.insert(labelled(1, "List"));
+        let rows: Vec<SemanticsId> = (2..5)
+            .map(|render| owner.insert(labelled(render, "Row")))
+            .collect();
+        for &row in &rows {
+            owner.add_child(root, row);
+        }
+        owner.set_root(Some(root));
+        owner.flush();
+        assert_eq!(
+            owner.published.as_ref().map(|state| state.scratch.changed.capacity()),
+            Some(0),
+            "a full publish starts the lists over"
+        );
+
+        let scratch_of = |owner: &SemanticsOwner| {
+            let scratch = &owner.published.as_ref().expect("published").scratch;
+            assert!(
+                scratch.changed.is_empty() && scratch.offers.is_empty(),
+                "a flush hands its lists back empty"
+            );
+            (scratch.changed.as_ptr(), scratch.offers.as_ptr())
+        };
+        let mirrored = |owner: &SemanticsOwner, render: usize| {
+            let id = accesskit::NodeId(AccessibilityNodeId::from(RenderId::new(render)).as_u64());
+            owner.published.as_ref().expect("published").nodes.get(&id).cloned()
+        };
+
+        owner.tree_mut().replace_node(rows[0], labelled(2, "First"));
+        assert_eq!(owner.flush(), 1, "one changed node is delivered");
+        let grown = scratch_of(&owner);
+        let kept = &owner.published.as_ref().expect("published").scratch;
+        assert!(
+            kept.changed.capacity() > 0 && kept.offers.capacity() > 0,
+            "the lists keep what the flush grew"
+        );
+        let sent = delivered.borrow().last().cloned().expect("an update");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            mirrored(&owner, 2).as_ref(),
+            Some(&sent[0].1),
+            "the mirror holds the node the adapter was given"
+        );
+
+        owner.mark_dirty(rows[1]);
+        assert_eq!(owner.flush(), 0, "an unchanged node delivers nothing");
+        assert_eq!(scratch_of(&owner), grown, "an empty diff keeps the lists");
+
+        owner.tree_mut().replace_node(rows[2], labelled(4, "Last"));
+        assert_eq!(owner.flush(), 1);
+        assert_eq!(
+            scratch_of(&owner),
+            grown,
+            "the next change fills the lists the last one grew"
+        );
+        let sent = delivered.borrow().last().cloned().expect("an update");
+        assert_eq!(mirrored(&owner, 4).as_ref(), Some(&sent[0].1));
+        assert_eq!(
+            mirrored(&owner, 2).as_ref(),
+            Some(&delivered.borrow()[1][0].1),
+            "an earlier delivery stays mirrored"
         );
     }
 
