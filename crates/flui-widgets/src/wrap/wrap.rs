@@ -24,8 +24,9 @@ use super::overflow_indicator::OverflowIndicator;
 ///
 /// # Reading direction
 ///
-/// The ambient [`Directionality`] decides where a horizontal run starts and
-/// which side a vertical wrap places its first run on: in a right-to-left
+/// The ambient [`Directionality`](crate::Directionality) decides where a
+/// horizontal run starts and which side a vertical wrap places its first run
+/// on: in a right-to-left
 /// subtree both start at the right, and `Start` / `End` alignments name the
 /// reading edge. [`vertical_direction`](Wrap::vertical_direction) decides the
 /// vertical sense the same way: with the default `Down` horizontal runs stack

@@ -316,7 +316,7 @@ impl<C: Target> Tester<C> {
     }
 
     /// The connection, for what only its target has: a call the verbs do not make, an
-    /// [`ActionSequence`](flui_protocol::input::ActionSequence) performed as it is.
+    /// [`ActionSequence`] performed as it is.
     ///
     /// What the call does to the window is no step's, so a [`Tester::measure`] window
     /// lets go of the step it held: the frame at its close may be this call's.
