@@ -169,7 +169,7 @@ impl PipelineOwner {
         );
         let mut placed = std::mem::take(&mut self.semantics_regions.placed);
         placed.clear();
-        let mut walk = std::mem::take(&mut self.semantics_regions.placement_walk);
+        let mut graft_scratch = std::mem::take(&mut self.semantics_regions.graft_scratch);
         let pending_count = marked.len();
         let moved_count = self.scheduler.nodes_needing_semantics_geometry().len();
 
@@ -207,7 +207,7 @@ impl PipelineOwner {
                             self.root_id,
                             owner.tree(),
                             moved.id,
-                            &mut walk,
+                            &mut graft_scratch,
                             &mut placed,
                             &mut regions,
                         ) && placed[first..]
@@ -231,6 +231,7 @@ impl PipelineOwner {
                                 .then_some(&self.semantics_regions.uncontained),
                             &marked,
                             &placed,
+                            &mut graft_scratch,
                             &mut regions,
                         )
                     })
@@ -299,8 +300,12 @@ impl PipelineOwner {
                     // known table, so both plans leave it known.
                     self.semantics_regions.containment_known = false;
                     #[cfg(any(test, feature = "testing"))]
-                    let assembled =
-                        assembly_record::SemanticsAssembly::of(&planned, &placed, &marked);
+                    let assembled = assembly_record::SemanticsAssembly::of(
+                        &planned,
+                        &placed,
+                        &marked,
+                        &self.frame_arena,
+                    );
                     match planned {
                         SemanticsPlan::Rebuild(built) => {
                             rebuild_semantics_owner(
@@ -386,7 +391,7 @@ impl PipelineOwner {
 
         self.semantics_regions.marked = marked;
         self.semantics_regions.placed = placed;
-        self.semantics_regions.placement_walk = walk;
+        self.semantics_regions.graft_scratch = graft_scratch;
 
         // `clear()` retains the Vec's allocated capacity; next frame's
         // pushes amortise into the existing buffer.
@@ -672,7 +677,7 @@ fn build_semantics_fragments<'f>(
 
 /// Everything the assembly walk decides about one node from its config and
 /// inherited context. Factored out so the graft's ancestor-chain context
-/// recomputation (`graft::assembly_inputs_for`, private to that module) folds the EXACT rules the walk
+/// recomputation (`graft::assembly_inputs_into`, private to that module) folds the EXACT rules the walk
 /// applies — a divergence between the two would graft subtrees under a
 /// context the full rebuild would never have produced.
 struct NodeAssemblyDecisions {

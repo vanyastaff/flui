@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{error::SemanticsError, storage::RenderTree};
 
-use super::{BuiltSemanticsNode, SemanticsPlan, graft::PlacementScratch};
+use super::{BuiltSemanticsNode, SemanticsPlan, graft::GraftScratch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RegionPlacement {
@@ -58,11 +58,12 @@ pub(in crate::pipeline::owner) struct RegionIdentities {
     /// The render nodes the last assembly walk visited, kept between passes
     /// so a pass reuses the table instead of growing a new one.
     pub(super) visited: SlotSet<RenderId>,
-    /// A pass's marked nodes, its placement anchors and the placement walk's
-    /// stack, kept between passes for the same reason.
+    /// A pass's marked nodes, its placement anchors, and the buffers of the
+    /// placement walk and the graft plan, kept between passes for the same
+    /// reason.
     pub(super) marked: Vec<RenderId>,
     pub(super) placed: Vec<RenderId>,
-    pub(super) placement_walk: PlacementScratch,
+    pub(super) graft_scratch: GraftScratch,
     /// The published nodes that are not contained (see
     /// [`BuiltSemanticsNode::contained`](super::BuiltSemanticsNode::contained)), which a graft compares its anchor
     /// with. Its table is kept between passes, as the lists above are.

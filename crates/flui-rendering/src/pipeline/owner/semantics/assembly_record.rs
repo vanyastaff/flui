@@ -2,6 +2,7 @@
 //! committed and how many semantics nodes that plan built.
 
 use flui_foundation::RenderId;
+use flui_foundation::arena::FrameArena;
 
 use super::{BuiltSemanticsNode, PipelineOwner, SemanticsPlan, SemanticsSource};
 
@@ -38,12 +39,17 @@ pub struct SemanticsAssembly {
 
 impl SemanticsAssembly {
     /// The plan's kind and the nodes it holds; `placed` and `marked` are the placement anchors
-    /// and the marks the plan was made from.
-    pub(super) fn of(plan: &SemanticsPlan<'_>, placed: &[RenderId], marked: &[RenderId]) -> Self {
+    /// and the marks the plan was made from, and the count's stack comes from `scratch`.
+    pub(super) fn of(
+        plan: &SemanticsPlan<'_>,
+        placed: &[RenderId],
+        marked: &[RenderId],
+        scratch: &FrameArena,
+    ) -> Self {
         match plan {
             SemanticsPlan::Rebuild(root) => Self {
                 kind: SemanticsAssemblyKind::WholeTree,
-                nodes: root.as_deref().map_or(0, built_nodes),
+                nodes: root.as_deref().map_or(0, |root| built_nodes(root, scratch)),
             },
             SemanticsPlan::Graft(grafts) => Self {
                 kind: SemanticsAssemblyKind::Grafts {
@@ -58,17 +64,21 @@ impl SemanticsAssembly {
                         })
                         .count(),
                 },
-                nodes: grafts.iter().map(|(_, built)| built_nodes(built)).sum(),
+                nodes: grafts
+                    .iter()
+                    .map(|(_, built)| built_nodes(built, scratch))
+                    .sum(),
             },
         }
     }
 }
 
-/// The nodes of `root`'s subtree, `root` included; walked with a stack of its own, since a
-/// built tree is as deep as the render tree that formed it.
-fn built_nodes(root: &BuiltSemanticsNode<'_>) -> usize {
+/// The nodes of `root`'s subtree, `root` included; walked with a stack of its own in `scratch`,
+/// since a built tree is as deep as the render tree that formed it.
+fn built_nodes(root: &BuiltSemanticsNode<'_>, scratch: &FrameArena) -> usize {
     let mut count = 0;
-    let mut pending = vec![root];
+    let mut pending = Vec::new_in(scratch);
+    pending.push(root);
     while let Some(node) = pending.pop() {
         count += 1;
         pending.extend(node.children.iter());
