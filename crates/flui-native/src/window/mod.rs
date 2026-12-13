@@ -38,6 +38,8 @@ pub(crate) mod headless;
 pub(crate) mod keyboard;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod keyboard_motion;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) mod mobile_cursor;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod pointer_capture;
 #[cfg(any(target_arch = "wasm32", test))]

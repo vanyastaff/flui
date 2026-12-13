@@ -1503,8 +1503,11 @@ pub struct IOSWindow {
     /// The screen the scene is on, kept by the view; read by `display_id`.
     screen: Rc<Cell<ScreenIdentity>>,
     id: WindowId,
-    /// Why the window does not set the pointer's shape on this device.
-    pointer: flui_platform::CapabilityAbsence,
+    /// Why the window does not set the pointer's shape on this device; `None`
+    /// on an iPad running iOS 13.4 or later.
+    pointer: Option<flui_platform::CapabilityAbsence>,
+    /// The `UIPointerInteraction` installed on the view when `pointer.is_none()`.
+    pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
     /// Why the window does not lock the pointer on this device; `None` where
     /// it does ([`pointer_lock_absence`]).
     pointer_lock: Option<flui_platform::CapabilityAbsence>,
@@ -1613,6 +1616,9 @@ impl IOSWindow {
             view: Arc::new(NativeOwner::new(objc2::rc::Weak::from_retained(&view), mtm)),
         });
         let _ = view.ivars().text.set(Rc::clone(&facets.text));
+        let pointer_cursor = pointer
+            .is_none()
+            .then(|| crate::window::mobile_cursor::ios::uikit::PointerCursor::install(&view, mtm));
         Self {
             facets,
             native: NativeOwner::new(
@@ -1631,6 +1637,7 @@ impl IOSWindow {
             screen,
             id,
             pointer,
+            pointer_cursor,
             pointer_lock,
             locks: Rc::clone(locks),
             input_regions: RefCell::default(),
@@ -2509,10 +2516,21 @@ impl PlatformWindow for IOSWindow {
         None
     }
 
-    /// Not set, whichever cursor: an iPhone shows no pointer, and an iPad's
-    /// pointer style is not chosen by this host yet (`pointer_absence`).
-    fn set_cursor(&self, _cursor: &Cursor) -> Result<(), CursorError> {
-        Err(flui_platform::Unsupported::from(self.pointer).into())
+    /// Apply a `UIPointerStyle` on an iPad running iOS 13.4+ through the
+    /// view's `UIPointerInteraction`; refuses on iPhone, below iOS 13.4, or
+    /// for custom RGBA cursor images.
+    fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
+        if self.admission.closed.get() {
+            return Err(flui_platform::Unsupported::new(
+                flui_platform::UnsupportedReason::NoWindow,
+            )
+            .into());
+        }
+        let style = crate::window::mobile_cursor::ios::decide(self.pointer, cursor)?;
+        if let Some(pointer_cursor) = &self.pointer_cursor {
+            pointer_cursor.set(style);
+        }
+        Ok(())
     }
 
     fn apply(&self, command: AdmittedCommand) -> Result<(), ApplyError> {

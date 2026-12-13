@@ -33,7 +33,7 @@ use crate::owner::android::{
     ActivityFlags, ActivityPreferences, ActivityRef, ActivityWindow, ActivityWindowId, AndroidLoop,
 };
 use crate::window::activity::{activity_color_mode, unbuffered_input_sources};
-use crate::window::capabilities::{ActivityFacts, activity_capabilities, pointer_icon_absence};
+use crate::window::capabilities::{ActivityFacts, activity_capabilities};
 use crate::window::keyboard_motion::KeyboardMotion;
 use crate::window::pointer_capture::{CaptureMirror, CaptureRequest, capture_request};
 
@@ -90,6 +90,8 @@ pub struct AndroidWindow {
     preferences: Arc<dyn ActivityPreferences>,
     /// The platform's API level, for the safe-area gates.
     api: AndroidApi,
+    /// The last `PointerIcon.TYPE_*` posted to the decor view, for hover deduplication.
+    last_cursor: Cell<Option<i32>>,
     /// The night mode last reported, which the snapshot's appearance reads.
     appearance: Rc<Cell<Brightness>>,
     displays: Arc<dyn crate::owner::android::HostDisplays>,
@@ -182,6 +184,7 @@ impl AndroidWindow {
             scale_streak: Rc::default(),
             snapshot,
             api,
+            last_cursor: Cell::new(None),
             pointer_capture: Rc::default(),
             system_navigation,
         }
@@ -993,10 +996,27 @@ impl PlatformWindow for AndroidWindow {
         self.current_state()
     }
 
-    /// Not set, whichever cursor: the reason [`pointer_icon_absence`] gives at
-    /// this API level.
-    fn set_cursor(&self, _cursor: &Cursor) -> Result<(), CursorError> {
-        Err(Unsupported::from(pointer_icon_absence(self.api)).into())
+    /// Apply a system `PointerIcon` (or `TYPE_NULL` for `Cursor::Hidden`) to
+    /// the Activity's decor view on the Java main thread from API 24.
+    fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
+        if self.delivery.retirement().is_retired() {
+            return Err(Unsupported::new(UnsupportedReason::NoWindow).into());
+        }
+        let icon_type = crate::window::mobile_cursor::android::decide(self.api, cursor)?;
+        if self.last_cursor.replace(Some(icon_type)) == Some(icon_type) {
+            return Ok(());
+        }
+        let app = self.app.clone();
+        crate::owner::android::main_thread::run(&self.app, "pointer icon", move || {
+            if let Err(error) = crate::window::mobile_cursor::android::apply(&app, icon_type) {
+                tracing::warn!(
+                    target: "flui_native::android",
+                    %error,
+                    "pointer icon was not applied"
+                );
+            }
+        });
+        Ok(())
     }
 
     fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
