@@ -318,18 +318,24 @@ mod appkit {
     /// descriptor.
     fn open_document(path: &Path) -> LaunchResult {
         let (file, opened, held_before) = open_for_judging(path)?;
-        let final_path = final_path(&file)?;
-        if !is_local_path(&final_path) {
+        let resolved_path = final_path(&file)?;
+        if !is_local_path(&resolved_path) {
             return Err(LaunchError::NotLocal);
         }
-        let ancestors_before = snapshot_ancestors(&final_path)?;
+        let ancestors_before = snapshot_ancestors(&resolved_path)?;
         let folder = opened == OpenedType::Folder;
-        let path_url = file_url(&final_path, folder).ok_or(LaunchError::NotFound)?;
+        let path_url = file_url(&resolved_path, folder).ok_or(LaunchError::NotFound)?;
         let url = path_url
             .fileReferenceURL()
             .ok_or(LaunchError::NotADocument)?;
-        verify_opened_at_path(&file, opened, &held_before, &ancestors_before, &final_path)?;
-        if final_path(&file)? != final_path {
+        verify_opened_at_path(
+            &file,
+            opened,
+            &held_before,
+            &ancestors_before,
+            &resolved_path,
+        )?;
+        if final_path(&file)? != resolved_path {
             return Err(LaunchError::NotADocument);
         }
         let kind = match opened {
@@ -338,7 +344,7 @@ mod appkit {
                 application: is_application(&url),
             },
         };
-        judge(&final_path, kind)?;
+        judge(&resolved_path, kind)?;
         let handed = hand_on(&url);
         drop(file);
         handed

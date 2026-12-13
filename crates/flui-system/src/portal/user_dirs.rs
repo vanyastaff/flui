@@ -213,14 +213,20 @@ fn named(bytes: &[u8], key: &str, home: &Path) -> Option<PathBuf> {
         }
     }
     let quoted = std::str::from_utf8(&raw[..end?]).ok()?;
-    let mut value = String::new();
-    let mut characters = quoted.chars();
-    for character in characters.by_ref() {
-        if character == '\\' {
-            value.push(characters.next()?);
+    let mut value = String::with_capacity(quoted.len());
+    let mut escaping = false;
+    for character in quoted.chars() {
+        if escaping {
+            value.push(character);
+            escaping = false;
+        } else if character == '\\' {
+            escaping = true;
         } else {
             value.push(character);
         }
+    }
+    if escaping {
+        return None;
     }
     folder(&value, home)
 }
