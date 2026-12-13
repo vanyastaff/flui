@@ -1135,7 +1135,7 @@ mod annotations {
             point: Point<f64>,
         ) -> Option<Point<f64>> {
             let transform = match layer {
-                Layer::Transform(transform) => *transform.transform(),
+                Layer::Transform(transform) => transform.transform(),
                 Layer::Follower(_) => self.follower_transform(EntryAddress {
                     node,
                     entry: crate::scene::content::EntryIndex::at(index),

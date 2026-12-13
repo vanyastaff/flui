@@ -436,6 +436,14 @@ impl DirtyTracker {
     /// is true (mid-phase routing); otherwise into `dirty.needs_layout`.
     /// Fires the wake only on a new entry.
     pub(super) fn add_node_needing_layout(&mut self, node_id: RenderId, depth: usize) {
+        if self.commit_node_needing_layout(node_id, depth) {
+            self.notify_visual_update();
+        }
+    }
+
+    /// Commits `node_id` into the active layout dirty queue without firing
+    /// `notify_visual_update`, returning `true` when new work was queued.
+    pub(super) fn commit_node_needing_layout(&mut self, node_id: RenderId, depth: usize) -> bool {
         self.invalidate_layout_premise();
         let resumed = self.blocked_layout.take().is_some();
         let target = if self.is_laying_out {
@@ -443,10 +451,12 @@ impl DirtyTracker {
         } else {
             &mut self.dirty.needs_layout
         };
-        if !target.push(DirtyNode::new(node_id, depth)) && !resumed {
-            return; // already in set — frame already scheduled
-        }
-        self.notify_visual_update();
+        target.push(DirtyNode::new(node_id, depth)) || resumed
+    }
+
+    /// Commits initial paint for `node_id` without firing `notify_visual_update`.
+    pub(super) fn commit_initial_paint(&mut self, node_id: RenderId, depth: usize) -> bool {
+        self.enqueue_paint(node_id, depth, PaintKind::Repaint)
     }
 
     /// Schedules a render object that is already known to own the paint output
@@ -801,6 +811,13 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn has_mid_marks(&self) -> bool {
         self.mid_layout_marks.any()
+    }
+
+    /// Returns `true` when `id` is currently queued in `dirty.needs_layout`.
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn has_layout_queued(&self, id: RenderId) -> bool {
+        self.dirty.needs_layout.iter().any(|entry| entry.id == id)
     }
 
     // =========================================================================

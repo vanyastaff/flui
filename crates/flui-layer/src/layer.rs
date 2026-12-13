@@ -28,6 +28,8 @@ mod picture;
 mod shader_mask;
 mod transform;
 
+use std::sync::Arc;
+
 pub use annotated_region::{AnnotatedRegionLayer, AnnotationValue, SemanticLabel};
 pub use backdrop_filter::{BackdropFilterLayer, BackdropGroupKey};
 pub use clip_path::ClipPathLayer;
@@ -56,7 +58,12 @@ pub use transform::{Motion, TransformLayer};
 /// and land its GPU lowering in the same change (this crate's
 /// `ARCHITECTURE.md`, mapping decision 1).
 ///
-/// Every payload is inline.
+/// Hot-path payloads (`Picture`, `ClipRect`, `Offset`, `Transform`, `Opacity`,
+/// `Leader`) sit inline with `TransformLayer`'s 2D affine fast-path, so steady
+/// animation ticks and `SceneWriter::with_effects` updates allocate nothing;
+/// the ten larger clip, filter, follower, annotation and surface payloads sit
+/// behind `Arc` so a [`Layer`] and an [`Effect`] fit in one 64-byte cache line
+/// and clone without heap allocation.
 ///
 /// ```rust
 /// use flui_layer::{ClipRectLayer, Layer, OpacityLayer};
@@ -82,11 +89,11 @@ pub enum Layer {
     /// Clips the subtree to a rectangle.
     ClipRect(ClipRectLayer),
     /// Clips the subtree to a rounded rectangle.
-    ClipRRect(ClipRRectLayer),
+    ClipRRect(Arc<ClipRRectLayer>),
     /// Clips the subtree to a path.
-    ClipPath(ClipPathLayer),
+    ClipPath(Arc<ClipPathLayer>),
     /// Clips the subtree to a superellipse (iOS-style squircle).
-    ClipSuperellipse(ClipSuperellipseLayer),
+    ClipSuperellipse(Arc<ClipSuperellipseLayer>),
     /// Translates the subtree.
     Offset(OffsetLayer),
     /// Transforms the subtree by a matrix.
@@ -94,22 +101,24 @@ pub enum Layer {
     /// Blends the subtree at an alpha.
     Opacity(OpacityLayer),
     /// Recolours the subtree.
-    ColorFilter(ColorFilterLayer),
+    ColorFilter(Arc<ColorFilterLayer>),
     /// Filters the subtree's pixels (blur, dilate, erode).
-    ImageFilter(ImageFilterLayer),
+    ImageFilter(Arc<ImageFilterLayer>),
     /// Masks the subtree with a shader.
-    ShaderMask(ShaderMaskLayer),
+    ShaderMask(Arc<ShaderMaskLayer>),
     /// Filters what is already behind the subtree.
-    BackdropFilter(BackdropFilterLayer),
+    BackdropFilter(Arc<BackdropFilterLayer>),
     /// Publishes an anchor followers position against.
     Leader(LeaderLayer),
     /// Positions its subtree relative to a leader.
-    Follower(FollowerLayer),
+    Follower(Arc<FollowerLayer>),
     /// Attaches a value to a region for a reader above the tree.
-    AnnotatedRegion(AnnotatedRegionLayer),
+    AnnotatedRegion(Arc<AnnotatedRegionLayer>),
     /// Diverts the subtree into a mesh material's surface (ADR-0438).
-    MeshSurface(MeshSurfaceLayer),
+    MeshSurface(Arc<MeshSurfaceLayer>),
 }
+
+const _: () = assert!(std::mem::size_of::<Layer>() <= 64);
 
 impl Layer {
     /// The rectangle this layer defines, for the variants that define one.
@@ -117,6 +126,7 @@ impl Layer {
     /// Transform-like and effect-only containers (`Offset`, `Transform`,
     /// `Opacity`, `ColorFilter`, `ImageFilter`) have no bounds of their own,
     /// and a `Follower`'s depend on composite-time resolution.
+    #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
         match self {
             Layer::Picture(layer) => layer.bounds(),
@@ -149,6 +159,7 @@ impl Layer {
     /// applies the whole matrix; a `Follower` answers zero because its
     /// transform is resolved against its leader rather than stored on the
     /// layer.
+    #[must_use]
     pub fn local_translation(&self) -> Offset<f64> {
         match self {
             Layer::Offset(layer) => layer.offset(),
@@ -256,6 +267,7 @@ impl Layer {
 
     /// The leader payload, if this is a `Leader`.
     #[inline]
+    #[must_use]
     pub fn as_leader(&self) -> Option<&LeaderLayer> {
         match self {
             Layer::Leader(layer) => Some(layer),
@@ -265,6 +277,7 @@ impl Layer {
 
     /// The follower payload, if this is a `Follower`.
     #[inline]
+    #[must_use]
     pub fn as_follower(&self) -> Option<&FollowerLayer> {
         match self {
             Layer::Follower(layer) => Some(layer),
@@ -289,34 +302,48 @@ pub(crate) fn unit_alpha(alpha: f64) -> f64 {
 }
 
 macro_rules! layer_from_impls {
-    () => {};
-    ( $variant:ident => $ty:ty; $($rest:tt)* ) => {
-        impl From<$ty> for Layer {
-            fn from(layer: $ty) -> Self {
-                Layer::$variant(layer)
+    (
+        inline { $( $inline_variant:ident => $inline_ty:ty; )* }
+        shared { $( $shared_variant:ident => $shared_ty:ty; )* }
+    ) => {
+        $(
+            impl From<$inline_ty> for Layer {
+                fn from(layer: $inline_ty) -> Self {
+                    Layer::$inline_variant(layer)
+                }
             }
-        }
-        layer_from_impls! { $($rest)* }
+        )*
+        $(
+            impl From<$shared_ty> for Layer {
+                fn from(layer: $shared_ty) -> Self {
+                    Layer::$shared_variant(Arc::new(layer))
+                }
+            }
+        )*
     };
 }
 
 layer_from_impls! {
-    Picture => PictureLayer;
-    ClipRect => ClipRectLayer;
-    ClipRRect => ClipRRectLayer;
-    ClipPath => ClipPathLayer;
-    ClipSuperellipse => ClipSuperellipseLayer;
-    Offset => OffsetLayer;
-    Transform => TransformLayer;
-    Opacity => OpacityLayer;
-    ColorFilter => ColorFilterLayer;
-    ImageFilter => ImageFilterLayer;
-    ShaderMask => ShaderMaskLayer;
-    BackdropFilter => BackdropFilterLayer;
-    Leader => LeaderLayer;
-    Follower => FollowerLayer;
-    AnnotatedRegion => AnnotatedRegionLayer;
-    MeshSurface => MeshSurfaceLayer;
+    inline {
+        Picture => PictureLayer;
+        ClipRect => ClipRectLayer;
+        Offset => OffsetLayer;
+        Transform => TransformLayer;
+        Opacity => OpacityLayer;
+        Leader => LeaderLayer;
+    }
+    shared {
+        ClipRRect => ClipRRectLayer;
+        ClipPath => ClipPathLayer;
+        ClipSuperellipse => ClipSuperellipseLayer;
+        ColorFilter => ColorFilterLayer;
+        ImageFilter => ImageFilterLayer;
+        ShaderMask => ShaderMaskLayer;
+        BackdropFilter => BackdropFilterLayer;
+        Follower => FollowerLayer;
+        AnnotatedRegion => AnnotatedRegionLayer;
+        MeshSurface => MeshSurfaceLayer;
+    }
 }
 
 #[cfg(test)]
@@ -357,5 +384,40 @@ mod tests {
     #[cfg_attr(debug_assertions, should_panic(expected = "alpha must be a number"))]
     fn nan_alpha_never_escapes_the_unit_range() {
         assert_eq!(unit_alpha(f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn layer_fits_in_one_cache_line_without_allocating_for_2d_transforms() {
+        assert!(
+            std::mem::size_of::<Layer>() <= 64,
+            "size_of::<Layer>() must fit in one 64-byte cache line, got {}",
+            std::mem::size_of::<Layer>()
+        );
+        assert!(
+            std::mem::size_of::<Effect>() <= 64,
+            "size_of::<Effect>() must fit in one 64-byte cache line, got {}",
+            std::mem::size_of::<Effect>()
+        );
+        assert!(
+            std::mem::size_of::<TransformLayer>() <= 64,
+            "size_of::<TransformLayer>() must be <= 64 bytes, got {}",
+            std::mem::size_of::<TransformLayer>()
+        );
+        assert!(
+            std::mem::size_of::<OpacityLayer>() <= 40,
+            "size_of::<OpacityLayer>() must be <= 40 bytes, got {}",
+            std::mem::size_of::<OpacityLayer>()
+        );
+        // Exact round-trip for both 2D affine and full 3D perspective matrices.
+        let affine = flui_foundation::geometry::Matrix4::translation(12.5, -7.25, 0.0)
+            * flui_foundation::geometry::Matrix4::rotation_z(0.35);
+        assert_eq!(TransformLayer::moving(affine).transform(), affine);
+        let mut perspective = flui_foundation::geometry::Matrix4::IDENTITY;
+        perspective.m[11] = -0.002;
+        perspective.m[14] = 15.0;
+        assert_eq!(
+            TransformLayer::at_rest(perspective).transform(),
+            perspective
+        );
     }
 }

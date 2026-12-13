@@ -27,7 +27,7 @@ impl Inspect for Layer {
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
             }
             Layer::Transform(layer) => {
-                out.field("transform", layer.transform());
+                out.field("transform", &layer.transform());
             }
             Layer::Opacity(layer) => {
                 out.field("alpha", &layer.alpha()).unit(Unit::Fraction);

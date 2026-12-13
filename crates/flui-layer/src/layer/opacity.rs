@@ -1,5 +1,7 @@
 //! `OpacityLayer` — composites its subtree at an alpha, optionally with a blend mode.
 
+use std::sync::Arc;
+
 use flui_foundation::geometry::Offset;
 use flui_painting::paint::BlendMode;
 
@@ -44,7 +46,7 @@ use crate::track::{MotionTrack, TrackTime};
 /// assert!(!layer.is_invisible());
 /// assert!(!layer.is_opaque());
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpacityLayer {
     /// Opacity value (0.0 = fully transparent, 1.0 = fully opaque)
     alpha: f64,
@@ -59,8 +61,10 @@ pub struct OpacityLayer {
     blend: BlendMode,
 
     /// The alpha's motion, for a layer whose `alpha` is where that motion rests (ADR-0439 §2).
-    track: Option<MotionTrack>,
+    track: Option<Arc<MotionTrack>>,
 }
+
+const _: () = assert!(size_of::<OpacityLayer>() <= 40);
 
 impl OpacityLayer {
     /// Composites the subtree at `alpha` (clamped to `0.0..=1.0`) with `BlendMode::SrcOver`.
@@ -105,7 +109,8 @@ impl OpacityLayer {
     /// the track comes to rest at; [`alpha_at`](Self::alpha_at) answers it at a time.
     #[inline]
     #[must_use]
-    pub fn tracked(track: MotionTrack, offset: Offset<f64>) -> Self {
+    pub fn tracked(track: impl Into<Arc<MotionTrack>>, offset: Offset<f64>) -> Self {
+        let track = Into::<Arc<MotionTrack>>::into(track);
         Self {
             alpha: super::unit_alpha(track.rest()),
             offset,
@@ -117,8 +122,8 @@ impl OpacityLayer {
     /// The track the alpha follows, `None` for a layer that states its alpha alone.
     #[inline]
     #[must_use]
-    pub const fn track(&self) -> Option<&MotionTrack> {
-        self.track.as_ref()
+    pub fn track(&self) -> Option<&MotionTrack> {
+        self.track.as_deref()
     }
 
     /// The alpha the group composites at at `at`, in `0.0..=1.0`: the one read the raster

@@ -67,21 +67,25 @@ pub fn read_closure(effect: &Layer, ctm: &Matrix4, content: Rect<f64>) -> Closur
             let Some(writes) = DamageExtent::rect(backdrop.bounds())
                 .transformed(ctm)
                 .covering_rect()
+                .filter(Rect::is_finite)
             else {
                 return Closure::Unbounded;
             };
-            let reach = device_reach(backdrop.filter(), ctm)
-                .max(transform_reach(backdrop.filter(), backdrop.bounds(), ctm))
-                // The kernel's taps land on whole pixels of a rect that is
-                // not pixel-aligned.
-                + 1.0;
+            let Some(filter_reach) = backdrop_reach(backdrop.filter(), backdrop.bounds(), ctm)
+            else {
+                return Closure::Unbounded;
+            };
+            // The kernel's taps land on whole pixels of a rect that is
+            // not pixel-aligned.
+            let reach = filter_reach + 1.0;
             if !reach.is_finite() {
                 return Closure::Unbounded;
             }
-            Closure::Bounded {
-                reads: writes.expand(reach),
-                writes,
+            let reads = writes.expand(reach);
+            if !reads.is_finite() {
+                return Closure::Unbounded;
             }
+            Closure::Bounded { reads, writes }
         }
         Layer::ImageFilter(filter) => filter_closure(filter.filter(), ctm, content),
         Layer::ColorFilter(filter) if filter.color_filter().modifies_transparent_black() => {
@@ -250,8 +254,18 @@ fn filter_reach(filter: &ImageFilter) -> f64 {
     match filter {
         ImageFilter::Blur {
             sigma_x, sigma_y, ..
-        } => 3.0 * sigma_x.abs().max(sigma_y.abs()),
-        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => radius.abs(),
+        } => {
+            if !sigma_x.is_finite() || !sigma_y.is_finite() {
+                return f64::INFINITY;
+            }
+            3.0 * sigma_x.abs().max(sigma_y.abs())
+        }
+        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
+            if !radius.is_finite() {
+                return f64::INFINITY;
+            }
+            radius.abs()
+        }
         ImageFilter::Compose(filters) => filters.iter().map(filter_reach).sum(),
         _ => 0.0,
     }
@@ -269,66 +283,156 @@ fn filter_reach(filter: &ImageFilter) -> f64 {
 /// magnifying one the scaled reach is larger. Damage takes whichever is
 /// further, so it covers either reading of the sigma.
 fn device_reach(filter: &ImageFilter, transform: &Matrix4) -> f64 {
-    (filter_reach(filter) * max_scale(transform)).max(renderer_growth(filter))
+    let reach = filter_reach(filter);
+    let scale = max_scale(transform);
+    let growth = transform_renderer_growth(filter, transform);
+    if !reach.is_finite() || !scale.is_finite() || !growth.is_finite() {
+        return f64::INFINITY;
+    }
+    let scaled = reach * scale;
+    if !scaled.is_finite() {
+        return f64::INFINITY;
+    }
+    scaled.max(growth)
 }
 
-/// How far past `bounds` a transform filter reads, in surface pixels under
-/// `transform`: where its inverse sends the bounds, mapped to the surface and
-/// measured against the bounds mapped the same way. Measuring in surface
-/// space keeps a sheared ancestor's mixing of the axes. A magnifier about a
-/// point inside reads within its bounds; a shrinking or displacing transform
-/// reads outside. A projective ancestor has no bound.
-fn transform_reach(filter: &ImageFilter, bounds: Rect<f64>, transform: &Matrix4) -> f64 {
-    match filter {
-        ImageFilter::Transform { transform: map, .. } => {
-            if is_projective(transform) {
-                return f64::INFINITY;
-            }
-            let m = &transform.m;
-            let to_surface =
-                |(x, y): (f64, f64)| (m[0] * x + m[4] * y + m[12], m[1] * x + m[5] * y + m[13]);
-            let [xx, yx, xy, yy, x0, y0] = map.inverse_coefficients();
-            let corners = [
-                bounds.top_left(),
-                bounds.top_right(),
-                bounds.bottom_left(),
-                bounds.bottom_right(),
-            ];
-            let box_of = |points: [(f64, f64); 4]| {
-                points.iter().fold(
-                    (
-                        f64::INFINITY,
-                        f64::INFINITY,
-                        f64::NEG_INFINITY,
-                        f64::NEG_INFINITY,
-                    ),
-                    |(left, top, right, bottom), &(x, y)| {
-                        (left.min(x), top.min(y), right.max(x), bottom.max(y))
-                    },
-                )
-            };
-            let (left, top, right, bottom) =
-                box_of(corners.map(|corner| to_surface((corner.x, corner.y))));
-            let (read_left, read_top, read_right, read_bottom) = box_of(corners.map(|corner| {
-                to_surface((
-                    xx * corner.x + xy * corner.y + x0,
-                    yx * corner.x + yy * corner.y + y0,
-                ))
-            }));
-            (left - read_left)
-                .max(read_right - right)
-                .max(top - read_top)
-                .max(read_bottom - bottom)
-                .max(0.0)
-                // A bilinear read also takes the texel past the edge.
-                + 1.0
-        }
-        ImageFilter::Compose(filters) => filters
-            .iter()
-            .map(|filter| transform_reach(filter, bounds, transform))
-            .sum(),
-        _ => 0.0,
+type Quad = [(f64, f64); 4];
+
+/// Folds `filter` backwards from output to input over `(quad, pad)`, where
+/// `quad` is the local-space quadrilateral needed from the current stage and
+/// `pad` is the additional surface-pixel margin around `transform(quad)`.
+fn backdrop_step(
+    filter: &ImageFilter,
+    (quad, pad): (Quad, f64),
+    transform: &Matrix4,
+) -> Option<(Quad, f64)> {
+    if !pad.is_finite() {
+        return None;
     }
+    match filter {
+        ImageFilter::Blur { .. } | ImageFilter::Dilate { .. } | ImageFilter::Erode { .. } => {
+            let reach = device_reach(filter, transform);
+            let next_pad = pad + reach;
+            next_pad.is_finite().then_some((quad, next_pad))
+        }
+        ImageFilter::Transform {
+            transform: map,
+            sampling,
+        } => {
+            if is_projective(transform) {
+                return None;
+            }
+            let [xx, yx, xy, yy, x0, y0] = map.inverse_coefficients();
+            let mut next_quad = [(0.0, 0.0); 4];
+            for (dst, &(x, y)) in next_quad.iter_mut().zip(&quad) {
+                let nx = xx * x + xy * y + x0;
+                let ny = yx * x + yy * y + y0;
+                if !nx.is_finite() || !ny.is_finite() {
+                    return None;
+                }
+                *dst = (nx, ny);
+            }
+            let scaled_pad = if pad == 0.0 {
+                0.0
+            } else {
+                let inv_ctm = transform.try_inverse()?;
+                let mut shown_to_source = Matrix4::IDENTITY;
+                shown_to_source.m[0] = xx;
+                shown_to_source.m[1] = yx;
+                shown_to_source.m[4] = xy;
+                shown_to_source.m[5] = yy;
+                shown_to_source.m[12] = x0;
+                shown_to_source.m[13] = y0;
+                let surface_map = *transform * shown_to_source * inv_ctm;
+                if ![
+                    surface_map.m[0],
+                    surface_map.m[1],
+                    surface_map.m[4],
+                    surface_map.m[5],
+                ]
+                .iter()
+                .all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                let row_x = surface_map.m[0].abs() + surface_map.m[4].abs();
+                let row_y = surface_map.m[1].abs() + surface_map.m[5].abs();
+                if !row_x.is_finite() || !row_y.is_finite() {
+                    return None;
+                }
+                let linf = row_x.max(row_y);
+                pad * linf
+            };
+            // A resampled read takes at least one texel past the mapped edge.
+            let next_pad = scaled_pad + sampling.reach().max(1.0);
+            next_pad.is_finite().then_some((next_quad, next_pad))
+        }
+        ImageFilter::Compose(filters) => {
+            filters.iter().rev().try_fold((quad, pad), |state, step| {
+                backdrop_step(step, state, transform)
+            })
+        }
+        _ => Some((quad, pad)),
+    }
+}
+
+/// How far past `bounds` mapped under `transform` a backdrop `filter` reads,
+/// in surface pixels.
+///
+/// Folds compositions backwards from output to input so a transform followed
+/// by a kernel (or a kernel followed by a transform) accumulates both the
+/// inverse-mapped quadrilateral displacement on the surface and the kernel
+/// reach around it. Measuring on the surface keeps a sheared ancestor's mixing
+/// of the axes; a projective ancestor or non-finite parameter returns `None`.
+fn backdrop_reach(filter: &ImageFilter, bounds: Rect<f64>, transform: &Matrix4) -> Option<f64> {
+    if !bounds.is_finite() || is_projective(transform) {
+        return None;
+    }
+    let m = &transform.m;
+    if ![m[0], m[1], m[4], m[5], m[12], m[13]]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let initial: Quad = [
+        (bounds.left(), bounds.top()),
+        (bounds.right(), bounds.top()),
+        (bounds.left(), bounds.bottom()),
+        (bounds.right(), bounds.bottom()),
+    ];
+    let (read_quad, pad) = backdrop_step(filter, (initial, 0.0), transform)?;
+    if read_quad == initial {
+        return pad.is_finite().then_some(pad);
+    }
+    let to_surface = |(x, y): (f64, f64)| -> Option<(f64, f64)> {
+        let sx = m[0] * x + m[4] * y + m[12];
+        let sy = m[1] * x + m[5] * y + m[13];
+        (sx.is_finite() && sy.is_finite()).then_some((sx, sy))
+    };
+    let box_of = |quad: Quad| -> Option<(f64, f64, f64, f64)> {
+        let mut left = f64::INFINITY;
+        let mut top = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        let mut bottom = f64::NEG_INFINITY;
+        for point in quad {
+            let (sx, sy) = to_surface(point)?;
+            left = left.min(sx);
+            top = top.min(sy);
+            right = right.max(sx);
+            bottom = bottom.max(sy);
+        }
+        Some((left, top, right, bottom))
+    };
+    let (left, top, right, bottom) = box_of(initial)?;
+    let (read_left, read_top, read_right, read_bottom) = box_of(read_quad)?;
+    let quad_reach = (left - read_left)
+        .max(read_right - right)
+        .max(top - read_top)
+        .max(read_bottom - bottom)
+        .max(0.0);
+    let total = quad_reach + pad;
+    total.is_finite().then_some(total)
 }
 
 /// How far, in device pixels, what `filter` draws reaches past its input
@@ -342,9 +446,17 @@ fn transform_reach(filter: &ImageFilter, bounds: Rect<f64>, transform: &Matrix4)
 /// known inside its boundary. Bounds in a boundary's space carry this
 /// separately, since a shrinking ancestor would shrink it with them.
 pub(crate) fn device_spread(filter: &ImageFilter, inner: f64) -> f64 {
+    if !inner.is_finite() {
+        return f64::INFINITY;
+    }
     match filter {
         ImageFilter::Blur { .. } | ImageFilter::Dilate { .. } | ImageFilter::Erode { .. } => {
-            inner + renderer_growth(filter)
+            let growth = renderer_growth(filter);
+            if growth.is_finite() {
+                inner + growth
+            } else {
+                f64::INFINITY
+            }
         }
         ImageFilter::Transform {
             transform: map,
@@ -352,7 +464,7 @@ pub(crate) fn device_spread(filter: &ImageFilter, inner: f64) -> f64 {
         } => match map.inverse_coefficients() {
             // The source is whole device pixels: one the input covers in part
             // is read whole, at most a pixel past it.
-            [xx, 0.0, 0.0, yy, _, _] if xx == yy && xx > 0.0 => {
+            [xx, 0.0, 0.0, yy, _, _] if xx.is_finite() && xx == yy && xx > 0.0 => {
                 (inner + 1.0 + sampling.reach()) / xx + 1.0
             }
             _ => f64::INFINITY,
@@ -371,20 +483,63 @@ pub(crate) fn device_spread(filter: &ImageFilter, inner: f64) -> f64 {
 /// Non-`Decal` blur tile modes (`Clamp`, `Repeat`, `Mirror`) fill the entire
 /// demand and return `f64::INFINITY` (`Closure::Unbounded`).
 fn renderer_growth(filter: &ImageFilter) -> f64 {
+    transform_renderer_growth(filter, &Matrix4::IDENTITY)
+}
+
+/// [`renderer_growth`] accounting for `flui-engine`'s per-axis backdrop blur
+/// scaling of `(sigma_x, sigma_y)` by `transform` before Dual Kawase pyramid
+/// level selection (magnifying, shrinking back into Dual Kawase's offset cap,
+/// and anisotropic transforms that make unequal local sigmas isotropic in
+/// device space).
+fn transform_renderer_growth(filter: &ImageFilter, transform: &Matrix4) -> f64 {
+    let m = &transform.m;
+    let col_x = m[0].hypot(m[1]);
+    let col_y = m[4].hypot(m[5]);
+    if !col_x.is_finite() || !col_y.is_finite() {
+        return f64::INFINITY;
+    }
     match filter {
         ImageFilter::Blur {
             sigma_x,
             sigma_y,
             tile_mode,
         } => {
-            if *tile_mode != flui_painting::paint::TileMode::Decal {
+            if !sigma_x.is_finite()
+                || !sigma_y.is_finite()
+                || *tile_mode != flui_painting::paint::TileMode::Decal
+            {
                 return f64::INFINITY;
             }
-            let (rx, ry) = ImageFilter::blur_renderer_reach(*sigma_x, *sigma_y, *tile_mode);
-            rx.max(ry)
+            let sx = *sigma_x * col_x;
+            let sy = *sigma_y * col_y;
+            if !sx.is_finite() || !sy.is_finite() {
+                return f64::INFINITY;
+            }
+            let mut reach = 0.0_f64;
+            for (cand_x, cand_y) in [
+                (*sigma_x, *sigma_y),
+                (sx, sy),
+                (sx.max(sy), sx.max(sy)),
+                (sx.min(sy), sx.min(sy)),
+            ] {
+                let (rx, ry) = ImageFilter::blur_renderer_reach(cand_x, cand_y, *tile_mode);
+                if !rx.is_finite() || !ry.is_finite() {
+                    return f64::INFINITY;
+                }
+                reach = reach.max(rx.max(ry));
+            }
+            reach
         }
-        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => radius.abs().ceil(),
-        ImageFilter::Compose(filters) => filters.iter().map(renderer_growth).sum(),
+        ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => {
+            if !radius.is_finite() {
+                return f64::INFINITY;
+            }
+            radius.abs().ceil()
+        }
+        ImageFilter::Compose(filters) => filters
+            .iter()
+            .map(|step| transform_renderer_growth(step, transform))
+            .sum(),
         _ => 0.0,
     }
 }
@@ -392,14 +547,24 @@ fn renderer_growth(filter: &ImageFilter) -> f64 {
 /// The largest factor `transform` stretches a local length by.
 fn max_scale(transform: &Matrix4) -> f64 {
     let m = &transform.m;
-    m[0].hypot(m[1]).max(m[4].hypot(m[5]))
+    let sx = m[0].hypot(m[1]);
+    let sy = m[4].hypot(m[5]);
+    if !sx.is_finite() || !sy.is_finite() {
+        return f64::INFINITY;
+    }
+    sx.max(sy)
 }
 
 /// Whether `transform` maps the plane projectively; see
 /// `flui_painting`'s damage extent for why a projective map is not bounded.
 pub(crate) fn is_projective(transform: &Matrix4) -> bool {
     let m = &transform.m;
-    m[3].abs() > f64::EPSILON || m[7].abs() > f64::EPSILON || (m[15] - 1.0).abs() > f64::EPSILON
+    !m[3].is_finite()
+        || !m[7].is_finite()
+        || !m[15].is_finite()
+        || m[3].abs() > f64::EPSILON
+        || m[7].abs() > f64::EPSILON
+        || (m[15] - 1.0).abs() > f64::EPSILON
 }
 
 /// The map a transform filter whose source-from-shown map has the
@@ -426,6 +591,9 @@ pub(crate) fn moved(
     input: Rect<f64>,
     transform: &Matrix4,
 ) -> Option<Rect<f64>> {
+    if !input.is_finite() {
+        return None;
+    }
     match filter {
         ImageFilter::Transform { transform: map, .. } => {
             if is_projective(transform) {
@@ -451,6 +619,9 @@ pub(crate) fn footprint(
     input: Rect<f64>,
     transform: &Matrix4,
 ) -> Option<Rect<f64>> {
+    if !input.is_finite() {
+        return None;
+    }
     match filter {
         ImageFilter::Transform {
             transform: map,
@@ -471,6 +642,286 @@ pub(crate) fn footprint(
         ImageFilter::Compose(filters) => filters
             .iter()
             .try_fold(input, |input, filter| footprint(filter, input, transform)),
-        _ => Some(input.expand(device_reach(filter, transform))),
+        _ => {
+            let reach = device_reach(filter, transform);
+            reach
+                .is_finite()
+                .then(|| input.expand(reach))
+                .filter(Rect::is_finite)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BackdropFilterLayer;
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::{BlendMode, TileMode};
+
+    #[test]
+    fn composed_and_non_finite_backdrop_filters_report_sound_closures() {
+        let bounds = Rect::from_xywh(100.0, 100.0, 40.0, 40.0);
+        let blur = ImageFilter::blur(20.0);
+        let shift = ImageFilter::try_magnify(Point::ZERO, 0.5).expect("valid 0.5x scale");
+
+        let Closure::Bounded {
+            reads: blur_reads, ..
+        } = read_closure(
+            &Layer::from(BackdropFilterLayer::new(
+                blur.clone(),
+                BlendMode::SrcOver,
+                bounds,
+            )),
+            &Matrix4::IDENTITY,
+            bounds,
+        )
+        else {
+            panic!("finite blur backdrop must be bounded");
+        };
+        let Closure::Bounded {
+            reads: shift_reads, ..
+        } = read_closure(
+            &Layer::from(BackdropFilterLayer::new(
+                shift.clone(),
+                BlendMode::SrcOver,
+                bounds,
+            )),
+            &Matrix4::IDENTITY,
+            bounds,
+        )
+        else {
+            panic!("finite transform backdrop must be bounded");
+        };
+
+        // Composed `[blur(20), magnify(0.5)]` blurs the backdrop (60 px reach) and then samples
+        // `[200..280]` of that blurred backdrop, reading up to `280 + 60 = 340` (`>= blur_reach + shift_reach`).
+        let composed = ImageFilter::Compose(vec![blur, shift]);
+        let Closure::Bounded {
+            reads: composed_reads,
+            ..
+        } = read_closure(
+            &Layer::from(BackdropFilterLayer::new(
+                composed,
+                BlendMode::SrcOver,
+                bounds,
+            )),
+            &Matrix4::IDENTITY,
+            bounds,
+        )
+        else {
+            panic!("finite composed backdrop must be bounded");
+        };
+        let blur_extra = blur_reads.right() - bounds.right();
+        let shift_extra = shift_reads.right() - bounds.right();
+        let composed_extra = composed_reads.right() - bounds.right();
+        assert!(
+            composed_extra >= blur_extra + shift_extra - 2.0,
+            "composed backdrop reach ({composed_extra}) must cover both transform ({shift_extra}) and kernel ({blur_extra}) reach"
+        );
+
+        // Reverse composition `[magnify(0.5), blur(20)]` blurs the 0.5x-shrunk image: 60 px of blur
+        // on the shrunk image maps back to `2 * 60 = 120` px around `[200..280]` (`right >= 400`).
+        let reverse_composed = ImageFilter::Compose(vec![
+            ImageFilter::try_magnify(Point::ZERO, 0.5).expect("valid 0.5x scale"),
+            ImageFilter::blur(20.0),
+        ]);
+        let Closure::Bounded {
+            reads: reverse_reads,
+            ..
+        } = read_closure(
+            &Layer::from(BackdropFilterLayer::new(
+                reverse_composed,
+                BlendMode::SrcOver,
+                bounds,
+            )),
+            &Matrix4::IDENTITY,
+            bounds,
+        )
+        else {
+            panic!("finite reverse composed backdrop must be bounded");
+        };
+        assert!(
+            reverse_reads.right() >= 400.0,
+            "transform-then-blur backdrop right edge ({}) must cover 400.0",
+            reverse_reads.right()
+        );
+
+        // NaN sigma on one axis (`sigma_x = NaN, sigma_y = 2.0`) must NOT be swallowed by `f64::max`!
+        let nan_blur = ImageFilter::Blur {
+            sigma_x: f64::NAN,
+            sigma_y: 2.0,
+            tile_mode: TileMode::Decal,
+        };
+        assert_eq!(
+            read_closure(
+                &Layer::from(BackdropFilterLayer::new(
+                    nan_blur.clone(),
+                    BlendMode::SrcOver,
+                    bounds,
+                )),
+                &Matrix4::IDENTITY,
+                bounds,
+            ),
+            Closure::Unbounded,
+            "NaN sigma_x with finite sigma_y must produce Closure::Unbounded"
+        );
+        assert_eq!(
+            read_closure(
+                &Layer::from(crate::ImageFilterLayer::new(nan_blur)),
+                &Matrix4::IDENTITY,
+                bounds,
+            ),
+            Closure::Unbounded,
+            "foreground ImageFilterLayer with NaN sigma_x must produce Closure::Unbounded"
+        );
+
+        // NaN morphology radius (`Dilate` and `Erode`) and single-edge NaN content must produce `Closure::Unbounded`.
+        for nan_morph in [
+            ImageFilter::Dilate { radius: f64::NAN },
+            ImageFilter::Erode { radius: f64::NAN },
+        ] {
+            assert_eq!(
+                read_closure(
+                    &Layer::from(BackdropFilterLayer::new(
+                        nan_morph.clone(),
+                        BlendMode::SrcOver,
+                        bounds,
+                    )),
+                    &Matrix4::IDENTITY,
+                    bounds,
+                ),
+                Closure::Unbounded,
+                "NaN morphology radius on backdrop must produce Closure::Unbounded"
+            );
+            assert_eq!(
+                read_closure(
+                    &Layer::from(crate::ImageFilterLayer::new(nan_morph)),
+                    &Matrix4::IDENTITY,
+                    bounds,
+                ),
+                Closure::Unbounded,
+                "NaN morphology radius on foreground ImageFilterLayer must produce Closure::Unbounded"
+            );
+        }
+
+        let nan_edge_content = Rect::from_ltrb(f64::NAN, 0.0, 10.0, 10.0);
+        assert_eq!(
+            read_closure(
+                &Layer::from(crate::ImageFilterLayer::new(
+                    ImageFilter::try_magnify(Point::ZERO, 1.0).expect("identity transform"),
+                )),
+                &Matrix4::IDENTITY,
+                nan_edge_content,
+            ),
+            Closure::Unbounded,
+            "single-edge NaN content under ImageFilter::Transform must produce Closure::Unbounded"
+        );
+
+        // Magnifying CTM (`2x`, e.g. `dpr = 2.0`) scales backdrop sigma from `15.0` to `30.0`
+        // (4-level Dual Kawase halo = 172 px > 3 * 15 * 2 = 90 px): `reads` must cover all 172 px!
+        let dpr2 = Matrix4::scaling(2.0, 2.0, 1.0);
+        let Closure::Bounded {
+            reads: kawase_reads,
+            writes: kawase_writes,
+        } = read_closure(
+            &Layer::from(BackdropFilterLayer::new(
+                ImageFilter::blur(15.0),
+                BlendMode::SrcOver,
+                Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            )),
+            &dpr2,
+            bounds,
+        )
+        else {
+            panic!("2x scaled blur(15.0) backdrop must be bounded");
+        };
+        let (expected_kawase, _) = ImageFilter::blur_renderer_reach(30.0, 30.0, TileMode::Decal);
+        assert!(
+            kawase_reads.right() - kawase_writes.right() >= expected_kawase,
+            "2x scaled backdrop blur reach ({}) must cover Dual Kawase halo ({expected_kawase})",
+            kawase_reads.right() - kawase_writes.right()
+        );
+
+        // Shrinking CTM (`0.4x`) scales `blur(80.0)` down to `32.0`, re-entering 4-level
+        // Dual Kawase (`178 px > ceil(80 * sqrt(3)) = 139 px`), and anisotropic CTM
+        // (`1.5125x, 1.0x`) brings `(8.0, 12.1)` to isotropic `(12.1, 12.1)` (3-level Dual
+        // Kawase `73 px > 54.9 px`): `reads` must cover both!
+        let shrink_ctm = Matrix4::scaling(0.4, 0.4, 1.0);
+        let Closure::Bounded {
+            reads: shrink_reads,
+            writes: shrink_writes,
+        } = read_closure(
+            &Layer::from(BackdropFilterLayer::new(
+                ImageFilter::blur(80.0),
+                BlendMode::SrcOver,
+                Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            )),
+            &shrink_ctm,
+            bounds,
+        )
+        else {
+            panic!("0.4x scaled blur(80.0) backdrop must be bounded");
+        };
+        let (expected_shrink, _) = ImageFilter::blur_renderer_reach(32.0, 32.0, TileMode::Decal);
+        assert!(
+            shrink_reads.right() - shrink_writes.right() >= expected_shrink,
+            "0.4x scaled backdrop blur reach ({}) must cover Dual Kawase halo ({expected_shrink})",
+            shrink_reads.right() - shrink_writes.right()
+        );
+
+        let aniso_ctm = Matrix4::scaling(1.5125, 1.0, 1.0);
+        let Closure::Bounded {
+            reads: aniso_reads,
+            writes: aniso_writes,
+        } = read_closure(
+            &Layer::from(BackdropFilterLayer::new(
+                ImageFilter::Blur {
+                    sigma_x: 8.0,
+                    sigma_y: 12.1,
+                    tile_mode: TileMode::Decal,
+                },
+                BlendMode::SrcOver,
+                Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            )),
+            &aniso_ctm,
+            bounds,
+        )
+        else {
+            panic!("anisotropic scaled blur(8.0, 12.1) backdrop must be bounded");
+        };
+        let (expected_aniso, _) = ImageFilter::blur_renderer_reach(12.1, 12.1, TileMode::Decal);
+        assert!(
+            aniso_reads.right() - aniso_writes.right() >= expected_aniso,
+            "anisotropic backdrop blur reach ({}) must cover Dual Kawase halo ({expected_aniso})",
+            aniso_reads.right() - aniso_writes.right()
+        );
+
+        // Overflowing `surface_map` conjugation (`1e200 * 1e200 = INF`, `INF * 0 = NaN`) must
+        // return `Closure::Unbounded` rather than letting `f64::max` drop the `NaN` row!
+        let extreme_ctm = Matrix4::scaling(1e200, 1.0, 1.0);
+        let extreme_composed = ImageFilter::Compose(vec![
+            ImageFilter::Transform {
+                transform: flui_painting::paint::ImageTransform::try_new(
+                    1e-200, 0.0, 0.0, 1.0, 0.0, 0.0,
+                )
+                .expect("finite non-singular transform"),
+                sampling: flui_painting::paint::ImageSampling::Linear,
+            },
+            ImageFilter::blur(1e-200),
+        ]);
+        assert_eq!(
+            read_closure(
+                &Layer::from(BackdropFilterLayer::new(
+                    extreme_composed,
+                    BlendMode::SrcOver,
+                    Rect::from_xywh(0.0, 0.0, 0.0, 10.0),
+                )),
+                &extreme_ctm,
+                bounds,
+            ),
+            Closure::Unbounded,
+            "overflowing surface_map conjugation must produce Closure::Unbounded"
+        );
     }
 }

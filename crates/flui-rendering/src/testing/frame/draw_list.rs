@@ -241,7 +241,7 @@ pub fn scene_commands(
                     .expect("BUG: each effect entry has a layer, in paint order");
                 top.next_effect += 1;
                 let local = match layer {
-                    Layer::Transform(layer) => Some(*layer.transform()),
+                    Layer::Transform(layer) => Some(layer.transform()),
                     Layer::Follower(_) => version.follower_transform(EntryAddress {
                         node: top.node,
                         entry: index,
@@ -356,11 +356,11 @@ mod tests {
             root,
             Layer::Offset(OffsetLayer::new(Offset::new(100.0, 0.0))),
         );
-        let follower = tree.push_child(slot, Layer::Follower(FollowerLayer::new(led)));
+        let follower = tree.push_child(slot, Layer::from(FollowerLayer::new(led)));
         tree.push_child(follower, swatch(1));
         let hidden = tree.push_child(
             root,
-            Layer::Follower(FollowerLayer::new(unled).with_show_when_unlinked(false)),
+            Layer::from(FollowerLayer::new(unled).with_show_when_unlinked(false)),
         );
         tree.push_child(hidden, swatch(2));
         tree.push_child(root, swatch(3));

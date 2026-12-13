@@ -6,18 +6,17 @@
 //! its parent-data slices on a cold intrinsic cache, to compare a change to that path before and
 //! after it.
 //!
-//! Every `box_intrinsic_query_borrowed` call for a non-leaf node eagerly
-//! builds three heap collections:
-//!   1. `child_ids: Vec<RenderId>` — N child IDs.
-//!   2. `child_parent_data_owned: Vec<Option<Box<dyn ParentData>>>` — N
-//!      `CloneParentData::clone_box` heap allocations.
-//!   3. `child_parent_data_refs: Vec<Option<&dyn ParentData>>` — N fat-pointer
-//!      refs that borrow from (2).
+//! Every `box_intrinsic_query_borrowed` call for a non-leaf node builds three
+//! child buffers on a cache miss:
+//!   1. `child_ids` checked out from `arena.buffers.child_ids` (`BufferPool<RenderId>`).
+//!   2. `child_parent_data_owned: SmallVec<[Option<Box<dyn ParentData>>; 8]>`: N
+//!      `CloneParentData::clone_box` parent-data clones (inline container up to 8 children).
+//!   3. `child_parent_data_refs: SmallVec<[Option<&dyn ParentData>; 8]>`: N fat-pointer
+//!      refs that borrow from (2) (inline up to 8 children).
 //!
-//! These collections are rebuilt on EVERY intrinsic call, even when the results
-//! are later memoized.  On a 10-child flex row this is ~13 heap allocations per
-//! `child_max_intrinsic_width` call, fired inside `perform_layout` on the hot
-//! animation path.
+//! These slices are built on cold intrinsic calls before the results are
+//! memoized (`N = 64` spills `SmallVec` to the heap while `N <= 8` allocates
+//! only the per-child `Box<dyn ParentData>` clones).
 //!
 //! ## Driver tree
 //!
@@ -75,7 +74,7 @@ use flui_rendering::{
 /// Querying a child's intrinsic from inside `perform_layout` routes through
 /// `box_intrinsic_query_borrowed` (the borrowed-arena path wired by
 /// `layout_dirty_root`).  That function calls `build_intrinsic_child_parent_data`
-/// on the queried node's children, triggering the three-Vec allocation we are
+/// on the queried node's children, exercising the parent-data slice build we are
 /// measuring.  Placing a multi-child `RenderFlex` at index 0 ensures the slice
 /// is N elements wide.
 #[derive(Debug, Default)]

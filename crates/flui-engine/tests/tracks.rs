@@ -112,7 +112,7 @@ fn track(start: TrackTime) -> TransformTrack {
 
 /// A scene of one layer that follows `track`.
 fn tracked_scene(track: TransformTrack) -> Scene {
-    Scene::new(LayerTree::new(Layer::Transform(TransformLayer::tracked(
+    Scene::new(LayerTree::new(Layer::from(TransformLayer::tracked(
         Matrix4::IDENTITY,
         track,
     ))))

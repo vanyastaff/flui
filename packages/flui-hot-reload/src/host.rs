@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn plugin_scene_derefs_formats_and_drops_through_drop_fn() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let built = Scene::new(LayerTree::new(Layer::AnnotatedRegion(
+        let built = Scene::new(LayerTree::new(Layer::from(
             AnnotatedRegionLayer::sized_by_parent(Arc::new(Marker(Arc::clone(&drops)))),
         )));
         let raw = Box::into_raw(Box::new(built));

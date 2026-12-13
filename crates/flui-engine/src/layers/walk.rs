@@ -815,7 +815,7 @@ mod tests {
                 match item {
                     Item::Placed(offset) => next.0 = translated(offset.offset()),
                     Item::Layer(Layer::Transform(transform)) => {
-                        next.0 = ctm * *transform.transform();
+                        next.0 = ctm * transform.transform();
                     }
                     Item::Layer(Layer::Follower(_)) => match site.follower_transform() {
                         Some(transform) => next.0 = ctm * transform,

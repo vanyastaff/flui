@@ -284,7 +284,7 @@ fn painted_cells(laid: &LaidOut) -> Vec<CellSample> {
                         offset.offset().dy,
                         0.0,
                     )),
-                    Layer::Transform(transform) => Some(*transform.transform()),
+                    Layer::Transform(transform) => Some(transform.transform()),
                     Layer::Opacity(layer) => {
                         opacity *= layer.alpha();
                         Some(Matrix4::translation(

@@ -26,6 +26,7 @@ use std::marker::PhantomData;
 use flui_foundation::RenderId;
 use flui_foundation::panic::payload_text;
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 
 use crate::{
@@ -789,7 +790,7 @@ pub(super) fn ensure_stack<R>(f: impl FnOnce() -> R) -> R {
 fn build_intrinsic_child_parent_data(
     arena: &SubtreeArena<'_>,
     child_ids: &[RenderId],
-) -> Vec<Option<Box<dyn ParentData>>> {
+) -> SmallVec<[Option<Box<dyn ParentData>>; 8]> {
     child_ids
         .iter()
         .map(|&child_id| {
@@ -1363,7 +1364,7 @@ fn box_intrinsic_query_borrowed_impl(
     child_ids.extend_from_slice(children);
 
     let child_parent_data_owned = build_intrinsic_child_parent_data(arena, &child_ids);
-    let child_parent_data_refs: Vec<Option<&dyn ParentData>> = child_parent_data_owned
+    let child_parent_data_refs: SmallVec<[Option<&dyn ParentData>; 8]> = child_parent_data_owned
         .iter()
         .map(|opt| opt.as_deref())
         .collect();

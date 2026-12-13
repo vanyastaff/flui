@@ -1825,7 +1825,7 @@ fn covers(patch: DamageRegion, diff: DamageRegion, closures: &Closures) -> bool 
 fn backdrops(tree: &LayerTree, id: LayerId, parent: Matrix4, out: &mut Closures) {
     let layer = tree.layer(id).expect("a node of the tree");
     let ctm = if let Layer::Transform(transform) = layer {
-        parent * *transform.transform()
+        parent * transform.transform()
     } else {
         let offset = layer.local_translation();
         parent * Matrix4::translation(offset.dx, offset.dy, 0.0)
