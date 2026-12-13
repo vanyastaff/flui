@@ -646,11 +646,16 @@ impl RenderAnimatedSize {
 
         // Full, un-loosened constraints — matching the parent's own.
         let child_size = ctx.layout_single_child()?;
-        match self.state {
-            AnimatedSizeState::Start => self.layout_start(child_size),
-            AnimatedSizeState::Stable => self.layout_stable(child_size),
-            AnimatedSizeState::Changed => self.layout_changed(child_size),
-            AnimatedSizeState::Unstable => self.layout_unstable(child_size),
+        // A degraded pass hands back a stand-in size (zero when the child
+        // failed); leave the motion and state machine as they were instead of
+        // retargeting toward the stand-in.
+        if !ctx.descendant_layout_degraded() {
+            match self.state {
+                AnimatedSizeState::Start => self.layout_start(child_size),
+                AnimatedSizeState::Stable => self.layout_stable(child_size),
+                AnimatedSizeState::Changed => self.layout_changed(child_size),
+                AnimatedSizeState::Unstable => self.layout_unstable(child_size),
+            }
         }
         self.size.apply_pending_motion();
 

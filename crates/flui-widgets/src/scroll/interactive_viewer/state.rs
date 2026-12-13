@@ -152,9 +152,19 @@ impl ViewState<InteractiveViewer> for InteractiveViewerState {
         for (activator, intent) in zoom_keys(flui_view::environment::PlatformConvention::of(ctx)) {
             shortcuts = shortcuts.shortcut(activator, intent);
         }
-        Actions::new(shortcuts)
+        let actions = Actions::new(shortcuts)
             .action(ZoomAction(Rc::clone(&core)))
-            .action(PanAction(core))
+            .action(PanAction(Rc::clone(&core)))
+            .boxed();
+        // Place the viewer's numeric zoom semantics above `Focus` so an
+        // enclosing `Semantics::label(...)` merges onto the viewer's own node
+        // even when child content pans out of the viewport.
+        let listenable = core.changes.listenable();
+        AnimatedBuilder::new(listenable, move || {
+            let config = core.config.get();
+            let matrix = core.controller().value();
+            viewer_semantics(&core, &config, &matrix).child(actions.clone())
+        })
     }
 }
 
@@ -543,8 +553,7 @@ impl InteractiveViewerState {
                 })
                 .on_scroll_claim(scroll_claim)
                 .child(recognized);
-            viewer_semantics(&core, &config, &matrix)
-                .child(AnchoredBox::new(core.leaf.plane.anchor(), listener))
+            AnchoredBox::new(core.leaf.plane.anchor(), listener)
         })
         .boxed()
     }

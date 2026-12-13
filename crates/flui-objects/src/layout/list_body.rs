@@ -36,7 +36,6 @@ const fn baseline_kind_index(baseline: TextBaseline) -> usize {
 #[derive(Debug, Clone)]
 pub struct RenderListBody {
     axis_direction: AxisDirection,
-    child_count: usize,
     /// Baselines recorded during layout: minimum across all children on horizontal
     /// axes, or the first visual child from the top on vertical axes.
     reported_baselines: [Option<f64>; 2],
@@ -52,7 +51,6 @@ impl RenderListBody {
     pub const fn with_axis_direction(axis_direction: AxisDirection) -> Self {
         Self {
             axis_direction,
-            child_count: 0,
             reported_baselines: [None; 2],
         }
     }
@@ -142,8 +140,9 @@ impl RenderListBody {
         Ok(self.constrain_size(constraints, main_extent))
     }
 
-    fn horizontal_intrinsic(
+    fn intrinsic_for_axis(
         &self,
+        query_axis: Axis,
         ctx: &mut BoxIntrinsicsContext<'_>,
         extent: f64,
         mut child_query: impl FnMut(
@@ -152,33 +151,14 @@ impl RenderListBody {
             f64,
         ) -> flui_rendering::RenderResult<f64>,
     ) -> flui_rendering::RenderResult<f64> {
-        match self.main_axis() {
-            Axis::Horizontal => (0..ctx.child_count())
+        if self.main_axis() == query_axis {
+            (0..ctx.child_count())
                 .map(|i| child_query(ctx, i, extent))
-                .sum(),
-            Axis::Vertical => (0..ctx.child_count())
+                .sum()
+        } else {
+            (0..ctx.child_count())
                 .map(|i| child_query(ctx, i, extent))
-                .try_fold(0.0_f64, |max, value| Ok(max.max(value?))),
-        }
-    }
-
-    fn vertical_intrinsic(
-        &self,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-        extent: f64,
-        mut child_query: impl FnMut(
-            &mut BoxIntrinsicsContext<'_>,
-            usize,
-            f64,
-        ) -> flui_rendering::RenderResult<f64>,
-    ) -> flui_rendering::RenderResult<f64> {
-        match self.main_axis() {
-            Axis::Horizontal => (0..ctx.child_count())
-                .map(|i| child_query(ctx, i, extent))
-                .sum(),
-            Axis::Vertical => (0..ctx.child_count())
-                .map(|i| child_query(ctx, i, extent))
-                .try_fold(0.0_f64, |max, value| Ok(max.max(value?))),
+                .try_fold(0.0_f64, |max, value| Ok(max.max(value?)))
         }
     }
 }
@@ -213,7 +193,7 @@ impl RenderBox for RenderListBody {
     ) -> flui_rendering::RenderResult<Size> {
         let constraints = *ctx.constraints();
         self.debug_check_constraints(constraints);
-        self.child_count = ctx.child_count();
+        let child_count = ctx.child_count();
         self.reported_baselines = [None; 2];
 
         let child_constraints = self.child_constraints(constraints);
@@ -221,7 +201,7 @@ impl RenderBox for RenderListBody {
 
         match self.axis_direction {
             LeftToRight | TopToBottom => {
-                for i in 0..self.child_count {
+                for i in 0..child_count {
                     let child_size = ctx.layout_child(i, child_constraints)?;
                     let offset = match self.axis_direction {
                         LeftToRight => Offset::new(main_extent, 0.0),
@@ -259,65 +239,56 @@ impl RenderBox for RenderListBody {
                 Ok(self.constrain_size(constraints, main_extent))
             }
             RightToLeft | BottomToTop => {
-                let mut child_sizes: SmallVec<[Size; 16]> =
-                    SmallVec::with_capacity(self.child_count);
-                for i in 0..self.child_count {
+                let mut child_extents: SmallVec<[f64; 16]> = SmallVec::with_capacity(child_count);
+                for i in 0..child_count {
                     let size = ctx.layout_child(i, child_constraints)?;
-                    main_extent += self.child_main_extent(size);
-                    child_sizes.push(size);
+                    let extent = self.child_main_extent(size);
+                    main_extent += extent;
+                    child_extents.push(extent);
                 }
 
                 let size = self.constrain_size(constraints, main_extent);
-                let mut forward_position = 0.0;
-                let mut offsets_y: SmallVec<[f64; 16]> = SmallVec::with_capacity(self.child_count);
-                for (i, child_size) in child_sizes.iter().copied().enumerate() {
-                    let child_extent = self.child_main_extent(child_size);
+                // Place children from the last index toward 0, accumulating
+                // from 0.0 so reversed offsets are strictly non-decreasing in
+                // visual order with no floating-point subtraction drift.
+                let mut position = 0.0;
+                for i in (0..child_count).rev() {
+                    let child_extent = child_extents[i];
                     let offset = match self.axis_direction {
-                        RightToLeft => {
-                            Offset::new(main_extent - forward_position - child_extent, 0.0)
-                        }
-                        BottomToTop => {
-                            Offset::new(0.0, main_extent - forward_position - child_extent)
-                        }
+                        RightToLeft => Offset::new(position, 0.0),
+                        BottomToTop => Offset::new(0.0, position),
                         LeftToRight | TopToBottom => unreachable!(),
                     };
                     ctx.position_child(i, offset);
-                    offsets_y.push(offset.dy);
-                    forward_position += child_extent;
-                }
-
-                match self.axis_direction {
-                    RightToLeft => {
-                        for i in 0..self.child_count {
+                    match self.axis_direction {
+                        RightToLeft => {
                             for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
                                 let slot = baseline_kind_index(kind);
                                 if let Some(baseline) =
                                     ctx.child_distance_to_actual_baseline(i, kind)?
                                 {
-                                    let distance = baseline + offsets_y[i];
                                     self.reported_baselines[slot] = Some(
                                         self.reported_baselines[slot]
-                                            .map_or(distance, |best| best.min(distance)),
+                                            .map_or(baseline, |best| best.min(baseline)),
                                     );
                                 }
                             }
                         }
-                    }
-                    BottomToTop => {
-                        // Visual top-to-bottom order for `BottomToTop` runs in reverse
-                        // child order (`(0..child_count).rev()`), matching `compute_dry_baseline`.
-                        for i in (0..self.child_count).rev() {
+                        BottomToTop => {
+                            // Visual top-to-bottom order for `BottomToTop` runs in reverse
+                            // child order (`(0..child_count).rev()`), matching `compute_dry_baseline`.
                             for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
                                 let slot = baseline_kind_index(kind);
                                 if self.reported_baselines[slot].is_none() {
                                     self.reported_baselines[slot] = ctx
                                         .child_distance_to_actual_baseline(i, kind)?
-                                        .map(|baseline| baseline + offsets_y[i]);
+                                        .map(|baseline| baseline + position);
                                 }
                             }
                         }
+                        LeftToRight | TopToBottom => unreachable!(),
                     }
-                    LeftToRight | TopToBottom => unreachable!(),
+                    position += child_extent;
                 }
 
                 Ok(size)
@@ -340,7 +311,7 @@ impl RenderBox for RenderListBody {
         height: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        self.horizontal_intrinsic(ctx, height, |ctx, i, extent| {
+        self.intrinsic_for_axis(Axis::Horizontal, ctx, height, |ctx, i, extent| {
             ctx.child_min_intrinsic_width(i, extent)
         })
     }
@@ -350,7 +321,7 @@ impl RenderBox for RenderListBody {
         height: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        self.horizontal_intrinsic(ctx, height, |ctx, i, extent| {
+        self.intrinsic_for_axis(Axis::Horizontal, ctx, height, |ctx, i, extent| {
             ctx.child_max_intrinsic_width(i, extent)
         })
     }
@@ -360,7 +331,7 @@ impl RenderBox for RenderListBody {
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        self.vertical_intrinsic(ctx, width, |ctx, i, extent| {
+        self.intrinsic_for_axis(Axis::Vertical, ctx, width, |ctx, i, extent| {
             ctx.child_min_intrinsic_height(i, extent)
         })
     }
@@ -370,7 +341,7 @@ impl RenderBox for RenderListBody {
         width: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        self.vertical_intrinsic(ctx, width, |ctx, i, extent| {
+        self.intrinsic_for_axis(Axis::Vertical, ctx, width, |ctx, i, extent| {
             ctx.child_max_intrinsic_height(i, extent)
         })
     }
@@ -439,11 +410,9 @@ impl RenderBox for RenderListBody {
         if !ctx.is_within_own_size() {
             return false;
         }
-        for i in (0..self.child_count).rev() {
-            if ctx.hit_test_child_at_layout_offset(i) {
-                return true;
-            }
-        }
-        false
+        // Children are placed end-to-end along `main_axis()` with no overlap,
+        // in index order (LeftToRight / TopToBottom) or its reverse
+        // (RightToLeft / BottomToTop) (ADR-0440).
+        ctx.hit_test_children_in_sequence(self.main_axis())
     }
 }

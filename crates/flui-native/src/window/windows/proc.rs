@@ -267,6 +267,10 @@ pub(crate) struct WindowContext {
     /// What the window honours and observes, fixed when it opens: the build
     /// it runs on does not change under it.
     pub(crate) capabilities: flui_platform::WindowCapabilities,
+    /// The window's accessibility bridge, notified on `WM_SETTINGCHANGE` so it
+    /// can deactivate when no screen reader or UIA client is listening.
+    pub(crate) accessibility:
+        std::cell::OnceCell<std::rc::Weak<dyn crate::host::WindowAccessibility>>,
     /// What the window procedure records of the window, shared with its
     /// wrappers. Weak: the context does not keep the wrappers' count up.
     pub(crate) window_state: std::rc::Weak<Cell<WindowRecord>>,
@@ -1632,6 +1636,13 @@ impl WindowProc {
                         // The taskbar's settings arrive here too: a bar set to
                         // hide itself, or moved to another edge.
                         ctx.app_bars_may_have_changed(hwnd);
+                        // Re-check whether a screen reader or UIA client is
+                        // still listening (`SPI_GETSCREENREADER` +
+                        // `UiaClientsAreListening`).
+                        if let Some(a11y) = ctx.accessibility.get().and_then(std::rc::Weak::upgrade)
+                        {
+                            a11y.setting_changed();
+                        }
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }

@@ -93,7 +93,7 @@ columns and is listed after them.
 
 | Environment | Host | ✅ | 🟡 | ❌ | – | ❔ | Score | Ready | Nightly runner | Nightly ✅ |
 |:--|:--|--:|--:|--:|--:|--:|--:|:-:|:--|--:|
-| Windows | Win32 (native) | 12 | 81 | 26 | 20 | 10 | 44% | no | windows-latest | 3 |
+| Windows | Win32 (native) | 12 | 82 | 25 | 20 | 10 | 45% | no | windows-latest | 3 |
 | macOS | AppKit (native) | 10 | 76 | 30 | 23 | 10 | 41% | no | macos-latest | 2 |
 | Wayland | Wayland (native) | 11 | 77 | 24 | 30 | 7 | 44% | no | – | 0 |
 | X11 | X11 (native) | 13 | 71 | 27 | 31 | 7 | 44% | no | – | 0 |
@@ -325,7 +325,7 @@ Quality bar: 2 of 17 met (no process-global state, one monotonic clock); 10 part
 | Announcements and live regions | ❔ | ❔ | 🟡 | 🟡 | ❔ | ❔ | ❔ | ❔ | X11: an AT-SPI client hears announcements, live regions and a status that appears (`linux_atspi`), and a route change by name (`a_route_change_is_heard_by_its_name`). |
 | Gesture alternatives (custom actions, context menu, keys, controls) | 🟡 | 🟡 | 🟡 | 🟡 | 🟡 | 🟡 | 🟡 | ✅ | Checked headless by `assert_gesture_alternatives` (ADR-0216); no locked AccessKit adapter routes custom actions or `ShowContextMenu`, so assistive technology reaches them only through the controls. |
 | Assistive-technology focus (screen reader cursor) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | `Semantics::on_assistive_focus_within` hears the cursor where an adapter reports it, and no native adapter does: the published `accesskit_ios` and `accesskit_android` track it and keep it to themselves ([Accessibility bridge fidelity](gaps.md#accessibility-bridge-fidelity-properties-and-announcements)); checked headless by `the_screen_reader_entering_the_carousel_pauses_autoplay`. |
-| The tree ends when no assistive technology listens | ❌ | ❌ | 🟡 | 🟡 | 🟡 | 🟡 | ❌ | ✅ | Where the platform tells FLUI that the last assistive technology left, the bridge drops its tree and tells the composition root, which stops building semantics (`each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens`). Windows and macOS have such signals, each imperfect, and FLUI reads none yet ([gaps](gaps.md#a-windows-or-macos-window-builds-its-accessibility-tree-for-its-life)): a window there builds its tree for its life once asked. The browser never says a screen reader runs. Owed on an Android device: TalkBack turned off and on again, with the frames' semantics work counted. |
+| The tree ends when no assistive technology listens | 🟡 | ❌ | 🟡 | 🟡 | 🟡 | 🟡 | ❌ | ✅ | Where the platform tells FLUI that the last assistive technology left, the bridge drops its tree and tells the composition root, which stops building semantics (`each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens`). Windows checks `SPI_GETSCREENREADER` and `UiaClientsAreListening` on `WM_SETTINGCHANGE` and deactivates when both report nobody listening (Narrator run owed). macOS reads none yet ([gaps](gaps.md#a-windows-or-macos-window-builds-its-accessibility-tree-for-its-life)). The browser never says a screen reader runs. Owed on an Android device: TalkBack turned off and on again, with the frames' semantics work counted. |
 
 <details>
 <summary>Run evidence</summary>

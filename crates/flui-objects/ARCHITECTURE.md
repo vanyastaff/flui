@@ -606,8 +606,8 @@ box hit test rejects a point outside the box's own size, so the child is hit
 only inside the box (Flutter #19445). A parent sized to contain the child is
 the remedy, not a hit test that reaches outside the box.
 
-`RenderToolbarItems` still clips its paint from a flag of its own and reports
-no clip to the walks ([gaps](../../docs/gaps.md#a-toolbars-overflow-clip-cuts-off-paint-but-not-semantics-or-input-regions)).
+`RenderToolbarItems` keeps its overflow clip in `OverflowClip` and reports it
+to the semantics and input-region walks through `describe_approximate_paint_clip`.
 
 Tests: the `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`
 and `harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip` rows,

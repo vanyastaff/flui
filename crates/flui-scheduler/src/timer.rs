@@ -49,6 +49,8 @@ pub(crate) struct Deadlines {
     closed: Cell<bool>,
     /// The id the next [`Sleep`] gets.
     next_id: Cell<u64>,
+    /// Reusable scratch buffer for `fire_due` so steady-state timer firing allocates nothing.
+    spare: RefCell<Vec<DeadlineKey>>,
 }
 
 impl Deadlines {
@@ -72,7 +74,7 @@ impl Deadlines {
     /// were woken.
     pub(crate) fn fire_due(&self) -> usize {
         let now = self.clock.borrow().now();
-        let due_keys: Vec<DeadlineKey> = {
+        let mut due_keys = {
             let armed = self.armed.borrow();
             if armed
                 .first_key_value()
@@ -80,21 +82,26 @@ impl Deadlines {
             {
                 return 0;
             }
-            armed
-                .keys()
-                .take_while(|(deadline, _)| *deadline <= now)
-                .copied()
-                .collect()
+            let mut keys = std::mem::take(&mut *self.spare.borrow_mut());
+            keys.clear();
+            keys.extend(
+                armed
+                    .keys()
+                    .take_while(|(deadline, _)| *deadline <= now)
+                    .copied(),
+            );
+            keys
         };
         let mut fired = 0;
         let mut first = flui_foundation::panic::FirstPanic::new();
-        for key in due_keys {
+        for key in due_keys.drain(..) {
             let Some(waker) = self.armed.borrow_mut().remove(&key) else {
                 continue;
             };
             fired += 1;
             first.contain(move || waker.wake());
         }
+        *self.spare.borrow_mut() = due_keys;
         first.resume();
         fired
     }

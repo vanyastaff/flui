@@ -2551,6 +2551,82 @@ pub(super) fn harness_list_body_stacks_its_children_along_each_direction() {
     mismatches.assert_none("list body directions");
 }
 
+/// `RenderListBody` intrinsics sum along the main axis and take the maximum
+/// along the cross axis, in both forward and reversed directions.
+#[test]
+fn harness_list_body_intrinsics_sum_main_axis_and_max_cross_axis() {
+    let mut mismatches = Mismatches::default();
+    let vertical = BoxConstraints::new(0.0, 100.0, 0.0, INF);
+    let horizontal = BoxConstraints::new(0.0, INF, 0.0, 50.0);
+    let cases = [
+        // Children are (30, 20), (50, 10), (40, 30):
+        // width max = 50, width sum = 120; height max = 30, height sum = 60.
+        (
+            "top to bottom",
+            AxisDirection::TopToBottom,
+            vertical,
+            50.0,
+            60.0,
+        ),
+        (
+            "bottom to top",
+            AxisDirection::BottomToTop,
+            vertical,
+            50.0,
+            60.0,
+        ),
+        (
+            "left to right",
+            AxisDirection::LeftToRight,
+            horizontal,
+            120.0,
+            30.0,
+        ),
+        (
+            "right to left",
+            AxisDirection::RightToLeft,
+            horizontal,
+            120.0,
+            30.0,
+        ),
+    ];
+    for (name, direction, constraints, expected_w, expected_h) in cases {
+        let mut run = frame(
+            over(
+                box_node(RenderListBody::with_axis_direction(direction)),
+                vec![leaf(30.0, 20.0), leaf(50.0, 10.0), leaf(40.0, 30.0)],
+            ),
+            constraints,
+        );
+        let root = run.root();
+        mismatches.check(
+            name,
+            "min_intrinsic_width",
+            run.min_intrinsic_width(root, INF),
+            expected_w,
+        );
+        mismatches.check(
+            name,
+            "max_intrinsic_width",
+            run.max_intrinsic_width(root, INF),
+            expected_w,
+        );
+        mismatches.check(
+            name,
+            "min_intrinsic_height",
+            run.min_intrinsic_height(root, INF),
+            expected_h,
+        );
+        mismatches.check(
+            name,
+            "max_intrinsic_height",
+            run.max_intrinsic_height(root, INF),
+            expected_h,
+        );
+    }
+    mismatches.assert_none("list body intrinsics");
+}
+
 // ============================================================================
 // RenderFlow
 // ============================================================================

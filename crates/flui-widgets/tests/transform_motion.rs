@@ -75,17 +75,17 @@ fn slid(dx: f64) -> AnimatedContainer {
         .curve(curves::LINEAR)
 }
 
-/// A viewer over a named square whose margin lets the square pan.
-fn viewer(controller: &TransformationController) -> InteractiveViewer {
-    InteractiveViewer::new(
-        viewer_alternatives(),
-        Semantics::new()
-            .label("Scene")
-            .child(ColoredBox::new(Color::rgb(20, 40, 60))),
+/// A named viewer over a square whose margin lets the square pan.
+fn viewer(controller: &TransformationController) -> Semantics {
+    Semantics::new().label("Scene").child(
+        InteractiveViewer::new(
+            viewer_alternatives(),
+            ColoredBox::new(Color::rgb(20, 40, 60)),
+        )
+        .controller(controller.clone())
+        .double_tap_zoom(false)
+        .boundary_margin(EdgeInsets::all(200.0)),
     )
-    .controller(controller.clone())
-    .double_tap_zoom(false)
-    .boundary_margin(EdgeInsets::all(200.0))
 }
 
 /// A rebuilt transform states `Moving` while its run or gesture holds it and comes to rest
