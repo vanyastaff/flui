@@ -477,11 +477,20 @@ impl ChunkBlocksBuilder {
     }
 }
 
+/// A content's entries. Most repaint boundaries record one paint run and
+/// nothing else, so the first entry sits inline and such a content asks the
+/// heap for no entry vector.
+type Entries = SmallVec<[Entry; 1]>;
+
+/// The room a content's entries take once they leave the inline one: what a
+/// `Vec`'s first push takes for an entry's size.
+const FIRST_SPILL: usize = 4;
+
 /// Everything of a content that depends only on its entries, shared by every
 /// content an effect update derives from it.
 #[derive(Debug)]
 struct Stream {
-    entries: Vec<Entry>,
+    entries: Entries,
     /// Each effect with its scope, ascending by entry: the effect at
     /// `effects[i]` has the layer `layers[i]` of the content.
     effects: Vec<EffectScope>,
@@ -501,8 +510,18 @@ struct Stream {
     blocks: ChunkBlocks,
 }
 
+/// The entries `entries` holds room for on the heap: none while the one it
+/// keeps inline is all it has needed.
+fn heap_room(entries: &Entries) -> usize {
+    if entries.spilled() {
+        entries.capacity()
+    } else {
+        0
+    }
+}
+
 impl Stream {
-    fn of(entries: Vec<Entry>) -> Self {
+    fn of(entries: Entries) -> Self {
         let mut stream = Self::emptied();
         stream.reindex(entries);
         stream
@@ -511,7 +530,7 @@ impl Stream {
     /// A stream of no entries whose vectors hold no room.
     fn emptied() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: SmallVec::new(),
             effects: Vec::new(),
             structural: Vec::new(),
             top_chunks: Reach::Nothing,
@@ -540,7 +559,7 @@ impl Stream {
     /// The vectors any of this stream's indexes holds room in, summed: what
     /// keeping it emptied pins.
     fn room(&self) -> usize {
-        self.entries.capacity()
+        heap_room(&self.entries)
             + self.effects.capacity()
             + self.structural.capacity()
             + self.slot_entries.capacity()
@@ -551,7 +570,7 @@ impl Stream {
 
     /// Indexes `entries` in the vectors this stream holds, which
     /// [`Self::clear`] left empty.
-    fn reindex(&mut self, entries: Vec<Entry>) {
+    fn reindex(&mut self, entries: Entries) {
         let mut effects = std::mem::take(&mut self.effects);
         let mut structural = std::mem::take(&mut self.structural);
         let mut top_chunks = Reach::Nothing;
@@ -1086,7 +1105,7 @@ pub struct ContentMark {
 /// entries after it sit in until it is closed.
 #[derive(Debug, Default)]
 pub struct ContentBuilder {
-    entries: Vec<Entry>,
+    entries: Entries,
     layers: Vec<Effect>,
     open: SmallVec<[EntryIndex; 8]>,
     /// The emptied content [`Self::finish_shared`] writes into, when the
@@ -1102,7 +1121,7 @@ impl ContentBuilder {
         let held =
             Arc::get_mut(&mut spare).expect("BUG: a spare content is held by its pool alone");
         let entries = Arc::get_mut(&mut held.stream)
-            .map_or_else(Vec::new, |stream| std::mem::take(&mut stream.entries));
+            .map_or_else(SmallVec::new, |stream| std::mem::take(&mut stream.entries));
         let layers = std::mem::take(&mut held.layers);
         Self {
             entries,
@@ -1228,6 +1247,11 @@ impl ContentBuilder {
 
     fn push(&mut self, entry: impl FnOnce(Option<EntryIndex>) -> Entry) -> EntryIndex {
         let index = EntryIndex::at(self.entries.len());
+        if self.entries.len() == self.entries.inline_size() && !self.entries.spilled() {
+            // Leaving the inline entry, take the room a `Vec`'s first push
+            // takes, so a content of more entries grows as it did before.
+            self.entries.reserve_exact(FIRST_SPILL - self.entries.len());
+        }
         self.entries.push(entry(self.open.last().copied()));
         index
     }

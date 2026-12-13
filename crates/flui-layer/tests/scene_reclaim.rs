@@ -780,3 +780,29 @@ fn steady_2d_transform_and_effect_clones_allocate_nothing() {
         "2D TransformLayer construction, try_inverse, OpacityLayer::new, and Effect::clone must allocate nothing: {heap:?}"
     );
 }
+
+/// A boundary that records one paint run, as most do, builds its content
+/// with one allocation: the stream's `Arc`. Its one entry sits inline, so the
+/// first frame of a tree of such boundaries asks the heap for no entry
+/// vector per boundary.
+#[test]
+fn a_content_of_one_run_keeps_its_entry_inline() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut owner = SceneOwner::new();
+    let version = owner.writer().next_content_version().expect("a version");
+    let run = chunk(1, version);
+    let (heap, content) = HeapCounts::during(|| {
+        let mut builder = BoundaryContent::builder();
+        builder.chunk(run);
+        builder.finish()
+    });
+    assert_eq!(content.entries().len(), 1);
+    assert_eq!(
+        (heap.allocations, heap.reallocations),
+        (1, 0),
+        "only the stream's Arc: {heap:?}"
+    );
+}
