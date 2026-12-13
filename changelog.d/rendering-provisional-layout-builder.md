@@ -5,3 +5,4 @@
 ### Fixed
 
 - `flui-objects`: `RenderLayoutBuilder` and `RenderSliverLayoutBuilder` mark passes with a pending build provisional, and `RenderViewport` / `RenderShrinkWrappingViewport` withhold publishing scroll dimensions during provisional passes so `ScrollController::with_initial_scroll_offset` is preserved on the first frame.
+
