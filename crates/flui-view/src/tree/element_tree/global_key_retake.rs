@@ -268,11 +268,15 @@ fn retake_inactive_global_key(
 
     // Framework code between the two windows, never user code (`BUG:` panics
     // propagate uncontained; see `ChildHookPanic`'s doc).
-    tree.synchronize_destination_render_children_for_relocation(new_parent, &provisional);
-    tree.mark_render_reorder_needed_for(new_parent);
     for &(element_id, _) in &relocation.frontier {
         tree.reset_ancestor_parent_data(element_id);
     }
+    tree.synchronize_destination_render_children_for_relocation(
+        new_parent,
+        &provisional,
+        &relocation.frontier,
+    );
+    tree.mark_render_reorder_needed_for(new_parent);
     attach_render_relocation(&mut relocation);
 
     // Containment window — Update: the retake's own `update`.
@@ -475,11 +479,15 @@ fn retake_active_global_key(
 
     // Framework code between the two windows, never user code (`BUG:` panics
     // propagate uncontained; see `ChildHookPanic`'s doc).
-    tree.synchronize_destination_render_children_for_relocation(new_parent, &provisional);
-    tree.mark_render_reorder_needed_for(new_parent);
     for &(element_id, _) in &relocation.frontier {
         tree.reset_ancestor_parent_data(element_id);
     }
+    tree.synchronize_destination_render_children_for_relocation(
+        new_parent,
+        &provisional,
+        &relocation.frontier,
+    );
+    tree.mark_render_reorder_needed_for(new_parent);
     attach_render_relocation(&mut relocation);
 
     // Containment window — Update: the retake's own `update`.

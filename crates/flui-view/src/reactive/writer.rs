@@ -472,7 +472,7 @@ mod tests {
         first.share_build_in_progress(shared.clone());
         second.share_build_in_progress(shared);
 
-        let source = WriterSource::new(first);
+        let source = WriterSource::new(first.clone());
         let building = ElementId::new(42);
         second.begin_element_build(building);
         let outcome = source.write(|ctx| source.check_context(ctx));
@@ -481,6 +481,13 @@ mod tests {
         assert_eq!(
             outcome,
             Err(EventContextError::WrittenDuringBuild { element: building })
+        );
+        assert_eq!(source.write(|ctx| source.check_context(ctx)), Ok(()));
+
+        first.withdraw_owner(false);
+        assert_eq!(
+            source.write(|ctx| source.check_context(ctx)),
+            Err(EventContextError::Detached)
         );
     }
 }

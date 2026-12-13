@@ -40,9 +40,10 @@ use super::{ProvisionalOrder, SubtreeRemoval};
 /// `update`. Everything ELSE (the debug-only eager duplicate-`GlobalKey`
 /// rejection, the retake preflight, `recompute_subtree_ancestry` before
 /// `activate_subtree`, and between a retake's two windows
+/// `reset_ancestor_parent_data`,
 /// `synchronize_destination_render_children_for_relocation`,
-/// `reset_ancestor_parent_data`, and `attach_render_relocation`) is framework
-/// code, not user code, and propagates. This is a permanent boundary
+/// `mark_render_reorder_needed_for`, and `attach_render_relocation`) is
+/// framework code, not user code, and propagates. This is a permanent boundary
 /// invariant: the eager duplicate-`GlobalKey` rejection panics outside
 /// every window and is never swallowed by a containment catch.
 pub(crate) struct ChildHookPanic {

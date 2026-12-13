@@ -37,15 +37,19 @@ pub fn activate_global_key_registry(
     owner: &Rc<RefCell<BuildOwner>>,
 ) -> GlobalKeyRegistryActivation {
     let owner_for_lookup = Rc::clone(owner);
+    let owner_for_visit = Rc::clone(owner);
     let tree_for_visit = Rc::clone(tree);
     let handle = GlobalKeyRegistryHandle::new(
         move |key| Ok(owner_for_lookup.borrow().element_for_global_key(key)),
-        move |id, f| {
+        move |key, f| {
+            let Some(id) = owner_for_visit.borrow().element_for_global_key(key) else {
+                return Ok(false);
+            };
             let tree = tree_for_visit.borrow();
             if let Some(node) = tree.get(id) {
                 f(node.element());
             }
-            Ok(())
+            Ok(true)
         },
     );
     GlobalKeyRegistryActivation {

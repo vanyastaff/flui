@@ -23,6 +23,11 @@ impl DirtyRenderOrder {
         self.parents.clear();
         self.roots.clear();
     }
+
+    pub(super) fn remove(&mut self, id: ElementId) {
+        self.parents.remove(id);
+        self.roots.remove(id);
+    }
 }
 
 fn append_sparse_sliver_children<A: std::alloc::Allocator + Copy>(
@@ -134,9 +139,9 @@ impl ElementTree {
             return 0;
         }
         // Reset after the walk: between frames the arena holds one chunk, not the chain that grew.
-        let reordered = self.synchronize_render_children(arena);
+        let visited = self.synchronize_render_children(arena);
         arena.reset();
-        reordered
+        visited
     }
 
     /// Record the nearest enclosing render-bearing element (or the unparented
@@ -175,9 +180,10 @@ impl ElementTree {
         &mut self,
         parent_id: ElementId,
         provisional_children: &[ElementId],
+        frontier: &[(ElementId, RenderId)],
     ) -> usize {
         let mut render_element_id = Some(parent_id);
-        let (render_element_id, render_parent_id, pipeline) = loop {
+        let (render_element_id, render_parent_id, hosts_sparse, pipeline) = loop {
             let Some(element_id) = render_element_id else {
                 return 0;
             };
@@ -188,10 +194,63 @@ impl ElementTree {
                 let Some(pipeline) = node.element().pipeline_owner() else {
                     return 0;
                 };
-                break (element_id, render_id, pipeline);
+                break (
+                    element_id,
+                    render_id,
+                    node.element().hosts_sparse_children(),
+                    pipeline,
+                );
             }
             render_element_id = node.parent();
         };
+
+        if hosts_sparse {
+            let arriving: Vec<(RenderId, Option<flui_rendering::parent_data::SliverSlot>)> =
+                frontier
+                    .iter()
+                    .map(|&(element_id, render_id)| {
+                        let slot = self.get(element_id).and_then(|node| {
+                            let parent = self.get(node.parent()?)?;
+                            parent.element().child_sliver_slot(node.slot)
+                        });
+                        (render_id, slot)
+                    })
+                    .collect();
+            pipeline.with_mut(|owner| {
+                let mut arriving_set = flui_foundation::SlotSet::new();
+                let mut sparse_ordered = Vec::with_capacity(arriving.len());
+                for &(render_id, slot) in &arriving {
+                    arriving_set.insert(render_id);
+                    if let Some(slot) = slot {
+                        crate::element::behavior_commons::stamp_sliver_slot(owner, render_id, slot);
+                        sparse_ordered.push((slot.logical, render_id));
+                    }
+                }
+                if let Some(parent_node) = owner.render_tree().get(render_parent_id) {
+                    for &child in parent_node.children() {
+                        if arriving_set.contains(child)
+                            || owner.render_tree().parent(child) != Some(render_parent_id)
+                        {
+                            continue;
+                        }
+                        if let Some(index) = owner
+                            .render_tree()
+                            .get(child)
+                            .and_then(|node| node.parent_data())
+                            .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
+                            .map(|data| data.index)
+                        {
+                            sparse_ordered.push((index, child));
+                        }
+                    }
+                }
+                sparse_ordered.sort_unstable_by_key(|&(index, child)| (index, child));
+                let desired_children: Vec<RenderId> =
+                    sparse_ordered.into_iter().map(|(_, child)| child).collect();
+                let _ = owner.set_render_children(render_parent_id, &desired_children);
+            });
+            return frontier.len() + 1;
+        }
 
         let root_children = if render_element_id == parent_id {
             provisional_children
@@ -232,15 +291,23 @@ impl ElementTree {
 
     fn synchronize_render_children(&mut self, arena: &FrameArena) -> usize {
         let mut root_renders: FrameVec<'_, RenderId> = Vec::new_in(arena);
+        let mut retained_roots: FrameVec<'_, ElementId> = Vec::new_in(arena);
+        let mut retained_parents: FrameVec<'_, ElementId> = Vec::new_in(arena);
         let mut stack: FrameVec<'_, ElementId> = Vec::new_in(arena);
         let mut pipeline_owner: Option<PipelineCell> = None;
         let mut visited = 0;
 
         for &root_id in self.dirty_render_order.roots.as_slice() {
-            if self
-                .get(root_id)
-                .is_some_and(|node| node.parent().is_none())
-            {
+            let Some(node) = self.get(root_id) else {
+                continue;
+            };
+            if !node.element().lifecycle().is_active() {
+                // Keep soft-removed keyed subtrees deferred without touching
+                // their detached render tokens until reactivation or finalize.
+                retained_roots.push(root_id);
+                continue;
+            }
+            if node.parent().is_none() {
                 stack.push(root_id);
             }
         }
@@ -250,6 +317,9 @@ impl ElementTree {
             let Some(node) = self.get(element_id) else {
                 continue;
             };
+            if !node.element().lifecycle().is_active() {
+                continue;
+            }
             if let Some(render_id) = node.element().render_id() {
                 if pipeline_owner.is_none() {
                     pipeline_owner = node.element().pipeline_owner();
@@ -266,6 +336,10 @@ impl ElementTree {
             let Some(node) = self.get(element_id) else {
                 continue;
             };
+            if !node.element().lifecycle().is_active() {
+                retained_parents.push(element_id);
+                continue;
+            }
             let Some(render_id) = node.element().render_id() else {
                 continue;
             };
@@ -275,6 +349,12 @@ impl ElementTree {
             dirty_parents.push((node.depth(), element_id, render_id));
         }
         self.dirty_render_order.clear();
+        for root_id in retained_roots {
+            self.dirty_render_order.roots.insert(root_id);
+        }
+        for parent_id in retained_parents {
+            self.dirty_render_order.parents.insert(parent_id);
+        }
 
         if root_renders.is_empty() && dirty_parents.is_empty() {
             return visited;
@@ -373,38 +453,46 @@ impl ElementTree {
         visited
     }
 
-    /// Recompute ancestry-derived metadata for the subtree rooted at
-    /// `root_id`, top-down against each node's current parent.
-    ///
-    /// Needed after a GlobalKey reparent ([`try_retake_global_key`](super::global_key_retake::try_retake_global_key)): the moved
-    /// subtree carries both inherited scopes and depths derived from its OLD
-    /// ancestor chain. Leaving either stale can resolve the wrong provider or
-    /// let the dirty heap rebuild a descendant before its moved parent.
-    ///
-    /// A node is processed only after its parent, so each child observes the
-    /// parent's already-updated scope and depth. Depth and inherited scope are
-    /// both refreshed while reactivating a subtree.
-    /// Average/worst case O(subtree size), paid only for a reparent.
     /// Move a lazy sliver's resident child to a new logical index without
     /// remounting it: the node's slot becomes `new_slot`, and the inherited
     /// `sliver_slot` is re-derived down its composite chain (the same walk a
     /// GlobalKey relocation runs). The caller re-stamps the render
-    /// descendants afterwards — `stamp_sliver_logical_index` reads the new
-    /// index, the walk cannot. Ordering is load-bearing: the ancestry walk
-    /// derives each child's `sliver_slot` from its parent's slot, so the
-    /// slot must be written first.
+    /// descendants afterwards, since `stamp_sliver_logical_index` reads the new
+    /// index. Ordering is load-bearing: the ancestry walk derives each child's
+    /// `sliver_slot` from its parent's slot, so the slot is written first, and
+    /// the enclosing sliver host is marked so its render children settle into
+    /// the updated index order.
     pub(crate) fn relocate_sparse_child(
         &mut self,
         id: ElementId,
         new_slot: usize,
         owner: &crate::ElementOwner<'_>,
     ) {
+        let mut parent = None;
         if let Some(node) = self.get_mut(id) {
             node.slot = new_slot;
+            parent = node.parent();
         }
         self.recompute_subtree_ancestry(id, owner.child_manager_registry);
+        if let Some(parent_id) = parent {
+            self.mark_render_reorder_needed_for(parent_id);
+        }
     }
 
+    /// Recompute ancestry-derived metadata for the subtree rooted at
+    /// `root_id`, top-down against each node's current parent.
+    ///
+    /// Needed after a GlobalKey reparent
+    /// ([`try_retake_global_key`](super::global_key_retake::try_retake_global_key)):
+    /// the moved subtree carries both inherited scopes and depths derived from
+    /// its old ancestor chain. Leaving either stale can resolve the wrong
+    /// provider or let the dirty heap rebuild a descendant before its moved
+    /// parent.
+    ///
+    /// A node is processed only after its parent, so each child observes the
+    /// parent's already-updated scope and depth. Depth and inherited scope are
+    /// both refreshed before reactivating a subtree.
+    /// Average/worst case O(subtree size), paid only for a reparent.
     pub(super) fn recompute_subtree_ancestry(
         &mut self,
         root_id: ElementId,

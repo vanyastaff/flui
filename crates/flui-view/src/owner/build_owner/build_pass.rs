@@ -146,8 +146,10 @@ impl BuildOwner {
             && self.dirty_elements.is_empty()
             && self.external_inbox.lock().is_empty()
         {
-            // A mounted but clean layout builder must not turn the lazy scoped
-            // queues into a per-frame allocation. There is no work to route.
+            // Settle any pending render-order marks (such as a sparse-sliver
+            // index swap whose items skipped rebuild) without allocating the
+            // lazy scoped queues.
+            tree.reorder_render_children_after_build(&mut self.frame_arena);
             return;
         }
         let target = if self.layout_builder_registry.is_empty() && !has_partitioned_work {

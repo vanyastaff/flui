@@ -220,19 +220,13 @@ impl<T: 'static> GlobalKey<T> {
     where
         T: 'static,
     {
-        let element_id = match self.current_element() {
-            KeyLookup::Mounted(id) => id,
-            KeyLookup::NotMounted | KeyLookup::NoActiveRuntime | KeyLookup::RegistryBusy => {
-                return None;
-            }
-        };
-
         // `with_registry` yields `None` when no ui_runtime/fixture handle is
-        // active; `with_element` yields `Err` when the owning binding is busy
-        // and `Ok(None)` when the id is no longer in the tree; the inner
-        // closure yields `None` when the state downcast fails.
+        // active; `with_element` resolves `self` in the owning presentation in
+        // one step, yielding `Err` when that binding is busy and `Ok(None)`
+        // when the key is not mounted; the inner closure yields `None` when
+        // the state downcast fails.
         let visited = crate::key::registry::with_registry(|registry| {
-            registry.with_element(element_id, |element: &dyn ElementBase| {
+            registry.with_element(self, |element: &dyn ElementBase| {
                 let state_any = element.state_as_any()?;
                 let typed = state_any.downcast_ref::<T>()?;
                 Some(f(typed))
