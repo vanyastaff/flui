@@ -42,7 +42,9 @@ use crate::anchored_box::AnchoredSliver;
 use crate::interaction::focus::Focus;
 use crate::interaction::focus_reveal::{FocusRevealScope, SharedRevealTarget};
 use crate::semantics::{ExcludeSemantics, Semantics, SliverSemantics};
-use flui_objects::{RenderSliverList, RenderSliverVariedExtentList, SubtreeAnchor};
+use flui_objects::{
+    RenderSliverList, RenderSliverVariedExtentList, RenderTreeSliver, SubtreeAnchor,
+};
 use flui_semantics::{SemanticsConfiguration, SemanticsRole};
 
 // ============================================================================
@@ -291,26 +293,50 @@ impl ListFocusController {
             .then_some((reach, controller))
     }
 
+    /// Looks up the exact row offset from an anchored lazy list or tree
+    /// sliver, descending through single-child sliver proxies (such as
+    /// `SliverSemantics`).
+    fn indexed_row_offset(&self, index: usize) -> Option<(f64, f64)> {
+        self.inner.laid_out.read(|owner, anchor_id| {
+            let (constraints, _) = owner.sliver_layout(anchor_id)?;
+            let mut current = *owner.render_tree().children(anchor_id).first()?;
+            for _ in 0..4 {
+                if let Some(offset) = owner
+                    .render_object::<RenderSliverVariedExtentList>(current)
+                    .and_then(|list| list.reveal_offset(index))
+                    .or_else(|| {
+                        owner
+                            .render_object::<RenderSliverList>(current)
+                            .and_then(|list| list.reveal_offset(index))
+                    })
+                    .or_else(|| {
+                        owner
+                            .render_object::<RenderTreeSliver>(current)
+                            .and_then(|tree| tree.row_offset(index))
+                    })
+                {
+                    return Some((constraints.preceding_scroll_extent, offset));
+                }
+                let children = owner.render_tree().children(current);
+                if children.len() != 1 {
+                    break;
+                }
+                current = children[0];
+            }
+            None
+        })
+    }
+
     /// The scroll offset that brings row `index` to the leading edge, below
     /// its section's stuck header when the rows stick: the offset the anchored
-    /// lazy list reveals it at, past the slivers before it, or
-    /// `extent_estimate` a row when the list anchors no such sliver or it is
+    /// lazy list or tree sliver reveals it at, past the slivers before it,
+    /// or `extent_estimate` a row when the list anchors no such sliver or it is
     /// not laid out.
     fn row_offset(&self, reach: &Reach, index: usize) -> f64 {
-        let indexed = self.inner.laid_out.read(|owner, anchor_id| {
-            let (constraints, _) = owner.sliver_layout(anchor_id)?;
-            let list_id = *owner.render_tree().children(anchor_id).first()?;
-            let offset = owner
-                .render_object::<RenderSliverVariedExtentList>(list_id)
-                .and_then(|list| list.reveal_offset(index))
-                .or_else(|| {
-                    owner
-                        .render_object::<RenderSliverList>(list_id)
-                        .and_then(|list| list.reveal_offset(index))
-                })?;
-            Some(constraints.preceding_scroll_extent + offset)
-        });
-        indexed.unwrap_or(reach.extent_estimate * index as f64)
+        self.indexed_row_offset(index).map_or(
+            reach.extent_estimate * index as f64,
+            |(preceding, offset)| preceding + offset,
+        )
     }
 
     /// Scroll so an unbuilt row gets built, and record it as pending: to the
@@ -370,16 +396,20 @@ impl ListFocusController {
             .min_by_key(|(row, _)| row.abs_diff(index))?;
         let rect = node.rect();
         let (axis, reversed) = self.axis();
-        let rows = (index / stride) as f64 - (near / stride) as f64;
-        let extent = match axis {
-            Axis::Vertical => rect.height(),
-            Axis::Horizontal => rect.width(),
-        };
-        let shift = if reversed {
-            -rows * extent
+        let distance = if stride == 1
+            && let Some((_, target_offset)) = self.indexed_row_offset(index)
+            && let Some((_, near_offset)) = self.indexed_row_offset(near)
+        {
+            target_offset - near_offset
         } else {
+            let rows = (index / stride) as f64 - (near / stride) as f64;
+            let extent = match axis {
+                Axis::Vertical => rect.height(),
+                Axis::Horizontal => rect.width(),
+            };
             rows * extent
         };
+        let shift = if reversed { -distance } else { distance };
         if !shift.is_finite() {
             return None;
         }

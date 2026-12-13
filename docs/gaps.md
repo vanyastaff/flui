@@ -882,13 +882,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only `perf.yml`'s `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
 - The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf.yml` run on the branch.
 
-### A tree sliver has no keyboard traversal
-
-> **Environments:** all · **Who it hurts:** Keyboard users of a `TreeSliver`: its rows are separate Tab stops, no arrow key moves between them or expands and collapses a node, and an unbuilt row cannot be focused, where the focusable list (ADR-0265) makes a list one Tab stop whose arrow keys move between rows · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), which `TreeSliver` does not implement; `RenderTreeSliver` already takes the pinned indices a focused row needs (`harness_tree_sliver_publishes_its_pinned_child_without_painting_it`), and its `row_offset` answers where an unbuilt row starts, which the traversal reads to scroll to it as the focusable list reads `RenderSliverVariedExtentList::reveal_offset` (`crates/flui-widgets/src/scroll/list_focus.rs`).
-- The entry closes when a `TreeSliver` is one Tab stop whose up and down arrows move between rows and whose left and right arrows collapse and expand the focused node, with a widget test that reaches an unbuilt row.
-
 ### A tree sliver publishes a list of unknown size, not a tree
 
 > **Environments:** all · **Who it hurts:** Screen reader users in a `TreeSliver`: each row is a tree item with its level, its position among its siblings and, for a node with children, its expanded state, but the node holding the rows is a list of unknown size, and no row says how many siblings it has · **Parity:** [Quality bar](platform-parity.md#quality-bar)
@@ -1036,14 +1029,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `flui-view` carries a notification up the element tree (`BuildContext::dispatch_notification`, `element/notification.rs`) and defines six notification types, but no widget listens and no production code sends one. Its one test builds a listener element of its own (`crates/flui-view/tests/notifications.rs`).
 - Scrolling does not use it: an ancestor hears the scroll views below it through `ScrollListener`, which subscribes to their positions (`crates/flui-widgets/ARCHITECTURE.md`, "A scroll listener subscribes to the positions below it").
 - The entry closes when a production widget listens and another sends through the transport, or when the transport and its six types are deleted.
-
-### A Scrollbar over two scroll views shows one of them
-
-> **Environments:** all · **Who it hurts:** Layouts with two lists side by side under one `Scrollbar`, on a platform whose `ScrollBehavior` adds a bar · **Parity:** none yet
-
-- A `Scrollbar` follows the latest scroll view attached below it (`ScrollObserver::observed`, `crates/flui-widgets/src/scroll/scroll_observer.rs`), but every scroll view at depth zero under it marks itself as under that bar, so the behavior adds no bar to the earlier ones and they show none.
-- The mark belongs to the scroll view the bar shows, which changes when a later one attaches without rebuilding the earlier ones: the mark has to follow the observer's choice, not the chain each scroll view reads when it builds.
-- The entry closes when only the shown scroll view skips its behavior's bar, with a `tests/scrollbar.rs` case of two lists under one bar.
 
 ### No widget filters its subtree's colours or pixels
 

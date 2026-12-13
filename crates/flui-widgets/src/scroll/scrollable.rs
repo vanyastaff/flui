@@ -463,9 +463,6 @@ struct Applied {
     /// platform convention it was asked under.
     behavior: Option<Rc<dyn ScrollBehavior>>,
     platform: flui_platform::TargetPlatform,
-    /// Whether a [`Scrollbar`](crate::Scrollbar) above already follows
-    /// this scroll view.
-    under_scrollbar: bool,
 }
 
 impl std::fmt::Debug for ScrollableState {
@@ -480,7 +477,7 @@ impl std::fmt::Debug for ScrollableState {
 impl StatefulView for Scrollable {
     type State = ScrollableState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         // Unbounded: pixel values from the ballistic simulation are never
         // clamped — the simulation's own `is_done` terminates the run.
         // Unboundedness is a constructor fact, not a bound value:
@@ -526,7 +523,7 @@ impl StatefulView for Scrollable {
             command_listener: None,
             pipeline: None,
             applied: None,
-            observed_by: ObservedBy::default(),
+            observed_by: ObservedBy::new(ctx.rebuild_handle()),
             wheel_port: Rc::new(WheelPort::default()),
         }
     }
@@ -896,7 +893,6 @@ impl ViewState<Scrollable> for ScrollableState {
                 },
             );
         }
-        let under_scrollbar = self.observed_by.under_scrollbar();
         self.applied = Some(Applied {
             devices,
             axis_direction,
@@ -905,7 +901,6 @@ impl ViewState<Scrollable> for ScrollableState {
             position_label,
             behavior,
             platform: details.platform(),
-            under_scrollbar,
         });
     }
 
@@ -932,7 +927,7 @@ impl ViewState<Scrollable> for ScrollableState {
         // The behavior's bar, unless a bar above already follows this
         // scroll view. Inside the listener, so a wheel over the bar still
         // reaches what encloses the scroll view once the bar cannot move.
-        let gestures = if anchored || applied.under_scrollbar {
+        let gestures = if anchored || self.observed_by.under_scrollbar() {
             gestures
         } else {
             let asked: &dyn ScrollBehavior = applied

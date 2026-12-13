@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [tab_bar_alone]
-allocations = 274
+allocations = 272
 bytes = 50693
 elements = 39
 reallocations = 2

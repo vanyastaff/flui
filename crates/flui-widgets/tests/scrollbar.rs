@@ -872,6 +872,97 @@ pub(crate) fn a_scroll_behavior_builds_the_bar_of_its_scroll_views() {
     t.finish();
 }
 
+/// Two scroll views under one `Scrollbar`: only the one the bar actually
+/// follows (the latest attached) suppresses its `ScrollBehavior` bar; the
+/// earlier one keeps its behavior bar, and drops it again if the later scroll
+/// view unmounts so the outer bar takes over.
+#[test]
+fn a_scrollbar_over_two_scroll_views_leaves_the_earlier_one_its_behavior_bar() {
+    #[derive(Debug)]
+    struct Bars;
+    impl ScrollBehavior for Bars {
+        fn build_scrollbar(
+            &self,
+            _ctx: &dyn BuildContext,
+            child: BoxedView,
+            details: &ScrollableDetails,
+        ) -> BoxedView {
+            Scrollbar::for_scrollable(details, child)
+                .thumb_visibility(true)
+                .thumb_color(INNER_THUMB)
+                .boxed()
+        }
+    }
+    let behavior: Rc<dyn ScrollBehavior> = Rc::new(Bars);
+    let first = ScrollController::new();
+    let second = ScrollController::new();
+    let mut t = mount(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        shown(flui_widgets::Row::new((
+            SizedBox::new(150.0, 300.0).child(column(&first, 3000.0)),
+            SizedBox::new(150.0, 300.0).child(column(&second, 3000.0)),
+        ))),
+    ));
+    t.pump();
+
+    // The outer bar follows `second` (right edge x=300), and `first` keeps its
+    // behavior bar (right edge x=150).
+    let inner = thumb(&mut t, INNER_THUMB);
+    assert_close(
+        inner.right(),
+        150.0,
+        "behavior bar is on the earlier scroll view",
+    );
+    assert_eq!(
+        painted(&mut t, INNER_THUMB).len(),
+        1,
+        "only the unobserved scroll view gets a behavior bar"
+    );
+    let outer = thumb(&mut t, THUMB);
+    assert_close(outer.right(), 300.0, "outer bar paints on the outer edge");
+
+    first.jump_to(1350.0).expect("no build is running");
+    t.pump();
+    assert_close(
+        thumb(&mut t, INNER_THUMB).top(),
+        135.0,
+        "behavior bar follows the earlier scroll view",
+    );
+    assert_close(
+        thumb(&mut t, THUMB).top(),
+        0.0,
+        "outer bar still follows the later scroll view",
+    );
+
+    second.jump_to(1350.0).expect("no build is running");
+    t.pump();
+    assert_close(
+        thumb(&mut t, THUMB).top(),
+        135.0,
+        "outer bar follows the later scroll view",
+    );
+
+    // Unmount `second`: the outer bar now follows `first`, so `first` drops
+    // its behavior bar.
+    t.replace_root(root(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        shown(flui_widgets::Row::new((
+            SizedBox::new(150.0, 300.0).child(column(&first, 3000.0)),
+        ))),
+    )));
+    t.pump();
+    assert!(
+        painted(&mut t, INNER_THUMB).is_empty(),
+        "once the later scroll view unmounts, the earlier one drops its behavior bar"
+    );
+    assert_close(
+        thumb(&mut t, THUMB).top(),
+        135.0,
+        "the outer bar now follows the remaining scroll view",
+    );
+    t.finish();
+}
+
 /// A bar told to show its thumb with no scroll view under it is a mistake
 /// debug builds report.
 #[cfg(debug_assertions)]
