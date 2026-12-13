@@ -848,13 +848,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `PlacementArea::of` (`crates/flui-widgets/src/overlay/placement.rs`) reads `view_insets + padding()` of the nearest `MediaQuery`, measured from the window's edges, and `AnchoredLayout` takes them off the edges of its own rectangle, the overlay's. Neither knows where the overlay stands in the window; the menu and the toolbar convert their anchor into the overlay's space but not the insets.
 - The entry closes when the insets are intersected with the overlay's rectangle in window coordinates, with a row that opens a menu in an inset navigator under a safe area the navigator does not reach and finds it at the pointer.
 
-### A size animation moves toward a failed child's stand-in size
-
-> **Environments:** all · **Who it hurts:** Apps with an `AnimatedSize` over a child whose layout fails: the box starts to resize toward the stand-in size the failed pass took (zero in the pass where the child fails) rather than keeping the size it showed · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `RenderAnimatedSize` (`crates/flui-objects/src/layout/animated_size.rs`) takes no clip answer from a degraded pass ("An overflow clip is one answer, written when layout commits" in [crates/flui-objects/ARCHITECTURE.md](../crates/flui-objects/ARCHITECTURE.md#an-overflow-clip-is-one-answer-written-when-layout-commits)), but its retarget state machine (`layout_stable`) still takes the child's size from that pass as its target and starts its motion toward it.
-- The entry closes when a degraded pass leaves the motion as it was, with a row in `flui-objects` that fails the child of an animated size and finds no motion toward the stand-in.
-
 ### A sliver clip or decoration over a served sliver child is placed by the serving pass
 
 > **Environments:** all · **Who it hurts:** Apps where a sliver under `SliverClipRect`, `SliverClipRRect` or `DecoratedSliver` stays layout-poisoned while the list scrolls: the clip and the decoration move with the scroll offset while the served sliver paints where its last layout placed it, so the decoration and the content part and the clip cuts content off · **Parity:** [Quality bar](platform-parity.md#quality-bar)

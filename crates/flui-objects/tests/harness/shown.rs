@@ -3795,3 +3795,163 @@ pub struct RenderK<
         "a call names its type argument; a call in a comment names nothing"
     );
 }
+
+/// A leaf whose layout can be switched to fail with a contract violation.
+#[derive(Debug)]
+struct FallibleSizeLeaf {
+    size: Size,
+    fail: bool,
+}
+
+impl Inspect for FallibleSizeLeaf {
+    fn kind(&self) -> &'static str {
+        "FallibleSizeLeaf"
+    }
+
+    fn inspect(&self, _: &mut Fields<'_>) {}
+}
+
+impl RenderBox for FallibleSizeLeaf {
+    type Arity = Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+    ) -> RenderResult<Size> {
+        if self.fail {
+            return Err(flui_rendering::RenderError::contract_violation(
+                "FallibleSizeLeaf",
+                "induced layout failure",
+            ));
+        }
+        Ok(ctx.constraints().constrain(self.size))
+    }
+
+    fn paint(&self, _ctx: &mut flui_rendering::PaintContext<'_, Leaf>) {}
+}
+
+/// A degraded child layout pass leaves `RenderAnimatedSize`'s motion state
+/// machine untouched: it neither starts animating toward the zero stand-in size
+/// from `Stable` nor locks `Start` onto zero on the first frame.
+#[test]
+fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
+    // 1. Settled at (80, 60), then child fails: must stay at (80, 60) with no motion.
+    let (size_motion, driver, mut clock) = super::animated_size_motion();
+    let mut run = RenderTester::mount(
+        box_node(RenderAnimatedSize::new(
+            size_motion.handle(),
+            Alignment::CENTER,
+            Clip::HardEdge,
+        ))
+        .label("box")
+        .child(
+            box_node(FallibleSizeLeaf {
+                size: Size::new(80.0, 60.0),
+                fail: false,
+            })
+            .label("child"),
+        ),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+    .run_frame();
+
+    let box_id = run.id("box");
+    let child_id = run.id("child");
+    assert_eq!(run.box_geometry(box_id), Size::new(80.0, 60.0));
+
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
+        run.owner_mut(),
+        child_id,
+        |leaf| {
+            leaf.fail = true;
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        },
+    );
+    let _ = run.try_pump();
+    super::tick_size(&driver, &mut clock, 0);
+    super::tick_size(&driver, &mut clock, 50);
+    let _ = run.try_pump();
+
+    let animated = run
+        .owner()
+        .render_object::<RenderAnimatedSize>(box_id)
+        .expect("box is RenderAnimatedSize");
+    assert_eq!(
+        animated.state(),
+        AnimatedSizeState::Stable,
+        "a failed child layout must not retarget the state machine"
+    );
+    assert_eq!(
+        run.box_geometry(box_id),
+        Size::new(80.0, 60.0),
+        "a failed child layout must not shrink the shown size toward the stand-in"
+    );
+
+    // Recovery to (120, 60) animates from (80, 60) toward (120, 60).
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
+        run.owner_mut(),
+        child_id,
+        |leaf| {
+            leaf.fail = false;
+            leaf.size = Size::new(120.0, 60.0);
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        },
+    );
+    run.pump();
+    super::tick_size(&driver, &mut clock, 100);
+    super::tick_size(&driver, &mut clock, 150);
+    run.pump();
+    let recovered = run.box_geometry(box_id);
+    assert!(
+        recovered.width > 80.0 && recovered.width < 120.0,
+        "recovery from failure should animate from 80 toward 120, got {recovered:?}"
+    );
+    drop(size_motion);
+
+    // 2. First layout fails in Start: stays in Start and snaps when child recovers.
+    let (size_motion, _driver, _clock) = super::animated_size_motion();
+    let mut run = RenderTester::mount(
+        box_node(RenderAnimatedSize::new(
+            size_motion.handle(),
+            Alignment::CENTER,
+            Clip::HardEdge,
+        ))
+        .label("box")
+        .child(
+            box_node(FallibleSizeLeaf {
+                size: Size::new(80.0, 60.0),
+                fail: true,
+            })
+            .label("child"),
+        ),
+    )
+    .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
+    .run_frame();
+    let box_id = run.id("box");
+    let child_id = run.id("child");
+    let animated = run
+        .owner()
+        .render_object::<RenderAnimatedSize>(box_id)
+        .expect("box is RenderAnimatedSize");
+    assert_eq!(
+        animated.state(),
+        AnimatedSizeState::Start,
+        "a failing first layout must leave the state machine in Start"
+    );
+    flui_rendering::testing::update_render_object::<FallibleSizeLeaf>(
+        run.owner_mut(),
+        child_id,
+        |leaf| {
+            leaf.fail = false;
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        },
+    );
+    run.pump();
+    assert_eq!(
+        run.box_geometry(box_id),
+        Size::new(80.0, 60.0),
+        "first valid layout after initial failure should snap to the child's size"
+    );
+    drop(size_motion);
+}
