@@ -171,7 +171,7 @@ pub(super) struct TextLayoutCache {
     pub(super) fonts: crate::text_layout::FontsKey,
     pub(super) sizing: TextSizing,
     /// Live resolved answers remain authoritative after warm-cache eviction.
-    pub(super) answers: Vec<TextResolvedSize>,
+    pub(super) answers: Box<[TextResolvedSize]>,
     /// The min width constraint used for layout.
     pub(super) min_width: f64,
     /// The max width constraint used for layout.

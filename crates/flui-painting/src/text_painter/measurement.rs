@@ -5,7 +5,7 @@ use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest, TextSizingInt
 use smallvec::SmallVec;
 
 use super::measure::{LineOverflow, ResolvedText, collect_authored_spans, shaping_widths};
-use super::sizing::Policy;
+use super::sizing::{INLINE_REQUESTS, Policy};
 use super::{DEFAULT_FONT_SIZE, TextBaseline, TextMeasurementError, TextPainter, TextSizing};
 use crate::{TextContext, TextLayoutError};
 
@@ -166,10 +166,6 @@ impl<'a> TextMeasurement<'a> {
             }))
     }
 }
-
-/// The size requests one paragraph makes without a heap list: its default
-/// style and three spans. A paragraph with more spans spills.
-const INLINE_REQUESTS: usize = 4;
 
 fn prepare(
     text: &crate::typography::InlineSpan,
