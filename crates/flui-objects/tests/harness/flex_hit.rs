@@ -14,9 +14,10 @@ use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 use flui_objects::{
     CrossAxisAlignment, MainAxisAlignment, MainAxisSize, RenderColoredBox, RenderContainer,
-    RenderFlex, RenderFractionalTranslation, RenderHitSlop, RenderPadding, RenderTransform,
-    TranslationFraction, VerticalDirection,
+    RenderFlex, RenderFractionalTranslation, RenderHitSlop, RenderListBody, RenderPadding,
+    RenderTransform, TranslationFraction, VerticalDirection,
 };
+use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::context::{BoxLayoutContext, PaintContext};
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::PipelineOwner;
@@ -627,5 +628,129 @@ pub fn harness_flex_hit_raw_tests_each_child_from_the_last() {
     assert!(
         !outcome.add_self,
         "no child was hit, so neither is the flex"
+    );
+}
+
+/// `RenderListBody` searches its children's laid-out rects along its main axis
+/// in every direction (`TopToBottom`, `BottomToTop`, `LeftToRight`, `RightToLeft`)
+/// and agrees with the linear scan at every child's interior and edges while
+/// staying within O(log n) rect reads and O(1) children entered. When a child
+/// does not declare `HIT_TEST_STAYS_IN_SIZE`, it falls back to scanning and
+/// hits a child moved outside its slot.
+#[test]
+fn harness_list_body_hit_search_matches_the_linear_scan() {
+    let directions = [
+        AxisDirection::TopToBottom,
+        AxisDirection::BottomToTop,
+        AxisDirection::LeftToRight,
+        AxisDirection::RightToLeft,
+    ];
+    for direction in directions {
+        let horizontal = matches!(
+            direction,
+            AxisDirection::LeftToRight | AxisDirection::RightToLeft
+        );
+        let constraints = if horizontal {
+            BoxConstraints::new(0.0, f64::INFINITY, 0.0, CROSS)
+        } else {
+            BoxConstraints::new(0.0, CROSS, 0.0, f64::INFINITY)
+        };
+        let build = |force_scan: bool| {
+            let mut node = box_node(RenderListBody::with_axis_direction(direction)).label("list");
+            for (index, label) in LABELS.iter().enumerate() {
+                let size = Room::Fractional.child_size(index, horizontal);
+                let child = if force_scan && index == CHILDREN - 1 {
+                    box_node(UndeclaredLeaf(size)).label(label)
+                } else {
+                    box_node(RenderColoredBox::red(size.width, size.height)).label(label)
+                };
+                node = node.child(child);
+            }
+            let run = RenderTester::mount(node)
+                .with_constraints(constraints)
+                .run_layout();
+            let labels: Vec<(RenderId, String)> = std::iter::once((run.id("list"), "list".into()))
+                .chain(LABELS.iter().map(|l| (run.id(l), (*l).into())))
+                .collect();
+            (run, labels)
+        };
+        let (searched, searched_labels) = build(false);
+        let (scanned, scanned_labels) = build(true);
+
+        let mut max_rects_read = 0_u64;
+        for label in LABELS {
+            let id = searched.id(label);
+            let offset = searched.offset(id);
+            let size = searched.box_geometry(id);
+            let (start, extent) = if horizontal {
+                (offset.dx, size.width)
+            } else {
+                (offset.dy, size.height)
+            };
+            let cross_mid = CROSS * 0.5;
+            let probes = [
+                start - 0.25,
+                start,
+                start + extent * 0.5,
+                (start + extent).next_down(),
+                start + extent,
+            ];
+            for along in probes {
+                let (x, y) = if horizontal {
+                    (along, cross_mid)
+                } else {
+                    (cross_mid, along)
+                };
+                let got = named_path(&searched, &searched_labels, x, y);
+                let expected = named_path(&scanned, &scanned_labels, x, y);
+                assert_eq!(
+                    got, expected,
+                    "direction={direction:?}, point=({x}, {y}) disagreed with linear scan"
+                );
+                let counts = probes_at(searched.owner(), x, y);
+                assert!(
+                    counts.hit_test_nodes_visited <= 2,
+                    "direction={direction:?}, point=({x}, {y}): visited {} nodes (expected <= 2)",
+                    counts.hit_test_nodes_visited,
+                );
+                assert!(
+                    counts.hit_test_child_rects_read <= MOST_RECTS_READ,
+                    "direction={direction:?}, point=({x}, {y}): read {} rects (expected <= {MOST_RECTS_READ})",
+                    counts.hit_test_child_rects_read,
+                );
+                max_rects_read = max_rects_read.max(counts.hit_test_child_rects_read);
+            }
+        }
+        assert!(
+            max_rects_read > 0,
+            "direction={direction:?}: search must have read child rects instead of scanning"
+        );
+    }
+
+    // Fallback: a child moved out of its slot by RenderTransform into an
+    // earlier child's slot is still hit because RenderTransform does not
+    // declare HIT_TEST_STAYS_IN_SIZE.
+    let run = RenderTester::mount(
+        box_node(RenderListBody::with_axis_direction(
+            AxisDirection::TopToBottom,
+        ))
+        .label("list")
+        .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("first"))
+        .child(
+            box_node(RenderTransform::new(Matrix4::translation(0.0, -15.0, 0.0)))
+                .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("shifted")),
+        ),
+    )
+    .with_constraints(BoxConstraints::new(0.0, 40.0, 0.0, f64::INFINITY))
+    .run_layout();
+    assert_eq!(
+        run.hit_first(10.0, 10.0),
+        Some(run.id("shifted")),
+        "shifted (slot [20, 40) moved up to [5, 25)) sits on top of first at y=10 and must be hit"
+    );
+    assert_eq!(
+        run.hit_first(10.0, 2.0),
+        Some(run.id("first")),
+        "first is still hit above shifted's translated bounds"
     );
 }
