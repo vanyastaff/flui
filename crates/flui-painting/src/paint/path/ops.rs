@@ -808,6 +808,34 @@ mod tests {
         CANDIDATES_VISITED.with(std::cell::Cell::get)
     }
 
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Path {
+        Path::polygon(&[
+            Point::new(x0, y0),
+            Point::new(x1, y0),
+            Point::new(x1, y1),
+            Point::new(x0, y1),
+        ])
+    }
+
+    #[test]
+    fn a_union_keeps_the_sliver_of_gap_between_two_long_edges() {
+        // Each long edge is classified by probing its two sides a little way from its midpoint.
+        // The other square's edge is a hundredth away, so a probe that went a quarter of the
+        // edge's length out would land inside the other square and drop the edge.
+        let united = Path::op(
+            &rect(0.0, 0.0, 100.0, 100.0),
+            &rect(0.0, 100.01, 100.0, 200.0),
+            PathOp::Union,
+        )
+        .expect("boolean union succeeds");
+        assert!(united.contains(Point::new(50.0, 50.0)));
+        assert!(united.contains(Point::new(50.0, 150.0)));
+        assert!(
+            !united.contains(Point::new(50.0, 100.005)),
+            "the gap between the squares stays outside"
+        );
+    }
+
     #[test]
     fn the_union_of_two_combs_visits_far_fewer_candidates_than_a_quadratic_scan() {
         // Four times the teeth makes sixteen times the crossings, and the vertices and edges with
