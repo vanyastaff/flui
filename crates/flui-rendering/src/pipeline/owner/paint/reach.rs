@@ -447,7 +447,10 @@ mod tests {
         // A card turned edge-on: an f64 quarter turn's cosine is 6e-17, not 0, so a sliver of
         // the plane is left, and the edge is wider than any coordinate a kept reach holds.
         let edge_on = EDGE.under(&Matrix4::rotation_y(std::f64::consts::FRAC_PI_2));
-        assert!(edge_on.0 > KEPT_LIMIT, "a quarter turn out of the plane: {edge_on:?}");
+        assert!(
+            edge_on.0 > KEPT_LIMIT,
+            "a quarter turn out of the plane: {edge_on:?}"
+        );
     }
 
     #[test]
