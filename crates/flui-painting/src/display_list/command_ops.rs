@@ -234,7 +234,7 @@ impl DrawOp {
     /// - an atlas sprite lands where the renderer places it: the sprite's
     ///   size at its transform's translation, joined with the sprite's size
     ///   mapped by the whole transform, not the source rect's position in
-    ///   the image;
+    ///   the image (and `Unbounded` when any sprite transform is projective);
     /// - a paragraph's glyphs overflow its laid-out box (ascenders under a
     ///   tight line height, italic overhang, swashes, combining marks), so
     ///   it covers the box joined with the layout's glyph ink bounds, and is
