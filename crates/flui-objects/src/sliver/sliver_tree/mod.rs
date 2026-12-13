@@ -451,10 +451,10 @@ impl RenderTreeSliver {
         RenderUpdateImpact::SEMANTICS
     }
 
-    /// Declares the accessible member count of the list node. `None` declares an unknown total.
+    /// Declares the accessible member count of the tree node. `None` declares an unknown total.
     pub fn set_semantic_set_size(&mut self, count: Option<usize>) -> RenderUpdateImpact {
         use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::List, count);
+        let collection = SemanticsCollection::new(SemanticsCollectionKind::Tree, count);
         if self.collection == Some(collection) {
             return RenderUpdateImpact::NONE;
         }
@@ -725,7 +725,7 @@ impl RenderSliver for RenderTreeSliver {
     ) {
         use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
         config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.rows.len()))
+            SemanticsCollection::new(SemanticsCollectionKind::Tree, Some(self.rows.len()))
         }));
         if let Some(label) = &self.collection_label {
             config.set_label(label.as_ref());

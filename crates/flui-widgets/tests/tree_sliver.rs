@@ -563,6 +563,8 @@ fn a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step() {
 /// toggle.
 #[test]
 fn a_tree_row_publishes_its_level_and_expanded_state() {
+    use flui_semantics::SetSize;
+
     let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
     let controller = TreeSliverController::new();
     let mut t = Tester::mount(scrolled(
@@ -570,13 +572,25 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
         &ScrollController::new(),
     ));
     t.pump();
-    let mut items: Vec<(Option<u32>, Option<usize>, Option<bool>)> = t
+
+    // The tree sliver publishes a `Tree` collection whose members are the 4
+    // visible `TreeItem` rows, and the outline carries each row's level.
+    t.expect(&find::role(Role::Tree), matcher::exists());
+    t.expect(&find::role(Role::TreeItem).all(), matcher::count(4));
+    let a = t.read(&find::text("A"));
+    assert_eq!(a.level, Some(1), "A node: {a:?}");
+    assert_eq!(t.read(&find::text("B")).level, Some(1));
+    assert_eq!(t.read(&find::text("A1")).level, Some(2));
+    assert_eq!(t.read(&find::text("A2")).level, Some(2));
+
+    let mut items: Vec<_> = t
         .frame()
         .read_all::<RenderSemanticsAnnotations, _>(|annotations| {
             let configuration = annotations.configuration();
             (
                 configuration.level().map(std::num::NonZeroU32::get),
                 configuration.position_in_set(),
+                configuration.size_of_set(),
                 configuration.expanded(),
             )
         })
@@ -584,17 +598,16 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
         .map(|(_, item)| item)
         .filter(|(level, ..)| level.is_some())
         .collect();
-    items.sort_unstable();
+    items.sort_unstable_by_key(|&(level, pos, _, expanded)| (level, pos, expanded));
     assert_eq!(
         items,
         vec![
-            (Some(1), Some(0), Some(true)),
-            (Some(1), Some(1), None),
-            (Some(2), Some(0), None),
-            (Some(2), Some(1), None),
+            (Some(1), Some(0), Some(SetSize::Known(2)), Some(true)),
+            (Some(1), Some(1), Some(SetSize::Known(2)), None),
+            (Some(2), Some(0), Some(SetSize::Known(2)), None),
+            (Some(2), Some(1), Some(SetSize::Known(2)), None),
         ]
     );
-    t.expect(&find::role(Role::TreeItem).all(), matcher::count(4));
     let expanded = t.read(&find::text("A")).expanded;
     assert_eq!(expanded, Some(true));
     controller.collapse(&"A".to_owned()).expect("attached");
