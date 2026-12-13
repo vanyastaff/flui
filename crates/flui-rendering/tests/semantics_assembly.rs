@@ -684,7 +684,7 @@ pub(crate) fn a_rebuilt_field_forgets_the_runs_it_no_longer_has() {
     assert_eq!(first.len(), 2, "one identity per run");
 
     let field_id = run.id("field");
-    let mut edit = |run: &mut FrameRun, lines: &[&str]| {
+    let edit = |run: &mut FrameRun, lines: &[&str]| {
         let edited = field(lines);
         edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), field_id, |leaf| {
             leaf.configuration = edited.configuration;
