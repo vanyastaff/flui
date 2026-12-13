@@ -348,10 +348,8 @@ pub(crate) fn compile_graph(
             let store = match textures[slot].kind {
                 TextureBacking::Imported { exported: true } => wgpu::StoreOp::Store,
                 TextureBacking::Imported { exported: false } | TextureBacking::Transient(_) => {
-                    let needed_later = scratch.last_reader_step[slot]
-                        .is_some_and(|last_read| last_read > step)
-                        || scratch.last_touch_step[slot]
-                            .is_some_and(|last_touch| last_touch > step);
+                    let needed_later =
+                        scratch.last_touch_step[slot].is_some_and(|last_touch| last_touch > step);
                     if needed_later {
                         wgpu::StoreOp::Store
                     } else {

@@ -404,7 +404,11 @@ impl GpuReplay {
                 "SSAA path exceeds max tile size; rendering aliased (complete, no AA) \
                  to avoid silent truncation"
             );
-            let fallback_segment = op.try_to_segment()?;
+            let mut fallback_segment = op.try_to_segment()?;
+            if !op.blend.is_advanced() && op.blend != flui_painting::paint::BlendMode::SrcOver {
+                fallback_segment.tess_batches[0].pipeline_key =
+                    crate::pipelines::variants::PipelineKey::with_blend(op.blend);
+            }
             self.flush_segment(
                 &fallback_segment,
                 viewport_size,

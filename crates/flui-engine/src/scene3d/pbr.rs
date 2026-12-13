@@ -463,8 +463,10 @@ impl GpuReplay {
                 continue;
             };
             let at = region_index(SCENE_UNIFORMS_STRIDE + u64::from(position) * MESH_INSTANCE_SIZE);
+            let surface_samples_linear = ctx.surface_format.is_srgb()
+                || matches!(ctx.surface_format, wgpu::TextureFormat::Rgba16Float);
             region[at..at + std::mem::size_of::<MeshInstance>()].copy_from_slice(bytes_of(
-                &mesh_instance(inst, views, ctx.surface_format.is_srgb()),
+                &mesh_instance(inst, views, surface_samples_linear),
             ));
         }
         let written = s3d.frame_data.write(device, queue, &region);
@@ -786,11 +788,11 @@ fn region_index(bytes: u64) -> usize {
 fn mesh_instance(
     inst: &MeshInstance3d,
     views: &MaterialViews,
-    surface_is_srgb: bool,
+    surface_samples_linear: bool,
 ) -> MeshInstance {
     let normal_cols = normal_matrix_cols(&inst.transform);
     let base_tex_mode = if views.is_live_premul {
-        if surface_is_srgb { 3.0 } else { 2.0 }
+        if surface_samples_linear { 3.0 } else { 2.0 }
     } else if views.base.is_some() {
         1.0
     } else {
