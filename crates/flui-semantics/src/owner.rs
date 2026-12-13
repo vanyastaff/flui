@@ -1290,10 +1290,11 @@ impl SemanticsOwner {
         // The node as publication shows it: a state its role does not support
         // was not offered, so no request is resolved through it.
         let published = crate::applicability::retain_applicable(config.attributes());
-        // A disabled control takes no user action, whoever asks: the agent
-        // surface refuses it the same way. Focus, blur and reveal move the
-        // cursor or the viewport and stay available.
-        if (published.states.enabled == Some(false) || delivered.is_disabled())
+        // A disabled control, or a control inside a disabled ancestor, takes
+        // no user action, whoever asks: the agent surface refuses it the same
+        // way. Focus, blur and reveal move the cursor or the viewport and stay
+        // available.
+        if self.is_node_or_ancestor_disabled(target_id)
             && !matches!(
                 requested,
                 SemanticsAction::Focus | SemanticsAction::Blur | SemanticsAction::ScrollIntoView
@@ -1649,11 +1650,46 @@ impl SemanticsOwner {
         }
     }
 
+    /// Whether `target_id` or any ancestor up to the tree root is disabled in
+    /// the published applicability attributes or delivered state. Bounded by
+    /// `self.tree.len()` so malformed cyclic hand-built trees terminate with
+    /// zero heap allocation.
+    pub(crate) fn is_node_or_ancestor_disabled(&self, target_id: SemanticsId) -> bool {
+        let root = self.tree.root();
+        let max_steps = self.tree.len();
+        let mut cursor = Some(target_id);
+        for _ in 0..max_steps {
+            let Some(current_id) = cursor else {
+                break;
+            };
+            let Some(current) = self.tree.get(current_id) else {
+                break;
+            };
+            let published = crate::applicability::retain_applicable(current.config().attributes());
+            let delivered_disabled = current
+                .accessibility_id()
+                .and_then(|aid| self.delivered(aid))
+                .is_some_and(Delivered::is_disabled);
+            if published.states.enabled == Some(false) || delivered_disabled {
+                return true;
+            }
+            if Some(current_id) == root {
+                break;
+            }
+            cursor = current.parent();
+        }
+        false
+    }
+
+    pub(crate) fn is_element_or_ancestor_disabled(&self, raw_id: u64) -> bool {
+        AccessibilityNodeId::from_u64(raw_id)
+            .and_then(|aid| self.tree.find_by_accessibility_id(aid))
+            .is_some_and(|sid| self.is_node_or_ancestor_disabled(sid))
+    }
+
     /// Marks a specific node as dirty.
     pub fn mark_dirty(&mut self, id: SemanticsId) {
-        if let Some(node) = self.tree.get_mut(id) {
-            node.mark_dirty();
-        }
+        self.tree.mark_dirty(id);
     }
 
     // ========== Flush to Platform ==========

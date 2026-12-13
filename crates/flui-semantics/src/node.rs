@@ -98,14 +98,10 @@ pub struct SemanticsNode {
     /// off screen (a scrollable's content past its viewport).
     clips_children: bool,
 
-    /// Transform matrix.
-    ///
-    /// Stored as the workspace-canonical [`Matrix4`] from `flui_foundation::geometry`
-    /// — the same representation `to_node_data()` exports. Previously
-    /// stored as `Option<[f32; 16]>` and round-tripped through
-    /// `Matrix4::from` at export time; unifying the representation
-    /// across the framework drops that round-trip.
-    transform: Option<Matrix4>,
+    /// Transform matrix, boxed because almost all semantics nodes sit at the
+    /// identity transform (already resolved into global `rect`), saving 120
+    /// bytes per node in `SemanticsTree`'s slab.
+    transform: Option<Box<Matrix4>>,
 
     // ========== State ==========
     /// Whether this node is marked dirty and needs update.
@@ -190,6 +186,18 @@ impl SemanticsNode {
         if !self.children.contains(&child) {
             self.children.push(child);
         }
+    }
+
+    /// Appends `child` when the caller (`SemanticsTree::add_child`) has already
+    /// established via `child.parent()` that `child` is not attached under this
+    /// parent, avoiding an `O(N)` duplicate scan per child (`O(N^2)` over a
+    /// wide list).
+    pub(crate) fn push_unique_child(&mut self, child: SemanticsId) {
+        debug_assert!(
+            !self.children.contains(&child),
+            "BUG: push_unique_child called for an already-attached child"
+        );
+        self.children.push(child);
     }
 
     /// Removes a child node ID.
@@ -329,12 +337,12 @@ impl SemanticsNode {
     /// Returns the transform matrix, if any.
     #[inline]
     pub fn transform(&self) -> Option<&Matrix4> {
-        self.transform.as_ref()
+        self.transform.as_deref()
     }
 
     /// Sets the transform matrix.
     pub fn set_transform(&mut self, transform: Option<Matrix4>) {
-        self.transform = transform;
+        self.transform = transform.map(Box::new);
         self.dirty = true;
     }
 
@@ -379,5 +387,26 @@ impl SemanticsNode {
     pub fn absorb(&mut self, other: &SemanticsNode) {
         self.config.absorb(&other.config);
         self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semantics_node_boxes_transform_saving_one_hundred_twenty_bytes() {
+        let saved =
+            std::mem::size_of::<Option<Matrix4>>() - std::mem::size_of::<Option<Box<Matrix4>>>();
+        assert!(
+            saved >= 120,
+            "boxing Matrix4 must save at least 120 bytes per node, got {saved}"
+        );
+        let overhead =
+            std::mem::size_of::<SemanticsNode>() - std::mem::size_of::<SemanticsConfiguration>();
+        assert!(
+            overhead <= 144,
+            "SemanticsNode overhead above SemanticsConfiguration must be <= 144 bytes (down from 264), got {overhead}"
+        );
     }
 }

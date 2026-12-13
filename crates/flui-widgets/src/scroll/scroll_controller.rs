@@ -478,6 +478,13 @@ impl ScrollController {
         curve: SharedCurve,
     ) -> Result<(), MutatedDuringBuild> {
         self.check_build()?;
+        if !target_pixels.is_finite() {
+            tracing::warn!(
+                target_pixels,
+                "a scroll animation to a target that is not finite was dropped"
+            );
+            return Ok(());
+        }
         if duration.is_zero() {
             self.jump(target_pixels);
             return Ok(());
@@ -834,6 +841,20 @@ mod tests {
             "jump_to must not deadlock when its stop_hook synchronously \
              re-enters jump_to via a status listener — snapshot the hook \
              and release its storage before invocation"
+        );
+    }
+
+    #[test]
+    fn animate_to_non_finite_target_is_dropped_without_queuing() {
+        let controller = ScrollController::new();
+        controller.update_dimensions(300.0, 0.0, 1000.0).unwrap();
+        let curve = SharedCurve::new(flui_animation::curves::LINEAR);
+        controller
+            .animate_to(f64::NAN, Duration::from_millis(200), curve)
+            .expect("no build is running");
+        assert!(
+            controller.pending_command.borrow().pending.is_none(),
+            "animate_to(NaN) must drop the target rather than queuing PendingScrollCommand::AnimateTo with NaN"
         );
     }
 }

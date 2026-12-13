@@ -280,15 +280,29 @@ struct ToolbarOpacityInputs {
 }
 
 fn toolbar_opacity_for(inputs: &ToolbarOpacityInputs) -> f64 {
+    let effective_toolbar_height = if inputs.toolbar_height.is_finite() {
+        inputs.toolbar_height.max(0.0)
+    } else {
+        0.0
+    };
     let visible_main_height = inputs.max_extent - inputs.shrink_offset - inputs.top_padding;
     let extra_toolbar_height =
-        (inputs.min_extent - inputs.bottom_height - inputs.top_padding - inputs.toolbar_height)
+        (inputs.min_extent - inputs.bottom_height - inputs.top_padding - effective_toolbar_height)
             .max(0.0);
     let visible_toolbar_height = visible_main_height - inputs.bottom_height - extra_toolbar_height;
     let is_pinned_with_opacity_fade =
         inputs.pinned && inputs.floating && inputs.has_bottom && extra_toolbar_height == 0.0;
     if !inputs.pinned || is_pinned_with_opacity_fade {
-        (visible_toolbar_height / inputs.toolbar_height).clamp(0.0, 1.0)
+        if effective_toolbar_height <= 0.0 {
+            0.0
+        } else {
+            let ratio = visible_toolbar_height / effective_toolbar_height;
+            if ratio.is_finite() {
+                ratio.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
     } else {
         1.0
     }
@@ -407,5 +421,29 @@ impl StatelessView for SliverAppBar {
         })
         .pinned(self.pinned)
         .floating(self.floating)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_toolbar_height_produces_finite_zero_toolbar_opacity() {
+        let opacity = toolbar_opacity_for(&ToolbarOpacityInputs {
+            shrink_offset: 0.0,
+            min_extent: 0.0,
+            max_extent: 0.0,
+            toolbar_height: 0.0,
+            bottom_height: 0.0,
+            has_bottom: false,
+            pinned: false,
+            floating: false,
+            top_padding: 0.0,
+        });
+        assert!(
+            opacity.is_finite() && opacity == 0.0,
+            "zero toolbar_height must return finite 0.0 opacity rather than NaN, got {opacity}"
+        );
     }
 }

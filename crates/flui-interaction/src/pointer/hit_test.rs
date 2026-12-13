@@ -480,8 +480,17 @@ impl TransformPart {
         match self {
             TransformPart::Matrix(m) => *m * rhs,
             TransformPart::Offset(o) => {
-                // Left multiply: Translation * rhs
-                Matrix4::translation(o.dx, o.dy, 0.0) * rhs
+                // Left multiply: Translation(o.dx, o.dy, 0) * rhs in-place across the 4
+                // column-major columns (8 FMA operations instead of constructing a 128-byte
+                // Matrix4 and performing a general 64-multiply 4x4 product).
+                let mut out = rhs;
+                for col in 0..4 {
+                    let base = col * 4;
+                    let w = out.m[base + 3];
+                    out.m[base] += o.dx * w;
+                    out.m[base + 1] += o.dy * w;
+                }
+                out
             }
         }
     }
@@ -1242,5 +1251,30 @@ mod tests {
             result.dispatch(&event);
         });
         assert_eq!(&*order.borrow(), &["leaf", "root"]);
+    }
+
+    #[test]
+    fn offset_transform_part_matches_full_matrix_product_for_affine_and_projective_rhs() {
+        let mut affine = Matrix4::rotation_z(0.37) * Matrix4::scaling(1.75, -0.8, 1.2);
+        affine.m[12] = 42.5;
+        affine.m[13] = -19.25;
+
+        let mut projective = affine;
+        projective.m[3] = 0.004;
+        projective.m[7] = -0.0025;
+        projective.m[11] = 0.01;
+        projective.m[15] = 1.5;
+
+        let offset = Offset::new(-18.75, 63.5);
+        for rhs in [affine, projective] {
+            let fast = TransformPart::Offset(offset).multiply(rhs);
+            let full = Matrix4::translation(offset.dx, offset.dy, 0.0) * rhs;
+            for (a, b) in fast.m.iter().zip(full.m.iter()) {
+                assert!(
+                    (a - b).abs() <= 1e-12,
+                    "TransformPart::Offset direct column multiply must match Matrix4::translation * rhs: {fast:?} vs {full:?}"
+                );
+            }
+        }
     }
 }

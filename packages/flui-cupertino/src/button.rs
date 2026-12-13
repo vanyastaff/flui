@@ -596,6 +596,15 @@ impl StatefulView for CupertinoButton {
 }
 
 impl ViewState<CupertinoButton> for CupertinoButtonState {
+    fn did_update_view(&mut self, _old_view: &CupertinoButton, new_view: &CupertinoButton) {
+        if !(new_view.on_pressed.is_some() && new_view.pressed_opacity.is_some()) {
+            self.core.held.set(false);
+            self.core.fades.set(false);
+            let retired = self.core.controller.borrow_mut().take();
+            drop(retired);
+        }
+    }
+
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         let vsync = VsyncScope::maybe_of(ctx);
         if let Some(controller) = self.core.controller.borrow_mut().as_mut()
@@ -644,7 +653,7 @@ impl ViewState<CupertinoButton> for CupertinoButtonState {
                 size_min_dimension(view.size_style),
             )
         });
-        let constraints = BoxConstraints::new(min_width, f64::MAX, min_height, f64::MAX);
+        let constraints = BoxConstraints::new(min_width, f64::INFINITY, min_height, f64::INFINITY);
 
         let padding = view
             .padding
@@ -657,26 +666,31 @@ impl ViewState<CupertinoButton> for CupertinoButtonState {
 
         let decorated = DecoratedBox::new(decoration).child(Padding::new(padding).child(content));
 
-        let opacity: std::rc::Rc<dyn Animation<f64>> = match self.core.current() {
-            Some(controller) => {
-                let pressed_opacity = view.pressed_opacity.unwrap_or(1.0);
-                let curved = std::rc::Rc::new(CurvedAnimation::new(
-                    Rc::new(controller) as std::rc::Rc<dyn Animation<f64>>,
-                    curves::DECELERATE,
-                ));
-                std::rc::Rc::new(
-                    Tween::new(1.0, pressed_opacity)
-                        .animate(curved as std::rc::Rc<dyn Animation<f64>>),
-                )
-            }
-            None => std::rc::Rc::new(flui_sdk::animation::ConstantAnimation::new(1.0)),
-        };
+        let can_fade = enabled && view.on_pressed.is_some() && view.pressed_opacity.is_some();
+        if !can_fade {
+            self.core.held.set(false);
+        }
+        let opacity: std::rc::Rc<dyn Animation<f64>> =
+            match can_fade.then(|| self.core.current()).flatten() {
+                Some(controller) => {
+                    let pressed_opacity = view.pressed_opacity.unwrap_or(1.0);
+                    let curved = std::rc::Rc::new(CurvedAnimation::new(
+                        Rc::new(controller) as std::rc::Rc<dyn Animation<f64>>,
+                        curves::DECELERATE,
+                    ));
+                    std::rc::Rc::new(
+                        Tween::new(1.0, pressed_opacity)
+                            .animate(curved as std::rc::Rc<dyn Animation<f64>>),
+                    )
+                }
+                None => std::rc::Rc::new(flui_sdk::animation::ConstantAnimation::new(1.0)),
+            };
 
         // The replaced handler is dropped after the slot's borrow ends: its
         // `Drop` is the author's.
         let replaced = self.core.on_pressed.replace(view.on_pressed.clone());
         drop(replaced);
-        self.core.fades.set(view.pressed_opacity.is_some());
+        self.core.fades.set(can_fade);
 
         // Flutter's `Semantics(button: true)`, `RawGestureDetector` and
         // `FocusableActionDetector` around the button are one interactive
@@ -736,5 +750,79 @@ impl ViewState<CupertinoButton> for CupertinoButtonState {
         // starts nothing.
         let controller = self.core.controller.borrow_mut().take();
         drop(controller);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_objects::{RenderAnimatedOpacity, RenderConstrainedBox};
+    use flui_protocol::wire::Role;
+    use flui_sdk::widgets::Text;
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
+    use std::time::Duration;
+
+    #[test]
+    fn unconstrained_layout_and_disabling_while_held_release_press_fade() {
+        // 1. Unconstrained parent must see `max_width == INFINITY` (`has_bounded_width() == false`),
+        //    not `f64::MAX`!
+        let mut unconstrained = Tester::mount_in(
+            Constrain::new(BoxConstraints::new(0.0, f64::INFINITY, 0.0, f64::INFINITY))
+                .child(CupertinoButton::filled(Text::new("Wide")).on_pressed(|_| {})),
+            TestWindow::new(WindowSpec::new(200, 100)),
+        );
+        let additional = unconstrained
+            .frame()
+            .read::<RenderConstrainedBox, _>(
+                &find::role(Role::Button),
+                RenderConstrainedBox::additional_constraints,
+            )
+            .expect("button constrained box");
+        assert!(
+            !additional.has_bounded_width() && !additional.has_bounded_height(),
+            "CupertinoButton ConstrainedBox must leave max_width/max_height unbounded (INFINITY), got {additional:?}"
+        );
+        unconstrained.finish();
+
+        // 2. Holding a button down and rebuilding it disabled must release the held press fade!
+        let mut t = Tester::mount_in(
+            CupertinoButton::filled(Text::new("Pay")).on_pressed(|_| {}),
+            TestWindow::new(WindowSpec::new(120, 60)),
+        );
+        let finger = HeldPointer::touch();
+        let center = t.rect(&find::role(Role::Button)).center();
+        finger.press(&mut t, center);
+        t.pump_for(Duration::from_millis(200));
+        let pressed_alpha = t
+            .frame()
+            .read::<RenderAnimatedOpacity, _>(
+                &find::role(Role::Button),
+                RenderAnimatedOpacity::opacity,
+            )
+            .expect("button fade");
+        assert!(
+            pressed_alpha < 0.9,
+            "press fade must reduce opacity while held"
+        );
+
+        // Disable while still held, lift finger, then re-enable: because `did_update_view` cleared
+        // `held` and retired the pressed `DrivenController`, re-enabling starts at full opacity `1.0`
+        // instead of resuming the stale pressed controller at `0.4`!
+        t.replace_root(CupertinoButton::filled(Text::new("Pay")));
+        finger.release(&mut t);
+        t.replace_root(CupertinoButton::filled(Text::new("Pay")).on_pressed(|_| {}));
+        let reenabled_alpha = t
+            .frame()
+            .read::<RenderAnimatedOpacity, _>(
+                &find::role(Role::Button),
+                RenderAnimatedOpacity::opacity,
+            )
+            .expect("button fade");
+        assert!(
+            (reenabled_alpha - 1.0).abs() < 1e-6,
+            "re-enabling CupertinoButton after disabling while held must start at full opacity (1.0), got {reenabled_alpha}"
+        );
+        t.finish();
     }
 }
