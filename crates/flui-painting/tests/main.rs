@@ -620,6 +620,10 @@ fn recording_contract() {
                 recording::interning_shares_arc_for_identical_paints,
             ),
             (
+                "interning_many_paints_deduplicates_across_signed_zero_and_shaders",
+                recording::interning_many_paints_deduplicates_across_signed_zero_and_shaders,
+            ),
+            (
                 "a_taken_recording_shares_its_plain_paints_with_the_next",
                 recording::a_taken_recording_shares_its_plain_paints_with_the_next,
             ),
