@@ -99,4 +99,3 @@ mod tests {
         assert_eq!(cursor.update(Point::new(125.0, 55.0), None), None);
     }
 }
-
