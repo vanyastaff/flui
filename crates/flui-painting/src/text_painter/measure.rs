@@ -81,7 +81,7 @@ impl TextPainter {
         self.layout_cache = LayoutSlot::Current(TextLayoutCache {
             fonts,
             sizing,
-            answers: resolved.answers,
+            answers: super::sizing::leased(resolved.answers),
             min_width,
             max_width,
             size: metrics.size,
@@ -436,7 +436,7 @@ pub(super) struct ResolvedText {
     pub(super) spans: AuthoredSpans,
     pub(super) default_style: Option<TextStyle>,
     pub(super) font_size: f32,
-    pub(super) answers: Vec<super::TextResolvedSize>,
+    pub(super) answers: super::sizing::ResolvedSizes,
 }
 
 pub(super) fn shaping_widths(

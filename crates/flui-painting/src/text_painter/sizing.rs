@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::{TextSize, TextSizeRequest};
 use lru::LruCache;
+use smallvec::SmallVec;
 
 /// Identity of the retained answer store for one native sizing capture.
 /// Cloning this identity grants no admission authority.
@@ -224,6 +225,20 @@ impl TextResolvedSize {
             answer_lease: None,
         }
     }
+}
+
+/// The sizes one measurement resolves, one for each request in order; a
+/// paragraph's default style and up to three spans sit inline.
+pub(super) type ResolvedSizes = SmallVec<[TextResolvedSize; 4]>;
+
+/// The sizes of `resolved` that retain an exact answer, the only ones a
+/// committed layout keeps; a fixed or linear layout keeps none and asks the
+/// heap for nothing.
+pub(super) fn leased(resolved: ResolvedSizes) -> Box<[TextResolvedSize]> {
+    resolved
+        .into_iter()
+        .filter(|size| size.answer_lease.is_some())
+        .collect()
 }
 
 /// Conflicting answers cannot describe the same retained native capture.
@@ -522,7 +537,7 @@ impl TextSizing {
     pub(super) fn resolve_requests(
         &self,
         requests: &[TextSizeRequest],
-    ) -> Result<Vec<TextResolvedSize>, TextMeasurementError> {
+    ) -> Result<ResolvedSizes, TextMeasurementError> {
         match &self.0 {
             Policy::Fixed => Ok(requests
                 .iter()
@@ -551,7 +566,7 @@ impl TextSizing {
                     .map(|attempt| (attempt.pins(source), attempt));
                 let (resolved, retained, missing) = {
                     let state = store.state.borrow();
-                    let mut resolved = Vec::with_capacity(requests.len());
+                    let mut resolved = ResolvedSizes::with_capacity(requests.len());
                     let mut retained = Vec::new();
                     let mut missing = Vec::new();
                     let mut missing_keys = HashSet::new();
