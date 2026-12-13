@@ -13,9 +13,12 @@ use std::{fmt, rc::Rc};
 use flui_platform::capability::{
     Capability, Completion, CompletionSource, ProviderContext, Resolver,
 };
-use flui_platform::{ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing};
+use flui_platform::{
+    ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardRead,
+    ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing, transfer::data::TransferPayload,
+};
 
-use super::shared_read::SharedRead;
+use super::shared_read::{SharedKeyedRead, SharedRead};
 
 /// The clipboard capability: `ctx.capability::<ClipboardCapability>()` hands
 /// out a [`ClipboardHandle`].
@@ -43,6 +46,44 @@ pub trait ClipboardBackend: 'static {
     /// when the host could not read it. The handle asks one read at a time
     /// and shares its answer with every reader that asked meanwhile.
     fn read_text(&self, answer: Resolver<ClipboardRead>);
+
+    /// Read the first format in `ask` that the clipboard holds, enforcing
+    /// `ask.limits()` before copying (ADR-0312 §7).
+    ///
+    /// Default body answers [`ClipboardFormat::Text`] from
+    /// [`read_text`](Self::read_text) and `Ok(None)` for every other format so
+    /// plain-text backends keep compiling.
+    fn read(
+        &self,
+        ask: ClipboardAsk,
+        answer: Resolver<ClipboardPayloadRead>,
+        completions: &CompletionSource,
+    ) {
+        if !ask.formats().contains(&ClipboardFormat::Text) {
+            let _ = answer.resolve(Ok(None));
+            return;
+        }
+        let limits = ask.limits();
+        let (text_done, text_answer) = completions.pending::<ClipboardRead>();
+        let mut answer = Some(answer);
+        text_done.on_complete(move |outcome| {
+            let Some(answer) = answer.take() else {
+                return;
+            };
+            if let Ok(read) = outcome {
+                let mapped = match read {
+                    Ok(Some(text)) => match limits.enforce(text.len() as u64) {
+                        Ok(()) => Ok(Some(TransferPayload::Text(text.to_string()))),
+                        Err(_) => Err(ClipboardError::TooLarge),
+                    },
+                    Ok(None) => Ok(None),
+                    Err(err) => Err(err),
+                };
+                let _ = answer.resolve(mapped);
+            }
+        });
+        self.read_text(text_answer);
+    }
 
     /// Replace the clipboard's text with `write`'s, kept out of the
     /// clipboard's history and cloud sync when it is
@@ -102,7 +143,8 @@ impl ClipboardHandle {
     /// undo when a write fails (a copy) may drop it; one that does (a cut,
     /// which deletes what it wrote) waits for it.
     pub fn write(&self, write: ClipboardWrite) -> Completion<ClipboardWritten> {
-        self.reads.0.changed();
+        self.reads.text.changed();
+        self.reads.rich.changed();
         let (completion, answer) = self.completions.pending();
         // The backend may be an application's. A panic in it is not
         // contained here: it unwinds through `write` to the caller, and the
@@ -143,8 +185,19 @@ impl ClipboardHandle {
     /// answers, never inside this call.
     pub fn read_text(&self) -> Completion<ClipboardRead> {
         self.reads
-            .0
+            .text
             .read(&self.completions, |answer| self.backend.read_text(answer))
+    }
+
+    /// Read the first format in `ask` that the clipboard holds, enforcing
+    /// `ask.limits()` before copying (ADR-0312 §7).
+    ///
+    /// Reads asked with the exact same `ask` (formats and limits) while one is
+    /// in flight share a single host read; a write ends sharing.
+    pub fn read(&self, ask: ClipboardAsk) -> Completion<ClipboardPayloadRead> {
+        self.reads.rich.read(ask, &self.completions, |ask, answer| {
+            self.backend.read(ask, answer, &self.completions);
+        })
     }
 }
 
@@ -154,7 +207,10 @@ impl fmt::Debug for ClipboardHandle {
     }
 }
 
-/// The slot of the clipboard reads in flight a UI runtime keeps
-/// (ADR-0152 §5).
+/// The slots of clipboard reads in flight a UI runtime keeps
+/// (ADR-0152 §5, ADR-0312 §7).
 #[derive(Default)]
-struct ClipboardReads(SharedRead);
+struct ClipboardReads {
+    text: SharedRead,
+    rich: SharedKeyedRead<ClipboardAsk, ClipboardPayloadRead>,
+}

@@ -55,8 +55,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flui_platform::{
-    ClipboardEntryId, ClipboardError, ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment,
-    ExpiryClearing, capability::Resolver,
+    ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
+    ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
+    capability::Resolver,
+    transfer::data::{TransferLimits, TransferPayload},
 };
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -90,18 +92,149 @@ const MAX_WRITERS: usize = 4;
 
 /// The selection's bytes through `reader`, at most [`MAX_TEXT`], a failure
 /// told as the clipboard tells it.
-fn read_selection(reader: OwnedFd) -> Result<Vec<u8>, ClipboardError> {
-    pipe::read(reader, Instant::now() + TRANSFER_TIMEOUT, MAX_TEXT).map_err(|error| match error {
+/// Additional non-text MIME representations carried by a Wayland clipboard write.
+type ExtraPayloads = Arc<[(String, Arc<[u8]>)]>;
+
+fn extra_from_payloads(payloads: Vec<TransferPayload>) -> ExtraPayloads {
+    let mut out: Vec<(String, Arc<[u8]>)> = Vec::with_capacity(payloads.len());
+    for payload in payloads {
+        let (mime, bytes) = match payload {
+            TransferPayload::Text(_) => continue,
+            TransferPayload::Html(html) => {
+                ("text/html".to_owned(), Arc::<[u8]>::from(html.into_bytes()))
+            }
+            TransferPayload::Custom { mime, bytes } => (mime.as_str().to_owned(), bytes),
+        };
+        if let Some((_, existing)) = out.iter_mut().find(|(m, _)| *m == mime) {
+            *existing = bytes;
+        } else {
+            out.push((mime, bytes));
+        }
+    }
+    Arc::from(out)
+}
+
+fn read_selection_capped(reader: OwnedFd, limit: usize) -> Result<Vec<u8>, ClipboardError> {
+    pipe::read(reader, Instant::now() + TRANSFER_TIMEOUT, limit).map_err(|error| match error {
         PipeError::Timeout => {
             tracing::debug!("a clipboard read timed out");
             ClipboardError::Timeout
         }
         PipeError::TooLarge { .. } => {
-            tracing::warn!("a clipboard read past {MAX_TEXT} bytes was dropped");
+            tracing::warn!(limit, "a clipboard read past its byte limit was dropped");
             ClipboardError::TooLarge
         }
         PipeError::Failed => ClipboardError::Unavailable,
     })
+}
+
+fn read_selection(reader: OwnedFd) -> Result<Vec<u8>, ClipboardError> {
+    read_selection_capped(reader, MAX_TEXT)
+}
+
+/// Match the first requested format in `ask` against the MIME types offered by
+/// a Wayland data offer.
+fn match_ask_offered(
+    ask: &ClipboardAsk,
+    offer: &OfferTold,
+) -> Option<(ClipboardFormat, Option<TextForm>, String)> {
+    let offered = offer.types();
+    for fmt in ask.formats() {
+        match fmt {
+            ClipboardFormat::Text => {
+                if let Some((form, mime)) = preferred(offer) {
+                    return Some((ClipboardFormat::Text, Some(form), mime));
+                }
+            }
+            ClipboardFormat::Html => {
+                if let Some(mime) = offered.iter().find(|m| m.eq_ignore_ascii_case("text/html")) {
+                    return Some((ClipboardFormat::Html, None, mime.clone()));
+                }
+            }
+            ClipboardFormat::Media(want) => {
+                if let Some(mime) = offered
+                    .iter()
+                    .find(|m| m.eq_ignore_ascii_case(want.as_str()))
+                {
+                    return Some((ClipboardFormat::Media(want.clone()), None, mime.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Answer a rich read from FLUI's own Wayland clipboard selection.
+fn read_owned_payload(
+    text: &Arc<str>,
+    extra: &ExtraPayloads,
+    ask: &ClipboardAsk,
+) -> ClipboardPayloadRead {
+    for fmt in ask.formats() {
+        match fmt {
+            ClipboardFormat::Text => {
+                crate::host::admit_payload_bytes(text.len() as u64, ask.limits())?;
+                return Ok(Some(TransferPayload::Text(text.to_string())));
+            }
+            ClipboardFormat::Html => {
+                if let Some((_, bytes)) = extra.iter().find(|(m, _)| m == "text/html") {
+                    crate::host::admit_payload_bytes(bytes.len() as u64, ask.limits())?;
+                    let html = std::str::from_utf8(bytes)
+                        .map_err(|_| ClipboardError::Malformed)?
+                        .to_owned();
+                    return Ok(Some(TransferPayload::Html(html)));
+                }
+            }
+            ClipboardFormat::Media(want) => {
+                if let Some((_, bytes)) = extra
+                    .iter()
+                    .find(|(m, _)| m.eq_ignore_ascii_case(want.as_str()))
+                {
+                    crate::host::admit_payload_bytes(bytes.len() as u64, ask.limits())?;
+                    return Ok(Some(TransferPayload::Custom {
+                        mime: want.clone(),
+                        bytes: Arc::clone(bytes),
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Read a Wayland offer pipe up to `limits.max_bytes` and decode into a
+/// [`TransferPayload`].
+fn read_wayland_payload_pipe(
+    reader: OwnedFd,
+    fmt: ClipboardFormat,
+    form: Option<TextForm>,
+    limits: TransferLimits,
+) -> ClipboardPayloadRead {
+    let cap = usize::try_from(limits.max_bytes).unwrap_or(usize::MAX);
+    let bytes = read_selection_capped(reader, cap)?;
+    match fmt {
+        ClipboardFormat::Text => {
+            let text = match form {
+                Some(form) => form
+                    .answer(bytes)?
+                    .map_or_else(String::new, |s| s.to_string()),
+                None => String::from_utf8(bytes).map_err(|_| ClipboardError::Malformed)?,
+            };
+            crate::host::admit_payload_bytes(text.len() as u64, limits)?;
+            Ok(Some(TransferPayload::Text(text)))
+        }
+        ClipboardFormat::Html => {
+            let html = String::from_utf8(bytes).map_err(|_| ClipboardError::Malformed)?;
+            Ok(Some(TransferPayload::Html(html)))
+        }
+        ClipboardFormat::Media(mime) => Ok(Some(TransferPayload::Custom {
+            mime,
+            bytes: Arc::from(bytes),
+        })),
+        _ => Ok(None),
+    }
 }
 
 /// The seats' clipboard: the loop's clipboard hook. See the module docs.
@@ -190,6 +323,7 @@ impl SeatClipboard {
     fn place(
         &self,
         text: &Arc<str>,
+        extra: &ExtraPayloads,
         concealed: bool,
         entry: Option<ClipboardEntryId>,
         input: &SeatInput,
@@ -198,13 +332,16 @@ impl SeatClipboard {
         for mime in offered(concealed) {
             source.offer(mime.to_owned());
         }
+        for (mime, _) in extra.iter() {
+            source.offer(mime.clone());
+        }
         if self
             .devices
             .set_selection(&input.seat, &source, input.serial)
         {
             Some(HeldSource {
                 source,
-                content: SourceContent::new(Arc::clone(text), concealed, entry),
+                content: SourceContent::new(Arc::clone(text), Arc::clone(extra), concealed, entry),
             })
         } else {
             source.destroy();
@@ -213,11 +350,12 @@ impl SeatClipboard {
     }
 }
 
-/// One of the application's selections: its text, and the source the
-/// compositor asks for it through, with the serial it was set under; `None`
-/// while it is kept in this process alone, under no seat.
+/// One of the application's selections: its text, any extra MIME payloads, and
+/// the source the compositor asks for it through, with the serial it was set
+/// under; `None` while it is kept in this process alone, under no seat.
 struct Owned {
     text: Arc<str>,
+    extra: ExtraPayloads,
     /// The entry the write `text` came from makes, when it expires: what a
     /// conditional clear names (ADR-0363).
     entry: Option<ClipboardEntryId>,
@@ -264,9 +402,10 @@ impl Owned {
     }
 
     /// Text kept in this process alone, under no seat.
-    fn kept(text: Arc<str>, entry: Option<ClipboardEntryId>) -> Self {
+    fn kept(text: Arc<str>, extra: ExtraPayloads, entry: Option<ClipboardEntryId>) -> Self {
         Self {
             text,
+            extra,
             entry,
             source: None,
             serial: None,
@@ -277,12 +416,14 @@ impl Owned {
     /// Text set as a seat's selection through `source` under `serial`.
     fn seated(
         text: Arc<str>,
+        extra: ExtraPayloads,
         entry: Option<ClipboardEntryId>,
         source: HeldSource,
         serial: u32,
     ) -> Self {
         Self {
             text,
+            extra,
             entry,
             source: Some(source),
             serial: Some(serial),
@@ -290,16 +431,24 @@ impl Owned {
         }
     }
 
-    /// Answer with `text` from now on, through every source this selection
-    /// holds that can carry it: a concealed write never goes out through a
-    /// source that does not offer the hint.
-    fn replace(&mut self, text: Arc<str>, concealed: bool, entry: Option<ClipboardEntryId>) {
+    /// Answer with `text` and `extra` from now on, through every source this
+    /// selection holds that can carry it: a concealed write never goes out
+    /// through a source that does not offer the hint.
+    fn replace(
+        &mut self,
+        text: Arc<str>,
+        extra: ExtraPayloads,
+        concealed: bool,
+        entry: Option<ClipboardEntryId>,
+    ) {
         for held in self.source.iter_mut().chain(&mut self.superseded) {
             if held.content.carries(concealed) {
-                held.content.replace(Arc::clone(&text), concealed, entry);
+                held.content
+                    .replace(Arc::clone(&text), Arc::clone(&extra), concealed, entry);
             }
         }
         self.text = text;
+        self.extra = extra;
         self.entry = entry;
     }
 
@@ -464,6 +613,70 @@ impl NativeClipboard for SeatClipboard {
         }
     }
 
+    fn read(&self, ask: ClipboardAsk, answer: Resolver<ClipboardPayloadRead>) {
+        enum RichRead {
+            Now(ClipboardPayloadRead),
+            Owned(Arc<str>, ExtraPayloads),
+            Offer(WlDataOffer, ClipboardFormat, Option<TextForm>, String),
+        }
+        let last_seat = self.last_input.latest().map(|input| input.seat);
+        let selection = self.devices.selection(last_seat.as_ref());
+        let read = {
+            let state = self.shared.state.borrow();
+            if state.released {
+                RichRead::Now(Err(ClipboardError::Gone))
+            } else {
+                let seat = selection.as_ref().map(|selection| &selection.seat);
+                if let Some(owned) = state.owned.read(seat) {
+                    RichRead::Owned(Arc::clone(&owned.text), Arc::clone(&owned.extra))
+                } else {
+                    selection
+                        .as_ref()
+                        .and_then(|selection| selection.offer.as_ref())
+                        .and_then(|offer| {
+                            let (fmt, form, mime) = self
+                                .devices
+                                .told(offer, |offered| match_ask_offered(&ask, offered))??;
+                            Some(RichRead::Offer(offer.clone(), fmt, form, mime))
+                        })
+                        .unwrap_or(RichRead::Now(Ok(None)))
+                }
+            }
+        };
+        match read {
+            RichRead::Now(outcome) => {
+                let _ = answer.resolve(outcome);
+            }
+            RichRead::Owned(text, extra) => {
+                let _ = answer.resolve(read_owned_payload(&text, &extra, &ask));
+            }
+            RichRead::Offer(offer, fmt, form, mime) => {
+                use std::os::fd::AsFd as _;
+                let (reader, writer) =
+                    match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
+                        Ok(ends) => ends,
+                        Err(error) => {
+                            let _ = answer.resolve(Err(ClipboardError::Unavailable));
+                            tracing::warn!(%error, "no pipe for a rich clipboard read");
+                            return;
+                        }
+                    };
+                offer.receive(mime, writer.as_fd());
+                drop(writer);
+                let limits = ask.limits();
+                let spawned = std::thread::Builder::new()
+                    .name("flui-wayland-rich-clip".to_owned())
+                    .spawn(move || {
+                        let outcome = read_wayland_payload_pipe(reader, fmt, form, limits);
+                        let _ = answer.resolve(outcome);
+                    });
+                if let Err(error) = spawned {
+                    tracing::warn!(%error, "no thread for a rich clipboard read");
+                }
+            }
+        }
+    }
+
     /// A concealed write is offered with KDE's password-manager hint, which
     /// only a clipboard manager that reads it honours.
     fn concealment(&self) -> Concealment {
@@ -525,7 +738,9 @@ impl NativeClipboard for SeatClipboard {
     fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {
         let concealed = write.is_concealed();
         let entry = write.entry();
-        let text: Arc<str> = write.into_text().into();
+        let (raw_text, extra_payloads) = write.into_parts();
+        let text: Arc<str> = raw_text.into();
+        let extra = extra_from_payloads(extra_payloads);
         let last = self.last_input.latest_in_focus();
         let (previous, written): (Vec<Owned>, Result<(), ClipboardError>) = {
             let mut state = self.shared.state.borrow_mut();
@@ -535,7 +750,7 @@ impl NativeClipboard for SeatClipboard {
                 let owned = &mut state.owned;
                 let input = last.as_ref();
                 // The seat's selection set under this input's serial, which a
-                // write may change in place (see the module docs).
+                // write may change in place when offered MIME sets match.
                 let mut held = input.and_then(|input| {
                     owned
                         .get_mut(&input.seat)
@@ -546,12 +761,23 @@ impl NativeClipboard for SeatClipboard {
                         .as_ref()
                         .is_some_and(|source| source.content.offers_hint)
                 });
-                // The offered types change with concealment, and only a new
-                // source changes them.
+                let same_extra_mimes = held.as_ref().is_some_and(|held| {
+                    held.source
+                        .as_ref()
+                        .is_some_and(|source| source.content.same_extra_mimes(&extra))
+                });
+                // The offered types change with concealment or extra MIME set,
+                // and only a new source changes them.
+                let can_replace_in_place = held_hint == Some(concealed) && same_extra_mimes;
                 let fresh = input
-                    .filter(|_| held_hint != Some(concealed))
-                    .and_then(|input| self.place(&text, concealed, entry, input));
-                let effect = write_effect(input.is_some(), held_hint, concealed, fresh.is_some());
+                    .filter(|_| !can_replace_in_place)
+                    .and_then(|input| self.place(&text, &extra, concealed, entry, input));
+                let effect = write_effect(
+                    input.is_some(),
+                    if same_extra_mimes { held_hint } else { None },
+                    concealed,
+                    fresh.is_some(),
+                );
                 match (effect, fresh) {
                     // Nothing is kept: the window that holds the keyboard again
                     // has a serial.
@@ -559,7 +785,7 @@ impl NativeClipboard for SeatClipboard {
                     // No system clipboard on this seat: the text is kept for the
                     // application, never offered later.
                     (WriteEffect::KeepForApplication, _) => {
-                        let previous = owned.keep(Owned::kept(text, entry));
+                        let previous = owned.keep(Owned::kept(text, extra, entry));
                         (
                             previous.into_iter().collect::<Vec<Owned>>(),
                             Err(ClipboardError::ApplicationOnly),
@@ -567,7 +793,7 @@ impl NativeClipboard for SeatClipboard {
                     }
                     (WriteEffect::ReplaceInPlace, _) => {
                         if let Some(held) = held.as_mut() {
-                            held.replace(Arc::clone(&text), concealed, entry);
+                            held.replace(Arc::clone(&text), Arc::clone(&extra), concealed, entry);
                         }
                         (
                             owned.take_kept().into_iter().collect::<Vec<Owned>>(),
@@ -579,7 +805,7 @@ impl NativeClipboard for SeatClipboard {
                     // it offers no hint.
                     (WriteEffect::SetOver, Some(source)) => {
                         if let Some(held) = held.as_mut() {
-                            held.replace(Arc::clone(&text), concealed, entry);
+                            held.replace(Arc::clone(&text), Arc::clone(&extra), concealed, entry);
                             if let Some(current) = held.source.replace(source) {
                                 SelectionCheck::send(
                                     &current.source,
@@ -600,7 +826,7 @@ impl NativeClipboard for SeatClipboard {
                         let previous = owned
                             .set(
                                 input.seat.clone(),
-                                Owned::seated(text, entry, source, input.serial),
+                                Owned::seated(text, extra, entry, source, input.serial),
                             )
                             .collect::<Vec<Owned>>();
                         (previous, Ok(()))
@@ -725,6 +951,8 @@ struct SourceContent {
     /// The write it answers with now. A later write under the same serial
     /// replaces it (see [`SeatClipboard::write`](NativeClipboard::write)).
     text: Arc<str>,
+    /// Additional non-text MIME representations offered by this source.
+    extra: ExtraPayloads,
     /// Whether the write was concealed.
     concealed: bool,
     /// The entry the write makes, when it expires.
@@ -735,22 +963,44 @@ struct SourceContent {
 }
 
 impl SourceContent {
-    /// A source's content, answering with `text` and offering the hint when
-    /// the write is `concealed`.
-    fn new(text: Arc<str>, concealed: bool, entry: Option<ClipboardEntryId>) -> Self {
+    /// A source's content, answering with `text` and `extra`, offering the hint
+    /// when the write is `concealed`.
+    fn new(
+        text: Arc<str>,
+        extra: ExtraPayloads,
+        concealed: bool,
+        entry: Option<ClipboardEntryId>,
+    ) -> Self {
         Self {
             offers_hint: concealed,
             text,
+            extra,
             concealed,
             entry,
             encoded: Vec::new(),
         }
     }
 
-    /// Answer with `text` from now on, a write `concealed` or not, which
-    /// makes `entry` when it expires.
-    fn replace(&mut self, text: Arc<str>, concealed: bool, entry: Option<ClipboardEntryId>) {
+    fn same_extra_mimes(&self, other: &ExtraPayloads) -> bool {
+        self.extra.len() == other.len()
+            && self
+                .extra
+                .iter()
+                .zip(other.iter())
+                .all(|((a, _), (b, _))| a == b)
+    }
+
+    /// Answer with `text` and `extra` from now on, a write `concealed` or not,
+    /// which makes `entry` when it expires.
+    fn replace(
+        &mut self,
+        text: Arc<str>,
+        extra: ExtraPayloads,
+        concealed: bool,
+        entry: Option<ClipboardEntryId>,
+    ) {
         self.text = text;
+        self.extra = extra;
         self.concealed = concealed;
         self.entry = entry;
         self.encoded.clear();
@@ -763,13 +1013,16 @@ impl SourceContent {
         self.offers_hint || !concealed
     }
 
-    /// What a `send` of `mime` answers: the text in that form, the hint's
-    /// value while the write it answers with is concealed, or `None` for a
-    /// type not offered.
+    /// What a `send` of `mime` answers: the text in that form, any extra
+    /// payload offered under `mime`, the hint's value while the write it
+    /// answers with is concealed, or `None` for a type not offered.
     fn answer(&mut self, mime: &str) -> Option<Arc<[u8]>> {
         if mime == CONCEALED_HINT {
             return (self.offers_hint && self.concealed)
                 .then(|| Arc::<[u8]>::from(CONCEALED_HINT_VALUE));
+        }
+        if let Some((_, bytes)) = self.extra.iter().find(|(m, _)| m == mime) {
+            return Some(Arc::clone(bytes));
         }
         TextForm::named(mime).map(|form| self.bytes(form))
     }
@@ -1002,7 +1255,8 @@ mod tests {
         for concealed in [false, true] {
             let offers = offered(concealed).collect::<Vec<&str>>();
             assert_eq!(offers.contains(&CONCEALED_HINT), concealed, "{concealed}");
-            let mut data = SourceContent::new(Arc::<str>::from("hunter2"), concealed, None);
+            let mut data =
+                SourceContent::new(Arc::<str>::from("hunter2"), Arc::from([]), concealed, None);
             assert_eq!(
                 data.answer(CONCEALED_HINT).as_deref(),
                 concealed.then_some(CONCEALED_HINT_VALUE),
@@ -1023,9 +1277,10 @@ mod tests {
         for (offered_hint, concealed) in
             [(false, false), (false, true), (true, false), (true, true)]
         {
-            let mut data = SourceContent::new(Arc::<str>::from("first"), offered_hint, None);
+            let mut data =
+                SourceContent::new(Arc::<str>::from("first"), Arc::from([]), offered_hint, None);
             assert_eq!(data.answer("UTF8_STRING").as_deref(), Some(&b"first"[..]));
-            data.replace(Arc::<str>::from("second"), concealed, None);
+            data.replace(Arc::<str>::from("second"), Arc::from([]), concealed, None);
             let row = format!("offered {offered_hint}, concealed {concealed}");
             assert_eq!(
                 data.answer("UTF8_STRING").as_deref(),

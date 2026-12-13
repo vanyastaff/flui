@@ -15,8 +15,8 @@ use flui_interaction::text_input::{
 use flui_native::NativePrimarySelection;
 use flui_platform::executor::{ComputeJob, Executor, IoFuture, Lane, RoomFuture, SpawnError};
 use flui_platform::{
-    ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing, Storage,
-    Unsupported, UnsupportedReason,
+    ClipboardAsk, ClipboardPayloadRead, ClipboardRead, ClipboardWrite, ClipboardWritten,
+    Concealment, ExpiryClearing, Storage, Unsupported, UnsupportedReason,
     capability::{
         Capability, CapabilityProvider, CapabilityRegistrar, CompletionSource, Plugin,
         ProviderContext, Resolver,
@@ -166,6 +166,15 @@ struct NativeBackend {
 impl ClipboardBackend for NativeBackend {
     fn read_text(&self, answer: Resolver<ClipboardRead>) {
         self.expiries.native().read_text(answer);
+    }
+
+    fn read(
+        &self,
+        ask: ClipboardAsk,
+        answer: Resolver<ClipboardPayloadRead>,
+        _completions: &CompletionSource,
+    ) {
+        self.expiries.native().read(ask, answer);
     }
 
     fn write(&self, write: ClipboardWrite, answer: Resolver<ClipboardWritten>) {

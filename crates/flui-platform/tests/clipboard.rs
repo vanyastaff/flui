@@ -64,3 +64,41 @@ fn an_expiring_write_is_concealed_and_names_its_own_entry() {
     let shown = format!("{first:?}");
     assert!(!shown.contains("hunter2"), "{shown}");
 }
+
+/// Rich clipboard vocabulary (ADR-0312 §7): `ClipboardAsk` preserves format
+/// priority and byte limits, and `ClipboardWrite::with` attaches extra
+/// representations without leaking payload bytes through `Debug`.
+#[test]
+fn rich_clipboard_ask_and_write_carry_formats_and_limits() {
+    use std::sync::Arc;
+
+    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::{ClipboardAsk, ClipboardFormat};
+
+    let png = Mime::new("image/png");
+    let ask = ClipboardAsk::new(
+        vec![
+            ClipboardFormat::Html,
+            ClipboardFormat::Media(png.clone()),
+            ClipboardFormat::Text,
+        ],
+        TransferLimits::default().with_max_bytes(4096),
+    );
+    assert_eq!(ask.formats().len(), 3);
+    assert_eq!(ask.formats()[0], ClipboardFormat::Html);
+    assert_eq!(ask.limits().max_bytes, 4096);
+
+    let write = ClipboardWrite::text("plain")
+        .with(TransferPayload::Html("<b>secret-html</b>".into()))
+        .with(TransferPayload::Custom {
+            mime: png,
+            bytes: Arc::from([0x89_u8, 0x50, 0x4E, 0x47]),
+        })
+        .concealed();
+    assert_eq!(write.as_text(), "plain");
+    assert_eq!(write.payloads().len(), 2);
+    assert!(write.is_concealed());
+    let shown = format!("{write:?}");
+    assert!(!shown.contains("secret-html"), "{shown}");
+    assert!(shown.contains("extra_payloads: 2"), "{shown}");
+}
