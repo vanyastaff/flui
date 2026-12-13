@@ -136,6 +136,7 @@ impl<'o> FramePass<'o, PaintPhase> {
     /// [`RenderError::PaintBeforeLayout`](crate::error::RenderError::PaintBeforeLayout)
     /// when layout work is still queued, or the paint walk's first error.
     pub fn run_paint(&mut self, writer: &mut SceneWriter<'_>) -> RenderResult<()> {
+        self.owner.drain_pending_paint_marks();
         self.owner.flush_paint(writer)
     }
 
