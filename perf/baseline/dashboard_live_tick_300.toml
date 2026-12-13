@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_live_tick_300]
-allocated_bytes = 1092472
-allocations = 1470
+allocated_bytes = 1086943
+allocations = 1326
 builds_run = 150
 damage_full = 0
 damage_rects = 1

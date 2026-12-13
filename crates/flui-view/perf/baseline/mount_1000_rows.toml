@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [mount_1000_rows]
-allocated_bytes = 2281184
-allocations = 4156
+allocated_bytes = 1994952
+allocations = 4149
 builds_run = 2002
 damage_full = 0
 damage_rects = 0
@@ -21,7 +21,7 @@ layout_roots = 1002
 nodes_laid_out = 1002
 nodes_painted = 1004
 paragraphs_shaped = 0
-reallocations = 108
+reallocations = 107
 render_objects_created = 1001
 scene_depth_updates = 0
 scene_nodes_visited = 1
