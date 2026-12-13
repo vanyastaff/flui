@@ -621,7 +621,7 @@ pub(super) fn check_placement_against_rebuild(
     if identities.prepare(&regions, tree).is_err() {
         return std::mem::take(&mut regions.callbacks);
     }
-    identities.assign_text_runs(&mut plan, tree);
+    identities.assign_text_runs(&mut plan, tree, &arena);
     let SemanticsPlan::Rebuild(built) = plan else {
         unreachable!("BUG: the check plans a rebuild");
     };
