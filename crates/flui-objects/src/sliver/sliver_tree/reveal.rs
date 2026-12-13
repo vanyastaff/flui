@@ -148,17 +148,31 @@ impl RevealMap {
     /// without nesting in it is left out, and its rows are laid out as shown whole: blocks
     /// are the descendants of nodes, which nest or are apart.
     pub(super) fn new(reveals: &[(Range<usize>, f64)], virtualizer: &Virtualizer) -> Self {
+        if reveals.is_empty() {
+            return Self {
+                blocks: Vec::new(),
+                hidden_before: Vec::new(),
+            };
+        }
         let len = virtualizer.len();
-        let mut ordered: Vec<(Range<usize>, f64)> = reveals
+        let mut ordered: smallvec::SmallVec<[(Range<usize>, f64); 8]> = reveals
             .iter()
             .filter(|(rows, _)| rows.start < rows.end && rows.end <= len)
             .map(|(rows, shown)| (rows.clone(), shown.clamp(0.0, 1.0)))
             .collect();
+        if ordered.is_empty() {
+            return Self {
+                blocks: Vec::new(),
+                hidden_before: Vec::new(),
+            };
+        }
         ordered.sort_by(|(a, _), (b, _)| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
 
         // The enclosing block of each kept one, by its position among the kept.
-        let mut kept: Vec<(Range<usize>, f64, Option<usize>)> = Vec::with_capacity(ordered.len());
-        let mut open: Vec<usize> = Vec::new();
+        type KeptReveal = (Range<usize>, f64, Option<usize>);
+        let mut kept: smallvec::SmallVec<[KeptReveal; 8]> =
+            smallvec::SmallVec::with_capacity(ordered.len());
+        let mut open: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
         for (rows, shown) in ordered {
             while open
                 .last()
@@ -182,9 +196,10 @@ impl RevealMap {
         }
 
         // Inner blocks first: each adds what it hides in all to its enclosing block.
-        let mut nested_hidden = vec![0.0_f64; kept.len()];
-        let mut hidden = vec![0.0_f64; kept.len()];
-        let mut content = vec![0.0_f64; kept.len()];
+        let mut nested_hidden: smallvec::SmallVec<[f64; 8]> =
+            smallvec::smallvec![0.0_f64; kept.len()];
+        let mut hidden: smallvec::SmallVec<[f64; 8]> = smallvec::smallvec![0.0_f64; kept.len()];
+        let mut content: smallvec::SmallVec<[f64; 8]> = smallvec::smallvec![0.0_f64; kept.len()];
         for k in (0..kept.len()).rev() {
             let (rows, shown, enclosing) = &kept[k];
             let own = virtualizer.offset_of(rows.end) - virtualizer.offset_of(rows.start);
@@ -223,6 +238,9 @@ impl RevealMap {
 
     /// The sum of `h` over the blocks that start at or before `row`.
     fn shift(&self, row: usize) -> f64 {
+        if self.blocks.is_empty() {
+            return 0.0;
+        }
         let through = self.blocks.partition_point(|block| block.start <= row);
         self.hidden_before[through]
     }

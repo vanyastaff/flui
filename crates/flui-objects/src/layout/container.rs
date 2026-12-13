@@ -253,21 +253,28 @@ impl RenderContainer {
         if self.decoration == decoration {
             return RenderUpdateImpact::NONE;
         }
+        let border_changed = self.decoration.as_ref().and_then(|d| d.border)
+            != decoration.as_ref().and_then(|d| d.border);
         self.decoration = decoration;
-        RenderUpdateImpact::PAINT
+        if border_changed {
+            RenderUpdateImpact::LAYOUT
+        } else {
+            RenderUpdateImpact::PAINT
+        }
     }
 
     /// Sets the constraints imposed on the child in addition to the incoming
     /// ones.
     ///
-    /// Rounds through [`BoxConstraints::round_for_cache`] the same way
+    /// Normalizes via [`BoxConstraints::normalize`] and rounds through
+    /// [`BoxConstraints::round_for_cache`] the same way
     /// [`crate::RenderConstrainedBox`] does, so user-supplied `f64` width/
     /// height do not thrash the layout cache.
     pub fn set_additional_constraints(
         &mut self,
         constraints: Option<BoxConstraints>,
     ) -> RenderUpdateImpact {
-        let constraints = constraints.map(|c| c.round_for_cache());
+        let constraints = constraints.map(|c| c.normalize().round_for_cache());
         if self.additional_constraints == constraints {
             return RenderUpdateImpact::NONE;
         }
@@ -942,5 +949,57 @@ impl RenderContainer {
             _ => padded,
         };
         constrained + self.margin.vertical_total()
+    }
+}
+
+#[cfg(test)]
+mod border_and_constraints_tests {
+    use super::*;
+    use flui_painting::styling::{Border, BorderSide, BorderStyle};
+
+    #[test]
+    fn set_decoration_returns_layout_when_border_changes_and_paint_otherwise() {
+        let mut container = RenderContainer::new();
+        let bg_only = BoxDecoration::with_color(Color::RED);
+        assert_eq!(
+            container.set_decoration(Some(bg_only.clone())),
+            RenderUpdateImpact::PAINT
+        );
+
+        let with_border = bg_only.clone().set_border(Some(Border::all(BorderSide::new(
+            Color::BLACK,
+            2.0,
+            BorderStyle::Solid,
+        ))));
+        assert_eq!(
+            container.set_decoration(Some(with_border.clone())),
+            RenderUpdateImpact::LAYOUT
+        );
+
+        let color_change_only = with_border.set_color(Some(Color::BLUE));
+        assert_eq!(
+            container.set_decoration(Some(color_change_only)),
+            RenderUpdateImpact::PAINT
+        );
+
+        assert_eq!(
+            container.set_decoration(Some(bg_only)),
+            RenderUpdateImpact::LAYOUT
+        );
+    }
+
+    #[test]
+    fn set_additional_constraints_normalizes_inverted_and_nan_bounds() {
+        let mut container = RenderContainer::new();
+        let _ = container.set_additional_constraints(Some(BoxConstraints::new(
+            120.0,
+            40.0,
+            f64::NAN,
+            -5.0,
+        )));
+        let stored = container.additional_constraints().expect("stored");
+        assert!(stored.min_width <= stored.max_width);
+        assert!(stored.min_height <= stored.max_height);
+        assert_eq!(stored, BoxConstraints::new(120.0, 120.0, 0.0, 0.0));
     }
 }
