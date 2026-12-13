@@ -62,7 +62,7 @@ async fn web_wake_deadline_requests_a_frame_while_idle() {
     let frames_seen = Rc::new(Cell::new(0usize));
     let counted = Rc::clone(&frames_seen);
     let log_for_frame = Rc::clone(&running.log);
-    handler.react_to_frame(move |_| {
+    handler.react_to_frame_outcome(move |_| {
         let step = counted.get() + 1;
         counted.set(step);
         if step == 1 {
