@@ -87,6 +87,17 @@ fn a_ktx2_header_past_the_decoded_limit_is_refused_before_its_levels_are_read() 
             limit: MAX_DECODED_IMAGE_BYTES,
         })
     );
+    // 2^31 x 2^31 x 4 overflows u64; checked arithmetic must saturate to u64::MAX
+    // instead of panicking in debug or wrapping to 0 in release.
+    bytes[20..24].copy_from_slice(&0x8000_0000_u32.to_le_bytes());
+    bytes[24..28].copy_from_slice(&0x8000_0000_u32.to_le_bytes());
+    assert_eq!(
+        Image::decode(&bytes).err(),
+        Some(ImageDecodeError::TooLarge {
+            requested: u64::MAX,
+            limit: MAX_DECODED_IMAGE_BYTES,
+        })
+    );
     let truncated = &container(Ktx2Format::Bc7RgbaUnorm, bc7_red_block())[..22];
     assert!(matches!(
         Image::decode(truncated),

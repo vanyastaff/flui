@@ -973,3 +973,53 @@ fn shutting_down_refuses_a_long_queue_in_turn() {
         .join()
         .expect("the queue drains on a small stack");
 }
+
+#[test]
+fn refuse_lead_waker_panic_is_contained_without_aborting() {
+    struct PanickingWaker;
+    impl std::task::Wake for PanickingWaker {
+        fn wake(self: std::sync::Arc<Self>) {
+            panic!("lead waker panicked during refuse_lead");
+        }
+    }
+
+    let http = ScriptedHttp::new();
+    let busy = QueuedLanes::new();
+    let (registry, mut loads) = held_loads(&http, &busy, LOAD_SLOTS);
+    let retiring = QueuedLanes::new();
+    let other = QueuedLanes::new();
+    http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
+
+    let mut lead = registry.load(
+        &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
+        &retiring.services(),
+    );
+    let mut joined = registry.load(
+        &ImageSource::network(URL, &http.handle()),
+        &ImageRequest::full(),
+        &other.services(),
+    );
+
+    let waker = std::task::Waker::from(std::sync::Arc::new(PanickingWaker));
+    let mut cx = std::task::Context::from_waker(&waker);
+    assert!(std::pin::Pin::new(&mut lead).poll(&mut cx).is_pending());
+    assert!(poll_once(&mut joined).is_pending());
+    retiring.shut_down();
+
+    http.release(&nth_url(0));
+    let release_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        busy.run_until_idle();
+    }));
+    // The panic from the lead's waker is contained and resumed cleanly
+    // without aborting or dropping the joined subscriber's takeover.
+    assert!(release_outcome.is_err());
+    assert!(poll_once(&mut loads[0]).is_ready());
+    // Polling `joined` observes the closed waiter and initiates the takeover.
+    assert!(poll_once(&mut joined).is_pending());
+    other.run_until_idle();
+    let std::task::Poll::Ready(image) = poll_once(&mut joined) else {
+        panic!("the joined subscriber must still take over after lead waker panic");
+    };
+    image.expect("takeover load decodes cleanly");
+}

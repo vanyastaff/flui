@@ -125,7 +125,9 @@ impl SharedPriority {
             counted: AtomicBool::new(visible),
             priority: Some(Arc::clone(&self.state)),
         });
-        state.votes.retain(|weak| weak.strong_count() > 0);
+        if state.votes.len() == state.votes.capacity() {
+            state.votes.retain(|weak| weak.strong_count() > 0);
+        }
         state.votes.push(Arc::downgrade(&vote));
         vote
     }

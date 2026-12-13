@@ -195,7 +195,7 @@ pub(super) struct TextLayoutCache {
     /// The span backgrounds and shadows `paint` records under the paragraph,
     /// for the current text: a paint-only `set_text` replaces them with the
     /// layout kept. `None` when the text paints neither.
-    pub(super) decor: Option<decor::SpanDecor>,
+    pub(super) decor: Option<Box<decor::SpanDecor>>,
 
     /// Precomputed min intrinsic width (narrowest unbreakable run).
     /// Computed once during `layout()` — O(1) access for intrinsics queries.

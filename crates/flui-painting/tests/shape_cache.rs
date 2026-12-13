@@ -613,3 +613,54 @@ pub(crate) fn a_kept_paragraph_under_another_root_colour_is_painted_apart() {
         "under another root the paragraph is painted apart"
     );
 }
+
+/// Paragraphs with identical text and size that differ in font weight or
+/// alignment must hash to distinct slots instead of evicting each other.
+pub(crate) fn same_text_with_distinct_styles_coexists_in_shape_cache() {
+    let mut context = TextContext::new(&fonts());
+    let normal = TextSpan::styled(
+        "Save",
+        TextStyle::default().with_font_weight(flui_painting::typography::FontWeight::NORMAL),
+    );
+    let bold = TextSpan::styled(
+        "Save",
+        TextStyle::default().with_font_weight(flui_painting::typography::FontWeight::BOLD),
+    );
+    for _ in 0..2 {
+        laid_out(&mut context, normal.clone());
+        laid_out(&mut context, bold.clone());
+    }
+    let before = text_context_shapings(&context);
+    laid_out(&mut context, normal);
+    laid_out(&mut context, bold);
+    assert_eq!(
+        text_context_shapings(&context) - before,
+        0,
+        "distinct font weights over the same text must both hit the shape cache"
+    );
+}
+
+/// An entry whose total byte size exceeds the cache byte budget must be
+/// rejected before evicting live entries already cached.
+pub(crate) fn oversized_offer_does_not_evict_live_entries() {
+    let mut context = TextContext::new(&fonts());
+    // Tight byte cap: fits a short word, rejects a long paragraph.
+    bound_shape_cache(&mut context, 8, 8192, 8);
+    let small = plain("Hi");
+    let small_spec = spec(&small);
+    keep(&mut context, &small_spec);
+
+    let (_, small_hit) = lay_out(&mut context, &small_spec);
+    assert_eq!(small_hit, 0, "short paragraph fits within the byte cap");
+
+    let large_text = "x".repeat(12_000);
+    let large = plain(&large_text);
+    let large_spec = spec(&large);
+    keep(&mut context, &large_spec);
+
+    let (_, still_cached) = lay_out(&mut context, &small_spec);
+    assert_eq!(
+        still_cached, 0,
+        "an entry larger than the byte budget must not evict live entries"
+    );
+}

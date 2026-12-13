@@ -1276,6 +1276,14 @@ fn shape_cache_contract() {
                 "a_kept_paragraph_under_another_root_colour_is_painted_apart",
                 sc::a_kept_paragraph_under_another_root_colour_is_painted_apart,
             ),
+            (
+                "same_text_with_distinct_styles_coexists_in_shape_cache",
+                sc::same_text_with_distinct_styles_coexists_in_shape_cache,
+            ),
+            (
+                "oversized_offer_does_not_evict_live_entries",
+                sc::oversized_offer_does_not_evict_live_entries,
+            ),
         ],
     );
 }
