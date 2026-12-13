@@ -347,8 +347,14 @@ impl BuildOwner {
         // in progress, which is what the field name promises.
         let mut first_pop = true;
         // One buffer of dependency records serves every element this drain
-        // builds: each build fills it, the drain below empties it.
-        let mut dependent_records: Vec<crate::context::DependentRecord> = Vec::new();
+        // builds: each build fills it, the drain below empties it. The owner
+        // keeps it between drains; a drain nested inside this one finds the
+        // field empty and starts its own.
+        let mut dependent_records = std::mem::take(&mut self.dependent_records);
+        debug_assert!(
+            dependent_records.is_empty(),
+            "every build's records were drained"
+        );
         // The providers a dependent read in its previous build, kept across
         // builds and inline for eight, so the drain copies them without
         // allocating.
@@ -784,6 +790,8 @@ impl BuildOwner {
                 raise(caught);
             }
         }
+
+        self.dependent_records = dependent_records;
 
         // `capped_leftover`'s `Drop` flushes whatever this drain capped back into the real
         // inbox here, on this normal-return path exactly like it would on an unwind through the
