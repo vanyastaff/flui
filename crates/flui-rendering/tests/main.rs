@@ -43,6 +43,8 @@ mod subscriber_panics;
 #[path = "text_contrast.rs"]
 mod text_contrast;
 
+#[path = "cell_update.rs"]
+mod cell_update;
 #[path = "frame_unwind.rs"]
 mod frame_unwind;
 
