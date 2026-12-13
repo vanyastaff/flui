@@ -149,6 +149,93 @@ impl<K> NodeArena<K> {
     }
 }
 
+/// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` staged in a page's
+/// CPU shadow buffer awaiting `queue.write_texture`.
+///
+/// Nearby glyphs on the same shelf coalesce into one rectangle when merging
+/// adds at most `MERGE_WASTE_TEXELS` of untouched texels; distant glyphs stay
+/// separate (up to `MAX_RECTS`) so two glyphs at opposite ends of a 4096x4096
+/// atlas do not force a full-page upload.
+#[derive(Default)]
+struct DirtyRects {
+    rects: smallvec::SmallVec<[[u32; 4]; Self::MAX_RECTS]>,
+}
+
+impl DirtyRects {
+    const MAX_RECTS: usize = 8;
+    const MERGE_WASTE_TEXELS: u64 = 4_096;
+
+    fn rect_area(r: [u32; 4]) -> u64 {
+        u64::from(r[2].saturating_sub(r[0])) * u64::from(r[3].saturating_sub(r[1]))
+    }
+
+    fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    }
+
+    fn merge_waste(a: [u32; 4], b: [u32; 4]) -> u64 {
+        let u = Self::union(a, b);
+        Self::rect_area(u).saturating_sub(Self::rect_area(a) + Self::rect_area(b))
+    }
+
+    fn insert(&mut self, rect: [u32; 4]) {
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return;
+        }
+        let mut best_idx = None;
+        let mut best_waste = Self::MERGE_WASTE_TEXELS;
+        for (idx, &existing) in self.rects.iter().enumerate() {
+            let waste = Self::merge_waste(existing, rect);
+            if waste <= best_waste {
+                best_waste = waste;
+                best_idx = Some(idx);
+            }
+        }
+        if let Some(idx) = best_idx {
+            self.rects[idx] = Self::union(self.rects[idx], rect);
+            return;
+        }
+        if self.rects.len() < Self::MAX_RECTS {
+            self.rects.push(rect);
+            return;
+        }
+        let mut min_waste = u64::MAX;
+        let mut merge_into_new = None;
+        for (idx, &existing) in self.rects.iter().enumerate() {
+            let waste = Self::merge_waste(existing, rect);
+            if waste < min_waste {
+                min_waste = waste;
+                merge_into_new = Some(idx);
+            }
+        }
+        let mut merge_pair = None;
+        for i in 0..self.rects.len() {
+            for j in (i + 1)..self.rects.len() {
+                let waste = Self::merge_waste(self.rects[i], self.rects[j]);
+                if waste < min_waste {
+                    min_waste = waste;
+                    merge_pair = Some((i, j));
+                }
+            }
+        }
+        if let Some((i, j)) = merge_pair {
+            self.rects[i] = Self::union(self.rects[i], self.rects[j]);
+            self.rects[j] = rect;
+        } else if let Some(idx) = merge_into_new {
+            self.rects[idx] = Self::union(self.rects[idx], rect);
+        }
+    }
+
+    fn drain(&mut self) -> smallvec::Drain<'_, [[u32; 4]; Self::MAX_RECTS]> {
+        self.rects.drain(..)
+    }
+}
+
 /// One texture page and its packer.
 struct Page {
     format: wgpu::TextureFormat,
@@ -166,11 +253,10 @@ struct Page {
     /// them; freed at the frame's end so no other glyph lands in a region a
     /// recorded draw samples.
     retired: Vec<AllocId>,
-    /// CPU shadow texels for batched dirty-rect uploads (collapses N per-glyph
-    /// `queue.write_texture` calls per frame into 1).
+    /// CPU shadow texels for batched dirty-rect uploads.
     shadow: Vec<u8>,
-    /// Bounding box `[min_x, min_y, max_x, max_y]` of staged texels awaiting upload.
-    dirty: Option<[u32; 4]>,
+    /// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` awaiting upload.
+    dirty: DirtyRects,
 }
 
 impl Page {
@@ -206,7 +292,7 @@ impl Page {
             lru_tail: None,
             retired: Vec::new(),
             shadow: vec![0u8; (size as usize) * (size as usize) * bpp],
-            dirty: None,
+            dirty: DirtyRects::default(),
         }
     }
 
@@ -252,7 +338,7 @@ impl Page {
     )]
     fn stage_into(
         shadow: &mut [u8],
-        dirty: &mut Option<[u32; 4]>,
+        dirty: &mut DirtyRects,
         page_size: u32,
         bpp: usize,
         texel: [u32; 2],
@@ -284,55 +370,46 @@ impl Page {
                 .copy_from_slice(&data[src_off..src_off + row_bytes]);
         }
         let rect = [outer_x0, outer_y0, outer_x1, outer_y1];
-        *dirty = Some(match *dirty {
-            Some(d) => [
-                d[0].min(rect[0]),
-                d[1].min(rect[1]),
-                d[2].max(rect[2]),
-                d[3].max(rect[3]),
-            ],
-            None => rect,
-        });
+        dirty.insert(rect);
     }
 
     fn flush(&mut self, queue: &wgpu::Queue) {
-        let Some([min_x, min_y, max_x, max_y]) = self.dirty.take() else {
-            return;
-        };
-        let width = max_x.saturating_sub(min_x);
-        let height = max_y.saturating_sub(min_y);
-        if width == 0 || height == 0 {
-            return;
-        }
         let bpp = self.bytes_per_texel() as usize;
         let page_stride = (self.size as usize) * bpp;
-        // Upload full-width horizontal band `[0..self.size, min_y..max_y]`
-        // directly from `self.shadow` with zero scratch copy!
-        let start = (min_y as usize) * page_stride;
-        let end = (max_y as usize) * page_stride;
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: min_y,
-                    z: 0,
+        for [min_x, min_y, max_x, max_y] in self.dirty.drain() {
+            let width = max_x.saturating_sub(min_x);
+            let height = max_y.saturating_sub(min_y);
+            if width == 0 || height == 0 {
+                continue;
+            }
+            // Upload exact sub-rectangle `[min_x..max_x, min_y..max_y]` directly
+            // from `self.shadow` using `page_stride` with zero scratch copy.
+            let start = (min_y as usize) * page_stride + (min_x as usize) * bpp;
+            let end = ((max_y as usize) - 1) * page_stride + (max_x as usize) * bpp;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: min_x,
+                        y: min_y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &self.shadow[start..end],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(page_stride as u32),
-                rows_per_image: None,
-            },
-            wgpu::Extent3d {
-                width: self.size,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+                &self.shadow[start..end],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(page_stride as u32),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
     }
 
     fn link_tail<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
@@ -443,7 +520,7 @@ impl Page {
         let new_size = (self.size * 2).min(max);
         let bpp = self.bytes_per_texel() as usize;
         let mut new_shadow = vec![0u8; (new_size as usize) * (new_size as usize) * bpp];
-        let mut new_dirty = None;
+        let mut new_dirty = DirtyRects::default();
 
         // Re-rasterize into `new_shadow` before mutating `self` or `arena` so an
         // unwind inside `R::rasterize` leaves the page, node arena, and bind
@@ -1638,5 +1715,42 @@ mod rasterizer_tests {
             atlas.rasterizer.calls[2], 2,
             "oldest untouched glyph 2 was evicted first"
         );
+    }
+
+    #[test]
+    fn dirty_rects_keep_distant_glyphs_separate_and_coalesce_neighbors() {
+        let mut dirty = super::DirtyRects::default();
+        dirty.insert([0, 0, 24, 24]);
+        dirty.insert([24, 0, 48, 24]);
+        assert_eq!(dirty.rects.as_slice(), &[[0, 0, 48, 24]]);
+
+        dirty.insert([4000, 4000, 4024, 4024]);
+        assert_eq!(dirty.rects.len(), 2);
+        let uploaded_texels: u64 = dirty
+            .rects
+            .iter()
+            .map(|&r| super::DirtyRects::rect_area(r))
+            .sum();
+        assert_eq!(uploaded_texels, 48 * 24 + 24 * 24);
+    }
+
+    #[test]
+    fn dirty_rects_stay_bounded_at_max_rects() {
+        let mut dirty = super::DirtyRects::default();
+        for i in 0..16u32 {
+            let o = i * 256;
+            dirty.insert([o, o, o + 16, o + 16]);
+        }
+        assert_eq!(dirty.rects.len(), super::DirtyRects::MAX_RECTS);
+        for i in 0..16u32 {
+            let o = i * 256;
+            assert!(
+                dirty
+                    .rects
+                    .iter()
+                    .any(|&r| r[0] <= o && r[1] <= o && r[2] >= o + 16 && r[3] >= o + 16),
+                "rect {i} must remain covered after bounded merge"
+            );
+        }
     }
 }

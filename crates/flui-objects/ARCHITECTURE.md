@@ -1218,9 +1218,9 @@ raised to the minimum. The child is laid out between the minimum and what the sc
 the maximum, and the obstruction is the minimum. Prototypes are laid out and have no part in
 the header's `SliverParts`, so they are not painted, hit or published. A size the walk
 substituted (`BoxChildSize::StandIn`), an intrinsic query after which the pass is degraded and
-a non-finite intrinsic measure nothing (ADR-0054). A poisoned child answers an intrinsic query
-without degrading the pass, so the child's answer counts only when its last layout under the
-header was measured in a pass that had not degraded ([gaps](../../docs/gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+a non-finite intrinsic measure nothing (ADR-0054). A poisoned node counts a degradation when
+answering an intrinsic query and ancestors do not cache degraded intrinsic answers, so the child's
+answer counts only when measured without degradation.
 Over a stand-in for a measure the header writes nothing, its `Layout` facts say
 `measured=false`, and it lays out with both extents of the last layout it wrote, or zero for
 each stand-in before it has one. The resizing header's own child is not one of its measures:
@@ -1275,8 +1275,8 @@ names all three, and the clip runs the shared row under a pinned header
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
 stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
 once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
-over the serving pass's constraints, so after a scroll the shape and the content the served child
-paints part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)).
+over the served child's constraints (`SliverLayoutContext::served_child_constraints`), so after a
+scroll the shape still matches where the served child paints.
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
 the record without a shape: the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
@@ -1299,8 +1299,9 @@ axis direction, not at the visible slice (flutter/flutter#107498), and a child t
 itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
 that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
 zero geometry in the pass that fails, which is not painted, and the geometry it last committed
-once poisoned, which the rectangle covers over the serving pass's constraints, so after a scroll
-the decoration and the content part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)). A rectangle
+once poisoned, which the rectangle covers over the served child's constraints
+(`SliverLayoutContext::served_child_constraints`), so after a scroll the decoration still covers
+where the served child paints. A rectangle
 that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
 painted without the decoration. The geometry is the child's, so a child that is not visible
 paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the

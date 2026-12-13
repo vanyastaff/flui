@@ -147,6 +147,9 @@ pub(crate) struct InboxState {
     /// The frame and the tick the slot drew its last moving track at rest at, not taken by the
     /// owner yet (ADR-0439 §6). A later one replaces it: the owner reads where the screen stands.
     pub(crate) track_settled: Option<TrackSettled>,
+    /// Number of queued `Lifecycle::Restore` messages not yet processed by the
+    /// executor for this slot.
+    pub(crate) pending_restores: u32,
 }
 
 /// A slot's inbox, shared by its owner and the executor.
@@ -184,6 +187,7 @@ impl SlotInbox {
                 failure: None,
                 panicked: false,
                 track_settled: None,
+                pending_restores: 0,
             }),
         }
     }

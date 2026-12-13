@@ -960,14 +960,13 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
         }
 
         // A child that last laid out at one scroll offset and is served at another keeps the
-        // content where that layout placed it, from -30, while the clip is built over the serving
-        // pass's constraints, from -120 to 80: a point 50 along is in both and hits the child, and
-        // one 90 along is content the clip cuts (`docs/gaps.md`, "A sliver clip or decoration
-        // over a served sliver child is placed by the serving pass").
+        // content where that layout placed it, from -30, and the clip is built over those served
+        // constraints too: both a point 50 along and one 90 along lie inside the served content
+        // and hit the child.
         for failure in [Failure::Unrecoverable, Failure::Panic] {
             let case = format!("{axis:?} {failure:?} served from another offset");
             let inside = at(axis, 50.0, CROSS / 2.0);
-            let cut = at(axis, SERVED_EXTENT - SERVED_AT + 10.0, CROSS / 2.0);
+            let past_serving_end = at(axis, SERVED_EXTENT - SERVED_AT + 10.0, CROSS / 2.0);
             let run = served_from_another_offset::<RenderSliverClipRect>(
                 axis,
                 |failing| sliver_node(RenderSliverClipRect::new()).child(failing),
@@ -976,8 +975,8 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
             );
             assert!(hits(&run, "failing", inside), "{case}: hit inside the clip");
             assert!(
-                !hits(&run, "failing", cut),
-                "{case}: the clip of the serving pass cuts the content past its end"
+                hits(&run, "failing", past_serving_end),
+                "{case}: the clip follows the served child's constraints and hits the child"
             );
         }
     }

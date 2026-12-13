@@ -204,6 +204,17 @@ where
         crate::protocol::ErasedBoxLayoutContext::device_pixel_ratio(&self.inner)
     }
 
+    /// Drops cached dry-layout and dry-baseline answers on this node and its
+    /// ancestors once this layout pass finishes.
+    ///
+    /// Call this when `perform_layout` writes state that `compute_dry_layout`
+    /// or `compute_dry_baseline` reads, so a dry query cached before this
+    /// layout is not served with the replaced state.
+    #[inline]
+    pub fn invalidate_dry_cache(&mut self) {
+        crate::protocol::ErasedBoxLayoutContext::invalidate_dry_cache(&mut self.inner);
+    }
+
     /// The text context to measure with: the UI runtime's, lent through the
     /// pipeline for as long as the returned [`TextContextMut`](crate::TextContextMut)
     /// lives.
@@ -583,6 +594,16 @@ where
     #[must_use]
     pub fn descendant_layout_degraded(&self) -> bool {
         crate::protocol::ErasedSliverLayoutContext::descendant_layout_degraded(&self.inner)
+    }
+
+    /// When the walk served sliver child `index`'s last committed geometry
+    /// instead of laying it out (because the child is layout-poisoned),
+    /// returns the constraints that served geometry was computed under;
+    /// returns `None` when the child laid out in this pass or never
+    /// committed a layout.
+    #[must_use]
+    pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
+        crate::protocol::ErasedSliverLayoutContext::served_child_constraints(&self.inner, index)
     }
 
     /// Emits the retained logical-index band `[first, last)` for this

@@ -387,6 +387,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// subtree, at any depth. A parent that must not act on a stand-in — a
     /// viewport about to publish scroll dimensions — asks before it commits.
     degradation_events: Cell<u64>,
+    /// Nodes whose `perform_layout` called `invalidate_dry_cache`, so the
+    /// owner drops cached dry queries on their ancestors once the walk ends.
+    dry_cache_invalidations: RefCell<Vec<flui_foundation::RenderId>>,
     _lifetime: PhantomData<&'tree mut ()>,
 }
 
@@ -416,6 +419,7 @@ impl<'tree> SubtreeArena<'tree> {
             layout_successes: RefCell::new(Vec::new()),
             baseline_reads: RefCell::new(Vec::new()),
             degradation_events: Cell::new(0),
+            dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
     }
@@ -447,6 +451,15 @@ impl<'tree> SubtreeArena<'tree> {
     /// [`LayoutBuffers::keep_laid_out`].
     pub(super) fn take_laid_out(&self) -> Vec<flui_foundation::RenderId> {
         std::mem::take(&mut *self.laid_out.borrow_mut())
+    }
+
+    /// Drains the ids whose `perform_layout` asked to drop cached dry queries.
+    pub(super) fn take_dry_cache_invalidations(&self) -> Vec<flui_foundation::RenderId> {
+        std::mem::take(&mut *self.dry_cache_invalidations.borrow_mut())
+    }
+
+    fn record_dry_cache_invalidation(&self, id: flui_foundation::RenderId) {
+        self.dry_cache_invalidations.borrow_mut().push(id);
     }
 
     /// Drains how many nodes this walk entered — see [`Self::acquired_count`].
@@ -1130,11 +1143,17 @@ fn layout_subtree_borrowed_impl(
         };
 
         if is_leaf {
-            return entry.layout_leaf_only(
+            let mut dry_invalidated = false;
+            let result = entry.layout_leaf_only_tracking(
                 constraints,
                 arena.text.source(id),
                 arena.lease.parent(id).is_some(),
+                &mut dry_invalidated,
             );
+            if dry_invalidated {
+                arena.record_dry_cache_invalidation(id);
+            }
+            return result;
         }
 
         // Set by the callbacks on any descendant failure; the commit below then leaves
@@ -1254,6 +1273,10 @@ fn layout_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(erased)
         }));
+        if ctx.dry_cache_invalidated() {
+            entry.state_mut().clear_dry_layout_cache();
+            arena.record_dry_cache_invalidation(id);
+        }
         let geometry = match unwind_result {
             Ok(inner) => inner?,
             Err(payload) => {
@@ -1351,6 +1374,9 @@ fn box_intrinsic_query_borrowed_impl(
     // computed answer; a miss falls back to 0.0, the same value the
     // error-swallow path used before the poison mechanism existed.
     if arena.layout_poison.is_poisoned(id) {
+        // Serving a stand-in intrinsic answer is a degradation: the caller acts
+        // on an extent this pass did not compute.
+        arena.note_degradation();
         let value = frame
             .node()
             .as_box()
@@ -1391,6 +1417,7 @@ fn box_intrinsic_query_borrowed_impl(
         .map(|opt| opt.as_deref())
         .collect();
 
+    let degradations_before = arena.degradation_count();
     let value = {
         let mut child_query = |index: usize, dim: crate::storage::IntrinsicDimension, ext: f64| {
             let Some(&child_id) = child_ids.get(index) else {
@@ -1423,10 +1450,15 @@ fn box_intrinsic_query_borrowed_impl(
             .intrinsic_raw(dimension, extent, &mut query)
     }?;
 
-    entry
-        .state_mut()
-        .layout_cache_mut()
-        .insert_intrinsic(dimension, extent, value);
+    // Only cache answers computed without a degraded descendant, so an extent
+    // built on a poisoned descendant's stand-in is never served as clean after
+    // that descendant recovers.
+    if arena.degradation_count() == degradations_before {
+        entry
+            .state_mut()
+            .layout_cache_mut()
+            .insert_intrinsic(dimension, extent, value);
+    }
     Ok(value)
 }
 
@@ -1474,10 +1506,16 @@ fn layout_sliver_subtree_borrowed_impl(
         {
             // Serving a stand-in is a degradation (see the box twin).
             arena.note_degradation();
-            return Ok(frame
+            let mut geometry = frame
                 .node()
                 .geometry_sliver()
-                .unwrap_or(SliverGeometry::ZERO));
+                .unwrap_or(SliverGeometry::ZERO);
+            // Never replay a scroll offset correction from a served stand-in:
+            // the viewport already applied it on the pass that committed it,
+            // and a wrapper sliver would otherwise forward it again on every
+            // subsequent frame.
+            geometry.scroll_offset_correction = None;
+            return Ok(geometry);
         }
         arena.poison_retries.borrow_mut().insert(id);
     }
@@ -1538,7 +1576,12 @@ fn layout_sliver_subtree_borrowed_impl(
             .iter()
             .map(|&cid| crate::protocol::ErasedSliverChildState::new(cid)),
     );
-    child_states.seed(|cs, child| cs.offset = child.offset());
+    child_states.seed(|cs, child| {
+        cs.offset = child.offset();
+        cs.last_constraints = child
+            .as_sliver()
+            .and_then(|sliver_entry| sliver_entry.state().constraints().copied());
+    });
 
     let geometry = {
         let Some(entry) = frame.node_mut().as_sliver_mut() else {
@@ -1557,19 +1600,25 @@ fn layout_sliver_subtree_borrowed_impl(
 
         let cb_owned = move |child_id: RenderId,
                              child_constraints: SliverConstraints|
-              -> crate::error::RenderResult<SliverGeometry> {
-            outcomes.settle(
-                child_id,
-                Some(child_constraints.into()),
-                layout_sliver_subtree_borrowed(arena, child_id, child_constraints),
-                SliverGeometry::ZERO,
-                "layout_dirty_root: sliver descendant layout failed; \
-                 returning SliverGeometry::ZERO to caller's perform_layout. \
-                 The failure is recorded against the child's retry \
-                 budget (layout poison).",
-            )
+              -> crate::error::RenderResult<(SliverGeometry, bool)> {
+            let served = arena
+                .layout_poison
+                .serves_stand_in(child_id, child_constraints.into());
+            match layout_sliver_subtree_borrowed(arena, child_id, child_constraints) {
+                Ok(geometry) if served => Ok((geometry, true)),
+                outcome => outcomes.settle(
+                    child_id,
+                    Some(child_constraints.into()),
+                    outcome.map(|geometry| (geometry, false)),
+                    (SliverGeometry::ZERO, false),
+                    "layout_dirty_root: sliver descendant layout failed; \
+                     returning SliverGeometry::ZERO to caller's perform_layout. \
+                     The failure is recorded against the child's retry \
+                     budget (layout poison).",
+                ),
+            }
         };
-        let cb_ref: SliverChildLayoutCallback<'_> = &cb_owned;
+        let cb_ref: crate::protocol::DriverSliverChildLayoutCallback<'_> = &cb_owned;
 
         let box_cb_owned =
             move |child_id: RenderId,

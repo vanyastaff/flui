@@ -2039,14 +2039,10 @@ group rows passed over the existing groups, so `sliver_main_axis_group.rs` and
 The child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge` is built with RC3,
 in its table (see RC3 below). The refusal of a child count states it only up to three (R7 asks
 for both numbers): `RenderError::ContractViolation` carries a static message, and an owned one is a
-change to `flui-rendering`. A defect found here that predates this task is in `docs/gaps.md`: a
-sliver under a pinned header in a main-axis group publishes the part the header covers
-([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)).
-A poisoned node answers an intrinsic query without degrading the pass, and only a change to
-`flui-rendering` can tell a parent so. The resizing header covers a poisoned child and a
-descendant that stays poisoned; a descendant of the child that recovers in the pass its poison
-answered is in `docs/gaps.md`
-([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+change to `flui-rendering`.
+A poisoned node now counts a degradation on intrinsic queries and ancestors skip caching degraded
+intrinsic results (`box_intrinsic_query_borrowed_impl`), so a descendant that recovers on resize
+does not leave a stale zero-based intrinsic answer cached.
 
 Tests. Harness (`crates/flui-objects/tests/harness/child_sized_header.rs`, the family
 `family_child_sized_header`): `harness_pinned_header_takes_its_extent_from_its_child` (four
@@ -2551,10 +2547,6 @@ No frozen crate changed. Recorded in `docs/gaps.md`: a `Wrap` with `max_runs` an
 stays stateless and never reads the split, so its hidden children stay in the focus order and
 their tickers run (a Tab reached a hidden button, which keeps the offset (0, 0) and sorts first)
 ([gaps](../../../gaps.md#a-wrap-that-stops-without-an-indicator-leaves-its-hidden-children-in-the-focus-order));
-a dry answer cached between a wrap's mark and its layout, or under an earlier layout's
-constraints, keeps the room it was computed from, since `flui-rendering` clears a node's layout
-cache only when the node is marked
-([gaps](../../../gaps.md#a-wraps-dry-query-answered-before-its-layout-keeps-the-room-that-layout-replaced));
 and a wrap commits what it shows from a pass whose child failed, which the hit and semantics
 walks reach before paint, and while a child its runs read stays poisoned what it shows follows
 each layout while the split, and the focus and ticker exclusion the widget builds from it, keep
@@ -3858,10 +3850,9 @@ Decisions the spec left open, taken here:
 - `covers_anchor` is computed: the child's rectangle overlaps the anchor's interior, a
   zero-size anchor (the menu's pointer) included. A child with room on no side that ends in the
   gap covers nothing and says so.
-- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `position_for_child` too,
-  which writes the memory; the delegate cannot tell it from a layout without a hook in the frozen
-  `flui-rendering`, so it is the `docs/gaps.md` entry "A dry baseline query of an anchored
-  placement writes the side it remembers".
+- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `dry_position_for_child`,
+  so `AnchoredLayout` and `WatchedLayout` compute the offset without writing `PlacementMemory`
+  or `ToolbarPlacementWatch`.
 - `NoFit::Shrink` is the default of `AnchoredPlacement::new`, so a caller asks for a covered
   anchor by name.
 - The tests are integration tests (`crates/flui-widgets/tests/anchored_placement.rs`), as the

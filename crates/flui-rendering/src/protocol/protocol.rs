@@ -252,6 +252,12 @@ pub trait Protocol: Debug + Clone + Copy + sealed::Sealed + 'static {
     ) -> R
     where
         Self: Sized;
+
+    /// Whether a layout pass run against `ctx` asked to drop cached dry
+    /// queries on this node and its ancestors.
+    fn layout_invalidated_dry_cache(_ctx: &Self::ErasedLayoutContext<'_>) -> bool {
+        false
+    }
 }
 
 // ============================================================================

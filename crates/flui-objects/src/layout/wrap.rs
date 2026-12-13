@@ -1216,7 +1216,7 @@ impl RenderWrap {
     /// stand-in.
     fn commit_pass(
         &mut self,
-        ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
         size: Size,
         overflows: bool,
         decided: Decided,
@@ -1235,8 +1235,9 @@ impl RenderWrap {
             .commit_shown(ctx, Ok((size, decided.measured.then_some(overflows))))?;
         if accepted {
             self.shown = decided.shown;
-            if decided.measured {
+            if decided.measured && self.reserve != decided.reserve {
                 self.reserve = decided.reserve;
+                ctx.invalidate_dry_cache();
             }
         }
         Ok(size)

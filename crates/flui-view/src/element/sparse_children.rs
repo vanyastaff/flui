@@ -223,16 +223,27 @@ impl SparseChildren {
         // `kept`: the reconcile updates residents, and a `did_update_view` may
         // take or release a hold that this eviction must see.
         let held = owner.keep_alive.held_children(tree);
-        let out_of_band: Vec<usize> = self
-            .by_logical_index
-            .iter()
-            .filter(|(logical_index, child)| {
-                (**logical_index < first || **logical_index >= last)
-                    && !held.contains(child)
-                    && !kept.asked(**logical_index, **child)
-            })
-            .map(|(logical_index, _)| *logical_index)
-            .collect();
+        let mut out_of_band: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
+        let should_evict = |logical_index: usize, child: ElementId| {
+            !held.contains(&child) && !kept.asked(logical_index, child)
+        };
+        if first >= last {
+            for (&logical_index, &child) in &self.by_logical_index {
+                if should_evict(logical_index, child) {
+                    out_of_band.push(logical_index);
+                }
+            }
+        } else {
+            for (&logical_index, &child) in self
+                .by_logical_index
+                .range(..first)
+                .chain(self.by_logical_index.range(last..))
+            {
+                if should_evict(logical_index, child) {
+                    out_of_band.push(logical_index);
+                }
+            }
+        }
         let any_evicted = !out_of_band.is_empty();
         for logical_index in out_of_band {
             self.evict(logical_index, tree, owner);

@@ -1065,19 +1065,11 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
     answer.set(Some(50.0));
     scroll_to(&mut run, 12.0);
     keeps_the_layout(&run, &record, measured, "the poisoned child's answer");
-    // An invalidated child answers and lays out healthy, but its answer is no
-    // measure until it has laid out in a pass that did not degrade; the next
-    // layout measures.
+    // An invalidated child is un-poisoned, so it answers and lays out healthy
+    // on the very next pass.
     answer.set(Some(60.0));
     run.owner_mut().mark_needs_layout(child);
     scroll_to(&mut run, 14.0);
-    keeps_the_layout(
-        &run,
-        &record,
-        measured,
-        "the invalidated child's first answer",
-    );
-    scroll_to(&mut run, 15.0);
     let remeasured = layout_of(&record);
     assert_eq!(
         (remeasured.max_extent(), remeasured.is_scrolled_under()),
@@ -2576,5 +2568,133 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         run.owner_mut().drain_pending_dirty(),
         0,
         "a removed header asks for no layout"
+    );
+}
+
+/// A resizing header without a maximum prototype whose child wraps a descendant
+/// that becomes layout-poisoned at one cross-axis extent and recovers when the
+/// viewport resizes to another must not cache the poisoned descendant's
+/// zero-based intrinsic answer as the header's maximum.
+#[test]
+fn harness_resizing_header_does_not_cache_poisoned_descendant_intrinsic_across_resize_recovery() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_foundation::Leaf;
+    use flui_foundation::geometry::EdgeInsets;
+    use flui_objects::RenderPadding;
+
+    /// A leaf with intrinsic height 90 that fails layout when `fail_narrow` is
+    /// set and `max_width <= CROSS`, and recovers when resized wider.
+    struct ResizeRecoveringLeaf {
+        fail_narrow: Rc<Cell<bool>>,
+    }
+
+    impl flui_foundation::inspect::Inspect for ResizeRecoveringLeaf {
+        fn kind(&self) -> &'static str {
+            "ResizeRecoveringLeaf"
+        }
+        fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    }
+
+    impl RenderBox for ResizeRecoveringLeaf {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> RenderResult<Size> {
+            let c = *ctx.constraints();
+            assert!(
+                !(self.fail_narrow.get() && c.max_width <= CROSS),
+                "simulated narrow layout failure"
+            );
+            Ok(c.constrain(Size::new(c.max_width, 90.0)))
+        }
+
+        fn compute_max_intrinsic_height(
+            &self,
+            _width: f64,
+            _ctx: &mut BoxIntrinsicsContext<'_>,
+        ) -> RenderResult<f64> {
+            Ok(90.0)
+        }
+    }
+
+    let axis = AxisDirection::TopToBottom;
+    let fail_narrow = Rc::new(Cell::new(false));
+    let record = HeaderFrameRecord::new();
+    let header = sliver_node(RenderSliverResizingHeader::new(
+        record.clone(),
+        HeaderPrototypes {
+            min_extent: true,
+            max_extent: false,
+        },
+    ))
+    .label("header")
+    .child(
+        box_node(RenderPadding::new(EdgeInsets::ZERO))
+            .label("wrapper")
+            .child(
+                box_node(ResizeRecoveringLeaf {
+                    fail_narrow: Rc::clone(&fail_narrow),
+                })
+                .label("leaf"),
+            ),
+    )
+    .child(leaf(axis, 20.0, "min"));
+
+    let mut run = frame(
+        axis,
+        viewport(axis, 0.0, [header, adapted(axis, 500.0, "after")]),
+    );
+    let initial = layout_of(&record);
+    assert_eq!(
+        (initial.min_extent(), initial.max_extent()),
+        (20.0, 90.0),
+        "premise: healthy layout measures 20..90"
+    );
+
+    // Poison the descendant at the narrow width (CROSS).
+    let leaf_id = run.id("leaf");
+    fail_narrow.set(true);
+    for _ in 0..8 {
+        run.owner_mut().mark_needs_layout(leaf_id);
+        run.pump();
+    }
+    assert!(
+        run.owner().is_layout_poisoned(leaf_id),
+        "premise: leaf is layout-poisoned before resize"
+    );
+
+    // Resize the viewport to a wider cross-axis extent (CROSS + 100.0) where
+    // `wrapper` has no cached intrinsic answer and `leaf` recovers under the
+    // new constraints during child layout.
+    let wider = Size::new(CROSS + 100.0, MAIN);
+    run.owner_mut()
+        .set_root_constraints(Some(BoxConstraints::tight(wider)));
+    run.pump();
+    assert!(
+        !run.owner().is_layout_poisoned(leaf_id),
+        "premise: leaf recovered under the wider constraints"
+    );
+    let after_resize = layout_of(&record);
+    assert_eq!(
+        after_resize.max_extent(),
+        90.0,
+        "header keeps its measured maximum instead of collapsing to minimum on the degraded resize pass"
+    );
+
+    // On the next layout at the wider width, `wrapper` must NOT have cached
+    // the poisoned 0.0 answer: it re-queries the recovered leaf and measures 90.
+    let header_id = run.id("header");
+    run.owner_mut().mark_needs_layout(header_id);
+    run.pump();
+    let recovered = layout_of(&record);
+    assert_eq!(
+        (recovered.min_extent(), recovered.max_extent()),
+        (20.0, 90.0),
+        "header measures the recovered 90.0 maximum, not a stale 0.0/20.0 cache"
     );
 }

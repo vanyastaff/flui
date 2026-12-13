@@ -16,7 +16,7 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 
 use flui_foundation::ListenerCallback;
-use flui_foundation::geometry::{Point, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Point, Size};
 use flui_foundation::{ChangeNotifier, Listenable, ListenerObserver};
 use flui_layer::{LayerLink, SceneVersion};
 use flui_scheduler::PostFrameHandle;
@@ -28,7 +28,7 @@ pub struct LeaderGeometry {
     /// The leader's laid-out size: the extent its followers' anchors align
     /// within.
     pub size: Size<f64>,
-    /// The leader's top-left corner in the coordinates of the scene's
+    /// The leader's top-left corner in logical pixels relative to the scene's
     /// root, which a scroll or a transform above the leader moves while its
     /// size stays; `None` when a transform on its chain is singular or not
     /// finite.
@@ -53,6 +53,10 @@ pub struct LeaderWatch(Rc<WatchEntry>);
 struct WatchEntry {
     link: LayerLink,
     geometry: Cell<Option<LeaderGeometry>>,
+    /// Incremented each time the leader leaves the painted scene (`Some` to
+    /// `None`), so listeners whose delivery was deferred past an offstage round
+    /// trip still observe that the leader left and returned.
+    absence_epoch: Cell<u64>,
     /// Whether a delivery waits in the post-frame lane. Cleared before the
     /// listeners run, so a change during them queues another delivery.
     queued: Cell<bool>,
@@ -72,6 +76,15 @@ impl LeaderWatch {
     #[must_use]
     pub fn geometry(&self) -> Option<LeaderGeometry> {
         self.0.geometry.get()
+    }
+
+    /// How many times the leader has left the painted scene since this watch
+    /// started. Listeners that deduplicate against their last report compare
+    /// this alongside [`Self::geometry`] so an offstage round trip spanned by a
+    /// deferred delivery is not coalesced away.
+    #[must_use]
+    pub fn absence_epoch(&self) -> u64 {
+        self.0.absence_epoch.get()
     }
 }
 
@@ -99,7 +112,7 @@ impl Listenable for LeaderWatch {
 #[derive(Default)]
 pub(crate) struct LeaderWatches {
     entries: RefCell<Vec<Weak<WatchEntry>>>,
-    committed: RefCell<Option<SceneVersion>>,
+    committed: RefCell<Option<(SceneVersion, DevicePixelRatio)>>,
 }
 
 impl LeaderWatches {
@@ -110,8 +123,9 @@ impl LeaderWatches {
                 self.committed
                     .borrow()
                     .as_ref()
-                    .and_then(|version| leader_geometry(version, link)),
+                    .and_then(|(version, dpr)| leader_geometry(version, link, *dpr)),
             ),
+            absence_epoch: Cell::new(0),
             queued: Cell::new(false),
             lane,
             notifier: ChangeNotifier::new(),
@@ -123,19 +137,30 @@ impl LeaderWatches {
     }
 
     /// Reads the leaders of `version`, the scene a frame's paint was just
-    /// applied as, and queues a delivery for each live watch whose geometry
-    /// changed. Runs no user code: listeners run in the post-frame lane.
+    /// applied as at `device_pixel_ratio`, and queues a delivery for each live
+    /// watch whose logical geometry changed. Runs no user code: listeners run
+    /// in the post-frame lane.
     #[must_use = "the replaced version drops its annotations, user code"]
-    pub(crate) fn check(&self, version: &SceneVersion) -> Option<SceneVersion> {
+    pub(crate) fn check(
+        &self,
+        version: &SceneVersion,
+        device_pixel_ratio: DevicePixelRatio,
+    ) -> Option<SceneVersion> {
         let live: Vec<Rc<WatchEntry>> = {
             let mut entries = self.entries.borrow_mut();
             entries.retain(|entry| entry.strong_count() > 0);
             entries.iter().filter_map(Weak::upgrade).collect()
         };
         for entry in live {
-            let geometry = leader_geometry(version, entry.link);
-            if entry.geometry.get() == geometry {
+            let geometry = leader_geometry(version, entry.link, device_pixel_ratio);
+            let previous = entry.geometry.get();
+            if previous == geometry {
                 continue;
+            }
+            if previous.is_some() && geometry.is_none() {
+                entry
+                    .absence_epoch
+                    .set(entry.absence_epoch.get().wrapping_add(1));
             }
             entry.geometry.set(geometry);
             if entry.queued.replace(true) {
@@ -159,15 +184,24 @@ impl LeaderWatches {
         }
         // The version replaced goes back to the caller, which drops it once
         // no pipeline borrow is held: an annotation's `Drop` is user code.
-        self.committed.replace(Some(version.clone()))
+        self.committed
+            .replace(Some((version.clone(), device_pixel_ratio)))
+            .map(|(previous, _)| previous)
     }
 }
 
-/// The geometry `version` gives the leader publishing `link`, `None` without
-/// an attached one.
-fn leader_geometry(version: &SceneVersion, link: LayerLink) -> Option<LeaderGeometry> {
+/// The logical geometry `version` gives the leader publishing `link` at
+/// `device_pixel_ratio`, `None` without an attached one.
+fn leader_geometry(
+    version: &SceneVersion,
+    link: LayerLink,
+    device_pixel_ratio: DevicePixelRatio,
+) -> Option<LeaderGeometry> {
+    let scale = device_pixel_ratio.get();
     version.leader_size(link).map(|size| LeaderGeometry {
         size,
-        origin: version.leader_origin(link),
+        origin: version
+            .leader_origin(link)
+            .map(|origin| Point::new(origin.x / scale, origin.y / scale)),
     })
 }

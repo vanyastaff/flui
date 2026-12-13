@@ -1007,13 +1007,12 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
     assert_eq!(Path::new(), Path::new().translate(Offset::new(3.0, 4.0)));
 }
 
-pub(crate) fn boolean_union_of_dense_comb_completes_within_subquadratic_budget() {
+pub(crate) fn boolean_union_of_dense_comb_keeps_its_crossings_and_gaps() {
     use flui_painting::paint::PathOp;
 
-    // Build two orthogonal multi-tooth comb polygons producing > 2,500 split vertices and > 5,000
-    // refined edges. Quadratic `O(V^2 + E^2)` vertex interning + T-junction + midpoint-clearance
-    // scans take seconds in unoptimized test builds; spatial-grid interning + x-interval pruning
-    // finishes in tens of milliseconds while preserving exact geometry.
+    // Two orthogonal multi-tooth comb polygons producing > 2,500 split vertices and > 5,000
+    // refined edges. How the union's work grows with the teeth is bounded beside the union, in
+    // `paint/path/ops.rs`, by a count of the candidates its scans visit.
     let build_horizontal_comb = |teeth: usize| -> Path {
         let mut pts = Vec::with_capacity(teeth * 4 + 2);
         pts.push(Point::new(0.0, 0.0));
@@ -1045,9 +1044,7 @@ pub(crate) fn boolean_union_of_dense_comb_completes_within_subquadratic_budget()
 
     let h = build_horizontal_comb(48);
     let v = build_vertical_comb(48);
-    let started = std::time::Instant::now();
     let united = Path::op(&h, &v, PathOp::Union).expect("boolean union succeeds");
-    let elapsed = started.elapsed();
     assert!(
         united.contains(Point::new(1.75, 1.75)),
         "tooth intersection lies inside union"
@@ -1055,9 +1052,5 @@ pub(crate) fn boolean_union_of_dense_comb_completes_within_subquadratic_budget()
     assert!(
         !united.contains(Point::new(3.25, 3.25)),
         "gap hole between teeth lies outside union"
-    );
-    assert!(
-        elapsed < std::time::Duration::from_millis(750),
-        "dense 48x48 comb boolean union must run in subquadratic time (< 750 ms), took {elapsed:?}"
     );
 }

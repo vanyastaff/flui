@@ -683,6 +683,7 @@ impl PipelineOwner {
         let layout_failures = arena.take_layout_failures();
         let layout_successes = arena.take_layout_successes();
         let baseline_reads = arena.take_baseline_reads();
+        let dry_cache_invalidations = arena.take_dry_cache_invalidations();
         let mut laid_out = arena.take_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
@@ -690,6 +691,16 @@ impl PipelineOwner {
         drop(arena);
         self.counters.nodes_laid_out += laid_out_count;
         self.counters.nodes_acquired += acquired_count;
+
+        for invalidated in dry_cache_invalidations {
+            let mut ancestor = self.render_tree.parent(invalidated);
+            while let Some(parent_id) = ancestor {
+                if let Some(node) = self.render_tree.get_mut(parent_id) {
+                    node.clear_dry_layout_cache();
+                }
+                ancestor = self.render_tree.parent(parent_id);
+            }
+        }
 
         // Everything the walk produced is committed before the first callout
         // (ADR-0287): the child requests and retain bands, the poison records,

@@ -360,7 +360,16 @@ impl LayerCompositor {
         // replacing one (`Clear`, `Src`, …) still changes its whole region:
         // its offscreen is cleared transparent, and compositing that is the
         // result the mode asks for.
+        let filter_modifies_transparent = saved
+            .filters
+            .iter()
+            .any(crate::record::command_ir::LayerFilter::modifies_transparent_black)
+            || saved.image_filter.as_ref().is_some_and(
+                crate::record::command_ir::ImageFilterSpec::modifies_transparent_black,
+            );
+
         if !has_offscreen_content
+            && !filter_modifies_transparent
             && saved
                 .layer_blend
                 .keeps_destination_under_transparent_source()

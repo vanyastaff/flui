@@ -776,6 +776,15 @@ pub trait ErasedSliverLayoutContext {
     /// range or not laid out yet.
     fn child_geometry(&self, index: usize) -> Option<&SliverGeometry>;
 
+    /// When the walk served sliver child `index`'s last committed geometry
+    /// instead of laying it out (because the child is layout-poisoned),
+    /// returns the constraints that served geometry was computed under;
+    /// returns `None` when the child laid out in this pass or never
+    /// committed a layout.
+    fn served_child_constraints(&self, _index: usize) -> Option<SliverConstraints> {
+        None
+    }
+
     /// Performs synchronous Box layout on child at `index` and says whether
     /// the child produced its size or the walk substituted one (see
     /// [`BoxChildSize`]).
@@ -898,6 +907,16 @@ impl<A: Arity, P: ParentData + Default> ErasedSliverLayoutContext
     }
 
     #[inline]
+    fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
+        match &self.storage {
+            SliverLayoutContextStorage::Direct { .. } => None,
+            SliverLayoutContextStorage::Proxy { erased, .. } => {
+                erased.served_child_constraints(index)
+            }
+        }
+    }
+
+    #[inline]
     fn measure_box_child(
         &mut self,
         index: usize,
@@ -998,6 +1017,12 @@ pub struct ErasedSliverChildState {
     pub laid_out_this_pass: bool,
     /// Parent data, created on demand by the typed bridge.
     pub parent_data: Option<Box<dyn ParentData>>,
+    /// The constraints this child last committed layout under, seeded before
+    /// the parent lays it out so a served stand-in can report them.
+    pub(crate) last_constraints: Option<SliverConstraints>,
+    /// Set when `layout_child` served this child's last committed geometry
+    /// instead of laying it out: holds `last_constraints` for that pass.
+    pub(crate) served_constraints: Option<SliverConstraints>,
 }
 
 impl ErasedSliverChildState {
@@ -1010,9 +1035,17 @@ impl ErasedSliverChildState {
             offset: Offset::ZERO,
             laid_out_this_pass: false,
             parent_data: None,
+            last_constraints: None,
+            served_constraints: None,
         }
     }
 }
+
+/// Walk-side callback for laying out a sliver child, returning both the
+/// geometry and whether the walk served the child's last committed geometry
+/// instead of laying it out.
+pub(crate) type DriverSliverChildLayoutCallback<'a> =
+    &'a dyn Fn(RenderId, SliverConstraints) -> crate::error::RenderResult<(SliverGeometry, bool)>;
 
 /// Driver-native, parent-data-erased implementation of
 /// [`ErasedSliverLayoutContext`] used by the sliver subtree walk.
@@ -1020,7 +1053,7 @@ pub struct DriverSliverLayoutContext<'ctx> {
     constraints: SliverConstraints,
     children: &'ctx mut Vec<ErasedSliverChildState>,
     child_ids: &'ctx [RenderId],
-    layout_child_callback: SliverChildLayoutCallback<'ctx>,
+    layout_child_callback: DriverSliverChildLayoutCallback<'ctx>,
     layout_box_child_callback: ErasedBoxChildLayoutCallback<'ctx>,
     box_child_intrinsic_callback: BoxChildIntrinsicCallback<'ctx>,
     /// Tree id of the sliver being laid out — the parent the producer sinks
@@ -1078,7 +1111,7 @@ impl<'ctx> DriverSliverLayoutContext<'ctx> {
         constraints: SliverConstraints,
         children: &'ctx mut Vec<ErasedSliverChildState>,
         child_ids: &'ctx [RenderId],
-        layout_child_callback: SliverChildLayoutCallback<'ctx>,
+        layout_child_callback: DriverSliverChildLayoutCallback<'ctx>,
         layout_box_child_callback: ErasedBoxChildLayoutCallback<'ctx>,
         box_child_intrinsic_callback: BoxChildIntrinsicCallback<'ctx>,
         node_id: RenderId,
@@ -1122,16 +1155,21 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         let Some(&child_id) = self.child_ids.get(index) else {
             return Ok(SliverGeometry::ZERO);
         };
-        let geometry = (self.layout_child_callback)(child_id, constraints)?;
+        let (geometry, served) = (self.layout_child_callback)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.laid_out_this_pass = true;
             slot.geometry = Some(geometry);
+            slot.served_constraints = if served { slot.last_constraints } else { None };
         }
         Ok(geometry)
     }
 
     fn child_geometry(&self, index: usize) -> Option<&SliverGeometry> {
         self.children.get(index)?.geometry.as_ref()
+    }
+
+    fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
+        self.children.get(index)?.served_constraints
     }
 
     fn measure_box_child(

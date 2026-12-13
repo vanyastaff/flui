@@ -373,6 +373,14 @@ impl RenderNode {
         with_entry!(self, entry => entry.state_mut().clear_layout_cache())
     }
 
+    /// Drops cached dry-layout sizes and dry baselines on this node, leaving
+    /// cached intrinsic dimensions intact. Returns `true` if any dry entry was
+    /// cleared.
+    #[inline]
+    pub(crate) fn clear_dry_layout_cache(&mut self) -> bool {
+        with_entry!(self, entry => entry.state_mut().clear_dry_layout_cache())
+    }
+
     /// Sets the `NEEDS_PAINT` flag on this node's state — flag-only,
     /// no propagation.
     ///
@@ -849,9 +857,10 @@ impl RenderNode {
     }
 
     /// Checks out this node's render object when it is live and holds `T`,
-    /// leaving the entry's slot empty until [`restore_render_object`] returns
-    /// it. Leaves the entry untouched and returns `None` if the render object
-    /// is another type or already checked out.
+    /// leaving the entry's slot empty until
+    /// [`restore_render_object`](Self::restore_render_object) returns it. Leaves
+    /// the entry untouched and returns `None` if the render object is another
+    /// type or already checked out.
     pub(crate) fn checkout_render_object<T: std::any::Any>(&mut self) -> Option<CheckedOutObject> {
         match self {
             Self::Box(entry) => {

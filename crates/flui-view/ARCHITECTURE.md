@@ -220,10 +220,12 @@ outside this boundary.
 `BuildPremise` binds a checked admission stamp to the existing external inbox
 allocation. Local BuildOwner and ElementOwner scheduling and external batches
 advance that stamp before queue dedup and frame wake, including an already
-pending element whose state changes. The stamp and external queue admission
-commit under the inbox's pending mutex; no wake or external iterator runs under
-that guard. Absorbing, capping, returning or requeuing already admitted work
-does not advance it. Closed inboxes refuse compatibility.
+pending element whose state changes. The stamp advances atomically (`AtomicU64`,
+lock-free for local scheduling, `premise()`, and `accepts_premise()`), while
+external batch queue admission commits under the inbox's pending mutex; no wake
+or external iterator runs under that guard. Absorbing, capping, returning or
+requeuing already admitted work does not advance it. Closed inboxes refuse
+compatibility.
 
 Counter exhaustion makes compatibility permanently false, including a token
 compared with the same current untrackable state. It does not refuse subsequent

@@ -53,6 +53,7 @@ pub(crate) struct BuildDrainResult {
 pub(super) struct CappedLeftoverGuard {
     inbox: Arc<ExternalBuildInbox>,
     leftover: PendingBuilds,
+    owed_frame: bool,
 }
 
 impl CappedLeftoverGuard {
@@ -60,21 +61,17 @@ impl CappedLeftoverGuard {
         Self {
             inbox,
             leftover: PendingBuilds::default(),
+            owed_frame: false,
         }
     }
 }
 
 impl Drop for CappedLeftoverGuard {
     fn drop(&mut self) {
-        if self.leftover.is_empty() {
-            return;
+        if self.owed_frame {
+            self.inbox.owe_frame(true);
         }
-        let mut capped = Vec::new();
-        self.leftover.take_into(&mut capped);
-        let mut inbox = self.inbox.lock();
-        for (id, reasons) in capped {
-            inbox.merge(id, reasons);
-        }
+        self.inbox.restore_leftover(&mut self.leftover);
     }
 }
 
@@ -144,7 +141,7 @@ impl BuildOwner {
         if !self.layout_builder_registry.is_empty()
             && !has_partitioned_work
             && self.dirty_elements.is_empty()
-            && self.external_inbox.lock().is_empty()
+            && !self.external_inbox.has_pending()
         {
             // Settle any pending render-order marks (such as a sparse-sliver
             // index swap whose items skipped rebuild) without allocating the
@@ -362,6 +359,18 @@ impl BuildOwner {
         // builds and inline for eight, so the drain copies them without
         // allocating.
         let mut previous_providers: smallvec::SmallVec<[ElementId; 8]> = smallvec::SmallVec::new();
+        let mut scope_memo = if matches!(target, BuildScopeTarget::All) {
+            None
+        } else {
+            let mut memo = self
+                .build_scope_queues
+                .as_mut()
+                .map_or_else(Default::default, |queues| {
+                    std::mem::take(&mut queues.scope_memo)
+                });
+            memo.clear();
+            Some(memo)
+        };
         loop {
             let absorbed_this_pop =
                 self.absorb_mid_drain_inbox(tree, &mut capped_leftover.leftover);
@@ -376,10 +385,13 @@ impl BuildOwner {
             let nearest_scope = match target {
                 BuildScopeTarget::All => None,
                 BuildScopeTarget::Global | BuildScopeTarget::LayoutBuilder(_) => {
-                    Self::nearest_layout_builder_scope(
+                    Self::nearest_layout_builder_scope_cached(
                         tree,
                         id,
                         live_scopes.expect("BUG: scoped drain owns a live-scope snapshot"),
+                        scope_memo
+                            .as_mut()
+                            .expect("BUG: scoped drain owns a scope memo"),
                     )
                 }
             };
@@ -493,7 +505,9 @@ impl BuildOwner {
                     inherited_dependencies: &mut self.inherited_dependencies,
                     keep_alive: self.keep_alive.clone(),
                     unmount_hooks: self.unmount_hooks.clone(),
-                    frame_wake: super::super::element_owner::FrameWake::AfterPass,
+                    frame_wake: super::super::element_owner::FrameWake::AfterPass(
+                        &mut capped_leftover.owed_frame,
+                    ),
                     external_inbox: &self.external_inbox,
                     external_request_frame: self.on_build_scheduled.as_ref(),
                     build_view: Some(super::super::BuildHandle {
@@ -585,6 +599,9 @@ impl BuildOwner {
                     self.repartition_dirty(tree, &fresh_live_scopes);
                     self.activate_build_target(target);
                     self.recycle_live_layout_scope_ids(fresh_live_scopes);
+                }
+                if let Some(memo) = scope_memo.as_mut() {
+                    memo.clear();
                 }
                 continue;
             };
@@ -745,7 +762,9 @@ impl BuildOwner {
                     inherited_dependencies: &mut self.inherited_dependencies,
                     keep_alive: self.keep_alive.clone(),
                     unmount_hooks: self.unmount_hooks.clone(),
-                    frame_wake: super::super::element_owner::FrameWake::AfterPass,
+                    frame_wake: super::super::element_owner::FrameWake::AfterPass(
+                        &mut capped_leftover.owed_frame,
+                    ),
                     external_inbox: &self.external_inbox,
                     external_request_frame: self.on_build_scheduled.as_ref(),
                     build_view: None,
@@ -780,6 +799,9 @@ impl BuildOwner {
                     &mut element_owner,
                 );
             });
+            if let Some(memo) = scope_memo.as_mut() {
+                memo.clear();
+            }
             if reconcile_outcome.is_none() {
                 tree.mark_needs_build(id);
                 match self.dirty_reasons.entry(id) {
@@ -796,6 +818,9 @@ impl BuildOwner {
         }
 
         self.dependent_records = dependent_records;
+        if let (Some(queues), Some(memo)) = (self.build_scope_queues.as_mut(), scope_memo) {
+            queues.scope_memo = memo;
+        }
 
         // `capped_leftover`'s `Drop` flushes whatever this drain capped back into the real
         // inbox here, on this normal-return path exactly like it would on an unwind through the
@@ -892,7 +917,8 @@ impl BuildOwner {
     ///
     /// # Locking
     ///
-    /// The inbox lock is held only for the `take_into` that moves its requests
+    /// `take_all_into` takes no lock when the inbox is empty; when non-empty,
+    /// the inbox lock is held only for the `take_into` that moves its requests
     /// into the kept `landed_builds` buffer, released before anything else runs. It is never held
     /// across a build: `CrossThreadMutex` is non-reentrant, and a build
     /// may call `schedule` synchronously. `capped_leftover` itself is a
@@ -909,13 +935,9 @@ impl BuildOwner {
         // The kept buffer leaves its field for the loop; a panic below drops
         // it, and the next absorb grows a new one.
         let mut landed = std::mem::take(&mut self.landed_builds);
-        {
-            let mut inbox = self.external_inbox.lock();
-            if inbox.is_empty() {
-                self.landed_builds = landed;
-                return 0;
-            }
-            inbox.take_into(&mut landed);
+        if !self.external_inbox.take_all_into(&mut landed) {
+            self.landed_builds = landed;
+            return 0;
         }
 
         let mut absorbed = 0usize;
