@@ -764,6 +764,16 @@ pub trait ErasedSliverLayoutContext {
         false
     }
 
+    /// Marks this sliver's layout pass as provisional (a layout builder whose
+    /// child build is still pending in this frame's fixpoint).
+    fn note_provisional_layout(&mut self) {}
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    fn descendant_layout_provisional(&self) -> bool {
+        false
+    }
+
     /// Performs synchronous layout on child at `index` with the given
     /// constraints; returns the child's computed [`SliverGeometry`].
     fn layout_child(
@@ -877,6 +887,23 @@ impl<A: Arity, P: ParentData + Default> ErasedSliverLayoutContext
             // A direct context runs no walk, so nothing can have degraded.
             SliverLayoutContextStorage::Direct { .. } => false,
             SliverLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_degraded(),
+        }
+    }
+
+    #[inline]
+    fn note_provisional_layout(&mut self) {
+        if let SliverLayoutContextStorage::Proxy { erased, .. } = &mut self.storage {
+            erased.note_provisional_layout();
+        }
+    }
+
+    #[inline]
+    fn descendant_layout_provisional(&self) -> bool {
+        match &self.storage {
+            SliverLayoutContextStorage::Direct { .. } => false,
+            SliverLayoutContextStorage::Proxy { erased, .. } => {
+                erased.descendant_layout_provisional()
+            }
         }
     }
 
@@ -1080,6 +1107,9 @@ pub struct DriverSliverLayoutContext<'ctx> {
     /// this context learns of a degraded descendant. `None` in contexts the
     /// production walk did not build.
     degradation: Option<super::box_protocol::DegradationProbe<'ctx>>,
+    /// See [`ProvisionalProbe`](super::box_protocol::ProvisionalProbe): how
+    /// this context records and observes a provisional descendant layout.
+    provisional: Option<super::box_protocol::ProvisionalProbe<'ctx>>,
 }
 
 impl std::fmt::Debug for DriverSliverLayoutContext<'_> {
@@ -1130,13 +1160,34 @@ impl<'ctx> DriverSliverLayoutContext<'ctx> {
             pending_child_requests,
             pending_retain_bands,
             degradation,
+            provisional: None,
         }
+    }
+
+    /// Attaches the walk's provisional-layout probe.
+    #[must_use]
+    pub(crate) fn with_provisional(
+        mut self,
+        probe: super::box_protocol::ProvisionalProbe<'ctx>,
+    ) -> Self {
+        self.provisional = Some(probe);
+        self
     }
 }
 
 impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
     fn descendant_layout_degraded(&self) -> bool {
         self.degradation.is_some_and(|probe| probe.degraded())
+    }
+
+    fn note_provisional_layout(&mut self) {
+        if let Some(probe) = self.provisional {
+            probe.note();
+        }
+    }
+
+    fn descendant_layout_provisional(&self) -> bool {
+        self.provisional.is_some_and(|probe| probe.provisional())
     }
 
     fn constraints(&self) -> SliverConstraints {

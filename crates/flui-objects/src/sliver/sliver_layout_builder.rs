@@ -105,6 +105,9 @@ impl RenderSliver for RenderSliverLayoutBuilder {
         // the builder is built from changed, so a pass that changes nothing
         // leaves the cell clean and the layout<->build fixpoint terminates.
         self.cell.publish(constraints);
+        if self.cell.needs_build() {
+            ctx.note_provisional_layout();
+        }
         pass_through::lay_out_child(ctx, constraints)
     }
 

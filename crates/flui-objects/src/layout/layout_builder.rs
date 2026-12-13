@@ -158,6 +158,9 @@ impl RenderBox for RenderLayoutBuilder {
         // pass that changes nothing leaves the cell clean and the binding's
         // layout<->build fixpoint terminates.
         self.cell.publish(constraints);
+        if self.cell.needs_build() {
+            ctx.note_provisional_layout();
+        }
 
         self.has_child = ctx.child_count() > 0;
 

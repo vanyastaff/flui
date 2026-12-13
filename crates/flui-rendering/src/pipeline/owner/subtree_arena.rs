@@ -387,6 +387,10 @@ pub(super) struct SubtreeArena<'tree> {
     /// subtree, at any depth. A parent that must not act on a stand-in — a
     /// viewport about to publish scroll dimensions — asks before it commits.
     degradation_events: Cell<u64>,
+    /// Provisional layout events recorded during this walk (for example, a
+    /// layout builder whose child build is still pending in this frame's
+    /// fixpoint), observed by enclosing viewports via [`ProvisionalProbe`].
+    provisional_events: Cell<u64>,
     /// Nodes whose `perform_layout` called `invalidate_dry_cache`, so the
     /// owner drops cached dry queries on their ancestors once the walk ends.
     dry_cache_invalidations: RefCell<Vec<flui_foundation::RenderId>>,
@@ -419,6 +423,7 @@ impl<'tree> SubtreeArena<'tree> {
             layout_successes: RefCell::new(Vec::new()),
             baseline_reads: RefCell::new(Vec::new()),
             degradation_events: Cell::new(0),
+            provisional_events: Cell::new(0),
             dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
@@ -460,6 +465,11 @@ impl<'tree> SubtreeArena<'tree> {
 
     fn record_dry_cache_invalidation(&self, id: flui_foundation::RenderId) {
         self.dry_cache_invalidations.borrow_mut().push(id);
+    }
+
+    fn note_provisional(&self) {
+        self.provisional_events
+            .set(self.provisional_events.get().saturating_add(1));
     }
 
     /// Drains how many nodes this walk entered — see [`Self::acquired_count`].
@@ -1144,14 +1154,19 @@ fn layout_subtree_borrowed_impl(
 
         if is_leaf {
             let mut dry_invalidated = false;
+            let mut provisional = false;
             let result = entry.layout_leaf_only_tracking(
                 constraints,
                 arena.text.source(id),
                 arena.lease.parent(id).is_some(),
                 &mut dry_invalidated,
+                &mut provisional,
             );
             if dry_invalidated {
                 arena.record_dry_cache_invalidation(id);
+            }
+            if provisional {
+                arena.note_provisional();
             }
             return result;
         }
@@ -1254,7 +1269,10 @@ fn layout_subtree_borrowed_impl(
                 &arena.degradation_events,
             )),
             arena.text.source(id),
-        );
+        )
+        .with_provisional(crate::protocol::ProvisionalProbe::new(
+            &arena.provisional_events,
+        ));
         let erased: &mut dyn ErasedBoxLayoutContext = &mut ctx;
 
         // `perform_layout_raw` runs inside `catch_unwind` (symmetric with the leaf path's
@@ -1681,7 +1699,10 @@ fn layout_sliver_subtree_borrowed_impl(
             Some(crate::protocol::DegradationProbe::new(
                 &arena.degradation_events,
             )),
-        );
+        )
+        .with_provisional(crate::protocol::ProvisionalProbe::new(
+            &arena.provisional_events,
+        ));
         let erased: &mut dyn ErasedSliverLayoutContext = &mut ctx;
 
         let kind = entry.render_object().kind();

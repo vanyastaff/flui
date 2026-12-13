@@ -539,6 +539,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         let max_layout_cycles = MAX_LAYOUT_CYCLES_PER_CHILD * ctx.child_count();
         let mut accepted = false;
         let mut degraded = false;
+        let mut provisional = false;
         // The corrections this pass handed the proposal. A sliver returns one once and moves
         // its own record with it (ADR-0417 §2), so each is applied whatever the pass reads
         // later and kept on every exit below.
@@ -577,6 +578,10 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
                 degraded = true;
                 break;
             }
+            if ctx.descendant_layout_provisional() {
+                provisional = true;
+                break;
+            }
 
             // The anchor shifts both ends of the published scroll range by the room it opens
             // on each side of the zero-scroll line — an anchor > 0 lets the
@@ -595,17 +600,20 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         }
         // A budget spent on corrections over a stand-in is a degraded pass as well.
         let degraded = degraded || (!accepted && ctx.descendant_layout_degraded());
-        if degraded {
+        let provisional = provisional || (!accepted && ctx.descendant_layout_provisional());
+        if degraded || provisional {
             // Undo any offset movement `apply_viewport_dimension` made above, and keep the
             // pass's corrections: the proposal that holds them is not accepted.
             let drift = pixels_before_pass - self.core.offset.pixels();
             self.core.keep_corrections(drift + corrected);
-            tracing::warn!(
-                child_count = ctx.child_count(),
-                "RenderViewport laid out over a degraded descendant; scroll \
-         dimensions were not published this frame, so the offset \
-         survives until the child recovers"
-            );
+            if degraded {
+                tracing::warn!(
+                    child_count = ctx.child_count(),
+                    "RenderViewport laid out over a degraded descendant; scroll \
+             dimensions were not published this frame, so the offset \
+             survives until the child recovers"
+                );
+            }
         } else if !accepted {
             // Pathological non-convergence: a sliver child kept requesting
             // scroll corrections past the bounded budget. The scroll offset

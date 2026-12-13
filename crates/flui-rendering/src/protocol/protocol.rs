@@ -258,6 +258,12 @@ pub trait Protocol: Debug + Clone + Copy + sealed::Sealed + 'static {
     fn layout_invalidated_dry_cache(_ctx: &Self::ErasedLayoutContext<'_>) -> bool {
         false
     }
+
+    /// Whether a layout pass run against `ctx` marked itself provisional
+    /// (for example, a layout builder whose child build is still pending).
+    fn layout_was_provisional(_ctx: &Self::ErasedLayoutContext<'_>) -> bool {
+        false
+    }
 }
 
 // ============================================================================
