@@ -223,7 +223,7 @@ impl super::GpuReplay {
             }
         }
         let tess =
-            Self::prepare_tessellated_geometry(segment, device, encoder, pipelines, resources)?;
+            self.prepare_tessellated_geometry(segment, device, encoder, pipelines, resources)?;
         let gradient_mesh = GradientMesh::prepare(segment, device, encoder, resources);
         // Resolve each distinct snapshot once for this attachment before opening a content pass.
         let all_unclipped = segment.runs.iter().all(|run| run.clip.is_empty());

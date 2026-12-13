@@ -206,16 +206,21 @@ impl GpuReplay {
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
     ) -> Result<wgpu::BindGroup> {
-        if let Some(cached) = &self.unclipped_binding
-            && cached.size == self.uniform_size
-            && cached.origin == self.attachment_origin
-        {
-            return Ok(cached.binding.clone());
+        const MAX_UNCLIPPED_BINDINGS: usize = 8;
+        if let Some(pos) = self.unclipped_bindings.iter().position(|cached| {
+            cached.size == self.uniform_size && cached.origin == self.attachment_origin
+        }) {
+            let binding = self.unclipped_bindings[pos].binding.clone();
+            if pos + 1 < self.unclipped_bindings.len() {
+                let entry = self.unclipped_bindings.remove(pos);
+                self.unclipped_bindings.push(entry);
+            }
+            return Ok(binding);
         }
         resources.reserve_prepared(PreparedCost {
-            gpu_bytes: 32,
+            gpu_bytes: 16,
             cpu_bytes: 32,
-            objects: 3,
+            objects: 2,
         })?;
         let viewport = [
             self.uniform_size.0 as f32,
@@ -223,20 +228,11 @@ impl GpuReplay {
             self.attachment_origin.x as f32,
             self.attachment_origin.y as f32,
         ];
-        let consumer = [0_i32; 4];
         let viewport_buffer = {
             use wgpu::util::DeviceExt as _;
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Immutable clip viewport"),
                 contents: bytemuck::cast_slice(&viewport),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        };
-        let consumer_buffer = {
-            use wgpu::util::DeviceExt as _;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Immutable clip consumer"),
-                contents: bytemuck::cast_slice(&consumer),
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         };
@@ -254,11 +250,14 @@ impl GpuReplay {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: consumer_buffer.as_entire_binding(),
+                    resource: self.disabled_clip_buffer.as_entire_binding(),
                 },
             ],
         });
-        self.unclipped_binding = Some(super::UnclippedBinding {
+        if self.unclipped_bindings.len() >= MAX_UNCLIPPED_BINDINGS {
+            self.unclipped_bindings.remove(0);
+        }
+        self.unclipped_bindings.push(super::UnclippedBinding {
             size: self.uniform_size,
             origin: self.attachment_origin,
             binding: binding.clone(),

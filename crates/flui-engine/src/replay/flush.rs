@@ -144,6 +144,7 @@ impl GpuReplay {
     // =========================================================================
 
     fn prepare_tessellated_geometry(
+        &mut self,
         segment: &DrawSegment,
         device: &Arc<wgpu::Device>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
@@ -180,6 +181,9 @@ impl GpuReplay {
                 source,
             })?;
 
+        let unclipped_bytes: [u8; CLIP_BYTES] = bytemuck::cast(ClipUniform::from_resolved(
+            crate::record::state_stack::ResolvedClip::NONE,
+        ));
         let mut unique_uniforms: smallvec::SmallVec<[[u8; CLIP_BYTES]; 2]> =
             smallvec::SmallVec::new();
         #[expect(
@@ -215,12 +219,14 @@ impl GpuReplay {
                     std::cmp::Ordering::Greater => map_entry_bytes,
                     std::cmp::Ordering::Less => 0,
                 };
+                let reused_identity =
+                    bytes == unclipped_bytes && self.identity_tess_clip_bind_group.is_some();
                 resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: CLIP_BYTES,
+                    gpu_bytes: if reused_identity { 0 } else { CLIP_BYTES },
                     cpu_bytes: std::mem::size_of::<wgpu::BindGroup>()
                         + CLIP_BYTES
                         + extra_map_bytes,
-                    objects: 2,
+                    objects: if reused_identity { 0 } else { 2 },
                 })?;
                 unique_uniforms.push(bytes);
                 if let Some(map) = &mut uniform_slots {
@@ -253,15 +259,38 @@ impl GpuReplay {
                 source,
             })?;
         for uniform_bytes in &unique_uniforms {
-            let uniform_slice = resources.uniform_pool_mut().alloc(uniform_bytes);
-            clip_bind_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Tessellated Clip Bind Group"),
-                layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_slice.as_binding_resource(),
-                }],
-            }));
+            if uniform_bytes == &unclipped_bytes {
+                let bg = self
+                    .identity_tess_clip_bind_group
+                    .get_or_insert_with(|| {
+                        use wgpu::util::DeviceExt as _;
+                        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Identity Tessellated Clip Uniform"),
+                            contents: &unclipped_bytes,
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Identity Tessellated Clip Bind Group"),
+                            layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buf.as_entire_binding(),
+                            }],
+                        })
+                    })
+                    .clone();
+                clip_bind_groups.push(bg);
+            } else {
+                let uniform_slice = resources.uniform_pool_mut().alloc(uniform_bytes);
+                clip_bind_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Tessellated Clip Bind Group"),
+                    layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_slice.as_binding_resource(),
+                    }],
+                }));
+            }
         }
 
         let (vertex_buffer, index_buffer) = resources

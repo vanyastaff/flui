@@ -50,6 +50,12 @@ impl DrawBatcher {
         if segment.recording_result().is_err() {
             return;
         }
+        if ![p1.x, p1.y, p2.x, p2.y, paint.stroke_width]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return;
+        }
 
         if paint.blend_mode == BlendMode::SrcOver
             && !paint.has_shader()
@@ -1229,7 +1235,8 @@ impl DrawBatcher {
             indices.len()
         );
 
-        // Validate input
+        // Validate input: non-empty, matching color/tex_coord lengths, finite
+        // coordinates, and every index within `0..vertices.len()`.
         if vertices.is_empty() || indices.is_empty() {
             return;
         }
@@ -1242,6 +1249,30 @@ impl DrawBatcher {
                 "DrawVertices: color count ({}) doesn't match vertex count ({})",
                 colors_arr.len(),
                 vertices.len()
+            );
+            return;
+        }
+
+        if !vertices
+            .iter()
+            .all(|pos| pos.x.is_finite() && pos.y.is_finite())
+        {
+            return;
+        }
+
+        if let Some(uvs) = tex_coords
+            && (uvs.len() != vertices.len()
+                || !uvs.iter().all(|uv| uv.x.is_finite() && uv.y.is_finite()))
+        {
+            return;
+        }
+
+        let vertex_count = vertices.len();
+        if !indices.iter().all(|&i| usize::from(i) < vertex_count) {
+            #[cfg(debug_assertions)]
+            tracing::error!(
+                "DrawVertices: index out of bounds for vertex count ({})",
+                vertex_count
             );
             return;
         }
@@ -1318,4 +1349,141 @@ fn path_aabb_area_device_px_sq(path: &Path, state: &GpuStateStack) -> f32 {
     // under rotation, shear, and anisotropic scale. max_scale² overestimates for
     // anisotropic scale (e.g. scale(0.5, 10) → max_scale²=100, area_scale=5).
     w * h * state.area_scale()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draw_vertices_rejects_out_of_bounds_indices_and_non_finite_coords() {
+        let mut batcher = DrawBatcher::new();
+        let mut segment = DrawSegment::new();
+        let mut draw_order = Vec::new();
+        let state = GpuStateStack::new();
+        let paint = Paint::fill(Color::RED);
+
+        // Out-of-bounds index (99 >= 3) must be rejected without emitting geometry.
+        let tri = [
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(0.0, 10.0),
+        ];
+        batcher.draw_vertices(
+            &mut segment,
+            &mut draw_order,
+            &state,
+            &tri,
+            None,
+            None,
+            &[0, 1, 99],
+            &paint,
+        );
+        assert!(
+            segment.vertices.is_empty() && segment.tess_batches.is_empty(),
+            "out-of-bounds vertex index must be rejected"
+        );
+
+        // Non-finite vertex position must be rejected.
+        let nan_tri = [
+            Point::new(f64::NAN, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(0.0, 10.0),
+        ];
+        batcher.draw_vertices(
+            &mut segment,
+            &mut draw_order,
+            &state,
+            &nan_tri,
+            None,
+            None,
+            &[0, 1, 2],
+            &paint,
+        );
+        assert!(
+            segment.vertices.is_empty() && segment.tess_batches.is_empty(),
+            "non-finite vertex position must be rejected"
+        );
+
+        // Non-finite tex_coord must be rejected.
+        let bad_uv = [
+            Point::new(f64::INFINITY, 0.0),
+            Point::new(1.0, 0.0),
+            Point::new(0.0, 1.0),
+        ];
+        batcher.draw_vertices(
+            &mut segment,
+            &mut draw_order,
+            &state,
+            &tri,
+            None,
+            Some(&bad_uv),
+            &[0, 1, 2],
+            &paint,
+        );
+        assert!(
+            segment.vertices.is_empty() && segment.tess_batches.is_empty() && draw_order.is_empty(),
+            "non-finite tex_coord must be rejected"
+        );
+
+        // Mismatched tex_coord length must be rejected.
+        let short_uv = [Point::new(0.0, 0.0)];
+        batcher.draw_vertices(
+            &mut segment,
+            &mut draw_order,
+            &state,
+            &tri,
+            None,
+            Some(&short_uv),
+            &[0, 1, 2],
+            &paint,
+        );
+        assert!(
+            segment.vertices.is_empty() && segment.tess_batches.is_empty() && draw_order.is_empty(),
+            "mismatched tex_coord length must be rejected"
+        );
+    }
+
+    #[test]
+    fn draw_line_rejects_non_finite_inputs_even_on_tessellation_path() {
+        let mut batcher = DrawBatcher::new();
+        let mut segment = DrawSegment::new();
+        let mut draw_order = Vec::new();
+        let state = GpuStateStack::new();
+        // BlendMode::Plus bypasses `try_draw_sdf_line` and hits `tessellate_line`,
+        // sealing any emitted batch into `draw_order`.
+        let mut paint = Paint::stroke(Color::BLUE, 2.0);
+        paint.blend_mode = BlendMode::Plus;
+
+        batcher.draw_line(
+            &mut segment,
+            &mut draw_order,
+            &state,
+            Point::new(f64::NAN, 0.0),
+            Point::new(10.0, 10.0),
+            &paint,
+        );
+        batcher.draw_line(
+            &mut segment,
+            &mut draw_order,
+            &state,
+            Point::new(0.0, 0.0),
+            Point::new(f64::INFINITY, 10.0),
+            &paint,
+        );
+        let mut bad_width = paint;
+        bad_width.stroke_width = f64::NAN;
+        batcher.draw_line(
+            &mut segment,
+            &mut draw_order,
+            &state,
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 10.0),
+            &bad_width,
+        );
+        assert!(
+            segment.vertices.is_empty() && segment.tess_batches.is_empty() && draw_order.is_empty(),
+            "non-finite line endpoints or stroke_width must emit no geometry"
+        );
+    }
 }

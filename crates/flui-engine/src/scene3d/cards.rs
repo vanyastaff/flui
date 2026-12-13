@@ -310,20 +310,16 @@ impl GpuReplay {
                 frame,
             )
             .clone();
-            let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("FLUI WBOIT Resolve BG"),
-                layout: &pipes_3d.wboit_resolve_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&av),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&rv),
-                    },
-                ],
-            });
+            let layouts = super::bindings::GroupLayouts {
+                shadow: &pipes_3d.shadow_bgl,
+                scene: &pipes_3d.pbr_scene_bgl,
+                material: &pipes_3d.pbr_material_bgl,
+                wboit_resolve: &pipes_3d.wboit_resolve_bgl,
+                shadow_sampler: &s3d.shadow_sampler,
+                material_sampler: &s3d.linear_repeat_sampler,
+                dfg_sampler: &s3d.clamp_linear_sampler,
+            };
+            let resolve_bg = s3d.bind_groups.wboit_resolve(device, &layouts, &av, &rv);
             (av, rv, resolve_bg)
         });
 

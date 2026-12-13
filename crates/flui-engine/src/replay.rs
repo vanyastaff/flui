@@ -107,11 +107,16 @@ pub(super) struct GpuReplay {
     pub(super) filter_attachment_depth: usize,
     pub(super) viewport_bind_group: wgpu::BindGroup,
     dummy_mask_view: wgpu::TextureView,
-    // Reused across frames when `(uniform_size, attachment_origin)` matches;
+    /// Single static `[0_i32; 4]` uniform buffer shared by every unclipped
+    /// target binding so offscreen/main toggles allocate no consumer buffer.
+    disabled_clip_buffer: wgpu::Buffer,
+    // Bounded LRU of unclipped target bindings keyed by `(uniform_size, attachment_origin)`;
     // cache hits allocate zero GPU bytes and zero GPU objects.
-    unclipped_binding: Option<UnclippedBinding>,
+    unclipped_bindings: smallvec::SmallVec<[UnclippedBinding; 8]>,
     /// Static bind group with all-unclipped `ClipTable` (`clip_table[0] = GpuClipEntry::NONE`).
     pub(super) identity_clip_table_bind_group: wgpu::BindGroup,
+    /// Lazily created static bind group for unclipped tessellated draws (`ResolvedClip::NONE`).
+    pub(super) identity_tess_clip_bind_group: Option<wgpu::BindGroup>,
     /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
     /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
     gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
@@ -249,7 +254,7 @@ impl GpuReplay {
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let disabled_clip = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let disabled_clip_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Disabled clip consumer"),
             contents: bytemuck::cast_slice(&[0_i32; 4]),
             usage: wgpu::BufferUsages::UNIFORM,
@@ -268,7 +273,7 @@ impl GpuReplay {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: disabled_clip.as_entire_binding(),
+                    resource: disabled_clip_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -331,8 +336,10 @@ impl GpuReplay {
         Self {
             viewport_bind_group,
             dummy_mask_view,
-            unclipped_binding: None,
+            disabled_clip_buffer,
+            unclipped_bindings: smallvec::SmallVec::new(),
             identity_clip_table_bind_group,
+            identity_tess_clip_bind_group: None,
             gradient_stop_pool: Vec::new(),
             gradient_stop_cursor: 0,
             gradient_stop_scratch: Vec::new(),
@@ -404,7 +411,8 @@ impl GpuReplay {
             self.depth_texture = None;
             self.gradient_stop_pool.clear();
             self.gradient_stop_pool.shrink_to_fit();
-            self.unclipped_binding = None;
+            self.unclipped_bindings.clear();
+            self.identity_tess_clip_bind_group = None;
         }
     }
 
