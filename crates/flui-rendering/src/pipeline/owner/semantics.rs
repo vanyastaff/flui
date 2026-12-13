@@ -291,8 +291,11 @@ impl PipelineOwner {
                         retire_rejected_plan(planned);
                         return Err(crate::error::RenderError::Semantics(error));
                     }
-                    self.semantics_regions
-                        .assign_text_runs(&mut planned, &self.render_tree);
+                    self.semantics_regions.assign_text_runs(
+                        &mut planned,
+                        &self.render_tree,
+                        &self.frame_arena,
+                    );
                     let mut uncontained = std::mem::take(&mut self.semantics_regions.uncontained);
                     // Removing replaced nodes drops their handlers' captures, which is
                     // authored code: a panic there leaves the table unknown, so the

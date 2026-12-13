@@ -627,6 +627,87 @@ pub(crate) fn a_refused_collection_check_leaves_the_next_graft_alone() {
     );
 }
 
+/// A field the pass rebuilds forgets the runs it no longer has: the run that stays keeps its
+/// identity, and a run that leaves and comes back takes a new one (ADR-0204).
+///
+/// Fails if the pass stops recording which fields it rebuilt while runs are kept, so a run
+/// that left keeps its identity and hands the old one back when it returns.
+pub(crate) fn a_rebuilt_field_forgets_the_runs_it_no_longer_has() {
+    use flui_foundation::TextDirection;
+    use flui_semantics::{TextContent, TextRun, TextRunParts};
+    fn field(lines: &[&str]) -> SemanticsLeaf {
+        let mut start = 0;
+        let mut runs = Vec::new();
+        for (line, text) in lines.iter().enumerate() {
+            let top = 10.0 * f64::from(u8::try_from(line).expect("a few lines"));
+            let mut parts = TextRunParts::new(
+                text,
+                start,
+                line,
+                TextDirection::Ltr,
+                semantics_rect(0.0, top, 40.0, 10.0),
+            );
+            // One byte and ten pixels to a character: the lines are ASCII.
+            parts.character_lengths = vec![1; text.len()];
+            parts.character_positions = (0..text.len()).map(|at| 10.0 * at as f32).collect();
+            parts.character_widths = vec![10.0; text.len()];
+            runs.push(TextRun::try_new(parts).expect("a run of plain text"));
+            start += text.len();
+        }
+        let mut configuration = SemanticsConfiguration::new();
+        configuration.set_label(lines.concat());
+        configuration.set_text_content(TextContent::try_new(runs).expect("contiguous runs"));
+        SemanticsLeaf {
+            side: 40.0,
+            boundary: true,
+            configuration: Some(configuration),
+            ..Default::default()
+        }
+    }
+    let tree = box_node(SemanticsContainer::default().with_boundary())
+        .label("root")
+        .child(box_node(field(&["one", "two"])).label("field"));
+    let mut run = RenderTester::mount(tree)
+        .with_constraints(constraints())
+        .with_semantics_enabled()
+        .run_frame();
+    let identities = |run: &FrameRun| -> Vec<AccessibilityNodeId> {
+        let owner = run.owner().semantics_owner().expect("semantics enabled");
+        owner
+            .tree()
+            .iter()
+            .find_map(|(_, node)| node.config().text_content()?.run_identities())
+            .expect("the field publishes its runs")
+            .to_vec()
+    };
+    let first = identities(&run);
+    assert_eq!(first.len(), 2, "one identity per run");
+
+    let field_id = run.id("field");
+    let mut edit = |run: &mut FrameRun, lines: &[&str]| {
+        let edited = field(lines);
+        edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), field_id, |leaf| {
+            leaf.configuration = edited.configuration;
+        });
+        run.owner_mut().mark_needs_semantics(field_id);
+        run.pump();
+    };
+    edit(&mut run, &["one"]);
+    assert_eq!(
+        identities(&run),
+        first[..1],
+        "the run that stays keeps its identity"
+    );
+
+    edit(&mut run, &["one", "two"]);
+    let again = identities(&run);
+    assert_eq!(again[0], first[0]);
+    assert_ne!(
+        again[1], first[1],
+        "a run that left and came back is a new run"
+    );
+}
+
 /// A subtree that moves while nothing it describes changes is placed: the pass re-assembles the
 /// semantics node inside it in its own slot, not the node above the move.
 ///
