@@ -560,6 +560,7 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     # Whether the system holds a scene's pointer locked (iPadOS 14).
     "UIPointerLockState",
     # iPadOS 13.4+ pointer style interaction.
+    "UIHoverStyle",
     "UIPointerInteraction",
     "UIPointerStyle",
     "UIPointerRegion",

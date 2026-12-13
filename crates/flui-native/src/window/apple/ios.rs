@@ -2521,7 +2521,10 @@ impl PlatformWindow for IOSWindow {
     /// for custom RGBA cursor images.
     fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
         if self.admission.closed.get() {
-            return Err(flui_platform::Unsupported::new(UnsupportedReason::NoWindow).into());
+            return Err(flui_platform::Unsupported::new(
+                flui_platform::UnsupportedReason::NoWindow,
+            )
+            .into());
         }
         let style = crate::window::mobile_cursor::ios::decide(self.pointer, cursor)?;
         if let Some(pointer_cursor) = &self.pointer_cursor {

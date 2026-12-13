@@ -225,7 +225,6 @@ pub(crate) mod ios {
                                     Some(UIPointerStyle::styleWithShape_constrainedAxes(
                                         &shape,
                                         UIAxis::Neither,
-                                        mtm,
                                     ))
                                 }
                                 IosPointerStyle::HorizontalBeam => {
@@ -237,7 +236,6 @@ pub(crate) mod ios {
                                     Some(UIPointerStyle::styleWithShape_constrainedAxes(
                                         &shape,
                                         UIAxis::Neither,
-                                        mtm,
                                     ))
                                 }
                             }
