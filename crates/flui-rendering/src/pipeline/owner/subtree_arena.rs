@@ -387,6 +387,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// subtree, at any depth. A parent that must not act on a stand-in — a
     /// viewport about to publish scroll dimensions — asks before it commits.
     degradation_events: Cell<u64>,
+    /// Nodes whose `perform_layout` called `invalidate_dry_cache`, so the
+    /// owner drops cached dry queries on their ancestors once the walk ends.
+    dry_cache_invalidations: RefCell<Vec<flui_foundation::RenderId>>,
     _lifetime: PhantomData<&'tree mut ()>,
 }
 
@@ -416,6 +419,7 @@ impl<'tree> SubtreeArena<'tree> {
             layout_successes: RefCell::new(Vec::new()),
             baseline_reads: RefCell::new(Vec::new()),
             degradation_events: Cell::new(0),
+            dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
     }
@@ -447,6 +451,15 @@ impl<'tree> SubtreeArena<'tree> {
     /// [`LayoutBuffers::keep_laid_out`].
     pub(super) fn take_laid_out(&self) -> Vec<flui_foundation::RenderId> {
         std::mem::take(&mut *self.laid_out.borrow_mut())
+    }
+
+    /// Drains the ids whose `perform_layout` asked to drop cached dry queries.
+    pub(super) fn take_dry_cache_invalidations(&self) -> Vec<flui_foundation::RenderId> {
+        std::mem::take(&mut *self.dry_cache_invalidations.borrow_mut())
+    }
+
+    fn record_dry_cache_invalidation(&self, id: flui_foundation::RenderId) {
+        self.dry_cache_invalidations.borrow_mut().push(id);
     }
 
     /// Drains how many nodes this walk entered — see [`Self::acquired_count`].
@@ -1130,11 +1143,17 @@ fn layout_subtree_borrowed_impl(
         };
 
         if is_leaf {
-            return entry.layout_leaf_only(
+            let mut dry_invalidated = false;
+            let result = entry.layout_leaf_only_tracking(
                 constraints,
                 arena.text.source(id),
                 arena.lease.parent(id).is_some(),
+                &mut dry_invalidated,
             );
+            if dry_invalidated {
+                arena.record_dry_cache_invalidation(id);
+            }
+            return result;
         }
 
         // Set by the callbacks on any descendant failure; the commit below then leaves
@@ -1254,6 +1273,10 @@ fn layout_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(erased)
         }));
+        if ctx.dry_cache_invalidated() {
+            entry.state_mut().clear_dry_layout_cache();
+            arena.record_dry_cache_invalidation(id);
+        }
         let geometry = match unwind_result {
             Ok(inner) => inner?,
             Err(payload) => {

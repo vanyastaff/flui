@@ -204,6 +204,17 @@ where
         crate::protocol::ErasedBoxLayoutContext::device_pixel_ratio(&self.inner)
     }
 
+    /// Drops cached dry-layout and dry-baseline answers on this node and its
+    /// ancestors once this layout pass finishes.
+    ///
+    /// Call this when `perform_layout` writes state that `compute_dry_layout`
+    /// or `compute_dry_baseline` reads, so a dry query cached before this
+    /// layout is not served with the replaced state.
+    #[inline]
+    pub fn invalidate_dry_cache(&mut self) {
+        crate::protocol::ErasedBoxLayoutContext::invalidate_dry_cache(&mut self.inner);
+    }
+
     /// The text context to measure with: the UI runtime's, lent through the
     /// pipeline for as long as the returned [`TextContextMut`](crate::TextContextMut)
     /// lives.
