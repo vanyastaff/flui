@@ -811,12 +811,12 @@ pub(super) fn harness_flex_factors_split_the_remaining_space() {
 /// children in proportion to their flex factors.
 pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_flex() {
     // Row at width 180, spacing 5 across 3 children (2 * 5 = 10 spacing):
-    // - Child 0 (inflexible): intrinsic width 50, constant height 20 -> remaining = 180 - 50 - 10 = 120.
-    // - Child 1 (flex 1 of 3 -> allocated width 40): AreaLeaf with area 1200 -> height 1200 / 40 = 30.
-    // - Child 2 (flex 2 of 3 -> allocated width 80): AreaLeaf with area 1600 -> height 1600 / 80 = 20.
-    // Max cross height = max(20, 30, 20) = 30 (naive pass-through of 180 would yield max(20, 6.67, 8.89) = 20).
+    // - Child 0 (flex 1 of 3 -> allocated width 40): AreaLeaf area 1200 -> height 1200 / 40 = 30.
+    // - Child 1 (inflexible): AreaLeaf max_width 50, area 1000 -> intrinsic width 50, height at 50 is 20
+    //   (remaining = 180 - 50 - 10 = 120; at unbounded width INF its height is 1000 / INF = 0).
+    // - Child 2 (flex 2 of 3 -> allocated width 80): AreaLeaf area 1600 -> height 1600 / 80 = 20.
+    // Max cross height at 180 = max(30, 20, 20) = 30; at INF = 0.
     let row_tree = box_node(RenderFlex::row().with_spacing(5.0))
-        .child(leaf(50.0, 20.0))
         .child(
             box_node(AreaLeaf {
                 min_width: 10.0,
@@ -826,6 +826,12 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
             })
             .with_flex_parent_data(FlexParentData::flexible(1)),
         )
+        .child(box_node(AreaLeaf {
+            min_width: 10.0,
+            max_width: 50.0,
+            area: 1000.0,
+            laid_out_height: 0.0,
+        }))
         .child(
             box_node(AreaLeaf {
                 min_width: 10.0,
@@ -839,13 +845,35 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
     let row_root = row_run.root();
     assert_eq!(row_run.min_intrinsic_height(row_root, 180.0), 30.0);
     assert_eq!(row_run.max_intrinsic_height(row_root, 180.0), 30.0);
+    assert_eq!(row_run.min_intrinsic_height(row_root, INF), 0.0);
+    assert_eq!(row_run.max_intrinsic_height(row_root, INF), 0.0);
+
+    // All-inflexible row (`total_flex == 0`): each child queries cross height at its own max intrinsic width.
+    let inflexible_row = box_node(RenderFlex::row().with_spacing(5.0)).child(box_node(AreaLeaf {
+        min_width: 10.0,
+        max_width: 50.0,
+        area: 1000.0,
+        laid_out_height: 0.0,
+    }));
+    let mut inflexible_run = frame(
+        inflexible_row,
+        BoxConstraints::tight(Size::new(200.0, 100.0)),
+    );
+    let inflexible_root = inflexible_run.root();
+    assert_eq!(
+        inflexible_run.min_intrinsic_height(inflexible_root, 180.0),
+        20.0
+    );
+    assert_eq!(
+        inflexible_run.min_intrinsic_height(inflexible_root, INF),
+        0.0
+    );
 
     // Column at height 180, spacing 5 across 3 children (remaining height = 120):
-    // - Child 0 (inflexible): intrinsic height 50, constant width 20.
-    // - Child 1 (flex 1 of 3 -> allocated height 40): AreaLeaf area 1400 -> width 1400 / 40 = 35.
+    // - Child 0 (flex 1 of 3 -> allocated height 40): AreaLeaf area 1400 -> width 1400 / 40 = 35.
+    // - Child 1 (inflexible): intrinsic height 50, constant width 20.
     // - Child 2 (flex 2 of 3 -> allocated height 80): AreaLeaf area 1600 -> width 1600 / 80 = 20.
     let col_tree = box_node(RenderFlex::column().with_spacing(5.0))
-        .child(leaf(20.0, 50.0))
         .child(
             box_node(AreaLeaf {
                 min_width: 10.0,
@@ -855,6 +883,7 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
             })
             .with_flex_parent_data(FlexParentData::flexible(1)),
         )
+        .child(leaf(20.0, 50.0))
         .child(
             box_node(AreaLeaf {
                 min_width: 10.0,
@@ -873,30 +902,64 @@ pub(super) fn harness_flex_cross_intrinsics_allocate_remaining_main_extent_by_fl
     assert_eq!(col_run.max_intrinsic_width(col_root, INF), 100.0);
 }
 
-/// Non-positive `FlexParentData::flex` values (`Some(0)` or `Some(-k)`) are
-/// treated as inflexible in Pass 1 and contribute zero to `total_flex`,
-/// matching `fold_main_axis_intrinsics`.
+/// Non-positive `FlexParentData::flex` values (`None`, `Some(0)`, or `Some(-k)`)
+/// are treated as inflexible in Pass 1 and contribute zero to `total_flex`, and
+/// `i32::MAX` flex factors sum in `i64` without overflow across layout and
+/// intrinsics.
 pub(super) fn harness_flex_non_positive_flex_factor_lays_out_as_inflexible() {
-    let negative = FlexParentData {
-        flex: Some(-2),
-        ..Default::default()
-    };
-    let tight_one = FlexParentData::flexible(1).with_fit(FlexFit::Tight);
+    for non_positive in [
+        FlexParentData::default(),
+        FlexParentData::flexible(0),
+        FlexParentData::flexible(-2),
+    ] {
+        let tight_one = FlexParentData::flexible(1).with_fit(FlexFit::Tight);
+        let mut run = frame(
+            box_node(RenderFlex::row())
+                .child(
+                    leaf(40.0, 15.0)
+                        .label("c0")
+                        .with_flex_parent_data(non_positive),
+                )
+                .child(
+                    leaf(10.0, 20.0)
+                        .label("c1")
+                        .with_flex_parent_data(tight_one),
+                ),
+            BoxConstraints::tight(Size::new(200.0, 50.0)),
+        );
+        assert_eq!(
+            placements(&run, 2),
+            vec![placed(0.0, 0.0, 40.0, 15.0), placed(40.0, 0.0, 160.0, 20.0),]
+        );
+        let root = run.root();
+        assert_eq!(run.min_intrinsic_width(root, 50.0), 50.0);
+        assert_eq!(run.max_intrinsic_width(root, 50.0), 50.0);
+        assert_eq!(run.min_intrinsic_height(root, 200.0), 20.0);
+        assert_eq!(run.max_intrinsic_height(root, 200.0), 20.0);
+    }
 
-    let run = frame(
-        box_node(RenderFlex::row())
-            .child(leaf(40.0, 15.0).label("c0").with_flex_parent_data(negative))
-            .child(
-                leaf(10.0, 20.0)
-                    .label("c1")
-                    .with_flex_parent_data(tight_one),
-            ),
-        BoxConstraints::tight(Size::new(200.0, 50.0)),
-    );
+    // Two `i32::MAX` tight children split a 200px row 50/50 without `i32` sum overflow.
+    let mut max_flex_run =
+        frame(
+            box_node(RenderFlex::row())
+                .child(leaf(10.0, 20.0).label("c0").with_flex_parent_data(
+                    FlexParentData::flexible(i32::MAX).with_fit(FlexFit::Tight),
+                ))
+                .child(leaf(30.0, 25.0).label("c1").with_flex_parent_data(
+                    FlexParentData::flexible(i32::MAX).with_fit(FlexFit::Tight),
+                )),
+            BoxConstraints::tight(Size::new(200.0, 50.0)),
+        );
     assert_eq!(
-        placements(&run, 2),
-        vec![placed(0.0, 0.0, 40.0, 15.0), placed(40.0, 0.0, 160.0, 20.0),]
+        placements(&max_flex_run, 2),
+        vec![
+            placed(0.0, 0.0, 100.0, 20.0),
+            placed(100.0, 0.0, 100.0, 25.0),
+        ]
     );
+    let max_root = max_flex_run.root();
+    assert_eq!(max_flex_run.max_intrinsic_width(max_root, 50.0), 60.0);
+    assert_eq!(max_flex_run.max_intrinsic_height(max_root, 200.0), 25.0);
 }
 
 #[derive(Debug)]
@@ -994,17 +1057,26 @@ impl RenderBox for ZeroAllocDryReference {
         constraints: BoxConstraints,
         ctx: &mut BoxDryLayoutContext<'_>,
     ) -> flui_rendering::RenderResult<Size> {
-        // Queries each child under the same distinct/shared constraint shapes as the 8-child row
+        // Queries each child under the same distinct/shared constraint shapes as the N-child row
         // without allocating any container scratch buffer, isolating flui-rendering's query-driver
         // allocations.
+        let child_count = ctx.child_count();
+        let inflexible_count = child_count.div_ceil(2) as f64;
+        let total_flex: f64 = (0..child_count)
+            .filter(|index| index % 2 == 1)
+            .map(|index| ((index % 3) + 1) as f64)
+            .sum();
         let loose = BoxConstraints::new(0.0, INF, 0.0, constraints.max_height);
-        let remaining = (constraints.max_width - 4.0 * 20.0 - 7.0 * 4.0).max(0.0);
-        for index in 0..ctx.child_count() {
+        let remaining = (constraints.max_width
+            - inflexible_count * 20.0
+            - child_count.saturating_sub(1) as f64 * 4.0)
+            .max(0.0);
+        for index in 0..child_count {
             let c = if index % 2 == 0 {
                 loose
             } else {
-                let flex = ((index as i32 % 3) + 1) as f64;
-                let share = remaining * (flex / 9.0);
+                let flex = ((index % 3) + 1) as f64;
+                let share = remaining * (flex / total_flex);
                 if index % 4 == 1 {
                     BoxConstraints::new(share, share, 0.0, constraints.max_height)
                 } else {
@@ -1025,14 +1097,23 @@ impl RenderBox for ZeroAllocDryReference {
         baseline: TextBaseline,
         ctx: &mut BoxDryBaselineContext<'_>,
     ) -> flui_rendering::RenderResult<Option<f64>> {
+        let child_count = ctx.child_count();
+        let inflexible_count = child_count.div_ceil(2) as f64;
+        let total_flex: f64 = (0..child_count)
+            .filter(|index| index % 2 == 1)
+            .map(|index| ((index % 3) + 1) as f64)
+            .sum();
         let loose = BoxConstraints::new(0.0, INF, 0.0, constraints.max_height);
-        let remaining = (constraints.max_width - 4.0 * 20.0 - 7.0 * 4.0).max(0.0);
-        for index in 0..ctx.child_count() {
+        let remaining = (constraints.max_width
+            - inflexible_count * 20.0
+            - child_count.saturating_sub(1) as f64 * 4.0)
+            .max(0.0);
+        for index in 0..child_count {
             let c = if index % 2 == 0 {
                 loose
             } else {
-                let flex = ((index as i32 % 3) + 1) as f64;
-                let share = remaining * (flex / 9.0);
+                let flex = ((index % 3) + 1) as f64;
+                let share = remaining * (flex / total_flex);
                 if index % 4 == 1 {
                     BoxConstraints::new(share, share, 0.0, constraints.max_height)
                 } else {
@@ -1047,8 +1128,10 @@ impl RenderBox for ZeroAllocDryReference {
 }
 
 /// Laying out an 8-child `RenderFlex` (both standard and baseline-aligned)
-/// allocates zero heap blocks, and dry-layout / dry-baseline add zero container
-/// allocations beyond `flui-rendering`'s query walk.
+/// allocates zero heap blocks, dry-layout and dry-baseline add zero container
+/// allocations beyond `flui-rendering`'s query walk, and a 12-child row spills
+/// only the scratch buffers its alignment and query path require while keeping
+/// dry queries equal to live geometry and baselines.
 pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children() {
     use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 
@@ -1057,120 +1140,181 @@ pub(super) fn harness_flex_perform_layout_allocates_nothing_up_to_eight_children
         "render_object_harness must install CountingAllocator"
     );
 
-    for alignment in [CrossAxisAlignment::Center, CrossAxisAlignment::Baseline] {
-        let last_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-        let last_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-        let last_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-        let add_children = |mut parent: TreeNode| {
-            for index in 0..8_i32 {
-                let child = box_node(AreaLeaf {
-                    min_width: 10.0,
-                    max_width: 20.0,
-                    area: 320.0,
-                    laid_out_height: 0.0,
-                });
-                let child = if index % 2 == 0 {
-                    child
-                } else {
-                    let fit = if index % 4 == 1 {
-                        FlexFit::Tight
+    for (child_count, expected_live_allocs, expected_dry_layout_allocs, expected_dry_base_allocs) in [
+        (8_i32, (0_u64, 0_u64), (0_u64, 0_u64), (0_u64, 0_u64)),
+        (12_i32, (3_u64, 4_u64), (2_u64, 3_u64), (4_u64, 5_u64)),
+    ] {
+        for alignment in [CrossAxisAlignment::Center, CrossAxisAlignment::Baseline] {
+            let is_baseline = alignment == CrossAxisAlignment::Baseline;
+            let last_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+            let last_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+            let last_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+            let add_children = |mut parent: TreeNode| {
+                for index in 0..child_count {
+                    let child = box_node(AreaLeaf {
+                        min_width: 10.0,
+                        max_width: 20.0,
+                        area: 240.0 + f64::from(index) * 20.0,
+                        laid_out_height: 0.0,
+                    });
+                    let child = if index % 2 == 0 {
+                        child
                     } else {
-                        FlexFit::Loose
+                        let fit = if index % 4 == 1 {
+                            FlexFit::Tight
+                        } else {
+                            FlexFit::Loose
+                        };
+                        child.with_flex_parent_data(
+                            FlexParentData::flexible((index % 3) + 1).with_fit(fit),
+                        )
                     };
-                    child.with_flex_parent_data(
-                        FlexParentData::flexible((index % 3) + 1).with_fit(fit),
+                    parent = parent.child(child);
+                }
+                parent
+            };
+            let build_flex = || {
+                add_children(
+                    box_node(
+                        RenderFlex::row()
+                            .with_main_axis_size(MainAxisSize::Min)
+                            .with_cross_axis_alignment(alignment)
+                            .with_spacing(4.0),
                     )
-                };
-                parent = parent.child(child);
-            }
-            parent
-        };
-        let build_flex = || {
-            add_children(box_node(
-                RenderFlex::row()
-                    .with_cross_axis_alignment(alignment)
-                    .with_spacing(4.0),
-            ))
-        };
+                    .label("flex"),
+                )
+            };
 
-        // Warm initial frame at 400x80, then relayout at 480x96 and assert 0 heap allocations.
-        let mut run = RenderTester::mount(
-            box_node(ChildLayoutHeapProbe {
-                layout: std::rc::Rc::clone(&last_layout),
-                dry_layout: std::rc::Rc::clone(&last_dry_layout),
-                dry_baseline: std::rc::Rc::clone(&last_dry_baseline),
-            })
-            .child(build_flex()),
-        )
-        .with_constraints(BoxConstraints::tight(Size::new(400.0, 80.0)))
-        .run_frame();
+            let mut run = RenderTester::mount(
+                box_node(ChildLayoutHeapProbe {
+                    layout: std::rc::Rc::clone(&last_layout),
+                    dry_layout: std::rc::Rc::clone(&last_dry_layout),
+                    dry_baseline: std::rc::Rc::clone(&last_dry_baseline),
+                })
+                .child(build_flex()),
+            )
+            .with_constraints(BoxConstraints::loose(Size::new(400.0, 80.0)))
+            .run_frame();
 
-        run.owner_mut()
-            .set_root_constraints(Some(BoxConstraints::tight(Size::new(480.0, 96.0))));
-        run.pump_frames(1);
-        let live_delta = last_layout.get();
-        assert_eq!(
-            (live_delta.allocations, live_delta.allocated_bytes),
-            (0, 0),
-            "alignment={alignment:?}: RenderFlex::perform_layout with 8 children allocated {live_delta:?}"
-        );
-
-        let ref_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-        let ref_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-        let ref_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
-        let mut ref_run = RenderTester::mount(
-            box_node(ChildLayoutHeapProbe {
-                layout: ref_layout,
-                dry_layout: std::rc::Rc::clone(&ref_dry_layout),
-                dry_baseline: std::rc::Rc::clone(&ref_dry_baseline),
-            })
-            .child(add_children(box_node(ZeroAllocDryReference {
-                baseline_aligned: alignment == CrossAxisAlignment::Baseline,
-            }))),
-        )
-        .with_constraints(BoxConstraints::tight(Size::new(400.0, 80.0)))
-        .run_frame();
-
-        let root = run.root();
-        let ref_root = ref_run.root();
-        for warm in [
-            Size::new(400.0, 80.0),
-            Size::new(420.0, 84.0),
-            Size::new(440.0, 88.0),
-            Size::new(460.0, 92.0),
-        ] {
-            let _ = run.dry_layout(root, BoxConstraints::tight(warm));
-            let _ = run.dry_baseline(root, BoxConstraints::tight(warm), TextBaseline::Alphabetic);
-            let _ = ref_run.dry_layout(ref_root, BoxConstraints::tight(warm));
-            let _ = ref_run.dry_baseline(
-                ref_root,
-                BoxConstraints::tight(warm),
-                TextBaseline::Alphabetic,
+            let target_constraints = BoxConstraints::loose(Size::new(480.0, 96.0));
+            run.owner_mut()
+                .set_root_constraints(Some(target_constraints));
+            run.pump_frames(1);
+            let live_delta = last_layout.get();
+            let want_live = if is_baseline {
+                expected_live_allocs.1
+            } else {
+                expected_live_allocs.0
+            };
+            assert_eq!(
+                live_delta.allocations, want_live,
+                "children={child_count}, alignment={alignment:?}: RenderFlex::perform_layout allocated {live_delta:?}"
             );
-        }
-        let _ = run.dry_layout(root, BoxConstraints::tight(Size::new(500.0, 100.0)));
-        let _ = ref_run.dry_layout(ref_root, BoxConstraints::tight(Size::new(500.0, 100.0)));
-        assert_eq!(
-            last_dry_layout.get(),
-            ref_dry_layout.get(),
-            "alignment={alignment:?}: RenderFlex::compute_dry_layout added container heap allocations"
-        );
+            if child_count <= 8 {
+                assert_eq!(live_delta.allocated_bytes, 0);
+            }
 
-        let _ = run.dry_baseline(
-            root,
-            BoxConstraints::tight(Size::new(520.0, 104.0)),
-            TextBaseline::Alphabetic,
-        );
-        let _ = ref_run.dry_baseline(
-            ref_root,
-            BoxConstraints::tight(Size::new(520.0, 104.0)),
-            TextBaseline::Alphabetic,
-        );
-        assert_eq!(
-            last_dry_baseline.get(),
-            ref_dry_baseline.get(),
-            "alignment={alignment:?}: RenderFlex::compute_dry_baseline added container heap allocations"
-        );
+            let flex_id = run.id("flex");
+            let live_size = run.box_geometry(flex_id);
+
+            let ref_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+            let ref_dry_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+            let ref_dry_baseline = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+            let mut ref_run = RenderTester::mount(
+                box_node(ChildLayoutHeapProbe {
+                    layout: ref_layout,
+                    dry_layout: std::rc::Rc::clone(&ref_dry_layout),
+                    dry_baseline: std::rc::Rc::clone(&ref_dry_baseline),
+                })
+                .child(add_children(box_node(ZeroAllocDryReference {
+                    baseline_aligned: is_baseline,
+                }))),
+            )
+            .with_constraints(BoxConstraints::loose(Size::new(400.0, 80.0)))
+            .run_frame();
+
+            let root = run.root();
+            let ref_root = ref_run.root();
+            for warm in [
+                Size::new(400.0, 80.0),
+                Size::new(420.0, 84.0),
+                Size::new(440.0, 88.0),
+                Size::new(460.0, 92.0),
+            ] {
+                let _ = run.dry_layout(root, BoxConstraints::loose(warm));
+                let _ =
+                    run.dry_baseline(root, BoxConstraints::loose(warm), TextBaseline::Alphabetic);
+                let _ = ref_run.dry_layout(ref_root, BoxConstraints::loose(warm));
+                let _ = ref_run.dry_baseline(
+                    ref_root,
+                    BoxConstraints::loose(warm),
+                    TextBaseline::Alphabetic,
+                );
+            }
+
+            let dry_query_constraints = BoxConstraints::loose(Size::new(500.0, 100.0));
+            let dry_size_at_target = run.dry_layout(flex_id, target_constraints);
+            assert_eq!(
+                dry_size_at_target, live_size,
+                "children={child_count}, alignment={alignment:?}: dry_layout must match live size"
+            );
+
+            let _ = run.dry_layout(root, dry_query_constraints);
+            let _ = ref_run.dry_layout(ref_root, dry_query_constraints);
+            let want_dry_layout = if is_baseline {
+                expected_dry_layout_allocs.1
+            } else {
+                expected_dry_layout_allocs.0
+            };
+            assert_eq!(
+                last_dry_layout.get().allocations,
+                ref_dry_layout.get().allocations + want_dry_layout,
+                "children={child_count}, alignment={alignment:?}: unexpected dry_layout allocations ({:?} vs ref {:?})",
+                last_dry_layout.get(),
+                ref_dry_layout.get()
+            );
+            if child_count <= 8 {
+                assert_eq!(
+                    last_dry_layout.get().allocated_bytes,
+                    ref_dry_layout.get().allocated_bytes
+                );
+            }
+
+            let dry_base_constraints = BoxConstraints::loose(Size::new(520.0, 104.0));
+            let _ = run.dry_baseline(root, dry_base_constraints, TextBaseline::Alphabetic);
+            let _ = ref_run.dry_baseline(ref_root, dry_base_constraints, TextBaseline::Alphabetic);
+            let want_dry_base = if is_baseline {
+                expected_dry_base_allocs.1
+            } else {
+                expected_dry_base_allocs.0
+            };
+            assert_eq!(
+                last_dry_baseline.get().allocations,
+                ref_dry_baseline.get().allocations + want_dry_base,
+                "children={child_count}, alignment={alignment:?}: unexpected dry_baseline allocations ({:?} vs ref {:?})",
+                last_dry_baseline.get(),
+                ref_dry_baseline.get()
+            );
+            if child_count <= 8 {
+                assert_eq!(
+                    last_dry_baseline.get().allocated_bytes,
+                    ref_dry_baseline.get().allocated_bytes
+                );
+            }
+
+            // Verify dry_baseline matches live baseline at target_constraints for both baseline kinds.
+            let dry_alpha = run.dry_baseline(flex_id, target_constraints, TextBaseline::Alphabetic);
+            let dry_ideo = run.dry_baseline(flex_id, target_constraints, TextBaseline::Ideographic);
+            assert!(
+                dry_alpha.is_some(),
+                "AreaLeaf children report an alphabetic baseline"
+            );
+            assert_eq!(dry_ideo, None);
+            if is_baseline {
+                // Under Baseline alignment on Alphabetic, every child shifts so its baseline lands at max_height == live_size.height.
+                assert_eq!(dry_alpha, Some(live_size.height));
+            }
+        }
     }
 }
 
