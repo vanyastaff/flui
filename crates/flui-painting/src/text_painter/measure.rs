@@ -422,10 +422,18 @@ impl TextPainter {
     }
 }
 
+/// Each shaped span's text and merged style, in shaping order; one span,
+/// the common paragraph, sits inline.
+pub(super) type AuthoredSpans = SmallVec<[(String, Option<TextStyle>); 1]>;
+
+/// The spans [`AuthoredSpans`] takes room for when it leaves its inline
+/// span, the room a `Vec`'s first push takes.
+const FIRST_SPILL: usize = 4;
+
 /// Owned typography shared by a measurement's committed and transient shapes.
 /// It never replaces the painter's authored span tree or crosses measurements.
 pub(super) struct ResolvedText {
-    pub(super) spans: Vec<(String, Option<TextStyle>)>,
+    pub(super) spans: AuthoredSpans,
     pub(super) default_style: Option<TextStyle>,
     pub(super) font_size: f32,
     pub(super) answers: Vec<super::TextResolvedSize>,
@@ -470,9 +478,14 @@ pub(super) enum LineOverflow {
 ///
 /// Average and worst case O(total spans + text bytes): one pre-order
 /// walk.
-pub(super) fn collect_authored_spans(span: &InlineSpan) -> Vec<(String, Option<TextStyle>)> {
-    let mut out = Vec::new();
+pub(super) fn collect_authored_spans(span: &InlineSpan) -> AuthoredSpans {
+    let mut out = AuthoredSpans::new();
     for_each_authored(span, |text, style| {
+        // Leaving the inline span, take room for `FIRST_SPILL` spans, so past
+        // it the spans grow to 4, 8, 16 and on as a `Vec`'s do.
+        if out.len() == out.inline_size() {
+            out.reserve_exact(FIRST_SPILL - out.len());
+        }
         out.push((text.to_owned(), style.clone()));
     });
     out
@@ -524,5 +537,29 @@ fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, &Option<Text
         // The shaper gives the replacement character a glyph; its position
         // is tracked separately for widget rendering.
         InlineSpan::Placeholder(_placeholder) => visit("\u{FFFC}", &None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_authored_spans;
+    use crate::typography::{InlineSpan, TextSpan};
+
+    /// One span sits inline; leaving it takes room for four, as a `Vec`'s
+    /// first push does, and past four the room doubles.
+    #[test]
+    fn authored_spans_keep_one_inline_and_then_grow_as_a_vec_does() {
+        for (spans, room) in [(1, 1), (2, 4), (4, 4), (5, 8)] {
+            let mut root = TextSpan::new("a");
+            for _ in 1..spans {
+                root = root.with_child(TextSpan::new(" b"));
+            }
+            let collected = collect_authored_spans(&InlineSpan::from(root));
+            assert_eq!(
+                (collected.len(), collected.spilled(), collected.capacity()),
+                (spans, spans > 1, room),
+                "{spans} spans"
+            );
+        }
     }
 }
