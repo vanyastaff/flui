@@ -79,6 +79,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::paint::Clip;
+use smallvec::SmallVec;
 
 use flui_rendering::{
     BoxProtocol, Protocol,
@@ -249,10 +250,10 @@ struct WrapSizes {
     /// Constrained container size.
     container: Size,
     /// Run descriptors built in Phase 1; used by Phase 3 for positioning.
-    runs: Vec<RunMetrics>,
+    runs: SmallVec<[RunMetrics; 8]>,
     /// Per-child sizes in child order, parallel to the child index; used by
     /// Phase 3 to compute each child's main/cross extent and offset.
-    child_sizes: Vec<Size>,
+    child_sizes: SmallVec<[Size; 16]>,
     /// The children the runs place.
     shown: Shown,
     /// The children before the indicator that the runs do not place.
@@ -701,10 +702,10 @@ impl RenderWrap {
         extents: &[(f64, f64)],
         main_limit: f64,
         reserve: Option<f64>,
-    ) -> (Vec<RunMetrics>, Shown, usize) {
+    ) -> (SmallVec<[RunMetrics; 8]>, Shown, usize) {
         let indicator = self.indicator_index(extents.len());
         let items = indicator.unwrap_or(extents.len());
-        let mut runs: Vec<RunMetrics> = Vec::new();
+        let mut runs: SmallVec<[RunMetrics; 8]> = SmallVec::new();
         let mut first = 0_usize;
         while first < items {
             let mut count = 1_usize;
@@ -841,11 +842,11 @@ impl RenderWrap {
         let past_runs = sized.past_runs?;
         let max_runs = self.max_runs?;
         let index = self.indicator_index(sized.child_sizes.len())?;
-        let extents = sized
+        let extents: SmallVec<[(f64, f64); 16]> = sized
             .child_sizes
             .iter()
             .map(|&size| (self.main_extent(size), self.cross_extent(size)))
-            .collect::<Vec<(f64, f64)>>();
+            .collect();
         let mut labels = self
             .kept_reserve(&constraints, &extents, past_runs, max_runs)
             .map_or_else(Vec::new, |reserve| reserve.labels.clone());
@@ -892,8 +893,8 @@ impl RenderWrap {
         if child_count == 0 {
             return Ok(WrapSizes {
                 container: constraints.smallest(),
-                runs: vec![],
-                child_sizes: vec![],
+                runs: SmallVec::new(),
+                child_sizes: SmallVec::new(),
                 shown: Shown::default(),
                 hidden: 0,
                 reserve: None,
@@ -912,7 +913,8 @@ impl RenderWrap {
         // hidden children's, holds back no answer (`read_by_runs`).
         let indicator = self.indicator_index(child_count);
         let items = indicator.unwrap_or(child_count);
-        let mut child_sizes = vec![Size::ZERO; child_count];
+        let mut child_sizes: SmallVec<[Size; 16]> = SmallVec::with_capacity(child_count);
+        child_sizes.resize(child_count, Size::ZERO);
         let mut past_runs = None;
         let mut run_count = 0_usize;
         let mut run_main = 0.0_f64;
@@ -944,10 +946,10 @@ impl RenderWrap {
             }
             items
         };
-        let extents = child_sizes
+        let extents: SmallVec<[(f64, f64); 16]> = child_sizes
             .iter()
             .map(|&size| (self.main_extent(size), self.cross_extent(size)))
-            .collect::<Vec<(f64, f64)>>();
+            .collect();
         let reserve = self.reserve_for(&constraints, &extents, past_runs);
         let (runs, shown, hidden) = self.arrange_runs(&extents, main_limit, reserve);
 

@@ -33,7 +33,6 @@
 //! keeps it, and the list measures it, places it and shows it last. Its extent is the list's
 //! scroll obstruction.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -52,6 +51,7 @@ use flui_rendering::{
 };
 
 use super::band_parts::{BandParts, add_correction};
+use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::sticky_rows::{StickyRows, replace_sticky_rows};
@@ -106,7 +106,7 @@ pub struct RenderSliverList {
 
     /// Logical → dense-slot map rebuilt from parent-data on every pass.
     /// Kept as a field to reuse the allocation across passes.
-    logical_to_slot: BTreeMap<usize, usize>,
+    logical_to_slot: LogicalSlotMap,
 
     // ── anchor correction ───────────────────────────────────────────────────
     /// Accumulated anchor-correction delta not yet emitted to the viewport.
@@ -157,7 +157,7 @@ impl RenderSliverList {
             collection_label: None,
             default_extent_estimate,
             virtualizer: Virtualizer::new(item_count, default_extent_estimate),
-            logical_to_slot: BTreeMap::new(),
+            logical_to_slot: LogicalSlotMap::new(),
             pending_correction: 0.0,
             shown: SliverParts::new(),
             warned_unbounded: None,
@@ -287,7 +287,7 @@ impl Clone for RenderSliverList {
             collection_label: self.collection_label.clone(),
             default_extent_estimate: self.default_extent_estimate,
             virtualizer: self.virtualizer.clone(),
-            logical_to_slot: BTreeMap::new(), // transient — reset each pass
+            logical_to_slot: LogicalSlotMap::new(), // transient: reset each pass
             pending_correction: self.pending_correction,
             shown: self.shown.clone(),
             warned_unbounded: None,

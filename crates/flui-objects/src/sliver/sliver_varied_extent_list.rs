@@ -54,7 +54,6 @@
 //!
 //! Extents known only by laying an item out are `RenderSliverList`'s.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -75,6 +74,7 @@ use flui_rendering::{
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::band_parts::{BandParts, add_correction};
 use super::item_extent::{ItemAnswers, ItemExtentDelegate, ItemExtentDimensions};
+use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::sticky_rows::{StickyRows, replace_sticky_rows};
@@ -138,7 +138,7 @@ pub struct RenderSliverVariedExtentList {
     virtualizer: Virtualizer,
     /// Logical → dense-slot map rebuilt from parent data on every pass; a field to reuse the
     /// allocation.
-    logical_to_slot: BTreeMap<usize, usize>,
+    logical_to_slot: LogicalSlotMap,
     /// What a change of answers owes the viewport: stale answers, whether a layout has shown
     /// the list, and the point a layout that has not returned took.
     settlement: AnswerSettlement,
@@ -173,7 +173,7 @@ impl RenderSliverVariedExtentList {
             delegate,
             dimensions: None,
             virtualizer: Virtualizer::new(item_count, FIRST_ESTIMATE),
-            logical_to_slot: BTreeMap::new(),
+            logical_to_slot: LogicalSlotMap::new(),
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,

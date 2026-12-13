@@ -51,8 +51,6 @@
 //!   applies the same leading/trailing policy. Cross-object ledger:
 //!   [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §Mapping decisions.
 
-use std::collections::BTreeMap;
-
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
@@ -65,6 +63,7 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
+use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 use crate::shown::{PartsBuilder, SliverParts};
@@ -89,7 +88,7 @@ pub struct RenderSliverFixedExtentList {
     collection_label: Option<std::sync::Arc<str>>,
     /// Logical index → dense slot of every attached child, rebuilt each pass
     /// from the children's parent data.
-    logical_to_slot: BTreeMap<usize, usize>,
+    logical_to_slot: LogicalSlotMap,
     /// The children the last layout positioned in its window, shown, and the
     /// pinned residents it laid out outside it, announced. Paint, hit testing
     /// and the semantics visit read it.
@@ -158,7 +157,7 @@ impl RenderSliverFixedExtentList {
             item_count,
             collection: None,
             collection_label: None,
-            logical_to_slot: BTreeMap::new(),
+            logical_to_slot: LogicalSlotMap::new(),
             shown: SliverParts::new(),
             warned_truncation_for: None,
             pinned: PinnedChildren::default(),
@@ -459,7 +458,7 @@ impl RenderSliverFixedExtentList {
             constraints.as_box_constraints(self.item_extent, self.item_extent, None);
         let mut effective_count = effective_count;
         for logical_index in first..=last {
-            if let Some(&slot) = self.logical_to_slot.get(&logical_index) {
+            if let Some(slot) = self.logical_to_slot.get(logical_index) {
                 ctx.layout_box_child(slot, child_constraints)?;
                 if let Some(pd) = ctx.child_parent_data_mut(slot) {
                     pd.layout_offset = self.index_to_layout_offset(logical_index);
@@ -512,7 +511,7 @@ impl RenderSliverFixedExtentList {
             .with_visual_overflow(overflows_paint_window || constraints.scroll_offset > 0.0);
 
         for logical_index in first..=last {
-            if let Some(&slot) = self.logical_to_slot.get(&logical_index) {
+            if let Some(slot) = self.logical_to_slot.get(logical_index) {
                 let paint_offset = child_paint_offset(
                     &constraints,
                     &geometry,

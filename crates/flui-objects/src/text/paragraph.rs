@@ -85,6 +85,10 @@ pub struct RenderParagraph {
     start_handle: Option<LayerLink>,
     /// Where the selection's end is published for a handle, if anywhere.
     end_handle: Option<LayerLink>,
+    /// Lazily flattened plain text of `self.painter.text()`, invalidated in
+    /// `set_text` so selection, handle-leader, and semantics passes borrow
+    /// `&str` without re-allocating per frame or holding a `RefCell` borrow.
+    plain_text: std::cell::RefCell<Option<std::rc::Rc<str>>>,
 }
 
 impl RenderParagraph {
@@ -106,7 +110,22 @@ impl RenderParagraph {
             selection_color: Color::TRANSPARENT,
             start_handle: None,
             end_handle: None,
+            plain_text: std::cell::RefCell::new(None),
         }
+    }
+
+    fn with_plain_text<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        let text = {
+            let mut cached = self.plain_text.borrow_mut();
+            std::rc::Rc::clone(cached.get_or_insert_with(|| {
+                std::rc::Rc::<str>::from(
+                    self.painter
+                        .text()
+                        .map_or_default(InlineSpan::to_plain_text),
+                )
+            }))
+        };
+        f(&text)
     }
 
     /// Routes the text's links (builder form): one route per link, in
@@ -246,18 +265,16 @@ impl RenderParagraph {
         };
         // The ends sit where the highlight ends: on the grapheme boundaries
         // of the current text.
-        let text = self
-            .painter
-            .text()
-            .map_or_default(InlineSpan::to_plain_text);
-        let floor = |byte: usize| text_boundaries::grapheme_floor(&text, byte);
-        let ends = [
-            (
-                self.start_handle,
-                TextPosition::downstream(floor(range.start)),
-            ),
-            (self.end_handle, TextPosition::upstream(floor(range.end))),
-        ];
+        let ends = self.with_plain_text(|text| {
+            let floor = |byte: usize| text_boundaries::grapheme_floor(text, byte);
+            [
+                (
+                    self.start_handle,
+                    TextPosition::downstream(floor(range.start)),
+                ),
+                (self.end_handle, TextPosition::upstream(floor(range.end))),
+            ]
+        });
         let lines = self.painter.line_metrics();
         for (link, position) in ends {
             let Some(link) = link else {
@@ -283,19 +300,20 @@ impl RenderParagraph {
         if range.is_empty() || self.selection_color.is_transparent() {
             return;
         }
-        let Some(span) = self.painter.text() else {
+        if self.painter.text().is_none() {
             return;
-        };
-        let text = span.to_plain_text();
-        let (start, end) = (
-            text_boundaries::grapheme_floor(&text, range.start),
-            text_boundaries::grapheme_floor(&text, range.end),
-        );
+        }
+        let (start, end) = self.with_plain_text(|text| {
+            (
+                text_boundaries::grapheme_floor(text, range.start),
+                text_boundaries::grapheme_floor(text, range.end),
+            )
+        });
         if start >= end {
             return;
         }
         let paint = Paint::fill(self.selection_color);
-        let mut drawn: Vec<Rect> = Vec::new();
+        let mut drawn: smallvec::SmallVec<[Rect; 8]> = smallvec::SmallVec::new();
         for text_box in self.painter.boxes_for_selection(start, end) {
             if text_box.rect.is_empty() || drawn.contains(&text_box.rect) {
                 continue;
@@ -350,13 +368,12 @@ impl RenderParagraph {
         if span.semantics_text_is_empty() {
             return None;
         }
-        let plain = span.to_plain_text();
         let cuts = if self.reads_by_regions() {
             self.runs.region_edges()
         } else {
             Vec::new()
         };
-        self.semantics_text_content(&plain, &cuts)
+        self.with_plain_text(|plain| self.semantics_text_content(plain, &cuts))
     }
 
     /// Whether the text is read through regions of its own instead of one
@@ -554,6 +571,7 @@ impl RenderParagraph {
                 .text()
                 .is_some_and(|old| old.semantics_text_eq(&text));
         self.runs = runs;
+        *self.plain_text.borrow_mut() = None;
         let impact = text_invalidation_impact(self.painter.set_text(Some(text)), true);
         if semantics_changed {
             impact | flui_rendering::RenderUpdateImpact::SEMANTICS

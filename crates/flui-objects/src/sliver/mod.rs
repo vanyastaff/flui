@@ -4,6 +4,7 @@ mod carousel;
 mod child_sized_header;
 mod floating_header_state;
 mod item_extent;
+mod logical_slot_map;
 mod max_paint_rect;
 pub(crate) mod pass_through;
 mod pinned;

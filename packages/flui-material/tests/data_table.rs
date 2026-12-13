@@ -330,3 +330,26 @@ pub fn the_checkboxes_are_named_in_the_ambient_language() {
         t.finish();
     }
 }
+
+pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking() {
+    use flui_objects::RenderTable;
+
+    let table = DataTable::new(
+        vec![text_column("Name")],
+        vec![DataRow::new(vec![text_cell("Ada")])],
+    )
+    .data_row_min_height(64.0);
+
+    let mut t = mount(ThemeData::light(), table);
+    let size = t
+        .frame()
+        .only::<RenderTable>()
+        .expect("mounted table")
+        .size
+        .expect("laid out");
+    assert!(
+        size.height >= 120.0,
+        "56px heading + >=64px data row must lay out to >=120px without clamping min>max, got {size:?}"
+    );
+    t.finish();
+}
