@@ -180,6 +180,26 @@ pub(super) trait BandRows {
     /// How far row `index` is set in across the axis: it is laid out in the
     /// cross-axis extent left after it, in logical pixels.
     fn inset(&self, index: usize, cross_axis_extent: f64) -> f64;
+
+    /// Whether a reveal clip hides row `index` whole under `virtualizer`.
+    fn is_hidden(&self, _virtualizer: &Virtualizer, _index: usize) -> bool {
+        false
+    }
+
+    /// The first row in `index..last` not hidden whole by a reveal clip, or `last`.
+    fn next_visible(&self, _virtualizer: &Virtualizer, index: usize, last: usize) -> usize {
+        index.min(last)
+    }
+
+    /// The last row in `first..index` not hidden whole by a reveal clip.
+    fn previous_visible(
+        &self,
+        _virtualizer: &Virtualizer,
+        index: usize,
+        first: usize,
+    ) -> Option<usize> {
+        (index > first).then(|| index - 1)
+    }
 }
 
 /// A delegate and the dimensions its answers are asked under, for one
@@ -360,9 +380,51 @@ fn previous_taking_room(v: &Virtualizer, mut index: usize, first: usize) -> Opti
     None
 }
 
+/// The first item in `index..last` that takes room and is not hidden whole by a
+/// reveal clip, or `last`.
+fn next_visible_taking_room(
+    v: &Virtualizer,
+    rows: Option<&dyn BandRows>,
+    mut index: usize,
+    last: usize,
+) -> usize {
+    loop {
+        let room = next_taking_room(v, index, last);
+        let Some(rows) = rows else {
+            return room;
+        };
+        let visible = rows.next_visible(v, room, last);
+        if visible == room || visible >= last {
+            return visible;
+        }
+        index = visible;
+    }
+}
+
+/// The last item in `first..index` that takes room and is not hidden whole by a
+/// reveal clip.
+fn previous_visible_taking_room(
+    v: &Virtualizer,
+    rows: Option<&dyn BandRows>,
+    mut index: usize,
+    first: usize,
+) -> Option<usize> {
+    loop {
+        let room = previous_taking_room(v, index, first)?;
+        let Some(rows) = rows else {
+            return Some(room);
+        };
+        let visible = rows.previous_visible(v, room + 1, first)?;
+        if visible == room {
+            return Some(visible);
+        }
+        index = visible + 1;
+    }
+}
+
 /// Holds a band to at most `limit` items that take room, keeping `lead`, the
-/// first visible item that does. Items of zero extent inside the band are
-/// neither counted nor built.
+/// first visible item that does. Items of zero extent or hidden whole by a
+/// reveal clip inside the band are neither counted nor built.
 #[derive(Clone, Copy, Debug)]
 struct BandCut {
     lead: usize,
@@ -373,25 +435,31 @@ impl BandCut {
     /// `[first, last)` when at most the limit of its items take room;
     /// otherwise the span of the limit's worth of them from the lead on, and
     /// before the lead what the limit leaves once the band reaches `last`.
-    fn cut(self, v: &Virtualizer, first: usize, last: usize) -> (usize, usize) {
+    fn cut(
+        self,
+        v: &Virtualizer,
+        rows: Option<&dyn BandRows>,
+        first: usize,
+        last: usize,
+    ) -> (usize, usize) {
         if last.saturating_sub(first) <= self.limit {
             return (first, last);
         }
-        let start = next_taking_room(v, self.lead.clamp(first, last - 1), last);
+        let start = next_visible_taking_room(v, rows, self.lead.clamp(first, last - 1), last);
         let mut counted = 0;
         let mut end = start;
         let mut at = start;
         while at < last && counted < self.limit {
             counted += 1;
             end = at + 1;
-            at = next_taking_room(v, end, last);
+            at = next_visible_taking_room(v, rows, end, last);
         }
         if at >= last {
             end = last;
         }
         let mut begin = start.min(end);
         while counted < self.limit {
-            let Some(before) = previous_taking_room(v, begin, first) else {
+            let Some(before) = previous_visible_taking_room(v, rows, begin, first) else {
                 begin = first;
                 break;
             };
@@ -467,10 +535,20 @@ impl BandExtents<'_> {
         }
     }
 
+    /// The row-placement mapping when an authored source does not lie at the
+    /// index's offsets.
+    fn rows(&self) -> Option<&dyn BandRows> {
+        match self {
+            Self::Authored(AuthoredExtents { rows, .. }) => *rows,
+            Self::Measured => None,
+        }
+    }
+
     /// The next item at or after `index` and before `last` the band settles:
     /// every item for a measured source; for an authored one the next item
-    /// that takes room or holds a resident, so a run of answered zero extents
-    /// costs one query and its residents are still laid out, at zero.
+    /// that takes room (and is not hidden whole by a reveal clip) or holds a
+    /// resident, so a run of answered zero extents or hidden reveal rows costs
+    /// one query and its residents are still laid out.
     fn next_in_band(
         &self,
         virtualizer: &Virtualizer,
@@ -480,20 +558,24 @@ impl BandExtents<'_> {
     ) -> usize {
         match self {
             Self::Measured => index,
-            Self::Authored(_) => {
+            Self::Authored(AuthoredExtents { rows, .. }) => {
                 let resident = logical_to_slot.first_in(index..last).unwrap_or(last);
-                next_taking_room(virtualizer, index, last).min(resident)
+                next_visible_taking_room(virtualizer, *rows, index, last).min(resident)
             }
         }
     }
 
     /// Whether an absent in-band item is requested: always for a measured
     /// source, whose extent is known only once its child is laid out; for an
-    /// authored one only when the item takes room.
+    /// authored one only when the item takes room and is not hidden whole by a
+    /// reveal clip.
     fn builds_absent(&self, virtualizer: &Virtualizer, logical_i: usize) -> bool {
         match self {
             Self::Measured => true,
-            Self::Authored(_) => takes_room(virtualizer, logical_i),
+            Self::Authored(AuthoredExtents { rows, .. }) => {
+                takes_room(virtualizer, logical_i)
+                    && !rows.is_some_and(|rows| rows.is_hidden(virtualizer, logical_i))
+            }
         }
     }
     /// Settles the extent of the item `logical_i`, laying out its resident in
@@ -704,6 +786,7 @@ where
     };
     let (cache_first, cache_last) = band_cut.cut(
         virtualizer,
+        extents.rows(),
         range.cache_first,
         range.cache_last.min(band_ceiling),
     );
@@ -862,6 +945,7 @@ where
         let widened = virtualizer.query(&extents.window(virtualizer, constraints));
         let (next_first, next_last) = band_cut.cut(
             virtualizer,
+            extents.rows(),
             widened.cache_first.min(covered_first),
             widened.cache_last.max(covered_last).min(band_ceiling),
         );
