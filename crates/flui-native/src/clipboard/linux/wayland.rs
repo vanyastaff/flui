@@ -645,9 +645,11 @@ impl NativeClipboard for SeatClipboard {
             }
         };
         match read {
-            RichRead::Now(outcome) => drop(answer.resolve(outcome)),
+            RichRead::Now(outcome) => {
+                let _ = answer.resolve(outcome);
+            }
             RichRead::Owned(text, extra) => {
-                drop(answer.resolve(read_owned_payload(&text, &extra, &ask)));
+                let _ = answer.resolve(read_owned_payload(&text, &extra, &ask));
             }
             RichRead::Offer(offer, fmt, form, mime) => {
                 use std::os::fd::AsFd as _;

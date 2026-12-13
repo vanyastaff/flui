@@ -93,8 +93,7 @@ impl ApplePasteboardOps for IOSPasteboard {
                     }
                     ClipboardFormat::Html => {
                         let uti = NSString::from_str(uti_str);
-                        // SAFETY: `dataForPasteboardType:` is a documented getter.
-                        let Some(data) = (unsafe { pasteboard.dataForPasteboardType(&uti) }) else {
+                        let Some(data) = pasteboard.dataForPasteboardType(&uti) else {
                             continue;
                         };
                         admit_payload_bytes(data.len() as u64, ask.limits())?;
@@ -104,8 +103,7 @@ impl ApplePasteboardOps for IOSPasteboard {
                     }
                     ClipboardFormat::Media(mime) => {
                         let uti = NSString::from_str(uti_str);
-                        // SAFETY: `dataForPasteboardType:` is a documented getter.
-                        let Some(data) = (unsafe { pasteboard.dataForPasteboardType(&uti) }) else {
+                        let Some(data) = pasteboard.dataForPasteboardType(&uti) else {
                             continue;
                         };
                         admit_payload_bytes(data.len() as u64, ask.limits())?;
@@ -167,8 +165,8 @@ impl ApplePasteboardOps for IOSPasteboard {
                 }
             }
 
-            let key_refs: Vec<&NSString> = keys.iter().map(Retained::as_ref).collect();
-            let val_refs: Vec<&AnyObject> = vals.iter().map(Retained::as_ref).collect();
+            let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+            let val_refs: Vec<&AnyObject> = vals.iter().map(|v| &**v).collect();
             let item = NSDictionary::<NSString, AnyObject>::from_slices(&key_refs, &val_refs);
             let items = NSArray::from_retained_slice(&[item]);
 
