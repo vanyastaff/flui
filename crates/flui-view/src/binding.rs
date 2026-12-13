@@ -250,20 +250,23 @@ impl WidgetsBinding {
                 }
                 Ok(inner.build_owner.element_for_global_key(key))
             },
-            move |id, f| {
+            move |key, f| {
                 let Some(inner) = visit_inner.upgrade() else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let Ok(inner) = inner.try_read() else {
                     return Err(RegistryBusy);
                 };
                 if inner.build_owner.owner_closed() {
-                    return Ok(());
+                    return Ok(false);
                 }
+                let Some(id) = inner.build_owner.element_for_global_key(key) else {
+                    return Ok(false);
+                };
                 if let Some(node) = inner.element_tree.get(id) {
                     f(node.element());
                 }
-                Ok(())
+                Ok(true)
             },
         )
     }

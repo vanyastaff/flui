@@ -240,11 +240,18 @@ fn retake_inactive_global_key(
         destination.unclaimed_old_slots,
     );
 
-    // Containment window — Activate: reactivate the whole subtree alone. Deactivation released
+    // Refresh inherited scopes and descendant depths against `new_parent`
+    // before `activate_subtree` runs: `activate_subtree` schedules inherited
+    // dependents onto the dirty heap at `node.depth()`, so leaving depths stale
+    // until after activation would key relocated descendants shallower than
+    // their moved parent during a mid-drain retake.
+    tree.recompute_subtree_ancestry(candidate_id, owner.child_manager_registry);
+
+    // Containment window: Activate. Reactivates the whole subtree alone. Deactivation released
     // every inherited edge; the owner schedules `did_change_dependencies`
     // for nodes that had dependencies so their next build registers
     // against the new ancestry. A descendant's own `ViewState::activate`
-    // can panic here — a behavior that catches its own (see
+    // can panic here; a behavior that catches its own (see
     // `StatefulBehavior::on_activate`) stages it under its own identity
     // and re-raises, so this still observes the unwind.
     owner.arm_lifecycle_panic_handoff();
@@ -259,16 +266,17 @@ fn retake_inactive_global_key(
     }
     owner.take_staged_lifecycle_panic();
 
-    // Framework code between the two windows, never user code — a `BUG:`
-    // here propagates uncontained (see `ChildHookPanic`'s doc). The
-    // subtree moved under a new parent, so its inherited scopes (built
-    // against the OLD ancestor chain) and descendant depths are stale.
-    // Recompute both top-down against `new_parent`.
-    tree.recompute_subtree_ancestry(candidate_id, owner.child_manager_registry);
-    tree.synchronize_destination_render_children_for_relocation(new_parent, &provisional);
+    // Framework code between the two windows, never user code (`BUG:` panics
+    // propagate uncontained; see `ChildHookPanic`'s doc).
     for &(element_id, _) in &relocation.frontier {
         tree.reset_ancestor_parent_data(element_id);
     }
+    tree.synchronize_destination_render_children_for_relocation(
+        new_parent,
+        &provisional,
+        &relocation.frontier,
+    );
+    tree.mark_render_reorder_needed_for(new_parent);
     attach_render_relocation(&mut relocation);
 
     // Containment window — Update: the retake's own `update`.
@@ -411,6 +419,7 @@ fn retake_active_global_key(
             );
         }
     }
+    tree.mark_render_reorder_needed_for(from_parent);
     detach_render_relocation(&mut relocation);
 
     let (parent_depth, child_parent_render_id, child_sliver_slot) =
@@ -446,8 +455,14 @@ fn retake_active_global_key(
         destination.unclaimed_old_slots,
     );
 
-    // Containment window — Activate: reactivate the whole subtree alone. A descendant's own
-    // `ViewState::activate` can panic here — a behavior that catches its
+    // Deactivation above synchronously released dependency edges for the
+    // entire subtree. Refresh inherited scopes and recursive depths against
+    // `new_parent` before `activate_subtree` schedules inherited dependents
+    // onto the dirty heap.
+    tree.recompute_subtree_ancestry(candidate_id, owner.child_manager_registry);
+
+    // Containment window: Activate. Reactivates the whole subtree alone. A descendant's own
+    // `ViewState::activate` can panic here; a behavior that catches its
     // own (see `StatefulBehavior::on_activate`) stages it under its own
     // identity and re-raises, so this still observes the unwind.
     owner.arm_lifecycle_panic_handoff();
@@ -462,16 +477,17 @@ fn retake_active_global_key(
     }
     owner.take_staged_lifecycle_panic();
 
-    // Framework code between the two windows, never user code — a `BUG:`
-    // here propagates uncontained (see `ChildHookPanic`'s doc).
-    // Deactivation above synchronously released dependency edges for the
-    // entire subtree. Repair both inherited scopes and recursive depths
-    // before the next dirty-heap drain.
-    tree.recompute_subtree_ancestry(candidate_id, owner.child_manager_registry);
-    tree.synchronize_destination_render_children_for_relocation(new_parent, &provisional);
+    // Framework code between the two windows, never user code (`BUG:` panics
+    // propagate uncontained; see `ChildHookPanic`'s doc).
     for &(element_id, _) in &relocation.frontier {
         tree.reset_ancestor_parent_data(element_id);
     }
+    tree.synchronize_destination_render_children_for_relocation(
+        new_parent,
+        &provisional,
+        &relocation.frontier,
+    );
+    tree.mark_render_reorder_needed_for(new_parent);
     attach_render_relocation(&mut relocation);
 
     // Containment window — Update: the retake's own `update`.
