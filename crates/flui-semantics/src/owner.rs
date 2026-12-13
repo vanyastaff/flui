@@ -2521,7 +2521,10 @@ mod tests {
         owner.set_root(Some(root));
         owner.flush();
         assert_eq!(
-            owner.published.as_ref().map(|state| state.scratch.changed.capacity()),
+            owner
+                .published
+                .as_ref()
+                .map(|state| state.scratch.changed.capacity()),
             Some(0),
             "a full publish starts the lists over"
         );
@@ -2536,7 +2539,13 @@ mod tests {
         };
         let mirrored = |owner: &SemanticsOwner, render: usize| {
             let id = accesskit::NodeId(AccessibilityNodeId::from(RenderId::new(render)).as_u64());
-            owner.published.as_ref().expect("published").nodes.get(&id).cloned()
+            owner
+                .published
+                .as_ref()
+                .expect("published")
+                .nodes
+                .get(&id)
+                .cloned()
         };
 
         owner.tree_mut().replace_node(rows[0], labelled(2, "First"));
