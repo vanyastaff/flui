@@ -16983,6 +16983,10 @@ fn family_shown() {
                 shown::harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "toolbar_items_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_toolbar_items_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "sliver_list_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_sliver_list_hits_and_publishes_a_child_only_where_it_paints,
             ),

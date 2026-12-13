@@ -541,10 +541,10 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** Windows, macOS · **Who it hurts:** Everyone on a machine where any assistive-technology client once asked a window for its tree: the window builds semantics every frame until it closes · **Parity:** [Accessibility](platform-parity.md#accessibility)
 
-- Linux, iOS and Android end the tree when the platform says the last assistive technology left (the parity row "The tree ends when no assistive technology listens"); Windows and macOS start it on the first client's question and never end it.
-- **Windows:** `UiaClientsAreListening` answers whether any UI Automation client listens, but it stays true once a client connected, until every one disconnects and some time passes; `SPI_GETSCREENREADER`, which `WM_SETTINGCHANGE` reports changing, says a screen reader declared itself, which Narrator and NVDA do and an automation client does not. Neither is read yet. Ending the tree on a screen reader's departure would need both: the flag's change to `false` as the moment, and the listening clients as the check that nobody else reads.
+- Linux, Windows, iOS and Android end the tree when the platform says the last assistive technology left (the parity row "The tree ends when no assistive technology listens"); macOS starts it on the first client's question and never ends it yet.
+- **Windows:** `WM_SETTINGCHANGE` checks `SPI_GETSCREENREADER` and `UiaClientsAreListening` and calls `BridgeShared::deactivate` when both report nobody listening (`WindowsAccessibility::setting_changed`, `deactivate_if_unheard`, `each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens`); a live Narrator run is still owed.
 - **macOS:** `NSWorkspace.isVoiceOverEnabled` and `isSwitchControlEnabled`, observable by key-value observing, name two assistive technologies; an AX client such as Accessibility Inspector or an automation tool shows in neither. Neither is read yet.
-- It closes with each host's signal read and passed to `BridgeShared::deactivate`, and the host's row of `each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens` naming its entry.
+- It closes when macOS reads its signal and passes it to `BridgeShared::deactivate`, with its row of `each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens` naming its entry.
 
 ### A list that fills part of its viewport publishes its whole cache to a screen reader
 
@@ -553,14 +553,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A node publishes AccessKit's `clips_children` when each of its children lies under a paint clip inside its own rect and has an area, and everything below each child lies inside the rect of the node above it (`PendingSemanticsNode::form` in `flui-rendering`), so a reader stops at the first row past each edge. A list that fills the viewport and overflows it gets it (`a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in`); a list whose rows fit the viewport paints without a clip and publishes none, and a row whose content overflows it keeps it off.
 - A list under a header sliver that scrolls away, or inside `SliverPadding`, has a rect smaller than the viewport's clip, so it does not. Nor does a `SingleChildScrollView`: the node holding its content sits above its viewport, outside the clip. AccessKit's filter reads only the nearest filtered parent. The content is still not `visible` to the agent and `Tester`: the actionability check narrows by every clipping ancestor, the scroll view included. A list under a pinned header does get the flag: the viewport shrinks that list's clip by the room the header takes, so a row wholly behind the header counts as past the edge, a translucent header included, as Flutter's viewport clips it.
 - It closes with a clip the viewport hands each sliver for its own extent, and with the scroll semantics node formed inside the viewport's clip.
-
-### An interactive viewer's zoom node has no name of its own
-
-> **Environments:** desktop, iOS, Android, Web · **Who it hurts:** Screen-reader users: a viewer whose content is panned out of its viewport reads as a slider with no name · **Parity:** [Accessibility](platform-parity.md#accessibility)
-
-- `InteractiveViewer` publishes its scale as a numeric range with increment, decrement and set-value (`viewer_semantics`), under its `Focus`. A `Semantics::label` around the viewer forms a node above it and leaves the range unnamed, where ADR-0407 §2 makes that label the one way an application names a control; `Slider` puts its annotation above its focus so that the label joins it.
-- The node is named only by labelled content inside the viewer, and loses the name once that content has left the viewport, which a boundary margin wider than the viewport allows. The `Unnamed` rule of a test's end reports it: `viewer_inertia_is_a_side_effect_of_the_releasing_sequence` keeps a third of its photo in view for that reason.
-- It closes with the viewer's annotation above its focus, so that a label around the viewer names its node, and with a test that reads the node by that label while the content is panned away.
 
 ### Add-to-app: no FLUI view inside an existing native app
 
@@ -820,14 +812,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A repaint of a boundary runs the `paint` of every render object in it that a fragment clip does not hide ([ADR-0411](adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md) option 7). A chunk whose paint records what it recorded before keeps its recording ([ADR-0304](adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §2), which saves the engine's work and not the walk.
 - No record decides the reuse of a clean subtree's entries without walking it: which flags say it is clean, and where its entries, effect slots and child slots lie in the previous content.
 - The entry closes when a record decides it and a perf scenario holds the paints of one changed node among clean ones in view.
-
-### A toolbar's overflow clip cuts off paint but not semantics or input regions
-
-> **Environments:** all · **Who it hurts:** Screen-reader users, who reach the part of a toolbar command a too-narrow toolbar clips out of view, and apps whose clipped-off command reports an input region (a system-gesture exclusion) the OS then honours · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `RenderToolbarItems` (`crates/flui-objects/src/layout/toolbar_items.rs`) clips its shown children's paint to its box while its last arrangement was larger than the box, from a `clipped` flag its layout writes and only `paint` reads. It describes no clip through `describe_approximate_paint_clip`, so the semantics and input-region walks keep the cut-off part of a shown child.
-- The other boxes that clip at their overflow keep the answer in `OverflowClip` (`crates/flui-objects/src/shown.rs`) and report it to both walks ("Mapping decisions" in [crates/flui-objects/ARCHITECTURE.md](../crates/flui-objects/ARCHITECTURE.md)). `every_keeper_of_a_shown_record_runs_the_shared_row` cannot see the toolbar, because it keys on that record.
-- The entry closes when the toolbar keeps its clip in `OverflowClip`, runs the shared row, and has a row for the semantics and region cut-off.
 
 ### A wrap that stops without an indicator leaves its hidden children in the focus order
 

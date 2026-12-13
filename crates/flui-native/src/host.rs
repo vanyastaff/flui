@@ -283,6 +283,12 @@ pub trait WindowAccessibility: PlatformAccessibility {
     /// window procedure it subclasses) has nothing to do.
     fn focus_changed(&self, focused: bool);
 
+    /// System accessibility settings may have changed on the owner thread
+    /// (for example `WM_SETTINGCHANGE` on Windows): a bridge whose host
+    /// reports assistive-technology departure through system settings checks
+    /// whether anybody is still listening and deactivates if not.
+    fn setting_changed(&self) {}
+
     /// The window's rectangles on the screen changed, on its owner thread:
     /// an assistive technology places the window's nodes from them. A bridge
     /// whose adapter asks the OS where the window is (through the window or

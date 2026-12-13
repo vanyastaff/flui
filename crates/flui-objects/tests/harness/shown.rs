@@ -49,8 +49,9 @@ use flui_objects::{
     RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
     RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
     RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderSliverVariedExtentList, RenderStack, RenderTreeSliver, RenderViewport, RenderWrap,
-    SizeMotion, SizeMotionHandle, TrackSize, TreeIndentation,
+    RenderSliverVariedExtentList, RenderStack, RenderToolbarItems, RenderTreeSliver,
+    RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit, TrackSize,
+    TreeIndentation,
 };
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
@@ -822,6 +823,76 @@ pub(super) fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_p
     hits_and_publishes_a_child_only_where_it_paints::<RenderFirstThatFits>(
         FirstThatFitsKeeper,
         first_that_fits,
+    );
+}
+
+// ============================================================================
+// The toolbar items layout
+// ============================================================================
+
+/// The labels of the toolbar's children removed on the early exit.
+const TOOLBAR_CHILDREN: [&str; 3] = ["toolbar_item0", "toolbar_target", "toolbar_button"];
+
+/// `RenderToolbarItems` as the shared row drives it: expanded inside a
+/// 100x100 tight box, its overflow button (60x80) and overflow item
+/// `target` (60x40) wrap into two runs whose total height (120) exceeds the
+/// box, so `target` lies at `(0, 80)..(60, 120)` and is clipped to `BOX`.
+#[derive(Clone, Copy)]
+struct ToolbarItemsKeeper;
+
+impl Keeper for ToolbarItemsKeeper {
+    fn name(self) -> &'static str {
+        "toolbar_items"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        let run = mount(host, subject);
+        let size = run.box_geometry(run.id("box"));
+        assert_eq!(size, BOX.size(), "toolbar_items {host:?}: the box's size");
+        run
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderToolbarItems>(id)
+            .expect("the keeper is a toolbar items layout")
+            .describe_approximate_paint_clip(1, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, _target: Rect) -> Option<Rect> {
+        Some(BOX)
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        for label in TOOLBAR_CHILDREN {
+            let id = run.id(label);
+            assert!(run.owner_mut().remove_render_object(id) > 0);
+        }
+    }
+}
+
+fn toolbar_items() -> TreeNode {
+    let [item0, target_wrap, button] = TOOLBAR_CHILDREN;
+    tight_box(
+        box_node(RenderToolbarItems::new(ToolbarItemsSplit::new()).with_expanded(true))
+            .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 20.0)).label(item0))
+            .child(
+                seen_child("target", leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 40.0)))
+                    .label(target_wrap),
+            )
+            .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 80.0)).label(button)),
+    )
+}
+
+pub(super) fn harness_toolbar_items_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderToolbarItems>(
+        ToolbarItemsKeeper,
+        toolbar_items,
     );
 }
 

@@ -591,6 +591,7 @@ impl WindowsWindow {
                 window_id,
                 capabilities: windows.capabilities(),
                 windows: Rc::downgrade(&windows),
+                accessibility: std::cell::OnceCell::new(),
                 window_state: Rc::downgrade(&state),
                 snapshot: Arc::clone(&snapshot),
                 exit_policy,
@@ -679,6 +680,11 @@ impl WindowsWindow {
                 frame_post,
                 apartment: Rc::clone(&apartment),
             });
+            // SAFETY: `context_ptr` was just installed on `hwnd` on this owner
+            // thread and stays valid until `WM_NCDESTROY`.
+            let _ = (&*context_ptr)
+                .accessibility
+                .set(Rc::downgrade(&window.facets.accessibility));
             // The wrapper owns the window from here: a panic out of a hook
             // (or anything after it) drops it, which destroys the window and
             // retires its context.

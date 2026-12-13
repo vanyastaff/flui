@@ -90,6 +90,11 @@ mod browser {
             if let Some(locales) = preferred_locales::from_language_tags(tags) {
                 preferences = preferences.with_locales(locales);
             }
+            if let Some(scale) = root_text_scale(&self.window)
+                && let Ok(updated) = preferences.with_text_scale(scale)
+            {
+                preferences = updated;
+            }
             Ok(preferences.with_regional(regional_formats()))
         }
 
@@ -102,6 +107,15 @@ mod browser {
                 })
             }
         }
+    }
+
+    /// Read the browser's root `font-size` (`<html>`) divided by the 16 px CSS
+    /// default so user font-size preferences reach `SystemPreferences::text_scale`.
+    fn root_text_scale(window: &Window) -> Option<f64> {
+        let root = window.document()?.document_element()?;
+        let style = window.get_computed_style(&root).ok()??;
+        let font_size = style.get_property_value("font-size").ok()?;
+        media::parse_root_font_size_scale(&font_size)
     }
 
     /// The hour cycle of the browser's default time format and its default
@@ -346,6 +360,19 @@ pub(crate) mod media {
         }
     }
 
+    /// Parse a computed CSS `font-size` pixel string (e.g. `"20px"`) into a
+    /// text scale factor relative to the 16 px browser default.
+    pub(super) fn parse_root_font_size_scale(css_value: &str) -> Option<f64> {
+        const DEFAULT_ROOT_PX: f64 = 16.0;
+        let px_str = css_value.trim().strip_suffix("px")?.trim();
+        let px: f64 = px_str.parse().ok()?;
+        if !px.is_finite() || px <= 0.0 {
+            return None;
+        }
+        let scale = px / DEFAULT_ROOT_PX;
+        (1.0 / 64.0..=64.0).contains(&scale).then_some(scale)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -398,6 +425,17 @@ pub(crate) mod media {
             }
         }
 
+        fn root_font_size_parses_to_text_scale() {
+            assert_eq!(parse_root_font_size_scale("16px"), Some(1.0));
+            assert_eq!(parse_root_font_size_scale("20px"), Some(1.25));
+            assert_eq!(parse_root_font_size_scale(" 24px "), Some(1.5));
+            assert_eq!(parse_root_font_size_scale("12px"), Some(0.75));
+            assert_eq!(parse_root_font_size_scale("0px"), None);
+            assert_eq!(parse_root_font_size_scale("-16px"), None);
+            assert_eq!(parse_root_font_size_scale("1rem"), None);
+            assert_eq!(parse_root_font_size_scale("NaNpx"), None);
+        }
+
         #[test]
         fn browser_media_contract() {
             crate::table_test::run_table(
@@ -412,6 +450,10 @@ pub(crate) mod media {
                         unsupported_features_are_unobserved,
                     ),
                     ("each_known_value_maps_once", each_known_value_maps_once),
+                    (
+                        "root_font_size_parses_to_text_scale",
+                        root_font_size_parses_to_text_scale,
+                    ),
                 ],
             );
         }

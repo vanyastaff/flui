@@ -221,6 +221,7 @@ impl BridgeShared {
     /// `false` takes it back. The root's listener takes a repeated `false` as
     /// it took the first.
     #[cfg(any(
+        windows,
         target_os = "ios",
         target_os = "android",
         linux_host,
