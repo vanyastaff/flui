@@ -206,13 +206,14 @@ impl WriterSource {
     /// but is not a transaction or proof that the target widget is mounted.
     /// The target must separately invalidate its stored source on disposal.
     pub fn check_context(&self, ctx: &EventContext<'_>) -> Result<(), EventContextError> {
-        if self.graph.inner.borrow().closed {
+        let inner = self.graph.inner.borrow();
+        if inner.closed {
             return Err(EventContextError::Detached);
         }
         if self.graph.id() != ctx.writer.graph.id() {
             return Err(EventContextError::ForeignPresentation);
         }
-        if let Some(element) = self.graph.inner.borrow().building {
+        if let Some(element) = Reactive::building_element(&inner, self.graph.id()) {
             return Err(EventContextError::WrittenDuringBuild { element });
         }
         Ok(())
@@ -461,5 +462,25 @@ mod tests {
                 .contains(RebuildReason::SignalChange)
         );
         assert_eq!(a.peek(&r, |v| *v), Ok(10));
+    }
+
+    #[test]
+    fn check_context_refuses_while_a_sibling_presentation_is_building() {
+        let shared = crate::reactive::BuildInProgress::new();
+        let (first, _) = graph_with_inbox();
+        let (second, _) = graph_with_inbox();
+        first.share_build_in_progress(shared.clone());
+        second.share_build_in_progress(shared);
+
+        let source = WriterSource::new(first);
+        let building = ElementId::new(42);
+        second.begin_element_build(building);
+        let outcome = source.write(|ctx| source.check_context(ctx));
+        second.end_element_build(building, true);
+
+        assert_eq!(
+            outcome,
+            Err(EventContextError::WrittenDuringBuild { element: building })
+        );
     }
 }

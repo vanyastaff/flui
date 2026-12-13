@@ -269,10 +269,11 @@ impl ElementTree {
                 frontier: collect_render_frontier(self, id).unwrap_or_default(),
                 detached_render_subtrees: None,
             };
-            if let Some(parent_id) = former_parent
-                && let Some(parent) = self.get_mut(parent_id)
-            {
-                parent.child_ids.retain(|child_id| *child_id != id);
+            if let Some(parent_id) = former_parent {
+                if let Some(parent) = self.get_mut(parent_id) {
+                    parent.child_ids.retain(|child_id| *child_id != id);
+                }
+                self.mark_render_reorder_needed_for(parent_id);
             }
             detach_render_relocation(&mut relocation);
             self.deactivate_subtree(id, owner);

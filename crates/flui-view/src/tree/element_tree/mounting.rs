@@ -278,7 +278,7 @@ impl ElementTree {
         self.get_mut(parent)
             .expect("BUG: a replacement parent must remain live through child mount")
             .commit_child_replacement(slot, old_child, replacement);
-        self.mark_render_reorder_needed();
+        self.mark_render_reorder_needed_for(parent);
         if let Some((pipeline, render_id)) = render_notification {
             pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
         }
@@ -523,7 +523,7 @@ impl ElementTree {
             .get(id)
             .is_some_and(|node| node.element().render_id().is_some())
         {
-            self.needs_render_reorder = true;
+            self.mark_render_reorder_needed_for(parent);
         }
 
         Ok(id)

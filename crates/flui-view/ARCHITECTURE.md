@@ -411,8 +411,9 @@ mapped every consumer family of such a seam, including the hard cases
   render object's child list until the batch ends and compacts the
   list once, so dropping `k` of `n` children costs `O(n + k)`, not
   `O(k·n)`.
-  `ElementTree::reorder_render_children_after_build`, settles render
-  children into slot order after a build.
+  `ElementTree::reorder_render_children_after_build` settles only dirty
+  render parents' direct frontiers into slot order in top-down depth order
+  after a build.
 - *Attach/detach* — pipeline-owner wiring at mount/unmount (`on_mount` /
   `on_unmount`) and, for GlobalKey reparent, the render-relocation tokens
   (`PipelineOwner::detach_render_subtrees` / `attach_render_subtrees`,

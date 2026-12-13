@@ -787,13 +787,11 @@ impl BuildOwner {
         // inbox here, on this normal-return path exactly like it would on an unwind through the
         // loop above — see `CappedLeftoverGuard`'s doc.
 
-        // The build drained: every render child has attached. Settle each render parent's
-        // children into element-slot order (no-op unless an insert flagged a possible drift), so
-        // a render sibling attached before a component-deferred one does not invert their layout.
-        tree.reorder_render_children_after_build(
-            &self.child_manager_registry,
-            &mut self.frame_arena,
-        );
+        // The build drained: every render child has attached. Settle each dirty render parent's
+        // children into element-slot order (no-op unless an insert, reconcile, or retake marked a
+        // frontier), so a render sibling attached before a component-deferred one does not invert
+        // their layout.
+        tree.reorder_render_children_after_build(&mut self.frame_arena);
 
         // Record onto whichever span is current — `build_scope`'s own "build"
         // span and `service_layout_builders`'s `during_layout` "build" span

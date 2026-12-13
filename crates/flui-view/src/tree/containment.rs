@@ -37,11 +37,11 @@ use super::{ProvisionalOrder, SubtreeRemoval};
 /// init_state` is NOT inside this window — it runs later, in the
 /// `build_scope` drain). A `GlobalKey` retake's window is split in
 /// two: `activate_subtree` alone, then (separately) the retake's own
-/// `update`. Everything ELSE — the debug-only eager duplicate-`GlobalKey`
-/// rejection, the retake preflight, and (between a retake's two windows)
-/// the relocation bookkeeping (`recompute_subtree_ancestry`,
+/// `update`. Everything ELSE (the debug-only eager duplicate-`GlobalKey`
+/// rejection, the retake preflight, `recompute_subtree_ancestry` before
+/// `activate_subtree`, and between a retake's two windows
 /// `synchronize_destination_render_children_for_relocation`,
-/// `reset_ancestor_parent_data`, `attach_render_relocation`) — is framework
+/// `reset_ancestor_parent_data`, and `attach_render_relocation`) is framework
 /// code, not user code, and propagates. This is a permanent boundary
 /// invariant: the eager duplicate-`GlobalKey` rejection panics outside
 /// every window and is never swallowed by a containment catch.

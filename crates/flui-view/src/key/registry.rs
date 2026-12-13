@@ -161,17 +161,16 @@ impl GlobalKeyRegistryHandle {
 /// `GlobalKeyScope`'s uniqueness invariant guarantees at most one member ever
 /// answers a given key, so `lookup` trying each member in turn and
 /// returning the first hit is exact, not a heuristic. `with_element` cannot
-/// re-derive that same answer from an `ElementId` alone — two members' trees
-/// may validly reuse the same raw id for unrelated elements — so `lookup`
+/// re-derive that same answer from an `ElementId` alone (two members' trees
+/// may validly reuse the same raw id for unrelated elements), so `lookup`
 /// additionally remembers, per id, which member resolved it; `with_element`
-/// consults that memory first and only falls back to a try-in-order scan for
-/// an id nothing has looked up yet (no production caller does this today —
-/// `GlobalKey::with_current_state` always calls `current_element` first —
-/// but the fallback keeps the composite correct-by-construction rather than
-/// correct-by-caller-discipline). The memory is a plain cache: an entry for
-/// an id that has since unmounted is simply a miss on lookup (the owning
-/// member's own `with_element` already returns `None` for a gone id), never
-/// a dangling reference.
+/// routes a remembered id exclusively to that member and only falls back to a
+/// try-in-order scan for an id nothing has looked up yet (no production caller
+/// does this today, since `GlobalKey::with_current_state` always calls
+/// `current_element` first, so the fallback keeps direct composite visits
+/// well-defined). Once an id was resolved to a member, a later unmount in that
+/// member returns `Ok(None)` without scanning the others, so a sibling
+/// presentation that reuses the same raw id is never reached.
 ///
 /// A busy member (see the module's "Re-entrancy" section) is a miss for that
 /// member only: the others are still tried, so a key held by a sibling
@@ -203,11 +202,10 @@ pub(crate) fn build_composite(members: Vec<GlobalKeyRegistryHandle>) -> GlobalKe
             if busy { Err(RegistryBusy) } else { Ok(None) }
         },
         move |id, f| {
-            let cached_index = resolved_by.borrow().get(&id).copied();
-            if let Some(index) = cached_index
-                && let Some(member) = visit_members.get(index)
-                && member.with_element(id, |el| f(el))?.is_some()
-            {
+            if let Some(index) = resolved_by.borrow().get(&id).copied() {
+                if let Some(member) = visit_members.get(index) {
+                    let _ = member.with_element(id, |el| f(el))?;
+                }
                 return Ok(());
             }
             let mut busy = false;
@@ -318,4 +316,108 @@ pub(crate) fn with_active_registry<R>(
 pub(crate) fn with_registry<R>(f: impl FnOnce(&GlobalKeyRegistryHandle) -> R) -> Option<R> {
     let handle = REGISTRY_STACK.with(|stack| stack.borrow().last().cloned());
     handle.as_ref().map(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::{GlobalKeyRegistryHandle, build_composite};
+    use crate::owner::BuildOwner;
+    use crate::tree::ElementTree;
+    use crate::view::{BoxedView, StatelessView, View};
+    use crate::{BuildContext, GlobalKey, IntoView};
+
+    #[derive(Clone, StatelessView)]
+    struct KeyedLeaf {
+        #[view(key)]
+        key: GlobalKey<()>,
+    }
+
+    impl StatelessView for KeyedLeaf {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            self.clone()
+        }
+    }
+
+    #[derive(Clone)]
+    struct PlainLeaf;
+
+    impl StatelessView for PlainLeaf {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            Self
+        }
+    }
+
+    impl View for PlainLeaf {
+        fn create_element(self: Rc<Self>) -> crate::element::ElementKind {
+            crate::element::ElementKind::stateless(self)
+        }
+    }
+
+    #[test]
+    fn composite_does_not_fall_through_to_another_member_after_a_cached_element_unmounts() {
+        let key = GlobalKey::<()>::new();
+        let first_tree = Rc::new(std::cell::RefCell::new(ElementTree::new()));
+        let mut first_owner = BuildOwner::new();
+        let first_id = first_tree.borrow_mut().mount_root(
+            &BoxedView::new(KeyedLeaf { key: key.clone() }),
+            &mut first_owner.element_owner_mut(),
+        );
+
+        let second_tree = Rc::new(std::cell::RefCell::new(ElementTree::new()));
+        let mut second_owner = BuildOwner::new();
+        let second_id = second_tree.borrow_mut().mount_root(
+            &BoxedView::new(PlainLeaf),
+            &mut second_owner.element_owner_mut(),
+        );
+        assert_eq!(
+            first_id, second_id,
+            "two independent trees mint the same initial generational ElementId"
+        );
+
+        let first_alive = Rc::new(Cell::new(true));
+        let first_alive_lookup = Rc::clone(&first_alive);
+        let first_alive_visit = Rc::clone(&first_alive);
+        let first_tree_visit = Rc::clone(&first_tree);
+        let first_handle = GlobalKeyRegistryHandle::new(
+            move |_| Ok(first_alive_lookup.get().then_some(first_id)),
+            move |id, f| {
+                if first_alive_visit.get()
+                    && let Some(node) = first_tree_visit.borrow().get(id)
+                {
+                    f(node.element());
+                }
+                Ok(())
+            },
+        );
+
+        let second_visited = Rc::new(Cell::new(0_usize));
+        let second_visited_closure = Rc::clone(&second_visited);
+        let second_tree_visit = Rc::clone(&second_tree);
+        let second_handle = GlobalKeyRegistryHandle::new(
+            move |_| Ok(None),
+            move |id, f| {
+                if let Some(node) = second_tree_visit.borrow().get(id) {
+                    second_visited_closure.set(second_visited_closure.get() + 1);
+                    f(node.element());
+                }
+                Ok(())
+            },
+        );
+
+        let composite = build_composite(vec![first_handle, second_handle]);
+        assert_eq!(composite.lookup_element(&key), Ok(Some(first_id)));
+        assert_eq!(composite.with_element(first_id, |_| 1_u32), Ok(Some(1)));
+        assert_eq!(second_visited.get(), 0);
+
+        // Once the element in the first presentation unmounts, visiting its stale id must report
+        // `Ok(None)` on every call rather than falling through to the second presentation's root
+        // sharing the same raw `(slot, generation)` ElementId.
+        first_alive.set(false);
+        assert_eq!(composite.with_element(first_id, |_| 2_u32), Ok(None));
+        assert_eq!(composite.with_element(first_id, |_| 3_u32), Ok(None));
+        assert_eq!(second_visited.get(), 0);
+    }
 }
