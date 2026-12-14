@@ -53,6 +53,7 @@ impl PipelineOwner {
             relocation_owner_seal: std::rc::Rc::new(super::relocation::RelocationOwnerSeal),
             render_tree: RenderTree::new(),
             transform_paths: super::buffer_pool::BufferPool::default(),
+            child_edit_marks: super::tree_edit::ChildEditMarks::default(),
             root_id: None,
             notifier,
             scheduler,
