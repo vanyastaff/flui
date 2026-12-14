@@ -500,8 +500,7 @@ fn spec_hash(spec: &ParagraphSpec<'_>) -> u64 {
         }
         None => hasher.write_usize(usize::MAX),
     }
-    // Zero marks an empty slot of `ShapeCache::seen`.
-    hasher.finish().max(1)
+    hasher.finish()
 }
 
 /// An estimate of the bytes `paragraph`'s layout holds, from what Parley's
