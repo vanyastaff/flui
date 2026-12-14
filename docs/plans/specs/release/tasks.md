@@ -15,7 +15,7 @@
 
 | Ворота | Состояние на main | Статус |
 |---|---|---|
-| Рендер (render-scaling G1–G7) | [render-scaling/tasks.md](../render-scaling/tasks.md): сделаны RS1, RS3–RS8, RS14, RS15a, RS15c1, RS15c2; дальше RS8c, RS19, RS9, RS16, RS15b. У ADR-0304, ADR-0305 и ADR-0306 остаются пункты в `docs/gaps.md`: движок рисует версию сцены целиком, ни один runner не вызывает `GpuContext::bootstrap`, команды хранят свою `Matrix4` | в работе |
+| Рендер | спека render-scaling закрыта; остаток в `docs/gaps.md` (пункты ADR-0304 и ADR-0305) и в `crates/flui-native/platform-parity.toml` | закрыта |
 | Цена контрола | `RawButton` и `InkWell` на узле ADR-0322; `RawButton` поверх `Text` добавляет 2 элемента, 1 узел рендера, 28 аллокаций и 3623 байта (`perf_raw_button_over_text`, базовая линия в `crates/flui-widgets/perf/baseline/raw_button_over_text.toml`). Все интерактивные контролы Material и Cupertino на узле; контрол, чьи провайдеры вложены меньше чем на четыре уровня, не копирует таблицу наследуемой области, сколько бы провайдеров ни стояло над ним (`a_provider_any_number_of_providers_up_is_found_and_the_nearest_shadows_it`, правило в `crates/flui-view/ARCHITECTURE.md`); слот слаба рендера `RenderNode` — 216 байт в отладочной сборке, 208 в выпускной (`render_node_slot_stays_within_its_budget`); байты держит базовая линия, которая только падает (ADR-0322, «Decision drivers»); цель 3 КБ снята владельцем | сделано |
 | Снимок публичного API (R3) | до первого релиза снимка нет: ADR-0375 снял `cargo xtask public-api` и `api-closure`, поверхность фасада читается в диффе кода; фасад ещё реэкспортирует внутренние крейты целиком | контракт API возвращается отдельным ADR перед публикацией |
 | Тестовый API авторов (R19) | `src/testing.rs` отдаёт `Tester`, `find` и `rendering`; драйверов фреймворка три: `widgets::lay_out`, `widgets::harness::mount` и `HeadlessHost`, все кадры которых — `UiRuntime::pump`. Тест шаблона `flui create` (`crates/flui-cli/src/templates/counter.rs`) идёт через `Tester`. | в работе |
@@ -32,7 +32,7 @@
 | R5, R6 persistence | [persistence/tasks.md](../persistence/tasks.md): P1–P6, P10, P11 | P12, нативный прогон через `flui-driver` FD11 | спека `persistence` | ждёт прогона |
 | R7 IME | [text-ime/tasks.md](../text-ime/tasks.md): T1–T6, T9 | T11 (строки IME на приложении приёмки), T10 (нативное доказательство после FD11) | спека `text-ime` | в работе |
 | R8 клавиатура | [focus-keyboard/tasks.md](../focus-keyboard/tasks.md): T1, T3, T5–T8, T10 | T2, T4, T9, T11–T13, T17 в PR; T14–T16; T15 ждёт FD11 | спека `focus-keyboard` | в работе |
-| R9 readback | readback есть только у композитного слоя (`tests/composited_layer_update_readback.rs`); экраны приложения приёмки не сверяются | readback экранов приёмки через путь окна; файлы движка заняты render-scaling, поэтому после ворот рендера | после ворот рендера | не начато |
+| R9 readback | readback есть только у композитного слоя (`tests/composited_layer_update_readback.rs`); экраны приложения приёмки не сверяются | readback экранов приёмки через путь окна; после закрытия пунктов ADR-0304 и ADR-0305 в `docs/gaps.md` | после закрытия пунктов рендера | не начато |
 | R10, R11 teardown и паники | [teardown/tasks.md](../teardown/tasks.md): всё, кроме T19 | T19, нативный прогон через лейн `os` драйвера (FD11) | спека `teardown` | ждёт прогона |
 | R12 скринридер | дерево доступности публикуется без фичи на трёх десктопах; датированного прогона Narrator нет | прогон Narrator на Windows | владелец (устройство), сценарий драйвера | ждёт прогона |
 | R13 бюджеты | задание `test` держит аллокации, байты и узлы; бюджетов времени кадра, памяти и старта на эталонной машине нет | замер и публикация бюджетов, профиль фаз кадра | тред perf-гейтов, после ворот рендера | не начато |
@@ -71,7 +71,7 @@
 
 | Issue | О чём | Состояние на main | Ворота или требование | Кто ведёт |
 |---|---|---|---|---|
-| #1037 | частичный damage по идентичности слоя | на нативных хостах есть (ADR-0304); веб рисует кадр целиком (`DirectSink`) | ворота «Рендер» (пункт ADR-0304 в `docs/gaps.md`) | спека `render-scaling` |
+| #1037 | частичный damage по идентичности слоя | на нативных хостах есть (ADR-0304); веб рисует кадр целиком (`DirectSink`) | пункт ADR-0304 в `docs/gaps.md` | закрытая спека render-scaling |
 | #559 | поток растра и политика задержки | ADR-0045 заменён ADR-0305; остаток — пункт ADR-0305 в `docs/gaps.md` | ворота «Рендер» | тред «Один GpuContext» |
 | #565 | выпуск проверенного публичного API | нет одного теста: это ревью поверхности | ворота «Снимок публичного API» (R3) | тред «Снять снимок публичного API» |
 | #563 (critical) | инфраструктура соответствия native и headless | `HeadlessHost`, записи и повтор в `flui-testing`; прогоны — запись [Most implemented rows never ran on their environment](../../../gaps.md#most-implemented-rows-never-ran-on-their-environment) | R14 | тред драйвера (FD11), ночные прогоны |
