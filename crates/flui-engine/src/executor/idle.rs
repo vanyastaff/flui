@@ -15,7 +15,7 @@ use web_time::Instant;
 
 /// How long no slot draws, on the executor's clock, before the executor asks its backend once to
 /// give back its transient pools.
-pub const IDLE_RECLAIM_AFTER: Duration = Duration::from_secs(10);
+pub(crate) const IDLE_RECLAIM_AFTER: Duration = Duration::from_secs(10);
 
 /// Since when no slot drew, until the idle release ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

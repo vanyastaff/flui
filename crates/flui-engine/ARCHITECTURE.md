@@ -1720,28 +1720,32 @@ Three triggers release GPU and CPU memory between frames, each on the executor's
 | Trigger | Call | What goes |
 |---------|------|-----------|
 | A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: free vertex and index buffers, oversized uniform rings, idle layer targets, cached paths, image textures not drawn in the last frame; the recording epoch advances, so the next frame records every chunk again. `Critical`: every pool and cache, the glyph atlas, the image atlas texture, fragment programs and the presentation pipelines |
-| No slot is shown: the last shown slot hidden or detached | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | the transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and the replay's held transients, clip masks, batch and segment scratch |
+| No slot is shown: the last shown slot hidden or detached | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | the transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and the replay's held transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and of the 3D scenes (attachments, the shadow map, meshes no recent frame drew) |
 | No slot has drawn a frame or a tick for `IDLE_RECLAIM_AFTER` (10 s) on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | the same transient pools |
 
-The transient release keeps the recordings, the glyph atlas, the pipelines and the image textures,
+The transient release keeps the 2D recordings, the glyph atlas, the pipelines and the image textures,
 so the first frame after it refills the pools and re-records nothing
 (`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
 not a `Moderate` pressure reclaim: that one advances the recording epoch and evicts images, so
 a hover or a caret blink after an idle stretch would record and upload the whole scene again, a
 cost a pressure notice justifies and the passing of time does not.
 
-`RasterExecutor::step` holds the idle state (`Idle::Since` the last draw, or `Released`). A turn in
-which a slot drew moves the deadline; the turn at or past it marks the release taken and then asks
-for it, so a release that panics resumes from that turn and is not asked again. The executor
-starts released, so one that never drew owes nothing, and a turn of a released executor reads no
-clock. `StepOutcome::idle_release_at` reports the deadline: a raster thread waits for it with its
-rebuild and its next tick, and an inline owner's raster host keeps it beside the next tick, where
-the loop's wake deadline and the window's dirty gate read it (`RasterHost::window_deadline`), so
-the frame's turn of the executor releases and the frame finds nothing dirty to build. Tests:
+`RasterExecutor` holds the idle state (`Idle::Since` the last draw, or `Released`). A draw is a
+render the backend was asked for, whatever came of it: a frame, a tick of a tracked scene, or a
+scene lent to `render_immediate`; a frame of a slot that is not shown is none. A turn in which a
+slot drew moves the deadline; the turn at or past it marks the release taken and then asks for it,
+so a release that panics resumes from that turn and is not asked again. The executor starts
+released, so one that never drew owes nothing, and a turn of a released executor reads no clock.
+`RasterExecutor::idle_release_at` answers the deadline. A raster thread waits for it with its
+rebuild and its next tick. An inline owner reads it from the executor, so a turn that unwound
+loses none: in flui-app it is part of the loop's turn deadline (`AppRuntime::turn_deadline`), the
+owner's turn at that instant turns the executor (`RasterHost::release_idle`), and no window is
+asked for a frame. Tests:
 `a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once`,
 `a_tick_drawn_holds_the_idle_release_off`,
-`a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle` and
-`an_inline_executors_idle_release_is_owed_to_the_loop_like_its_next_tick`.
+`a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle`,
+`an_inline_executors_idle_release_is_the_owners_turns_and_no_frames` and
+`a_window_that_drew_asks_the_loop_for_the_turn_that_releases`.
 
 ### Reflected and scaled primitive bounds remain local
 

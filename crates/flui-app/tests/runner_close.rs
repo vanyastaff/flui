@@ -10,9 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use flui_app::testing::{
-    HeadlessRun, HeadlessRunHandle, IDLE_RECLAIM_AFTER, RunExit, StandInRenderer, TeardownStep,
-};
+use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit, StandInRenderer, TeardownStep};
 use flui_app::{
     AppConfig, AppHandle, AppWindowError, Application, CloseReason, CloseRequestHandler,
     CloseResponse, DeviceRecovery, ExitPolicy, FrameFailureHandler, FrameFailureHandlerFactory,
@@ -299,20 +297,6 @@ struct Started {
     renderer: StandInRenderer,
     /// What the platform reports, as the operating system does.
     events: flui_native::testing::HeadlessHostEvents,
-    /// An instant before the run started.
-    before_first_frame: Instant,
-}
-
-impl Started {
-    /// The instant the loop wakes at for work that is owed (a retry, a
-    /// rebuild, a surface), the raster executor's idle release left out:
-    /// that one stands [`IDLE_RECLAIM_AFTER`] after the last frame drawn,
-    /// past every retry a test here arms.
-    fn owed_wake(&self) -> Option<Instant> {
-        self.run
-            .wake_deadline()
-            .filter(|&at| at < self.before_first_frame + IDLE_RECLAIM_AFTER)
-    }
 }
 
 fn start(observed: &Observed) -> Started {
@@ -333,7 +317,6 @@ fn start_configured(
     configure: impl FnOnce(AppConfig) -> AppConfig,
 ) -> Started {
     let ready = Rc::new(RefCell::new(None));
-    let before_first_frame = Instant::now();
     let (application, root) = observed_app(observed.clone(), Rc::clone(&ready), configure);
     let platform = flui_native::testing::HeadlessPlatform::new();
     let events = platform.host_events();
@@ -355,7 +338,6 @@ fn start_configured(
         window,
         renderer,
         events,
-        before_first_frame,
     }
 }
 
@@ -532,7 +514,7 @@ pub(crate) fn the_runner_sleeps_until_the_failure_retry_deadline() {
     let observed = Observed::default();
     let started = start(&observed);
     assert_eq!(
-        started.owed_wake(),
+        started.run.wake_deadline(),
         None,
         "an idle loop sleeps until an event"
     );
@@ -1226,7 +1208,7 @@ pub(crate) fn a_window_past_the_device_limit_waits_for_a_size_it_takes() {
     started.window.simulate_resize(8192.0, 600.0);
     started.run.run_owner_turn();
     assert_eq!(
-        started.owed_wake(),
+        started.run.wake_deadline(),
         None,
         "no retry of the refused size is armed"
     );
@@ -1274,7 +1256,7 @@ pub(crate) fn a_window_over_the_rebuilt_device_limit_waits_for_a_size_it_takes()
         "nothing is drawn at the size the rebuilt device refused"
     );
     assert_eq!(
-        started.owed_wake(),
+        started.run.wake_deadline(),
         None,
         "no retry of the refused size is armed"
     );
@@ -1385,7 +1367,7 @@ pub(crate) fn a_resize_that_keeps_panicking_is_not_retried_forever() {
         wake_at(&started, deadline);
     }
     assert_eq!(
-        started.owed_wake(),
+        started.run.wake_deadline(),
         None,
         "no retry of the panicking resize is armed"
     );
@@ -1428,7 +1410,7 @@ pub(crate) fn a_window_whose_new_surface_is_refused_waits_for_its_next_change() 
         "the device was rebuilt"
     );
     assert_eq!(
-        started.owed_wake(),
+        started.run.wake_deadline(),
         None,
         "no retry of a frame with no surface is armed"
     );
@@ -1463,7 +1445,11 @@ pub(crate) fn a_new_surface_refused_at_the_old_size_draws_at_the_new_one() {
         started.renderer.frames_presented() > presented,
         "the window drew at the size that fits"
     );
-    assert_eq!(started.owed_wake(), None, "nothing is left to retry");
+    assert_eq!(
+        started.run.wake_deadline(),
+        None,
+        "nothing is left to retry"
+    );
     // The size is the window's: its next frame draws at it too.
     let drawn = started.renderer.frames_presented();
     observed.schedule_rebuild();

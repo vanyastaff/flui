@@ -106,7 +106,7 @@ impl RasterHost {
             return;
         }
         if !visibility.is_shown() {
-            let _turned = caught.contain(|| placed.turn_executor());
+            let _turned = caught.contain(|| placed.executor.turn());
         }
     }
 
@@ -444,62 +444,29 @@ impl RasterHost {
             .flatten()
     }
 
-    /// The instant the loop wakes at for `address`'s window while its frames
-    /// run ([`wake_deadline`](Self::wake_deadline)): the earliest of the
-    /// work its frame serves ([`work_deadline`](Self::work_deadline)) and
-    /// an inline executor's idle release
-    /// ([`idle_release_at`](Self::idle_release_at)), which any window's
-    /// turn runs.
+    /// The deadline `address`'s own frame serves, which its frame's dirty
+    /// gate counts and the loop wakes for while its frames run
+    /// ([`wake_deadline`](Self::wake_deadline)): the device's next turn and
+    /// an inline executor's next tick ([`track_tick_at`](Self::track_tick_at)),
+    /// which any window's turn runs, and the next attempt at the surface
+    /// this window is owed. Another window's surface deadline is that
+    /// window's: counted here, it would render this window on every wake
+    /// while the other's frames are off, and never move.
     pub(crate) fn window_deadline(&self, address: PresentationAddress) -> Option<Instant> {
+        // A dead executor rebuilds nothing and restores nothing: a deadline it
+        // left in its record would wake the loop at a past instant for good.
         if self.executor_died() {
             return None;
         }
-        [self.work_deadline(address), self.idle_release_at()]
-            .into_iter()
-            .flatten()
-            .min()
-    }
-
-    /// The deadline `address`'s frame gate counts at `now`: the work its
-    /// frame serves, which stands as work at every wake until it is done,
-    /// and the executor's idle release only once it is due. The release
-    /// stands for
-    /// [`IDLE_RECLAIM_AFTER`](flui_engine::executor::IDLE_RECLAIM_AFTER)
-    /// after each frame drawn: counted before it is due, it would run a
-    /// frame at every wake of an application with nothing to draw.
-    pub(crate) fn gate_deadline(
-        &self,
-        address: PresentationAddress,
-        now: Instant,
-    ) -> Option<Instant> {
-        if self.executor_died() {
-            return None;
-        }
-        let idle_due = self.idle_release_at().filter(|&at| at <= now);
-        [self.work_deadline(address), idle_due]
-            .into_iter()
-            .flatten()
-            .min()
-    }
-
-    /// The raster work `address`'s own frame serves: the device's next turn
-    /// and an inline executor's next tick
-    /// ([`track_tick_at`](Self::track_tick_at)), which any window's turn
-    /// runs, and the next attempt at the surface this window is owed.
-    /// Another window's surface deadline is that window's: counted here, it
-    /// would render this window on every wake while the other's frames are
-    /// off, and never move. A dead executor rebuilds nothing and restores
-    /// nothing, so its callers answer `None` for one: a deadline it left in
-    /// its record would wake the loop at a past instant for good.
-    fn work_deadline(&self, address: PresentationAddress) -> Option<Instant> {
-        [
-            self.device_retry_at(),
-            self.surface_retry_at_for(address),
+        // An inline executor's next tick is the executor's, as its device's rebuild is: any
+        // window's turn draws it.
+        super::super::host::merge_wake_deadlines(
+            super::super::host::merge_wake_deadlines(
+                self.device_retry_at(),
+                self.surface_retry_at_for(address),
+            ),
             self.track_tick_at(),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        )
     }
 
     /// Whether the device refused `surface`, the size `address`'s window is

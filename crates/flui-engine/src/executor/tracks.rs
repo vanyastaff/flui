@@ -92,6 +92,8 @@ fn track_now(clock: &dyn MonotonicClock, first: &mut FirstPanic) -> Option<Track
 pub(super) struct Ticked {
     /// Whether the slot drew its scene at a new tick.
     pub(super) drawn: bool,
+    /// Whether the backend was asked to render the tick, whatever came of it.
+    pub(super) rendered: bool,
     /// Whether the slot's record holds something new for the owner: the settle report, or the
     /// failure that ended the ticks.
     pub(super) told: bool,
@@ -169,6 +171,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     }
                     return Ticked {
                         drawn: true,
+                        rendered: true,
                         told: false,
                     };
                 }
@@ -179,6 +182,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 retire(frame, None, first);
                 Ticked {
                     drawn: true,
+                    rendered: true,
                     told: true,
                 }
             }
@@ -200,6 +204,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 retire(frame, extra, first);
                 Ticked {
                     drawn: false,
+                    rendered: true,
                     told: true,
                 }
             }
@@ -212,6 +217,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 retire(frame, None, first);
                 Ticked {
                     drawn: false,
+                    rendered: true,
                     told: true,
                 }
             }

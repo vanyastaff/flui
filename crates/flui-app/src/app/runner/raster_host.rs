@@ -32,7 +32,7 @@ use flui_engine::{
     Error as EngineError, RasterExecutor, RasterPlacement, RasterSender, SurfaceFactory,
     executor::{
         FrameOutcome, PainterEpoch, RasterBackend, RasterSendError, SlotId, SlotSize,
-        SlotVisibility, StepOutcome,
+        SlotVisibility,
     },
     surface::SurfaceState,
 };
@@ -143,11 +143,6 @@ struct Placed {
     /// the owner turns it again by then (ADR-0439 §3). `None` while no track moves, after a
     /// turn that panicked, and for a raster thread.
     next_tick: Option<flui_layer::TrackTime>,
-    /// When an inline executor gives its transient pools back unless a slot draws first, as its
-    /// last turn answered: the owner turns it again by then, a turn that needs no frame of the
-    /// owner's. `None` once they were given back, before any slot drew, after a turn that
-    /// panicked, and for a raster thread, which waits for it itself.
-    idle_release_at: Option<Instant>,
 }
 
 /// The executor as the owner holds it in each placement (ADR-0305 §10).
@@ -165,13 +160,13 @@ impl Executor {
     /// Turn an inline executor; a raster thread turns on its own, rung by
     /// every send.
     ///
-    /// Answers what an inline executor's turn did, its next tick (ADR-0439 §3) and its idle
-    /// release included; a default outcome for a raster thread, which waits for both itself.
-    fn turn(&mut self) -> StepOutcome {
+    /// Answers the next tick an inline executor draws a moving scene at, `None` while no track
+    /// moves and for a raster thread, which waits for its ticks itself (ADR-0439 §3).
+    fn turn(&mut self) -> Option<flui_layer::TrackTime> {
         match self {
-            Self::Inline(executor) => executor.step(),
+            Self::Inline(executor) => executor.step().next_tick,
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Threaded(_) => StepOutcome::default(),
+            Self::Threaded(_) => None,
         }
     }
 
@@ -441,19 +436,14 @@ impl Placed {
             retries_unadopted: 0,
             texture_damage: flui_layer::TextureDamageScratch::default(),
             next_tick: None,
-            idle_release_at: None,
         }
     }
 
-    /// Turn the executor and keep the next tick and the idle release it answers. Both are
-    /// cleared first, so a turn that panics leaves no past deadline to wake the loop for again
-    /// and again; a turn at or past the idle release gives the pools back and answers `None`.
+    /// Turn the executor and keep the next tick it answers. The tick is cleared first, so a
+    /// turn that panics leaves no past tick to wake the loop for again and again.
     fn turn_executor(&mut self) {
         self.next_tick = None;
-        self.idle_release_at = None;
-        let turned = self.executor.turn();
-        self.next_tick = turned.next_tick;
-        self.idle_release_at = turned.idle_release_at;
+        self.next_tick = self.executor.turn();
     }
 }
 
@@ -470,14 +460,47 @@ impl RasterHost {
         epoch.checked_add(std::time::Duration::from_nanos(tick.as_nanos()))
     }
 
-    /// When the owner turns an inline executor again so that it gives its transient pools back
-    /// after no slot drew for a while: an instant on the executor's clock, the system clock its
-    /// placement gives it. `None` once they were given back, before any slot drew, and for a
-    /// raster thread, which waits for it itself. The loop wakes for it, and the wake's dirty
-    /// gate counts it once it is due ([`gate_deadline`](Self::gate_deadline)); the frame's turn
-    /// releases, and the frame finds nothing dirty to build, lay out or paint.
+    /// When an inline executor gives its transient pools back unless a slot
+    /// draws first: an instant on the executor's clock, the system clock its
+    /// placement gives it, read from the executor so that a turn that
+    /// unwound loses no release it owes. `None` once they were given back,
+    /// before any slot drew, and for a raster thread, which waits for it
+    /// itself. No frame serves it: the loop gives the owner a turn at it
+    /// (`AppRuntime::turn_deadline`), and that turn calls
+    /// [`release_idle`](Self::release_idle).
     pub(crate) fn idle_release_at(&self) -> Option<Instant> {
-        self.placed.as_ref()?.idle_release_at
+        // A dead executor releases nothing: its deadline would ask for a turn
+        // at a past instant for good.
+        if self.executor_died() {
+            return None;
+        }
+        self.placed.as_ref()?.executor.inline()?.idle_release_at()
+    }
+
+    /// Turn an inline executor whose idle release is due by `now`, which
+    /// gives its transient pools back; nothing before that instant, and
+    /// nothing for a raster thread.
+    pub(crate) fn release_idle(&mut self, now: Instant) {
+        if self.idle_release_at().is_none_or(|at| at > now) {
+            return;
+        }
+        if let Some(placed) = self.placed.as_mut() {
+            placed.turn_executor();
+        }
+    }
+
+    /// Have an inline executor give its transient pools back at once
+    /// (`RasterExecutor::release_idle_now`), for a test that reads the
+    /// loop's turn deadline for another source.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn release_idle_now(&mut self) {
+        if let Some(executor) = self
+            .placed
+            .as_mut()
+            .and_then(|placed| placed.executor.inline_mut())
+        {
+            executor.release_idle_now();
+        }
     }
 }
 

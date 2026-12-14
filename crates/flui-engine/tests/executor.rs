@@ -2915,6 +2915,41 @@ fn a_frame_drawn_before_the_idle_deadline_moves_it_and_a_frame_not_drawn_does_no
     );
 }
 
+/// A render the backend was asked for counts as a draw whatever came of it:
+/// a frame that failed at its present filled the pools all the same, and a
+/// scene lent to `render_immediate` is drawn like a frame.
+///
+/// Red-check: with only a presented frame counted, a released executor whose
+/// next frame fails, or that draws only lent scenes, stays released and keeps
+/// the pools those draws filled.
+#[test]
+fn a_failed_frame_and_a_lent_scene_count_as_draws() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    assert_eq!(rig.executor.step().idle_release_at, None, "nothing drew");
+
+    rig.backend
+        .script_render(ScriptedAnswer::Fail(Error::Timeout));
+    let _ = rig.sender.send(frame(at, 1)).expect("accepted");
+    let failed = rig.executor.step();
+    assert_eq!(verdicts(&rig.sender, at.slot), [(1, FrameStatus::Retry)]);
+    let after_failure = failed
+        .idle_release_at
+        .expect("the failed frame's render owes the release");
+
+    rig.clock.advance(Duration::from_secs(1));
+    let lent = rig
+        .executor
+        .render_immediate(at.slot, &scene(), flui_engine::executor::FontReset::Keep)
+        .expect("the scripted backend draws");
+    assert_eq!(lent, PresentOutcome::Presented);
+    assert_eq!(
+        rig.executor.idle_release_at(),
+        Some(after_failure + Duration::from_secs(1)),
+        "the lent scene's draw moved the release to its own time"
+    );
+}
+
 /// An executor whose slots never drew owes no release and asks for none,
 /// however long it stands.
 ///

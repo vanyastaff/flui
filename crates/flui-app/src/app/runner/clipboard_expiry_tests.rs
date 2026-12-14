@@ -26,6 +26,9 @@ fn start() -> (HeadlessRunHandle, ManualClock) {
         .with(|slot| slot.borrow().clipboard_expiries())
         .expect("a running loop holds its clipboard");
     expiries.set_clock(Rc::new(clock.clone()));
+    // The frame the window drew owes the raster executor's idle release, on the system
+    // clock: taken now, so that the turn deadline read below is the clipboard's alone.
+    crate::app::runner::host::release_raster_idle_now();
     (run, clock)
 }
 
