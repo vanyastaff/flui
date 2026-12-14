@@ -122,7 +122,9 @@ fn dashboard_grid_early_z_scaling_allocs_and_gpu_work() {
             painter.begin_frame().expect("warm begin");
             record_scene_version(&mut painter, scene.version()).expect("warm record");
             let mut enc = FrameEncoder::new(&device, None);
-            painter.render_to_view(&view, &mut enc).expect("warm encode");
+            painter
+                .render_to_view(&view, &mut enc)
+                .expect("warm encode");
             let _ = queue.submit(enc.finish());
             painter.finish_frame();
         }
@@ -300,4 +302,88 @@ fn cached_path_working_set_scaling_reports_allocations() {
             spent.allocations, spent.allocated_bytes
         );
     }
+}
+
+/// Verifies that after a multi-frame heavy workload, dropping the painter and
+/// draining the GPU frees its retained heap allocations rather than leaking
+/// across lifecycles.
+#[test]
+fn post_workload_teardown_releases_retained_heap_resources() {
+    let _guard = HEAP_LOCK.lock();
+    assert!(
+        CountingAllocator::is_installed(),
+        "CountingAllocator must be active in scaling_and_complexity"
+    );
+    let Some((device, queue)) = try_device_and_queue() else {
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let (_target, view) = create_target(&device, 640, 480, format);
+
+    let clip = RRect::from_rect_circular(Rect::from_xywh(16.0, 16.0, 608.0, 448.0), 12.0);
+    let fill = Paint::fill(Color::rgb(70, 130, 210));
+    let stroke = Paint::stroke(Color::WHITE, 2.0).with_anti_alias(false);
+    let mut poly = Path::new();
+    poly.move_to(Point::new(20.0, 20.0));
+    poly.line_to(Point::new(120.0, 30.0));
+    poly.line_to(Point::new(90.0, 110.0));
+    poly.close();
+
+    let run_lifecycle = || {
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+            (640, 480),
+        );
+        for _ in 0..10 {
+            painter.begin_frame().expect("begin");
+            painter.save();
+            painter.clip_rrect(clip, Clip::AntiAlias);
+            for i in 0..64 {
+                let x = 24.0 + ((i % 8) as f64) * 72.0;
+                let y = 24.0 + ((i / 8) as f64) * 52.0;
+                painter.draw_rect(Rect::from_xywh(x, y, 60.0, 40.0), &fill);
+            }
+            painter.draw_path(&poly, &stroke);
+            painter.restore();
+            let mut enc = FrameEncoder::new(&device, None);
+            painter.render_to_view(&view, &mut enc).expect("encode");
+            let _ = queue.submit(enc.finish());
+            painter.finish_frame();
+        }
+        drop(painter);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    };
+
+    // Cycle 1 warms one-time driver/wgpu-core internal tables.
+    run_lifecycle();
+
+    // Cycles 2 and 3 measure exact net live bytes retained after full teardown.
+    // A real per-lifecycle leak grows every cycle; one-time wgpu slab growth
+    // settles to ~0 by cycle 3.
+    let mut cycle_live = [0i64; 2];
+    for (idx, slot) in cycle_live.iter_mut().enumerate() {
+        let before = HeapCounts::now();
+        run_lifecycle();
+        let after = HeapCounts::now().since(before);
+        *slot = after.live_bytes as i64;
+        eprintln!(
+            "post_workload_teardown cycle {}: allocated={} B ({} allocs), net_live={} B",
+            idx + 2,
+            after.allocated_bytes,
+            after.allocations,
+            *slot
+        );
+        assert!(
+            after.allocated_bytes > 0,
+            "lifecycle must exercise real allocations"
+        );
+    }
+    assert!(
+        cycle_live[1] <= 4096,
+        "cycle 3 teardown still retained {} B (cycle 2 was {} B): possible per-lifecycle leak",
+        cycle_live[1],
+        cycle_live[0]
+    );
 }
