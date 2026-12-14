@@ -238,7 +238,7 @@ fn first_pass_is_a_segment(items: &[DrawItem], tail: Option<&DrawSegment>) -> bo
     match items.first() {
         Some(DrawItem::Segment(_)) => true,
         Some(_) => false,
-        None => tail.is_some(),
+        None => tail.is_some_and(|segment| !segment.is_empty()),
     }
 }
 
@@ -253,7 +253,20 @@ mod tests {
             !first_pass_is_a_segment(&[], None),
             "a run with nothing to draw clears in a pass of its own"
         );
-        let tail = DrawSegment::new();
+        let empty = DrawSegment::new();
+        assert!(
+            !first_pass_is_a_segment(&[], Some(&empty)),
+            "a run whose tail holds no draws clears in a pass of its own"
+        );
+        let mut tail = DrawSegment::new();
+        tail.vertices.push(
+            &mut tail.budget,
+            crate::record::vertex::Vertex {
+                position: [0.0, 0.0],
+                color: [1.0, 0.0, 0.0, 1.0],
+                tex_coord: [0.0, 0.0],
+            },
+        );
         assert!(
             first_pass_is_a_segment(&[], Some(&tail)),
             "a run whose only draws are its tail folds the clear into the tail"
