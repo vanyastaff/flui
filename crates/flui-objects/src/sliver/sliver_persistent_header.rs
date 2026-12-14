@@ -930,21 +930,28 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingExtentHeader<M> {
     /// The command rides the VIEW through the canonical
     /// `update_render_object` path (so no caller ever mutates this render
     /// object outside the frame's own update step), and updates re-deliver
-    /// whatever command the view currently carries — the epoch is what
-    /// makes redelivery idempotent. A command with an epoch not NEWER than
-    /// the last applied one is refused, never re-run: an update pass
-    /// rebuilding the view for an unrelated reason must not restart a snap
-    /// the user has since interrupted. A settle snaps by the direction of
-    /// the scroll that ended: fully open after a `Forward` scroll, hidden
-    /// after any other.
-    pub fn apply_snap_command(&mut self, command: SnapCommand) {
+    /// whatever command the view currently carries: the epoch is what makes
+    /// redelivery idempotent. A command with an epoch not newer than the last
+    /// applied one is refused, never re-run: an update pass rebuilding the
+    /// view for an unrelated reason must not restart a snap the user has
+    /// since interrupted. A settle is deferred to the next layout pass so it
+    /// reads where the header shows once the scroll's last step has laid out,
+    /// and returns `RenderUpdateImpact::LAYOUT` to request that layout; a
+    /// stop halts an in-flight snap and drops any settle owed to that layout.
+    pub fn apply_snap_command(
+        &mut self,
+        command: SnapCommand,
+    ) -> flui_rendering::RenderUpdateImpact {
         match self.floating.admit(command) {
             Some(SnapAction::Settle(direction)) => {
-                self.update_scroll_start_direction(direction);
-                self.maybe_start_snap_animation(direction);
+                self.floating.owe_settle(direction);
+                flui_rendering::RenderUpdateImpact::LAYOUT
             }
-            Some(SnapAction::Stop) => self.floating.stop_snap(),
-            None => {}
+            Some(SnapAction::Stop) => {
+                self.floating.stop_snap();
+                flui_rendering::RenderUpdateImpact::NONE
+            }
+            None => flui_rendering::RenderUpdateImpact::NONE,
         }
     }
 
@@ -1043,6 +1050,9 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
         let effective_scroll_offset = self.floating.advance(&constraints, self.core.max_extent);
+        if let Some(direction) = self.floating.take_owed_settle() {
+            self.maybe_start_snap_animation(direction);
+        }
         let overlaps_content = effective_scroll_offset < constraints.scroll_offset;
 
         let child_extent = self.core.layout_child(

@@ -13925,11 +13925,12 @@ fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
                     run.relayout();
                 }
                 run.update::<$header>(header_id, |header| {
-                    header.apply_snap_command(SnapCommand {
+                    let _ = header.apply_snap_command(SnapCommand {
                         epoch: 1,
                         action: SnapAction::Settle(direction),
                     });
                 });
+                run.relayout();
                 assert_eq!(
                     controller.controller().is_animating(),
                     snaps,
@@ -18043,6 +18044,7 @@ fn family_persistent_header() {
         ("sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent", harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent),
         ("sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal", harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal),
         ("sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned", harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_clamps_paint_extent_and_stays_pinned),
+        ("floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout", child_sized_header::harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout),
     ]);
 }
 

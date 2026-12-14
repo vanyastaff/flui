@@ -2698,3 +2698,186 @@ fn harness_resizing_header_does_not_cache_poisoned_descendant_intrinsic_across_r
         "header measures the recovered 90.0 maximum, not a stale 0.0/20.0 cache"
     );
 }
+
+/// A floating persistent header whose settle command is delivered before the layout of the
+/// scroll's last step decides its snap after that layout advances the effective scroll offset,
+/// not from the previous layout's offset. Covers both `RenderSliverFloatingPersistentHeader` and
+/// `RenderSliverFloatingPinnedPersistentHeader`, including:
+/// - a last scroll step that reaches the fully-open edge starts no snap,
+/// - a last scroll step that reveals part of the header starts the snap from that revealed
+///   offset rather than jumping back to the prior layout's offset,
+/// - a `Stop` admitted before that layout drops the owed settle.
+pub fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout() {
+    use flui_animation::__runtime::VsyncDriver;
+    use flui_animation::{Animation, MotionClock, SharedCurve, curves};
+    use flui_objects::{
+        RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
+    };
+    use flui_rendering::view::ScrollDirection::{Forward, Reverse};
+    use std::time::Duration;
+
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    let mut elapsed = 0;
+    let mut tick = |run: &mut FrameRun, millis: u64| {
+        elapsed += millis;
+        driver.tick_all(&clock.frame(Duration::from_millis(elapsed)));
+        run.pump();
+    };
+    let controller =
+        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.vsync()));
+    let scrolled = |pixels: f64, direction: ScrollDirection| -> ScrollPosition {
+        let (position, writer) = ScrollPosition::with_writer(pixels);
+        writer.set_is_scrolling(direction != ScrollDirection::Idle);
+        writer.set_user_scroll_direction(direction);
+        position
+    };
+
+    macro_rules! check {
+        ($header:ty) => {{
+            // Case 1: 40px hidden (effective=40), last scroll step moves 40px Forward to fully
+            // open (effective=0) and settles in the same frame before layout. Must start no snap.
+            let snap = controller();
+            let header = <$header>::new(40.0, 120.0, Some(snap.controller().clone()))
+                .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
+                    SharedCurve::new(curves::LINEAR),
+                    Duration::from_millis(200),
+                ));
+            let mut run = frame(
+                AxisDirection::TopToBottom,
+                viewport(
+                    AxisDirection::TopToBottom,
+                    0.0,
+                    [
+                        sliver_node(header)
+                            .label("header")
+                            .child(box_node(RenderColoredBox::red(300.0, 1000.0))),
+                        adapted(AxisDirection::TopToBottom, 2_000.0, "after"),
+                    ],
+                ),
+            );
+            let (header_id, vp_id) = (run.id("header"), run.id("viewport"));
+            for &(pixels, dir) in &[(300.0, Reverse), (220.0, Forward)] {
+                run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                    let _ = vp.set_offset(scrolled(pixels, dir));
+                });
+                run.pump();
+            }
+            // Effective is 40.0 (80px shown). Now scroll 40px Forward (to 180.0) and deliver
+            // Settle(Forward) before layout runs.
+            run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                let _ = vp.set_offset(scrolled(180.0, Forward));
+            });
+            run.update::<$header>(header_id, |h| {
+                let _ = h.apply_snap_command(SnapCommand {
+                    epoch: 1,
+                    action: SnapAction::Settle(Forward),
+                });
+            });
+            run.pump();
+            assert!(
+                !snap.controller().is_animating(),
+                "{}: last scroll step reached fully open (effective=0), so settle must start no snap",
+                stringify!($header)
+            );
+
+            // Case 2: hidden (effective=120), last scroll step reveals 40px (to 260.0, effective=80)
+            // and settles in the same frame before layout. Snap must start from 80.0 (not 120.0),
+            // so at half duration effective is 40.0 (paint_extent=80.0), not 60.0 (paint_extent=60.0).
+            let snap = controller();
+            let header = <$header>::new(40.0, 120.0, Some(snap.controller().clone()))
+                .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
+                    SharedCurve::new(curves::LINEAR),
+                    Duration::from_millis(200),
+                ));
+            let mut run = frame(
+                AxisDirection::TopToBottom,
+                viewport(
+                    AxisDirection::TopToBottom,
+                    0.0,
+                    [
+                        sliver_node(header)
+                            .label("header")
+                            .child(box_node(RenderColoredBox::red(300.0, 1000.0))),
+                        adapted(AxisDirection::TopToBottom, 2_000.0, "after"),
+                    ],
+                ),
+            );
+            let (header_id, vp_id) = (run.id("header"), run.id("viewport"));
+            run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                let _ = vp.set_offset(scrolled(300.0, Reverse));
+            });
+            run.pump();
+            run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                let _ = vp.set_offset(scrolled(260.0, Forward));
+            });
+            run.update::<$header>(header_id, |h| {
+                let _ = h.apply_snap_command(SnapCommand {
+                    epoch: 1,
+                    action: SnapAction::Settle(Forward),
+                });
+            });
+            run.pump();
+            assert!(
+                snap.controller().is_animating(),
+                "{}: partly revealed header must snap open",
+                stringify!($header)
+            );
+            tick(&mut run, 0);
+            tick(&mut run, 100);
+            let paint_extent = run.sliver_geometry(header_id).paint_extent;
+            assert!(
+                (paint_extent - 80.0).abs() < 1.0,
+                "{}: snap must start from post-step effective=80 (midpoint paint_extent ~80), got {paint_extent}",
+                stringify!($header)
+            );
+
+            // Case 3: Stop admitted before layout drops the owed settle.
+            let snap = controller();
+            let header = <$header>::new(40.0, 120.0, Some(snap.controller().clone()))
+                .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
+                    SharedCurve::new(curves::LINEAR),
+                    Duration::from_millis(200),
+                ));
+            let mut run = frame(
+                AxisDirection::TopToBottom,
+                viewport(
+                    AxisDirection::TopToBottom,
+                    0.0,
+                    [
+                        sliver_node(header)
+                            .label("header")
+                            .child(box_node(RenderColoredBox::red(300.0, 1000.0))),
+                        adapted(AxisDirection::TopToBottom, 2_000.0, "after"),
+                    ],
+                ),
+            );
+            let (header_id, vp_id) = (run.id("header"), run.id("viewport"));
+            for &(pixels, dir) in &[(300.0, Reverse), (260.0, Forward)] {
+                run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                    let _ = vp.set_offset(scrolled(pixels, dir));
+                });
+                run.pump();
+            }
+            run.update::<$header>(header_id, |h| {
+                let _ = h.apply_snap_command(SnapCommand {
+                    epoch: 1,
+                    action: SnapAction::Settle(Forward),
+                });
+                let _ = h.apply_snap_command(SnapCommand {
+                    epoch: 2,
+                    action: SnapAction::Stop,
+                });
+            });
+            run.pump();
+            assert!(
+                !snap.controller().is_animating(),
+                "{}: Stop before layout must drop the owed settle",
+                stringify!($header)
+            );
+        }};
+    }
+
+    check!(RenderSliverFloatingPersistentHeader);
+    check!(RenderSliverFloatingPinnedPersistentHeader);
+}
