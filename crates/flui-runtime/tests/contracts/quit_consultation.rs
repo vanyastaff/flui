@@ -2,6 +2,7 @@
 //! unwinding: the quit is cancelled as a panicked consultation, the host
 //! finishes it with nothing unwinding, and the panic resumes once. The
 //! router's own report of a handler's panic never unwinds into its caller.
+//! A close the window's owner asked for is a record apart from the quit's.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -185,6 +186,7 @@ fn the_router_contains_the_report_of_a_handlers_panic() {
     let _diagnostics = crate::scoped_diagnostics(FailsOnEveryEvent);
     for reason in [
         CloseReason::User,
+        CloseReason::Owner,
         CloseReason::Program,
         CloseReason::SessionEnd,
     ] {
@@ -192,6 +194,123 @@ fn the_router_contains_the_report_of_a_handlers_panic() {
             .expect("the router's report does not unwind into its caller");
         assert_eq!(answered, CloseResponse::KeepOpen, "{reason:?}");
     }
+}
+
+
+/// A window whose close its owner asked for and its handler refused is
+/// still asked by a quit, as the program's close, and the quit waits for the
+/// close that question records. Keeping the window open for its owner
+/// neither declines nor carries out the quit, which goes ahead once its own
+/// record is carried out; the owner's close carried out closes the window,
+/// and the window it closes consents.
+///
+/// Fails against a guard or a router that records the owner's close as the
+/// program's: the quit finds its record there before asking, and staying
+/// open for the owner abandons the quit.
+fn a_refused_owners_close_neither_answers_nor_ends_a_quit() {
+    use flui_platform::{SessionEndSupport, TargetPlatform};
+    use flui_runtime::owner_turn::{SessionEnd, SettledStep, close_vetoes, settled_steps};
+    use flui_runtime::ui_runtime::SettledCloses;
+    use flui_runtime::window_system::WindowSystem;
+    use flui_view::__runtime::{CloseGuardSource, OwnerNotify};
+
+    /// What the owner turn does with what `source` settled.
+    fn steps(source: &CloseGuardSource, at: PresentationAddress) -> Vec<SettledStep> {
+        let settled_now = source.settle();
+        let mut settled = SettledCloses::default();
+        settled.due.extend(
+            settled_now
+                .close
+                .map(|reason| (at.presentation_id, reason)),
+        );
+        settled.declined.extend(
+            settled_now
+                .declined
+                .into_iter()
+                .map(|reason| (at.presentation_id, reason)),
+        );
+        settled_steps(settled, at.ui_runtime_id, &SessionEnd::new())
+    }
+
+    let vetoes = close_vetoes(
+        WindowSystem::Platform(TargetPlatform::Windows),
+        Some(SessionEndSupport::Hold),
+    );
+    let router = CloseRequestRouter::new();
+    let window: Rc<dyn PlatformWindow> = Rc::new(flui_platform::testing::MockWindow::new());
+    let at = address(1);
+    let asked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let source = CloseGuardSource::new(&vetoes, OwnerNotify::new(|_| Ok(())));
+    let answered = Rc::clone(&asked);
+    let prepared = PreparedCloseRequest::new(
+        at,
+        &window,
+        Some(CloseRequestHandler::new(move |request| {
+            answered.borrow_mut().push(request.reason());
+            CloseResponse::KeepOpen
+        })),
+    )
+    .guard(source.clone());
+    router
+        .publication(&prepared)
+        .expect("a fresh address has room")
+        .publish(prepared);
+
+    assert_eq!(
+        router.consult(at, CloseReason::Owner),
+        CloseResponse::KeepOpen
+    );
+    assert!(router.is_recorded(at, CloseReason::Owner));
+    assert!(
+        !router.is_recorded(at, CloseReason::Program),
+        "the owner's close is no quit's record"
+    );
+
+    let mut quit = QuitRequest::new();
+    quit.ask();
+    let consultation = quit.begin_consult().expect("a quit is asked");
+    let finished = quit.finish_consult(consultation.ask(&router, [at]));
+    assert_eq!(finished.verdict(), QuitVerdict::Deferred);
+    finished.resume();
+    assert_eq!(
+        *asked.borrow(),
+        [CloseReason::Owner, CloseReason::Program],
+        "the quit asked the window for itself"
+    );
+    assert_eq!(quit.waiting(), [at], "the quit waits on its own record");
+
+    let owners = source.guard().pending().expect("the owner's close waits");
+    assert_eq!(owners.reason(), CloseReason::Owner);
+    owners.stay_open().expect("the record is the current one");
+    assert_eq!(
+        steps(&source, at),
+        [],
+        "staying open for the owner says nothing to the quit"
+    );
+    assert_eq!(quit.waiting(), [at], "the quit still waits");
+
+    let quits = source.guard().pending().expect("the quit's close waits");
+    assert_eq!(quits.reason(), CloseReason::Program);
+    quits.discard_and_close().expect("the record is the current one");
+    let quit_steps = steps(&source, at);
+    assert_eq!(quit_steps, [SettledStep::QuitConsented(at)]);
+    assert_eq!(quit.consented(at), QuitVerdict::Commit);
+
+    // The owner's close carried out closes the window, which consents.
+    assert_eq!(
+        router.consult(at, CloseReason::Owner),
+        CloseResponse::KeepOpen
+    );
+    source
+        .guard()
+        .pending()
+        .expect("the owner's close waits")
+        .discard_and_close()
+        .expect("the record is the current one");
+    assert_eq!(
+        steps(&source, at),
+        [SettledStep::Close(at), SettledStep::QuitConsented(at)]
+    );
 }
 
 #[test]
@@ -206,6 +325,10 @@ fn quit_consultation() {
             (
                 "the_router_contains_the_report_of_a_handlers_panic",
                 the_router_contains_the_report_of_a_handlers_panic as fn(),
+            ),
+            (
+                "a_refused_owners_close_neither_answers_nor_ends_a_quit",
+                a_refused_owners_close_neither_answers_nor_ends_a_quit as fn(),
             ),
         ],
     );

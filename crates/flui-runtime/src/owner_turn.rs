@@ -43,13 +43,13 @@ use crate::window_system::WindowSystem;
 /// window system and the support its platform reports, a headless host with
 /// what its primary window plays.
 ///
-/// A desktop's window system asks before a window closes, for the user and
-/// for the program; Android's, iOS's and the browser's never do, so nothing
-/// there is refusable but the session's end. The session's end is refusable
-/// only where the platform holds the session for a block (Windows, macOS);
-/// one that only delays it (logind) or only tells cannot be refused, so a
-/// guard's holds never refuse it there, and a browser's page only tells,
-/// whatever was reported ([`WindowSystem::session_end_support`]).
+/// A desktop's window system asks before a window closes, for the user, for
+/// the code that opened the window and for the program; Android's, iOS's
+/// and the browser's never do, so nothing there is refusable but the
+/// session's end. The session's end is refusable only where the platform
+/// holds the session for a block (Windows, macOS); one that only delays it
+/// (logind) or only tells cannot be refused, so a guard's holds never
+/// refuse it there, and a browser's page only tells, whatever was reported ([`WindowSystem::session_end_support`]).
 #[must_use]
 pub fn close_vetoes(windows: WindowSystem, support: Option<SessionEndSupport>) -> Vec<CloseReason> {
     let windows_ask = match windows {
@@ -58,9 +58,9 @@ pub fn close_vetoes(windows: WindowSystem, support: Option<SessionEndSupport>) -
         }
         WindowSystem::Browser => false,
     };
-    let mut vetoes = Vec::with_capacity(3);
+    let mut vetoes = Vec::with_capacity(4);
     if windows_ask {
-        vetoes.extend([CloseReason::User, CloseReason::Program]);
+        vetoes.extend([CloseReason::User, CloseReason::Owner, CloseReason::Program]);
     }
     if windows.session_end_support(support) == Some(SessionEndSupport::Hold) {
         vetoes.push(CloseReason::SessionEnd);

@@ -114,7 +114,8 @@ impl CloseRequest {
         self.address
     }
 
-    /// Why the close was requested: by the user, by the application's own
+    /// Why the close was requested: by the user, by the code that opened
+    /// the window (`WindowHandle::request_close`), by the application's own
     /// code quitting (`AppHandle::request_quit`), or by the session ending.
     #[must_use]
     pub fn reason(&self) -> CloseReason {
@@ -445,9 +446,9 @@ impl CloseRequestRouter {
     /// `reason` is why the close was asked for, and it sets the order, here
     /// for every host and caller:
     ///
-    /// - For the user's and the program's close the presentation's close
-    ///   guard is asked first; a close the guard refuses is kept open without
-    ///   asking the handler. Otherwise the handler reads the reason as
+    /// - For the user's, the window owner's and the program's close the
+    ///   presentation's close guard is asked first; a close the guard refuses
+    ///   is kept open without asking the handler. Otherwise the handler reads the reason as
     ///   [`CloseRequest::reason`], and its [`CloseResponse::KeepOpen`]
     ///   records the close on the guard.
     /// - At the session's end ([`CloseReason::SessionEnd`], ADR-0260 §1) the
