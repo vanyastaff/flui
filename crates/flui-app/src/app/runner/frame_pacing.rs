@@ -1015,6 +1015,15 @@ mod desktop_pacing_tests {
             ],
         );
     }
+
+    #[test]
+    fn fallback_wake_handles_duration_max_without_panicking() {
+        let wake = FallbackWake::new();
+        let now = Instant::now();
+        let _ = wake.arm_after_no_present(now, Duration::MAX, true);
+        let _ = wake.next_wake(now, Duration::MAX);
+        let _ = wake.next_wake(now, Duration::MAX);
+    }
 }
 
 #[cfg(test)]
@@ -1060,14 +1069,5 @@ mod background_pace_tests {
         pace.clear();
         assert_eq!(pace.next_wake(), None, "frames enabled again drop the pace");
         assert!(pace.admit(deadline));
-    }
-
-    #[test]
-    fn fallback_wake_handles_duration_max_without_panicking() {
-        let wake = super::FallbackWake::new();
-        let now = web_time::Instant::now();
-        let _ = wake.arm_after_no_present(now, std::time::Duration::MAX, true);
-        let _ = wake.next_wake(now, std::time::Duration::MAX);
-        let _ = wake.next_wake(now, std::time::Duration::MAX);
     }
 }
