@@ -662,8 +662,7 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     #[cfg(test)]
     churn: GlyphChurn,
     /// One mutator, on the thread that rasterises (ADR-0091 §4): the atlas is
-    /// `Send` and not `Sync`, so no other thread reaches it while it is used
-    /// and its state takes no lock.
+    /// `Send` and not `Sync` by declaration, so one thread uses it at a time.
     _one_mutator: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
