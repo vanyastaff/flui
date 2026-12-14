@@ -271,8 +271,8 @@ pub use reorderable::{
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
 pub use router::{Nested, Routable, Router, RouterError, RouterHandle, RouterState};
-// The helpers `#[derive(Routable)]` expands to calls of: no semver guarantee,
-// and no other caller.
+// What `#[derive(Routable)]` expands to calls of, and the types the hidden
+// `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
 pub use router::__derive;
 pub use scroll::ScrollPositionScope;

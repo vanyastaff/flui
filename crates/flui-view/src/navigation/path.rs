@@ -163,21 +163,15 @@ impl RoutePath {
 
     /// The decoded path segments, first to last; the root has none.
     pub fn segments(&self) -> impl Iterator<Item = Cow<'_, str>> + '_ {
-        RoutePathRef::from(self).segments()
+        RoutePathRef::from(self)
+            .segments()
+            .map(RouteSegment::decoded)
     }
 
     /// The decoded query pairs, in order; a repeated key appears once per
     /// pair.
     pub fn query(&self) -> impl Iterator<Item = (Cow<'_, str>, Cow<'_, str>)> + '_ {
         RoutePathRef::from(self).query()
-    }
-
-    /// The location below the first `segments` segments, with this location's
-    /// query, borrowed from this one: `/b/c?q=1` after one segment of
-    /// `/a/b/c?q=1`. See [`RoutePathRef::suffix_after`].
-    #[must_use]
-    pub fn suffix_after(&self, segments: usize) -> RoutePathRef<'_> {
-        RoutePathRef::from(self).suffix_after(segments)
     }
 
     /// Append the segments of `suffix` after this location's segments, and its
@@ -258,7 +252,7 @@ impl fmt::Display for RoutePath {
 }
 
 /// A location borrowed from a [`RoutePath`]: the whole of it, or the part
-/// below some of its segments with its query ([`RoutePath::suffix_after`]).
+/// below some of its segments with its query ([`suffix_after`](Self::suffix_after)).
 ///
 /// A nested route type parses the part of its parent's location below the
 /// parent's prefix (ADR-0443 §1); reading it in place, rather than from a
@@ -267,12 +261,14 @@ impl fmt::Display for RoutePath {
 /// equal `RoutePathRef`s name the same location.
 ///
 /// ```
-/// use flui_view::navigation::RoutePath;
+/// use flui_view::navigation::{RoutePath, RoutePathRef};
 ///
-/// let path = RoutePath::parse("/settings/privacy?q=1")?;
-/// let suffix = path.suffix_after(1);
-/// assert_eq!(suffix.to_route_path(), RoutePath::parse("/privacy?q=1")?);
-/// assert!(path.suffix_after(2).is_root());
+/// let path = RoutePath::parse("/settings/caf%C3%A9?q=1")?;
+/// let suffix = RoutePathRef::from(&path).suffix_after(1);
+/// assert_eq!(suffix.to_route_path(), RoutePath::parse("/café?q=1")?);
+/// let segment = suffix.segments().next().expect("one segment");
+/// assert!(segment.decodes_to("café"));
+/// assert_eq!(segment.decoded(), "café");
 /// # Ok::<(), flui_view::navigation::RouteParseError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -284,18 +280,13 @@ pub struct RoutePathRef<'a> {
 }
 
 impl<'a> RoutePathRef<'a> {
-    /// Whether the path has no segment; the query may still hold pairs.
-    #[must_use]
-    pub fn is_root(self) -> bool {
-        self.path.is_empty()
-    }
-
-    /// The decoded path segments, first to last; the root has none.
-    pub fn segments(self) -> impl Iterator<Item = Cow<'a, str>> + 'a {
+    /// The path segments, first to last, as the location's text spells them;
+    /// the root has none. [`RouteSegment::decoded`] reads one.
+    pub fn segments(self) -> impl Iterator<Item = RouteSegment<'a>> + 'a {
         self.path
             .split('/')
             .filter(|segment| !segment.is_empty())
-            .map(|segment| percent_decode_str(segment).decode_utf8_lossy())
+            .map(RouteSegment)
     }
 
     /// The decoded query pairs, in order; a repeated key appears once per
@@ -358,6 +349,44 @@ impl fmt::Display for RoutePathRef<'_> {
             f.write_str(query)?;
         }
         Ok(())
+    }
+}
+
+/// One segment of a location as the location's canonical text spells it,
+/// escapes and all: `caf%C3%A9` for `café`.
+///
+/// A route type's parse compares its literal segments with
+/// [`decodes_to`](Self::decodes_to), which decodes as it compares, and
+/// decodes a segment with [`decoded`](Self::decoded) only to fill a field, so
+/// matching a location allocates nothing, whatever its segments escape.
+/// `Default` is the empty segment, which no location holds: the filler of a
+/// fixed array that a location fills only in part.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RouteSegment<'a>(&'a str);
+
+impl<'a> RouteSegment<'a> {
+    /// The segment's text decoded: borrowed when it holds no escape, else
+    /// one allocation of the escaped length, which bounds the decoded one.
+    #[must_use]
+    pub fn decoded(self) -> Cow<'a, str> {
+        if !self.0.contains('%') {
+            return Cow::Borrowed(self.0);
+        }
+        let mut bytes = Vec::with_capacity(self.0.len());
+        bytes.extend(percent_decode_str(self.0));
+        // A segment of canonical text decodes to UTF-8; the lossy form stands
+        // in for a panic on the case that cannot occur.
+        Cow::Owned(
+            String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+        )
+    }
+
+    /// Whether the segment decodes to `text`, compared byte by byte with no
+    /// copy.
+    #[must_use]
+    pub fn decodes_to(self, text: &str) -> bool {
+        percent_decode_str(self.0).eq(text.bytes())
     }
 }
 

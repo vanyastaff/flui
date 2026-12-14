@@ -354,6 +354,37 @@ enum AppRoute {
     Settings(Nested<SettingsRoute>),
     #[nest("/org/:org")]
     Org { org: u32, route: Nested<OrgRoute> },
+    // A named nest variant with no prefix parameter.
+    #[nest("/account")]
+    Account { route: Nested<TeamRoute> },
+    // A non-ASCII prefix over a child whose `/` reads a query.
+    #[nest("/réglages")]
+    Preferences(Nested<PreferencesRoute>),
+    // The root as a prefix, tried after every other.
+    #[nest("/")]
+    Pages(Nested<PageRoute>),
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum PreferencesRoute {
+    #[route("/")]
+    Index {
+        #[query]
+        tab: Option<String>,
+    },
+    #[route("/confidentialité/:level")]
+    Privacy { level: u8 },
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum PageRoute {
+    #[route("/about")]
+    About {
+        #[query]
+        lang: Option<String>,
+    },
+    #[route("/help/:topic")]
+    Help { topic: String },
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -427,6 +458,20 @@ fn org_route() -> impl Strategy<Value = OrgRoute> {
     ]
 }
 
+fn preferences_route() -> impl Strategy<Value = PreferencesRoute> {
+    prop_oneof![
+        proptest::option::of(any::<String>()).prop_map(|tab| PreferencesRoute::Index { tab }),
+        any::<u8>().prop_map(|level| PreferencesRoute::Privacy { level }),
+    ]
+}
+
+fn page_route() -> impl Strategy<Value = PageRoute> {
+    prop_oneof![
+        proptest::option::of(any::<String>()).prop_map(|lang| PageRoute::About { lang }),
+        non_empty().prop_map(|topic| PageRoute::Help { topic }),
+    ]
+}
+
 fn app_route() -> impl Strategy<Value = AppRoute> {
     prop_oneof![
         Just(AppRoute::Home),
@@ -436,6 +481,9 @@ fn app_route() -> impl Strategy<Value = AppRoute> {
             org,
             route: Nested::new(route),
         }),
+        team_route().prop_map(AppRoute::from),
+        preferences_route().prop_map(AppRoute::from),
+        page_route().prop_map(AppRoute::from),
     ]
 }
 
@@ -562,6 +610,123 @@ fn a_nested_location_parses_through_each_level() {
     assert!(AppRoute::Home.__nest_site().is_none());
 }
 
+#[test]
+fn nest_variants_of_every_shape_print_and_parse() {
+    // A named variant with no prefix parameter, built through `From`.
+    let account = AppRoute::from(TeamRoute::Index);
+    assert_eq!(
+        account,
+        AppRoute::Account {
+            route: Nested::new(TeamRoute::Index)
+        }
+    );
+    assert_eq!(account.to_path().as_str(), "/account");
+    assert_eq!(AppRoute::parse("/account"), Ok(account));
+
+    // A child at `/` with a query, below a non-ASCII prefix: the prefix
+    // alone, then the child's query.
+    let tab = AppRoute::from(PreferencesRoute::Index {
+        tab: Some("a b".to_owned()),
+    });
+    assert_eq!(tab.to_path().as_str(), "/r%C3%A9glages?tab=a%20b");
+    assert_eq!(AppRoute::parse("/réglages?tab=a+b"), Ok(tab.clone()));
+    assert_eq!(AppRoute::from_path(&tab.to_path()), Ok(tab));
+    let privacy = AppRoute::from(PreferencesRoute::Privacy { level: 2 });
+    assert_eq!(
+        privacy.to_path().as_str(),
+        "/r%C3%A9glages/confidentialit%C3%A9/2"
+    );
+    assert_eq!(AppRoute::parse("/réglages/confidentialité/2"), Ok(privacy));
+
+    // The root as a prefix: tried after every own route and longer prefix,
+    // so `/` stays `Home` and `/login` stays `Login`.
+    let about = AppRoute::from(PageRoute::About {
+        lang: Some("fr".to_owned()),
+    });
+    assert_eq!(about.to_path().as_str(), "/about?lang=fr");
+    assert_eq!(AppRoute::parse("/about?lang=fr"), Ok(about));
+    assert_eq!(AppRoute::parse("/"), Ok(AppRoute::Home));
+    assert_eq!(
+        AppRoute::parse("/login"),
+        Ok(AppRoute::Login { next: None })
+    );
+    assert_eq!(
+        AppRoute::parse("/help/caf%C3%A9"),
+        Ok(AppRoute::from(PageRoute::Help {
+            topic: "café".to_owned()
+        }))
+    );
+}
+
+/// A hand-written route type whose errors are of every kind: a parent hands
+/// it the suffix through `Routable::__from_ref`'s default, which keeps a
+/// `Param` failure for the parent to name the whole location with, and any
+/// other error as the child reported it.
+#[derive(Debug, Clone, PartialEq)]
+struct Picky;
+
+impl Routable for Picky {
+    fn to_path(&self) -> RoutePath {
+        RoutePath::root().join("ok")
+    }
+
+    fn from_path(path: &RoutePath) -> Result<Self, RouteParseError> {
+        let segments: Vec<String> = path.segments().map(String::from).collect();
+        match segments.as_slice() {
+            [ok] if ok == "ok" => Ok(Self),
+            [n, segment] if n == "n" => Err(RouteParseError::Param {
+                path: path.clone(),
+                field: "n",
+                segment: segment.clone(),
+            }),
+            [bad] if bad == "bad" => Err(RouteParseError::Malformed {
+                location: path.to_string(),
+                reason: "a hand-written refusal",
+            }),
+            _ => Err(RouteParseError::NoMatch { path: path.clone() }),
+        }
+    }
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum PickyParent {
+    #[route("/")]
+    Home,
+    #[nest("/picky")]
+    Picky(Nested<Picky>),
+}
+
+#[test]
+fn a_hand_written_childs_failures_reach_the_parent_by_kind() {
+    assert_eq!(
+        PickyParent::parse("/picky/ok"),
+        Ok(PickyParent::from(Picky))
+    );
+    assert_eq!(
+        PickyParent::parse("/picky/n/q"),
+        Err(RouteParseError::Param {
+            path: location("/picky/n/q"),
+            field: "n",
+            segment: "q".to_owned(),
+        }),
+        "a child's `Param` names the parent's whole location"
+    );
+    assert_eq!(
+        PickyParent::parse("/picky/bad"),
+        Err(RouteParseError::Malformed {
+            location: "/bad".to_owned(),
+            reason: "a hand-written refusal",
+        }),
+        "any other error is kept as the child reported it"
+    );
+    assert_eq!(
+        PickyParent::parse("/picky/other"),
+        Err(RouteParseError::NoMatch {
+            path: location("/picky/other")
+        })
+    );
+}
+
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum RankedRoute {
     // Declared before the own route it must lose to.
@@ -680,6 +845,16 @@ enum LevelZero {
     One(Nested<LevelOne>),
     #[nest("/hand")]
     Hand(Nested<HandWritten>),
+    #[nest("/réglages")]
+    Escaped(Nested<EscapedRoute>),
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum EscapedRoute {
+    #[route("/confidentialité")]
+    Privacy,
+    #[route("/a b/<c>")]
+    Spaced,
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -757,6 +932,31 @@ fn a_nested_location_allocates_only_its_values() {
         parse("/hand/x"),
         (1, Ok(LevelZero::from(HandWritten))),
         "a hand-written child parses from one copied suffix"
+    );
+
+    // Escaped and non-ASCII literals at two levels are compared as the
+    // location spells them: no decoded copy of a segment.
+    assert_eq!(
+        parse("/r%C3%A9glages/confidentialit%C3%A9"),
+        (0, Ok(LevelZero::from(EscapedRoute::Privacy))),
+        "a non-ASCII prefix over a non-ASCII literal"
+    );
+    assert_eq!(
+        parse("/r%C3%A9glages/a%20b/%3Cc%3E"),
+        (0, Ok(LevelZero::from(EscapedRoute::Spaced))),
+        "escaped ASCII literals"
+    );
+    // A segment that fills a field is decoded once, beside the `String` the
+    // value holds.
+    assert_eq!(
+        parse("/one/two/three/named/caf%C3%A9"),
+        (
+            2,
+            Ok(deep(LevelThree::Named {
+                name: "café".to_owned()
+            }))
+        ),
+        "an escaped segment's decoded copy and the value's `String`"
     );
 }
 

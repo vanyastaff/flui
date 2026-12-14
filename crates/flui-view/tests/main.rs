@@ -95,6 +95,8 @@ mod recovered_panics;
 mod reload;
 #[path = "render_update_borrow.rs"]
 mod render_update_borrow;
+#[path = "route_path.rs"]
+mod route_path;
 #[path = "runtime_seam.rs"]
 mod runtime_seam;
 #[path = "seam_record.rs"]

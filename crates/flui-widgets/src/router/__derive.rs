@@ -1,29 +1,32 @@
-//! What `#[derive(Routable)]` generates calls: no semver guarantee, and no
-//! caller but the generated code.
+//! What `#[derive(Routable)]` generates calls to, and the types the hidden
+//! `Routable` methods name: no semver guarantee, and no caller but the
+//! generated code and the `router` module.
 
 use std::any::TypeId;
-use std::borrow::Cow;
 use std::fmt::Display;
 use std::mem::Discriminant;
 use std::str::FromStr;
 
 // The route vocabulary the generated signatures name, at the path the derive
 // emits whichever facade the application reaches the crate through.
+use flui_view::navigation::RouteSegment;
 pub use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 
 use super::nested::Nested;
 use super::routable::Routable;
 
-/// The first `N` decoded segments of a location, read in place, and whether
-/// more follow.
+/// The first `N` segments of a location, read in place as its text spells
+/// them, and whether more follow.
 ///
 /// `N` is the longest pattern or prefix of the route type, so every candidate
-/// can be matched against [`strs`](Self::strs) without a `Vec`: a nested
-/// parse of a location of unit variants allocates nothing.
+/// is matched against [`exact`](Self::exact) or [`head`](Self::head) without a
+/// `Vec`, its literals compared with [`RouteSegment::decodes_to`]: a nested
+/// parse of a location of unit variants allocates nothing, whatever its
+/// segments escape.
 #[derive(Debug)]
 pub struct Segments<'a, const N: usize> {
-    decoded: [Cow<'a, str>; N],
-    /// How many of `decoded` the location filled.
+    slots: [RouteSegment<'a>; N],
+    /// How many of `slots` the location filled.
     read: usize,
     /// Whether the location has a segment past the first `N`.
     more: bool,
@@ -33,38 +36,32 @@ impl<'a, const N: usize> Segments<'a, N> {
     /// The first `N` segments of `path`.
     #[must_use]
     pub fn new(path: RoutePathRef<'a>) -> Self {
-        let mut decoded: [Cow<'a, str>; N] = std::array::from_fn(|_| Cow::Borrowed(""));
-        let mut segments = path.segments();
+        let mut slots: [RouteSegment<'a>; N] = [RouteSegment::default(); N];
+        let mut source = path.segments();
         let mut read = 0;
-        for (slot, segment) in decoded.iter_mut().zip(segments.by_ref()) {
+        for (slot, segment) in slots.iter_mut().zip(source.by_ref()) {
             *slot = segment;
             read += 1;
         }
         Self {
-            decoded,
+            slots,
             read,
-            more: segments.next().is_some(),
+            more: source.next().is_some(),
         }
-    }
-
-    /// The segments as text, the slots past [`head`](Self::head) empty.
-    #[must_use]
-    pub fn strs(&self) -> [&str; N] {
-        std::array::from_fn(|index| self.decoded[index].as_ref())
     }
 
     /// Every segment of the location, when it has at most `N`: what a
     /// `#[route]` pattern matches in full.
     #[must_use]
-    pub fn exact<'s>(&self, strs: &'s [&'s str; N]) -> Option<&'s [&'s str]> {
-        (!self.more).then(|| &strs[..self.read])
+    pub fn exact(&self) -> Option<&[RouteSegment<'a>]> {
+        (!self.more).then(|| &self.slots[..self.read])
     }
 
     /// The location's first segments, up to `N`: what a `#[nest]` prefix
     /// matches the start of.
     #[must_use]
-    pub fn head<'s>(&self, strs: &'s [&'s str; N]) -> &'s [&'s str] {
-        &strs[..self.read]
+    pub fn head(&self) -> &[RouteSegment<'a>] {
+        &self.slots[..self.read]
     }
 }
 
@@ -134,15 +131,25 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// `segment` parsed as the field `field`, or `None` after recording the
-    /// failure.
-    pub fn field<T: FromStr>(&mut self, field: &'static str, segment: &str) -> Option<T> {
-        let parsed = segment.parse().ok();
+    /// The path segment `segment`, decoded, parsed as the field `field`, or
+    /// `None` after recording the failure.
+    pub fn segment<T: FromStr>(
+        &mut self,
+        field: &'static str,
+        segment: RouteSegment<'_>,
+    ) -> Option<T> {
+        self.field(field, &segment.decoded())
+    }
+
+    /// The decoded `value` parsed as the field `field`, or `None` after
+    /// recording the failure.
+    fn field<T: FromStr>(&mut self, field: &'static str, value: &str) -> Option<T> {
+        let parsed = value.parse::<T>().ok();
         if parsed.is_none() {
             self.first_failure
                 .get_or_insert_with(|| ParseFailure::Param {
                     field,
-                    segment: segment.to_owned(),
+                    segment: value.to_owned(),
                 });
         }
         parsed

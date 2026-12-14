@@ -121,6 +121,7 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         enum #marker {}
 
         #[automatically_derived]
+        #[doc(hidden)]
         impl #widgets::__derive::Nest<#marker> for #name {
             type Child = #ty;
 

@@ -14,7 +14,9 @@ use super::__derive::{NestSite, ParseFailure};
 /// fallback to some default value.
 ///
 /// `#[derive(Routable)]` writes `to_path` and `from_path` from one
-/// `#[route("…")]` pattern per variant. It keeps the round trip for every
+/// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant, a
+/// prefix composing a child route type held in a [`Nested`](super::Nested)
+/// field (ADR-0443 §1). It keeps the round trip, through every level, for every
 /// value whose fields print non-empty, whose `Display` output `FromStr` reads
 /// back as the same value, and whose printed path no pattern tried before
 /// its own also matches. Patterns are tried by specificity (a literal ranks

@@ -21,7 +21,7 @@ mod path;
 pub(crate) mod url_owner;
 
 pub use opened_url::{FileTypeDeclaration, OpenDeclarations, OpenUrlRefused, OpenedUrl};
-pub use path::{RouteParseError, RoutePath, RoutePathRef};
+pub use path::{RouteParseError, RoutePath, RoutePathRef, RouteSegment};
 
 /// What a [`NavigationIntent`] asks the URL owner to do.
 #[non_exhaustive]

@@ -1,4 +1,4 @@
-error: `returns` declares what a page returns, and a `#[nest]` variant has no page of its own: declare it on the child's `#[route]`
+error: a `#[nest]` variant takes no `returns`: it has no page of its own to return a value from, and `#[nest]` takes only the prefix
  --> tests/routable_ui/fail/returns_on_a_nest_variant.rs:7:25
   |
 7 |     #[nest("/settings", returns = bool)]
