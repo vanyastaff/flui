@@ -497,7 +497,8 @@ impl DesktopWakeDeadlines {
             return None;
         }
         let deadline = merge_wake_deadlines(
-            self.fallback.next_wake(web_time::Instant::now(), period),
+            self.fallback
+                .next_wake(crate::app::runner::run_now(), period),
             self.first_reveal.next_deadline(),
         );
         desktop_secondary_wake_deadline(deadline, frames_enabled)
@@ -559,7 +560,7 @@ impl DesktopFrameDriver {
         // The reveal runs platform code: contained on its own, so a panic
         // there neither drops the settlements' first one nor skips the
         // wake's frame.
-        let _paced = caught.contain(|| self.after_settled(settled, web_time::Instant::now()));
+        let _paced = caught.contain(|| self.after_settled(settled, crate::app::runner::run_now()));
         let deferred = caught.contain(|| self.turn(ui_runtime, presentation));
         // The outcome of a reassemble this turn ran names what its frame left behind (ADR-0394
         // §2): a turn whose gate deferred the frame leaves it for the turn that draws, and one
@@ -620,7 +621,7 @@ impl DesktopFrameDriver {
             // feedback observes the platform's delivery timing. `now` is read
             // once and is also the pump's frame timestamp, so the sample and
             // the frame agree.
-            let now = web_time::Instant::now();
+            let now = crate::app::runner::run_now();
             ui_runtime.record_compositor_tick(now);
 
             // Owner-inbox drain at the frame boundary, before the dirty gate,
@@ -687,7 +688,7 @@ impl DesktopFrameDriver {
         // each is contained and the first panic resumes once both ran.
         if let Some(owned) = plugin_frame {
             let mut caught = FirstPanic::new();
-            let _paced = caught.contain(|| self.after_presented(web_time::Instant::now()));
+            let _paced = caught.contain(|| self.after_presented(crate::app::runner::run_now()));
             let _served = caught.contain(|| owned.finish(ui_runtime, &self.raster));
             caught.resume();
             return false;
@@ -750,7 +751,7 @@ impl DesktopFrameDriver {
             ui_runtime.scheduler().is_frame_scheduled(),
             ui_runtime.has_pending_work(),
         );
-        let pace_now = web_time::Instant::now();
+        let pace_now = crate::app::runner::run_now();
         // The deferred first reveal: handed to the window on the first
         // presented frame, or at the fallback bound after a frame that ran
         // and presented nothing (`FirstReveal`). A frame a raster thread

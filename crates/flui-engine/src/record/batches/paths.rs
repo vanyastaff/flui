@@ -11,7 +11,7 @@ use super::{
         state_stack::{GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
-    DrawBatcher, ShaderGeometry,
+    DrawBatcher, RecordTarget, ShaderGeometry,
 };
 
 /// The blur, offset and colour of a path shadow, in device pixels.
@@ -40,14 +40,13 @@ impl DrawBatcher {
     /// lines route through `lyon` stroke tessellation.
     pub(crate) fn draw_line(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         p1: Point<f64>,
         p2: Point<f64>,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
         if ![p1.x, p1.y, p2.x, p2.y, paint.stroke_width]
@@ -60,7 +59,7 @@ impl DrawBatcher {
         if paint.blend_mode == BlendMode::SrcOver
             && !paint.has_shader()
             && paint.dash_pattern.is_none()
-            && Self::try_draw_sdf_line(segment, draw_order, state, p1, p2, paint)
+            && Self::try_draw_sdf_line(target, state, p1, p2, paint)
         {
             return;
         }
@@ -70,8 +69,7 @@ impl DrawBatcher {
             let tessellated = self.tessellator.tessellate_line(p1, p2, paint);
             Self::draw_shaded_tessellation(
                 &mut self.scratch_positions,
-                segment,
-                draw_order,
+                target,
                 state,
                 tessellated,
                 paint,
@@ -88,8 +86,7 @@ impl DrawBatcher {
                     indices.len()
                 );
                 Self::submit_transformed_geometry(
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     vertices.iter().copied(),
                     indices,
@@ -110,18 +107,15 @@ impl DrawBatcher {
     /// superellipses take the analytic instance (`shadow.wgsl`); any other
     /// path is tessellated once into a [`DrawItem::PathShadow`], whose replay
     /// blurs its silhouette on the GPU with the same Gaussian (ADR-0428).
-    ///
-    /// `draw_shadow` does not read the layer opacity.
     pub(crate) fn draw_shadow(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         path: &Path,
         color: Color,
         elevation: f32,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -180,7 +174,12 @@ impl DrawBatcher {
                 return;
             }
             if Self::try_draw_analytic_box_shadow(
-                segment, state, &rrect, shape_flag, color, elevation,
+                target.segment,
+                state,
+                &rrect,
+                shape_flag,
+                color,
+                elevation,
             ) {
                 return;
             }
@@ -198,14 +197,12 @@ impl DrawBatcher {
 
         // Flatten at the transform's scale so curves do not facet on a scaled frame.
         self.prime_tessellator_scale(state);
-        let Self {
-            tessellator, pool, ..
-        } = self;
-        match tessellator.tessellate_flui_path_fill(path, &Paint::fill(Color::WHITE)) {
+        match self
+            .tessellator
+            .tessellate_flui_path_fill(path, &Paint::fill(Color::WHITE))
+        {
             Ok((vertices, indices)) => Self::divert_path_shadow(
-                pool,
-                segment,
-                draw_order,
+                target,
                 state,
                 vertices.iter().copied(),
                 indices,
@@ -225,9 +222,7 @@ impl DrawBatcher {
     /// `vertices` (in the path's local space) as a [`DrawItem::PathShadow`],
     /// on the frame's budget and the pool's recycled buffers.
     fn divert_path_shadow(
-        pool: &mut super::SegmentPool,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         vertices: impl IntoIterator<Item = Vertex>,
         indices: &[u32],
@@ -236,7 +231,7 @@ impl DrawBatcher {
         if indices.is_empty() {
             return;
         }
-        pool.finish_current_segment(segment, draw_order);
+        target.seal();
 
         let transform = state.current_transform();
         let (m00, m01, m10, m11) = (
@@ -246,27 +241,30 @@ impl DrawBatcher {
             transform.y_axis.y,
         );
         let (tx, ty) = (transform.w_axis.x, transform.w_axis.y);
-        let (mut shadow_vertices, mut shadow_indices) = pool.take_ssaa_buffers(&mut segment.budget);
+        let (mut shadow_vertices, mut shadow_indices) =
+            target.pool.take_ssaa_buffers(&mut target.segment.budget);
         shadow_vertices.extend(
-            &mut segment.budget,
+            &mut target.segment.budget,
             vertices.into_iter().map(|mut v| {
                 let [x, y] = v.position;
                 v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
                 v
             }),
         );
-        shadow_indices.extend_from_slice(&mut segment.budget, indices);
+        shadow_indices.extend_from_slice(&mut target.segment.budget, indices);
         let device_bounds = super::vertices_aabb(&shadow_vertices);
         if !(device_bounds.is_finite()
             && device_bounds.width() > 0.0
             && device_bounds.height() > 0.0)
         {
-            pool.park_ssaa_buffers(shadow_vertices, shadow_indices);
+            target
+                .pool
+                .park_ssaa_buffers(shadow_vertices, shadow_indices);
             return;
         }
-        let record_error = segment.budget.error();
+        let record_error = target.segment.budget.error();
         let chain = state.clip_chain_ref();
-        draw_order.push(DrawItem::PathShadow(PathShadowOp {
+        target.order.push(DrawItem::PathShadow(PathShadowOp {
             vertices: shadow_vertices,
             indices: shadow_indices,
             device_bounds,
@@ -277,7 +275,7 @@ impl DrawBatcher {
             clip: (!chain.is_unclipped()).then(|| GroupClip {
                 chain: chain.clone(),
             }),
-            attachment_to_root: segment.attachment_to_root,
+            attachment_to_root: target.segment.attachment_to_root,
             record_error,
             stage: None,
         }));
@@ -491,14 +489,9 @@ impl DrawBatcher {
     }
 
     /// Record an analytical single-pass inner shadow clipped to `silhouette` (`shadow.wgsl`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/state/opacity are disjoint FramePainter fields"
-    )]
     pub(crate) fn draw_inset_shadow(
         segment: &mut DrawSegment,
         state: &GpuStateStack,
-        opacity: f32,
         silhouette: flui_foundation::geometry::RRect,
         offset: Offset<f64>,
         sigma: flui_painting::BlurSigma,
@@ -561,12 +554,7 @@ impl DrawBatcher {
             return;
         }
 
-        let tinted = if opacity < 1.0 {
-            color.with_opacity(f64::from(color.opacity() * opacity))
-        } else {
-            color
-        };
-        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, tinted);
+        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
@@ -596,8 +584,7 @@ impl DrawBatcher {
     }
 
     fn try_draw_sdf_line(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         p1: Point<f64>,
         p2: Point<f64>,
@@ -656,7 +643,7 @@ impl DrawBatcher {
                     if !paint.anti_alias {
                         instance = instance.aliased();
                     }
-                    Self::push_line_instance(segment, draw_order, state, instance);
+                    Self::push_line_instance(target, state, instance);
                     return true;
                 }
                 Err(route) => route,
@@ -772,7 +759,7 @@ impl DrawBatcher {
         if !paint.anti_alias {
             instance = instance.aliased();
         }
-        Self::push_line_instance(segment, draw_order, state, instance);
+        Self::push_line_instance(target, state, instance);
         true
     }
 
@@ -814,24 +801,24 @@ impl DrawBatcher {
 
     /// Appends a line's instance to the rect batch under the state's clip.
     fn push_line_instance(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         instance: crate::record::instancing::RectInstance,
     ) {
-        let clip_id = Self::intern_state_clip(segment, draw_order, state);
-        let _ = segment
+        let clip_id = Self::intern_state_clip(target, state);
+        let _ = target
+            .segment
             .rect_batch
-            .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
-        segment.record_run(
+            .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
+        target.segment.record_run(
             super::super::command_ir::DrawRun::Rect(
-                segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
+                target.segment.rect_batch.len().saturating_sub(1)..target.segment.rect_batch.len(),
             ),
             state.clip_chain_ref(),
         );
         DrawSegment::push_scissor_region(
-            &mut segment.budget,
-            &mut segment.rect_scissors,
+            &mut target.segment.budget,
+            &mut target.segment.rect_scissors,
             state.current_scissor(),
         );
     }
@@ -850,18 +837,14 @@ impl DrawBatcher {
     ///    positions with the *current* `paint.color`, then submit.
     /// 4. **Cache miss** — tessellate fill or stroke, extract untransformed
     ///    positions, store in cache, then submit.
-    ///
-    /// `draw_path` does not read opacity — no opacity baking is performed,
-    /// consistent with the other record methods in this module.
     pub(crate) fn draw_path(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         path: &Path,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -872,7 +855,7 @@ impl DrawBatcher {
         self.tessellator.set_max_scale(max_scale);
 
         if Self::shades_with_gradient_pipeline(paint) {
-            self.draw_shaded_path(segment, draw_order, state, path, paint, max_scale);
+            self.draw_shaded_path(target, state, path, paint, max_scale);
             return;
         }
 
@@ -888,8 +871,7 @@ impl DrawBatcher {
             {
                 Ok((vertices, indices)) => {
                     Self::submit_transformed_geometry(
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices.iter().copied(),
                         indices,
@@ -952,9 +934,7 @@ impl DrawBatcher {
 
             if let Some(blend) = ssaa_blend {
                 Self::submit_transformed_and_divert_to_ssaa(
-                    &mut self.pool,
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     vertices,
                     cached_indices,
@@ -963,8 +943,7 @@ impl DrawBatcher {
             } else {
                 // Bake current_transform into vertices: shape.wgsl has no model matrix.
                 Self::submit_transformed_geometry(
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     vertices,
                     cached_indices,
@@ -991,9 +970,7 @@ impl DrawBatcher {
 
                 if let Some(blend) = ssaa_blend {
                     Self::submit_transformed_and_divert_to_ssaa(
-                        &mut self.pool,
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices.iter().copied(),
                         indices,
@@ -1001,8 +978,7 @@ impl DrawBatcher {
                     );
                 } else {
                     Self::submit_transformed_geometry(
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices.iter().copied(),
                         indices,
@@ -1028,8 +1004,7 @@ impl DrawBatcher {
     /// local geometry, independent of how it is painted.
     fn draw_shaded_path(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         path: &Path,
         paint: &Paint,
@@ -1046,14 +1021,7 @@ impl DrawBatcher {
                     self.scratch_positions.clear();
                     self.scratch_positions
                         .extend(vertices.iter().map(|v| v.position));
-                    Self::draw_shaded_mesh(
-                        segment,
-                        draw_order,
-                        state,
-                        &self.scratch_positions,
-                        indices,
-                        paint,
-                    );
+                    Self::draw_shaded_mesh(target, state, &self.scratch_positions, indices, paint);
                 }
                 Err(e) => {
                     tracing::warn!("Failed to tessellate dashed shaded path stroke: {}", e);
@@ -1064,7 +1032,7 @@ impl DrawBatcher {
 
         let key = self.path_cache.key(path, paint, max_scale);
         if let Some((positions, indices)) = self.path_cache.get(&key) {
-            Self::draw_shaded_mesh(segment, draw_order, state, positions, indices, paint);
+            Self::draw_shaded_mesh(target, state, positions, indices, paint);
             return;
         }
         let result = if paint.style == PaintStyle::Fill {
@@ -1077,14 +1045,7 @@ impl DrawBatcher {
                 self.scratch_positions.clear();
                 self.scratch_positions
                     .extend(vertices.iter().map(|v| v.position));
-                Self::draw_shaded_mesh(
-                    segment,
-                    draw_order,
-                    state,
-                    &self.scratch_positions,
-                    indices,
-                    paint,
-                );
+                Self::draw_shaded_mesh(target, state, &self.scratch_positions, indices, paint);
                 self.path_cache
                     .insert_slices(&key, &self.scratch_positions, indices);
             }
@@ -1098,8 +1059,7 @@ impl DrawBatcher {
     /// `paint`'s gradient shader rather than its solid colour.
     pub(super) fn draw_shaded_tessellation<'a>(
         scratch_positions: &mut Vec<[f32; 2]>,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         tessellated: Result<(&'a [Vertex], &'a [u32]), impl std::fmt::Display>,
         paint: &Paint,
@@ -1109,14 +1069,7 @@ impl DrawBatcher {
             Ok((vertices, indices)) => {
                 scratch_positions.clear();
                 scratch_positions.extend(vertices.iter().map(|v| v.position));
-                Self::draw_shaded_mesh(
-                    segment,
-                    draw_order,
-                    state,
-                    scratch_positions,
-                    indices,
-                    paint,
-                );
+                Self::draw_shaded_mesh(target, state, scratch_positions, indices, paint);
             }
             Err(e) => {
                 tracing::warn!("Failed to tessellate shaded {shape}: {e}");
@@ -1127,16 +1080,14 @@ impl DrawBatcher {
     /// Paint local-space triangles with `paint`'s gradient shader; the
     /// triangles are the coverage.
     fn draw_shaded_mesh(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         positions: &[[f32; 2]],
         indices: &[u32],
         paint: &Paint,
     ) {
         let handled = Self::dispatch_shader(
-            segment,
-            draw_order,
+            target,
             state,
             positions_bounds(positions),
             paint,
@@ -1160,15 +1111,13 @@ impl DrawBatcher {
     /// `pub(super)` so the sibling `shapes` module (e.g. `draw_drrect`) can reuse
     /// the identical transform+divert sequence for tessellated fills.
     pub(super) fn submit_transformed_and_divert_to_ssaa(
-        pool: &mut super::SegmentPool,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         vertices: impl IntoIterator<Item = Vertex>,
         indices: &[u32],
         blend: BlendMode,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -1185,7 +1134,7 @@ impl DrawBatcher {
             v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
             v
         });
-        Self::divert_path_to_ssaa(pool, segment, draw_order, state, vertices, indices, blend);
+        Self::divert_path_to_ssaa(target, state, vertices, indices, blend);
     }
 
     /// Draw indexed triangle geometry with per-vertex color + uv.
@@ -1205,18 +1154,14 @@ impl DrawBatcher {
     /// shader but the fragment shader has no texture to sample.  A textured
     /// pipeline-key variant is a follow-up audit item; until then `tex_coords`
     /// callers pre-populate the vertex stream for forward-compat.
-    ///
-    /// `draw_vertices` does not read opacity — no opacity baking is performed,
-    /// consistent with the other record methods in this module.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state are disjoint FramePainter fields \
-                  passed as separate borrows; vertex geometry slices are all necessary"
+        reason = "the batcher, its record target and its state are disjoint FramePainter borrows; \
+                  the positions, colours, uvs, indices and paint each feed the mesh"
     )]
     pub(crate) fn draw_vertices(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         vertices: &[Point<f64>],
         colors: Option<&[Color]>,
@@ -1224,7 +1169,7 @@ impl DrawBatcher {
         indices: &[u16],
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -1306,8 +1251,7 @@ impl DrawBatcher {
         };
 
         Self::submit_transformed_geometry(
-            segment,
-            draw_order,
+            target,
             state,
             gpu_vertices,
             &self.scratch_indices,
@@ -1353,13 +1297,20 @@ fn path_aabb_area_device_px_sq(path: &Path, state: &GpuStateStack) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::SegmentPool;
     use super::*;
 
     #[test]
     fn draw_vertices_rejects_out_of_bounds_indices_and_non_finite_coords() {
         let mut batcher = DrawBatcher::new();
-        let mut segment = DrawSegment::new();
+        let mut segment = Box::new(DrawSegment::new());
         let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
         let state = GpuStateStack::new();
         let paint = Paint::fill(Color::RED);
 
@@ -1369,18 +1320,9 @@ mod tests {
             Point::new(10.0, 0.0),
             Point::new(0.0, 10.0),
         ];
-        batcher.draw_vertices(
-            &mut segment,
-            &mut draw_order,
-            &state,
-            &tri,
-            None,
-            None,
-            &[0, 1, 99],
-            &paint,
-        );
+        batcher.draw_vertices(&mut target, &state, &tri, None, None, &[0, 1, 99], &paint);
         assert!(
-            segment.vertices.is_empty() && segment.tess_batches.is_empty(),
+            target.segment.vertices.is_empty() && target.segment.tess_batches.is_empty(),
             "out-of-bounds vertex index must be rejected"
         );
 
@@ -1391,8 +1333,7 @@ mod tests {
             Point::new(0.0, 10.0),
         ];
         batcher.draw_vertices(
-            &mut segment,
-            &mut draw_order,
+            &mut target,
             &state,
             &nan_tri,
             None,
@@ -1401,7 +1342,7 @@ mod tests {
             &paint,
         );
         assert!(
-            segment.vertices.is_empty() && segment.tess_batches.is_empty(),
+            target.segment.vertices.is_empty() && target.segment.tess_batches.is_empty(),
             "non-finite vertex position must be rejected"
         );
 
@@ -1412,8 +1353,7 @@ mod tests {
             Point::new(0.0, 1.0),
         ];
         batcher.draw_vertices(
-            &mut segment,
-            &mut draw_order,
+            &mut target,
             &state,
             &tri,
             None,
@@ -1422,15 +1362,16 @@ mod tests {
             &paint,
         );
         assert!(
-            segment.vertices.is_empty() && segment.tess_batches.is_empty() && draw_order.is_empty(),
+            target.segment.vertices.is_empty()
+                && target.segment.tess_batches.is_empty()
+                && target.order.is_empty(),
             "non-finite tex_coord must be rejected"
         );
 
         // Mismatched tex_coord length must be rejected.
         let short_uv = [Point::new(0.0, 0.0)];
         batcher.draw_vertices(
-            &mut segment,
-            &mut draw_order,
+            &mut target,
             &state,
             &tri,
             None,
@@ -1439,7 +1380,9 @@ mod tests {
             &paint,
         );
         assert!(
-            segment.vertices.is_empty() && segment.tess_batches.is_empty() && draw_order.is_empty(),
+            target.segment.vertices.is_empty()
+                && target.segment.tess_batches.is_empty()
+                && target.order.is_empty(),
             "mismatched tex_coord length must be rejected"
         );
     }
@@ -1447,8 +1390,14 @@ mod tests {
     #[test]
     fn draw_line_rejects_non_finite_inputs_even_on_tessellation_path() {
         let mut batcher = DrawBatcher::new();
-        let mut segment = DrawSegment::new();
+        let mut segment = Box::new(DrawSegment::new());
         let mut draw_order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut draw_order,
+            pool: &mut pool,
+        };
         let state = GpuStateStack::new();
         // BlendMode::Plus bypasses `try_draw_sdf_line` and hits `tessellate_line`,
         // sealing any emitted batch into `draw_order`.
@@ -1456,16 +1405,14 @@ mod tests {
         paint.blend_mode = BlendMode::Plus;
 
         batcher.draw_line(
-            &mut segment,
-            &mut draw_order,
+            &mut target,
             &state,
             Point::new(f64::NAN, 0.0),
             Point::new(10.0, 10.0),
             &paint,
         );
         batcher.draw_line(
-            &mut segment,
-            &mut draw_order,
+            &mut target,
             &state,
             Point::new(0.0, 0.0),
             Point::new(f64::INFINITY, 10.0),
@@ -1474,15 +1421,16 @@ mod tests {
         let mut bad_width = paint;
         bad_width.stroke_width = f64::NAN;
         batcher.draw_line(
-            &mut segment,
-            &mut draw_order,
+            &mut target,
             &state,
             Point::new(0.0, 0.0),
             Point::new(10.0, 10.0),
             &bad_width,
         );
         assert!(
-            segment.vertices.is_empty() && segment.tess_batches.is_empty() && draw_order.is_empty(),
+            target.segment.vertices.is_empty()
+                && target.segment.tess_batches.is_empty()
+                && target.order.is_empty(),
             "non-finite line endpoints or stroke_width must emit no geometry"
         );
     }

@@ -652,6 +652,10 @@ pub(crate) struct AppRuntime {
     /// Every window this runner opened, with the handler it was opened with
     /// (`runner::window_routes`).
     pub(super) window_routes: super::runner::window_routes::RouteBook,
+    /// The clock this run reads time from: every deadline, backoff and frame time the loop and
+    /// its UI runtimes measure. The system's in every runner; a headless run started with
+    /// a `ManualClock` reads that one, so its test advances time instead of sleeping.
+    pub(super) clock: flui_scheduler::ClockSource,
 }
 
 impl AppRuntime {
@@ -684,6 +688,7 @@ impl AppRuntime {
     pub(super) fn new() -> Self {
         Self {
             installed_host: InstalledHost::new(),
+            clock: flui_scheduler::ClockSource::Platform,
             owner_turn_wake: None,
             hosts_loop: false,
             owner_platform: None,
@@ -1302,12 +1307,13 @@ impl AppRuntime {
     }
 
     /// When the owner needs a turn for work no frame serves: an expiring
-    /// clipboard entry's clear (ADR-0363), on every host; on the desktop, a
+    /// clipboard entry's clear (ADR-0363) and an inline raster executor's idle
+    /// release (`RasterHost::idle_release_at`), on every host; on the desktop, a
     /// window placement held back by the write throttle or retrying a refused
     /// write, and a window waiting for its placement read, which opens at the
     /// read's bound. The loop gives that turn with or without a window open
     /// and asks no window for a frame (`AppHandler::turn_deadline`); the
-    /// owner's turn serves the clears, and on the desktop `after_turn` ticks
+    /// owner's turn serves the clears and the release, and on the desktop `after_turn` ticks
     /// the placements and drives the main window.
     #[must_use]
     pub(super) fn turn_deadline(&self) -> Option<web_time::Instant> {
@@ -1330,7 +1336,16 @@ impl AppRuntime {
         ];
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
         let desktop: [Option<web_time::Instant>; 0] = [];
-        desktop.into_iter().chain([clipboard]).flatten().min()
+        // `None` while the raster host is turning: that turn is the executor's.
+        let raster_idle = self
+            .raster_host
+            .try_read(super::runner::raster_host::RasterHost::idle_release_at)
+            .flatten();
+        desktop
+            .into_iter()
+            .chain([clipboard, raster_idle])
+            .flatten()
+            .min()
     }
 
     /// Whether `address`'s UI runtime runs frames, which is what serves the
@@ -1551,7 +1566,7 @@ impl AppRuntime {
     ) -> Option<Rc<crate::app::clipboard_expiry::ClipboardExpiries>> {
         let expiries = crate::app::clipboard_expiry::ClipboardExpiries::new(
             clipboard,
-            Rc::new(flui_foundation::SystemClock),
+            Rc::new(self.clock.clone()),
         );
         self.platform_clipboard.borrow_mut().replace(expiries)
     }

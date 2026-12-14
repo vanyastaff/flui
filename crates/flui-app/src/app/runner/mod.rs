@@ -58,6 +58,14 @@ mod opened;
     not(target_arch = "wasm32")
 ))]
 pub(in crate::app) mod placement;
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+mod raster_idle_tests;
 mod window_install;
 pub(in crate::app) mod window_routes;
 
@@ -635,6 +643,7 @@ pub(in crate::app) mod main_window;
     not(target_arch = "wasm32")
 ))]
 mod restart;
+mod run_clock;
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
@@ -656,6 +665,7 @@ pub use owner_dispatch::EXIT_CODE_HUNG;
     not(target_arch = "wasm32")
 ))]
 pub use owner_dispatch::TeardownStep;
+pub(crate) use run_clock::{now as run_now, run_clock};
 #[cfg(all(
     feature = "testing",
     not(target_os = "android"),

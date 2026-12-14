@@ -776,6 +776,7 @@ impl Drop for StartupExecution {
         }
         let shut = APP_RUNTIME.with(|slot| {
             slot.try_borrow_mut()
+                // wall clock: bounds the execution pools' shutdown.
                 .map(|mut runtime| runtime.shutdown_execution(std::time::Instant::now()))
                 .is_ok()
         });
@@ -972,7 +973,14 @@ where
     V: View + Clone + 'static,
     F: FnMut(&AppHandle) -> V + 'static,
 {
-    start_loop(application, platform, Rc::default(), RasterFactory::Gpu)?.finish()
+    start_loop(
+        application,
+        platform,
+        Rc::default(),
+        RasterFactory::Gpu,
+        flui_scheduler::ClockSource::Platform,
+    )?
+    .finish()
 }
 
 /// A loop whose [`Platform::run`](flui_native::Platform::run) returned, with
@@ -994,6 +1002,9 @@ pub(crate) struct StartedLoop {
     result: Result<(), flui_native::PlatformError>,
     /// Whether the driver agent quit the loop because its driver went.
     disconnect: Arc<Disconnect>,
+    /// The clock `start_loop` installed, given back once the teardown above ran.
+    #[cfg(any(test, feature = "testing"))]
+    installed_clock: Option<super::run_clock::InstalledClock>,
 }
 
 impl StartedLoop {
@@ -1016,6 +1027,7 @@ impl StartedLoop {
             fatal,
             result,
             disconnect,
+            ..
         } = self;
         drop(teardown);
         drop(owner_guard);
@@ -1041,25 +1053,30 @@ impl StartedLoop {
 /// [`Platform::run`](flui_native::Platform::run) returns, writing each
 /// teardown step that ends to `teardown_log`, on unwind too. Its windows
 /// render with what `renderers` builds, on an executor the owner turns
-/// inline, as in every test and on the headless host (ADR-0305 §10).
+/// inline, as in every test and on the headless host (ADR-0305 §10). The run reads time from
+/// `clock`.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn start_loop<V, F>(
     application: DesktopRun<V, F>,
     platform: impl FnOnce() -> Result<Box<dyn flui_native::Platform>, LaunchError>,
     teardown_log: Rc<RefCell<Vec<TeardownStep>>>,
     renderers: RasterFactory,
+    clock: flui_scheduler::ClockSource,
 ) -> Result<StartedLoop, LaunchError>
 where
     V: View + Clone + 'static,
     F: FnMut(&AppHandle) -> V + 'static,
 {
+    let installed_clock = super::run_clock::install(clock);
     let started = start_or_forward(
         application,
         || platform().map(|platform| Some((platform, RasterPlacement::Inline))),
         teardown_log,
         renderers,
     )?;
-    Ok(started.expect("BUG: a platform the factory made starts a loop"))
+    let mut started = started.expect("BUG: a platform the factory made starts a loop");
+    started.installed_clock = Some(installed_clock);
+    Ok(started)
 }
 
 /// `start_loop` on the host `platform` starts, its executor placed as the
@@ -1215,6 +1232,8 @@ where
         fatal,
         result,
         disconnect,
+        #[cfg(any(test, feature = "testing"))]
+        installed_clock: None,
     }))
 }
 

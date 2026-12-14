@@ -15,7 +15,7 @@
 - **Related:** [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) (no upstream type
   in a stable signature), [ADR-0205](ADR-0205-semantics-relations-by-anchor.md),
   [ADR-0203](ADR-0203-semantics-vocabulary.md), [ADR-0204](ADR-0204-synthetic-semantics-nodes.md);
-  the [semantics-model spec](../plans/specs/semantics-model/design.md).
+  the [semantics-model spec](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/semantics-model/design.md).
 
 ## Context
 

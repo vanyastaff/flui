@@ -47,6 +47,7 @@ pub(super) fn bench(c: &mut Criterion) {
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let mut group = c.benchmark_group("clip_first_use_prepare_submit_wait");
     group.sample_size(10);
@@ -94,7 +95,7 @@ pub(super) fn bench(c: &mut Criterion) {
                     let submission = queue.submit(encoder.finish());
                     device
                         .poll(wgpu::PollType::Wait {
-                            submission_index: Some(submission),
+                            submission_index: submission,
                             timeout: None,
                         })
                         .expect("clip completion");

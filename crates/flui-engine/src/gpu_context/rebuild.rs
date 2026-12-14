@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use flui_foundation::panic::contain_os_entry;
+
 use crate::{
     device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice},
     error::{Error, Result},
@@ -110,27 +112,43 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
 /// Route the device's faults through `tracing`, and mark the domain lost when
 /// the driver reports the device gone, so the next window frame answers
 /// [`Error::DeviceLost`] instead of failing blind.
+///
+/// wgpu calls both closures from inside its own calls (a submit, a poll,
+/// `Device::destroy`), so each is an entry from outside the crate: the log (a
+/// subscriber is user code), the owner's `loss_wake` and the release of the
+/// domain run contained, and the domain is marked lost before any
+/// of them, so a panic in one still leaves the loss recorded and never unwinds
+/// through wgpu's frames. A loss reported for a domain already dropped wakes
+/// nobody.
 pub(super) fn install_device_diagnostics(
     domain: &Arc<DeviceDomain>,
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let device = domain.device();
     device.on_uncaptured_error(Arc::new(|error: wgpu::Error| {
-        tracing::error!(
-            %error,
-            "wgpu uncaptured error (validation / out-of-memory / internal)",
-        );
+        contain_os_entry("wgpu uncaptured error", || {
+            tracing::error!(
+                %error,
+                "wgpu uncaptured error (validation / out-of-memory / internal)",
+            );
+        });
     }));
     let lost = Arc::downgrade(domain);
     device.set_device_lost_callback(move |reason, message| {
-        tracing::error!(?reason, %message, "wgpu device lost: the GPU context is gone");
-        let Some(domain) = lost.upgrade() else {
-            return;
-        };
-        domain.mark_lost();
-        if let Some(wake) = &loss_wake {
-            wake();
+        let domain = lost.upgrade();
+        if let Some(domain) = &domain {
+            domain.mark_lost();
         }
+        contain_os_entry("wgpu device lost", || {
+            tracing::error!(?reason, %message, "wgpu device lost: the GPU context is gone");
+        });
+        // A context already retired has no owner waiting on this loss.
+        if let (Some(_), Some(wake)) = (&domain, &loss_wake) {
+            contain_os_entry("wgpu device lost wake", || wake());
+        }
+        // This may be the last reference to the domain, whose `Drop` polls the
+        // device once more.
+        contain_os_entry("wgpu device lost release", move || drop(domain));
     });
 }
 
@@ -168,10 +186,13 @@ impl GpuContext {
         if self.faults.consume_failing_rebuild() {
             return Err(Error::GpuUnavailable);
         }
-        let compatible = self.slots.iter().find_map(|(_, slot)| match slot {
-            ContextSlot::Window(window) => window.surface(),
-            ContextSlot::Offscreen(_) => None,
-        });
+        let compatible = self
+            .slots
+            .iter()
+            .find_map(|(_, record)| match &record.target {
+                ContextSlot::Window(window) => window.surface(),
+                ContextSlot::Offscreen(_) => None,
+            });
         let adapter = block_on(self.recipe.adapter(&self.instance, compatible))?;
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -255,8 +276,8 @@ impl GpuContext {
         self.rebuilding = true;
         self.instance = instance;
         self.recipe = recipe;
-        for (_, slot) in self.slots.iter_mut() {
-            if let ContextSlot::Window(window) = slot {
+        for (_, record) in self.slots.iter_mut() {
+            if let ContextSlot::Window(window) = &mut record.target {
                 window.release();
             }
         }
@@ -279,11 +300,9 @@ impl GpuContext {
             self.warmup = None;
         }
         self.blit = None;
-        self.gpu_timers.clear();
-        self.unread_counters.clear();
         self.painter_reports = PainterReports::default();
-        for kept in self.textures.values_mut() {
-            kept.leave_device();
+        for (_, record) in self.slots.iter_mut() {
+            record.leave_device();
         }
         self.adapter = adapter;
         self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
@@ -308,8 +327,8 @@ impl GpuContext {
             ..
         } = self;
         let gpu = slot_device(adapter, domain);
-        for (id, slot) in slots.iter_mut() {
-            let rebuilt = match slot {
+        for (id, record) in slots.iter_mut() {
+            let rebuilt = match &mut record.target {
                 ContextSlot::Offscreen(entry) => {
                     let made = offscreen_texture(domain, max_dim, entry.size, entry.format);
                     entry.texture = made.as_ref().ok().cloned();
@@ -331,5 +350,154 @@ impl GpuContext {
         }
         let slots = &self.slots;
         self.refusals.take(|id| slots.get(id).is_some())
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::install_device_diagnostics;
+    use crate::{device::domain::DeviceDomain, tests::support::PanickingSubscriber};
+
+    /// Destroy the device and poll it: wgpu reports the loss from inside the
+    /// poll, so a panic the callback let out unwinds out of this call.
+    fn lose(domain: &DeviceDomain) {
+        let device = domain.device();
+        device.destroy();
+        let _polled = device.poll(wgpu::PollType::Poll);
+    }
+
+    fn domain() -> Arc<DeviceDomain> {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        DeviceDomain::new(device, queue)
+    }
+
+    #[test]
+    fn a_panicking_loss_wake_stays_inside_the_device_lost_callback() {
+        let domain = domain();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+                panic!("the owner's wake panicked");
+            })
+        };
+        install_device_diagnostics(&domain, Some(wake));
+
+        let destroyed = flui_foundation::panic::catch(|| lose(&domain));
+
+        assert!(destroyed.is_ok(), "the wake's panic left wgpu's callback");
+        assert_eq!(woken.load(Ordering::SeqCst), 1, "the wake ran once");
+        assert!(domain.is_lost(), "the loss is recorded before the wake");
+    }
+
+    #[test]
+    fn a_panicking_subscriber_still_marks_the_device_lost_and_wakes_the_owner() {
+        let domain = domain();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        install_device_diagnostics(&domain, Some(wake));
+
+        let destroyed = tracing::subscriber::with_default(PanickingSubscriber, || {
+            flui_foundation::panic::catch(|| lose(&domain))
+        });
+
+        assert!(
+            destroyed.is_ok(),
+            "the subscriber's panic left wgpu's callback"
+        );
+        assert!(domain.is_lost());
+        assert_eq!(
+            woken.load(Ordering::SeqCst),
+            1,
+            "the wake ran after the log panicked"
+        );
+    }
+
+    #[test]
+    fn the_loss_wake_finds_the_domain_already_marked_lost() {
+        let domain = domain();
+        let seen_lost = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let seen_lost = Arc::clone(&seen_lost);
+            let domain = Arc::downgrade(&domain);
+            Arc::new(move || {
+                let lost = domain.upgrade().is_some_and(|domain| domain.is_lost());
+                seen_lost.store(1 + usize::from(lost), Ordering::SeqCst);
+            })
+        };
+        install_device_diagnostics(&domain, Some(wake));
+
+        lose(&domain);
+
+        assert_eq!(
+            seen_lost.load(Ordering::SeqCst),
+            2,
+            "the wake ran (1) and read the domain as lost (2)"
+        );
+    }
+
+    #[test]
+    fn a_loss_of_a_dropped_domain_wakes_nobody() {
+        let domain = domain();
+        let device = domain.device().clone();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        install_device_diagnostics(&domain, Some(wake));
+        drop(domain);
+
+        device.destroy();
+        let _polled = device.poll(wgpu::PollType::Poll);
+
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_panicking_subscriber_stays_inside_the_uncaptured_error_callback() {
+        let domain = domain();
+        install_device_diagnostics(&domain, None);
+        let device = domain.device();
+
+        // A texture of no extent fails validation with no error scope open,
+        // so wgpu reports it to the uncaptured-error callback.
+        let reported = tracing::subscriber::with_default(PanickingSubscriber, || {
+            flui_foundation::panic::catch(|| {
+                let _texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: 0,
+                        height: 0,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+            })
+        });
+
+        assert!(
+            reported.is_ok(),
+            "the subscriber's panic left wgpu's callback"
+        );
     }
 }

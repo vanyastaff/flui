@@ -2,7 +2,7 @@
 //!
 //! Each rule reads the tree an agent reads, the AccessKit tree the platform
 //! adapter is handed, and answers the elements that break it as the protocol's
-//! [`AuditFinding`]s. The development agent's `audit.a11y` is their caller. The
+//! [`AuditFinding`]s. The development agent's `audit.accessibility` is their caller. The
 //! testing kit's gesture-alternatives check shares only [`MinimumTarget::admits`],
 //! against a minimum of its own (`flui-testing`'s `gesture_alternatives`).
 //!

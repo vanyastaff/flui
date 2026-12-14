@@ -319,6 +319,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
     clear_texture(&device, &queue, &render_view, wgpu::Color::WHITE);
@@ -371,12 +372,11 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
 
 // =========================================================================
 // `Layer::ShaderMask` GPU readback: the layer's shader and blend mode must
-// reach the pixels. The generic `LayerRender` dispatch (`layers/render.rs`)
-// pushes an inert `save_layer`/`push_clip_rect` pair that never reads them,
-// so `ShaderMask` has a special case of its own. These tests exercise the
-// REAL `render_layer_recursive` special case (not a hand-rolled stand-in)
-// against a real GPU texture, reading back actual rendered pixels, the same
-// style as the Follower Tier-2 tests above.
+// reach the pixels. `walk::record_scene` records a shader mask itself
+// (`FramePainter::begin_shader_mask` and `end_shader_mask`), and
+// `LayerDispatcher::enter_layer` opens nothing for it. These tests exercise
+// that path against a real GPU texture, reading back actual rendered pixels,
+// the same style as the Follower tests above.
 // =========================================================================
 
 fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
@@ -425,6 +425,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
     clear_texture(&device, &queue, &render_view, wgpu::Color::WHITE);

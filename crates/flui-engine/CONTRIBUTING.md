@@ -10,7 +10,7 @@ page is what you need beyond the workspace-wide
 | File | Answers |
 |---|---|
 | [`README.md`](README.md) | What are the entry points? Which one do I use? |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | How is it built inside — the module map, the record/replay split, ownership, mapping decisions, open items? |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | How is it built inside: the module map, the record/replay split, ownership, the invariants of each stage? |
 | this file | How do I compile, test, and debug a change? |
 
 ## Build
@@ -93,7 +93,8 @@ render tree. The catalog guard for those lives in `flui-objects`
 (`cargo test -p flui-objects --test render_object_harness`), which verifies
 every exported render object appears in `RENDER_OBJECT_TYPES` with a matching
 `harness_*` test. If your change adds a *layer* to `flui-layer`, the compiler
-is the guard instead: `layers/render.rs`'s exhaustive match over `Layer` will
+is the guard instead: the two exhaustive matches over `Layer` in
+`layers/dispatcher/layer_scope.rs` (`enter_layer`, `exit_layer`) will
 not compile until the new variant is handled. See
 [`crates/flui-rendering/docs/TESTING.md`](../flui-rendering/docs/TESTING.md)
 for the harness API.
@@ -142,8 +143,8 @@ For a change confined to this crate, the parts that matter most:
   record/replay section.
 - **A public method that accepts a blend mode must honour it.** Two defects in
   this crate's history were exactly this: a mode accepted, carried on the
-  wire, and dropped at the last step. `ARCHITECTURE.md` mapping decisions 5
-  and 10 record both. If your change routes a mode anywhere, add a test that
+  wire, and dropped at the last step. `ARCHITECTURE.md`'s "Gradients" and "Layers, effects
+  and compositing" state the rule for each. If your change routes a mode anywhere, add a test that
   fails when the mode is discarded.
 
 ## Where the code lives
@@ -153,7 +154,7 @@ The crate is ~40k non-test lines. The densest files, and what each owns:
 | Area | Files | Owns |
 |---|---|---|
 | Top-level entry | `gpu_context.rs`, `gpu_context/`, `headless.rs` | The windowed and headless renderers; device/surface lifecycle, recovery |
-| Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs` | Iterative layer traversal; per-layer rendering; `DrawCommand` → painter routing |
+| Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/` | Iterative layer traversal; per-layer enter and exit; `DrawCommand` → painter routing |
 | Recording | `record/batches/`, `record/command_ir.rs` | Batched command IR — the record half |
 | Replay | `replay/` | Command IR → wgpu encoding — the replay half |
 | State | `record/state_stack.rs`, `layers/compositor.rs` | Transform/clip/opacity stacks; layer save-state |

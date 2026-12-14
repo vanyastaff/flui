@@ -102,7 +102,7 @@ impl DevAgentHook for DriverAgent {
     }
 }
 
-/// The `reload` event that reports `outcome`; `None` for an outcome this build cannot name, which
+/// The `app.reloaded` event that reports `outcome`; `None` for an outcome this build cannot name, which
 /// the tool then sees as no outcome at all.
 fn reload_event(outcome: &ReloadOutcome<'_>) -> Option<ReloadEvent> {
     let (version, outcome) = match outcome {

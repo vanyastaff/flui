@@ -7,12 +7,15 @@
 //! warm-up asks for it with `GpuContext::warm_every_key`.
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
-use flui_layer::{DamageRegion, FullReason, Scene, SceneBuilder};
+use flui_layer::{
+    DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, SurfaceAccess, SurfaceFormat,
+    SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
+};
 use flui_painting::{
     Canvas,
     paint::{
-        BlendMode, Clip, ClipOp, ColorFilter, FragmentProgram, Image, ImageShader, Paint, Path,
-        Shader, TileMode,
+        BlendMode, Clip, ClipOp, ColorFilter, FilterQuality, FragmentProgram, Image, ImageShader,
+        Paint, Path, Shader, TextureId, TileMode,
     },
     scene3d::{Card3d, CardScene3d},
     styling::Color,
@@ -138,7 +141,8 @@ fn gradients() -> [Shader; 3] {
 /// use: under each fixed-function blend mode a mesh, an anti-aliased path,
 /// the three gradients, a decoded image plain and through a colour filter,
 /// and an image shader over a quad and over a mesh; the three kinds of clip
-/// mask; and `program`.
+/// mask; the two-plane surface [`lend_nv12_stream`] lends the slot; and
+/// `program`.
 fn every_cache_scene(program: &FragmentProgram) -> Scene {
     let image = Image::from_rgba8(4, 4, vec![255; 4 * 4 * 4]);
     let triangle = || {
@@ -262,11 +266,43 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
         Rect::from_xywh(64.0, 64.0, 16.0, 16.0),
         &Paint::fill(Color::WHITE).with_shader(Shader::fragment(program.shader())),
     );
+    canvas.draw_texture(
+        NV12_STREAM,
+        Rect::from_xywh(80.0, 64.0, 8.0, 8.0),
+        None,
+        FilterQuality::Low,
+        1.0,
+    );
     builder.add_picture(canvas.finish());
     builder.build()
 }
 
-/// A context with one offscreen slot of [`FORMAT`], or `None` without a GPU.
+/// The texture [`every_cache_scene`] draws, which [`lend_nv12_stream`] fills.
+const NV12_STREAM: TextureId = TextureId::new(1);
+
+/// Lends `slot` a two-plane Y'CbCr surface as [`NV12_STREAM`], imported as
+/// blank planes: the device of a test shares no memory with a producer.
+fn lend_nv12_stream(context: &mut GpuContext, slot: SlotId) {
+    context.import_surfaces_through(
+        slot,
+        crate::resources::external_textures::import::blank_planes,
+    );
+    let mut updates = TextureUpdates::default();
+    updates.surfaces.push((
+        NV12_STREAM,
+        SurfaceAccess::begin(ExternalSurface::new(
+            (4, 4),
+            SurfaceFormat::Nv12(YuvColor::new(YuvMatrix::Bt709, YuvRange::Limited)),
+            SurfaceMemory::Unbacked,
+        )),
+    ));
+    context
+        .apply_slot_textures(slot, updates)
+        .expect("the surface is within the device's limits");
+}
+
+/// A context with one offscreen slot of [`FORMAT`] that holds
+/// [`NV12_STREAM`], or `None` without a GPU.
 fn context_and_slot() -> Option<(GpuContext, SlotId, SlotMint)> {
     let mut context = context_or_skip()?;
     let mut mint = SlotMint::default();
@@ -274,6 +310,7 @@ fn context_and_slot() -> Option<(GpuContext, SlotId, SlotMint)> {
     context
         .attach_offscreen(slot, (SIDE, SIDE), FORMAT)
         .expect("the slot attaches");
+    lend_nv12_stream(&mut context, slot);
     Some((context, slot, mint))
 }
 
@@ -296,7 +333,7 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// the pipelines it leaves to first use, and the twelve of those a 3D scene
 /// draws with.
 const FIRST_SET_PIPELINES: u32 = 36;
-const DEFERRED_PIPELINES: u32 = 114;
+const DEFERRED_PIPELINES: u32 = 115;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
 /// source: the 21 gradient pipelines of the seven replacing and masking
@@ -594,6 +631,7 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
         context
             .attach_offscreen(slot, (SIDE, SIDE), FORMAT)
             .expect("the slot attaches");
+        lend_nv12_stream(&mut context, slot);
         (context, slot)
     };
     let program = program();

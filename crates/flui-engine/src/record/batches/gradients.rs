@@ -11,7 +11,7 @@ use super::{
         effects::GradientStop,
         state_stack::GpuStateStack,
     },
-    DrawBatcher,
+    DrawBatcher, RecordTarget,
 };
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -401,14 +401,13 @@ fn gradient_coverage(
 impl DrawBatcher {
     /// Record a linear gradient over `geometry`.
     ///
-    /// Takes `segment` and `state` as disjoint borrows.
-    /// No draw-order slot is consumed — gradient instances are instanced (no
+    /// `clip_id` is the slot `state`'s clip already holds in `segment`'s clip
+    /// table, interned by the caller, which is the one that can seal. No
+    /// draw-order slot is consumed: gradient instances are instanced (no
     /// tessellation, no non-`SrcOver` seal).
-    ///
-    /// Record a linear gradient over `geometry`.
     pub(crate) fn draw_gradient_rect(
         segment: &mut DrawSegment,
-        draw_order: Option<&mut Vec<crate::record::command_ir::DrawItem>>,
+        clip_id: u32,
         state: &GpuStateStack,
         bounds: Rect<f64>,
         linear_parameter: [f32; 4],
@@ -426,7 +425,6 @@ impl DrawBatcher {
 
         use crate::record::instancing::LinearGradientInstance;
 
-        let clip_id = Self::intern_optional_state_clip(segment, draw_order, state);
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Linear, stops) else {
             return;
         };
@@ -477,10 +475,11 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a radial gradient over `geometry`.
+    /// Record a radial gradient over `geometry`, its clip interned as
+    /// [`Self::draw_gradient_rect`] takes it.
     fn draw_radial_gradient_rect(
         segment: &mut DrawSegment,
-        draw_order: Option<&mut Vec<crate::record::command_ir::DrawItem>>,
+        clip_id: u32,
         state: &GpuStateStack,
         bounds: Rect<f64>,
         radial: PackedRadial,
@@ -498,7 +497,6 @@ impl DrawBatcher {
 
         use crate::record::instancing::RadialGradientInstance;
 
-        let clip_id = Self::intern_optional_state_clip(segment, draw_order, state);
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Radial, stops) else {
             return;
         };
@@ -551,10 +549,11 @@ impl DrawBatcher {
         );
     }
 
-    /// Record a sweep (angular/conic) gradient over `geometry`.
+    /// Record a sweep (angular/conic) gradient over `geometry`, its clip
+    /// interned as [`Self::draw_gradient_rect`] takes it.
     pub(crate) fn draw_sweep_gradient_rect(
         segment: &mut DrawSegment,
-        draw_order: Option<&mut Vec<crate::record::command_ir::DrawItem>>,
+        clip_id: u32,
         state: &GpuStateStack,
         bounds: Rect<f64>,
         sweep: (glam::Vec2, [f32; 2]),
@@ -573,7 +572,6 @@ impl DrawBatcher {
 
         use crate::record::instancing::SweepGradientInstance;
 
-        let clip_id = Self::intern_optional_state_clip(segment, draw_order, state);
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Sweep, stops) else {
             return;
         };
@@ -641,7 +639,7 @@ impl DrawBatcher {
     ///   2. The gradient instance + its stops are isolated in a fresh
     ///      `DrawSegment` with stop offsets relative to that fresh buffer.
     ///   3. The `DrawSegment` is wrapped in `DrawItem::AdvancedShape` and pushed
-    ///      onto `draw_order` — `flush_advanced_layer` picks it up at replay.
+    ///      onto the draw order, where `flush_advanced_layer` picks it up at replay.
     ///
     /// Every non-advanced mode reaches the instanced gradient pipelines with
     /// `paint.blend_mode` recorded on its draw run, which is what keys the
@@ -656,21 +654,19 @@ impl DrawBatcher {
     /// whatever outline the caller tessellated.
     ///
     /// # Arguments
-    /// * `segment`       — current accumulation buffer
-    /// * `draw_order`    — ordered list of sealed segments / advanced ops
-    /// * `state`         — read-only transform/scissor queries
-    /// * `bounds`        — local-space bounds of the geometry; a mesh lies inside
-    /// * `paint`         — paint carrying the shader
-    /// * `geometry`      — the rounded box or mesh the shader covers
+    /// * `target`: the open segment, the draw order and the segment pool
+    /// * `state`: read-only transform/scissor queries
+    /// * `bounds`: local-space bounds of the geometry; a mesh lies inside
+    /// * `paint`: paint carrying the shader
+    /// * `geometry`: the rounded box or mesh the shader covers
     pub(crate) fn dispatch_shader(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<crate::record::command_ir::DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         bounds: Rect<f64>,
         paint: &Paint,
         geometry: ShaderGeometry<'_>,
     ) -> bool {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return true;
         }
 
@@ -703,8 +699,7 @@ impl DrawBatcher {
                 return false;
             }
             return Self::dispatch_shader_fill(
-                segment,
-                draw_order,
+                target,
                 state,
                 bounds,
                 paint,
@@ -714,8 +709,7 @@ impl DrawBatcher {
         }
         if let Shader::Fragment(frag_shader) = shader {
             return Self::dispatch_shader_fill(
-                segment,
-                draw_order,
+                target,
                 state,
                 recorded,
                 paint,
@@ -731,11 +725,14 @@ impl DrawBatcher {
             _ => 0,
         };
         if color_count > MAX_GRADIENT_STOPS {
-            segment.record_limit("gradient stops per draw", color_count, MAX_GRADIENT_STOPS);
+            target
+                .segment
+                .record_limit("gradient stops per draw", color_count, MAX_GRADIENT_STOPS);
             return true;
         }
         if let Err(error) = validate_gradient_payload(shader, bounds) {
-            segment
+            target
+                .segment
                 .budget
                 .record_error(crate::record::command_ir::RecordError::Geometry(error));
             return true;
@@ -759,13 +756,13 @@ impl DrawBatcher {
         ] {
             let packed = coefficient as f32;
             if !packed.is_finite() || (coefficient != 0.0 && packed == 0.0) {
-                segment
-                    .budget
-                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                target.segment.budget.record_error(
+                    crate::record::command_ir::RecordError::Geometry(
                         crate::error::GeometryError::Unrepresentable {
                             context: "gradient affine coefficient",
                         },
-                    ));
+                    ),
+                );
                 return true;
             }
         }
@@ -775,7 +772,8 @@ impl DrawBatcher {
             Ok(Some(bounds)) => bounds,
             Ok(None) => return true,
             Err(error) => {
-                segment
+                target
+                    .segment
                     .budget
                     .record_error(crate::record::command_ir::RecordError::Geometry(error));
                 return true;
@@ -787,13 +785,13 @@ impl DrawBatcher {
         for coordinate in [origin.x, origin.y] {
             let packed = coordinate as f32;
             if !packed.is_finite() || (coordinate != 0.0 && packed == 0.0) {
-                segment
-                    .budget
-                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                target.segment.budget.record_error(
+                    crate::record::command_ir::RecordError::Geometry(
                         crate::error::GeometryError::Unrepresentable {
                             context: "gradient rebased origin",
                         },
-                    ));
+                    ),
+                );
                 return true;
             }
         }
@@ -807,15 +805,12 @@ impl DrawBatcher {
         // for a pipeline that cannot exist. Every other mode is expressible as
         // a blend state, so its run carries `paint.blend_mode` and
         // `GradientPipelines` keys the pipeline by it.
-        let draw = |target: &mut DrawSegment,
-                    order_opt: Option<&mut Vec<crate::record::command_ir::DrawItem>>,
-                    blend: BlendMode|
-         -> bool {
+        let draw = |recorded_into: &mut DrawSegment, clip_id: u32, blend: BlendMode| -> bool {
             match shader {
                 Shader::Solid { .. } => {
                     Self::draw_gradient_rect(
-                        target,
-                        order_opt,
+                        recorded_into,
+                        clip_id,
                         state,
                         bounds,
                         [0.0; 4],
@@ -841,8 +836,8 @@ impl DrawBatcher {
                         color_space,
                     );
                     Self::draw_gradient_rect(
-                        target,
-                        order_opt,
+                        recorded_into,
+                        clip_id,
                         state,
                         bounds,
                         parameter,
@@ -862,8 +857,8 @@ impl DrawBatcher {
                         color_space,
                     );
                     Self::draw_radial_gradient_rect(
-                        target,
-                        order_opt,
+                        recorded_into,
+                        clip_id,
                         state,
                         bounds,
                         radial,
@@ -893,8 +888,8 @@ impl DrawBatcher {
                     let angles = packed_sweep_angles(*start_angle, *end_angle)
                         .expect("BUG: sweep angles validated before recording");
                     Self::draw_sweep_gradient_rect(
-                        target,
-                        order_opt,
+                        recorded_into,
+                        clip_id,
                         state,
                         bounds,
                         (c, angles),
@@ -911,23 +906,33 @@ impl DrawBatcher {
             true
         };
         if !paint.blend_mode.is_advanced() {
-            return draw(segment, Some(draw_order), paint.blend_mode);
+            let clip_id = Self::intern_state_clip(target, state);
+            return draw(target.segment, clip_id, paint.blend_mode);
         }
-        Self::finish_current_segment(segment, draw_order);
+        target.seal();
         // The isolated segment charges the frame budget like any other: it
         // hands its charges and first failure back, so a refused gradient
-        // fails the frame and every advanced draw counts toward one cap.
-        let (isolated, drawn) =
-            segment.record_sibling(|isolated| draw(isolated, None, BlendMode::SrcOver));
+        // fails the frame and every advanced draw counts toward one cap. Its
+        // clip table starts empty, so the clip is admitted without a seal.
+        let (isolated, drawn) = target.segment.record_sibling(|isolated| {
+            let clip_id = if state.has_sdf_clip() {
+                isolated.clip_table.intern(state.active_clip()).unwrap_or(0)
+            } else {
+                0
+            };
+            draw(isolated, clip_id, BlendMode::SrcOver)
+        });
         if drawn {
-            draw_order.push(crate::record::command_ir::DrawItem::AdvancedShape(
-                crate::record::command_ir::AdvancedShapeOp {
-                    segment: isolated.seal(),
-                    mode: paint.blend_mode,
-                    device_bounds: transformed,
-                    stage: None,
-                },
-            ));
+            target
+                .order
+                .push(crate::record::command_ir::DrawItem::AdvancedShape(
+                    crate::record::command_ir::AdvancedShapeOp {
+                        segment: isolated.seal(),
+                        mode: paint.blend_mode,
+                        device_bounds: transformed,
+                        stage: None,
+                    },
+                ));
         }
         drawn
     }
@@ -951,8 +956,7 @@ impl DrawBatcher {
     }
 
     fn dispatch_shader_fill(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<crate::record::command_ir::DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         bounds: Rect<f64>,
         paint: &Paint,
@@ -964,7 +968,8 @@ impl DrawBatcher {
             || !bounds.width().is_finite()
             || !bounds.height().is_finite()
         {
-            segment
+            target
+                .segment
                 .budget
                 .record_error(crate::record::command_ir::RecordError::Geometry(
                     crate::error::GeometryError::NonFinite {
@@ -992,13 +997,13 @@ impl DrawBatcher {
         ] {
             let packed = coefficient as f32;
             if !packed.is_finite() || (coefficient != 0.0 && packed == 0.0) {
-                segment
-                    .budget
-                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                target.segment.budget.record_error(
+                    crate::record::command_ir::RecordError::Geometry(
                         crate::error::GeometryError::Unrepresentable {
                             context: "shader fill affine coefficient",
                         },
-                    ));
+                    ),
+                );
                 return true;
             }
         }
@@ -1013,7 +1018,7 @@ impl DrawBatcher {
                     .saturating_mul(std::mem::size_of::<[f32; 2]>())
                     .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
                 let mesh_elements = positions.len().saturating_add(indices.len());
-                if !segment.budget.charge(mesh_bytes, mesh_elements) {
+                if !target.segment.budget.charge(mesh_bytes, mesh_elements) {
                     return true;
                 }
                 let (left, top) = (bounds.left(), bounds.top());
@@ -1030,35 +1035,37 @@ impl DrawBatcher {
                 ([0.0; 4], Some((unit_positions, indices.to_vec())))
             }
         };
-        let attachment_to_root = segment.attachment_to_root;
+        let attachment_to_root = target.segment.attachment_to_root;
         let clip = state.clip_chain();
 
-        Self::finish_current_segment(segment, draw_order);
-        draw_order.push(crate::record::command_ir::DrawItem::ShaderFill(Box::new(
-            crate::record::command_ir::ShaderFillOp {
-                payload,
-                bounds: [
-                    bounds.left() as f32,
-                    bounds.top() as f32,
-                    bounds.width() as f32,
-                    bounds.height() as f32,
-                ],
-                corner_radii,
-                transform: [
-                    matrix.x_axis.x as f32,
-                    matrix.x_axis.y as f32,
-                    matrix.y_axis.x as f32,
-                    matrix.y_axis.y as f32,
-                ],
-                transform_translate: [mapped.x as f32, mapped.y as f32, 0.0, 0.0],
-                opacity: paint.color.alpha_f32(),
-                blend: paint.blend_mode,
-                scissor: state.current_scissor(),
-                clip,
-                attachment_to_root,
-                mesh,
-            },
-        )));
+        target.seal();
+        target
+            .order
+            .push(crate::record::command_ir::DrawItem::ShaderFill(Box::new(
+                crate::record::command_ir::ShaderFillOp {
+                    payload,
+                    bounds: [
+                        bounds.left() as f32,
+                        bounds.top() as f32,
+                        bounds.width() as f32,
+                        bounds.height() as f32,
+                    ],
+                    corner_radii,
+                    transform: [
+                        matrix.x_axis.x as f32,
+                        matrix.x_axis.y as f32,
+                        matrix.y_axis.x as f32,
+                        matrix.y_axis.y as f32,
+                    ],
+                    transform_translate: [mapped.x as f32, mapped.y as f32, 0.0, 0.0],
+                    opacity: paint.color.alpha_f32(),
+                    blend: paint.blend_mode,
+                    scissor: state.current_scissor(),
+                    clip,
+                    attachment_to_root,
+                    mesh,
+                },
+            )));
         true
     }
 }

@@ -89,7 +89,7 @@ impl Channel {
 const JOURNAL_CAPACITY: usize = 256;
 
 /// The announcements delivered so far, for an agent to read
-/// (`semantics.announcements`): assistive technology hears the node values,
+/// (`window.announcements`): assistive technology hears the node values,
 /// an agent reads the messages.
 #[derive(Debug, Default)]
 struct Journal {
@@ -328,7 +328,7 @@ impl Announcements {
     }
 
     /// The delivered announcements after `since`, at most `max_entries`, as
-    /// `semantics.announcements` answers: the journal outlives each owner,
+    /// `window.announcements` answers: the journal outlives each owner,
     /// keeps the last 256 and counts what it no longer holds.
     #[must_use]
     pub fn journal(&self, since: Option<u64>, max_entries: Option<u32>) -> AnnouncementJournal {

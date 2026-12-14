@@ -560,7 +560,9 @@ fn a_truncated_recording_dispatches_nothing() {
 
 /// Rows carrying text in each place a recording redacts it.
 fn text_rows() -> Vec<InputRecord> {
-    use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState};
+    use flui_platform::input::keyboard::{
+        Code, ImeComposition, Key, KeyEvent, KeyPress, KeyState, Location, Modifiers, NamedKey,
+    };
     use flui_platform::{EventTime, ImeEvent, WindowId};
 
     let at = EventTime::from_nanos(1_000);
@@ -577,6 +579,31 @@ fn text_rows() -> Vec<InputRecord> {
             Code::KeyQ,
             at,
         ))),
+        HostInput::Platform(PlatformInput::Keyboard(KeyEvent::new(
+            KeyState::Down(KeyPress::Unpaired),
+            Key::Dead(Some('\u{b4}')),
+            Code::Quote,
+            at,
+        ))),
+        HostInput::Platform(PlatformInput::Keyboard(
+            KeyEvent::new(
+                KeyState::Down(KeyPress::First),
+                Key::Named(NamedKey::Process),
+                Code::KeyK,
+                at,
+            )
+            .with_composition(ImeComposition::Active),
+        )),
+        HostInput::Platform(PlatformInput::Keyboard(
+            KeyEvent::new(
+                KeyState::Down(KeyPress::First),
+                Key::Named(NamedKey::Unidentified),
+                Code::Numpad7,
+                at,
+            )
+            .with_location(Location::Numpad)
+            .with_modifiers(Modifiers::CONTROL),
+        )),
         HostInput::Platform(PlatformInput::Ime(ImeEvent::Preedit {
             text: "passw".to_owned(),
             cursor: Some((5, 5)),
@@ -599,7 +626,7 @@ fn text_rows() -> Vec<InputRecord> {
     .collect()
 }
 
-const SECRETS: [&str; 7] = [
+const SECRETS: [&str; 13] = [
     "\"q\"",
     "passw",
     "password",
@@ -607,6 +634,12 @@ const SECRETS: [&str; 7] = [
     "s3cret",
     "Private window",
     "Secret pen",
+    "KeyQ",
+    "\u{b4}",
+    "Quote",
+    "KeyK",
+    "Numpad7",
+    "\"numpad\"",
 ];
 
 fn written(privacy: Privacy) -> Vec<u8> {
@@ -651,10 +684,10 @@ fn recordings_redact_text_titles_and_device_names_by_default() {
     );
     let rows: Vec<_> = reader.map(|row| row.expect("row")).collect();
     assert!(
-        rows[..5].iter().all(|row| row.redacted),
+        rows[..8].iter().all(|row| row.redacted),
         "every row that lost text says so"
     );
-    assert!(!rows[5].redacted, "the end row carried no text");
+    assert!(!rows[8].redacted, "the end row carried no text");
 
     // `--keep-text`: the one opt-in, covering all of them.
     let kept = written(Privacy::KeepText);

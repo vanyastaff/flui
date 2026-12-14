@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use flui_foundation::sync::CrossThreadReentrantMutex;
 use flui_platform::EventTime;
+use flui_platform::input::keyboard::KeyEvent;
 use flui_platform::input::pointer::PointerKind;
 use flui_platform::{
     DisplaySnapshot, ImeEvent, SessionEndPhase, SystemNotice, SystemPreferences, WindowState,
@@ -147,6 +148,8 @@ pub enum Captured<'a> {
     Reopen,
     /// The window's input method delivered an event.
     Ime(&'a ImeEvent),
+    /// The window delivered a key event.
+    Key(&'a KeyEvent),
     /// The application read the system preferences, and this is what the
     /// platform answered.
     Preferences(Result<&'a SystemPreferences, &'a PlatformError>),

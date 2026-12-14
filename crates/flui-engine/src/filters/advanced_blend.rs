@@ -411,6 +411,7 @@ mod synthetic_op_tests {
                     | wgpu::TextureUsages::COPY_DST
                     | usage_extra,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &texels,
@@ -464,6 +465,7 @@ mod synthetic_op_tests {
                     | wgpu::TextureUsages::COPY_DST
                     | usage_extra,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &texels,
@@ -559,6 +561,7 @@ mod synthetic_op_tests {
             format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             texture.as_image_copy(),

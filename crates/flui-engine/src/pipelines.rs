@@ -6,6 +6,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod deferred;
 pub(crate) mod effects;
+pub(crate) mod external_yuv;
 pub(crate) mod fragment_program;
 pub(crate) mod library;
 pub(crate) mod set;

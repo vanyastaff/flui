@@ -1,4 +1,4 @@
-//! The owner half of `audit.a11y` (ADR-0238 §10, ADR-0400 §5): the accessibility rules run over
+//! The owner half of `audit.accessibility` (ADR-0238 §10, ADR-0400 §5): the accessibility rules run over
 //! the window's committed semantics tree and its last applied frame, at the owner's turn.
 //!
 //! The rules are not written here. `Unnamed` and `TargetSize` are `flui-semantics`'
@@ -63,7 +63,7 @@ const NAMED_UNCHECKED_TEXTS: usize = 3;
 /// How many characters of a text a finding quotes.
 const QUOTED_CHARS: usize = 40;
 
-impl Serve for method::AuditA11y {
+impl Serve for method::AuditAccessibility {
     fn record(report: &AuditReport, issued: &mut IssuedHandles) {
         for finding in &report.findings {
             issued.record(finding.node.element);
@@ -349,7 +349,7 @@ impl Activity {
     }
 }
 
-/// The most semantics nodes `audit.a11y` reads for the controls `text_contrast` exempts.
+/// The most semantics nodes `audit.accessibility` reads for the controls `text_contrast` exempts.
 const INACTIVE_READ_NODES: usize = 1 << 16;
 
 /// A finding's detail for a text below its contrast.

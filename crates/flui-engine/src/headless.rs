@@ -475,6 +475,7 @@ fn create_capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgp
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -568,6 +569,9 @@ pub(crate) fn readback_texels(
         let end = start + unpadded_row_bytes as usize;
         pixels.extend_from_slice(&mapped[start..end]);
     }
+    // The view holds the buffer's mapping; it ends before the de-padded copy
+    // is checked and returned.
+    drop(mapped);
     debug_assert_eq!(
         pixels.len(),
         tight_size,
@@ -787,6 +791,7 @@ impl RetainedCapture {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -1195,13 +1200,14 @@ impl RetainedCapture {
 const READBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The readback's poll: wait for `submission` (the copy the capture just
-/// submitted), at most [`READBACK_TIMEOUT`].
+/// submitted), or for every submission when wgpu gave no index for it (a
+/// submission that did not start), at most [`READBACK_TIMEOUT`].
 ///
 /// Generic over the index (`wgpu::PollType` is this enum at
 /// `wgpu::SubmissionIndex`) so a test can inspect the wait without a device.
-const fn readback_wait<T>(submission: T) -> wgpu::wgt::PollType<T> {
+const fn readback_wait<T>(submission: Option<T>) -> wgpu::wgt::PollType<T> {
     wgpu::wgt::PollType::Wait {
-        submission_index: Some(submission),
+        submission_index: submission,
         timeout: Some(READBACK_TIMEOUT),
     }
 }
@@ -1235,6 +1241,11 @@ fn readback_wait_outcome(
     match polled {
         Ok(_) => Ok(()),
         Err(wgpu::PollError::Timeout) => Err(Error::ReadbackTimedOut { waited }),
+        // A backend that cannot block (WebGPU, where the browser drives
+        // progress) answers every wait so; the readback cannot complete there.
+        Err(wgpu::PollError::CantWait) => Err(Error::GpuProgress {
+            source: wgpu::PollError::CantWait,
+        }),
         Err(wgpu::PollError::WrongSubmissionIndex(requested, completed)) => unreachable!(
             "BUG: the readback waits on the index its own submit returned, yet wgpu \
              reported index {requested} (last completed {completed}) as never submitted"
@@ -1245,7 +1256,8 @@ fn readback_wait_outcome(
 /// Maps `slice` of a readback staging buffer for reading once `submission`,
 /// the copy into it, has finished, waiting at most [`READBACK_TIMEOUT`].
 ///
-/// Waits for that copy, not the whole queue: the renderer is `&self`, so
+/// Waits for that copy, not the whole queue (unless wgpu gave the copy no
+/// index, see [`readback_wait`]): the renderer is
 /// another thread's slow capture must not run this one out of time. The
 /// staging buffer is the caller's own, made `MAP_READ` for this readback and
 /// neither mapped nor destroyed before, so wgpu refuses the map only when the
@@ -1255,7 +1267,7 @@ fn readback_wait_outcome(
 pub(crate) fn map_for_read(
     device: &wgpu::Device,
     slice: wgpu::BufferSlice<'_>,
-    submission: wgpu::SubmissionIndex,
+    submission: Option<wgpu::SubmissionIndex>,
 ) -> Result<()> {
     let (answer, answered) =
         std::sync::mpsc::sync_channel::<std::result::Result<(), wgpu::BufferAsyncError>>(1);

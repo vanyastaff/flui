@@ -138,7 +138,7 @@ first call after a restart reaches the new app.
   `protocol-0.42.json` (`ProcessFallback`),
   with `a_reload_report_spells_its_reason_and_reads_a_newer_one`,
   `a_reload_report_names_why_it_replaced_the_process`,
-  and `what_ends_the_app_is_destructive_and_reads_never_act`.
+  and `only_these_rows_change_the_app`.
 - `flui-cli`'s `a_reload_reaches_the_loop_and_its_client_reads_the_report`,
   `a_reload_the_run_drops_is_answered_shutting_down`,
   `the_endpoint_refuses_what_it_may_not_run_before_the_loop_sees_it`,

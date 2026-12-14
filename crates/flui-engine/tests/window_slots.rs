@@ -454,6 +454,10 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
         self.inner.reclaim(level);
     }
 
+    fn reclaim_transient(&mut self) {
+        self.inner.reclaim_transient();
+    }
+
     fn is_device_lost(&self) -> bool {
         self.inner.is_device_lost()
     }
@@ -633,7 +637,7 @@ fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
             rig.backend
                 .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
         }
-        while !matches!(rig.sender.device_health(), DeviceHealth::GivenUp { .. }) {
+        while !matches!(rig.sender.device().health, DeviceHealth::GivenUp { .. }) {
             let _ = rig.executor.step();
             clock.advance(std::time::Duration::from_secs(1));
         }
@@ -651,12 +655,8 @@ fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
             })
         });
         let _ = rig.executor.step();
-        assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
-        assert_eq!(
-            rig.sender.device_retry_stats().served,
-            1,
-            "the retry is served"
-        );
+        assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
+        assert_eq!(rig.sender.device().retries.served, 1, "the retry is served");
         assert!(
             rig.sender.take_failure(slot).is_none(),
             "a surface the retry dropped is no failure"
@@ -1029,7 +1029,7 @@ fn a_panicked_adoption_still_asks_every_window_for_a_surface() {
     rig.backend.lose_device();
     let _ = rig.executor.step();
     assert!(matches!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::GivenUp { .. }
     ));
     rig.backend.allow_device_requests();
@@ -1047,7 +1047,7 @@ fn a_panicked_adoption_still_asks_every_window_for_a_surface() {
         turn.is_none() && caught.into_payload().is_some(),
         "the adoption's panic is resumed"
     );
-    let retries = rig.sender.device_retry_stats();
+    let retries = rig.sender.device().retries;
     assert_eq!((retries.served, retries.unadopted), (1, 1));
     assert_eq!(
         rig.sender.slot_status(slot).expect("held").surface.state,

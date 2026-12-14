@@ -59,9 +59,10 @@ use crate::{
 pub(crate) enum ReclaimMode {
     /// OS memory-pressure callback (`Moderate` or `Critical`).
     Pressure(flui_foundation::memory::MemoryPressureLevel),
-    /// All attached windows are hidden: drop transient pools while keeping
-    /// decoded image textures and glyph atlas warm for fast resume.
-    HiddenTransient,
+    /// The transient pools, which the next frame refills: dropped when no
+    /// slot is shown and when the executor stands idle, keeping decoded image
+    /// textures and the glyph atlas warm for the next frame.
+    Transient,
 }
 
 /// Single owner of the GPU resource pools and caches used by [`crate::painter::FramePainter`].
@@ -616,7 +617,7 @@ impl GpuResources {
                 self.layer_texture_pool.reclaim(level);
                 self.buffer_pool.reclaim(level);
             }
-            ReclaimMode::HiddenTransient => {
+            ReclaimMode::Transient => {
                 self.buffer_pool.reclaim(MemoryPressureLevel::Critical);
                 self.uniform_pool.reclaim(MemoryPressureLevel::Critical);
                 self.luts.reclaim(MemoryPressureLevel::Moderate);

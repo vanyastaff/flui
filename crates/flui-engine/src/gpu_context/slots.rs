@@ -1,10 +1,14 @@
 //! Slot table and device-rebuild refusal tracking for [`crate::GpuContext`].
 //!
 //! Each slot renders into either a readback [`OffscreenSlot`] or a windowed
-//! [`WindowSlot`], indexed by the [`SlotId`] minted by its owner.
+//! [`WindowSlot`], and its [`SlotRecord`] keeps that target with the rest of
+//! the slot's state, indexed by the [`SlotId`] minted by its owner.
 
+use crate::device::timer::FrameGpuTimer;
 use crate::error::{Error, Result};
 use crate::executor::SlotId;
+use crate::frame::protocol::RasterCounters;
+use crate::resources::external_textures::KeptTextures;
 use crate::surface::slot::WindowSlot;
 
 /// An offscreen slot: a texture the executor reads back.
@@ -53,15 +57,54 @@ impl ContextSlot {
     }
 }
 
+/// Everything a context keeps for one attached slot, so a detach takes it
+/// out in one step and a stale id reaches none of it.
+pub(crate) struct SlotRecord {
+    /// What the slot renders into; a window's holds its surface lease.
+    pub(crate) target: ContextSlot,
+    /// `None` until the slot's first texture update: an empty
+    /// [`KeptTextures`] owes its device a registry, which each frame would
+    /// then make and lend.
+    pub(crate) textures: Option<KeptTextures>,
+    /// Made by the slot's first timed frame; `None` while the device offers
+    /// no timestamp queries.
+    pub(crate) gpu_timer: Option<FrameGpuTimer>,
+    /// What the slot's last frame did, until the executor takes it.
+    pub(crate) unread_counters: Option<RasterCounters>,
+}
+
+impl SlotRecord {
+    fn new(target: ContextSlot) -> Self {
+        Self {
+            target,
+            textures: None,
+            gpu_timer: None,
+            unread_counters: None,
+        }
+    }
+
+    /// Let go of what the slot holds on a device being replaced: its timer
+    /// and unread counters, and its textures' allocations. The images stay
+    /// for the next device, and the target is made again by the rebuild.
+    pub(crate) fn leave_device(&mut self) {
+        self.gpu_timer = None;
+        self.unread_counters = None;
+        if let Some(kept) = self.textures.as_mut() {
+            kept.leave_device();
+        }
+    }
+}
+
 /// The slots of one context, by the index of the id the owner minted.
 #[derive(Default)]
 pub(crate) struct SlotTable {
-    entries: Vec<Option<(SlotId, ContextSlot)>>,
+    entries: Vec<Option<(SlotId, SlotRecord)>>,
 }
 
 impl SlotTable {
-    /// Hold `slot` under `id`; `false` when `id`'s index is taken.
-    pub(crate) fn insert(&mut self, id: SlotId, slot: ContextSlot) -> bool {
+    /// Hold a record of `target` under `id`; `false` when `id`'s index is
+    /// taken.
+    pub(crate) fn insert(&mut self, id: SlotId, target: ContextSlot) -> bool {
         let index = id.index() as usize;
         if self.entries.len() <= index {
             self.entries.resize_with(index + 1, || None);
@@ -69,40 +112,44 @@ impl SlotTable {
         if self.entries[index].is_some() {
             return false;
         }
-        self.entries[index] = Some((id, slot));
+        self.entries[index] = Some((id, SlotRecord::new(target)));
         true
     }
 
-    pub(crate) fn get_mut(&mut self, id: SlotId) -> Option<&mut ContextSlot> {
+    pub(crate) fn get_mut(&mut self, id: SlotId) -> Option<&mut SlotRecord> {
         match self.entries.get_mut(id.index() as usize)? {
-            Some((held, slot)) if *held == id => Some(slot),
+            Some((held, record)) if *held == id => Some(record),
             _ => None,
         }
     }
 
-    pub(crate) fn get(&self, id: SlotId) -> Option<&ContextSlot> {
+    pub(crate) fn get(&self, id: SlotId) -> Option<&SlotRecord> {
         match self.entries.get(id.index() as usize)? {
-            Some((held, slot)) if *held == id => Some(slot),
+            Some((held, record)) if *held == id => Some(record),
             _ => None,
         }
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (SlotId, &ContextSlot)> {
-        self.entries.iter().flatten().map(|(id, slot)| (*id, slot))
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (SlotId, &SlotRecord)> {
+        self.entries
+            .iter()
+            .flatten()
+            .map(|(id, record)| (*id, record))
     }
 
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (SlotId, &mut ContextSlot)> {
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (SlotId, &mut SlotRecord)> {
         self.entries
             .iter_mut()
             .flatten()
-            .map(|(id, slot)| (*id, slot))
+            .map(|(id, record)| (*id, record))
     }
 
-    /// Takes the slot out; `None` for a stale id or one already detached.
-    pub(crate) fn remove(&mut self, id: SlotId) -> Option<ContextSlot> {
+    /// Takes the slot's record out; `None` for a stale id or one already
+    /// detached.
+    pub(crate) fn remove(&mut self, id: SlotId) -> Option<SlotRecord> {
         let entry = self.entries.get_mut(id.index() as usize)?;
         if entry.as_ref().is_some_and(|(held, _)| *held == id) {
-            return entry.take().map(|(_, slot)| slot);
+            return entry.take().map(|(_, record)| record);
         }
         None
     }

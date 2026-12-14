@@ -522,7 +522,7 @@ lineage is never replaced by an older one. The retry repaints the tree in full i
 target changed since the version was applied or a newer version was applied since the withheld
 one: the newest tree is drawn. A repaint the host asks for in between (a device rebuilt, a surface
 restored, a display changed, or a painter the executor let go, which the executor counts in
-`RasterSender::painter_epoch` and the host reads before each frame, ADR-0305 §7, §8) dirties the
+the `painter_epoch` of `RasterSender::device` and the host reads before each frame, ADR-0305 §7, §8) dirties the
 tree, and that frame applies a new version as any frame that paints does; a retry that reaches a
 raster side whose recordings went (a resource epoch advanced) records again what it draws, since a
 recording is keyed by the resources it names. A surface reconfigured in between makes that
@@ -647,9 +647,10 @@ struct RecordingKey {
 `RasterKey` is the canonical bits (ADR-0098 §4) of the linear part of the chunk's device transform
 and of the fractional part of its translation; the integer part is applied at replay, so a chunk
 moved by whole pixels replays without recording. `AmbientKey` is whatever the IR bakes from outside
-the chunk beyond its transform: the opacity it is entered at and the size of the target a fill of
-the whole target covers. The scissor, the SDF clip and the clip chain it is entered under are not
-in it: ADR-0306 §2 records a chunk with none of them and applies the entry's where the recording
+the chunk beyond its transform: the size of the target a fill of the whole target covers. The
+opacity it is entered at is not in it, since a translucent layer records into a group of its own
+and is composited at replay. The scissor, the SDF clip and the clip chain it is entered under are
+not in it either: ADR-0306 §2 records a chunk with none of them and applies the entry's where the recording
 is spliced, so a chunk scrolled by whole pixels under a fixed clip replays. A chunk under a
 projective transform is not cached. `ResourceEpoch` advances when texels a recording names move: a
 glyph-atlas or image-atlas reset or eviction, device recovery and a font-source switch. No kept recording reads the surface

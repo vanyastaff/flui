@@ -25,7 +25,7 @@ fn window_of(ui_runtime: &UiRuntime) -> WindowId {
 
 fn locate(ui_runtime: &UiRuntime, window: &AgentWindow, locator: Locator) -> Matches {
     let reply = window
-        .call::<method::SemanticsLocate>(LocateParams::new(locator))
+        .call::<method::ElementLocate>(LocateParams::new(locator))
         .expect("the inbox has room");
     answer(ui_runtime, reply).expect("the committed tree resolves a locator")
 }
@@ -77,7 +77,7 @@ fn a_locator_lists_the_element_a_read_reports_and_an_unknown_name_lists_none() {
         ElementRef::new(window_of(&ui_runtime), button)
     );
     assert_eq!(only.node.name.as_deref(), Some("Increment"));
-    assert_eq!(found.truncated, 0);
+    assert_eq!(found.omitted, 0);
 
     let none = locate(&ui_runtime, &window, Locator::named("Decrement"));
     assert!(none.matches.is_empty(), "no match is a list, not a fault");
@@ -90,7 +90,7 @@ fn a_located_element_acts_through_the_owner_and_its_handle_goes_gone_with_it() {
     let button = found.matches[0].element.element;
 
     let tap = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     answer(&ui_runtime, tap).expect("the handler runs");
     frame(&ui_runtime, &mut sink);
@@ -100,7 +100,7 @@ fn a_located_element_acts_through_the_owner_and_its_handle_goes_gone_with_it() {
     // The press replaced the button by a text: the handle the locator issued
     // is gone, and not one that was never issued.
     let again = window
-        .call::<method::SemanticsAct>(act_params(&window, button, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let failed = answer(&ui_runtime, again).expect_err("the button left the tree");
     assert_eq!(
@@ -211,7 +211,7 @@ fn locating_before_the_first_semantics_frame_is_busy() {
         .expect("the ui_runtime hosts its primary presentation");
 
     let reply = window
-        .call::<method::SemanticsLocate>(LocateParams::new(Locator::named("Increment")))
+        .call::<method::ElementLocate>(LocateParams::new(Locator::named("Increment")))
         .expect("the inbox has room");
     let failed = answer(&ui_runtime, reply).expect_err("no tree is committed yet");
     assert!(
@@ -259,7 +259,7 @@ fn a_development_window_locates_and_reads_facts_until_its_presentation_closes() 
     let (ui_runtime, _presses, window, _sink) = shown(None);
 
     let mut located = window
-        .call::<method::SemanticsLocate>(LocateParams::new(Locator::named("Increment")))
+        .call::<method::ElementLocate>(LocateParams::new(Locator::named("Increment")))
         .expect("the window is open");
     let _report = ui_runtime.drain_commands();
     let found = located

@@ -326,33 +326,37 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         let domain = std::sync::Arc::clone(renderer.context().domain());
         let mut p = FramePainter::with_domain(domain, wgpu::TextureFormat::Rgba8Unorm, (64, 64));
         let cache = p.texture_cache_mut();
-        let mut segment = crate::record::command_ir::DrawSegment::default();
+        let mut segment = Box::new(crate::record::command_ir::DrawSegment::default());
         let mut order = Vec::new();
+        let mut pool = crate::record::batches::SegmentPool::new();
+        let mut target = crate::record::batches::RecordTarget {
+            segment: &mut segment,
+            order: &mut order,
+            pool: &mut pool,
+        };
         let mut state = crate::record::state_stack::GpuStateStack::new();
 
         let shared_clip = RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), 8.0);
         state.save();
         state.clip_rrect(shared_clip, (64, 64), false);
         crate::record::batches::DrawBatcher::draw_image(
-            &mut segment,
-            &mut order,
+            &mut target,
             &state,
             cache,
             &icon_img,
             Rect::from_xywh(8.0, 8.0, 16.0, 16.0),
             flui_painting::paint::BlendMode::SrcOver,
         );
-        let clip_len_after_icon = segment.clip_table.len();
-        let runs_len_after_icon = segment.runs.len();
-        assert_eq!(segment.cached_images.len(), 1);
+        let clip_len_after_icon = target.segment.clip_table.len();
+        let runs_len_after_icon = target.segment.runs.len();
+        assert_eq!(target.segment.cached_images.len(), 1);
 
         // Same clip chain: Tile 0 merges into `runs[0]` (`0..2`), then Tile 1 stalls and must
         // restore `runs[0]`'s end back to `0..1`!
         state.save();
         state.translate(flui_foundation::geometry::Offset::new(-ulp_boundary, 0.0));
         crate::record::batches::DrawBatcher::draw_image_repeat(
-            &mut segment,
-            &mut order,
+            &mut target,
             &state,
             cache,
             &tile_img,
@@ -361,11 +365,11 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
             flui_painting::paint::BlendMode::SrcOver,
         );
         state.restore();
-        assert_eq!(segment.cached_images.len(), 1);
-        assert_eq!(segment.runs.len(), runs_len_after_icon);
+        assert_eq!(target.segment.cached_images.len(), 1);
+        assert_eq!(target.segment.runs.len(), runs_len_after_icon);
         assert!(
             matches!(
-                &segment.runs[0].kind,
+                &target.segment.runs[0].kind,
                 crate::record::command_ir::DrawRun::CachedImage(r) if r == &(0..1)
             ),
             "merged CachedImage run end must restore to 0..1 after rollback"
@@ -381,8 +385,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         );
         state.translate(flui_foundation::geometry::Offset::new(-ulp_boundary, 0.0));
         crate::record::batches::DrawBatcher::draw_image_repeat(
-            &mut segment,
-            &mut order,
+            &mut target,
             &state,
             cache,
             &tile_img,
@@ -392,7 +395,7 @@ fn inline_image_repeat_batches_in_single_pass_preserves_slivers_and_rolls_back_c
         );
         state.restore();
         assert_eq!(
-            segment.clip_table.len(),
+            target.segment.clip_table.len(),
             clip_len_after_icon,
             "rolled-back repeat must remove its newly interned clip_table entry"
         );

@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use flui_protocol::build::Diagnostics;
+use flui_protocol::overlay::Diagnostics;
 
 use crate::build::util::cargo_messages;
 

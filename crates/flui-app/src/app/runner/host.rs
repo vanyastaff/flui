@@ -389,13 +389,9 @@ pub(super) fn build_lending_ui_runtime(
     let preferences =
         APP_RUNTIME.with(|slot| slot.borrow().installed_host.logical().preferences())?;
     let fonts = runtime_font_collection();
-    let mut host = crate::app::ui_runtime::RuntimeHostServices::new(
-        wake,
-        redraw,
-        &fonts,
-        flui_scheduler::ClockSource::Platform,
-    )
-    .with_capabilities(runtime_capabilities());
+    let mut host =
+        crate::app::ui_runtime::RuntimeHostServices::new(wake, redraw, &fonts, super::run_clock())
+            .with_capabilities(runtime_capabilities());
     if let Some(registry) = APP_RUNTIME.with(|slot| slot.borrow().flush_registry()) {
         host = host.with_flush_registry(registry);
     }
@@ -516,8 +512,10 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
         super::window_system()
     }
 
-    /// The operating system's: the platform ends the session on it.
+    /// The system clock: the session end bounds flushes and writes that wait on other threads,
+    /// which a manual clock would not bound.
     fn clock(&self) -> Rc<dyn flui_foundation::MonotonicClock> {
+        // wall clock: bounds the session end's flushes and background writes.
         Rc::new(flui_foundation::SystemClock)
     }
 
@@ -580,6 +578,7 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
             not(target_arch = "wasm32")
         ))]
         super::placement::flush_all_by(
+            // wall clock: bounds the placement writer's flush before the session ends.
             deadline.min(std::time::Instant::now() + super::placement::SESSION_END_PLACEMENT_BOUND),
         );
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]
@@ -906,6 +905,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                 // An expiring clipboard entry's clear is no window's work: it
                 // is served whether or not a UI runtime is installed.
                 commands.contain(serve_clipboard_expiries);
+                commands.contain(serve_raster_idle_release);
                 let host = APP_RUNTIME.with(|slot| slot.borrow().installed_host.clone());
                 super::owner_dispatch::with_owner_callback(|_| {
                     let current = || {
@@ -1730,6 +1730,38 @@ pub(super) fn serve_clipboard_expiries() {
     if let Some(expiries) = expiries {
         expiries.serve();
     }
+}
+
+/// The owner's turn turns an inline raster executor whose idle release is
+/// due, which gives its transient GPU pools back; no frame serves that
+/// (`SharedRasterHost::release_idle`).
+pub(super) fn serve_raster_idle_release() {
+    let host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+    host.release_idle(super::run_clock::now());
+}
+
+/// Ask the loop for one owner turn, after which it reads its turn deadline:
+/// for a deadline that became owed outside such a turn (a frame's turn of the
+/// raster executor arming its idle release). Nothing while no loop is
+/// installed.
+pub(super) fn ask_owner_turn() {
+    let wake = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|state| state.owner_turn_wake.clone())
+    });
+    if let Some(wake) = wake {
+        let _woken = wake();
+    }
+}
+
+/// Have the running application's inline raster executor give its transient
+/// pools back at once (`RasterHost::release_idle_now`).
+#[cfg(all(test, feature = "testing"))]
+pub(crate) fn release_raster_idle_now() {
+    let host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
+    host.try_with(super::raster_host::RasterHost::release_idle_now)
+        .expect("BUG: a test settles the raster host outside its turns");
 }
 
 /// The application is in front again: the expiring clipboard entries the

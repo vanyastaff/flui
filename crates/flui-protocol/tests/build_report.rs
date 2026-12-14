@@ -1,9 +1,11 @@
-//! `build.report`'s diagnostics (ADR-0395 §2): a failed build holds at most the errors a window
+//! `overlay.show_build_status`'s diagnostics (ADR-0395 §2): a failed build holds at most the errors a window
 //! shows, built or decoded.
 
 #![cfg(feature = "serde")]
 
-use flui_protocol::build::{BuildState, Diagnostic, Diagnostics, MAX_DIAGNOSTICS, SourceLocation};
+use flui_protocol::overlay::{
+    BuildState, Diagnostic, Diagnostics, MAX_DIAGNOSTICS, SourceLocation,
+};
 use serde_json::{Value, json};
 
 fn error(line: u32) -> Diagnostic {

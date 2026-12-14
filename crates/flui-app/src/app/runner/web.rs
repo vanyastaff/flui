@@ -385,7 +385,7 @@ impl WebFrameDriver {
         let display = ui_runtime
             .window_display(ui_runtime.presentation_id())
             .and_then(|display| display.color);
-        let now = web_time::Instant::now();
+        let now = crate::app::runner::run_now();
         self.raster.show(true);
         let mut caught = flui_foundation::panic::FirstPanic::new();
         let _presented = caught.contain(|| self.raster.pump(ui_runtime, now, display));

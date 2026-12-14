@@ -15,10 +15,12 @@
 //! a skipped row.
 
 mod capabilities;
+mod keys;
 mod preferences;
 mod scroll;
 
 use capabilities::{capabilities_from_wire, capabilities_to_wire};
+use keys::{key_from_wire, key_to_wire};
 use preferences::{preferences_from_wire, preferences_to_wire};
 use scroll::{scroll_from_wire, scroll_to_wire};
 
@@ -29,7 +31,7 @@ use std::time::Duration;
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Point, Rect, Size, WindowMetrics};
 use flui_platform::EventTime;
-use flui_platform::input::keyboard::Modifiers;
+use flui_platform::input::keyboard::{KeyEvent, Modifiers};
 use flui_platform::input::pointer::{
     PenTool, PointerButton, PointerButtons, PointerEvent, PointerKind, TouchpadHoldPhase,
 };
@@ -354,6 +356,15 @@ pub enum Row {
         /// refuses the row.
         redacted: bool,
     },
+    /// The window delivered a key event, whichever host translated it (a
+    /// `window` stream, ADR-0445).
+    Key {
+        /// The event.
+        event: KeyEvent,
+        /// Its text was replaced before writing (ADR-0215 §5): replay
+        /// refuses the row.
+        redacted: bool,
+    },
     /// The application read the displays (a `platform` stream).
     Displays {
         /// What the read returned.
@@ -662,6 +673,7 @@ impl Row {
             Self::SessionEnd(_) => "session_end",
             Self::Reopen => "reopen",
             Self::Ime { .. } => "ime",
+            Self::Key { .. } => "key",
             Self::Preferences(_) => "preferences",
             Self::Displays { .. } => "displays",
             Self::State { .. } => "state",
@@ -799,6 +811,12 @@ pub trait ReplayTarget {
 
     /// An input method's event.
     fn ime(&mut self, event: &ImeEvent) -> Result<(), Unsupported> {
+        let _ = event;
+        Err(Unsupported)
+    }
+
+    /// A key event the window delivered.
+    fn key(&mut self, event: &KeyEvent) -> Result<(), Unsupported> {
         let _ = event;
         Err(Unsupported)
     }
@@ -1131,6 +1149,7 @@ impl NativeRecording {
                 Row::SessionEnd(phase) => target.session_end(*phase).map_err(unsupported)?,
                 Row::Reopen => target.reopen().map_err(unsupported)?,
                 Row::Ime { redacted: true, .. }
+                | Row::Key { redacted: true, .. }
                 | Row::State { redacted: true, .. }
                 | Row::StoreLock { redacted: true, .. } => {
                     return Err(ReplayError::Redacted {
@@ -1160,6 +1179,7 @@ impl NativeRecording {
                     });
                 }
                 Row::Ime { event, .. } => target.ime(event).map_err(unsupported)?,
+                Row::Key { event, .. } => target.key(event).map_err(unsupported)?,
                 Row::Preferences(read) => target.preferences(read).map_err(unsupported)?,
                 Row::Displays { read, .. } => target.displays(read).map_err(unsupported)?,
                 Row::State { state, .. } => target.window_state(state).map_err(unsupported)?,
@@ -1283,6 +1303,7 @@ fn row_devices(row: &Row) -> Vec<(NativeDevice, PointerKind)> {
         | Row::SessionEnd(_)
         | Row::Reopen
         | Row::Ime { .. }
+        | Row::Key { .. }
         | Row::Preferences(_)
         | Row::Displays { .. }
         | Row::State { .. }
@@ -1958,6 +1979,10 @@ fn row_to_wire(row: &Row) -> DtoResult<wire::Row> {
             ime: wire::Ime::Event(ime_to_wire(event)?),
             redacted: *redacted,
         },
+        Row::Key { event, redacted } => wire::Row::Key {
+            event: key_to_wire(event)?,
+            redacted: *redacted,
+        },
         Row::Preferences(read) => wire::Row::Preferences {
             read: read_to_wire(read)?,
         },
@@ -2152,6 +2177,10 @@ fn row_from_wire(row: wire::Row) -> DtoResult<Row> {
         wire::Row::Reopen => Row::Reopen,
         wire::Row::Ime { ime, redacted } => Row::Ime {
             event: ime_from_wire(ime)?,
+            redacted,
+        },
+        wire::Row::Key { event, redacted } => Row::Key {
+            event: key_from_wire(event)?,
             redacted,
         },
         wire::Row::Preferences { read } => Row::Preferences(read_from_wire(read)?),

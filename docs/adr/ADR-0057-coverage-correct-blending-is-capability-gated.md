@@ -8,7 +8,7 @@
   capability gate only (a device without the feature draws a direct primitive through the
   portable path, so the same layer tree has the same edges on WebGPU and on a native backend)
 - **Date:** 2026-09-05
-- **Related:** `crates/flui-engine/ARCHITECTURE.md` mapping decision 4 (the implementation of this contract)
+- **Related:** `crates/flui-engine/ARCHITECTURE.md` "Coverage and blending" (the implementation of this contract)
 - **Depends on:** `wgpu::Features::DUAL_SOURCE_BLENDING`, which is optional and absent on WebGPU
 - **Issue:** #904
 

@@ -38,7 +38,7 @@ Rust-разработчик, который раньше не видел FLUI:
 
 | Ворота | Где правило и проверка |
 |---|---|
-| Рендер | ворота G1–G7 спеки [`render-scaling`](../render-scaling/requirements.md); пока у ADR-0304, ADR-0305 или ADR-0306 есть пункт в [`docs/gaps.md`](../../../gaps.md#accepted-adr-sections-not-built-yet), ворота не пройдены |
+| Рендер | спека render-scaling закрыта; остаток в [`docs/gaps.md`](../../../gaps.md#accepted-adr-sections-not-built-yet) (пункты ADR-0304 и ADR-0305) и в `crates/flui-native/platform-parity.toml` |
 | Цена контрола | каталоги Material и Cupertino на узле ADR-0322, сценарий `perf_raw_button_over_text` держит числа из «Decision drivers» ADR-0322 |
 | Снимок публичного API | R3 |
 | Тестовый API авторов | R19 |
@@ -133,7 +133,7 @@ Rust-разработчик, который раньше не видел FLUI:
 - **R19.** КОГДА автор пишет тест своего приложения, СИСТЕМА ДОЛЖНА давать один вход
   `flui::testing`: приложение монтируется так же, как его монтирует рантайм, поиск идёт
   локаторами по тексту, роли и идентификатору (те же, что у драйвера, `flui-semantics::agent`),
-  действия `tap` и `type_text` (в коде пока `enter_text`, ADR-0403 §3), ожидания `expect`. Тестовые драйверы фреймворка (`HeadlessHost`,
+  действия `tap` и `type_text`, ожидания `expect`. Тестовые драйверы фреймворка (`HeadlessHost`,
   `widgets::lay_out`) в фасад не входят (ADR-0083 §4); тест, который кладёт `flui create`, написан в этой
   форме. Ошибки раскладки видны автору с местом создания виджета (переполнение Flex сейчас
   молчит).

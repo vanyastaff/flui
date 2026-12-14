@@ -367,9 +367,12 @@ impl ElementTree {
         // moves children under itself, so no intermediate step closes a cycle.
         dirty_parents.sort_unstable_by_key(|&(depth, element_id, _)| (depth, element_id));
 
-        let mut flat_children: FrameVec<'_, RenderId> = Vec::new_in(arena);
+        // Allocate the fixed-size slice table before `flat_children` so
+        // `flat_children` stays at the top of the bump cursor and can extend
+        // in place inside the arena chunk.
         let mut parent_slices: FrameVec<'_, (RenderId, usize, usize)> =
             Vec::with_capacity_in(dirty_parents.len(), arena);
+        let mut flat_children: FrameVec<'_, RenderId> = Vec::new_in(arena);
         for &(_, render_element_id, render_parent_id) in &dirty_parents {
             let Some(parent_node) = self.get(render_element_id) else {
                 continue;

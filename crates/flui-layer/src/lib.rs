@@ -72,6 +72,7 @@
 
 mod compositor;
 mod damage;
+mod external_surface;
 mod inspect;
 mod layer;
 mod link;
@@ -89,6 +90,12 @@ pub use damage::{Closure, Closures, LayerDiffer, MAX_CLOSURE_ROUNDS, close_over,
 pub use damage::{
     DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteError, RasterBase, Region,
     ResyncReason,
+};
+#[cfg(target_os = "linux")]
+pub use external_surface::{DmaBuf, DmaBufPlane};
+pub use external_surface::{
+    ExternalSurface, SurfaceAccess, SurfaceAlpha, SurfaceEnd, SurfaceFormat, SurfaceMemory,
+    SurfaceRefusal, YuvColor, YuvMatrix, YuvRange,
 };
 pub use flui_foundation::LayerId;
 pub use layer::{

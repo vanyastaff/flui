@@ -390,11 +390,16 @@ overlay, by `flui-runtime`:
 An external texture is not a layer: `RenderTexture` (`flui-objects`) records a `DrawOp::Texture`
 into its picture (ADR-0233), the version indexes each chunk's texture draws, and a texture frame
 damages those users (`SceneVersion::texture_damage`), while the host hands each frame's
-`TextureRegistry` updates to the backend before it renders. A native view inside the UI has no
+`TextureRegistry` updates to the backend before it renders. A frame is an `Image` or an
+`ExternalSurface` the producer lends (`external_surface.rs`, ADR-0444): the registry begins its
+`SurfaceAccess` when it takes the surface, each holder keeps a clone, and the producer's `ended`
+callback runs once, outside the registry's lock and with its panic contained, when the last
+clone drops. A newer frame of either kind replaces the one waiting for its texture. A native
+view inside the UI has no
 form in the scene: the ADR that brings one decides its compositing, hit-testing and semantics
 ([`docs/gaps.md`](../../docs/gaps.md)). `Picture` is what a hand-built tree and
 `SceneVersion::flatten` draw a chunk as. `ColorFilter` and
-`ImageFilter` are lowered by `flui-engine` (`layers/render.rs`), but no `FragmentScope` produces
+`ImageFilter` are lowered by `flui-engine` (`layers/dispatcher/layer_scope.rs`), but no `FragmentScope` produces
 them ([`docs/gaps.md`](../../docs/gaps.md), "No widget filters its subtree's colours or pixels"): a
 widget's color filter reaches the GPU as a draw command (`DrawOp::ImageFiltered` in
 `flui-painting`) inside a picture. `AnnotatedRegion` has both halves: the writer above and the

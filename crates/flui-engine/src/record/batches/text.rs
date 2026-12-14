@@ -6,9 +6,9 @@
 //! fields (`route`, ADR-0430), placing each glyph in device pixels,
 //! fetching (or rasterising) its bitmap through the [`TextAtlas`], and
 //! pushing one quad per inked glyph into the segment's glyph batch, with the
-//! paint state every other batch gets: the layer opacity, the active scissor
-//! run, and the SDF clip, so a rounded clip rounds text exactly as it rounds
-//! the rect behind it.
+//! paint state every other batch gets: the active scissor run and the SDF
+//! clip, so a rounded clip rounds text exactly as it rounds the rect behind
+//! it.
 
 mod route;
 
@@ -19,9 +19,9 @@ use flui_painting::styling::Color;
 
 pub(crate) use self::route::field_quad_bounds;
 use self::route::{GlyphRoute, ParagraphRoute};
-use super::DrawBatcher;
+use super::{DrawBatcher, RecordTarget};
 use crate::{
-    record::command_ir::{DrawItem, DrawRun, DrawSegment},
+    record::command_ir::{DrawRun, DrawSegment},
     record::instancing::GlyphInstance,
     record::state_stack::GpuStateStack,
     resources::glyph_atlas::{GlyphSlotKind, TextAtlas},
@@ -43,7 +43,7 @@ impl DrawBatcher {
     /// colour image on either route.
     ///
     /// `color` paints every glyph whose run carries no span colour; a span
-    /// colour wins. Both are scaled by `opacity`. A [`GlyphInk::Silhouette`]
+    /// colour wins. A [`GlyphInk::Silhouette`]
     /// paints every glyph in `color`, a colour glyph's coverage included, as
     /// a text shadow does (ADR-0309 §3).
     ///
@@ -58,21 +58,20 @@ impl DrawBatcher {
     /// recorded.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state/atlas are disjoint FramePainter fields"
+        reason = "the record target, the state and the atlas are disjoint FramePainter borrows; \
+                  the paragraph, its position, colour, ink and cull each shape the draw"
     )]
     pub(crate) fn draw_paragraph(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         atlas: &mut TextAtlas,
-        opacity: f32,
         paragraph: &ShapedParagraph,
         position: Point<f64>,
         color: Color,
         ink: GlyphInk,
         cull: GlyphCull,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -99,15 +98,9 @@ impl DrawBatcher {
         // same bits (ADR-0304 §9, ADR-0425 §3).
         let route = ParagraphRoute::of(state, position);
 
-        let default_rgba = if opacity < 1.0 {
-            color
-                .with_opacity(f64::from(color.opacity() * opacity))
-                .to_rgba_f32_array()
-        } else {
-            color.to_rgba_f32_array()
-        };
-        let clip_id = Self::intern_state_clip(segment, draw_order, state);
-        let run_start = segment.glyph_batch.len();
+        let default_rgba = color.to_rgba_f32_array();
+        let clip_id = Self::intern_state_clip(target, state);
+        let run_start = target.segment.glyph_batch.len();
 
         for run in paragraph.runs() {
             // The face first, in a statement of its own: the placement below
@@ -144,7 +137,7 @@ impl DrawBatcher {
                             continue;
                         }
 
-                        let fill_rgba = resolve_fill_rgba(ink, glyph.color, opacity, default_rgba);
+                        let fill_rgba = resolve_fill_rgba(ink, glyph.color, default_rgba);
                         let mut instance = GlyphInstance::with_rgba(
                             [x as f32, y as f32, w as f32, h as f32],
                             slot.texel,
@@ -158,9 +151,10 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment
+                        let _ = target
+                            .segment
                             .glyph_batch
-                            .add_budgeted(&mut segment.budget, instance);
+                            .add_budgeted(&mut target.segment.budget, instance);
                     }
                 }
                 GlyphRoute::Field { linear, origin } => {
@@ -203,7 +197,7 @@ impl DrawBatcher {
                             None => continue,
                             Some(_) => {}
                         }
-                        let fill_rgba = resolve_fill_rgba(ink, run_color, opacity, default_rgba);
+                        let fill_rgba = resolve_fill_rgba(ink, run_color, default_rgba);
                         let mut instance = match slot.kind {
                             GlyphSlotKind::Msdf => GlyphInstance::with_msdf(
                                 dst_rect,
@@ -226,19 +220,22 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment
+                        let _ = target
+                            .segment
                             .glyph_batch
-                            .add_budgeted(&mut segment.budget, instance);
+                            .add_budgeted(&mut target.segment.budget, instance);
                     }
                 }
             }
         }
-        let run_end = segment.glyph_batch.len();
+        let run_end = target.segment.glyph_batch.len();
         if run_end > run_start {
-            segment.record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
+            target
+                .segment
+                .record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
             DrawSegment::push_scissor_span(
-                &mut segment.budget,
-                &mut segment.glyph_scissors,
+                &mut target.segment.budget,
+                &mut target.segment.glyph_scissors,
                 scissor,
                 (run_end - run_start) as u32,
             );
@@ -270,14 +267,10 @@ pub(crate) enum GlyphCull {
 fn resolve_fill_rgba(
     ink: GlyphInk,
     glyph_color: Option<Color>,
-    opacity: f32,
     default_rgba: [f32; 4],
 ) -> [f32; 4] {
     match ink {
         GlyphInk::Text => match glyph_color {
-            Some(c) if opacity < 1.0 => c
-                .with_opacity(f64::from(c.opacity() * opacity))
-                .to_rgba_f32_array(),
             Some(c) => c.to_rgba_f32_array(),
             None => default_rgba,
         },

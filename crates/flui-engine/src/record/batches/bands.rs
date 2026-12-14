@@ -15,10 +15,10 @@ use flui_painting::{
 
 use super::{
     super::{
-        command_ir::{DrawItem, DrawRun, DrawSegment},
+        command_ir::{DrawRun, DrawSegment},
         state_stack::GpuStateStack,
     },
-    DrawBatcher,
+    DrawBatcher, RecordTarget,
 };
 
 /// The relative tolerance within which two recorded lengths are one length:
@@ -106,8 +106,7 @@ impl DrawBatcher {
     /// only when the four fitted insets are one width; `false` when it is
     /// not, so the caller keeps its tessellated route.
     pub(super) fn try_record_concentric_band(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         outer: &RRect,
         width: f64,
@@ -160,7 +159,12 @@ impl DrawBatcher {
             }
             Err(route) => {
                 let Some(instance) = super::shapes::affine_rect_instance(
-                    segment, state, outer.rect, color, radii, route,
+                    target.segment,
+                    state,
+                    outer.rect,
+                    color,
+                    radii,
+                    route,
                 ) else {
                     return true;
                 };
@@ -175,17 +179,20 @@ impl DrawBatcher {
         } else {
             instance.aliased()
         };
-        let clip_id = Self::intern_state_clip(segment, draw_order, state);
-        let _ = segment
+        let clip_id = Self::intern_state_clip(target, state);
+        let _ = target
+            .segment
             .rect_batch
-            .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
-        segment.record_run(
-            DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
+            .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
+        target.segment.record_run(
+            DrawRun::Rect(
+                target.segment.rect_batch.len().saturating_sub(1)..target.segment.rect_batch.len(),
+            ),
             state.clip_chain_ref(),
         );
         DrawSegment::push_scissor_region(
-            &mut segment.budget,
-            &mut segment.rect_scissors,
+            &mut target.segment.budget,
+            &mut target.segment.rect_scissors,
             state.current_scissor(),
         );
         true
