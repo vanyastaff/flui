@@ -265,19 +265,26 @@ no `?`, `#` or `%`, no trailing `/` (a prefix may be `/` alone); each `:param` n
 and each field one parameter; no two patterns, and no two prefixes, of the same shape; no two
 fields of a variant that read one query key. A `#[nest]` variant holds exactly one `Nested<C>`
 field, the only field type that marks a child, beside a named field per prefix parameter; it
-takes no `#[query]` field and no `returns`, and a `Nested<_>` field in a `#[route]` variant is
-refused. A tuple variant is a `#[nest]` variant whose `Nested<C>` field stands alone. A generic
-enum, a struct and a missing, doubled or over-long attribute are errors with the span on the
-literal or item at fault.
+takes no `#[query]` on any field, the child's included, and no entry after the prefix, `returns`
+among them, and a `Nested<_>` field in a `#[route]` variant is refused. A tuple variant is a
+`#[nest]` variant whose `Nested<C>` field stands alone. A generic enum, a struct and a missing,
+doubled or over-long attribute are errors with the span on the literal or item at fault.
+
+The child field is found by the last segment of its type's spelling, `Nested<…>`: a macro sees
+no types, so an application's own type named `Nested` is read as a child field, and in a
+`#[route]` variant refused as one (`routable_ui/fail/a_type_of_its_own_named_nested.rs`).
 
 `from_path` tries the `#[route]` patterns by specificity, not declaration order: shorter first,
 then segment by segment with a literal above a parameter, so `/s/new` wins over `/s/:slug`. Then
 it tries the prefixes, more segments first and a literal above a parameter, and hands the rest
-of the location to the child. It decodes at most as many segments as the longest pattern or
-prefix into `Segments<N>`, an array on the stack, matches a slice pattern with literal equality
-per candidate, and parses fields with `FromStr`. A child reads its part of the location in place
-through `Routable::__from_ref` and a `RoutePathRef`, and answers `ParseFailure`, which names no
-location, so a parse three levels deep allocates only what its values hold
+of the location to the child. It reads at most as many segments as the longest pattern or
+prefix into `Segments<N>`, an array on the stack of `RouteSegment`s, each the segment as the
+location's canonical text spells it. A candidate matches a slice pattern of the segment count,
+compares each literal with `RouteSegment::decodes_to`, which decodes escapes byte by byte as it
+compares, and decodes a segment only to parse it into its field with `FromStr`. A child reads its
+part of the location in place through `Routable::__from_ref` and a `RoutePathRef`, and answers
+`ParseFailure`, which names no location, so a parse three levels deep allocates only what its
+values hold, escaped and non-ASCII literals included
 (`a_nested_location_allocates_only_its_values`). A child that matches nothing lets the next
 candidate try; the first field that fails in a candidate whose literals matched, a child's
 included, is the `Param` error when nothing matches in full, otherwise `NoMatch`, and both name
@@ -286,21 +293,24 @@ the whole location.
 Each `#[nest]` variant gets a marker type, an empty enum, and `impl Nest<Marker>`, whose
 `Child` is the child type. The trait is keyed by the variant, not the child, so one child type
 under two prefixes gives two impls, where an impl keyed by the child would be written twice
-(E0119). Every use of the child type in the expansion goes through that impl
-(`__derive::nested`, `child_path`, `Matcher::nested`), so a child that is not `Routable` is
-reported once, on the field, by the bound of `Nest::Child`. `__nest_site` maps a value to its
-variant's `NestSite`, for code that holds a value and no marker. `From<C>` is generated for a
-variant with no prefix parameter when no other `#[nest]` variant holds a child of the same name:
-a macro sees spellings, so `SettingsRoute` and `crate::SettingsRoute` are one name (the last
-path segment with its arguments) and neither variant gets `From`. An alias is a name it cannot
-see through: two variants that nest one type under two names get two `From` impls of it, and
-rustc reports the second at its field (E0119), where the author spells both the same way.
+(E0119). The expansion spells the child type in that impl and in `From<C>`; the parse, the print
+and the values it builds reach it through the impl (`__derive::nested`, `child_path`,
+`Matcher::nested`), so a child that is not `Routable` is reported once, on the field, by the
+bound of `Nest::Child`. `__nest_site` maps a value to its variant's `NestSite`, for code that
+holds a value and no marker. `From<C>` is generated for a variant with no prefix parameter when
+no other `#[nest]` variant holds a child of the same name: a macro sees spellings, so
+`SettingsRoute` and `crate::SettingsRoute` are one name (the last path segment with its
+arguments) and neither variant gets `From`. One type under two names (an alias, or
+`Page<a::T>` beside `Page<T>`) is a case it cannot see through: the two variants get two `From`
+impls of it, and rustc reports the second at its field (E0119), where the author spells both the
+same way (`routable_ui/fail/one_child_type_spelled_two_ways.rs`); an application's own
+`impl From<C>` for the route type conflicts with the generated one the same way.
 
 The generated code calls only `flui_widgets::__derive` (`Segments`, `Matcher`, `ParseFailure`,
 `Nest`, `NestSite`, `nested`, `child_path`, `assert_segment`, `assert_query_defaulted`, and the
-`RoutePath`, `RoutePathRef` and `RouteParseError` it names), a `#[doc(hidden)]` module with no
-semver promise, so `RouteParseError` stays `#[non_exhaustive]`; `assert_segment` is spanned at
-each field type, so a missing `FromStr` or `Display` is reported on the field.
+`RoutePath`, `RoutePathRef` and `RouteParseError` it names), a `#[doc(hidden)]`
+module with no semver promise, so `RouteParseError` stays `#[non_exhaustive]`; `assert_segment`
+is spanned at each field type, so a missing `FromStr` or `Display` is reported on the field.
 
 **Tests:** the parser, ordering and shape rules in `src/derive/routable/pattern.rs`; the
 refusals and the `From` rule in `src/derive/routable.rs`
