@@ -24,15 +24,15 @@ impl GpuContext {
         slot: SlotId,
         updates: TextureUpdates,
     ) -> Result<()> {
-        if self.slots.get(slot).is_none() {
+        let Some(record) = self.slots.get_mut(slot) else {
             return Err(not_attached());
-        }
-        if updates.frames.is_empty() && !self.textures.contains_key(&slot) {
+        };
+        if updates.frames.is_empty() && record.textures.is_none() {
             return Ok(());
         }
-        self.textures
-            .entry(slot)
-            .or_default()
+        record
+            .textures
+            .get_or_insert_default()
             .apply(&self.domain, updates)
     }
 
@@ -40,7 +40,11 @@ impl GpuContext {
     /// takes the painter, flushing any partial staging writes if an upload
     /// panics.
     pub(super) fn prepare_textures(&mut self, slot: SlotId) -> bool {
-        let Some(kept) = self.textures.get_mut(&slot) else {
+        let Some(kept) = self
+            .slots
+            .get_mut(slot)
+            .and_then(|record| record.textures.as_mut())
+        else {
             return false;
         };
         let domain = &self.domain;
@@ -98,7 +102,12 @@ impl GpuContext {
         slot: SlotId,
         painter: &mut FramePainter,
     ) -> Option<ExternalTextureRegistry> {
-        let mut lent = self.textures.get_mut(&slot)?.lend(&self.domain);
+        let mut lent = self
+            .slots
+            .get_mut(slot)?
+            .textures
+            .as_mut()?
+            .lend(&self.domain);
         painter.swap_external_textures(&mut lent);
         Some(lent)
     }
@@ -115,7 +124,11 @@ impl GpuContext {
             return;
         };
         painter.swap_external_textures(&mut registry);
-        if let Some(kept) = self.textures.get_mut(&slot) {
+        if let Some(kept) = self
+            .slots
+            .get_mut(slot)
+            .and_then(|record| record.textures.as_mut())
+        {
             kept.take_back(registry);
         }
     }

@@ -1036,7 +1036,9 @@ fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
         .expect("the detach is accepted");
     let _ = executor.step();
     assert!(
-        !executor.backend().textures.contains_key(&detached),
+        crate::executor::RasterBackend::kept_textures(executor.backend(), detached)
+            .frames
+            .is_empty(),
         "a detach drops the slot's textures"
     );
 }
@@ -1200,20 +1202,28 @@ fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
             .expect("the change is accepted");
         let _ = executor.step();
     };
+    let pending = |context: &GpuContext| {
+        context
+            .slots
+            .get(slot)
+            .and_then(|record| record.textures.as_ref())
+            .expect("the slot keeps its textures")
+            .pending_count()
+    };
 
     assert_eq!(draw(&mut executor, 10), FrameStatus::Presented);
     show(&mut executor, SlotVisibility::Hidden);
     for shade in 20..=23 {
         assert_eq!(draw(&mut executor, shade), FrameStatus::NotShown);
         assert_eq!(
-            executor.backend().textures[&slot].pending_count(),
+            pending(executor.backend()),
             1,
             "the hidden slot keeps one image per texture off the queue"
         );
     }
     show(&mut executor, SlotVisibility::Shown);
     assert_eq!(draw(&mut executor, 30), FrameStatus::Presented);
-    assert_eq!(executor.backend().textures[&slot].pending_count(), 0);
+    assert_eq!(pending(executor.backend()), 0);
     let pixels = executor
         .backend()
         .read_slot(slot)
@@ -2830,6 +2840,109 @@ fn a_detach_or_a_hidden_attach_leaving_no_shown_slot_reclaims_transient_scratch(
     assert!(textures > 0, "attaching a hidden slot reclaims nothing");
     context.set_visibility(hidden, SlotVisibility::Hidden);
     assert_eq!(context.transient_scratch_bytes(), Some((0, 0)));
+}
+
+/// A detach that unwinds after the slot's target is released, where
+/// dropping its kept textures or its recordings can panic, leaves the window's
+/// surface dropped and the slot gone: the executor reports the slot detached
+/// even when the backend's detach panics, and the host may then destroy the
+/// window the surface presents to.
+///
+/// Red-check: take the slot's record out of the table after the injected
+/// panic and the surface still holds the window, and the slot stays attached.
+#[cfg(feature = "testing")]
+#[test]
+fn a_detach_that_unwinds_has_released_the_slots_surface() {
+    use std::sync::Arc;
+
+    use flui_foundation::panic::{FirstPanic, discard_payload};
+
+    use crate::{
+        executor::SlotMint,
+        surface::slot::WindowSlot,
+        testing::{FakeWindow, ScriptedAcquire},
+    };
+
+    let (mut context, factory) = noop_context();
+    let window = Arc::new(FakeWindow::new(7));
+    let surface = factory
+        .create(Arc::clone(&window) as Arc<dyn flui_platform::SurfaceTarget>)
+        .expect("the no-op backend makes a surface for any window");
+    let slot = SlotMint::default().mint().expect("a slot id");
+    context
+        .insert(
+            slot,
+            super::ContextSlot::Window(Box::new(WindowSlot::configured_without_capabilities(
+                surface,
+                (32, 16),
+                ScriptedAcquire::Timeout,
+            ))),
+        )
+        .expect("the slot's index is free");
+    assert!(
+        Arc::strong_count(&window) > 1,
+        "the slot's surface holds the window"
+    );
+
+    context.panic_in_next_detach();
+    let mut caught = FirstPanic::new();
+    assert!(
+        caught.contain(|| context.detach(slot)).is_none(),
+        "the injected panic unwound the detach"
+    );
+    if let Some(payload) = caught.into_payload() {
+        discard_payload(payload);
+    }
+    assert_eq!(
+        Arc::strong_count(&window),
+        1,
+        "no surface of the slot holds the window"
+    );
+    assert!(context.window_slot(slot).is_none(), "the slot is gone");
+    assert!(!context.detach(slot), "a second detach finds nothing");
+}
+
+/// A record is reached only by the id it is held under: an id of the same
+/// index from another generation reads, takes and replaces nothing.
+#[test]
+fn a_stale_slot_id_reaches_no_record() {
+    use flui_foundation::generation::Generation;
+
+    let offscreen = || {
+        super::ContextSlot::Offscreen(super::OffscreenSlot {
+            texture: None,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            size: (8, 8),
+            shown: true,
+        })
+    };
+    let held = SlotId::new_gen(3, Generation::FIRST);
+    let stale = SlotId::new_gen(
+        3,
+        Generation::FIRST
+            .next()
+            .expect("the first generation has a next"),
+    );
+    let mut table = super::SlotTable::default();
+    assert!(table.insert(held, offscreen()));
+    table
+        .get_mut(held)
+        .expect("the held id reads its record")
+        .unread_counters = Some(crate::frame::protocol::RasterCounters::default());
+
+    assert!(table.get(stale).is_none());
+    assert!(table.get_mut(stale).is_none());
+    assert!(table.remove(stale).is_none());
+    assert!(
+        !table.insert(stale, offscreen()),
+        "the index holds the other generation's slot"
+    );
+    let record = table.remove(held).expect("the held id takes its record");
+    assert!(
+        record.unread_counters.is_some(),
+        "the record keeps what its slot was given"
+    );
+    assert!(table.get(held).is_none(), "taken once");
 }
 
 #[cfg(feature = "testing")]

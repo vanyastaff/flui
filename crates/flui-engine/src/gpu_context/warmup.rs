@@ -183,7 +183,9 @@ impl GpuContext {
             !self.faults.take_slot_warmup_panic(),
             "injected panic warming a slot's pipelines"
         );
-        if let Some(ContextSlot::Offscreen(entry)) = self.slots.get(slot) {
+        if let Some(ContextSlot::Offscreen(entry)) =
+            self.slots.get(slot).map(|record| &record.target)
+        {
             let format = entry.format;
             self.warm_pipelines(format, WarmupScope::FirstFrame);
             return;
