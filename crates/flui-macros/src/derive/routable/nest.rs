@@ -52,7 +52,7 @@ pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Ge
             ),
         }
     });
-    let froms = nests
+    let from_impls = nests
         .iter()
         .filter(|route| route.fields.is_empty() && only_nest_of_its_child(route, &nests))
         .map(|route| from_impl(name, route, widgets));
@@ -67,7 +67,7 @@ pub(super) fn generate(name: &Ident, routes: &[Route<'_>], widgets: &Path) -> Ge
         },
         impls: quote! {
             #(#nest_impls)*
-            #(#froms)*
+            #(#from_impls)*
         },
     }
 }
