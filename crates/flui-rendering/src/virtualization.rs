@@ -38,13 +38,13 @@
 //! when an item *above* the viewport is re-measured (the canonical "items jump"
 //! bug). [`Virtualizer::set_measured`] therefore returns a **signed**
 //! [`AnchorCorrection`] iff a re-measure shifts content above the anchor item,
-//! and [`Virtualizer::splice`] returns one iff an edit moves the anchored
-//! position. A re-measure's correction is relative to the scroll offset of the
-//! pass that measured it; a splice's is relative to the offset the anchor was
-//! observed at, so it is applied before the next pass queries (see
-//! [`Virtualizer::splice`]). Beyond that order, the *policy* of when to apply,
-//! defer, or suppress a correction is a consumer concern and lives with the
-//! consumer, not here.
+//! and [`Virtualizer::splice`] returns the index-level shift of the anchored
+//! position in [`SplicedAnchor`]. For slivers that edit their rows, the scroll
+//! correction of a structural edit is not the sum of splice deltas (which is
+//! wrong by what a part-hidden or animated block hides): slivers measure the
+//! move of the shown row on the rows as laid out (ADR-0417). The *policy* of
+//! when to apply, defer, or suppress a correction lives with the consumer, not
+//! here.
 //!
 //! # Example
 //!
@@ -166,15 +166,14 @@ impl VisibleRange {
 /// Emitted by [`Virtualizer::set_measured`] when re-measuring an item *above*
 /// the anchor changes the total extent of the content preceding the anchor, by
 /// [`Virtualizer::adapt_default_estimate`] when a re-hint does, and by
-/// [`Virtualizer::splice`] when an edit moves the anchor item: the
-/// anchor's pixel position would shift by `delta`, so the caller adjusts the
-/// scroll offset by `delta` to keep the anchored content visually stationary.
-/// The sign is meaningful (a larger-than-estimated item yields a positive delta;
-/// smaller yields negative). The caller *accumulates* corrections and decides
-/// when to apply them (this type carries no policy), except for their order:
-/// a re-measure's correction is relative to the scroll offset of the pass
-/// that measured it, a splice's to the offset its anchor was observed at, so
-/// the two are never summed into one value (see [`Virtualizer::splice`]).
+/// [`Virtualizer::splice`] as the index-level offset shift of the anchored item
+/// across an edit: the anchor's index offset shifted by `delta`. The sign is
+/// meaningful (a larger-than-estimated item yields a positive delta; smaller
+/// yields negative). The caller decides when and whether to apply a correction
+/// (this type carries no policy): slivers accumulate re-measure corrections
+/// during a pass, while structural edits are corrected by measuring the shown
+/// row's move on the laid-out rows rather than by summing splice deltas
+/// (ADR-0417; see [`Virtualizer::splice`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[must_use]
 pub struct AnchorCorrection {
@@ -183,14 +182,15 @@ pub struct AnchorCorrection {
     pub delta: f64,
 }
 
-/// Where a [`Virtualizer::splice`] left the anchor, and the correction that
-/// keeps its content still.
+/// Where a [`Virtualizer::splice`] left the anchor, and the index-level shift
+/// of that anchored position across the edit.
 ///
-/// A caller that applies several edits before the next layout passes
-/// `anchor` to the next splice, so each edit moves the anchor the one before
-/// it moved, and sums every `correction` into one pending splice correction,
-/// which it applies before the next layout queries (see
-/// [`Virtualizer::splice`]).
+/// A caller that tracks an anchor across several index-only edits passes
+/// `anchor` to the next splice so each edit updates where that item landed.
+/// Slivers do not sum `correction` to compute a structural edit's scroll
+/// correction: a part-hidden block hides part of its extent, so slivers
+/// measure the move of the shown row on the laid-out rows instead (ADR-0417;
+/// see [`Virtualizer::splice`]).
 ///
 /// When `correction` is `Some`, `offset_of(anchor.0) + anchor.1` is the
 /// anchored position before the splice plus its `delta`.
@@ -419,14 +419,16 @@ impl Virtualizer {
     /// content is gone. An insert at the anchor's own index goes before it
     /// and moves it.
     ///
-    /// The correction is owed by the scroll offset the anchor was observed
-    /// at, so it is applied before the next layout queries or measures
-    /// anything at that offset: a sliver returns the sum of its pending
-    /// splice corrections as the scroll offset correction of a pass that does
-    /// nothing else, and the viewport lays out again at the corrected offset.
-    /// It is never added to the corrections a pass's walk measures with
-    /// [`set_measured`](Self::set_measured), which are relative to the offset
-    /// that pass started from.
+    /// `SplicedAnchor::correction` is the index-level offset shift relative to
+    /// the offset the anchor sat at before the edit (useful to pure index
+    /// callers). Slivers do not return the sum of splice corrections as a
+    /// structural edit's `SliverGeometry::scroll_offset_correction`: a
+    /// part-hidden or animated block hides part of its extent, so slivers
+    /// measure the move of the shown row directly on the laid-out rows
+    /// (ADR-0417) and only accumulate [`set_measured`](Self::set_measured) /
+    /// [`adapt_default_estimate`](Self::adapt_default_estimate) deltas during a
+    /// pass. `splice` retains its `anchor` parameter and [`SplicedAnchor`]
+    /// return value for pure index callers and backwards compatibility.
     ///
     /// `removed` is clamped to the items from `at` to the end. The count stays
     /// at most `usize::MAX`, the unbounded sentinel (ADR-0053): the items an

@@ -353,12 +353,13 @@ fn a_splice_of_a_removed_anchor_lands_on_the_edit() {
     lands(&v, result, before, "every item");
 }
 
-/// A splice between two layouts, with the order its correction is owed in:
-/// the anchor was observed at the last layout's scroll offset, so the
-/// correction is applied to that offset before the next layout queries or
-/// measures, never added to the corrections that layout's walk measures.
+/// At the index level, a splice's `AnchorCorrection` shifts the pre-splice
+/// offset of the anchored item to its post-splice offset, so querying the
+/// index at `scroll + delta` lands on `result.anchor.0` and subsequent
+/// measurements below it yield no correction (slivers measure the move of the
+/// shown row on laid-out rows per ADR-0417 rather than summing splice deltas).
 #[test]
-fn a_splice_correction_is_applied_before_the_next_query() {
+fn a_splices_anchor_correction_shifts_the_anchored_item_to_its_post_splice_offset() {
     // Every item measured at 24 px; the last layout showed item 200 at the
     // top, at scroll offset 4800.
     let mut v = Virtualizer::new(1000, 24.0);
