@@ -175,3 +175,46 @@ fn swap_remove_moves_the_last_entry_and_keeps_the_index_in_step() {
     }
     assert_eq!(index.find(&entries, last, |e| *e), Some(0));
 }
+
+#[test]
+fn a_shrunk_index_keeps_every_listed_key_and_regrows() {
+    let mut entries: Vec<RenderId> = Vec::new();
+    let mut index = SlotIndex::<RenderId>::default();
+    for raw in 1..=1_000 {
+        let id = RenderId::new(raw);
+        index.insert(id, entries.len());
+        entries.push(id);
+    }
+    let grown = index.capacity();
+    let first_three = [1, 2, 3].map(RenderId::new);
+    index.retain(&mut entries, |id| *id, |id| first_three.contains(id));
+    index.shrink();
+    assert_eq!(
+        index.capacity(),
+        first_three[2].index() as usize + 1,
+        "room past the highest listed slot is given back, of {grown} slots"
+    );
+    for &id in &entries {
+        assert_eq!(
+            index.find(&entries, id, |e| *e),
+            entries.iter().position(|e| *e == id)
+        );
+    }
+    let far = RenderId::new(900);
+    assert_eq!(index.find(&entries, far, |e| *e), None);
+    index.insert(far, entries.len());
+    entries.push(far);
+    assert_eq!(
+        index.find(&entries, far, |e| *e),
+        Some(3),
+        "a later insert regrows it"
+    );
+
+    index.retain(&mut entries, |id| *id, |_| false);
+    index.shrink();
+    assert_eq!(
+        index.capacity(),
+        0,
+        "an index that lists nothing keeps no room"
+    );
+}
