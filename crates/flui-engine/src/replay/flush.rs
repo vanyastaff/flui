@@ -34,8 +34,8 @@ pub(crate) struct TextureBatchDraw<'a> {
 struct PreparedTess {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
-    clip_bind_groups: Vec<wgpu::BindGroup>,
-    batch_clip_slots: Vec<u32>,
+    clip_bind_groups: smallvec::SmallVec<[wgpu::BindGroup; 2]>,
+    batch_clip_slots: smallvec::SmallVec<[u32; 8]>,
 }
 
 #[derive(Clone)]
@@ -173,12 +173,13 @@ impl GpuReplay {
             cpu_bytes: slots_cpu_bytes,
             objects: 0,
         })?;
-        let mut batch_clip_slots: Vec<u32> = Vec::new();
+        let mut batch_clip_slots: smallvec::SmallVec<[u32; 8]> = smallvec::SmallVec::new();
         batch_clip_slots
             .try_reserve_exact(segment.tess_batches.len())
-            .map_err(|source| crate::error::Error::PreparedResourceAllocation {
+            .map_err(|_| crate::error::Error::PreparedResourceLimit {
                 resource: "tessellated clip slots",
-                source,
+                requested: segment.tess_batches.len(),
+                limit: usize::MAX,
             })?;
 
         let unclipped_bytes: [u8; CLIP_BYTES] = bytemuck::cast(ClipUniform::from_resolved(
@@ -251,12 +252,14 @@ impl GpuReplay {
         // `alloc` needs the resources borrow and every tessellated batch lands
         // in one submit, so distinct clips keep distinct ring offsets while
         // batches sharing a clip reuse one uniform slice and one bind group.
-        let mut clip_bind_groups: Vec<wgpu::BindGroup> = Vec::new();
+        let mut clip_bind_groups: smallvec::SmallVec<[wgpu::BindGroup; 2]> =
+            smallvec::SmallVec::new();
         clip_bind_groups
             .try_reserve_exact(unique_uniforms.len())
-            .map_err(|source| crate::error::Error::PreparedResourceAllocation {
+            .map_err(|_| crate::error::Error::PreparedResourceLimit {
                 resource: "tessellated clip bind groups",
-                source,
+                requested: unique_uniforms.len(),
+                limit: usize::MAX,
             })?;
         for uniform_bytes in &unique_uniforms {
             if uniform_bytes == &unclipped_bytes {
