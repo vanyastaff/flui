@@ -101,6 +101,7 @@ impl TextPainter {
             min_intrinsic_width,
             max_intrinsic_width,
         });
+        text_ctx.keep_spans(resolved.spans);
         Ok(())
     }
 
@@ -442,7 +443,7 @@ impl TextPainter {
 
 /// Each shaped span's text and merged style, in shaping order; one span,
 /// the common paragraph, sits inline.
-pub(super) type AuthoredSpans = SmallVec<[(String, Option<TextStyle>); 1]>;
+pub(super) use crate::text_layout::AuthoredSpans;
 
 /// The spans [`AuthoredSpans`] takes room for when it leaves its inline
 /// span, the room a `Vec`'s first push takes.
@@ -494,18 +495,32 @@ pub(super) enum LineOverflow {
 /// remain available for an exact answer lookup; shaping never reconstructs
 /// them from scaled runs.
 ///
+/// The pairs are written into `spare`, spans an earlier measurement gave
+/// back ([`TextContext::spare_spans`]): each span's text is copied into the
+/// room of the text that held its place, so a paragraph measured again asks
+/// the heap for no span text that fits there.
+///
 /// Average and worst case O(total spans + text bytes): one pre-order
 /// walk.
-pub(super) fn collect_authored_spans(span: &InlineSpan) -> AuthoredSpans {
-    let mut out = AuthoredSpans::new();
+pub(super) fn collect_authored_spans(span: &InlineSpan, spare: AuthoredSpans) -> AuthoredSpans {
+    let mut out = spare;
+    let mut collected = 0;
     for_each_authored(span, |text, style| {
-        // Leaving the inline span, take room for `FIRST_SPILL` spans, so past
-        // it the spans grow to 4, 8, 16 and on as a `Vec`'s do.
-        if out.len() == out.inline_size() {
-            out.reserve_exact(FIRST_SPILL - out.len());
+        if let Some((kept_text, kept_style)) = out.get_mut(collected) {
+            kept_text.clear();
+            kept_text.push_str(text);
+            kept_style.clone_from(style);
+        } else {
+            // Leaving the inline span, take room for `FIRST_SPILL` spans, so
+            // past it the spans grow to 4, 8, 16 and on as a `Vec`'s do.
+            if out.len() == out.inline_size() {
+                out.reserve_exact(FIRST_SPILL - out.len());
+            }
+            out.push((text.to_owned(), style.clone()));
         }
-        out.push((text.to_owned(), style.clone()));
+        collected += 1;
     });
+    out.truncate(collected);
     out
 }
 
@@ -560,8 +575,25 @@ fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&str, &Option<Text
 
 #[cfg(test)]
 mod tests {
-    use super::collect_authored_spans;
-    use crate::typography::{InlineSpan, TextSpan};
+    use super::{AuthoredSpans, collect_authored_spans};
+    use crate::TextPainter;
+    use crate::text_layout::{FontCollection, TextContext};
+    use crate::typography::{InlineSpan, TextSpan, TextStyle};
+    use flui_foundation::TextDirection;
+
+    fn three_spans() -> InlineSpan {
+        TextSpan::new("aaaa ")
+            .with_child(TextSpan::styled(
+                "bbbb ",
+                TextStyle::default().with_font_size(20.0),
+            ))
+            .with_child(TextSpan::new("cccc dddd"))
+            .into()
+    }
+
+    fn texts(spans: &AuthoredSpans) -> Vec<&str> {
+        spans.iter().map(|(text, _)| text.as_str()).collect()
+    }
 
     /// One span sits inline; leaving it takes room for four, as a `Vec`'s
     /// first push does, and past four the room doubles.
@@ -572,12 +604,131 @@ mod tests {
             for _ in 1..spans {
                 root = root.with_child(TextSpan::new(" b"));
             }
-            let collected = collect_authored_spans(&InlineSpan::from(root));
+            let collected = collect_authored_spans(&InlineSpan::from(root), AuthoredSpans::new());
             assert_eq!(
                 (collected.len(), collected.spilled(), collected.capacity()),
                 (spans, spans > 1, room),
                 "{spans} spans"
             );
+        }
+    }
+
+    /// Spans collected into spare ones are the spans a fresh collection gives,
+    /// however many spare spans there were, and a text that fits the room of
+    /// the spare text in its place is written there.
+    #[test]
+    fn spans_collected_into_spare_ones_are_a_fresh_collection() {
+        let text = three_spans();
+        let fresh = collect_authored_spans(&text, AuthoredSpans::new());
+        for spare_texts in [&[][..], &["x"], &["roomy enough", "y", "z", "w", "v"]] {
+            let spare: AuthoredSpans = spare_texts
+                .iter()
+                .map(|t| {
+                    let mut text = String::with_capacity(32);
+                    text.push_str(t);
+                    (text, Some(TextStyle::default().with_font_size(99.0)))
+                })
+                .collect();
+            let first_room = spare.first().map(|(text, _)| text.as_ptr());
+            let collected = collect_authored_spans(&text, spare);
+            assert_eq!(collected, fresh, "over {} spare spans", spare_texts.len());
+            if let Some(room) = first_room {
+                assert_eq!(
+                    collected[0].0.as_ptr(),
+                    room,
+                    "the first text is written into the first spare text's room"
+                );
+            }
+        }
+    }
+
+    /// A context keeps the spans a measurement gives back emptied of their
+    /// texts and styles, while their texts' room is small; past that it keeps
+    /// none.
+    #[test]
+    fn a_context_keeps_small_spare_spans_empty() {
+        let mut ctx = TextContext::new(&FontCollection::new());
+        assert!(ctx.spare_spans().is_empty(), "a new context keeps none");
+
+        ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
+        let kept = ctx.spare_spans();
+        assert_eq!(texts(&kept), ["", "", ""]);
+        assert!(
+            kept.iter()
+                .all(|(text, style)| text.capacity() > 0 && style.is_none())
+        );
+        assert!(ctx.spare_spans().is_empty(), "taken spans are gone");
+
+        let limit = crate::text_layout::SPARE_SPAN_TEXT;
+        let at_limit: InlineSpan = TextSpan::new("a".repeat(limit)).into();
+        ctx.keep_spans(collect_authored_spans(&at_limit, AuthoredSpans::new()));
+        assert_eq!(
+            ctx.spare_spans()[0].0.capacity(),
+            limit,
+            "room up to the limit is kept"
+        );
+        let long: InlineSpan = TextSpan::new("a".repeat(limit + 1)).into();
+        ctx.keep_spans(collect_authored_spans(&long, AuthoredSpans::new()));
+        assert!(
+            ctx.spare_spans().is_empty(),
+            "a long text's room is not kept"
+        );
+    }
+
+    /// A reclaim drops the spare spans with the rest of the scratch buffers.
+    #[test]
+    fn a_reclaim_drops_the_spare_spans() {
+        let mut ctx = TextContext::new(&FontCollection::new());
+        ctx.keep_spans(collect_authored_spans(&three_spans(), AuthoredSpans::new()));
+        ctx.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
+        assert!(ctx.spare_spans().is_empty());
+    }
+
+    /// A dry size is at least the minimum width it is asked at, as a layout's.
+    #[test]
+    fn a_dry_size_is_at_least_its_min_width() {
+        let mut ctx = TextContext::new(&FontCollection::new());
+        let painter = TextPainter::new()
+            .with_text(three_spans())
+            .with_text_direction(TextDirection::Ltr);
+        let size = painter
+            .dry_size(&mut ctx, 500.0, 600.0)
+            .expect("valid fixture measures");
+        assert!((size.width - 500.0).abs() < f64::EPSILON, "{size:?}");
+    }
+
+    /// Each measurement gives its spans back to its context: a layout, the
+    /// intrinsic widths and a dry size each leave the painter's spans there.
+    #[test]
+    fn every_measurement_gives_its_spans_back() {
+        let fonts = FontCollection::new();
+        let painter = || {
+            TextPainter::new()
+                .with_text(three_spans())
+                .with_text_direction(TextDirection::Ltr)
+        };
+        type Measure<'a> = &'a dyn Fn(&mut TextContext);
+        let measures: [(&str, Measure<'_>); 3] = [
+            ("layout", &|ctx| {
+                painter()
+                    .layout(ctx, 0.0, 300.0)
+                    .expect("valid fixture lays out");
+            }),
+            ("intrinsic widths", &|ctx| {
+                painter()
+                    .min_intrinsic_width(ctx)
+                    .expect("valid fixture measures");
+            }),
+            ("dry size", &|ctx| {
+                painter()
+                    .dry_size(ctx, 0.0, 300.0)
+                    .expect("valid fixture measures");
+            }),
+        ];
+        for (name, measure) in measures {
+            let mut ctx = TextContext::new(&fonts);
+            measure(&mut ctx);
+            assert_eq!(texts(&ctx.spare_spans()), ["", "", ""], "{name}");
         }
     }
 }

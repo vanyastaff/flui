@@ -1040,6 +1040,15 @@ impl fmt::Debug for FontCollection {
 /// How many moderate trims a loaded font file may go unused before one drops it.
 const TRIM_MAX_AGE: u64 = 4;
 
+/// A measurement's resolved spans: each one's text and its style merged
+/// over its ancestors', in order. Most paragraphs are one span.
+pub(crate) type AuthoredSpans =
+    smallvec::SmallVec<[(String, Option<crate::typography::TextStyle>); 1]>;
+
+/// The room of span text [`TextContext::keep_spans`] keeps between
+/// measurements: a paragraph of a few lines fits.
+pub(crate) const SPARE_SPAN_TEXT: usize = 4096;
+
 /// One UI runtime's text service: Parley's font and layout contexts over a clone
 /// of the app's [`FontCollection`].
 ///
@@ -1062,6 +1071,10 @@ pub struct TextContext {
     /// Each span of the paragraph being shaped: its byte range and where its
     /// properties end in `style_scratch`; empty between shapings.
     pub(crate) span_scratch: Vec<(std::ops::Range<usize>, usize)>,
+    /// The spans the last measurement resolved, given back with their styles
+    /// dropped ([`Self::keep_spans`]): the next one copies its spans' texts into
+    /// their room.
+    spare_spans: AuthoredSpans,
     /// Paragraphs laid out before, by everything they were laid out from, at
     /// the collection's current generation (`parley_text::shape_cache`).
     pub(crate) shape_cache: crate::parley_text::ShapeCache,
@@ -1088,10 +1101,32 @@ impl TextContext {
             spare_layout: None,
             style_scratch: Vec::new(),
             span_scratch: Vec::new(),
+            spare_spans: AuthoredSpans::new(),
             shape_cache: crate::parley_text::ShapeCache::default(),
             #[cfg(any(test, feature = "testing"))]
             shaped: 0,
         }
+    }
+
+    /// The spans the last measurement gave back, for the next one to resolve
+    /// its spans into ([`Self::keep_spans`]); empty when none were kept.
+    pub(crate) fn spare_spans(&mut self) -> AuthoredSpans {
+        std::mem::take(&mut self.spare_spans)
+    }
+
+    /// Keep `spans`, a measurement's resolved spans, for the next measurement
+    /// to copy its spans' texts into. Their styles are dropped now; their texts
+    /// are kept while they hold no more than [`SPARE_SPAN_TEXT`] bytes of room
+    /// between them, so one long paragraph's text does not stay held.
+    pub(crate) fn keep_spans(&mut self, mut spans: AuthoredSpans) {
+        if spans.iter().map(|(text, _)| text.capacity()).sum::<usize>() > SPARE_SPAN_TEXT {
+            return;
+        }
+        for (text, style) in &mut spans {
+            text.clear();
+            *style = None;
+        }
+        self.spare_spans = spans;
     }
 
     /// The collection this context was built from.
@@ -1115,6 +1150,7 @@ impl TextContext {
         self.spare_layout = None;
         self.style_scratch = Vec::new();
         self.span_scratch = Vec::new();
+        self.spare_spans = AuthoredSpans::new();
         self.shape_cache.clear();
         match level {
             MemoryPressureLevel::Moderate => self.font_ctx.source_cache.prune(TRIM_MAX_AGE, false),

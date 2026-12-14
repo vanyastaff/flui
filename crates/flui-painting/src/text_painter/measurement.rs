@@ -63,7 +63,7 @@ impl<'a> TextMeasurement<'a> {
         painter
             .text_direction
             .ok_or(TextLayoutError::TextDirectionNotSet)?;
-        let resolved = prepare(text, &sizing)?;
+        let resolved = prepare(text, &sizing, self.context.spare_spans())?;
         let (shape_min, shape_max) = shaping_widths(min_width, max_width)?;
         painter.commit_layout(
             self.context,
@@ -90,8 +90,10 @@ impl<'a> TextMeasurement<'a> {
         let Some(text) = painter.text.as_ref() else {
             return Ok((0.0, 0.0));
         };
-        let resolved = prepare(text, &sizing)?;
-        Ok(painter.intrinsic_widths(self.context, &resolved)?)
+        let resolved = prepare(text, &sizing, self.context.spare_spans())?;
+        let widths = painter.intrinsic_widths(self.context, &resolved)?;
+        self.context.keep_spans(resolved.spans);
+        Ok(widths)
     }
 
     /// Widest unbreakable content, including a configured ellipsis floor.
@@ -121,7 +123,8 @@ impl<'a> TextMeasurement<'a> {
             return Ok(None);
         };
         crate::text_layout::error::width(min_width)?;
-        let resolved = prepare(text, &self.effective_sizing(painter))?;
+        let sizing = self.effective_sizing(painter);
+        let resolved = prepare(text, &sizing, self.context.spare_spans())?;
         let (shape_min, shape_max) = shaping_widths(0.0, max_width)?;
         let result = painter
             .parley_paragraph(
@@ -132,6 +135,7 @@ impl<'a> TextMeasurement<'a> {
                 LineOverflow::Enforce,
             )?
             .1;
+        self.context.keep_spans(resolved.spans);
         Ok(Some(TextPainter::metrics_from(&result, min_width)))
     }
 
@@ -175,16 +179,19 @@ impl<'a> TextMeasurement<'a> {
     }
 }
 
+/// Resolve `text`'s spans and sizes under `sizing`, copying the spans' texts
+/// into `spare`, the spans an earlier measurement gave back.
 fn prepare(
     text: &crate::typography::InlineSpan,
     sizing: &TextSizing,
+    spare: super::measure::AuthoredSpans,
 ) -> Result<ResolvedText, TextMeasurementError> {
     if let Policy::Linear(factor) = sizing.0
         && (!factor.is_finite() || factor <= 0.0)
     {
         return Err(TextLayoutError::InvalidScale { factor }.into());
     }
-    let mut spans = collect_authored_spans(text);
+    let mut spans = collect_authored_spans(text, spare);
     let mut default_style = text.style().cloned();
     // Validate/flatten all authored inputs before opening the one coherent read.
     let mut inputs: SmallVec<[(TextSizeRequest, TextSizingIntent); INLINE_REQUESTS]> =
