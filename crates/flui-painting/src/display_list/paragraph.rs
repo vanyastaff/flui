@@ -410,7 +410,11 @@ impl<'a> ShapedRun<'a> {
             device_coordinate(f64::from(horizontal))?;
             device_coordinate(base.0 + f64::from(horizontal))?;
             let (column, raw_bin) = SubpixelBin::split(horizontal);
-            let bin = if key.has_colr || key.has_bitmaps {
+            // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
+            // offsets during rasterization, so collapsing them to `Zero` avoids
+            // 4x duplicate entries on the RGBA8 color atlas page. COLR vector
+            // glyphs apply `x_bin` in their root CTM and keep subpixel binning.
+            let bin = if !key.has_colr && key.has_bitmaps {
                 SubpixelBin::Zero
             } else {
                 raw_bin
