@@ -206,7 +206,12 @@ impl<'a> BatchOrder<'a> {
         false
     }
 
-    fn family_meets(&self, earlier: usize, bounds: [f32; 4], range: (usize, usize, usize, usize)) -> bool {
+    fn family_meets(
+        &self,
+        earlier: usize,
+        bounds: [f32; 4],
+        range: (usize, usize, usize, usize),
+    ) -> bool {
         if self.list_meets(self.large_heads[earlier], bounds) {
             return true;
         }
@@ -876,7 +881,9 @@ mod tests {
     fn spatial_grid_batch_order_matches_brute_force_reference() {
         let mut state: u64 = 0x5EED_CAFE_BABE_1234;
         let mut next_u32 = || {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             (state >> 32) as u32
         };
 
