@@ -2593,9 +2593,9 @@ fn gated(lease: &WindowLease, timeout_ms: u64, semantic: bool) -> AgentAnswer<Ac
 }
 
 /// The window's held acts are each their own: an act nobody awaits any more injects nothing and
-/// holds back none behind it; a lease let go ends the acts that inject through it and no other,
-/// and not an act on the semantic path, which injects through none; while an act is held the
-/// window asks for frames, and once the last is answered it stops asking.
+/// holds back none behind it; a lease let go ends every act asked through it, one on the semantic
+/// path included, and no other; while an act is held the window asks for frames, and once the
+/// last is answered it stops asking.
 #[test]
 fn each_held_act_ends_on_its_own() {
     let (mut host, _agent, _window, lease, presses) = shown();
@@ -2623,8 +2623,8 @@ fn each_held_act_ends_on_its_own() {
         "an act nobody awaits injects nothing"
     );
 
-    // Through the window's driver leases in turn: the end of one answers the synthetic acts it
-    // held and leaves the semantic one to its timeout, and the next holds acts of its own.
+    // Through the window's driver leases in turn: the end of one answers every act it held, the
+    // semantic one with the synthetic, and the next holds acts of its own.
     let (mut host, _agent, window, first, _presses) = shown();
     let mut through_first = gated(&first, 60_000, false);
     let mut semantic = gated(&first, 300, true);
@@ -2646,10 +2646,10 @@ fn each_held_act_ends_on_its_own() {
         .0
         .expect_err("its lease went");
     assert_eq!(gone.code, ErrorCode::Gone, "{gone:?}");
-    let timed_out = answered(&mut host, &mut semantic, 40)
+    let semantic_gone = answered(&mut host, &mut semantic, 4)
         .0
-        .expect_err("the semantic act holds to its timeout, not to the lease");
-    assert_eq!(timed_out.code, ErrorCode::NotActionable, "{timed_out:?}");
+        .expect_err("the semantic act goes with the lease it was asked through");
+    assert_eq!(semantic_gone.code, ErrorCode::Gone, "{semantic_gone:?}");
 
     let second = host
         .lease(&window, ClientRole::Driver)
@@ -2789,9 +2789,11 @@ fn a_frames_wait_gives_up_at_its_own_timeout() {
         "timeout_ms": 200,
     }))
     .expect("frames params read");
-    let mut waited = host
+    // The lease is held while the wait runs: its end would answer the wait `gone`.
+    let observer = host
         .lease(&window, ClientRole::Observer)
-        .expect("an observer's lease")
+        .expect("an observer's lease");
+    let mut waited = observer
         .call::<method::WaitFrames>(frames)
         .expect("the inbox has room");
     let Some(answer) = host.run_until_answered(

@@ -603,7 +603,7 @@ impl Serve for method::ElementPerformAction {
                 let (runtime, state) = (ctx.runtime, ctx.state);
                 // No act holds it, so it has no deadline of its own: a window that draws no
                 // frame answers it when a newer reading displaces it or the window closes.
-                runtime.park_act_read(state, owed, None, reply, &mut ctx.caught);
+                runtime.park_act_read(state, owed, ctx.lease, None, reply, &mut ctx.caught);
                 Answer::Later
             }
             Err(error) => Answer::Now(Err(error)),
@@ -644,7 +644,7 @@ impl Serve for method::WaitUntil {
     fn serve(ctx: &mut ServeContext<'_, WaitOutcome>, params: WaitParams) -> Answer<WaitOutcome> {
         ctx.if_panics.set(AgentError::Malformed);
         ctx.runtime
-            .park_agent_wait(ctx.state, params, ctx.park(), &ctx.if_panics);
+            .park_agent_wait(ctx.state, params, ctx.lease, ctx.park(), &ctx.if_panics);
         Answer::Later
     }
 }
@@ -664,7 +664,7 @@ impl Serve for method::WaitSettled {
         wait.timeout_ms = params.timeout_ms;
         ctx.if_panics.set(AgentError::Malformed);
         ctx.runtime
-            .park_agent_wait(ctx.state, wait, ctx.park(), &ctx.if_panics);
+            .park_agent_wait(ctx.state, wait, ctx.lease, ctx.park(), &ctx.if_panics);
         Answer::Later
     }
 }
@@ -681,7 +681,7 @@ impl Serve for method::WaitFrames {
         wait.timeout_ms = params.timeout_ms;
         ctx.if_panics.set(AgentError::Malformed);
         ctx.runtime
-            .park_agent_wait(ctx.state, wait, ctx.park(), &ctx.if_panics);
+            .park_agent_wait(ctx.state, wait, ctx.lease, ctx.park(), &ctx.if_panics);
         Answer::Later
     }
 }
@@ -722,7 +722,7 @@ impl Serve for method::InspectLayerTree {
         params: InspectParams,
     ) -> Answer<InspectReading> {
         ctx.runtime
-            .park_agent_layer_read(ctx.state, &params, ctx.park());
+            .park_agent_layer_read(ctx.state, &params, ctx.lease, ctx.park());
         Answer::Later
     }
 }

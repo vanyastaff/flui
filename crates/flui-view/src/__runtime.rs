@@ -329,6 +329,16 @@ impl WakeSlot {
     }
 }
 
+impl Drop for WakeSlot {
+    /// The kept waker's destructor is its registrant's code, and the slot's last owner may be
+    /// a lease dropped while its thread unwinds: it is destroyed contained, as it is woken.
+    fn drop(&mut self) {
+        if let Some(waker) = self.0.get_mut().take() {
+            flui_foundation::panic::drop_contained(waker);
+        }
+    }
+}
+
 impl fmt::Debug for WakeSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WakeSlot").finish_non_exhaustive()

@@ -69,11 +69,8 @@ pub(crate) trait AgentSide {
         lease: LeaseId,
     ) -> FirstPanic;
 
-    /// `presentation` closes: every lease in it ends, its readers answered first.
+    /// `presentation` closes: every lease in it ends, before the jobs parked on it are answered.
     fn end_leases_of(&self, presentation: &PresentationState) -> FirstPanic;
-
-    /// The runtime goes: every lease of every window ends.
-    fn end_all_leases(&self, ui_runtime: &UiRuntime) -> FirstPanic;
 
     /// A frame has passed: the readings agents' actions owe, the events the frame produced and
     /// the waits agents parked, counted for that frame, those that hold without reading
@@ -207,10 +204,6 @@ impl AgentSide for AgentOwnerSide {
 
     fn end_leases_of(&self, presentation: &PresentationState) -> FirstPanic {
         UiRuntime::end_leases_of(presentation)
-    }
-
-    fn end_all_leases(&self, ui_runtime: &UiRuntime) -> FirstPanic {
-        ui_runtime.end_all_leases()
     }
 
     fn after_frame(&self, ui_runtime: &UiRuntime) {

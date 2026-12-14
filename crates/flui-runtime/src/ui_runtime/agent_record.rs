@@ -520,19 +520,24 @@ pub(crate) struct RecordingHold {
 }
 
 impl RecordingHold {
-    /// Deliver what the runtime admitted for it, then its `end` row, and remove its tap: what it
-    /// came to.
+    /// Offer its tap alone the rows the runtime admitted for it, then write its `end` row, and
+    /// remove its tap: what it came to. No tap of the application runs (they are offered the
+    /// same rows at the next pass), so a close ends a recording before its siblings are
+    /// withdrawn and before it answers the requests it leaves.
     pub(super) fn end(self) -> RecordSummary {
         let Self {
             number: _,
             queue,
             tap,
         } = self;
-        if let Err(incomplete) = tap.finish() {
-            tracing::debug!(
-                lost_rows = incomplete.lost_rows,
-                "an agent's recording ended without its end row"
-            );
+        if let Err(incomplete) = tap.finish_alone() {
+            // A subscriber is user code, and a stop is answered after this.
+            let _ = flui_foundation::panic::catch(|| {
+                tracing::debug!(
+                    lost_rows = incomplete.lost_rows,
+                    "an agent's recording ended without its end row"
+                );
+            });
         }
         queue.close();
         queue.summary()

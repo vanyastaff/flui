@@ -450,9 +450,7 @@ fn inject(
     script: Script,
     snapshot: Snapshot,
 ) -> Attempt {
-    let Some(lease) = ctx.lease else {
-        return answer(reply, Err(unleased()));
-    };
+    let lease = ctx.lease;
     let before = match agent::tree_before(ctx.state, ctx.window, snapshot) {
         Ok(before) => before,
         Err(error) => return answer(reply, Err(error)),
@@ -500,6 +498,7 @@ fn semantic_act(
             ctx.runtime.park_act_read(
                 ctx.state,
                 owed,
+                ctx.lease,
                 Some(ctx.deadline),
                 reply.clone(),
                 ctx.caught,
@@ -525,13 +524,6 @@ fn focus(ctx: &AttemptContext<'_>, element: ElementRef) -> Result<(), AgentError
         ctx.if_panics,
     )
     .map(|_| ())
-}
-
-/// Why a gesture that injects was asked without a driver lease to inject through.
-pub(super) fn unleased() -> AgentError {
-    AgentError::InvalidArgument {
-        reason: "a gesture's synthetic input is asked through a driver lease",
-    }
 }
 
 /// The paths in the application a gesture has a form on.
@@ -619,10 +611,6 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
         Ok(to) => to,
         Err(error) => return Answer::Now(Err(error)),
     };
-    let injects = match &perform {
-        Perform::Semantic(_) => false,
-        Perform::Input(_) | Perform::FocusThen(_) => true,
-    };
     let checks = if options.force {
         Checks::Attached
     } else {
@@ -637,7 +625,7 @@ fn hold(ctx: &mut ServeContext<'_, ActOutcome>, asked: Asked<'_>) -> Answer<ActO
         snapshot: options.snapshot,
     };
     let deadline = deadline_of(ctx.state.clock().now(), options);
-    let lease = injects.then_some(ctx.lease);
+    let lease = ctx.lease;
     let held = HeldAct::new(deadline, lease, Holding::Gesture(act), ctx.park());
     ctx.runtime
         .hold_act(ctx.state, held, &ctx.if_panics, &mut ctx.caught);

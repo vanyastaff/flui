@@ -856,6 +856,7 @@ impl UiRuntime {
                 }
                 Turn::Played(batch, injection) => {
                     let Injection {
+                        lease,
                         element,
                         snapshot,
                         before,
@@ -878,7 +879,7 @@ impl UiRuntime {
                     let owed = ReadingOwed::new(outcome, snapshot, before);
                     let act_ends = deadline
                         .map(|(deadline, plays)| deadline.checked_add(plays).unwrap_or(deadline));
-                    self.park_act_read(state, owed, act_ends, reply, &mut sent.panic);
+                    self.park_act_read(state, owed, lease, act_ends, reply, &mut sent.panic);
                     sent.resume();
                     return;
                 }

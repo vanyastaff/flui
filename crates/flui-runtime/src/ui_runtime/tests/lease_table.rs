@@ -686,12 +686,34 @@ fn a_lease_end_is_admitted_into_a_full_inbox() {
     open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free again");
 }
 
-/// A window's close ends every lease in it: a recording ends with its `end` row in the lease's
-/// stream and a wait parked on the window is answered `gone`, before the stream finishes.
+/// A window's close ends every lease in it before it answers the requests parked on it: when a
+/// wait parked on the window is answered `gone`, the lease's stream already holds the recording's
+/// `end` row and `window.closed`, and nothing follows them.
 ///
-/// Fails if the close takes the leases out before it answers the readers it leaves.
+/// Fails if the close answers a parked request before the leases' streams hold their last lines,
+/// so a reader that drains the stream when the answer comes misses them.
 #[test]
 fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
+    use flui_protocol::events::Event;
+    use flui_protocol::input_recording::Row;
+
+    /// Takes what the lease's stream holds at the moment the wait's answer wakes its asker.
+    struct ReadsAtAnswer {
+        lease: std::sync::Mutex<Option<WindowLease>>,
+        read: std::sync::Mutex<Option<Vec<Event>>>,
+    }
+    impl std::task::Wake for ReadsAtAnswer {
+        fn wake(self: std::sync::Arc<Self>) {
+            let lease = self.lease.lock().expect("unpoisoned");
+            let lease = lease.as_ref().expect("the lease is held");
+            let mut read = Vec::new();
+            while let Some(event) = lease.stream().try_next() {
+                read.push(event);
+            }
+            *self.read.lock().expect("unpoisoned") = Some(read);
+        }
+    }
+
     let (mut ui_runtime, _window) = shown();
     let id = ui_runtime.install_second_presentation_for_test();
     let window = ui_runtime.dev_agent_window(id).expect("vended");
@@ -704,6 +726,15 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
             .expect("room"),
     )
     .expect("the recording starts");
+    let mut closes = EventFilter::new(EventName::WindowClosed);
+    closes.window = Some(at);
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::EventsSubscribe>(SubscribeParams::new(vec![closes]))
+            .expect("room"),
+    )
+    .expect("the subscription is made");
     let mut wait = lease
         .call::<method::WaitFrames>(
             serde_json::from_value(serde_json::json!({
@@ -716,6 +747,12 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
         .expect("room");
     let _report = ui_runtime.drain_commands();
     assert!(wait.try_take().is_none(), "the wait is parked");
+    while lease.stream().try_next().is_some() {}
+    let reader = std::sync::Arc::new(ReadsAtAnswer {
+        lease: std::sync::Mutex::new(Some(lease)),
+        read: std::sync::Mutex::new(None),
+    });
+    wait.register(&std::task::Waker::from(std::sync::Arc::clone(&reader)));
 
     assert!(
         ui_runtime.close_presentation_entered(id),
@@ -726,16 +763,98 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
         .expect("the close answers the wait")
         .expect_err("a wait on a closed window");
     assert_eq!(parked.code, ErrorCode::Gone, "{parked:?}");
-    let mut ended = false;
-    while let Some(event) = lease.stream().try_next() {
-        if let flui_protocol::events::Event::RecordingRow(row) = event {
-            assert_eq!(row.recording, recording.recording);
-            ended |= matches!(row.row, flui_protocol::input_recording::Row::End { .. });
-        }
-    }
-    assert!(ended, "the recording's end row is in the stream");
-    assert!(lease.stream().is_finished(), "and the stream ends after it");
+    let read = reader
+        .read
+        .lock()
+        .expect("unpoisoned")
+        .take()
+        .expect("the answer woke its asker");
+    let ended = read.iter().position(|event| {
+        matches!(event, Event::RecordingRow(row)
+            if row.recording == recording.recording && matches!(row.row, Row::End { .. }))
+    });
+    let closed = read
+        .iter()
+        .position(|event| matches!(event, Event::WindowClosed(_)));
+    assert!(
+        matches!((ended, closed), (Some(ended), Some(closed)) if ended < closed),
+        "the end row, then window.closed, were in the stream when the answer came: {read:?}"
+    );
+    let lease = reader
+        .lease
+        .lock()
+        .expect("unpoisoned")
+        .take()
+        .expect("the lease is held");
+    assert!(lease.stream().try_next().is_none(), "nothing follows them");
+    assert!(lease.stream().is_finished(), "and the stream ends");
     assert!(lease.is_ended(), "the close ended the lease");
+}
+
+/// A runtime's drop withdraws every window before any code of the application runs: a recording
+/// on the first window ends with the row queued for it and its `end` row, and the application's
+/// tap is offered that row only once the second window is withdrawn too.
+///
+/// Fails if ending a lease in the withdraw loop delivers the queued rows to every tap, so the
+/// application's tap runs while a sibling window still admits calls.
+#[test]
+fn a_runtime_drop_runs_no_application_tap_before_every_window_is_withdrawn() {
+    use flui_protocol::events::Event;
+    use flui_protocol::input_recording::Row;
+
+    let (mut ui_runtime, window) = shown();
+    let second = ui_runtime.install_second_presentation_for_test();
+    let sibling = ui_runtime.dev_agent_window(second).expect("vended");
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let recording: Recording = served(
+        &ui_runtime,
+        lease
+            .call::<method::RecordingStart>(RecordParams::input(Some(window.id())))
+            .expect("room"),
+    )
+    .expect("the recording starts");
+    while lease.stream().try_next().is_some() {}
+
+    let sibling_open_at_call = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&sibling_open_at_call);
+    ui_runtime
+        .input_taps()
+        .install(move |_: &crate::InputRecord| seen.borrow_mut().push(sibling.is_open()))
+        .expect("a registration")
+        .detach();
+    // A row admitted and not yet delivered when the runtime goes.
+    ui_runtime
+        .input_taps()
+        .admit(crate::InputRecord::Preferences(
+            crate::input_record::PreferencesRow::new(
+                1,
+                std::sync::Arc::new(flui_platform::SystemPreferences::default()),
+            ),
+        ));
+    drop(ui_runtime);
+
+    let calls = sibling_open_at_call.borrow().clone();
+    assert!(
+        !calls.is_empty(),
+        "the application's tap was offered the row"
+    );
+    assert!(
+        calls.iter().all(|open| !open),
+        "the sibling was withdrawn at each call: {calls:?}"
+    );
+    let rows: Vec<Row> = std::iter::from_fn(|| lease.stream().try_next())
+        .filter_map(|event| match event {
+            Event::RecordingRow(row) if row.recording == recording.recording => Some(row.row),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            rows.as_slice(),
+            [Row::Preferences(_), Row::End { lost_rows: 0 }]
+        ),
+        "the recording took its row, then its end row: {rows:?}"
+    );
 }
 
 /// A `clock.set` is served at the owner's drain and asks for the frame that shows it in that
@@ -846,4 +965,113 @@ fn a_hold_number_is_minted_below_two_to_the_thirty_two() {
     )
     .expect_err("a recording past the last number");
     assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+}
+
+/// A waker whose destructor panics.
+struct PanicsWhenDropped;
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the waker exists for its destructor, which `Waker::noop` has not"
+)]
+impl std::task::Wake for PanicsWhenDropped {
+    fn wake(self: std::sync::Arc<Self>) {}
+}
+
+impl Drop for PanicsWhenDropped {
+    fn drop(&mut self) {
+        panic!("the reader's waker panicked as it was destroyed");
+    }
+}
+
+/// A lease whose window closed holds the last copy of its stream, and with it the reader's
+/// waker, whose destructor is the reader's code: dropping the lease destroys it contained, so a
+/// lease dropped while its thread unwinds does not abort the process.
+///
+/// Fails if the stream's waker is destroyed by the lease's drop glue uncontained.
+#[test]
+fn a_lease_dropped_with_its_readers_waker_lets_no_panic_out() {
+    let (mut ui_runtime, _window) = shown();
+    let id = ui_runtime.install_second_presentation_for_test();
+    let window = ui_runtime.dev_agent_window(id).expect("vended");
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    assert!(
+        ui_runtime.close_presentation_entered(id),
+        "the window closes"
+    );
+    assert!(lease.is_ended(), "the close let the owner's copy go");
+    let waker = std::task::Waker::from(std::sync::Arc::new(PanicsWhenDropped));
+    lease.stream().register(&waker);
+    drop(waker);
+    let dropped = flui_foundation::panic::catch(move || drop(lease));
+    assert!(dropped.is_ok(), "the waker's panic stays in the drop");
+}
+
+/// A holder's end answers `gone` every request it parked through the lease and still awaits: a
+/// wait, a read of the layer tree parked for the next scene and a semantics act held for its
+/// target, and none of them stays parked in the window.
+///
+/// Fails if a parked request outlives the lease it was asked through: a wait that runs to its
+/// deadline, a layer read answered after the end, an act that performs once the seat passed on.
+#[test]
+fn a_holders_end_answers_every_request_it_parked_gone() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let mut wait = lease
+        .call::<method::WaitFrames>(
+            serde_json::from_value(serde_json::json!({
+                "window": at,
+                "frames": 1_000_000,
+                "timeout_ms": 60_000,
+            }))
+            .expect("the parameters a client writes"),
+        )
+        .expect("room");
+    let mut layers = lease
+        .call::<method::InspectLayerTree>(flui_protocol::inspect::InspectParams::new(at))
+        .expect("room");
+    let mut act = lease
+        .call::<method::ElementScrollIntoView>(
+            serde_json::from_value(serde_json::json!({
+                "window": at,
+                "target": { "locator": { "name": { "match": "exact", "text": "Nowhere" } } },
+                "options": { "timeout_ms": 60_000 },
+            }))
+            .expect("the parameters a client writes"),
+        )
+        .expect("room");
+    let _report = ui_runtime.drain_commands();
+    assert!(wait.try_take().is_none(), "the wait is parked");
+    assert!(layers.try_take().is_none(), "the layer read is parked");
+    assert!(act.try_take().is_none(), "the act is held");
+
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    for (kind, answered) in [
+        ("wait", wait.try_take().map(|answer| answer.map(drop))),
+        (
+            "layer read",
+            layers.try_take().map(|answer| answer.map(drop)),
+        ),
+        (
+            "semantics act",
+            act.try_take().map(|answer| answer.map(drop)),
+        ),
+    ] {
+        let refused = answered
+            .unwrap_or_else(|| panic!("the end answers the {kind}"))
+            .expect_err("a request of an ended lease");
+        assert_eq!(refused.code, ErrorCode::Gone, "{kind}: {refused:?}");
+    }
+    let state = ui_runtime.presentations.get(id).expect("open");
+    assert!(
+        state.agent_waits.borrow().is_empty(),
+        "no wait stays parked"
+    );
+    assert!(
+        state.agent_layer_reads.borrow().is_empty(),
+        "no layer read stays parked"
+    );
 }

@@ -13,7 +13,7 @@
 //! lease's end is a command sent with a place of its own outside the inbox's bound
 //! ([`EndPlace`]), so it always has room, follows every call the lease sent and precedes every
 //! command sent after it. The owner takes the lease out of the table first, then releases what it
-//! held, each item contained, in the order [`UiRuntime::release_lease`] states.
+//! held, each item contained, in the order [`release_lease`] states.
 //!
 //! Held input, its queued injections and the acts held for actionability stay in the window's
 //! [`AgentInput`](super::AgentInput) and [`HeldActs`](super::HeldActs), keyed by the driver
@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flui_animation::PlaybackRate;
 use flui_foundation::IdMint;
 use flui_foundation::PresentationId;
-use flui_foundation::panic::{FirstPanic, catch, discard_payload};
+use flui_foundation::panic::{FirstPanic, catch, discard_payload, drop_contained};
 use flui_protocol::session::ClientRole;
 use flui_view::__runtime::{LeaseEnd, LeaseId, LeaseLines, Reply};
 use flui_view::dev_agent::WindowLease;
@@ -38,6 +38,7 @@ use super::agent_events::Subscriber;
 use super::agent_perf::PerfSpan;
 use super::agent_record::RecordingHold;
 use super::commands::{UiCommand, UiCommandSender};
+use super::{PendingActRead, PendingLayerRead, deliver_each};
 use crate::presentation::PresentationState;
 
 /// The most observers' leases one window admits beside its driver's.
@@ -99,36 +100,46 @@ impl LeaseEnd for HeldEnd {
     }
 
     fn end(self: Box<Self>) {
-        let Some(place) = self.place.take() else {
+        let Self {
+            place,
+            sender,
+            presentation,
+            lease,
+        } = *self;
+        let Some(permit) = place.take() else {
             // The window's close ended it already.
+            drop_contained(sender);
             return;
         };
         let command = UiCommand::AgentLeaseEnd {
-            presentation_id: self.presentation,
-            lease: self.lease,
+            presentation_id: presentation,
+            lease,
         };
         // A runtime that dropped answers `OwnerGone`: it holds nothing any more, and the command
         // carries nothing of the application's to destroy.
-        if self.sender.send_end(place, command).is_err() {
-            return;
+        if sender.send_end(permit, command).is_ok() {
+            // The agent's transport never fails the code that woke it (ADR-0288 §3): a wake that
+            // unwinds is traced and its payload discarded, and its ticket stays in the inbox's
+            // wake debt, so the next ingress delivers it.
+            if let Err(caught) = catch(|| sender.wake_owner()) {
+                let payload = caught.into_payload();
+                let _ = catch(|| {
+                    tracing::error!(
+                        panic = flui_foundation::panic::payload_text(&*payload),
+                        "the wake after a development agent's lease end panicked; the end is queued"
+                    );
+                });
+                discard_payload(payload);
+            }
         }
-        // The agent's transport never fails the code that woke it (ADR-0288 §3): a wake that
-        // unwinds is traced and its payload discarded, and its ticket stays in the inbox's wake
-        // debt, so the next ingress delivers it.
-        if let Err(caught) = catch(|| self.sender.wake_owner()) {
-            let payload = caught.into_payload();
-            let _ = catch(|| {
-                tracing::error!(
-                    panic = flui_foundation::panic::payload_text(&*payload),
-                    "the wake after a development agent's lease end panicked; the end is queued"
-                );
-            });
-            discard_payload(payload);
-        }
+        // The sender may be the last owner of the host's wake, whose destructor is the host's
+        // code, and the lease may end while its holder's thread unwinds.
+        drop_contained(sender);
     }
 
     fn withdraw(self: Box<Self>) {
         self.place.spend();
+        drop_contained(self);
     }
 }
 
@@ -375,7 +386,6 @@ impl UiRuntime {
         });
         first
     }
-
     /// The lease admitted in `role` on `presentation`, put in its table, or why it is refused.
     fn admit_lease(
         &self,
@@ -454,10 +464,13 @@ impl UiRuntime {
         release_lease(Some(self), state, taken, Ending::Holder)
     }
 
-    /// `state` closes: every lease in it ends. Its recordings end with their `end` rows first,
-    /// since their readers may still be alive; then the leases are taken out of the table, their
-    /// end places spent so each reads ended and a later end sends nothing, and the rest of what
-    /// they held is released.
+    /// `state` closes: every lease in it ends, before the jobs parked on the window are answered
+    /// `gone`, so a reader finds each stream's last lines ahead of those answers. The leases are
+    /// taken out of the table and their end places spent, so each reads ended and a later end
+    /// sends nothing; each recording is offered the rows admitted for it and ends with its `end`
+    /// row, each stream that selects it gets `window.closed`, and the stream ends. No code of the
+    /// application runs here: the recordings' taps are the runtime's, and the application's taps
+    /// are offered the same rows at their next pass.
     pub(super) fn end_leases_of(state: &PresentationState) -> FirstPanic {
         let taken = Self::with_leases(state, Leases::take_all).unwrap_or_default();
         let mut first = FirstPanic::new();
@@ -466,28 +479,25 @@ impl UiRuntime {
         }
         first
     }
-
-    /// The runtime goes: every lease of every window ends, each recording with its `end` row.
-    pub(super) fn end_all_leases(&self) -> FirstPanic {
-        let mut first = FirstPanic::new();
-        for state in self.presentations.iter() {
-            first.absorb(Self::end_leases_of(state));
-        }
-        first
-    }
 }
 
 /// Release what `taken` held, out of its table already, each item under one [`FirstPanic`]: a
 /// handler of the app that panics on one keeps nothing else held, and the first panic is returned
-/// after the last release. The order: held input, the latest first, and the gesture under way,
-/// with the queued injections and held acts answered `gone`; the clock's rate; the span; each
-/// recording's tap; each subscription; the build status the lease set; the stream.
+/// after the last release.
 ///
-/// The table is committed before any of it runs (ADR-0287): the lease is out of it, and the
-/// window's clock rate and build status are written before the first code of the app's runs.
-/// `runtime` is `None` on a close, whose window takes no input and draws nothing more: its
-/// queued work was answered `gone` already, and each recording ends with its `end` row, since
-/// its reader may still be alive.
+/// The table is committed before any code it does not own runs (ADR-0287): the lease is out of
+/// it, and on a holder's end the window's clock runs at its own rate again and the build status
+/// the lease set is cleared, before anything else. Then, on a holder's end: a driver's held
+/// input is let go, the latest press first, and the gesture under way, with its queued
+/// injections and the acts asked through it answered `gone`; every request still parked through
+/// the lease (a wait, a layer read) is answered `gone`, and a reading an action of it owes is
+/// answered without it. Then the span; each recording, which on a close is offered its rows and
+/// ends with its `end` row and on a holder's end goes with none, its reader gone with the holder;
+/// on a close `window.closed` in a stream that selects it; each subscription; the stream's end
+/// and its reader's wake; the frame demand the restored rate or the cleared status needs.
+///
+/// `runtime` is `None` on a close, whose window takes no input and draws nothing more: the close
+/// answers the jobs parked on it `gone` after the leases end.
 fn release_lease(
     runtime: Option<&UiRuntime>,
     state: &PresentationState,
@@ -532,6 +542,7 @@ fn release_lease(
         if clock.is_some() {
             first.absorb(runtime.release_lease_input(state, id));
         }
+        first.absorb(answer_parked(state, id));
     }
     first.retire(span);
     for recording in recordings {
@@ -567,6 +578,20 @@ fn release_lease(
         state.clock().mark_demand(flui_scheduler::DemandKind::Host);
         first.contain(|| runtime.request_redraw_for(state));
     }
+    first
+}
+
+/// Answer every request asked through `lease` that `state` still parks: a wait and a layer read
+/// `gone`, and a reading an action owes without the reading, since the action ran. Every one is
+/// taken off the window before the first answer's delivery, user code, runs; each delivery is
+/// contained, and the first panic is returned after the last.
+fn answer_parked(state: &PresentationState, lease: LeaseId) -> FirstPanic {
+    let waits = super::agent_wait::take_waits_of(state, lease);
+    let readings = UiRuntime::take_act_reads_of(state, lease);
+    let layers = state.take_agent_layer_reads_of(lease);
+    let mut first = deliver_each(waits, super::agent_wait::PendingWait::lease_ended);
+    first.absorb(deliver_each(readings, PendingActRead::abandon));
+    first.absorb(deliver_each(layers, PendingLayerRead::lease_ended));
     first
 }
 

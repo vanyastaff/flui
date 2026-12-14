@@ -854,6 +854,8 @@ pub(super) fn tree_before(
 pub(crate) struct PendingActRead {
     owed: ReadingOwed,
     reply: ReplySender<ActOutcome>,
+    /// The lease the action was asked through: its end answers the reading without it.
+    lease: LeaseId,
     /// On the presentation's clock, when the act that owes it promised an answer by: a turn
     /// without a frame at or past it answers without the reading
     /// ([`UiRuntime::expire_act_reads`]). `None` for `element.perform_action`, which no act holds.
@@ -1189,6 +1191,7 @@ impl UiRuntime {
         &self,
         state: &PresentationState,
         owed: ReadingOwed,
+        lease: LeaseId,
         act_ends: Option<Instant>,
         reply: ReplySender<ActOutcome>,
         after: &mut FirstPanic,
@@ -1197,6 +1200,7 @@ impl UiRuntime {
         let pending = PendingActRead {
             owed,
             reply,
+            lease,
             answer_by,
         };
         let displaced = {
@@ -1233,6 +1237,20 @@ impl UiRuntime {
             first.absorb(super::deliver_each(expired, PendingActRead::abandon));
         }
         first.resume();
+    }
+
+    /// The readings owed to actions asked through `lease`, taken off `state`, to be answered
+    /// without their reading: the actions ran, and nobody reads the lease's answers any more.
+    pub(super) fn take_act_reads_of(
+        state: &PresentationState,
+        lease: LeaseId,
+    ) -> Vec<PendingActRead> {
+        let mut owed = state.agent_reads.borrow_mut();
+        let (taken, kept) = std::mem::take(&mut *owed)
+            .into_iter()
+            .partition(|read: &PendingActRead| read.lease == lease);
+        *owed = kept;
+        taken
     }
 
     /// The earliest instant [`Self::expire_act_reads`] answers one of `state`'s readings at.
