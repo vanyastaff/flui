@@ -32,6 +32,12 @@
 )]
 #![deny(missing_docs)]
 
+/// The unit tests count what a control's state path asks of the heap
+/// (`button_style_button`'s steady-state test); the counters are per thread.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: flui_testing::heap::CountingAllocator = flui_testing::heap::CountingAllocator;
+
 mod ambient_strings;
 mod animated_icons;
 mod app;

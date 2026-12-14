@@ -80,9 +80,10 @@
 //! The state resolves the whole style against the controller's states in one
 //! function, into locals, in the controller's listener and in `build`, which
 //! follows every change of the view or of a dependency. The painted fields
-//! (background and elevation) are one `PaintedFields` record in a
-//! `NotifyingCell` inside the `ButtonStyleSource` the state shares with its
-//! listener; the `Material` surface reads both fields from that source at
+//! (background and elevation) are one `PaintedFields` record in the
+//! `ButtonStyleSource` the state shares with its listener, one allocation
+//! that also holds the default style and the record's `HostedNotifier`;
+//! the `Material` surface reads both fields from that source at
 //! paint, through one subscription, so a hover or a press that moves only
 //! those repaints the surface and builds nothing. The listener schedules a
 //! rebuild only when a field the build reads (padding, the three sizes,
@@ -113,7 +114,7 @@ use std::rc::Rc;
 
 use flui_sdk::foundation::panic::{FirstPanic, discard_payload};
 use flui_sdk::foundation::{
-    Listenable, ListenerCallback, ListenerObserver, NotifyingCell, Subscription,
+    HostedNotifier, Listenable, ListenerCallback, ListenerObserver, NotifierHost, Subscription,
 };
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
@@ -192,8 +193,8 @@ impl DefaultStyle {
         Rc::ptr_eq(&self.theme, &other.theme) && std::ptr::fn_addr_eq(self.table, other.table)
     }
 
-    fn compute(&self) -> Rc<ButtonStyle> {
-        Rc::new((self.table)(&self.theme))
+    fn compute(&self) -> ButtonStyle {
+        (self.table)(&self.theme)
     }
 }
 
@@ -296,13 +297,12 @@ impl std::fmt::Debug for ButtonStyleButtonCore {
 
 /// The three tiers a button's style resolves through, as the state last saw
 /// them: set in `create_state` and replaced in `did_update_view`.
-#[derive(Clone)]
 struct StyleTiers {
     widget: Option<Rc<ButtonStyle>>,
     theme: Option<Rc<ButtonStyle>>,
-    /// The view's [`DefaultStyle`] computed, recomputed when the view names
-    /// another theme or table.
-    default: Rc<ButtonStyle>,
+    /// The view's [`DefaultStyle`] computed, held in the source's own
+    /// allocation and recomputed when the view names another theme or table.
+    default: ButtonStyle,
 }
 
 /// The fields of a resolved style the build reads: a state change that
@@ -395,17 +395,23 @@ enum Followed {
 
 /// What the button's state, its controller's listener and its surface
 /// share, in the one allocation the button makes for its painted state: the
-/// tiers resolving reads, the painted fields it commits and the build fields
-/// of the last build.
+/// tiers resolving reads (the default style inline), the painted fields it
+/// commits, the notifier that tells the surface and the build fields of the
+/// last build.
 ///
-/// It is the surface's paint source: its [`Listenable`] is the painted
-/// record's notifier, which tells the surface once per commit that changed
-/// a field, and [`SurfaceFill`] and [`SurfaceElevation`] read the record.
+/// It is the surface's paint source: its [`Listenable`] is its
+/// [`HostedNotifier`], whose listener list lives in this allocation and
+/// which tells the surface once per commit that changed a field, and
+/// [`SurfaceFill`] and [`SurfaceElevation`] read the record.
 struct ButtonStyleSource {
+    /// The surface's subscription, and any other reader's.
+    notifier: HostedNotifier,
+    /// Replaced only by `did_update_view`, which never runs inside a
+    /// resolve, so a resolve reads it under a shared borrow.
     tiers: RefCell<StyleTiers>,
     /// The painted fields of the last committed resolution, which the
-    /// surface reads at paint. The state is their only writer.
-    painted: NotifyingCell<PaintedFields>,
+    /// surface reads at paint. `commit` is their only writer.
+    painted: Cell<PaintedFields>,
     /// The build fields the last build composed with; `None` before the
     /// first build and after a build that failed to commit its resolution.
     built: RefCell<Option<BuildFields>>,
@@ -416,13 +422,19 @@ struct ButtonStyleSource {
     resolving: Cell<bool>,
 }
 
+impl NotifierHost for ButtonStyleSource {
+    fn notifier(&self) -> &HostedNotifier {
+        &self.notifier
+    }
+}
+
 impl Listenable for ButtonStyleSource {
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        self.painted.listen_with_recovery(relay)
+        self.notifier.listen_with_recovery(relay)
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
-        self.painted.listen(listener)
+        self.notifier.listen(listener)
     }
 }
 
@@ -437,27 +449,43 @@ impl Drop for Resolving<'_> {
 }
 
 impl ButtonStyleSource {
+    /// A source resolving through `tiers`, painting `UNRESOLVED` until the
+    /// first build commits, with no build recorded.
+    fn new(tiers: StyleTiers) -> Rc<Self> {
+        HostedNotifier::host(|notifier| Self {
+            notifier,
+            tiers: RefCell::new(tiers),
+            painted: Cell::new(PaintedFields::UNRESOLVED),
+            built: RefCell::new(None),
+            resolving: Cell::new(false),
+        })
+    }
+
     /// Marks a resolve as running, or `None` when one already is.
     fn begin(&self) -> Option<Resolving<'_>> {
         (!self.resolving.replace(true)).then(|| Resolving(&self.resolving))
     }
 
-    /// Stores `painted` as one record, which notifies the surface once when
-    /// a field changed. A reader's first panic is kept in `failure` for the
+    /// Stores `painted` as one record, then notifies the surface once when a
+    /// field changed. A reader's first panic is kept in `failure` for the
     /// caller to resume once its own work is done; the record is stored
     /// whatever its readers do.
     fn commit(&self, painted: PaintedFields, failure: &mut FirstPanic) {
-        failure.contain(|| self.painted.set(painted));
+        if self.painted.replace(painted) != painted {
+            failure.contain(|| self.notifier.notify());
+        }
     }
 
     /// Resolves every painted and build field of the style against
     /// `states` into locals. Runs the style's resolvers, which are
-    /// application code; no borrow of this source is held while they run.
+    /// application code, under a shared borrow of the tiers: a resolver
+    /// that writes the controller re-enters only the listener, which finds
+    /// the resolve running and reads nothing.
     fn resolve(&self, states: &WidgetStates) -> ResolvedStyle {
-        let tiers = self.tiers.borrow().clone();
+        let tiers = self.tiers.borrow();
         let widget_style = tiers.widget.as_deref();
         let theme_style = tiers.theme.as_deref();
-        let default_style = Some(&*tiers.default);
+        let default_style = Some(&tiers.default);
 
         let background = resolve_field!(
             states,
@@ -651,15 +679,10 @@ impl StatefulView for ButtonStyleButtonCore {
             initial = initial.with_state(WidgetState::Selected);
         }
         let states = WidgetStatesController::new(initial);
-        let source = Rc::new(ButtonStyleSource {
-            tiers: RefCell::new(StyleTiers {
-                widget: self.style.clone(),
-                theme: self.theme_style.clone(),
-                default: self.default_style.compute(),
-            }),
-            painted: NotifyingCell::new(PaintedFields::UNRESOLVED),
-            built: RefCell::new(None),
-            resolving: Cell::new(false),
+        let source = ButtonStyleSource::new(StyleTiers {
+            widget: self.style.clone(),
+            theme: self.theme_style.clone(),
+            default: self.default_style.compute(),
         });
         // The record holds `UNRESOLVED` until the first build commits its
         // resolution, before the surface that reads them is created.
@@ -691,19 +714,20 @@ impl ViewState<ButtonStyleButtonCore> for ButtonStyleButtonCoreState {
         new_view: &ButtonStyleButtonCore,
     ) {
         // The tiers first, so a listener the state updates below fire
-        // resolves against the new view's style.
-        let default = if new_view.default_style.same_source(&old_view.default_style) {
-            Rc::clone(&self.source.tiers.borrow().default)
-        } else {
-            new_view.default_style.compute()
+        // resolves against the new view's style. A default computed again
+        // is computed before the borrow.
+        let default = (!new_view.default_style.same_source(&old_view.default_style))
+            .then(|| new_view.default_style.compute());
+        let replaced = {
+            let mut tiers = self.source.tiers.borrow_mut();
+            (
+                std::mem::replace(&mut tiers.widget, new_view.style.clone()),
+                std::mem::replace(&mut tiers.theme, new_view.theme_style.clone()),
+                default.map(|default| std::mem::replace(&mut tiers.default, default)),
+            )
         };
         // The replaced styles drop after the borrow ends: their resolvers'
         // captures are application values.
-        let replaced = self.source.tiers.replace(StyleTiers {
-            widget: new_view.style.clone(),
-            theme: new_view.theme_style.clone(),
-            default,
-        });
         drop(replaced);
         if new_view.is_interactive() != old_view.is_interactive() {
             self.states
@@ -906,17 +930,12 @@ mod tests {
 
     /// A source resolving `style` over the default style, with no build
     /// recorded.
-    fn source_for(style: ButtonStyle) -> ButtonStyleSource {
-        ButtonStyleSource {
-            tiers: RefCell::new(StyleTiers {
-                widget: Some(Rc::new(style)),
-                theme: None,
-                default: Rc::new(ButtonStyle::default()),
-            }),
-            painted: NotifyingCell::new(PaintedFields::UNRESOLVED),
-            built: RefCell::new(None),
-            resolving: Cell::new(false),
-        }
+    fn source_for(style: ButtonStyle) -> Rc<ButtonStyleSource> {
+        ButtonStyleSource::new(StyleTiers {
+            widget: Some(Rc::new(style)),
+            theme: None,
+            default: ButtonStyle::default(),
+        })
     }
 
     /// Records `controller`'s states as built: what `build` stores.
@@ -1079,7 +1098,7 @@ mod tests {
             })),
             ..ButtonStyle::default()
         };
-        let source = Rc::new(source_for(style));
+        let source = source_for(style);
         build_now(&source, &controller);
         let rebuilds = Rc::new(Cell::new(0_u32));
         let _listening = controller.listen(Rc::new({
@@ -1160,7 +1179,7 @@ mod tests {
         let controller = WidgetStatesController::new(WidgetStates::NONE);
         let armed = Rc::new(Cell::new(false));
         let resolves = Rc::new(Cell::new(0_u32));
-        let source = Rc::new(source_for(toggling_style(&controller, &armed, &resolves)));
+        let source = source_for(toggling_style(&controller, &armed, &resolves));
         build_now(&source, &controller);
         let (rebuilds, busy) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32)));
         let _listening = controller.listen(Rc::new({
@@ -1236,12 +1255,12 @@ mod tests {
     #[test]
     fn a_cell_reader_that_writes_the_states_ends_in_one_rebuild() {
         let controller = WidgetStatesController::new(WidgetStates::NONE);
-        let source = Rc::new(source_for(ButtonStyle {
+        let source = source_for(ButtonStyle {
             background_color: Some(WidgetStateProperty::resolve_with(
                 |states: &WidgetStates| Some(by_state(states)),
             )),
             ..ButtonStyle::default()
-        }));
+        });
         build_now(&source, &controller);
         let _flipping = source.listen(Rc::new({
             let controller = controller.clone();
@@ -1316,26 +1335,74 @@ mod tests {
         assert_eq!(source.painted.get().background, PRESSED);
     }
 
+    /// After the first hover, a hover and a press of an `ElevatedButton`
+    /// under the M3 light theme allocate nothing on the button's state
+    /// path: the controller's listener resolves the whole style, commits the
+    /// painted record in the source's own allocation, notifies the surface's
+    /// relay and asks for no rebuild.
+    ///
+    /// The listener is wired as `create_state` wires it, and the surface is
+    /// a listener of the source, as `RenderPhysicalShape`'s relay is. A
+    /// pointer step through the scenario tester costs the frame's own work
+    /// (input routing, paint, the scene: about 150 to 450 allocations a
+    /// step), so the zero is counted here, on the path the button owns.
+    ///
+    /// Red-check: allocate in `follow_states` (a `Box::new(0)` before the
+    /// commit), and the cycle counts one allocation per state change.
+    #[test]
+    fn a_hover_and_press_after_the_first_allocate_nothing() {
+        use flui_testing::heap::{CountingAllocator, HeapCounts};
+
+        assert!(
+            CountingAllocator::is_installed(),
+            "the lib's test binary counts its allocations"
+        );
+        let theme = Rc::new(ThemeData::light());
+        let source = ButtonStyleSource::new(StyleTiers {
+            widget: None,
+            theme: None,
+            default: DefaultStyle::new(theme, crate::elevated_button::default_style).compute(),
+        });
+        let controller = WidgetStatesController::new(WidgetStates::NONE);
+        build_now(&source, &controller);
+        let marks = Rc::new(Cell::new(0_u32));
+        let _surface = source.listen(Rc::new({
+            let marks = Rc::clone(&marks);
+            move || marks.set(marks.get() + 1)
+        }));
+        let rebuilds = Rc::new(Cell::new(0_u32));
+        let _listening = controller.listen(Rc::new({
+            let (controller, source, rebuilds) =
+                (controller.clone(), Rc::clone(&source), Rc::clone(&rebuilds));
+            move || {
+                let _: Followed =
+                    source.follow_states(&controller, || rebuilds.set(rebuilds.get() + 1));
+            }
+        }));
+        let cycle = || {
+            controller.update(WidgetState::Hovered, true);
+            controller.update(WidgetState::Pressed, true);
+            controller.update(WidgetState::Pressed, false);
+            controller.update(WidgetState::Hovered, false);
+        };
+
+        cycle();
+        let first = marks.get();
+        assert!(first > 0, "the M3 elevation moves with the states");
+        let (heap, ()) = HeapCounts::during(cycle);
+        assert_eq!(
+            heap.allocations, 0,
+            "a hover and a press after the first allocate nothing: {heap:?}"
+        );
+        assert_eq!(
+            marks.get(),
+            2 * first,
+            "the second cycle repainted the surface as the first did"
+        );
+        assert_eq!(rebuilds.get(), 0, "no build field moved");
+    }
+
     // ------------------------------------------------------------------
     // effective_constraints — min/max envelope + fixed-size clamping
     // ------------------------------------------------------------------
-}
-#[cfg(test)]
-mod size_probe_tmp {
-    #[test]
-    fn sizes() {
-        use super::*;
-        eprintln!(
-            "source {} build {} text_style {} painted {} cell {} shape {} pv_color {} pv_f64 {} sub {}",
-            std::mem::size_of::<ButtonStyleSource>(),
-            std::mem::size_of::<BuildFields>(),
-            std::mem::size_of::<TextStyle>(),
-            std::mem::size_of::<PaintedFields>(),
-            std::mem::size_of::<NotifyingCell<PaintedFields>>(),
-            std::mem::size_of::<RenderPhysicalShape>(),
-            std::mem::size_of::<PaintValue<Color>>(),
-            std::mem::size_of::<PaintValue<f64>>(),
-            std::mem::size_of::<Subscription>(),
-        );
-    }
 }

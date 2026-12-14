@@ -12,17 +12,22 @@ use flui_foundation::Listenable;
 ///
 /// A source holds every value one owner paints behind one notifier, so a
 /// render object that reads several of them subscribes once, and a source
-/// may paint any number of values of one type. The field is a type rather
+/// may paint any number of values of one type. A source that holds its
+/// listener list in a [`HostedNotifier`](flui_foundation::HostedNotifier)
+/// is one allocation with its listeners. The field is a type rather
 /// than a closure, so a [`PaintValue`] that reads it is two pointers and asks
 /// the heap for nothing.
 ///
 /// ```
-/// use std::rc::Rc;
+/// use std::{cell::Cell, rc::Rc};
 ///
-/// use flui_foundation::{Listenable, ListenerCallback, ListenerObserver, NotifyingCell, Subscription};
+/// use flui_foundation::{
+///     HostedNotifier, Listenable, ListenerCallback, ListenerObserver, NotifierHost, Subscription,
+/// };
 /// use flui_painting::{PaintField, PaintValue};
 ///
-/// /// The fill and the shadow a control paints, written as one record.
+/// /// The fill and the shadow a control paints, written as one record
+/// /// beside the notifier that tells its readers.
 /// #[derive(Clone, Copy, PartialEq)]
 /// struct Painted {
 ///     fill: f64,
@@ -30,15 +35,22 @@ use flui_foundation::Listenable;
 /// }
 ///
 /// struct Control {
-///     painted: NotifyingCell<Painted>,
+///     notifier: HostedNotifier,
+///     painted: Cell<Painted>,
+/// }
+///
+/// impl NotifierHost for Control {
+///     fn notifier(&self) -> &HostedNotifier {
+///         &self.notifier
+///     }
 /// }
 ///
 /// impl Listenable for Control {
 ///     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-///         self.painted.listen_with_recovery(relay)
+///         self.notifier.listen_with_recovery(relay)
 ///     }
 ///     fn listen(&self, listener: ListenerCallback) -> Subscription {
-///         self.painted.listen(listener)
+///         self.notifier.listen(listener)
 ///     }
 /// }
 ///
@@ -50,11 +62,13 @@ use flui_foundation::Listenable;
 ///     }
 /// }
 ///
-/// let control = Rc::new(Control {
-///     painted: NotifyingCell::new(Painted { fill: 1.0, shadow: 0.0 }),
+/// let control = HostedNotifier::host(|notifier| Control {
+///     notifier,
+///     painted: Cell::new(Painted { fill: 1.0, shadow: 0.0 }),
 /// });
 /// let fill = PaintValue::live::<Fill>(Rc::clone(&control));
 /// control.painted.set(Painted { fill: 3.0, shadow: 0.0 });
+/// control.notifier.notify();
 /// assert_eq!(fill.get(), 3.0);
 /// ```
 pub trait PaintField<T>: 'static {

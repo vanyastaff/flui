@@ -41,8 +41,8 @@ pub use channel::{NotificationCallback, Notifier, NotifierCallback, RecoveryCall
 mod subscription;
 pub use subscription::Subscription;
 
-mod notifying_cell;
-pub use notifying_cell::NotifyingCell;
+mod hosted;
+pub use hosted::{HostedNotifier, NotifierHost};
 
 /// A listener callback function.
 // Stored callbacks own their captures for the subscription's lifetime.

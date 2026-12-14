@@ -61,6 +61,10 @@ impl<Arg> NotificationCallback<Arg> {
     pub fn relay(callback: RecoveryCallback<Arg>) -> Self {
         Self(CallbackKind::Relay(callback))
     }
+    /// A listener that takes no argument, registered as given.
+    pub(super) fn plain(callback: crate::notifier::ListenerCallback) -> Self {
+        Self(CallbackKind::Plain(callback))
+    }
     /// A second owner of the same closure, for a delivery's snapshot: a
     /// reference count, never an allocation. Not `Clone`, so a withdrawn
     /// callback handed to its owner has exactly the owners the channel made.
@@ -169,7 +173,7 @@ impl<Arg> Listeners<Arg> {
 }
 
 /// The physical shared owner, including retirement of the final listener set.
-struct ListenerStorage<Arg> {
+pub(super) struct ListenerStorage<Arg> {
     entries: RefCell<Listeners<Arg>>,
     /// Nested deliveries in progress. A nesting is a frame of the stack, so
     /// it never nears `u32::MAX`; the narrower count keeps the storage, which
@@ -228,6 +232,39 @@ impl<Arg> Default for Retiring<Arg> {
 }
 
 impl<Arg> ListenerStorage<Arg> {
+    /// An empty list, disposed from the start when `disposed` is set.
+    pub(super) fn new(disposed: bool) -> Self {
+        Self {
+            entries: RefCell::new(Listeners::default()),
+            delivery_depth: Cell::new(0),
+            failed: Cell::new(false),
+            retiring: RefCell::new(None),
+            next_id: IdMint::new(),
+            withdrawals: Cell::new(0),
+            is_disposed: Cell::new(disposed),
+        }
+    }
+
+    /// Registers `listener` under a fresh identity and returns it.
+    pub(super) fn admit(&self, listener: NotificationCallback<Arg>) -> ListenerId {
+        let id = self
+            .next_id
+            .next()
+            .expect("BUG: listener identities exhausted");
+        self.entries.borrow_mut().admit(id, listener);
+        id
+    }
+
+    /// The live registrations.
+    pub(super) fn len(&self) -> usize {
+        self.entries.borrow().len()
+    }
+
+    /// Whether the delivery in progress, if any, already caught a panic.
+    pub(super) fn failed(&self) -> bool {
+        self.failed.get()
+    }
+
     #[inline]
     fn note_withdrawal(&self) {
         self.withdrawals
@@ -365,17 +402,8 @@ impl<Arg> Notifier<Arg> {
 
     /// The shared storage, made now if the channel has none.
     fn listeners(&self) -> &Rc<ListenerStorage<Arg>> {
-        self.storage.get_or_init(|| {
-            Rc::new(ListenerStorage {
-                entries: RefCell::new(Listeners::default()),
-                delivery_depth: Cell::new(0),
-                failed: Cell::new(false),
-                retiring: RefCell::new(None),
-                next_id: IdMint::new(),
-                withdrawals: Cell::new(0),
-                is_disposed: Cell::new(self.disposed_unshared.get()),
-            })
-        })
+        self.storage
+            .get_or_init(|| Rc::new(ListenerStorage::new(self.disposed_unshared.get())))
     }
 
     /// The shared storage, if the channel has any: a channel without it has
@@ -519,9 +547,7 @@ impl<Arg> Notifier<Arg> {
     }
 
     fn admit_callback(&self, listener: NotificationCallback<Arg>) -> ListenerId {
-        let id = self.mint_id();
-        self.listeners().entries.borrow_mut().admit(id, listener);
-        id
+        self.listeners().admit(listener)
     }
 
     /// Runs `mutate` against the locked listener list and returns whatever it
@@ -773,7 +799,7 @@ impl<Arg> Notifier<Arg> {
         }
     }
 
-    fn deliver(
+    pub(super) fn deliver(
         storage: &ListenerStorage<Arg>,
         arg: &Arg,
         ids: Option<&[ListenerId]>,

@@ -255,9 +255,9 @@ pub use id::{
 };
 pub use key::{AsViewKey, SaltedKey, UniqueKey, ValueKey, ViewKey};
 pub use notifier::{
-    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, NotificationCallback, Notifier,
-    NotifierCallback, NotifyingCell, RecoveryCallback, Subscription, ValueListenable,
-    ValueNotifier,
+    ChangeNotifier, HostedNotifier, Listenable, ListenerCallback, ListenerObserver,
+    NotificationCallback, Notifier, NotifierCallback, NotifierHost, RecoveryCallback, Subscription,
+    ValueListenable, ValueNotifier,
 };
 pub use raster_counters::{GpuWork, RasterCounters};
 pub use rebuild_reason::{RebuildReason, RebuildReasons};

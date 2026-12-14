@@ -423,8 +423,7 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::DrawOp) -> flui_sdk::painting::DrawOp = |x| x;
     let _: fn(flui::painting::PaintValue<f64>) -> flui_sdk::painting::PaintValue<f64> = |x| x;
     let _: fn(flui::painting::LiveValue<f64>) -> flui_sdk::painting::LiveValue<f64> = |x| x;
-    let _: fn(flui::foundation::NotifyingCell<f64>) -> flui_sdk::foundation::NotifyingCell<f64> =
-        |x| x;
+    let _: fn(flui::foundation::HostedNotifier) -> flui_sdk::foundation::HostedNotifier = |x| x;
     let _: fn(flui::painting::scene3d::Scene3d) -> flui_sdk::painting::scene3d::Scene3d = |x| x;
     let _: fn(flui::painting::scene3d::SceneHit) -> flui_sdk::painting::scene3d::SceneHit = |x| x;
     let _: fn(flui::painting::BlurSigma) -> flui_sdk::painting::BlurSigma = |x| x;
