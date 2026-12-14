@@ -356,12 +356,16 @@ impl GpuReplay {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let mut active_double_sided = None;
                 for (double_sided, bg) in &opaque_cards {
-                    pass.set_pipeline(if *double_sided {
-                        &pipes_3d.card_opaque_twosided
-                    } else {
-                        &pipes_3d.card_opaque_cull
-                    });
+                    if active_double_sided != Some(*double_sided) {
+                        pass.set_pipeline(if *double_sided {
+                            &pipes_3d.card_opaque_twosided
+                        } else {
+                            &pipes_3d.card_opaque_cull
+                        });
+                        active_double_sided = Some(*double_sided);
+                    }
                     pass.set_bind_group(0, bg, &[]);
                     pass.draw(0..6, 0..1);
                 }
@@ -411,12 +415,16 @@ impl GpuReplay {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let mut active_double_sided = None;
                 for (double_sided, bg) in &wboit_cards {
-                    pass.set_pipeline(if *double_sided {
-                        &pipes_3d.card_wboit_twosided
-                    } else {
-                        &pipes_3d.card_wboit_cull
-                    });
+                    if active_double_sided != Some(*double_sided) {
+                        pass.set_pipeline(if *double_sided {
+                            &pipes_3d.card_wboit_twosided
+                        } else {
+                            &pipes_3d.card_wboit_cull
+                        });
+                        active_double_sided = Some(*double_sided);
+                    }
                     pass.set_bind_group(0, bg, &[]);
                     pass.draw(0..6, 0..1);
                 }

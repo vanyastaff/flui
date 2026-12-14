@@ -50,10 +50,12 @@ impl DrawBatcher {
     /// A run whose face the rasterizer cannot register (its blob holds no
     /// face at the run's index) is not drawn; the rest of the paragraph is.
     ///
-    /// Under [`GlyphCull::Scissor`], glyphs whose quad (on the field route,
-    /// the device box of the mapped quad) lies entirely outside the active
-    /// scissor are not recorded; a fully clipped paragraph costs its
-    /// placement walk and nothing on the GPU.
+    /// Under [`GlyphCull::Scissor`], a paragraph whose
+    /// [`ShapedParagraph::ink_bounds`] lies wholly outside the active scissor
+    /// returns before registering faces, rasterising glyphs, or walking
+    /// placement. Otherwise, glyphs whose quad (on the field route, the device
+    /// box of the mapped quad) lies outside the active scissor are not
+    /// recorded.
     #[expect(
         clippy::too_many_arguments,
         reason = "borrow-seam design: segment/draw_order/state/atlas are disjoint FramePainter fields"
@@ -82,6 +84,13 @@ impl DrawBatcher {
             GlyphCull::Scissor => scissor,
             GlyphCull::None => None,
         };
+        // Reject a wholly off-scissor paragraph before registering faces or
+        // rasterizing masks/MSDF glyphs into the atlas.
+        if let Some(cull_rect) = cull
+            && paragraph_outside_scissor(paragraph, position, state, cull_rect)
+        {
+            return;
+        }
         // On the device grid, the paragraph's top-left is the frame's whole
         // pixels plus the rest: the rest frame's fraction plus the scaled
         // `position`. Neither adds the whole pixels first, so a chunk
@@ -285,4 +294,70 @@ pub(crate) fn outside_scissor(
     h: i64,
 ) -> bool {
     scissor.is_some_and(|scissor| scissor.misses(x, y, w, h))
+}
+
+/// Conservative paragraph-level scissor rejection using [`ShapedParagraph::ink_bounds`]
+/// expanded by hinting and scaled MSDF padding. Returns `false` when bounds are
+/// unavailable, non-finite, or could overlap `scissor`.
+fn paragraph_outside_scissor(
+    paragraph: &ShapedParagraph,
+    position: Point<f64>,
+    state: &GpuStateStack,
+    scissor: crate::pixel_space::RootRect,
+) -> bool {
+    let Some(ink) = paragraph.ink_bounds() else {
+        return false;
+    };
+    if !position.x.is_finite()
+        || !position.y.is_finite()
+        || !ink.min_x().is_finite()
+        || !ink.min_y().is_finite()
+        || !ink.max_x().is_finite()
+        || !ink.max_y().is_finite()
+    {
+        return false;
+    }
+    let (x0, y0) = (position.x + ink.min_x(), position.y + ink.min_y());
+    let (x1, y1) = (position.x + ink.max_x(), position.y + ink.max_y());
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let p = state.apply_transform(Point::new(cx, cy));
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return false;
+        }
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    let ctm = state.current_transform();
+    let max_scale = f64::from(ctm.x_axis.x.hypot(ctm.x_axis.y))
+        .max(f64::from(ctm.y_axis.x.hypot(ctm.y_axis.y)));
+    let max_font_size = paragraph
+        .runs()
+        .map(|run| run.font_size())
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .fold(0.0_f32, f32::max);
+    let msdf_pad = f64::from(GlyphContent::MSDF_PX_RANGE)
+        * (f64::from(max_font_size) / f64::from(GlyphContent::MSDF_CANONICAL_SIZE))
+        * max_scale;
+    if !msdf_pad.is_finite() {
+        return false;
+    }
+    let pad = msdf_pad.ceil() + 4.0;
+    let left = (min_x - pad).floor();
+    let top = (min_y - pad).floor();
+    let right = (max_x + pad).ceil();
+    let bottom = (max_y + pad).ceil();
+    let in_range = |v: f64| v.is_finite() && v.abs() <= 1e15;
+    if !in_range(left) || !in_range(top) || !in_range(right) || !in_range(bottom) {
+        return false;
+    }
+    let (pixel_x, pixel_y) = (left as i64, top as i64);
+    let (pixel_w, pixel_h) = (
+        (right as i64).saturating_sub(pixel_x),
+        (bottom as i64).saturating_sub(pixel_y),
+    );
+    scissor.misses(pixel_x, pixel_y, pixel_w, pixel_h)
 }

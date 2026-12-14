@@ -796,6 +796,53 @@ fn changing_frames_register_only_the_faces_they_name(renderer: &crate::headless:
     );
 }
 
+#[test]
+fn off_scissor_paragraph_skips_atlas_rasterization() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut capture = renderer
+        .retained_capture((160, 80))
+        .expect("capture target");
+    let mut text = flui_painting::TextContext::new(&FontCollection::new());
+    let paragraph = std::sync::Arc::new(
+        text.shape(&flui_painting::parley_text::ParagraphSpec {
+            font_weight_adjustment: 0,
+            spans: &[("Off-screen paragraph".to_owned(), None)],
+            default_style: None,
+            font_size: 16.0,
+            max_width: None,
+            min_width: 0.0,
+            text_align: flui_painting::typography::TextAlign::Start,
+            line_height: None,
+            direction: TextDirection::Ltr,
+            max_lines: None,
+            ellipsis: None,
+        })
+        .expect("readback fixture has valid shaping inputs")
+        .to_shaped(None),
+    );
+    assert!(
+        paragraph.ink_bounds().is_some(),
+        "fixture paragraph must carry ink_bounds for pre-cull"
+    );
+    let mut canvas = Canvas::new();
+    canvas.clip_rect(flui_foundation::geometry::Rect::from_xywh(
+        0.0, 0.0, 40.0, 40.0,
+    ));
+    canvas.draw_paragraph(&paragraph, Offset::new(500.0, 500.0), Color::BLACK);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    capture
+        .render_unmanaged(&builder.build())
+        .expect("the frame renders");
+    assert_eq!(
+        capture.glyph_face_count(),
+        0,
+        "a paragraph wholly outside the clip scissor must not register faces or rasterize glyphs"
+    );
+}
+
 /// Parley's runs read back as laid out: hard breaks, synthesis, fallback
 /// faces, right alignment and the device baseline, each sampled where Parley
 /// paint and the cosmic-text paint it replaced differ; and frames whose text
