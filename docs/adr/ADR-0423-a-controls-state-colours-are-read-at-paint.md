@@ -64,9 +64,9 @@ change still rebuild?
 1. **Rebuild on every state change** (status quo, Flutter's shape).
 2. **Resolve at paint**: each render object takes a property and the controller and resolves the
    property in `paint`.
-3. **Resolve in the owner, paint reads a cell**: the control's state resolves its painted fields
-   when its states, its view or its theme change, keeps them in cells it owns, and
-   the render objects read those at paint.
+3. **Resolve in the owner, paint reads its source**: the control's state resolves its painted
+   fields when its states, its view or its theme change, keeps them in a source it owns, and the
+   render objects read those at paint.
 4. **A colour filter over the label**: the control draws its label through a `srcIn` colour
    filter layer set to the resolved foreground.
 5. **Paint-phase signal reads**: render objects read FLUI's signals in `paint`, tracked as
@@ -76,21 +76,25 @@ change still rebuild?
 
 Option 3.
 
-1. **One paint source per control.** A control family's painted fields are one `Copy` record
-   (`PaintedFields` for the buttons: background and elevation), held in a `Cell` inside the one
-   allocation the control's state shares with its controller's listener (`ButtonStyleSource`),
-   beside a `flui_foundation::HostedNotifier`, the listener list of that allocation.
-   `HostedNotifier::host` builds the source with `Rc::new_cyclic` and binds the notifier to a weak
-   reference to it, which each `Subscription` holds and detaches through (`NotifierHost`), so the
-   list costs no allocation of its own. The owner stores the record and then notifies when a field
-   changed (ADR-0287), and the source is the `Listenable` its readers subscribe to: a commit that
-   changes any field notifies once, the source holds one listener entry per render object that
-   reads it, and a reader's subscription costs its relay. The source keeps the default style it
-   computed inline too, so a button's painted state is that one allocation. `ValueNotifier` does
-   not serve: its `set_value` takes `&mut self` and its `value` lends a reference, so no reader
-   can hold it beside the writer. A cell with a `ChangeNotifier` of its own does not serve either:
-   the notifier allocates its list apart the first time it is listened to, and a cell per field is
-   a list and a subscription per field for what one record and one subscription carry.
+1. **One paint source per control.** A control family's painted fields are one `Copy` tuple
+   record (`(Color, f64)` for the buttons: background and elevation), held in a `Cell` inside the
+   one allocation the control's state shares with its controller's listener: a
+   `flui_painting::PaintSource<R, O>`, which is `flui_foundation::Hosted<PaintRecord<R, O>>`, the
+   record beside the family's owner data `O` and the listener list of that allocation.
+   `Hosted::new` builds it with `Rc::new_cyclic` and keeps a weak reference to that allocation in
+   it, which each `Subscription` holds and detaches through, so the list costs no allocation of
+   its own, and the layout is `flui-foundation`'s: no code of the value runs to find the list, and
+   a value moved out of its `Rc` admits no listener and drops the ones it holds at its next
+   notify. The owner stores the record and then notifies when a field changed (ADR-0287), and the
+   source is the `Listenable` its readers subscribe to: a commit that changes any field notifies
+   once, the source holds one listener entry per render object that reads it, and a reader's
+   subscription costs its relay. The buttons' owner data (`ButtonStyleOwner`) keeps the default
+   style it computed inline too, so a button's painted state is that one allocation.
+   `ValueNotifier` does not serve: its `set_value` takes `&mut self` and its `value` lends a
+   reference, so no reader can hold it beside the writer. A cell with a `ChangeNotifier` of its
+   own does not serve either: the notifier allocates its list apart the first time it is listened
+   to, and a cell per field is a list and a subscription per field for what one record and one
+   subscription carry.
 2. **The owner resolves, then commits.** A control's state owns its painted record (one per
    family: background, foreground, elevation and the family's own fields, such as a switch's
    colours at both `Selected` ends, which its painter interpolates by the thumb's position) and
@@ -119,25 +123,33 @@ Option 3.
    resolving or storing the record. The running resolve reads the controller again after each
    round and resolves again when the states moved, at most a fixed number of rounds
    (`RESOLVE_ROUNDS`, four). When the listener's rounds run out it stores nothing and schedules a
-   rebuild, and when a reader moves the states during its commit it schedules one too.
-   `build` composes its last resolution and schedules nothing: a rebuild asked during a build
-   joins the same frame's drain, where a resolver that never settles would never let the frame
-   end. No application code runs in paint.
+   rebuild, and when a reader moves the states during its commit it schedules one too. `build`
+   reads the states again after its commit and resolves and commits again when they moved, at
+   most `RESOLVE_ROUNDS` commits, so the record ends holding the colours of the states the
+   controller holds; it schedules nothing, since a rebuild asked during a build joins the same
+   frame's drain, where a resolver that never settles would never let the frame end. A write the
+   controller takes while a control that writes it disposes (`InteractiveNode` clearing its
+   states, marked by `WidgetStatesController::is_disposing`) resolves nothing: the listener
+   returns `Deferred` and schedules a rebuild, which runs only if the control still builds, so
+   removing a control runs none of its resolvers. No application code runs in paint.
 3. **The surface reads a field of the source.** `RenderPhysicalShape` takes `PaintValue<Color>`
    for its colour and shadow colour and `PaintValue<f64>` for its elevation, in `flui-painting`:
    `enum PaintValue<T> { Fixed(T), Live(LiveValue<T>) }`, where a `LiveValue<T>` holds the source
-   as an `Rc` and the function that reads one field of it, made by `PaintValue::live::<F>(source)`
-   from a `PaintField<T>` type `F` that names the source's type and reads the field. A field is a
-   type, not a closure, so a live value is two pointers and its construction allocates nothing,
-   and one source paints any number of values of one type. The render object subscribes each
-   distinct source of its live values once, compared by its `Rc`, to its invalidation handle on
-   attach (impact `PAINT`): the subscription is held inline in the object and its relay, which
-   holds a clone of the handle, is its one allocation; the handle's attachment epoch gates it, so
-   an entry a source could not withdraw marks nothing once the object detaches (ADR-0013). A
-   subscription closes on detach or when a setter leaves no value reading its source; a setter
-   given the same field of the same source does nothing. The elevation is normalised where it is
-   read, so a live elevation that is not finite or is negative paints as zero whoever wrote it,
-   and the owner normalises too.
+   as an `Rc` and the function that reads one field of it, made by
+   `PaintValue::live(source, Field::<I>)` for the record's tuple field `I`. The reader is
+   `flui-painting`'s own: `PaintField` is sealed and implemented for `Field<I>` of tuples of up to
+   eight `Copy` fields, so the read at paint copies a field out of the record's `Cell` and no
+   application code runs. A field is a type, not a closure, so a live value is two pointers and its
+   construction allocates nothing, and one source paints any number of values of one type. The
+   render object subscribes each distinct source of its live values once, compared by its `Rc`, to
+   its invalidation handle on attach (impact `PAINT`): the subscription is held inline in the
+   object and its relay, which holds a clone of the handle, is its one allocation. The relay has
+   no gate of its own: a `PaintSource`'s withdrawal is `flui-foundation`'s and always takes the
+   entry, and the handle's attachment epoch refuses its marks once the object detaches
+   (ADR-0013). A subscription closes on detach or when a setter leaves no value reading its
+   source; a setter given the same field of the same source does nothing. The elevation is
+   normalised where it is read, so a live elevation that is not finite or is negative paints as
+   zero whoever wrote it, and the owner normalises too.
 4. **The label's foreground.** `TextStyle` keeps its serialisable `color`. `DefaultTextStyle`
    gains a live colour beside its style (`DefaultTextStyle::live_color(value)`, a
    `PaintValue<Color>` that reads the foreground from the control's source, which clears the
@@ -191,18 +203,19 @@ Option 3.
 
 ### Confirmation
 
-- The compiler: `PaintValue::Live` reads a field through a `PaintField` type whose `read` takes
-  the source by shared reference and returns the value, so a reader neither writes the source
-  nor keeps a borrow of it; `IconThemeData`'s colour type change leaves no reader that takes a
-  bare colour.
+- The compiler: `PaintValue::Live` reads a field through `PaintField`, sealed in
+  `flui-painting` (`paint_field_is_sealed` in `tests/compile_fail/`), so the read at paint copies
+  a field of the record and runs no application code; a `Hosted` is built only by `Hosted::new`,
+  so no value can hand its subscriptions a list other than its own; `IconThemeData`'s colour type
+  change leaves no reader that takes a bare colour.
 - A perf scenario hovers and presses a button and a checkbox: `Frame::report` counts no build but
   `InkWell`'s attach and detach, and `flui_testing::perf::Baselines` holds the scenario's
   allocation and byte counts. A button's painted state is one allocation, the source its state
   already shares, and its surface one subscription; after the first hover, a hover and a press
-  allocate nothing on the owner's path from the controller to the surface's relay
-  (`a_hover_and_press_after_the_first_allocate_nothing`, counted per thread by
-  `CountingAllocator`), since a pointer step through the scenario tester also counts the frame's
-  own input routing, paint and scene.
+  allocate nothing on the owner's path from the controller, through its listener, to a mounted
+  surface's relay (`a_hover_and_press_after_the_first_allocate_nothing`, counted per thread by
+  `CountingAllocator` around each state change), since a pointer step through the scenario tester
+  also counts the frame's own input routing, paint and scene.
 - Per family, through `flui_testing::scenario::Tester`: a hover and a press repaint the control
   with its resolved colours and build nothing else; a style or theme change with no state change
   repaints with the new colours; an error checkbox paints its error fill; a switch's track and
@@ -215,16 +228,19 @@ Option 3.
   field asked for, and one that panics in the build's commit leaves no layout fields recorded, so
   the next change of the states rebuilds.
 - Re-entry, per family's owner: a resolver that writes the states once commits the newest
-  states' colours; a resolver that flips them at every call and a reader that flips them at
-  every commit each end in one rebuild with the re-entered listener calls `Busy`, where a nested
-  resolve would overflow the stack; a resolve that does not settle within its rounds stores
-  nothing.
+  states' colours, and so does a reader that writes them once during the build's commit; a
+  resolver that flips them at every call and a reader that flips them at every commit each end in
+  one rebuild with the re-entered listener calls `Busy`, where a nested resolve would overflow
+  the stack; a resolve that does not settle within its rounds stores nothing; a control removed
+  while pressed runs none of its resolvers as it goes.
+- `flui-foundation`: a `Hosted` value moved out of its `Rc` admits no listener and releases the
+  ones it holds at its next notify (`hosted_contract`).
 - `flui-objects`: a `RenderPhysicalShape` whose live colour notifies is marked for paint and not
   layout; values that read one source subscribe it once, and the subscription goes when no value
   reads it; a detached one holds no subscription, a setter called while it is detached subscribes
   nothing, and attaching it back subscribes each source it holds once and is marked through it; a
   live elevation of `NaN` paints as zero; a `Live` value swapped for another source resubscribes
-  once.
+  once; a source whose `listen` panicked is subscribed by the next setter that reads it.
 
 ## Pros and cons of the options
 
@@ -235,12 +251,12 @@ Option 3.
 
 ### 2. Resolve at paint
 
-- Good, because it needs no cells.
+- Good, because it needs no source per control.
 - Bad, because a `Resolver` runs in paint, where a panic discards the whole frame and is retried
   each frame; every reader repaints on every state bit, changed or not; and a style change with no
   state change notifies nothing.
 
-### 3. Resolve in the owner, paint reads a cell
+### 3. Resolve in the owner, paint reads its source
 
 - Good, because it is the shape `Indication` already has, with one owner per resolved value and
   stable identity.
@@ -259,4 +275,4 @@ Option 3.
   without a typed carrier.
 - Bad, because FLUI's signals are read only in `build` (ADR-0074), and tracking reads during
   `paint` changes the reactive graph's phases for every render object; a later record can make a
-  cell a view of such a read without changing the readers.
+  source a view of such a read without changing the readers.
