@@ -3,7 +3,8 @@
 //! `GpuReplay` owns the five static GPU plumbing fields shared by every flush
 //! method, the per-frame texture-instance scratch batch, all six segment
 //! flushers that submit recorded `DrawSegment` IR to the GPU, the top-level
-//! `submit` dispatch loop, and opacity-layer recursion. Record and replay
+//! `submit`, the item loop every run of draw items replays through
+//! (`items`), and opacity-layer recursion. Record and replay
 //! ownership stay separate: the IR crosses between them and nothing else.
 //!
 //! ## Recorded order invariant
@@ -65,7 +66,7 @@ struct CapturedExternalBinding {
 }
 
 /// Owns the five GPU plumbing fields, the per-frame texture-instance scratch
-/// batch, all segment-flush methods, the top-level `submit` dispatch loop,
+/// batch, all segment-flush methods, the frame's `submit` and its item loop,
 /// and opacity-layer recursion.
 ///
 /// Created once per `FramePainter` via `GpuReplay::new` and stored as the
@@ -354,30 +355,14 @@ impl GpuReplay {
     }
 
     // =========================================================================
-    // Top-level dispatch loop
+    // Frame submission
     // =========================================================================
 
-    /// Consume the drained draw-item list and submit all recorded GPU work to
-    /// the encoder.
-    ///
-    /// ## Dispatch order — load-bearing
-    ///
-    /// Items are processed in the order they were drained from `draw_order`:
-    ///
-    /// - `DrawItem::Segment`          → `flush_segment` (recorded range order)
-    /// - `DrawItem::Backdrop`         → ordered attachment read and filter
-    /// - `DrawItem::OpacityLayer`     → `flush_opacity_layer` (recursive)
-    ///
-    /// Text is a batch of its segment (`glyph_batch`), so it renders wherever
-    /// the segment does — in draw order, into a layer's offscreen, inside an
-    /// advanced-shape or SSAA tile — with no separate pass.
-    ///
-    /// ## R2 — `texture_batch` drain invariant
-    ///
-    /// `texture_batch` is a single scratch buffer shared across the dispatch
-    /// loop and all `flush_opacity_layer` recursion.  Every `flush_texture_batch*`
-    /// call drains and clears it before returning, so depth-N+1 content cannot
-    /// leak into depth-N.  `&mut self` serializes the recursion.
+    /// Replay the frame's drained draw items onto `target`: binds the frame's
+    /// state (viewport, glyph pages, the frame graph's transients), starts its
+    /// 3D scenes on the encode worker, and runs the items through the one item
+    /// loop (`replay/items.rs`) with `initial_load` as the run's first load.
+    /// The frame graph's transients go back to the pool on every exit.
     #[expect(
         clippy::too_many_arguments,
         reason = "device, queue, pipelines, resources, glyph atlas and encoder are independent borrows of the frame's state that the caller holds as separate locals"
@@ -395,7 +380,7 @@ impl GpuReplay {
         glyphs: &TextAtlas,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
-        mut initial_load: wgpu::LoadOp<wgpu::Color>,
+        initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
         self.clips.begin_submit();
         resources
@@ -446,194 +431,25 @@ impl GpuReplay {
             crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
             return Err(error);
         }
-        // Fold an initial clear into the first `Segment` pass unless a
-        // non-segment item runs first or the frame has no items.
-        if matches!(initial_load, wgpu::LoadOp::Clear(_))
-            && !matches!(items.first(), Some(DrawItem::Segment(_)))
-        {
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Initial Clear Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: initial_load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            initial_load = wgpu::LoadOp::Load;
-        }
-        // Item insertion order determines compositing order, independently of match arm order.
-        let loop_res = (|| -> Result<()> {
-            for (index, item) in items.drain(..).enumerate() {
-                match item {
-                    DrawItem::Backdrop(op) => self.replay_backdrop(
-                        &op,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        target,
-                    )?,
-                    DrawItem::Segment(seg) => {
-                        let seg_load = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
-                        self.flush_segment(
-                            &seg,
-                            viewport_size,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            target,
-                            seg_load,
-                        )?;
-                        segment_pool.park_segment(seg.into_boxed());
-                    }
-                    DrawItem::OpacityLayer(layer) => {
-                        self.flush_opacity_layer(
-                            layer,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            target,
-                            Some(segment_pool),
-                        )?;
-                    }
-                    DrawItem::AdvancedShape(op) => {
-                        if let Some(surface_texture) = target.texture {
-                            self.flush_advanced_shape(
-                                &op,
-                                surface_texture,
-                                target.view,
-                                viewport_size,
-                                surface_format,
-                                device,
-                                queue,
-                                pipelines,
-                                resources,
-                                encoder,
-                            )?;
-                            tracing::trace!(
-                                mode = ?op.mode,
-                                bounds = ?op.device_bounds,
-                                "GpuReplay: advanced shape blended onto surface"
-                            );
-                        } else {
-                            tracing::warn!(
-                                mode = ?op.mode,
-                                "Advanced shape blend reached a view_only target; \
-                                 falling back to SrcOver (caller must pass sampleable target)"
-                            );
-                            self.flush_segment(
-                                &op.segment,
-                                viewport_size,
-                                device,
-                                queue,
-                                pipelines,
-                                resources,
-                                encoder,
-                                target,
-                                wgpu::LoadOp::Load,
-                            )?;
-                        }
-                        segment_pool.park_segment(op.segment.into_boxed());
-                    }
-                    DrawItem::SsaaPath(op) => {
-                        self.render_ssaa_path(
-                            &op,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            target.view,
-                            target.texture,
-                        )?;
-                        tracing::trace!(
-                            mode = ?op.blend,
-                            bounds = ?op.device_bounds,
-                            "GpuReplay: SSAA path tile composited"
-                        );
-                        segment_pool.park_ssaa_buffers(op.vertices, op.indices);
-                    }
-                    DrawItem::PathShadow(op) => {
-                        let mut ctx = ReplayContext {
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        };
-                        self.render_path_shadow(&op, &mut ctx, target)?;
-                        segment_pool.park_ssaa_buffers(op.vertices, op.indices);
-                    }
-                    DrawItem::ShaderFill(op) => {
-                        let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
-                        let mut ctx = ReplayContext {
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        };
-                        self.replay_shader_fill(&op, &mut ctx, target)?;
-                    }
-                    DrawItem::Spatial(mut op) => {
-                        let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
-                        let mut ctx = ReplayContext {
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        };
-                        let prepared = ahead.take_prepared(index);
-                        self.replay_spatial(
-                            &mut op,
-                            prepared,
-                            Some(segment_pool),
-                            &mut ctx,
-                            target,
-                        )?;
-                    }
-                    DrawItem::Filter(mut op) => self.replay_filter(
-                        &mut op,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        target,
-                        Some(segment_pool),
-                    )?,
-                }
-            }
-            Ok(())
-        })();
+        let loop_res = self.replay_items(
+            items,
+            None,
+            &mut ReplayContext {
+                viewport_size,
+                surface_format,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+            },
+            items::ItemRun {
+                target,
+                first_load: initial_load,
+                pool: Some(segment_pool),
+                ahead: Some(&mut ahead),
+            },
+        );
         resources.release_frame_graph();
         crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
         loop_res
@@ -1138,6 +954,7 @@ pub(crate) mod clip_mask;
 mod composite;
 pub(crate) use composite::GroupCompositeSpec;
 mod flush;
+pub(crate) mod items;
 pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;

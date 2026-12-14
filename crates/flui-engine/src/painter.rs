@@ -65,7 +65,7 @@ pub struct FramePainter {
     /// Owns the five static GPU plumbing fields (`viewport_buffer`,
     /// `viewport_bind_group`, `unit_quad_buffer`, `unit_quad_index_buffer`,
     /// `default_sampler`), the per-frame texture-instance scratch batch, all
-    /// six segment-flush methods, the top-level `submit` dispatch loop, and
+    /// six segment-flush methods, the frame's `submit` and its item loop, and
     /// opacity-layer recursion (`flush_opacity_layer`).  Separated so the
     /// flush path can borrow `&mut replay` independently of the remaining
     /// painter fields.
@@ -590,8 +590,8 @@ impl FramePainter {
     /// replayed in the order they were recorded, with offscreen textures
     /// interleaved at the correct Z-position.
     ///
-    /// The dispatch loop and opacity-layer recursion live in
-    /// `GpuReplay::submit` (see `replay.rs`); `render` is responsible only for
+    /// The item loop and opacity-layer recursion live in
+    /// `GpuReplay::submit` (see `replay/items.rs`); `render` is responsible only for
     /// the record-finish steps (cache advance, stats trace,
     /// `finish_current_segment`). Buffer-pool reuse waits for `finish_frame`.
     ///
