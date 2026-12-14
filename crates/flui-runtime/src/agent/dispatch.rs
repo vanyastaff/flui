@@ -146,24 +146,41 @@ impl Running {
             return answered;
         }
         if self.deadline.is_some_and(|deadline| now >= deadline) {
+            let sent = match &self.work {
+                Work::Done(_) => true,
+                Work::Window(answer) => answer.is_sent(),
+            };
+            if !sent && let Some(window) = self.window {
+                // The open it waited on is let go with it: a refusal meant for this request is
+                // never handed to the next, which asks for the lease again.
+                leases.forget_opening(window);
+            }
             // Dropping the work drops its answers: the owner forgets a request it holds.
             self.work = Work::Done(None);
-            return Some(Err(timed_out(self.method)));
+            return Some(Err(timed_out(self.method, sent)));
         }
         None
     }
 }
 
-/// What a timeout answers: the `may_have_run` effect for a method that changes the app, which is
-/// still queued, and retry `soon` for one that only reads or only annotates.
+/// What a timeout answers. A request still waiting for its window's lease was never sent: it is
+/// not run, and is retried `soon`. One sent answers the `may_have_run` effect for a method that
+/// changes the app, which is still queued, and retry `soon` for one that only reads or only
+/// annotates.
 ///
 /// An annotating method is answered as a read: it is still queued and runs at the owner's next
 /// drain, and a resend runs it once more, which shows what it showed. The window keeps only the
-/// last annotation it took (`overlay.show_build_status` replaces the report shown), and the conversation runs
-/// its requests in order, so the resend cannot put an older report over a newer one the client
-/// sends after it.
-fn timed_out(method: &MethodRow) -> ErrorObject {
-    if method.effect.changes_app() {
+/// last annotation it took (`overlay.show_build_status` replaces the report shown), and the
+/// conversation runs its requests in order, so the resend cannot put an older report over a
+/// newer one the client sends after it.
+fn timed_out(method: &MethodRow, sent: bool) -> ErrorObject {
+    if !sent {
+        ErrorObject::new(
+            ErrorCode::Timeout,
+            "the window did not open the connection's lease in time; the request was not sent",
+        )
+        .retry(Retry::Soon)
+    } else if method.effect.changes_app() {
         ErrorObject::new(
             ErrorCode::Timeout,
             "the window did not answer in time; the request is still queued",
@@ -325,6 +342,9 @@ where
 
 /// A window method's answer, as the JSON value the reply carries.
 trait WindowAnswer: Send {
+    /// Whether the call went to the window: false while it waits for the lease.
+    fn is_sent(&self) -> bool;
+
     /// The answer once the owner gave it, registering `waker` while it has not.
     fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>>;
 }
@@ -342,6 +362,10 @@ impl<M: WindowMethod> WindowAnswer for Leased<M>
 where
     M::Output: Serialize,
 {
+    fn is_sent(&self) -> bool {
+        self.answer.is_some()
+    }
+
     fn poll(&mut self, leases: &mut Leases, waker: &Waker) -> Option<Result<Value, ErrorObject>> {
         if self.answer.is_none() {
             let lease = match leases.ready(self.window, waker)? {
@@ -579,6 +603,14 @@ impl Leases {
         }
     }
 
+    /// Let go of the lease asked for on `window` while it is not delivered: its asker went, and
+    /// the owner takes back a lease nobody holds.
+    fn forget_opening(&mut self, window: WindowId) {
+        if matches!(self.0.get(&window), Some(Slot::Opening(_))) {
+            self.0.remove(&window);
+        }
+    }
+
     /// Up to `room` lines the open leases' streams hold, taken in turn from each, oldest first
     /// per stream; `waker` is registered with each. A lease whose stream ended and is read out
     /// is let go.
@@ -601,7 +633,11 @@ impl Leases {
                     continue;
                 };
                 if drained.events.len() >= room {
-                    drained.held = true;
+                    // Held only for a line that waits, so a connection whose streams are read
+                    // out does not keep polling while it has no room.
+                    drained.held = self.0.values().any(
+                        |slot| matches!(slot, Slot::Open(lease) if !lease.stream().is_empty()),
+                    );
                     break 'drain;
                 }
                 if let Some(event) = lease.stream().try_next() {
@@ -629,7 +665,8 @@ impl Leases {
         {
             drained.events.push(event);
         }
-        drained.held = drained.events.len() >= room;
+        // Held only while a line is still queued: an answer waits for no room it does not need.
+        drained.held = !lease.stream().is_empty();
         drained
     }
 

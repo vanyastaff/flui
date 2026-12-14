@@ -488,6 +488,13 @@ impl LeaseStream {
         self.0.is_finished()
     }
 
+    /// Whether no line is queued now: a reader that keeps a line back for want of room holds
+    /// on only while this is false.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Wake `waker` once a line is queued or the stream ends. Only the waker registered last is
     /// woken, once; register again for another wake, and read after registering.
     pub fn register(&self, waker: &Waker) {

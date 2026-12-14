@@ -416,3 +416,138 @@ fn an_app_subscription_holds_nothing_in_a_window_and_ends_with_its_conversation(
         "the next conversation starts its own count: {made}"
     );
 }
+
+/// A conversation whose unsent lines fill its room for events still answers a request on a
+/// window whose stream holds nothing: an answer waits only for lines of its window that are
+/// queued ahead of it.
+///
+/// Fails if an answer is held back whenever the room is spent, so a conversation whose client
+/// reads slowly answers nothing and wakes itself again on every poll.
+#[test]
+fn an_answer_waits_for_no_room_when_its_window_queued_nothing() {
+    let mut ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .attach_root_widget(&SizedBox::new(40.0, 40.0))
+        .expect("root attaches");
+    let first = ui_runtime.presentation_id();
+    let second = ui_runtime.install_second_presentation_for_test();
+    let wire = Wire::new();
+    let recorded = wire.serve(&ui_runtime, first);
+    let quiet = wire.serve(&ui_runtime, second);
+    let mut driver = wire.greet(ClientRole::Driver).expect("the seat is free");
+    let started = wire.ask(
+        &mut driver,
+        &ui_runtime,
+        1,
+        "recording.start",
+        serde_json::to_value(flui_protocol::record::RecordParams::input(Some(recorded)))
+            .expect("the parameters serialize"),
+    );
+    assert!(started.get("result").is_some(), "{started}");
+    let read = wire.ask(&mut driver, &ui_runtime, 2, "clock.set", clock(quiet, None));
+    assert!(read.get("result").is_some(), "{read}");
+
+    // More rows than the room for events, none of them transmitted.
+    for revision in 1..=100 {
+        ui_runtime.record_preferences(
+            revision,
+            Arc::new(flui_platform::SystemPreferences::default()),
+        );
+    }
+    driver.poll(wire.now, &wire.waker);
+    driver.receive(
+        &line(&json!({ "id": 3, "method": "clock.set", "params": clock(quiet, None) })),
+        wire.now,
+    );
+    for _ in 0..4 {
+        driver.poll(wire.now, &wire.waker);
+        let _report = ui_runtime.drain_commands();
+    }
+    driver.poll(wire.now, &wire.waker);
+    let lines = transmitted(&mut driver);
+    assert!(
+        lines.iter().any(|line| line["id"] == 3),
+        "the answer on the quiet window went out behind {} lines",
+        lines.len()
+    );
+
+    // The rest of the rows, then exactly as many as the room holds: the streams are read out
+    // with the room spent, and the conversation does not wake itself for lines it has not.
+    driver.poll(wire.now, &wire.waker);
+    let rest = transmitted(&mut driver).len();
+    assert!(rest > 0, "the rows past the room went out next");
+    // As many rows as the room for events holds.
+    let fill = 64;
+    for revision in 101..=164 {
+        ui_runtime.record_preferences(
+            revision,
+            Arc::new(flui_platform::SystemPreferences::default()),
+        );
+    }
+    let counted = CountingWaker::new().shared();
+    driver.poll(wire.now, &counted.waker());
+    assert_eq!(
+        transmitted(&mut driver).len(),
+        fill,
+        "the room took every row queued"
+    );
+    assert_eq!(counted.count(), 0, "nothing queued wakes the conversation");
+}
+
+/// A call that times out while its window's lease is still being opened was never sent: it is
+/// answered `timeout`, retry `soon`, with no effect, and the next call asks for the lease anew
+/// rather than taking the refusal the owner later gave the first.
+///
+/// Fails if a call never sent claims it may have run and is not to be retried, or if a refusal
+/// asked for by one request is handed to the next.
+#[test]
+fn a_call_that_timed_out_waiting_for_its_lease_was_not_sent() {
+    let ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .attach_root_widget(&SizedBox::new(40.0, 40.0))
+        .expect("root attaches");
+    let presentation = ui_runtime.presentation_id();
+    let wire = Wire::new();
+    let window = wire.serve(&ui_runtime, presentation);
+    // The seat is held, so the owner refuses the conversation's open when it gets to it.
+    let agent = ui_runtime
+        .dev_agent_window(presentation)
+        .expect("the runtime hosts the presentation");
+    let mut held = agent.lease(ClientRole::Driver).expect("room");
+    let _report = ui_runtime.drain_commands();
+    let held = held
+        .try_take()
+        .expect("answered")
+        .expect("the seat is free");
+    let mut driver = wire.greet(ClientRole::Driver).expect("the conversation's seat is free");
+
+    driver.receive(
+        &line(&json!({ "id": 1, "method": "clock.set", "params": clock(window, Some(0.5)) })),
+        wire.now,
+    );
+    driver.poll(wire.now, &wire.waker);
+    let late = wire.now + std::time::Duration::from_secs(600);
+    driver.poll(late, &wire.waker);
+    let lines = transmitted(&mut driver);
+    let timed_out = lines
+        .iter()
+        .find(|line| line["id"] == 1)
+        .unwrap_or_else(|| panic!("the call is answered at its deadline: {lines:?}"));
+    assert_eq!(timed_out["error"]["code"], "timeout", "{timed_out}");
+    assert_eq!(timed_out["error"]["retry"], "soon", "{timed_out}");
+    assert!(
+        timed_out["error"].get("effect").is_none_or(Value::is_null),
+        "nothing ran: {timed_out}"
+    );
+
+    // The owner refuses the open the first call asked for, then the held lease ends.
+    let _report = ui_runtime.drain_commands();
+    held.end();
+    let _report = ui_runtime.drain_commands();
+    let answered = wire.ask(&mut driver, &ui_runtime, 2, "clock.set", clock(window, Some(0.5)));
+    assert!(
+        answered.get("result").is_some(),
+        "the next call asks for the lease again and is served: {answered}"
+    );
+    assert_eq!(leased_rate(&ui_runtime, presentation), Some(0.5));
+}
