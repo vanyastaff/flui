@@ -258,6 +258,103 @@ fn sign_args(key: &SigningKey, output: &Path, input: &Path) -> Vec<OsString> {
     args
 }
 
+/// Finds the byte range `(after_name, close_angle)` of the first XML start tag
+/// `<tag` (followed by XML whitespace, `>`, or `/`) outside comments, CDATA,
+/// and processing instructions.
+fn find_xml_start_tag(xml: &str, tag: &str) -> Option<(usize, usize)> {
+    let bytes = xml.as_bytes();
+    let tag_bytes = tag.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rel = xml[i..].find('<')?;
+        let lt = i + rel;
+        let rest = &xml[lt..];
+        if rest.starts_with("<!--") {
+            let end = rest.find("-->")?;
+            i = lt + end + 3;
+            continue;
+        }
+        if rest.starts_with("<![CDATA[") {
+            let end = rest.find("]]>")?;
+            i = lt + end + 3;
+            continue;
+        }
+        if rest.starts_with("<?") {
+            let end = rest.find("?>")?;
+            i = lt + end + 2;
+            continue;
+        }
+        let name_start = lt + 1;
+        let name_end = name_start + tag_bytes.len();
+        if bytes.get(name_start..name_end) == Some(tag_bytes)
+            && bytes
+                .get(name_end)
+                .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'))
+        {
+            let mut j = name_end;
+            let mut quote: Option<u8> = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                match quote {
+                    Some(q) if b == q => quote = None,
+                    None if b == b'"' || b == b'\'' => quote = Some(b),
+                    None if b == b'>' => return Some((name_end, j)),
+                    Some(_) | None => {}
+                }
+                j += 1;
+            }
+            return None;
+        }
+        i = lt + 1;
+    }
+    None
+}
+
+fn tag_has_attr(tag_attrs: &str, name: &str) -> bool {
+    let bytes = tag_attrs.as_bytes();
+    let name_bytes = name.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len()
+            && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n' | b'=' | b'/' | b'>')
+        {
+            i += 1;
+        }
+        if &bytes[start..i] == name_bytes {
+            let mut k = i;
+            while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                k += 1;
+            }
+            if bytes.get(k) == Some(&b'=') {
+                return true;
+            }
+        }
+        if i == start {
+            i += 1;
+        }
+    }
+    false
+}
+
 /// The manifest `aapt2` links: the scaffolded one with the application id
 /// on the `<manifest>` tag, which the scaffolded file leaves out because
 /// Gradle's `namespace` forbids it there, and
@@ -267,33 +364,34 @@ fn sign_args(key: &SigningKey, output: &Path, input: &Path) -> Vec<OsString> {
 ///
 /// # Errors
 ///
-/// When the manifest has no `<manifest ` or `<application` tag to state them
+/// When the manifest has no `<manifest>` or `<application>` tag to state them
 /// on, or already states either: the APK would carry another package or
 /// extract its libraries.
 fn manifest_for_aapt2(manifest: &str, package: &str) -> BuildResult<String> {
     let refused =
         |reason: &str| BuildError::invalid_config("AndroidManifest.xml", reason.to_owned());
-    if manifest.contains(" package=") || manifest.contains("android:extractNativeLibs") {
+    let (manifest_at, manifest_end) = find_xml_start_tag(manifest, "manifest")
+        .ok_or_else(|| refused("has no `<manifest` tag"))?;
+    let (application_at, application_end) = find_xml_start_tag(manifest, "application")
+        .ok_or_else(|| refused("has no `<application` tag"))?;
+    if tag_has_attr(&manifest[manifest_at..manifest_end], "package")
+        || tag_has_attr(
+            &manifest[application_at..application_end],
+            "android:extractNativeLibs",
+        )
+    {
         return Err(refused(
             "states `package` or `android:extractNativeLibs`, which `flui build` writes itself",
         ));
     }
-    let after = |tag: &str| {
-        manifest
-            .find(tag)
-            .map(|at| at + tag.len())
-            .ok_or_else(|| refused(&format!("has no `{}` tag", tag.trim())))
-    };
-    let package_at = after("<manifest ")?;
-    let application_at = after("<application")?;
-    if application_at < package_at {
+    if application_at < manifest_at {
         return Err(refused("opens `<application>` before `<manifest>`"));
     }
     Ok(format!(
-        "{}package=\"{}\" {}\n        android:extractNativeLibs=\"false\"{}",
-        &manifest[..package_at],
+        "{} package=\"{}\"{}\n        android:extractNativeLibs=\"false\"{}",
+        &manifest[..manifest_at],
         crate::build::util::xml::xml_escape(package),
-        &manifest[package_at..application_at],
+        &manifest[manifest_at..application_at],
         &manifest[application_at..]
     ))
 }
@@ -711,5 +809,25 @@ mod tests {
         )
         .expect("read");
         assert_eq!(contents, b"dex\n035\0second");
+    }
+
+    #[test]
+    fn manifest_for_aapt2_handles_multiline_manifest_and_ignores_comments() {
+        let manifest = r#"<?xml version="1.0" encoding="utf-8"?>
+<!-- <manifest package="com.ignored.comment" android:extractNativeLibs="true"> -->
+<manifest
+    xmlns:android="http://schemas.android.com/apk/res/android">
+    <application
+        android:label="App"/>
+</manifest>"#;
+        let out = manifest_for_aapt2(manifest, "com.example.app").expect("valid manifest");
+        assert!(
+            out.contains("<manifest package=\"com.example.app\""),
+            "package must be injected on the real <manifest> tag: {out}"
+        );
+        assert!(
+            out.contains("<application\n        android:extractNativeLibs=\"false\""),
+            "extractNativeLibs must be injected on <application>: {out}"
+        );
     }
 }

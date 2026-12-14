@@ -43,8 +43,9 @@ serde_json = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
-# `profiling` and `inspector`: the tables keyed by ids the process mints (the capture's
-# runtimes, the overlay's pointers) hash with FxHash, not SipHash.
+# `profiling`, `timeline`, and `inspector`: the tables keyed by ids the process mints
+# (the capture's runtimes, trace process/thread tracks, the overlay's pointers) hash
+# with FxHash, not SipHash.
 rustc-hash = { workspace = true, optional = true }
 
 [features]
@@ -74,7 +75,14 @@ profiling = [
 serde = []
 
 # Event timeline with Chrome-trace and JSON export.
-timeline = ["dep:flui-sdk", "dep:web-time", "serde", "dep:serde", "dep:serde_json"]
+timeline = [
+    "dep:flui-sdk",
+    "dep:web-time",
+    "dep:rustc-hash",
+    "serde",
+    "dep:serde",
+    "dep:serde_json",
+]
 
 # Counting/logging tree observer over the ADR-0040 observation seam, which
 # it reaches as `flui_sdk::foundation::observe`: its surface has no access
