@@ -18,7 +18,7 @@
   directly.
 - **`flui-driver`**: a trace's recording names the window it was started on, and its stop names
   that window and the recording's number there.
-- **`flui-protocol`**: in protocol 0.44 a subscription and a recording are holds of one window's
+- **`flui-protocol`**: in protocol 0.45 a subscription and a recording are holds of one window's
   lease
   ([ADR-0421](/docs/adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §1). `recording.start` answers the window and the recording's number in that window
@@ -35,7 +35,7 @@
   `Subscription::new` takes the `Option<WindowId>` it selects. `SubscribeParams::new` and
   `method::Hold`, the closed list of what a lease holds (`input`, `clock`, `span`, `recording`,
   `subscription`, `overlay`), are new; nothing reads `Hold` before the method table declares what
-  each row leaves. An app speaking 0.44 refuses a client of an older protocol, whose
+  each row leaves. An app speaking 0.45 refuses a client of an older protocol, whose
   `recording.stop` names no window.
 - **`flui-runtime`**: `UiCommand::AgentLeaseOpen` and `UiCommand::AgentLeaseEnd` replace
   `UiCommand::AgentSubscribe` and `UiCommand::AgentRecord`.

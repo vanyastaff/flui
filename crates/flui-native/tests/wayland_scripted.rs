@@ -136,6 +136,11 @@ mod cases {
                 "a_pen_through_the_wire_is_recorded",
                 a_pen_through_the_wire_is_recorded,
             ),
+            #[cfg(all(debug_assertions, feature = "native-capture"))]
+            (
+                "a_key_through_the_wire_is_recorded",
+                a_key_through_the_wire_is_recorded,
+            ),
             (
                 "each_portal_request_exports_the_window_and_releases_the_export_as_it_ends",
                 each_portal_request_exports_the_window_and_releases_the_export_as_it_ends,
@@ -792,6 +797,95 @@ mod cases {
                 Step::PenUp,
                 Step::PenOut,
             ],
+        );
+    }
+
+    /// A key the compositor reports through `wl_keyboard` (the keyboard
+    /// entering, `A` pressed and released under the compositor's keymap) is
+    /// journalled in the window's stream as the window heard it, and the
+    /// journal matches the checked-in `wayland_scripted_keys` (a run with
+    /// `FLUI_NATIVE_RECORDING_BLESS` writes it).
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
+    fn a_key_through_the_wire_is_recorded() {
+        use flui_native::journal::codec::{Backend, NativeRecording, Row, Stream};
+        use flui_native::journal::recorder::{Privacy, Recorder};
+        use flui_platform::input::keyboard::KeyEvent;
+
+        let recorder = Recorder::with_privacy(Backend::Wayland, Privacy::KeepText);
+        let session = Session::open(
+            Offer::default().seat(7),
+            WindowOptions::default().title("wayland_scripted_keys"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        session.compositor.play(Step::KeyboardEnter);
+        for down in [true, false] {
+            session.compositor.play(Step::Key { code: KEY_A, down });
+        }
+        session.turn_until("the release", |session| {
+            session.keys().contains(&KeyState::Up)
+        });
+        let delivered: Vec<KeyEvent> = session
+            .handler
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                HandlerCall::Input(PlatformInput::Keyboard(key)) => Some(key),
+                _ => None,
+            })
+            .collect();
+        drop(session);
+        let windows: Vec<NativeRecording> = recorder
+            .finish()
+            .into_iter()
+            .filter(|journal| journal.header.stream == Stream::Window)
+            .collect();
+        let [journal] = windows.as_slice() else {
+            panic!("one window, one window stream: {}", windows.len());
+        };
+        let keys = |journal: &NativeRecording| -> Vec<KeyEvent> {
+            journal
+                .rows
+                .iter()
+                .filter_map(|row| match row {
+                    Row::Key { event, .. } => Some(event.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            keys(journal),
+            delivered,
+            "the window stream journals every key the window heard, in order"
+        );
+        let mut written = Vec::new();
+        journal.write(&mut written).expect("a recording writes");
+        if std::env::var_os("FLUI_NATIVE_RECORDING_BLESS").is_some() {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/native_recording/wayland_scripted_keys.jsonl"
+            );
+            std::fs::write(path, &written).expect("the recording is written");
+        }
+        // Each run stamps its keys anew: the golden is compared without times.
+        let timeless = |journal: &NativeRecording| -> Vec<KeyEvent> {
+            keys(journal)
+                .into_iter()
+                .map(|mut key| {
+                    key.time = flui_platform::EventTime::from_nanos(0);
+                    key
+                })
+                .collect()
+        };
+        let golden = NativeRecording::read(
+            include_str!("native_recording/wayland_scripted_keys.jsonl").as_bytes(),
+        )
+        .expect("the checked-in recording reads");
+        assert_eq!(
+            timeless(&golden),
+            timeless(journal),
+            "the run matches the checked-in recording"
         );
     }
 

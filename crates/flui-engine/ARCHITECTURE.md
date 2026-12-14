@@ -491,7 +491,9 @@ shared handle is a wgpu ref-count.
 | `GpuContext::domain` | `Arc<DeviceDomain>` over wgpu's `Device` / `Queue` | wgpu's own ref-counted handles, shared with the painter, the offscreen blit and the pipeline warm-up |
 | `WindowSlot::lease` | `SurfaceLease<wgpu::Surface<'static>>` | Owned. The lease keeps the presentation target alive as long as the surface exists, and drops the surface first; a released lease never gets a surface back, so a restored surface arrives in a lease of its own from the owner's `SurfaceFactory` |
 | `GpuContext::painter` | `Option<FramePainter>` | Owned outright; every slot records and replays with it, one at a time |
+| `GpuContext::slots` | `SlotTable` of `SlotRecord`s, indexed by the `SlotId` the owner minted | Owned. One record per attached slot holds its target (an offscreen texture, or a `WindowSlot` and its lease), its kept external textures, its frame GPU timer and its unread counters, reached only under the id's own generation. A detach takes the record out, drops its target first and runs every later step even when one before it unwound, resuming the first panic at the end: the executor reports the slot detached even when the detach panics, so no surface, lineage or bind group of the slot outlives the call (`a_detach_that_unwinds_has_released_the_slots_surface`) |
 | `GpuContext::_one_mutator` | `PhantomData<Cell<()>>` | Makes `GpuContext: !Sync` by declaration rather than by whichever field happens to be `!Sync`; pinned by `assert_impl_all!(GpuContext: Send)` / `assert_not_impl_any!(GpuContext: Sync)` |
+| `GlyphAtlas::_one_mutator` | `PhantomData<Cell<()>>` | Makes the glyph atlas `!Sync` by declaration; `TextAtlas` is pinned `Send` and not `Sync` beside it, and `TextureAtlas` likewise (it is `!Sync` through its `IdMint`), so one thread uses each atlas at a time (ADR-0091 §4) |
 | `TexturePool` | directly owned inventory (`Vec<GpuTexture>`) | Single-mutator inventory with zero locks; finished `PooledTexture` handles return explicitly through `TexturePool::release(&mut self, tex)` |
 | `GpuContext::requested` | `Option<DeviceWorker<(Adapter, Device, Queue)>>` over an `mpsc::Receiver` | Owned. The worker asks the adapter for its device and hands the answer, or the payload of its panic, over once; it is deliberately not joined, so a driver that hangs holds no owner: dropping the request (a newer one, an adoption, the context's retirement) leaves the worker to drop its device when it finds nobody to take it, and an answer already handed over is dropped with the request, on the dropping thread |
 | `GpuContext::warmup` | `Option<PipelineWarmup>`: a `JoinHandle<()>`, an order `Sender` and a `Receiver<Warmed>` | Owned. The worker holds its own `Arc<DeviceDomain>`, takes orders (a format, a `WarmupScope` and the answer the order names, a `WarmupStart`) and hands back a `PipelineLibrary` or a `PipelineSet` as a value: a copy of the set it keeps building, which `PipelineSet::absorb` merges into the painter's (ADR-0420 §2). Each frame orders what the context lacks of its format before it takes its painter, so a library or a set the context lost is ordered again and answered from the worker's copy. Shared with the worker: wgpu's handles, the `DeviceDomain`, whose loss flag it reads through the ledger's mutex before each list entry and each save, and the pipeline store's storage. Dropping the warm-up closes the order channel and joins the worker, which looks for the close before each order and each entry of its list, so the wait is for the set or the entry under way and the save after its hand-over, and no build outlives the context or the device a rebuild let go. A worker that panicked stays in the field, ended, and takes no order |
@@ -1349,9 +1351,11 @@ the first member that writes, as a full frame does
 `a_backdrop_group_outside_the_damage_still_captures_at_its_first_member`,
 ADR-0230). Snapshots stay keyed by pass, so no pass reads a capture another
 pass took before it cleared its rect. The raster executor hands each frame's region to the
-slot's backend; a frame rejected on a stale generation or hidden, and a failed
-render, make the slot owe a full repaint, a superseded frame's region is folded into
-the frame that replaced it, and the debt is forgotten only after a present.
+slot's backend. Every draw it asks for (a frame, a tick of a tracked scene, a lent scene) goes
+through `executor/draw.rs`, which contains the call, leaves the slot owing a full repaint unless
+the draw was shown, and counts a draw that panicked as a painter reset; a frame rejected on a
+stale generation or hidden owes one too, a superseded frame's region is folded into the frame
+that replaced it, and the debt is forgotten only once a frame or a tick is presented.
 
 wgpu does not expose a swapchain image's age, so pixels outside a scissor on
 a freshly acquired image come from an arbitrary older frame. A partial frame
@@ -1725,6 +1729,46 @@ again, and when a tick's render fails or panics, which leaves the failure in the
 Dropping it loses nothing: the owner's next frame draws the same tracks at its own tick. Tests:
 `tests/tracks.rs`, `a_track_tick_allocates_nothing` and
 `a_tracked_layer_is_drawn_at_its_tracks_value_at_the_sampled_time`.
+
+### 24. A context gives memory back on pressure, when no slot is shown, and when its executor stands idle
+
+Three triggers release GPU and CPU memory between frames, each on the executor's mutator:
+
+| Trigger | Call | What goes |
+|---------|------|-----------|
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: free vertex and index buffers, oversized uniform rings, idle layer targets, cached paths, image textures not drawn in the last frame; the recording epoch advances, so the next frame records every chunk again. `Critical`: every pool and cache, the glyph atlas, the image atlas texture, fragment programs and the presentation pipelines |
+| No slot is shown: the last shown slot hidden or detached | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | the transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and the replay's held transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and of the 3D scenes (attachments, the shadow map, meshes no recent frame drew) |
+| No slot has drawn a frame or a tick for `IDLE_RECLAIM_AFTER` (10 s) on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | the same transient pools |
+
+The transient release keeps the 2D recordings, the glyph atlas, the pipelines and the image textures,
+so the first frame after it refills the pools and re-records nothing
+(`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
+not a `Moderate` pressure reclaim: that one advances the recording epoch and evicts images, so
+a hover or a caret blink after an idle stretch would record and upload the whole scene again, a
+cost a pressure notice justifies and the passing of time does not.
+
+`RasterExecutor` holds the idle state (`Idle::Since` the last draw, or `Released`). A draw is a
+render that reached the painter (`Drawn::painted`), for a frame, a tick of a tracked scene and a
+scene lent to `render_immediate` alike: one that was shown, that panicked, or that the backend
+refused with its surface kept. A frame of a slot that is not shown or stamped for another surface,
+and a draw the surface turned away (an occluded window, a lost or dropped surface), painted
+nothing and is none
+(`a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter`). A turn in which a
+slot drew moves the deadline; the turn at or past it marks the release taken and then asks for it,
+so a release that panics resumes from that turn and is not asked again. The executor starts
+released, so one that never drew owes nothing, and a turn of a released executor reads no clock.
+`RasterExecutor::idle_release_at` answers the deadline. A raster thread waits for it with its
+rebuild and its next tick. An inline owner reads it from the executor, so a turn that unwound
+loses none: in flui-app it is part of the loop's turn deadline (`AppRuntime::turn_deadline`), a
+release that becomes owed asks the loop for one owner turn so that a loop which reads that
+deadline only after such a turn reads it, the
+owner's turn at that instant turns the executor (`RasterHost::release_idle`), and no window is
+asked for a frame. Tests:
+`a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once`,
+`a_tick_drawn_holds_the_idle_release_off`,
+`a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle`,
+`an_inline_executors_idle_release_is_the_owners_turns_and_no_frames` and
+`the_owners_turn_at_the_idle_release_gives_the_pools_back`.
 
 ### Reflected and scaled primitive bounds remain local
 

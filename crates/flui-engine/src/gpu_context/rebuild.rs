@@ -186,10 +186,13 @@ impl GpuContext {
         if self.faults.consume_failing_rebuild() {
             return Err(Error::GpuUnavailable);
         }
-        let compatible = self.slots.iter().find_map(|(_, slot)| match slot {
-            ContextSlot::Window(window) => window.surface(),
-            ContextSlot::Offscreen(_) => None,
-        });
+        let compatible = self
+            .slots
+            .iter()
+            .find_map(|(_, record)| match &record.target {
+                ContextSlot::Window(window) => window.surface(),
+                ContextSlot::Offscreen(_) => None,
+            });
         let adapter = block_on(self.recipe.adapter(&self.instance, compatible))?;
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -273,8 +276,8 @@ impl GpuContext {
         self.rebuilding = true;
         self.instance = instance;
         self.recipe = recipe;
-        for (_, slot) in self.slots.iter_mut() {
-            if let ContextSlot::Window(window) = slot {
+        for (_, record) in self.slots.iter_mut() {
+            if let ContextSlot::Window(window) = &mut record.target {
                 window.release();
             }
         }
@@ -297,11 +300,9 @@ impl GpuContext {
             self.warmup = None;
         }
         self.blit = None;
-        self.gpu_timers.clear();
-        self.unread_counters.clear();
         self.painter_reports = PainterReports::default();
-        for kept in self.textures.values_mut() {
-            kept.leave_device();
+        for (_, record) in self.slots.iter_mut() {
+            record.leave_device();
         }
         self.adapter = adapter;
         self.domain = DeviceDomain::new(Arc::new(device), Arc::new(queue));
@@ -326,8 +327,8 @@ impl GpuContext {
             ..
         } = self;
         let gpu = slot_device(adapter, domain);
-        for (id, slot) in slots.iter_mut() {
-            let rebuilt = match slot {
+        for (id, record) in slots.iter_mut() {
+            let rebuilt = match &mut record.target {
                 ContextSlot::Offscreen(entry) => {
                     let made = offscreen_texture(domain, max_dim, entry.size, entry.format);
                     entry.texture = made.as_ref().ok().cloned();

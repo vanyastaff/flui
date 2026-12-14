@@ -188,12 +188,19 @@ first consumer (the external-content spike), not here.
 
 ## Verification
 
-None of these exist yet.
-
-- A two-window test that asserts one device and one glyph atlas are created.
-- The process-global state gate of [ADR-0097](ADR-0097-no-process-global-state-gate.md) finds no
-  `static` holding a `GpuContext`, a device or an atlas.
-- A clippy `disallowed_types` entry or a type pin showing the atlas types hold no `Mutex`/`RwLock`.
-- The per-platform pacing budget of §5, in CI for Linux, and a recorded run for Win32.
-- The H2 spike's "one window blocked, the other within budget" test with its atlas contention
-  counter.
+- One device and one glyph atlas serve every window:
+  `every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format`
+  (`crates/flui-engine/src/gpu_context/tests.rs`) drives slots of two sizes and two formats
+  through the raster executor and counts one `wgpu::Instance` and one frame painter, which owns
+  the glyph atlas, with nothing built again on a second draw; CI's `test (gpu)` job runs it on a
+  real adapter.
+- No `static` holds a `GpuContext`, a device or an atlas: the reader rule "No process-global
+  state" of AGENTS.md, since [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
+  retired ADR-0097's gate.
+- One thread uses each atlas at a time: `GlyphAtlas` and `TextureAtlas` are pinned `Send` and not
+  `Sync` (`static_assertions` in `crates/flui-engine/src/resources/glyph_atlas.rs` and
+  `atlas.rs`). That neither holds a lock is read before a merge, not checked: a lock inside a
+  `!Sync` type keeps it `!Sync`.
+- Not built yet ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)): §5's per-platform pacing
+  budget in CI for Linux with a recorded run for Win32, and the "one window blocked, the other
+  within budget" test with its atlas contention counter.

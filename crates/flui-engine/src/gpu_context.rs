@@ -28,7 +28,6 @@ use flui_foundation::{
 };
 use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::{DisplayColor, DisplayConnection, SurfaceTarget};
-use rustc_hash::FxHashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pipelines::store::PipelineStore;
@@ -72,7 +71,7 @@ mod warmup;
 use faults::{ContextFaults, InjectedFault};
 pub(crate) use rebuild::DeviceRecipe;
 use rebuild::install_device_diagnostics;
-use slots::{ContextSlot, OffscreenSlot, RebuildRefusals, SlotTable};
+use slots::{ContextSlot, OffscreenSlot, RebuildRefusals, SlotRecord, SlotTable};
 
 /// The one GPU context of an application (ADR-0305 §1).
 ///
@@ -102,11 +101,8 @@ pub struct GpuContext {
     pipeline_store: Option<PipelineStore>,
     blit: Option<SurfaceBlitter>,
     slots: SlotTable,
-    textures: FxHashMap<SlotId, KeptTextures>,
     lineages: crate::record::cache::DrawnLineages<SlotId>,
-    gpu_timers: FxHashMap<SlotId, crate::device::timer::FrameGpuTimer>,
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    unread_counters: FxHashMap<SlotId, crate::frame::protocol::RasterCounters>,
     painter_reports: PainterReports,
     pass_profiling: bool,
     #[cfg(test)]
@@ -229,11 +225,8 @@ impl GpuContext {
             pipeline_store: None,
             blit: None,
             slots: SlotTable::default(),
-            textures: FxHashMap::default(),
             lineages: crate::record::cache::DrawnLineages::new(),
-            gpu_timers: FxHashMap::default(),
             loss_wake: None,
-            unread_counters: FxHashMap::default(),
             painter_reports: PainterReports::default(),
             pass_profiling: false,
             #[cfg(test)]
@@ -349,7 +342,7 @@ impl GpuContext {
     pub(crate) fn resize_slot(&mut self, slot: SlotId, size: (u32, u32)) -> Result<()> {
         let max_dim = self.max_texture_dimension();
         let (adapter, domain) = (&self.adapter, &self.domain);
-        match self.slots.get_mut(slot) {
+        match self.slots.get_mut(slot).map(|record| &mut record.target) {
             Some(ContextSlot::Offscreen(entry)) => {
                 if entry.size == size && entry.texture.is_some() {
                     return Ok(());
@@ -365,27 +358,52 @@ impl GpuContext {
 
     /// Detach `slot`; `false` for a stale id or one already detached.
     pub(crate) fn detach(&mut self, slot: SlotId) -> bool {
-        self.textures.remove(&slot);
-        self.gpu_timers.remove(&slot);
-        self.unread_counters.remove(&slot);
+        let Some(record) = self.slots.remove(slot) else {
+            return false;
+        };
+        let SlotRecord {
+            target,
+            textures,
+            gpu_timer,
+            unread_counters,
+        } = record;
+        // The executor reports the slot detached even when this call panics,
+        // and the host may then destroy the slot's window. So the target,
+        // whose surface presents to that window, goes first, and each step
+        // runs even when one before it unwound: a slot that is gone leaves
+        // no surface, lineage or bind group behind. The first panic resumes
+        // once all of them ran.
+        let mut first = FirstPanic::new();
+        first.contain(|| drop(target));
+        first.contain(|| {
+            #[cfg(test)]
+            assert!(
+                !self.faults.take_detach_panic(),
+                "injected panic in a detach after the slot's target is released"
+            );
+            drop((textures, gpu_timer, unread_counters));
+        });
         if let Some(dead) = self.lineages.draws(slot, None)
             && let Some(painter) = self.painter.as_mut()
         {
-            painter.drop_recordings_of(dead);
+            first.contain(|| painter.drop_recordings_of(dead));
         }
-        let removed = self.slots.remove(slot).is_some();
-        if removed {
-            if let Some(blit) = self.blit.as_mut() {
-                blit.clear_bind_group_cache();
-            }
-            self.reclaim_if_all_windows_hidden();
+        if let Some(blit) = self.blit.as_mut() {
+            first.contain(|| blit.clear_bind_group_cache());
+        }
+        first.contain(|| self.reclaim_if_all_windows_hidden());
+        first.contain(|| {
             let _ = self.domain.poll();
-        }
-        removed
+        });
+        first.resume();
+        true
     }
 
     fn reclaim_if_all_windows_hidden(&mut self) {
-        let any_shown = self.slots.iter().any(|(_, entry)| entry.is_shown());
+        let any_shown = self
+            .slots
+            .iter()
+            .any(|(_, record)| record.target.is_shown());
         if !any_shown && let Some(painter) = self.painter.as_mut() {
             painter.reclaim_transient_pools();
         }
@@ -464,12 +482,15 @@ impl GpuContext {
         #[cfg(test)]
         let fault = self.injected_fault();
         let domain = &self.domain;
-        let timers = &mut self.gpu_timers;
+        let gpu_timer = &mut self
+            .slots
+            .get_mut(slot)
+            .expect("BUG: the offscreen slot was found above and nothing removed it")
+            .gpu_timer;
         let painter_reports = &mut self.painter_reports;
         let mut caught = FirstPanic::new();
         let drawn = caught.contain(|| {
-            let mut timer =
-                epoch.and_then(|epoch| Some((frame_timer(timers, slot, domain)?, epoch)));
+            let mut timer = epoch.and_then(|epoch| Some((frame_timer(gpu_timer, domain)?, epoch)));
             painter.begin_frame_in_scope();
             painter.resize(size.0, size.1);
             let drawn = (|| {
@@ -531,14 +552,19 @@ impl GpuContext {
             self.flush_texture_writes();
         }
         let counters = drawn?;
-        self.unread_counters.insert(slot, counters);
+        if let Some(record) = self.slots.get_mut(slot) {
+            record.unread_counters = Some(counters);
+        }
         Ok(())
     }
 
     /// What `slot`'s last offscreen frame walk and recording did.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn slot_counters(&self, slot: SlotId) -> crate::frame::protocol::RasterCounters {
-        self.unread_counters.get(&slot).copied().unwrap_or_default()
+        self.slots
+            .get(slot)
+            .and_then(|record| record.unread_counters)
+            .unwrap_or_default()
     }
 
     fn render_window(
@@ -561,7 +587,7 @@ impl GpuContext {
         if self.domain.is_lost() {
             return Err(Error::DeviceLost);
         }
-        let target = match self.slots.get(slot) {
+        let target = match self.slots.get(slot).map(|record| &record.target) {
             Some(ContextSlot::Window(window)) => window.target_format(),
             Some(ContextSlot::Offscreen(_)) | None => return Err(not_attached()),
         };
@@ -574,8 +600,9 @@ impl GpuContext {
         // writes `WindowSlot`'s protocol still returns its skip/`NotShown`
         // outcome first.
         if self
-            .textures
-            .get(&slot)
+            .slots
+            .get(slot)
+            .and_then(|record| record.textures.as_ref())
             .is_some_and(|kept| kept.has_pending_writes(&self.domain))
         {
             self.domain.admits_frame()?;
@@ -599,11 +626,15 @@ impl GpuContext {
             adapter,
             domain,
             slots,
-            gpu_timers,
             painter_reports,
             ..
         } = self;
-        let Some(ContextSlot::Window(window)) = slots.get_mut(slot) else {
+        let Some(SlotRecord {
+            target: ContextSlot::Window(window),
+            gpu_timer,
+            ..
+        }) = slots.get_mut(slot)
+        else {
             unreachable!("BUG: the window slot was found above and nothing removed it");
         };
         let mut caught = FirstPanic::new();
@@ -612,7 +643,7 @@ impl GpuContext {
             let gpu = slot_device(adapter, domain);
             let (drawn, rendered) = match draw {
                 WindowDraw::Frame { damage, frame, .. } => {
-                    let mut timer = frame_timer(gpu_timers, slot, domain);
+                    let mut timer = frame_timer(gpu_timer, domain);
                     let rendered = window.render(
                         &gpu,
                         (&mut painter, &mut blit),
@@ -652,8 +683,10 @@ impl GpuContext {
             self.flush_texture_writes();
         }
         let (outcome, counters) = rendered?;
-        if let Some(counters) = counters {
-            self.unread_counters.insert(slot, counters);
+        if let Some(counters) = counters
+            && let Some(record) = self.slots.get_mut(slot)
+        {
+            record.unread_counters = Some(counters);
         }
         Ok(outcome)
     }
@@ -708,7 +741,7 @@ impl GpuContext {
     }
 
     fn offscreen_slot(&self, slot: SlotId) -> Result<&OffscreenSlot> {
-        match self.slots.get(slot) {
+        match self.slots.get(slot).map(|record| &record.target) {
             Some(ContextSlot::Offscreen(entry)) => Ok(entry),
             Some(ContextSlot::Window(_)) => Err(Error::InvalidRenderTarget {
                 reason: "the slot is a window slot, which is not read back",
@@ -727,7 +760,7 @@ impl GpuContext {
             slots,
             ..
         } = self;
-        match slots.get_mut(slot) {
+        match slots.get_mut(slot).map(|record| &mut record.target) {
             Some(ContextSlot::Window(window)) => Some((window, slot_device(adapter, domain))),
             Some(ContextSlot::Offscreen(_)) | None => None,
         }
@@ -750,17 +783,16 @@ pub(super) fn slot_device<'a>(
     }
 }
 
+/// The slot's frame timer, made on its first timed frame; `None` while the
+/// device offers no timestamp queries, and asked again on the next frame.
 fn frame_timer<'t>(
-    timers: &'t mut FxHashMap<SlotId, crate::device::timer::FrameGpuTimer>,
-    slot: SlotId,
+    timer: &'t mut Option<crate::device::timer::FrameGpuTimer>,
     domain: &DeviceDomain,
 ) -> Option<&'t mut crate::device::timer::FrameGpuTimer> {
-    match timers.entry(slot) {
-        std::collections::hash_map::Entry::Occupied(timer) => Some(timer.into_mut()),
-        std::collections::hash_map::Entry::Vacant(vacant) => Some(vacant.insert(
-            crate::device::timer::FrameGpuTimer::try_new(domain.device(), domain.queue())?,
-        )),
+    if timer.is_none() {
+        *timer = crate::device::timer::FrameGpuTimer::try_new(domain.device(), domain.queue());
     }
+    timer.as_mut()
 }
 
 pub(super) fn not_attached() -> Error {
@@ -805,8 +837,8 @@ impl RasterBackend for GpuContext {
             SlotTarget::Window(surface) => self.attach_window(slot, surface, config),
             SlotTarget::Offscreen { size, format } => {
                 self.attach_offscreen(slot, device_extent(size)?, format)?;
-                if let Some(entry) = self.slots.get_mut(slot) {
-                    entry.set_shown(config.visibility.is_shown());
+                if let Some(record) = self.slots.get_mut(slot) {
+                    record.target.set_shown(config.visibility.is_shown());
                 }
                 Ok(())
             }
@@ -857,8 +889,8 @@ impl RasterBackend for GpuContext {
 
     fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
         let shown = visibility.is_shown();
-        if let Some(entry) = self.slots.get_mut(slot) {
-            entry.set_shown(shown);
+        if let Some(record) = self.slots.get_mut(slot) {
+            record.target.set_shown(shown);
         } else {
             return;
         }
@@ -886,7 +918,7 @@ impl RasterBackend for GpuContext {
         if self.rebuilding {
             return Err(Error::DeviceLost);
         }
-        match self.slots.get(slot) {
+        match self.slots.get(slot).map(|record| &record.target) {
             Some(ContextSlot::Window(_)) => self.render_window(slot, frame, scene, damage, at),
             Some(ContextSlot::Offscreen(_)) | None => {
                 self.render_slot_at(
@@ -910,7 +942,7 @@ impl RasterBackend for GpuContext {
         if self.rebuilding {
             return Err(Error::DeviceLost);
         }
-        match self.slots.get(slot) {
+        match self.slots.get(slot).map(|record| &record.target) {
             Some(ContextSlot::Window(_)) => {
                 self.draw_window(slot, scene, WindowDraw::Immediate { font_reset })
             }
@@ -923,8 +955,9 @@ impl RasterBackend for GpuContext {
     }
 
     fn kept_textures(&self, slot: SlotId) -> TextureUpdates {
-        self.textures
-            .get(&slot)
+        self.slots
+            .get(slot)
+            .and_then(|record| record.textures.as_ref())
             .map_or_else(TextureUpdates::default, KeptTextures::newest)
     }
 
@@ -935,6 +968,15 @@ impl RasterBackend for GpuContext {
         if let Some(blit) = self.blit.as_mut() {
             blit.reclaim(level);
         }
+        let _ = self.domain.poll();
+    }
+
+    fn reclaim_transient(&mut self) {
+        if let Some(painter) = self.painter.as_mut() {
+            painter.reclaim_transient_pools();
+        }
+        // The pools' buffers and textures are destroyed once the device is
+        // polled, not when the pools drop them.
         let _ = self.domain.poll();
     }
 
@@ -962,14 +1004,14 @@ impl RasterBackend for GpuContext {
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {
-        self.gpu_timers.get_mut(&slot)?.take()
+        self.slots.get_mut(slot)?.gpu_timer.as_mut()?.take()
     }
 
     fn take_last_counters(
         &mut self,
         slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
-        self.unread_counters.remove(&slot)
+        self.slots.get_mut(slot)?.unread_counters.take()
     }
 }
 

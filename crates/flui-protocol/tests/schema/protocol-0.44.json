@@ -6754,6 +6754,25 @@
         },
         {
           "properties": {
+            "event": {
+              "$ref": "#/$defs/KeyEvent"
+            },
+            "redacted": {
+              "type": "boolean"
+            },
+            "row": {
+              "const": "key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "row",
+            "event"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
             "focus": {
               "anyOf": [
                 {
@@ -8994,13 +9013,9 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "window": {
-          "$ref": "#/$defs/WindowId"
         }
       },
       "required": [
-        "window",
         "recording"
       ],
       "type": "object"
@@ -9042,13 +9057,9 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "window": {
-          "$ref": "#/$defs/WindowId"
         }
       },
       "required": [
-        "window",
         "recording",
         "header"
       ],
@@ -11243,16 +11254,6 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "window": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WindowId"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
