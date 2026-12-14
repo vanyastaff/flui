@@ -85,6 +85,8 @@ mod collection_semantics;
 mod component_child_ordering;
 #[path = "composition.rs"]
 mod composition;
+#[path = "container_decoration.rs"]
+mod container_decoration;
 #[path = "control_cursor.rs"]
 mod control_cursor;
 #[path = "controller_labels.rs"]

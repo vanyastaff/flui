@@ -1037,7 +1037,10 @@ mod border_and_constraints_tests {
             container.set_shared_decoration(Some(Arc::clone(&first))),
             RenderUpdateImpact::PAINT
         );
-        assert!(std::ptr::eq(container.decoration().unwrap(), &*first));
+        assert!(std::ptr::eq(
+            container.decoration().unwrap(),
+            Arc::as_ptr(&first)
+        ));
 
         let equal = Arc::new(BoxDecoration::with_color(Color::RED));
         assert_eq!(
@@ -1045,10 +1048,20 @@ mod border_and_constraints_tests {
             RenderUpdateImpact::NONE
         );
         assert!(
-            std::ptr::eq(container.decoration().unwrap(), &*equal),
+            std::ptr::eq(container.decoration().unwrap(), Arc::as_ptr(&equal)),
             "the container holds the new view's decoration, not a second one"
         );
         assert_eq!(Arc::strong_count(&first), 1, "the replaced one is let go");
+
+        let held = std::ptr::from_ref(container.decoration().unwrap());
+        assert_eq!(
+            container.set_decoration(Some(BoxDecoration::with_color(Color::RED))),
+            RenderUpdateImpact::NONE
+        );
+        assert!(
+            std::ptr::eq(container.decoration().unwrap(), held),
+            "an equal decoration given by value leaves the held one in place"
+        );
 
         assert_eq!(
             container.set_shared_decoration(None),
@@ -1078,6 +1091,24 @@ mod border_and_constraints_tests {
         );
         let _ = container.set_transform(None);
         assert_eq!(container.transform(), None);
+    }
+
+    /// The transform a container's drawing is placed under is the whole one, a
+    /// translation at rest included, which paint applies as an offset and not a layer.
+    #[test]
+    fn a_translation_at_rest_is_the_drawn_transform() {
+        let translation = Matrix4::translation(6.0, 3.0, 0.0);
+        let container = RenderContainer::new().with_transform(translation);
+        let size = Size::new(10.0, 10.0);
+        assert!(
+            RenderBox::paint_effects(&container, size)
+                .transform
+                .is_none()
+        );
+        assert_eq!(
+            RenderBox::drawn_transform(&container, size),
+            Some(translation)
+        );
     }
 
     /// Every container keeps the size of its layout state and the pointers to what most
