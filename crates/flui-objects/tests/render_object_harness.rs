@@ -8424,65 +8424,102 @@ fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
 /// constraints give it: it casts its shadow and paints its fill there, and at
 /// zero size it draws nothing.
 fn harness_physical_model_without_child_paints_its_surface() {
-    let model = || RenderPhysicalModel::new(Color::WHITE).with_elevation(6.0);
-    let shape = || RenderPhysicalShape::new(Color::WHITE).with_elevation(6.0);
+    let surfaces = |clip: Clip| -> [(&'static str, TreeNode); 3] {
+        [
+            (
+                "rectangle model",
+                box_node(
+                    RenderPhysicalModel::new(Color::WHITE)
+                        .with_elevation(6.0)
+                        .with_clip_behavior(clip),
+                ),
+            ),
+            (
+                "circle model",
+                box_node(
+                    RenderPhysicalModel::new(Color::WHITE)
+                        .with_elevation(6.0)
+                        .with_shape(BoxShape::Circle)
+                        .with_clip_behavior(clip),
+                ),
+            ),
+            (
+                "shape",
+                box_node(
+                    RenderPhysicalShape::new(Color::WHITE)
+                        .with_elevation(6.0)
+                        .with_clip_behavior(clip),
+                ),
+            ),
+        ]
+    };
     let fills = |op: &DrawOp| matches!(op, DrawOp::RRect { .. } | DrawOp::Path { .. });
 
-    for (name, run) in [
-        (
-            "model",
-            RenderTester::mount(box_node(model()))
-                .with_size(Size::new(96.0, 64.0))
-                .run_frame(),
-        ),
-        (
-            "shape",
-            RenderTester::mount(box_node(shape()))
-                .with_size(Size::new(96.0, 64.0))
-                .run_frame(),
-        ),
+    for clip in [
+        Clip::None,
+        Clip::HardEdge,
+        Clip::AntiAlias,
+        Clip::AntiAliasWithSaveLayer,
     ] {
-        let commands = run.draw_list();
-        assert_eq!(
-            commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
-            1,
-            "a childless {name} casts its shadow; commands:\n{commands:#?}",
-        );
-        assert_eq!(
-            commands.count(fills),
-            1,
-            "a childless {name} paints its fill once; commands:\n{commands:#?}",
-        );
-        let shadow_idx = commands
-            .position(|op| matches!(op, DrawOp::Shadow { .. }))
-            .expect("shadow counted above");
-        let fill_idx = commands.position(fills).expect("fill counted above");
-        assert!(
-            shadow_idx < fill_idx,
-            "a childless {name} casts its shadow before the fill; commands:\n{commands:#?}",
-        );
-    }
+        for (name, node) in surfaces(clip) {
+            let run = RenderTester::mount(node)
+                .with_size(Size::new(96.0, 64.0))
+                .run_frame();
+            let commands = run.draw_list();
+            assert_eq!(
+                commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
+                1,
+                "a childless {name} under {clip:?} casts its shadow; commands:\n{commands:#?}",
+            );
+            assert_eq!(
+                commands.count(fills),
+                1,
+                "a childless {name} under {clip:?} fills its shape once; commands:\n{commands:#?}",
+            );
+            assert_eq!(
+                commands.count(|op| matches!(op, DrawOp::Paint { .. })),
+                0,
+                "a childless {name} under {clip:?} fills its shape, not the canvas; commands:\n{commands:#?}",
+            );
+            let shadow_idx = commands
+                .position(|op| matches!(op, DrawOp::Shadow { .. }))
+                .expect("shadow counted above");
+            let fill_idx = commands.position(fills).expect("fill counted above");
+            assert!(
+                shadow_idx < fill_idx,
+                "a childless {name} casts its shadow before the fill; commands:\n{commands:#?}",
+            );
+            let clip_layers = run
+                .layer_tree()
+                .expect("a painted frame")
+                .iter()
+                .filter(|(_, node)| {
+                    matches!(
+                        node.layer(),
+                        flui_layer::Layer::ClipRect(_)
+                            | flui_layer::Layer::ClipRRect(_)
+                            | flui_layer::Layer::ClipPath(_)
+                            | flui_layer::Layer::ClipSuperellipse(_)
+                    )
+                })
+                .count();
+            assert_eq!(
+                clip_layers, 0,
+                "a childless {name} under {clip:?} has nothing to clip"
+            );
+        }
 
-    for (name, run) in [
-        (
-            "model",
-            RenderTester::mount(box_node(model()))
+        for (name, node) in surfaces(clip) {
+            let run = RenderTester::mount(node)
                 .with_constraints(loose(200.0))
-                .run_frame(),
-        ),
-        (
-            "shape",
-            RenderTester::mount(box_node(shape()))
-                .with_constraints(loose(200.0))
-                .run_frame(),
-        ),
-    ] {
-        let commands = run.draw_list();
-        assert_eq!(
-            commands.count(|op| matches!(op, DrawOp::Shadow { .. }) || fills(op)),
-            0,
-            "a childless {name} of zero size draws nothing; commands:\n{commands:#?}",
-        );
+                .run_frame();
+            let commands = run.draw_list();
+            assert_eq!(
+                commands.count(|op| matches!(op, DrawOp::Shadow { .. }) || fills(op)),
+                0,
+                "a childless {name} of zero size draws nothing; commands:\n{commands:#?}",
+            );
+        }
     }
 }
 
