@@ -2030,12 +2030,12 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 ///
 /// Each observer's leader is a layer of the content the spinner's tick
 /// patches, so the patch copies and indexes every leader and the damage pass
-/// and the overlay-style walk visit each: a steady frame's heap use grows with
-/// the observers, and past 256 layer elements the patched content is no
-/// longer recycled. Each count is held in its file, and the entry "A
+/// and the overlay-style walk visit each: a steady frame asks the heap for
+/// nothing, as over plain rows, but its instructions grow with the
+/// observers. Each count is held in its file, and the entry "A
 /// composited-layer update copies every observer's leader in its boundary" of
 /// `docs/gaps.md` records it. Once that patch costs nothing per leader, both
-/// windows are held by `hold_scaling` with an empty heap.
+/// windows are held by `hold_scaling`.
 #[test]
 fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
@@ -2073,6 +2073,11 @@ fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
         plain_cost.heap(),
         HeapCounts::default(),
         "premise: a steady spinner frame over plain rows allocates nothing"
+    );
+    assert_eq!(
+        (small_cost.heap(), large_cost.heap()),
+        (HeapCounts::default(), HeapCounts::default()),
+        "a steady spinner frame over observed rows allocates nothing either"
     );
 }
 

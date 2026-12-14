@@ -10,10 +10,10 @@
 //! frame after it attaches again resends.
 
 use flui_foundation::panic::catch;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use flui_foundation::geometry::Point;
-use flui_layer::SceneVersion;
+use flui_layer::{AnnotationScratch, SceneVersion};
 use flui_platform::{PlatformWindow, SystemUiOverlayStyle};
 
 /// Coalesces per-frame overlay-style probes into changes for the platform.
@@ -21,6 +21,9 @@ use flui_platform::{PlatformWindow, SystemUiOverlayStyle};
 pub(crate) struct OverlayStyleCoalescer {
     staged: Cell<Option<SystemUiOverlayStyle>>,
     delivered: Cell<Option<SystemUiOverlayStyle>>,
+    /// The probe's working vector, kept between frames so a probe asks the
+    /// heap for nothing once it holds room for the scene's effects.
+    scratch: RefCell<AnnotationScratch>,
 }
 
 impl OverlayStyleCoalescer {
@@ -29,11 +32,9 @@ impl OverlayStyleCoalescer {
     /// platform's current style alone.
     pub(crate) fn stage(&self, scene: &SceneVersion, width: f64) {
         let probe = Point::new(width * 0.5, 0.0);
-        self.staged.set(
-            scene
-                .find_annotation::<SystemUiOverlayStyle>(probe)
-                .map(|style| *style),
-        );
+        let found = scene
+            .find_annotation_with::<SystemUiOverlayStyle>(probe, &mut self.scratch.borrow_mut());
+        self.staged.set(found.map(|style| *style));
     }
 
     /// The style the last painted frame probed, taken when that frame is handed to its sink: it
