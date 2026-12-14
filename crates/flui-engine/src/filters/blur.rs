@@ -92,12 +92,17 @@ pub(crate) fn kawase_pyramid_plan(
 pub(crate) enum KawaseTerminal {
     /// Upsample all the way back to level 0 (`fb_dim`).
     FullRes,
-    /// For pyramids with `levels >= 3` (`sigma > 12`), stop upsampling at
+    /// For deep pyramids with `levels >= 4` (`sigma > 17`), stop upsampling at
     /// level 1 (half resolution) so the caller's bilinear composite pass
     /// samples the half-res output directly, skipping the full-res 8-tap
     /// upsample pass and cutting the final target's VRAM by 75%.
     HalfRes,
 }
+
+/// Minimum Dual Kawase pyramid depth that terminates at half resolution when
+/// [`KawaseTerminal::HalfRes`] is requested (`levels = 4` corresponds to
+/// `sigma > 17`, where level 0 contributes <= 1.2% of total blur variance).
+const HALF_RES_MIN_KAWASE_LEVELS: u32 = 4;
 
 /// Returns `true` when [`apply_blur_with_terminal`] skips the level-0 full-res
 /// Dual Kawase upsample pass and produces a half-resolution output texture.
@@ -111,7 +116,7 @@ pub(crate) fn kawase_uses_half_res_terminal(
 ) -> bool {
     terminal == KawaseTerminal::HalfRes
         && kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim)
-            .is_some_and(|(levels, _)| levels >= 3)
+            .is_some_and(|(levels, _)| levels >= HALF_RES_MIN_KAWASE_LEVELS)
 }
 
 /// Exact `(texture_fetches, subpasses)` executed by [`apply_blur`] over `fb_dim`,
@@ -143,7 +148,7 @@ pub(crate) fn blur_sampling_work_with_terminal(
 ) -> Option<(usize, usize)> {
     let pixels = (fb_dim.0 as usize).checked_mul(fb_dim.1 as usize)?;
     if let Some((levels, _)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim) {
-        let half_res = terminal == KawaseTerminal::HalfRes && levels >= 3;
+        let half_res = terminal == KawaseTerminal::HalfRes && levels >= HALF_RES_MIN_KAWASE_LEVELS;
         let mut total = if half_res { 0 } else { pixels.checked_mul(8)? };
         for lvl in 1..=levels {
             let mw = (fb_dim.0 >> lvl).max(1) as usize;
@@ -192,7 +197,9 @@ pub(crate) fn blur_target_sizes_with_terminal(
     let mip = |shift: u32| ((fb_w >> shift).max(1), (fb_h >> shift).max(1));
     match kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim) {
         Some((levels, _)) => {
-            let final_level = u32::from(terminal == KawaseTerminal::HalfRes && levels >= 3);
+            let final_level = u32::from(
+                terminal == KawaseTerminal::HalfRes && levels >= HALF_RES_MIN_KAWASE_LEVELS,
+            );
             (1..=levels)
                 .map(mip)
                 .chain((final_level..levels).rev().map(mip))
@@ -391,16 +398,33 @@ mod tests {
     #[test]
     fn half_res_terminal_skips_full_res_upsample_for_deep_kawase_pyramids() {
         let fb_dim = (1280, 720);
+        // levels = 3 (sigma = 13) stays full-res to preserve low-radius precision.
+        assert!(!kawase_uses_half_res_terminal(
+            13.0,
+            13.0,
+            TileMode::Clamp,
+            fb_dim,
+            KawaseTerminal::HalfRes,
+        ));
+        // levels = 4 (sigma = 24) terminates at half resolution.
+        assert!(kawase_uses_half_res_terminal(
+            24.0,
+            24.0,
+            TileMode::Clamp,
+            fb_dim,
+            KawaseTerminal::HalfRes,
+        ));
+
         let full_sizes = blur_target_sizes_with_terminal(
-            16.0,
-            16.0,
+            24.0,
+            24.0,
             TileMode::Clamp,
             fb_dim,
             KawaseTerminal::FullRes,
         );
         let half_sizes = blur_target_sizes_with_terminal(
-            16.0,
-            16.0,
+            24.0,
+            24.0,
             TileMode::Clamp,
             fb_dim,
             KawaseTerminal::HalfRes,
@@ -410,16 +434,16 @@ mod tests {
         assert_eq!(half_sizes.len() + 1, full_sizes.len());
 
         let (full_fetches, full_passes) = blur_sampling_work_with_terminal(
-            16.0,
-            16.0,
+            24.0,
+            24.0,
             TileMode::Clamp,
             fb_dim,
             KawaseTerminal::FullRes,
         )
         .expect("work");
         let (half_fetches, half_passes) = blur_sampling_work_with_terminal(
-            16.0,
-            16.0,
+            24.0,
+            24.0,
             TileMode::Clamp,
             fb_dim,
             KawaseTerminal::HalfRes,
