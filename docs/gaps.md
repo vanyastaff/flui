@@ -1048,7 +1048,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### The engine's limits its code does not lift yet
 
-**Missing:** seven limits of `flui-engine`, each stated where the code holds it:
+> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device, and one that draws elliptical corners under a transform · **Parity:** none (the engine)
+
+Seven limits of `flui-engine`, each stated where the code holds it:
 
 - a panic in one layer's paint fails the whole frame; isolating the layer inside `render_scene`
   changes the frame contract and needs its own ADR;
@@ -1059,9 +1061,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   is not read outside the viewport, and a backdrop takes one filter, not a chain;
 - elliptical local corner radii are drawn with a max-radius approximation;
 - the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
-
-**Who it hurts:** an application with many clipped or filtered layers on a memory-constrained
-device, and one that draws elliptical corners under a transform.
 
 ### The engine's goldens hold on one adapter, and cover part of the engine
 
