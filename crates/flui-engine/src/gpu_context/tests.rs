@@ -1291,7 +1291,7 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
         sender.drain_outcomes(slot, &mut settled);
         settled[0].status
     };
-    let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes.get();
+    let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes();
 
     assert_eq!(draw(&mut executor, Some(10)), FrameStatus::Presented);
     assert_eq!(
@@ -1787,7 +1787,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                 )
             };
             assert_eq!(
-                (context.texture_writes, context.texture_flushes.get()),
+                (context.texture_writes(), context.texture_flushes()),
                 (0, 0),
                 "window {window}: a refused frame writes nothing to flush"
             );
