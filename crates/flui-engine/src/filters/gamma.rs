@@ -24,15 +24,16 @@
 //! two transients of the frame graph whose intervals overlap, so they never
 //! alias (ADR-0429).
 
-use std::sync::Arc;
-
 use bytemuck::cast_slice;
 
 pub(crate) use pipeline::GammaPipeline;
 use pipeline::gamma_direction_to_u32;
 
 use crate::{
-    graph::PassTarget, record::command_ir::GammaDirection, resources::uniform_pool::UniformPool,
+    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
+    graph::PassTarget,
+    record::command_ir::GammaDirection,
+    resources::uniform_pool::UniformPool,
 };
 
 mod generated;
@@ -53,47 +54,23 @@ pub(crate) fn apply_gamma(
     target: &PassTarget,
     pipeline: &GammaPipeline,
     uniform_pool: &mut UniformPool,
-    device: &Arc<wgpu::Device>,
+    device: &wgpu::Device,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) {
-    // Build the uniform: direction flag; padding is zero-filled by the generated ctor.
     let uniform = gamma::GammaUniforms::new(gamma_direction_to_u32(direction));
-    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
-
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Gamma Filter Bind Group"),
-        layout: &pipeline.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-            },
-        ],
-    });
-
-    let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Gamma Filter Pass"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &target.view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: target.ops,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    render_pass.set_pipeline(&pipeline.pipeline);
-    render_pass.set_bind_group(0, &bind_group, &[]);
-    // The vertex shader synthesises its 6 vertices: no vertex buffer.
-    render_pass.draw(0..6, 0..1);
+    encode_single_source_filter(
+        SingleSourceFilterPass {
+            label: "Gamma Filter Pass",
+            pipeline: &pipeline.pipeline,
+            bind_group_layout: &pipeline.bind_group_layout,
+            sampler: &pipeline.sampler,
+            uniform_bytes: cast_slice(&[uniform]),
+            source,
+            target,
+            timestamp_writes: None,
+        },
+        uniform_pool,
+        device,
+        encoder,
+    );
 }

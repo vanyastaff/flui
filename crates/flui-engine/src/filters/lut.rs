@@ -1,11 +1,14 @@
 //! 1D (`256x1`) and 3D (`dimension^3`) RGBA8 color lookup table filter passes.
 
-use std::sync::Arc;
-
 use bytemuck::{Pod, Zeroable, cast_slice};
 use flui_painting::paint::{ColorLut, ColorLutKind};
 
-use crate::{graph::PassTarget, pipelines::PipelineDevice, resources::GpuResources};
+use crate::{
+    filters::pass::{FilterSamplers, FullscreenPipelineSpec, create_fullscreen_replace_pipeline},
+    graph::PassTarget,
+    pipelines::PipelineDevice,
+    resources::GpuResources,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -43,7 +46,11 @@ pub(crate) struct LutPipeline {
 }
 
 impl LutPipeline {
-    pub(crate) fn new(gpu: PipelineDevice<'_>, surface_format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        gpu: PipelineDevice<'_>,
+        surface_format: wgpu::TextureFormat,
+        samplers: &FilterSamplers,
+    ) -> Self {
         let device = gpu.device();
 
         let make_layout = |label: &'static str, view_dimension: wgpu::TextureViewDimension| {
@@ -93,67 +100,33 @@ impl LutPipeline {
         let layout_1d = make_layout("LUT 1D Bind Group Layout", wgpu::TextureViewDimension::D2);
         let layout_3d = make_layout("LUT 3D Bind Group Layout", wgpu::TextureViewDimension::D3);
 
-        let build_pipeline =
-            |label: &'static str, layout: &wgpu::BindGroupLayout, wgsl: &'static str| {
-                let pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some(label),
-                    bind_group_layouts: &[Some(layout)],
-                    immediate_size: 0,
-                });
-                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(label),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(wgsl)),
-                });
-                gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipe_layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: surface_format,
-                            blend: Some(wgpu::BlendState::REPLACE),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-
-        let pipeline_1d = build_pipeline("LUT 1D Pipeline", &layout_1d, crate::shaders::LUT_1D);
-        let pipeline_3d = build_pipeline("LUT 3D Pipeline", &layout_3d, crate::shaders::LUT_3D);
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("LUT Linear Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let pipeline_1d = create_fullscreen_replace_pipeline(
+            gpu,
+            FullscreenPipelineSpec {
+                label: "LUT 1D Pipeline",
+                bind_group_layouts: &[Some(&layout_1d)],
+                wgsl: crate::shaders::LUT_1D,
+                surface_format,
+                constants: &[],
+            },
+        );
+        let pipeline_3d = create_fullscreen_replace_pipeline(
+            gpu,
+            FullscreenPipelineSpec {
+                label: "LUT 3D Pipeline",
+                bind_group_layouts: &[Some(&layout_3d)],
+                wgsl: crate::shaders::LUT_3D,
+                surface_format,
+                constants: &[],
+            },
+        );
 
         Self {
             pipeline_1d,
             pipeline_3d,
             layout_1d,
             layout_3d,
-            sampler,
+            sampler: samplers.linear.clone(),
         }
     }
 }
@@ -285,8 +258,8 @@ pub(crate) fn upload_lut(
 /// Disjoint GPU execution borrows for a LUT filter pass.
 pub(crate) struct LutGpuEnv<'a> {
     pub resources: &'a mut GpuResources,
-    pub device: &'a Arc<wgpu::Device>,
-    pub queue: &'a Arc<wgpu::Queue>,
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }
 

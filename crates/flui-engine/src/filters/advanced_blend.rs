@@ -670,10 +670,12 @@ mod synthetic_op_tests {
         let mask_layout = clip_fixture_layout(&device);
         let disabled_mask = clip_fixture(&device, &queue, &mask_layout, None);
         let half_mask = clip_fixture(&device, &queue, &mask_layout, Some(128));
+        let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = AdvancedBlendPipeline::new(
             crate::pipelines::PipelineDevice::uncached(&device),
             TEST_FORMAT,
             &mask_layout,
+            &filter_samplers,
         );
         let mut pool = TexturePool::with_capacity(Arc::clone(&device), 16);
         let mut resources = GpuResources::new(crate::device::domain::DeviceDomain::new(
