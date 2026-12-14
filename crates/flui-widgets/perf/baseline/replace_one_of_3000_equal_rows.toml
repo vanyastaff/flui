@@ -4,7 +4,7 @@
 
 [replace_one_of_3000_equal_rows]
 allocated_bytes = 1865937
-allocations = 3161
+allocations = 3160
 builds_run = 25
 damage_full = 0
 damage_rects = 1

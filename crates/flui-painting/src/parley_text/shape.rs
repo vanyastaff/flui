@@ -760,7 +760,7 @@ impl SpanSources {
 /// A layout and what it was shaped from.
 struct Shaped {
     layout: Layout<SpanBrush>,
-    text: String,
+    text: Arc<str>,
     spans: Vec<ShapedSpan>,
     run_colors: Vec<Option<Color>>,
 }
@@ -1029,7 +1029,7 @@ impl TextContext {
             && paragraph
                 .spans
                 .iter()
-                .try_fold(before.shaping.text.as_str(), |rest, (text, _)| {
+                .try_fold(&*before.shaping.text, |rest, (text, _)| {
                     rest.strip_prefix(text.as_str())
                 })
                 .is_some_and(str::is_empty);
@@ -1186,7 +1186,7 @@ impl TextContext {
         {
             self.shaped += 1;
         }
-        let text: String = spans.iter().map(|(text, _)| text.as_str()).collect();
+        let text = self.joined_text(spans);
         let breaks = one_break_per_crlf(&text);
 
         // Families are resolved against the collection before the builder
@@ -2052,7 +2052,7 @@ mod relayout_tests {
     /// What a layout lays out: its text and its metrics.
     fn laid_out(layout: &ParagraphLayout) -> (String, String) {
         (
-            layout.shaping.text.clone(),
+            layout.shaping.text.to_string(),
             format!("{:?}", layout.metrics()),
         )
     }
@@ -2063,6 +2063,36 @@ mod relayout_tests {
                 .shape(paragraph)
                 .expect("the fixture shapes"),
         )
+    }
+
+    /// A painted paragraph holds the text of the shaping it was painted
+    /// from, shared, under any root colour, and so does one painted after
+    /// the shaping is broken again at another width.
+    #[test]
+    fn a_painted_paragraph_shares_its_shaping_text() {
+        let fonts = FontCollection::new();
+        let words = spans(&["Some words ", "that wrap here"]);
+        let mut ctx = TextContext::new(&fonts);
+        let layout = ctx.shape(&spec(&words, 400.0)).expect("the fixture shapes");
+        for root in [None, Some(crate::styling::Color::BLACK)] {
+            let painted = layout.to_shaped(root);
+            assert!(
+                std::sync::Arc::ptr_eq(&painted.text, &layout.shaping.text),
+                "{root:?}"
+            );
+            assert_eq!(painted.text(), "Some words that wrap here");
+        }
+        let text = std::sync::Arc::clone(&layout.shaping.text);
+        let narrow = ctx
+            .relayout_measured(&spec(&words, 60.0), Some(layout))
+            .expect("the fixture breaks again")
+            .0;
+        assert!(narrow.metrics().line_count > 1, "the fixture wraps at 60");
+        assert!(
+            std::sync::Arc::ptr_eq(&narrow.shaping.text, &text),
+            "breaking again keeps the text"
+        );
+        assert!(std::sync::Arc::ptr_eq(&narrow.to_shaped(None).text, &text));
     }
 
     /// A `before` shaped from other spans is shaped again, never broken

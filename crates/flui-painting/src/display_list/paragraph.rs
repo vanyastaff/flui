@@ -11,6 +11,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{Rect, Size};
 use smallvec::SmallVec;
@@ -191,12 +192,13 @@ impl fmt::Display for SpanDescription {
 ///
 /// The tables a label needs (its lines, faces, runs, glyphs, variation
 /// coordinates and spans) live inline in the paragraph up to the capacities
-/// below, so a paragraph within them is one allocation besides its text: the
-/// `Arc` the display list holds it in. A larger table spills to the heap
-/// whole.
+/// below, so a paragraph within them is one allocation, the `Arc` the display
+/// list holds it in; its text is the shaping's, shared. A larger table spills
+/// to the heap whole.
 #[derive(Clone)]
 pub struct ShapedParagraph {
-    pub(crate) text: Box<str>,
+    /// The text, shared with the shaping the paragraph was painted from.
+    pub(crate) text: Arc<str>,
     pub(crate) size: Size<f64>,
     pub(crate) baselines: SmallVec<[f32; INLINE_LINES]>,
     pub(crate) ink: Option<Rect<f64>>,
