@@ -112,25 +112,16 @@ there. Here the bound is COM's, the value stays where it was made, the refusal i
 the caller reads, and there is no `unsafe impl`. `ComState` is `pub(crate)` and has no use
 outside an `#[implement]` type.
 
-### §3. `OwnerSlot` is not deleted
+### §3. `OwnerSlot` stays as the storage of `ComState`
 
-`OwnerCell` and `OwnerMap` go with their last user, as ADR-0327 decided. `OwnerSlot` and its
-thread-local table `OWNER_VALUES` stay in `owner/slot.rs`, and two users are meant to keep them:
-
-- `ComState`, on the Win32 host;
-- `OwnerWeak`, the weak reference to an owner-thread value that a `Send` handle or a queued
-  request carries back to its owner (`OpenedWindow`, a queued close).
-
-Every other holder at this record's date (callback, handler, hook and journal slots of the
-delivery, the signal's platform slot, `OleTransfer`'s owner, the headless, Android and web
-hosts' slots) is transitional: it leaves as its structure becomes owner-local under ADR-0327
-§5, and `docs/gaps.md` carries it until then, a holder ADR-0327 names no step for included. A
-new structure of a host holds its state directly and takes no slot.
+`OwnerCell`, `OwnerMap` and `OwnerWeak` are deleted (ADR-0327). `OwnerSlot` and its thread-local
+table `OWNER_VALUES` stay in `owner/slot.rs`, and `ComState` on the Win32 host is their one user.
+A structure of a host holds its state directly and takes no slot.
 
 `OWNER_VALUES` is a thread's table of its own values, reached only by that thread and only
 through a slot's key. ADR-0097 §2 lists the permanent classes of global state and none fits a
 per-thread value table, so this record adds the one entry by name: `OWNER_VALUES` is permanent
-as the storage of `ComState` and `OwnerWeak`. No other `thread_local!` follows from it.
+as the storage of `ComState`. No other `thread_local!` follows from it.
 
 ### §4. A release on another thread runs no destructor there
 

@@ -17,7 +17,7 @@ use flui_protocol::semantics::SemanticsRole;
 use flui_protocol::wire::Role;
 
 /// The `accesskit_android` version [`class_for`] and [`ROLES`] were transcribed from.
-pub const ADAPTER_CHECKED_AGAINST: &str = "0.9.1";
+pub const ADAPTER_CHECKED_AGAINST: &str = "0.10.0";
 
 /// The class of every role the adapter names no class for.
 pub const VIEW: &str = "android.view.View";

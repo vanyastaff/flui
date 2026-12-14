@@ -1,5 +1,6 @@
 //! The Apple accessibility adapters: NSAccessibility on macOS, UIAccessibility
-//! on iOS, and the adapter cell the iOS bridge shares with its view.
+//! on iOS, and the adapter cell and text input link the iOS bridge shares with
+//! its views.
 
 #[cfg(any(target_os = "ios", test))]
 mod adapter_cell;
@@ -7,6 +8,8 @@ mod adapter_cell;
 mod ios;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "ios", test))]
+mod text_input_link;
 
 #[cfg(target_os = "ios")]
 pub(crate) use ios::IosAccessibility;

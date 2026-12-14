@@ -1923,7 +1923,7 @@ fn a_device_rebuild_refuses_the_frames_stamped_before_it_and_redraws_in_full() {
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1, "the first rebuild runs at once");
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
         [(2, FrameStatus::SurfaceStale)],
@@ -1973,7 +1973,7 @@ fn a_device_rebuild_keeps_the_barrier_of_a_refused_size() {
         }));
     rig.backend.lose_device();
     let _ = rig.executor.step();
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     let _ = rig
         .sender
         .send(frame(restamped(&rig, at), 1))
@@ -2003,7 +2003,7 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
         [(1, FrameStatus::DeviceLost)]
     );
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
@@ -2013,7 +2013,8 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
     assert!(rig.sender.take_device_failure().is_none(), "taken once");
     let retry_at = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("a failed rebuild arms the next");
 
     let _ = rig.executor.step();
@@ -2026,8 +2027,8 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
         .expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 2);
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
-    assert_eq!(rig.sender.device_retry_at(), None);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().retry_at, None);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
         [(2, FrameStatus::SurfaceStale)]
@@ -2048,7 +2049,8 @@ fn a_slow_failed_rebuild_waits_its_backoff_from_when_it_ended() {
     let _ = rig.executor.step();
     let retry_at = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("a failed rebuild arms the next");
     assert_eq!(
         retry_at.duration_since(MonotonicClock::now(&rig.clock)),
@@ -2072,7 +2074,7 @@ fn give_up(rig: &mut Rig) {
             .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
     }
     let mut turns = 0;
-    while !matches!(rig.sender.device_health(), DeviceHealth::GivenUp { .. }) {
+    while !matches!(rig.sender.device().health, DeviceHealth::GivenUp { .. }) {
         assert!(turns < 64, "the rebuild is given up");
         let _ = rig.executor.step();
         rig.clock.advance(Duration::from_secs(1));
@@ -2093,12 +2095,12 @@ fn a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device() {
     give_up(&mut rig);
     let given_up = rebuilds(&rig.backend);
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::GivenUp {
             attempts: u32::try_from(given_up).expect("a short streak")
         }
     );
-    assert_eq!(rig.sender.device_retry_at(), None, "nothing to wake for");
+    assert_eq!(rig.sender.device().retry_at, None, "nothing to wake for");
     rig.clock.advance(Duration::from_secs(3600));
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     let _ = rig.executor.step();
@@ -2122,7 +2124,7 @@ fn a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device() {
         rig.backend.calls().contains(&SlotCall::AdoptDevice),
         "the backend adopts the probed device"
     );
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     let record = rig
         .sender
         .slot_status(at.slot)
@@ -2163,7 +2165,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
                 .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
             let _ = rig.executor.step();
             assert_eq!(
-                rig.sender.device_health(),
+                rig.sender.device().health,
                 DeviceHealth::Rebuilding { attempts: 1 }
             );
         }
@@ -2180,7 +2182,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
                 .count()
         };
         assert_eq!(adoptions(), 1, "lost: {lost}");
-        assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+        assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
         let record = rig
             .sender
             .slot_status(at.slot)
@@ -2211,7 +2213,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
         adoptions, 2,
         "the second probe is the one the owner's factory serves"
     );
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 }
 
 /// A rebuild that panics once its new device is in place leaves the backend
@@ -2237,7 +2239,7 @@ fn a_rebuild_that_panics_with_its_device_in_place_restamps_every_slot() {
         [(1, FrameStatus::SurfaceStale)],
         "a frame stamped before the loss is refused"
     );
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     let _ = rig
         .sender
         .send(frame(restamped(&rig, at), 2))
@@ -2264,18 +2266,18 @@ fn a_loss_met_by_a_frame_is_published_with_its_rebuild_due_now() {
         [(1, FrameStatus::DeviceLost)]
     );
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 0 }
     );
     assert_eq!(
-        rig.sender.device_retry_at(),
+        rig.sender.device().retry_at,
         Some(MonotonicClock::now(&rig.clock)),
         "the first rebuild is due now"
     );
     assert_eq!(rebuilds(&rig.backend), 0, "the next turn rebuilds");
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 }
 
 /// A clock over a manual timeline that panics on every read once armed: the
@@ -2320,10 +2322,10 @@ fn a_panicking_clock_still_publishes_a_loss_and_wakes_the_owner() {
         "the clock's panic is resumed"
     );
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 0 }
     );
-    assert!(rig.sender.device_retry_at().is_some(), "a rebuild is due");
+    assert!(rig.sender.device().retry_at.is_some(), "a rebuild is due");
     assert!(
         rig.wakes.load(Ordering::SeqCst) > woken,
         "the owner is woken"
@@ -2340,11 +2342,11 @@ fn a_backend_that_cannot_request_devices_gives_up_at_once() {
     rig.backend.lose_device();
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::GivenUp { attempts: 0 }
     );
     assert_eq!(rebuilds(&rig.backend), 0, "no attempt is made");
-    assert_eq!(rig.sender.device_retry_at(), None);
+    assert_eq!(rig.sender.device().retry_at, None);
     assert!(matches!(
         rig.sender.take_device_failure(),
         Some(Error::GpuUnavailable)
@@ -2513,13 +2515,13 @@ fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
     assert_eq!(rig.backend.held_device_requests(), 1);
     assert_eq!(rebuilds(&rig.backend), 0, "nothing is installed yet");
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 0 }
     );
     // The request's deadline: `DEVICE_REQUEST_DEADLINE`, five seconds.
     let requested = MonotonicClock::now(&rig.clock);
     assert_eq!(
-        rig.sender.device_retry_at(),
+        rig.sender.device().retry_at,
         Some(requested + Duration::from_secs(5)),
         "a request under way owes only its deadline"
     );
@@ -2539,7 +2541,7 @@ fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
         .expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
         [(2, FrameStatus::SurfaceStale)],
@@ -2571,7 +2573,7 @@ fn an_answer_nobody_waits_for_installs_nothing() {
     let _ = rig.executor.step();
     rig.backend.recover_device();
     let _ = rig.executor.step();
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 
     assert!(rig.backend.answer_device_request(), "the late answer");
     let _ = rig.executor.step();
@@ -2587,7 +2589,7 @@ fn an_answer_nobody_waits_for_installs_nothing() {
     assert!(rig.backend.answer_device_request());
     let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 }
 
 /// A request that answers no device fails its attempt when the answer is
@@ -2609,7 +2611,7 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     let answered = MonotonicClock::now(&rig.clock);
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
@@ -2618,7 +2620,8 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     ));
     let retry_at = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("a failed request arms the next");
     assert_eq!(
         retry_at.duration_since(answered),
@@ -2642,13 +2645,14 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     let _ = rig.executor.step();
     let deadline = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("a request under way owes its deadline");
     rig.clock
         .advance(deadline.duration_since(MonotonicClock::now(&rig.clock)));
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.device_health(),
+        rig.sender.device().health,
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
@@ -2657,7 +2661,8 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     ));
     let retry_at = rig
         .sender
-        .device_retry_at()
+        .device()
+        .retry_at
         .expect("the failed attempt arms the next");
     rig.clock
         .advance(retry_at.duration_since(MonotonicClock::now(&rig.clock)));
@@ -2669,7 +2674,7 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     );
     assert!(rig.backend.answer_device_request());
     let _ = rig.executor.step();
-    assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(rig.sender.device().health, DeviceHealth::Healthy);
 }
 
 /// The GPU times a backend read back reach the owner through the slot's

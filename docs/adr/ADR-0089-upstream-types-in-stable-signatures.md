@@ -152,8 +152,8 @@ and never in a Stable crate:
   an accesskit role/property hook (`flui_sdk::a11y::accesskit_NNN`), a ui-events module, and
   `flui_sdk::gpu`. The accesskit hook runs last, may fill only properties the owning semantics
   model left empty, and cannot change node identity or tree structure.
-- `flui_sdk::gpu` is behind a feature named for the pinned wgpu major (`wgpu-30` for the
-  workspace's `wgpu = "30.0"`). Its consumer is a FLUI API through which an application shows
+- `flui_sdk::gpu` is behind a feature named for the pinned wgpu major (`wgpu-31` for the
+  workspace's `wgpu = "31.0"`). Its consumer is a FLUI API through which an application shows
   external GPU content, and the pull request that adds it also settles
   `flui-sdk`'s reach, since ADR-0081 forbids its tier K to reach `wgpu` and `flui-engine`
   ([#3584](https://github.com/vanyastaff/flui/issues/3584)). Until then `pub use ::wgpu` stays

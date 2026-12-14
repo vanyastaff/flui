@@ -83,13 +83,13 @@ and `scene3d/`, each group's root file stating what it holds. The entry points
 |---|---|---|
 | Entry points | `gpu_context.rs`, `gpu_context/`, `device/adapter.rs`, `surface/factory.rs`, `surface/slot.rs`, `surface/present.rs`, `headless.rs` | `GpuContext` (one instance, device and painter shared by every slot, ADR-0305 §1; each slot's external textures kept apart, since each presentation mints its own `TextureId`s, uploaded only when the slot draws (a frame that wrote and submitted nothing flushes the writes, since `write_texture` holds staging memory until a submission), lent to the painter for the slot's frame and uploaded again on a rebuilt device; `bootstrap` probes the backends over the host's `DisplayConnection` and the first window, and the raster executor's backend); `SurfaceFactory` (the owner thread's `!Send` maker of `PendingSurface`s on the context's instance, which refuses a target on another display before wgpu sees it, §2); `WindowSlot` (a window's surface, configuration, frame protocol and recovery inside the context; it attaches unconfigured and its first size configures it, and a surface still lost after a reconfigure is dropped for the owner to replace through the factory and `Restore`, never made again by the executor); the acquire and present path of a window slot (`surface_present`, its escalation pinned GPU-free through the `SurfaceAcquireBackend` seam); the adapter and negotiated device a probed backend attempt asks for (`adapter`, with `GpuCapabilities`); `HeadlessRenderer` (a context with one offscreen slot, rasterising a tree to RGBA8 bytes) |
 | Window ownership | `surface/target.rs`, `surface/lease.rs`, `device/adapter.rs` | The owned `'static` handle source a surface is created over; the lease that pins surface-before-target drop order; adapter/device acquisition policy |
-| Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs`, `layers/offscreen.rs`, `layers/compositor.rs` | Iterative layer traversal; per-variant lowering of `Layer`; `DrawCommand` → painter routing; offscreen layer rendering and compositing; save/restore layer state |
+| Frame walk | `layers/walk.rs`, `layers/dispatcher.rs`, `layers/dispatcher/`, `layers/offscreen.rs`, `layers/compositor.rs` | Iterative layer traversal; per-variant lowering of `Layer`; `DrawCommand` → painter routing; offscreen layer rendering and compositing; save/restore layer state |
 | Recording | `painter.rs`, `painter/`, `record/batches/`, `record/command_ir.rs`, `record/command_ir/`, `record/state_stack.rs`, `record/cache.rs`, `record/recency.rs` | `FramePainter` (per-frame coordinator), `DrawBatcher` (per-primitive record methods), the Command IR they write, the transform/clip stacks, the recordings of unchanged chunks kept across frames and the recency order they are evicted in |
 | Replay | `replay.rs`, `replay/`, `pixel_space.rs`, `pipelines.rs`, `pipelines/{variants,set,library,deferred,unit_quad,textures,warmup,store}.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders.rs` | Command IR → wgpu encoding; the root-pixel and attachment-texel rects a scissor passes through; pipeline caching keyed by blend/coverage state; the one seam that creates and counts a pipeline, the worker that builds a format's key space ahead of its frames and the pipeline cache kept between runs (ADR-0420); instance layouts; WGSL |
 | Offscreen effects | `filters/`, `layers/image_filter.rs`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/ssaa.rs`, `replay/path_shadow.rs` | Ordered shader masks, separable Gaussian and Dual Kawase backdrop/image blurs (`filters/blur.rs`), morphological dilate/erode (`filters/morphology.rs`, preserving HDR `Rgba16Float` channels above `1.0` under `erode`), the affine and projective resample a transform image filter and a transform layer with a perspective row lower to (`filters/resample.rs`, its camera-plane-clipped bounds in `filters/resample/homography.rs`; the layer's plane map in `record/plane_map.rs` and its group in `painter/projective.rs`, ADR-0437), colour matrices, 1D and 3D hardware-interpolated colour LUTs (`filters/lut.rs`), Naga AST- and host-layout-validated WGSL `FragmentProgram` shaders (`pipelines/fragment_program.rs`), dst-read blends, supersampled path AA over pooled textures, and the blurred shadow of a path no analytic instance fits (`replay/path_shadow.rs`: an `R8Unorm` silhouette mask, two Gaussian passes and a tinted composite on the frame graph, ADR-0428, ADR-0429); the filter encoders take a source view and the targets the frame graph bound, for image filters, layer filter chains and backdrop reads alike, and clip masks, SSAA tiles and an advanced blend's backdrop copy still take pool textures (`layers/image_filter.rs` replays an image filter, `layers/offscreen.rs` a layer and an advanced shape, `painter/backdrop.rs` a backdrop read through the `BackdropGeometry::plan` the lowering shares) |
 | Render graph & 3D | `graph.rs`, `graph/{node,compile,transient,frame}.rs`, `scene3d.rs`, `scene3d/{uniforms,pipelines,resources,batches,bindings,dfg,frame_data,lighting,pbr,recording,ahead,cards,record}.rs` | `RenderGraph` DAG (declaration-order schedule with RAW/WAW/WAR edges, dead-pass culling, empty `Clear` pass folding, exact-descriptor transient aliasing, TBDR `StoreOp::Discard`, ADR-0414); `FrameGraph` (`graph/frame.rs`) lowers each frame's image filters, path shadows, layer offscreens and their filter chains, advanced-shape foregrounds and backdrop reads (their group snapshots and copies on `PassKind::Copy`), nested ones included, onto one such graph before replay and hands replay each pass's target and operations by `StageId` (ADR-0429); `Scene3d` (`3D-in-2D` MSAA 4x + `Depth32Float` Cook-Torrance GGX PBR + lazy directional PCF shadow map + live 2D surface textures: a `SurfacePicture`, or a `MeshSurface` layer subtree the record walk diverts into an isolated recording keyed by its `MeshSurfaceId` and the bound material takes by that id, `painter/mesh_surface.rs`, ADR-0438) and `CardScene3d` (`2D-in-3D` `4x4` `Mat4` projective `Card3d` quads with shared `Depth32Float` Z-testing, McGuire-Bavoil `WBOIT`, and `ClipChain` group compositing); a top-level `Scene3d` is prepared before the walk into a `Scene3dRecording` of owned handles (`scene3d/recording.rs`) and recorded on the encode worker, its buffer placed after its live surfaces' and before the walk's (`scene3d/ahead.rs`, ADR-0432); its instances sharing a mesh, a material binding, a face mode and a blend class draw as one batch, one `draw_indexed` per pass over their records in a per-instance vertex buffer (`scene3d/batches.rs`), each scene writing its uniforms and instance records as one region of a frame buffer that persists across frames (`scene3d/frame_data.rs`), its bind groups kept across frames and keyed by the resources they name (`scene3d/bindings.rs`), and its translucent instances composited through the same WBOIT targets and resolve as the cards (ADR-0434); the PBR pass walks at most eight point and spot lights from the scene uniforms and shades the environment from nine spherical-harmonic radiance coefficients, its specular scaled by a split-sum DFG table precomputed in the repository (`scene3d/dfg_table.bin`) and uploaded once with the fallback textures (`scene3d/{lighting,dfg}.rs`, ADR-0435) |
 | Presentation blit | `blit.rs`, `blit/` | Cached intermediate-to-surface copy, independent of layer effects |
-| GPU resources | `resources.rs`, `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/mipmap.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching (newly uploaded textures start marked used for their upload frame, `TextureKey` separates `mipmapped` standalone entries from 2D atlas entries so both representations coexist within one frame and across `RecordingCache`, and `FramePainter::end_frame_maintenance` syncs `GpuReplay` bind-group epochs), premultiplied GPU mipmap generator (`resources/mipmap.rs`) and KTX2 `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` uploads (`ktx2_native_format`: `BC1` RGB as `Bc1RgbaUnorm` where no block selects transparent black, ADR-0431), `StagingBelt`-staged vertex and index buffers (`buffer_pool.rs`), `queue.write_buffer` sub-allocated uniform ring buffers and `@group(2)` `ClipTable` uniform buffers (`uniform_pool.rs`), the 2-page glyph atlas (`R8Unorm` mask and `Rgba8Unorm` colour / `COLRv0`/`COLRv1` / bitmap / 3-channel MSDF with premultiplied colour-glyph bilinear filtering, ADR-0413), and the `lyon` tessellator adapter |
+| GPU resources | `resources.rs`, `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/mipmap.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/external_textures/import.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching (newly uploaded textures start marked used for their upload frame, `TextureKey` separates `mipmapped` standalone entries from 2D atlas entries so both representations coexist within one frame and across `RecordingCache`, and `FramePainter::end_frame_maintenance` syncs `GpuReplay` bind-group epochs), premultiplied GPU mipmap generator (`resources/mipmap.rs`) and KTX2 `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` uploads (`ktx2_native_format`: `BC1` RGB as `Bc1RgbaUnorm` where no block selects transparent black, ADR-0431), `StagingBelt`-staged vertex and index buffers (`buffer_pool.rs`), `queue.write_buffer` sub-allocated uniform ring buffers and `@group(2)` `ClipTable` uniform buffers (`uniform_pool.rs`), the 2-page glyph atlas (`R8Unorm` mask and `Rgba8Unorm` colour / `COLRv0`/`COLRv1` / bitmap / 3-channel MSDF with premultiplied colour-glyph bilinear filtering, ADR-0413), and the `lyon` tessellator adapter |
 | Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§6, §8 for the device request a worker answers under a `DeviceRequestId`): slot ids the owner mints, the closed commands, each slot's inbox (a mutex held only to swap values; the device record has another) and settlement ring, the inline step and the raster thread (`RasterExecutor::spawn`, `ExecutorHandle`, a doorbell every send rings, a deadline-bounded wait for an attach's answer, a detach and a stop, each settlement marked when a call on its slot panicked since the previous one and the owner has not taken the panic, a panic held in place of a refusal), and `RasterBackend`, its GPU-free seam; `PresentOutcome`, what a frame became; per-frame `RasterCounters` (with `inbox_wait_us` and `raster_cpu_us`), carried on `FrameOutcome::counters`; a frame's GPU time (`flui_foundation::GpuFrameTime`), which `RasterSender::drain_gpu_times` hands the owner |
 | GPU frame time | `device/timer.rs`, `device/pass_profiler.rs` | `FrameGpuTimer` (ADR-0388): per slot, one timestamp query set holding a ring of three frame pairs around a frame's encoder, read back after the GPU finished (a dropped map callback reclaims the entry with a fresh readback buffer); `GpuPassProfiler` (`PassTiming`): per-render-pass GPU nanoseconds through `RenderPassTimestampWrites` over one shared double-buffered query set, off by default (no query set and no `map_async` until armed) and armed only by `HeadlessRenderer::set_pass_profiling`, whose `take_pass_timings` reads the newest profiled frame; without `TIMESTAMP_QUERY` an armed profiler records each pass's label with no duration |
 | GPU work tally, encode worker | `frame/encoder.rs`, `frame/encode_worker.rs` | `FrameEncoder`, the command encoder a frame records into, which holds the frame's finished buffers in submission order (`FrameCommands`): `split` finishes what was recorded and continues in a fresh encoder, `insert` places a buffer another thread recorded at a split's position, and the work it tallied joins the frame's; `EncodeWorker`, a painter's thread that records a `SideRecording` into its own encoder and finishes it, answered by ticket in dispatch order, with a caught panic resumed on the replaying thread (ADR-0432); and `CountedPass`, the render pass it begins: every render pass, pipeline bind, bind group bind, draw, texture copy and clip mask of a frame is tallied into `flui_foundation::GpuWork` (a clip mask through `FrameEncoder::begin_clip_mask_pass`), which `flui_foundation::RasterCounters::gpu` carries to the engine's gate tests, settled frames, `flui.frame` telemetry, `FrameReport` and `flui-devtools`. `wgpu::CommandEncoder::begin_render_pass` and `copy_texture_to_texture` are disallowed methods (`clippy.toml`), so no pass or copy escapes the count; the GPU timer's timestamp passes go through `FrameEncoder::untallied` and are not counted |
@@ -162,9 +162,10 @@ WindowSlot::present               plans the frame from its damage (skip, direct,
     │                             explicit stack); a retained frame is blitted
     │                             to the surface texture at the end
     ▼
-LayerRender for Layer             one arm per Layer variant; the three diverted
-    │                             handlers (BackdropFilter, ShaderMask, Follower)
-    │                             consume their subtree and answer SkipSubtree
+LayerDispatcher::enter_layer      one exhaustive match over Layer on enter, and
+    │          and ::exit_layer   one on exit; walk::record_scene records
+    │                             BackdropFilter, ShaderMask, Follower and
+    │                             MeshSurface itself
     ▼
 LayerDispatcher                   routes each DrawCommand { transform, op }
     │                             to the painter under that transform and
@@ -205,7 +206,8 @@ slots stay distinct until the frame's encoders are submitted or discarded.
 
 `RecordingBudget` bounds requested arena capacity and live element count for a
 painter recording session. It is a value the recording segment owns: a sealed
-segment hands it to its successor (`DrawSegment::empty_successor`), and an
+segment hands it to its successor (`RecordTarget::seal`, the one seal of the
+open segment, which takes the successor from `SegmentPool::successor`), and an
 isolated segment hands its charges and first failure back to the parent on
 every exit: the batcher records one only through `DrawSegment::record_sibling`
 or `try_record_sibling` (a discarded sibling hands back only its failure), and
@@ -243,10 +245,10 @@ Ok under a finite affine transform whose translation is below 2^23.
 `RecordingKey` holds the chunk's `ContentVersion`, the transform's bits
 (`RasterKey`: the linear part and the fraction of the translation, so a chunk
 moved by a fraction of a pixel records again), what the IR bakes from outside
-the chunk (`AmbientKey`: the inherited opacity and the target's size, which a
-fill of the whole target records) and the painter's `ResourceEpoch`. The
-scissor, SDF clip and clip chain the chunk is entered under are not in it
-(ADR-0306 §2). The whole pixels of
+the chunk (`AmbientKey`: the target's size, which a fill of the whole target
+records) and the painter's `ResourceEpoch`. The scissor, SDF clip, clip chain
+and opacity the chunk is entered under are not in it (ADR-0306 §2; a
+translucent layer records into its own group and is composited at replay). The whole pixels of
 the translation are the `PixelOrigin` a recording keeps: a chunk moved by whole
 device pixels hits when the fraction of its translation keeps its bits, as a
 translation on a dyadic grid (whole or quarter pixels) does at every magnitude
@@ -342,20 +344,34 @@ Managed submission transfers leases and their bookkeeping charges to completion;
 CPU `finish_frame` is not evidence of GPU completion. The weak domain stamp avoids
 a queue/callback/domain cycle and checks engine routing, not raw wgpu provenance.
 
+A producer's surface (ADR-0444) reaches the same registry without an upload: the slot
+imports its planes as textures of its device (`resources/external_textures/import.rs`, the
+crate's one use of `wgpu::hal` on producer memory), and the allocation holds the surface's
+`SurfaceAccess` beside them, declared after the planes so the textures are released first.
+Every lease of that allocation therefore holds the access, and the producer's `ended` callback
+runs when the last one drops: after the completion of every submission that sampled the
+surface, or at once for a surface replaced, retired or refused before a frame drew it. A slot
+that imports writes nothing to the queue (`KeptTextures::prepare` answers `false` for it). A
+two-plane Y'CbCr surface is an `R8Unorm` and an `Rg8Unorm` texture drawn through one pipeline
+(`pipelines/external_yuv.rs`, `shaders/texture_yuv.wgsl`), whose matrix and range are a
+uniform written at the buffer's creation; the pipeline is one entry of the deferred list
+(ADR-0420).
+
 `FramePainter` is a coordinator, not a recorder: it holds `GpuStateStack`
 (transform / scissor / SDF-clip stacks), `LayerCompositor` (save-layer
-state), `GpuResources`, `PipelineSet`, the open `DrawSegment` and
-`draw_order`, and `GpuReplay`. Its `draw_*` methods field-split `self` and
-hand `DrawBatcher` the narrowest disjoint borrows it needs (`&mut
-DrawSegment`, `&GpuStateStack`, …), never `&mut FramePainter`, so the
-borrow checker is what keeps record logic out of the coordinator.
+state), `GpuResources`, `PipelineSet`, the open `DrawSegment`, `draw_order`,
+the `SegmentPool` and `GpuReplay`. Its `draw_*` methods field-split `self`
+(`FramePainter::recording`) and hand `DrawBatcher` the narrowest disjoint
+borrows it needs (a `RecordTarget` of the open segment, the draw order and
+the pool, `&GpuStateStack`, …), never `&mut FramePainter`, so the borrow
+checker is what keeps record logic out of the coordinator.
 
 `GpuStateStack` stores transforms as `glam::Mat4`; the conversion from
-`flui_foundation::geometry::Matrix4` happens once, at `LayerDispatcher`'s `CommandRenderer`
-implementation, and `Matrix4` never appears in `record/batches/`, `pipelines/`,
-or `replay/`. Direct `glam` is expected in the GPU modules and kept out of
-the GPU-free ones (`executor`, `layers::routing`, `error`, `fonts`,
-`layers::state_stack`, `superellipse`).
+`flui_foundation::geometry::Matrix4` happens once, in `FramePainter::transform`, which
+`LayerDispatcher::with_transform` calls to install a command's matrix, and `Matrix4` does not
+appear in `pipelines/` or `replay/`; in `record/batches/` only the image recorder names it. Direct `glam` is expected in the GPU
+modules and kept out of the GPU-free ones (`executor`, `layers::routing`, `error`, `fonts`,
+`superellipse`).
 
 ### Layer traversal is iterative and reads the scene in place
 
@@ -831,13 +847,16 @@ without making the executor generic up the stack. A trait or
 feature whose only justification is a backend swap is deleted, not kept
 warm.
 
-### 2. Closed `LayerRender` static dispatch, not a `Box<dyn Backend>` plugin
+### 2. One concrete recorder, an exhaustive match per layer on enter and exit
 
-`LayerRender<R: CommandRenderer + ?Sized>` has one arm per `Layer` variant
-and is generic over the renderer, so adding a variant is a compile error in
-both crates rather than a silently-ignored layer, and the hot path pays no
-vtable. The one `dyn` on the frame path is flui-app's `Box<dyn RasterBackend>`,
-called once per slot operation, never per layer.
+`LayerDispatcher` is the one recorder between the layer walk and the painter: no trait object
+and no generic stands between them. A layer's enter and exit are `LayerDispatcher::enter_layer`
+and `exit_layer` (`layers/dispatcher/layer_scope.rs`), one exhaustive match each over `Layer`
+with no `_` arm, so adding a variant is a compile error at both rather than a silently ignored
+layer, and the guard of each push is read beside the guard of its pop. A `DrawCommand` reaches
+its method through `routing::dispatch_command`, one exhaustive match over `DrawOp`. The one
+`dyn` on the frame path is flui-app's `Box<dyn RasterBackend>`, called once per slot operation,
+never per layer.
 
 ### 3. A window's surface owns its target — [ADR-0063](../../docs/adr/ADR-0063-the-renderer-owns-its-surface-target.md), [ADR-0305](../../docs/adr/ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §2
 
@@ -1026,7 +1045,7 @@ paragraph; the pacing surface returns with a real consumer.
 
 ### 15. One gradient path: a shader on a fill paint
 
-`CommandRenderer::render_gradient`/`render_gradient_rrect` and the painter's
+The command methods `render_gradient`/`render_gradient_rrect` and the painter's
 `draw_gradient_rect` / `draw_radial_gradient_rect` / `draw_sweep_gradient_rect`
 / `draw_shadow_rect` are deleted with the display-list variants they served
 ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md)).

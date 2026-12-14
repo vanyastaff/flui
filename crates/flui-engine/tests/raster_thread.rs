@@ -265,7 +265,7 @@ fn a_raster_thread_rebuilds_a_lost_device_when_its_backoff_ends() {
     // One send, so the thread turns and meets the loss.
     thread.sender.send(frame(at, 1)).expect("accepted");
     eventually("rebuilt the device after its backoff", || {
-        thread.sender.device_health() == DeviceHealth::Healthy
+        thread.sender.device().health == DeviceHealth::Healthy
             && thread
                 .backend
                 .calls()
@@ -685,7 +685,7 @@ fn a_clock_that_panics_is_reported_and_does_not_spin_the_raster_thread() {
     thread.backend.lose_device();
     thread.sender.send(frame(at, 1)).expect("accepted");
     eventually("published the loss", || {
-        thread.sender.device_health() != DeviceHealth::Healthy
+        thread.sender.device().health != DeviceHealth::Healthy
     });
     // Time for the turn that published the loss to end and the thread to
     // wait; a thread that spins reads the clock thousands of times by then.

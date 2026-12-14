@@ -89,7 +89,6 @@ impl GpuReplay {
             uv,
             wgpu::FilterMode::Nearest,
             1.0,
-            [1.0; 3],
             flui_painting::paint::BlendMode::SrcOver,
             op.composite_clip.as_ref(),
             &op.input,
@@ -163,7 +162,6 @@ impl GpuReplay {
                     std::mem::replace(&mut op.input, replacement.seal())
                 },
                 opacity: 1.0,
-                tint_rgb: [1.0; 3],
                 bounds: op.input_support,
                 blend: flui_painting::paint::BlendMode::SrcOver,
                 filters: LayerFilterChain::default(),

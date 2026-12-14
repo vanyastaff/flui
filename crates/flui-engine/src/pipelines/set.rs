@@ -100,6 +100,8 @@ pub(crate) struct PipelineSet {
     pub(crate) scene3d: Option<crate::scene3d::Scene3dPipelines>,
     pub(super) portable_coverage:
         Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
+    /// The two-plane Y'CbCr pipeline of an external texture (ADR-0444).
+    pub(super) external_yuv: Option<crate::pipelines::external_yuv::ExternalYuvPipeline>,
     pub(super) path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
     pub(super) clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
 
@@ -268,6 +270,38 @@ impl PipelineSet {
         self.portable_coverage.get_or_insert_with(|| {
             crate::replay::portable_coverage::PortableCoveragePipeline::new(gpu, format)
         })
+    }
+
+    /// The Y'CbCr pipeline of an external texture, built the first time a
+    /// frame draws one the warm-up has not reached.
+    pub(crate) fn external_yuv(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &crate::pipelines::external_yuv::ExternalYuvPipeline {
+        let Self {
+            external_yuv,
+            shape_cache,
+            clip_table_bind_group_layout,
+            driver_cache,
+            mid_frame_builds,
+            surface_format,
+            ..
+        } = self;
+        external_yuv.get_or_insert_with(|| {
+            crate::pipelines::external_yuv::ExternalYuvPipeline::new(
+                PipelineDevice::on_frame(device, driver_cache.as_ref(), mid_frame_builds),
+                *surface_format,
+                shape_cache.viewport_bind_group_layout(),
+                clip_table_bind_group_layout,
+            )
+        })
+    }
+
+    /// The Y'CbCr pipeline once [`Self::external_yuv`] has built it.
+    pub(crate) fn external_yuv_built(
+        &self,
+    ) -> Option<&crate::pipelines::external_yuv::ExternalYuvPipeline> {
+        self.external_yuv.as_ref()
     }
 
     /// The path shadow's pipelines, built the first time a frame draws one
@@ -781,6 +815,7 @@ impl PipelineSet {
             fragment_programs: None,
             scene3d: None,
             portable_coverage: None,
+            external_yuv: None,
             path_shadow: None,
             clip_mask,
             surface_format,

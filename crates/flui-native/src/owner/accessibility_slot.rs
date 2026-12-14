@@ -1,4 +1,4 @@
-//! Where a UIKit window's view finds its accessibility bridge (ADR-0255
+//! Where a UIKit window's views find its accessibility bridge (ADR-0255
 //! decision 12): the view is the owner layer's, the bridge the
 //! accessibility feature's, so the two meet through this slot, which the
 //! view and the window's reference share and the feature fills as the window
@@ -15,8 +15,9 @@ pub(crate) struct ViewPoint {
     pub(crate) y: f64,
 }
 
-/// What a window's view asks of its accessibility bridge, on the main
-/// thread: UIKit's container methods. `None` leaves the answer to `UIView`.
+/// What a window's views ask of and tell its accessibility bridge, on the main
+/// thread: UIKit's container methods, and the text input view's editing.
+/// `None` leaves the answer to `UIView`.
 /// Objects cross as raw pointers, since the bridge's Objective-C binding
 /// may not be the view's.
 pub(crate) trait ViewAccessibility {
@@ -26,12 +27,24 @@ pub(crate) trait ViewAccessibility {
     /// `accessibilityElements`, an autoreleased array.
     fn accessibility_elements(&self) -> Option<*mut c_void>;
 
-    /// `accessibilityHitTest:` at `point`, an autoreleased element or null.
+    /// `accessibilityHitTest:` or `accessibilityHitTest:withEvent:` at `point`,
+    /// an autoreleased element or null.
     fn hit_test(&self, point: ViewPoint) -> Option<*mut c_void>;
 
     /// The view moved into a window: an assistive technology already running
     /// gets the tree now.
     fn did_move_to_window(&self);
+
+    /// The window's text input view, `view`, became the first responder for
+    /// the focused field.
+    fn text_input_began(&self, view: *mut c_void);
+
+    /// The text input view stopped editing.
+    fn text_input_ended(&self);
+
+    /// VoiceOver moved to the text input view itself: its cursor goes to the
+    /// field the view edits.
+    fn text_input_focused(&self);
 }
 
 /// The bridge a window's view forwards to: shared by the view and the
@@ -78,9 +91,9 @@ mod tests {
     use super::{AccessibilitySlot, ViewAccessibility, ViewPoint};
 
     /// A bridge that answers "an element" and counts the views that moved
-    /// into a window.
+    /// into a window and the text input view's editing events.
     #[derive(Default)]
-    struct Answering(Cell<usize>);
+    struct Answering(Cell<usize>, Cell<usize>);
 
     impl ViewAccessibility for Answering {
         fn is_accessibility_element(&self) -> Option<bool> {
@@ -98,6 +111,18 @@ mod tests {
         fn did_move_to_window(&self) {
             self.0.set(self.0.get() + 1);
         }
+
+        fn text_input_began(&self, _view: *mut c_void) {
+            self.1.set(self.1.get() + 1);
+        }
+
+        fn text_input_ended(&self) {
+            self.1.set(self.1.get() + 1);
+        }
+
+        fn text_input_focused(&self) {
+            self.1.set(self.1.get() + 1);
+        }
     }
 
     #[test]
@@ -113,6 +138,14 @@ mod tests {
         assert!(reached.hit_test(ViewPoint { x: 4.0, y: 8.0 }).is_none());
         reached.did_move_to_window();
         assert_eq!(bridge.0.get(), 1);
+        reached.text_input_began(std::ptr::null_mut());
+        reached.text_input_focused();
+        reached.text_input_ended();
+        assert_eq!(
+            bridge.1.get(),
+            3,
+            "the text input view's editing reaches the bridge"
+        );
     }
 
     #[test]

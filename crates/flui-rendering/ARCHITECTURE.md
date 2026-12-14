@@ -861,8 +861,8 @@ enclosing boundary's content, through `RenderClip<S>::paint_effects` /
   builds, and the engine skips pushing it —
   `ClipRectLayer::is_clipping()`/`ClipRRectLayer::is_clipping()`/`ClipPathLayer::is_clipping()`
   (`crates/flui-layer/src/layer/clip_rect.rs` and its rrect/path
-  siblings) gate `LayerRender::render`/`cleanup`
-  (`crates/flui-engine/src/layers/render.rs`) — so crossing `Clip::None` never
+  siblings) gate `LayerDispatcher::enter_layer`/`exit_layer`
+  (`crates/flui-engine/src/layers/dispatcher/layer_scope.rs`), so crossing `Clip::None` never
   changes the layer count. **Unasserted:** no test pins this. A token-driven path clip is reported as
   `PaintClip::PathTarget` (`ClipGeometry::path_target_descriptor`) and
   resolved exactly once, by the walk, never by the setter and never on a

@@ -101,6 +101,31 @@ fn class_size(class: u8) -> usize {
     1_usize.checked_shl(u32::from(class)).unwrap_or(usize::MAX)
 }
 
+/// The largest chunk size reached by at least two recent resets, or [`MIN_CHUNK`]
+/// when at most one reset spiked above it.
+///
+/// Sizing `next_chunk` from the second-largest recent peak prevents a single
+/// startup or navigation spike from forcing the very next light frame to
+/// allocate a multi-megabyte chunk, while two consecutive heavy frames still
+/// converge to one steady chunk.
+fn sustained_chunk_size(recent: &[u8; RECENT_RESETS]) -> usize {
+    let mut largest = 0_u8;
+    let mut second = 0_u8;
+    for &class in recent {
+        if class >= largest {
+            second = largest;
+            largest = class;
+        } else if class > second {
+            second = class;
+        }
+    }
+    if second == 0 {
+        MIN_CHUNK
+    } else {
+        class_size(second)
+    }
+}
+
 impl FrameArena {
     /// An arena that holds no memory until its first allocation.
     #[must_use]
@@ -149,7 +174,7 @@ impl FrameArena {
             chunk.capacity() >= used && chunk.capacity() <= wanted.saturating_mul(RELEASE_FACTOR)
         });
         let kept = if keep_newest { chunks.pop() } else { None };
-        self.next_chunk = wanted;
+        self.next_chunk = sustained_chunk_size(&self.recent);
         if let Some(chunk) = kept {
             chunks.clear();
             self.base.set(chunk.ptr);
@@ -346,21 +371,24 @@ mod tests {
         );
     }
 
-    /// A reset releases a chunk that did not hold the frame alone and opens none itself: the next
-    /// allocation opens one sized for the whole frame.
+    /// A reset releases a chunk that did not hold the frame alone and opens none itself:
+    /// a single spike leaves `next_chunk` at `MIN_CHUNK` so a light follow-up frame stays
+    /// small, while a second frame of the same peak promotes `next_chunk` to hold it in one chunk.
     #[test]
     fn a_reset_never_allocates() {
         let mut arena = FrameArena::new();
-        {
-            // Fills the first chunk exactly, then a block that fills most of the second, so the
+        let run_multi_chunk_frame = |arena: &FrameArena| {
+            // Fills the first chunk, then a block that fills most of the second, so the
             // newest chunk is smaller than the frame's peak.
-            let _first: FrameVec<'_, u8> = Vec::with_capacity_in(MIN_CHUNK, &arena);
+            let _first: FrameVec<'_, u8> = Vec::with_capacity_in(MIN_CHUNK, arena);
             assert_eq!(arena.capacity.get(), 2 * MIN_CHUNK);
-            let _second: FrameVec<'_, u8> = Vec::with_capacity_in(MIN_CHUNK, &arena);
-            let _third: FrameVec<'_, u8> = Vec::with_capacity_in(4 * MIN_CHUNK - 16, &arena);
-            assert_eq!(chunk_count(&arena), 2);
-        }
-        let peak = arena.peak.get();
+            let _second: FrameVec<'_, u8> = Vec::with_capacity_in(MIN_CHUNK, arena);
+            let _third: FrameVec<'_, u8> = Vec::with_capacity_in(4 * MIN_CHUNK - 16, arena);
+            assert_eq!(chunk_count(arena), 2);
+            arena.peak.get()
+        };
+
+        let peak = run_multi_chunk_frame(&arena);
         assert!(
             peak > arena.capacity.get(),
             "the newest chunk cannot hold the frame"
@@ -377,15 +405,48 @@ mod tests {
             "keeping no chunk, the reset frees the list of chunks"
         );
         assert_eq!(arena.capacity.get(), 0);
+        assert_eq!(
+            arena.next_chunk, MIN_CHUNK,
+            "a single spike does not force the next light frame to open a spike-sized chunk"
+        );
+
+        let peak2 = run_multi_chunk_frame(&arena);
+        assert_eq!(peak2, peak);
+        arena.reset();
+        assert_eq!(chunk_count(&arena), 0);
         assert!(
             arena.next_chunk >= peak,
-            "the next chunk will hold the frame"
+            "two frames at the same peak promote next_chunk to hold it in one chunk"
         );
 
         let _next: FrameVec<'_, u8> = Vec::with_capacity_in(1, &arena);
         assert!(
             arena.capacity.get() >= peak,
             "and the next allocation opens it"
+        );
+    }
+
+    /// A one-off startup spike whose newest chunk could not hold the whole frame
+    /// drops its chunks on reset and opens `MIN_CHUNK` for the next light frame
+    /// instead of a spike-sized chunk.
+    #[test]
+    fn a_single_multi_chunk_spike_does_not_bloat_the_next_light_frame() {
+        let mut arena = FrameArena::new();
+        {
+            let _a: FrameVec<'_, u8> = Vec::with_capacity_in(64 * 1024, &arena);
+            let _b: FrameVec<'_, u8> = Vec::with_capacity_in(64 * 1024, &arena);
+            let _c: FrameVec<'_, u8> = Vec::with_capacity_in(256 * 1024 - 16, &arena);
+            assert_eq!(chunk_count(&arena), 2);
+            assert!(arena.peak.get() > arena.capacity.get());
+        }
+        arena.reset();
+        assert_eq!(chunk_count(&arena), 0);
+
+        let _light: FrameVec<'_, u8> = Vec::with_capacity_in(64, &arena);
+        assert_eq!(
+            arena.capacity.get(),
+            MIN_CHUNK,
+            "light follow-up frame opens MIN_CHUNK instead of the one-off spike size"
         );
     }
 

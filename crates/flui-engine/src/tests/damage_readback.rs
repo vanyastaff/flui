@@ -1762,10 +1762,16 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
         return;
     };
     let mut failures = Vec::new();
+    // Each row compares a partial frame with a full one byte for byte, and the
+    // partial frame redraws its region in a pass of its own. The translucent
+    // rows use an opacity whose blend lands off a half step of a unorm channel:
+    // at 0.5 green is 255 × 0.5 = 127.5, and how float-to-unorm conversion
+    // rounds an exact tie is the implementation's choice (Windows WARP read 127
+    // in one frame and 128 in the other). At 0.4 the channels land on 102 and 153.
     for (name, opacity, blur_prefix) in [
         ("opaque SrcOver", 1.0, false),
-        ("translucent SrcOver", 0.5, false),
-        ("translucent SrcOver after blur", 0.5, true),
+        ("translucent SrcOver", 0.4, false),
+        ("translucent SrcOver after blur", 0.4, true),
     ] {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let build = |invalid: bool| {

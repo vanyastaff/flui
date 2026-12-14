@@ -93,6 +93,17 @@ impl DirtyQueue {
         self.heap.len()
     }
 
+    /// Gives back the room past the entries queued now; a later burst of
+    /// marks grows it again.
+    pub(crate) fn release_room(&mut self) {
+        self.heap.shrink_to_fit();
+    }
+
+    /// The bytes the queue holds, used or not.
+    pub(crate) fn room_bytes(&self) -> usize {
+        self.heap.capacity() * std::mem::size_of::<Reverse<DirtyElement>>()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.heap.is_empty()
     }

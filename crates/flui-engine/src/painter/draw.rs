@@ -2,9 +2,9 @@
 //! rrect, circle, oval, arc, line, path, paragraph, image, shadow, vertices,
 //! texture), each recording into the current segment through `DrawBatcher`.
 //!
-//! These are inherent methods, not a trait: `LayerDispatcher` (the
-//! `CommandRenderer` impl), the engine's tests and its benches are the callers,
-//! and there is no second painter for a trait to abstract.
+//! These are inherent methods, not a trait: `LayerDispatcher`'s per-command
+//! methods, the engine's tests and its benches are the callers, and there is
+//! no second painter for a trait to abstract.
 //!
 //! GPU rendering routinely converts between f32/u8/u32/i32 for pixel
 //! coordinates, color channels, and buffer indices. These truncations are
@@ -39,15 +39,13 @@ impl super::FramePainter {
             paint
         );
 
-        let opacity = self.compositor.current_opacity();
-        self.batcher.draw_rect(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            opacity,
-            rect,
-            paint,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_rect(&mut target, state, rect, paint);
     }
 
     /// Draw a filled or stroked rounded rectangle.
@@ -62,15 +60,13 @@ impl super::FramePainter {
         rrect: flui_foundation::geometry::RRect,
         paint: &flui_painting::paint::Paint,
     ) {
-        let opacity = self.compositor.current_opacity();
-        self.batcher.draw_rrect(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            opacity,
-            rrect,
-            paint,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_rrect(&mut target, state, rrect, paint);
     }
 
     /// Draw a filled or stroked rounded superellipse (`n = 4` squircle).
@@ -79,15 +75,13 @@ impl super::FramePainter {
         rsuperellipse: flui_foundation::geometry::RSuperellipse,
         paint: &flui_painting::paint::Paint,
     ) {
-        let opacity = self.compositor.current_opacity();
-        self.batcher.draw_rsuperellipse(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            opacity,
-            rsuperellipse,
-            paint,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_rsuperellipse(&mut target, state, rsuperellipse, paint);
     }
 
     /// Draw a filled or stroked circle.
@@ -111,16 +105,13 @@ impl super::FramePainter {
             paint
         );
 
-        let opacity = self.compositor.current_opacity();
-        self.batcher.draw_circle(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            opacity,
-            center,
-            radius,
-            paint,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_circle(&mut target, state, center, radius, paint);
     }
 
     /// Draw a filled or stroked oval (axis-aligned ellipse).
@@ -141,15 +132,13 @@ impl super::FramePainter {
             paint
         );
 
-        let opacity = self.compositor.current_opacity();
-        self.batcher.draw_oval(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            opacity,
-            rect,
-            paint,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_oval(&mut target, state, rect, paint);
     }
 
     /// Draw an arc segment.
@@ -178,12 +167,15 @@ impl super::FramePainter {
             paint
         );
 
-        let opacity = self.compositor.current_opacity();
-        self.batcher.draw_arc(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            opacity,
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_arc(
+            &mut target,
+            state,
             rect,
             start_angle,
             sweep_angle,
@@ -212,14 +204,13 @@ impl super::FramePainter {
             paint
         );
 
-        self.batcher.draw_drrect(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            outer,
-            inner,
-            paint,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_drrect(&mut target, state, outer, inner, paint);
     }
 
     /// Draw a line segment from `p1` to `p2`.
@@ -243,14 +234,13 @@ impl super::FramePainter {
             paint
         );
 
-        self.batcher.draw_line(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            p1,
-            p2,
-            paint,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_line(&mut target, state, p1, p2, paint);
     }
 
     /// Draws a shaped paragraph with its top-left at `position` (local
@@ -271,14 +261,17 @@ impl super::FramePainter {
             ?color,
             "FramePainter::draw_paragraph"
         );
-        let opacity = self.compositor.current_opacity();
         let cull = self.glyph_cull();
+        let super::RecordBorrows {
+            mut target,
+            state,
+            glyph_atlas,
+            ..
+        } = self.recording();
         crate::record::batches::DrawBatcher::draw_paragraph(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            &mut self.glyph_atlas,
-            opacity,
+            &mut target,
+            state,
+            glyph_atlas,
             paragraph,
             position,
             color,
@@ -315,14 +308,17 @@ impl super::FramePainter {
         if let Some(spec) = blur.clone() {
             self.save_layer_with_image_filter(spec);
         }
-        let opacity = self.compositor.current_opacity();
         let cull = self.glyph_cull();
+        let super::RecordBorrows {
+            mut target,
+            state,
+            glyph_atlas,
+            ..
+        } = self.recording();
         crate::record::batches::DrawBatcher::draw_paragraph(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            &mut self.glyph_atlas,
-            opacity,
+            &mut target,
+            state,
+            glyph_atlas,
             paragraph,
             position,
             color,
@@ -396,13 +392,13 @@ impl super::FramePainter {
                 return;
             }
         }
-        self.batcher.draw_path(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            path,
-            paint,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_path(&mut target, state, path, paint);
     }
 
     /// Draw an image with an explicit blend mode.
@@ -418,11 +414,16 @@ impl super::FramePainter {
         dst_rect: flui_foundation::geometry::Rect<f64>,
         blend_mode: flui_painting::paint::BlendMode,
     ) {
+        let super::RecordBorrows {
+            mut target,
+            state,
+            resources,
+            ..
+        } = self.recording();
         crate::record::batches::DrawBatcher::draw_image(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            self.resources.texture_cache_mut(),
+            &mut target,
+            state,
+            resources.texture_cache_mut(),
             image,
             dst_rect,
             blend_mode,
@@ -448,11 +449,16 @@ impl super::FramePainter {
         filter: Option<flui_painting::paint::ColorFilter>,
         paint: Option<&flui_painting::paint::Paint>,
     ) {
+        let super::RecordBorrows {
+            mut target,
+            state,
+            resources,
+            ..
+        } = self.recording();
         crate::record::batches::DrawBatcher::draw_image_region(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            self.resources.texture_cache_mut(),
+            &mut target,
+            state,
+            resources.texture_cache_mut(),
             image,
             src,
             dst,
@@ -470,11 +476,16 @@ impl super::FramePainter {
         dst: flui_foundation::geometry::Rect<f64>,
         paint: Option<&flui_painting::paint::Paint>,
     ) {
+        let super::RecordBorrows {
+            mut target,
+            state,
+            resources,
+            ..
+        } = self.recording();
         crate::record::batches::DrawBatcher::draw_image_nine_slice_painted(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            self.resources.texture_cache_mut(),
+            &mut target,
+            state,
+            resources.texture_cache_mut(),
             image,
             centre,
             dst,
@@ -490,11 +501,16 @@ impl super::FramePainter {
         colors: Option<&[flui_painting::styling::Color]>,
         paint: Option<&flui_painting::paint::Paint>,
     ) {
+        let super::RecordBorrows {
+            mut target,
+            state,
+            resources,
+            ..
+        } = self.recording();
         crate::record::batches::DrawBatcher::draw_atlas_painted(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            self.resources.texture_cache_mut(),
+            &mut target,
+            state,
+            resources.texture_cache_mut(),
             image,
             sprites,
             transforms,
@@ -517,11 +533,16 @@ impl super::FramePainter {
         repeat: flui_painting::paint::ImageRepeat,
         blend_mode: flui_painting::paint::BlendMode,
     ) {
+        let super::RecordBorrows {
+            mut target,
+            state,
+            resources,
+            ..
+        } = self.recording();
         crate::record::batches::DrawBatcher::draw_image_repeat(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            self.resources.texture_cache_mut(),
+            &mut target,
+            state,
+            resources.texture_cache_mut(),
             image,
             dst,
             repeat,
@@ -543,11 +564,16 @@ impl super::FramePainter {
         filter: flui_painting::paint::ColorFilter,
         blend_mode: flui_painting::paint::BlendMode,
     ) {
+        let super::RecordBorrows {
+            mut target,
+            state,
+            resources,
+            ..
+        } = self.recording();
         crate::record::batches::DrawBatcher::draw_image_filtered(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            self.resources.texture_cache_mut(),
+            &mut target,
+            state,
+            resources.texture_cache_mut(),
             image,
             dst,
             filter,
@@ -575,14 +601,13 @@ impl super::FramePainter {
             color
         );
 
-        self.batcher.draw_shadow(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
-            path,
-            color,
-            elevation,
-        );
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_shadow(&mut target, state, path, color, elevation);
     }
 
     /// Draw an analytical single-pass inner shadow clipped to `silhouette`.
@@ -594,11 +619,9 @@ impl super::FramePainter {
         spread: f64,
         color: flui_painting::styling::Color,
     ) {
-        let opacity = self.compositor.current_opacity();
         crate::record::batches::DrawBatcher::draw_inset_shadow(
             &mut self.current_segment,
             &self.state,
-            opacity,
             silhouette,
             offset,
             sigma,
@@ -629,10 +652,15 @@ impl super::FramePainter {
         indices: &[u16],
         paint: &flui_painting::paint::Paint,
     ) {
-        self.batcher.draw_vertices(
-            &mut self.current_segment,
-            &mut self.draw_order,
-            &self.state,
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_vertices(
+            &mut target,
+            state,
             vertices,
             colors,
             tex_coords,
@@ -748,14 +776,18 @@ impl super::FramePainter {
             Ok((lease, effective))
         })();
         match result {
-            Ok((lease, effective)) => crate::record::batches::DrawBatcher::draw_texture(
-                &mut self.current_segment,
-                &mut self.draw_order,
-                &self.state,
-                lease,
-                effective,
-                crate::record::batches::ExternalTexturePlacement { dst, src, opacity },
-            ),
+            Ok((lease, effective)) => {
+                let super::RecordBorrows {
+                    mut target, state, ..
+                } = self.recording();
+                crate::record::batches::DrawBatcher::draw_texture(
+                    &mut target,
+                    state,
+                    lease,
+                    effective,
+                    crate::record::batches::ExternalTexturePlacement { dst, src, opacity },
+                );
+            }
             Err(error) => self.current_segment.record_external_error(error),
         }
     }

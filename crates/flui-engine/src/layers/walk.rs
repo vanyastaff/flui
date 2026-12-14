@@ -337,8 +337,6 @@ pub(crate) fn record_scene(
     }
     impl Recorder<'_, '_> {
         fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {
-            use crate::layers::render::LayerRender;
-            use crate::layers::state_stack::LayerStateStack;
             match layer {
                 Layer::Follower(_) => {
                     let (Some(transform), Some(key)) = (site.follower_transform(), site.key())
@@ -379,14 +377,12 @@ pub(crate) fn record_scene(
                         return Step::SkipSubtree;
                     }
                 }
-                _ => layer.render(self.backend),
+                _ => self.backend.enter_layer(layer),
             }
             Step::Descend
         }
 
         fn exit_layer(&mut self, site: Site<'_>, layer: &Layer) {
-            use crate::layers::render::LayerRender;
-            use crate::layers::state_stack::LayerStateStack;
             match layer {
                 Layer::Follower(_) => {
                     if site.key().is_some() && self.followers.last() == site.key().as_ref() {
@@ -406,13 +402,12 @@ pub(crate) fn record_scene(
                 }
                 Layer::BackdropFilter(_) => {}
                 Layer::MeshSurface(_) => self.backend.painter_mut().end_mesh_surface(),
-                _ => layer.cleanup(self.backend),
+                _ => self.backend.exit_layer(layer),
             }
         }
     }
     impl SceneVisitor for Recorder<'_, '_> {
         fn enter(&mut self, site: Site<'_>, item: &Item<'_>) -> Step {
-            use crate::layers::render::LayerRender;
             if self.error.is_some() {
                 return Step::SkipSubtree;
             }
@@ -432,7 +427,7 @@ pub(crate) fn record_scene(
             let step = match item {
                 Item::Layer(layer) => self.enter_layer(site, layer),
                 Item::Placed(offset) => {
-                    offset.render(self.backend);
+                    self.backend.enter_offset(offset);
                     Step::Descend
                 }
                 Item::Chunk(chunk) => {
@@ -479,11 +474,10 @@ pub(crate) fn record_scene(
         }
 
         fn exit(&mut self, site: Site<'_>, item: &Item<'_>) {
-            use crate::layers::render::LayerRender;
             self.backend.flush_active_transform();
             match item {
                 Item::Layer(layer) => self.exit_layer(site, layer),
-                Item::Placed(offset) => offset.cleanup(self.backend),
+                Item::Placed(offset) => self.backend.exit_offset(offset),
                 Item::Chunk(_) => {}
             }
             if self.error.is_none()
