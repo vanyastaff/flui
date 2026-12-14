@@ -16,6 +16,8 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
+use super::timer::MapCallbackGuard;
+
 /// Maximum `RenderGraph` passes timed per frame (`32` passes = `64` timestamp slots).
 pub(crate) const MAX_PROFILED_PASSES: usize = 32;
 const QUERY_SLOTS: u32 = (MAX_PROFILED_PASSES * 2) as u32;
@@ -26,8 +28,25 @@ const MAP_IDLE: u8 = 0;
 const MAP_IN_FLIGHT: u8 = 1;
 const MAP_READY: u8 = 2;
 const MAP_FAILED: u8 = 3;
+const MAP_DROPPED: u8 = 4;
 
 const RING_DEPTH: usize = 2;
+/// Total timestamp slots in the profiler's shared `QuerySet`. Keeping both
+/// ring slots in one query set uses one `MTLCounterSampleBuffer` on Metal.
+const RING_QUERIES: u32 = (RING_DEPTH as u32) * QUERY_SLOTS;
+
+fn slot_query_base(slot_idx: usize) -> u32 {
+    u32::try_from(slot_idx).expect("BUG: ring slot index fits in u32") * QUERY_SLOTS
+}
+
+fn readback_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("FLUI Pass Profiler Readback"),
+        size: RESOLVE_BYTES,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    })
+}
 
 /// Timing record for a single scheduled `RenderGraph` pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,7 +60,6 @@ pub struct PassTiming {
 }
 
 struct TimestampRingSlot {
-    queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     readback: wgpu::Buffer,
     state: Arc<AtomicU8>,
@@ -54,25 +72,14 @@ struct TimestampRingSlot {
 
 impl TimestampRingSlot {
     fn new(device: &wgpu::Device) -> Self {
-        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("FLUI Pass Profiler QuerySet"),
-            ty: wgpu::QueryType::Timestamp,
-            count: QUERY_SLOTS,
-        });
         let resolve = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("FLUI Pass Profiler Resolve"),
             size: RESOLVE_BYTES,
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("FLUI Pass Profiler Readback"),
-            size: RESOLVE_BYTES,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let readback = readback_buffer(device);
         Self {
-            queries,
             resolve,
             readback,
             state: Arc::new(AtomicU8::new(MAP_IDLE)),
@@ -107,6 +114,10 @@ enum ProfilerState {
 }
 
 struct TimestampQueries {
+    device: wgpu::Device,
+    /// Shared across both ring slots: slot `i` owns query indices
+    /// `i * QUERY_SLOTS..(i + 1) * QUERY_SLOTS`.
+    queries: wgpu::QuerySet,
     period_ns: f64,
     slots: [TimestampRingSlot; RING_DEPTH],
     next_slot: usize,
@@ -119,7 +130,14 @@ struct TimestampQueries {
 
 impl TimestampQueries {
     fn new(device: &wgpu::Device, period_ns: f64) -> Self {
+        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("FLUI Pass Profiler QuerySet"),
+            ty: wgpu::QueryType::Timestamp,
+            count: RING_QUERIES,
+        });
         Self {
+            device: device.clone(),
+            queries,
             period_ns,
             slots: [
                 TimestampRingSlot::new(device),
@@ -189,6 +207,14 @@ impl TimestampQueries {
                 MAP_FAILED => {
                     slot.labels.clear();
                     slot.state.store(MAP_IDLE, Ordering::Release);
+                }
+                MAP_DROPPED => {
+                    // wgpu may leave the buffer mapped when it drops the
+                    // callback, so replace the readback before reusing this
+                    // ring slot.
+                    slot.readback = readback_buffer(&self.device);
+                    slot.state = Arc::new(AtomicU8::new(MAP_IDLE));
+                    slot.labels.clear();
                 }
                 _ => {}
             }
@@ -324,13 +350,13 @@ impl GpuPassProfiler {
                 if hw.active_count >= MAX_PROFILED_PASSES {
                     return None;
                 }
-                let begin_idx = (hw.active_count * 2) as u32;
+                let begin_idx = slot_query_base(slot_idx) + (hw.active_count * 2) as u32;
                 let end_idx = begin_idx + 1;
                 let slot = &mut hw.slots[slot_idx];
                 slot.labels.push(label);
                 hw.active_count += 1;
                 Some(wgpu::RenderPassTimestampWrites {
-                    query_set: &slot.queries,
+                    query_set: &hw.queries,
                     beginning_of_pass_write_index: Some(begin_idx),
                     end_of_pass_write_index: Some(end_idx),
                 })
@@ -355,13 +381,14 @@ impl GpuPassProfiler {
                     return;
                 };
                 if hw.active_count > 0 {
+                    let base = slot_query_base(slot_idx);
                     let query_end = (hw.active_count * 2) as u32;
                     let byte_len = u64::from(query_end) * u64::from(wgpu::QUERY_SIZE);
                     hw.active_count = 0;
                     hw.pending_bytes = byte_len;
                     let slot = &hw.slots[slot_idx];
                     let raw = encoder.untallied();
-                    raw.resolve_query_set(&slot.queries, 0..query_end, &slot.resolve, 0);
+                    raw.resolve_query_set(&hw.queries, base..(base + query_end), &slot.resolve, 0);
                     raw.copy_buffer_to_buffer(&slot.resolve, 0, &slot.readback, 0, byte_len);
                 } else {
                     hw.active_slot = None;
@@ -402,14 +429,11 @@ impl GpuPassProfiler {
         let slot = &mut hw.slots[slot_idx];
         slot.submission = hw.submissions;
         slot.state.store(MAP_IN_FLIGHT, Ordering::Release);
-        let flag = Arc::clone(&slot.state);
+        let guard = MapCallbackGuard::new(Arc::clone(&slot.state), MAP_DROPPED);
         slot.readback
             .slice(..byte_len)
             .map_async(wgpu::MapMode::Read, move |res| {
-                flag.store(
-                    if res.is_ok() { MAP_READY } else { MAP_FAILED },
-                    Ordering::Release,
-                );
+                guard.settle(if res.is_ok() { MAP_READY } else { MAP_FAILED });
             });
     }
 
@@ -569,6 +593,58 @@ mod tests {
         } else {
             assert_eq!(profiler.fallback_labels, vec!["fifth-frame-pass"]);
         }
+        profiler.abort_frame();
+    }
+
+    /// A `map_async` callback dropped without running (as wgpu 30.0.x does
+    /// during `Surface::configure`) must not wedge the pass profiler's ring
+    /// or reuse the potentially-still-mapped readback buffer.
+    #[test]
+    fn dropped_map_callbacks_reclaim_ring_slots_with_fresh_readbacks() {
+        let Some((device, queue)) =
+            crate::tests::support::try_timestamp_device_and_queue("Pass Profiler Dropped Map")
+        else {
+            return;
+        };
+        let mut profiler = GpuPassProfiler::new(&device, &queue);
+        profiler.set_enabled(true);
+        profiler.begin_frame(&device);
+        profiler.abort_frame();
+
+        let old_flags = match &mut profiler.state {
+            ProfilerState::On(Some(hw)) => {
+                let flags: Vec<_> = hw.slots.iter().map(|s| Arc::clone(&s.state)).collect();
+                for slot in &mut hw.slots {
+                    slot.labels.push("wedged-pass");
+                    slot.state.store(MAP_IN_FLIGHT, Ordering::Release);
+                    let guard = MapCallbackGuard::new(Arc::clone(&slot.state), MAP_DROPPED);
+                    drop(guard);
+                }
+                flags
+            }
+            _ => panic!("expected hardware timestamp ring on timestamp-capable device"),
+        };
+
+        profiler.collect_ready();
+        match &profiler.state {
+            ProfilerState::On(Some(hw)) => {
+                for (slot, old_flag) in hw.slots.iter().zip(&old_flags) {
+                    assert_eq!(slot.state.load(Ordering::Acquire), MAP_IDLE);
+                    assert_eq!(slot.labels, [] as [&str; 0]);
+                    assert!(
+                        !Arc::ptr_eq(&slot.state, old_flag),
+                        "reclaimed slot must allocate a fresh readback and flag"
+                    );
+                }
+            }
+            _ => panic!("expected hardware timestamp ring"),
+        }
+
+        profiler.begin_frame(&device);
+        assert!(
+            profiler.pass_writes("recovered-pass").is_some(),
+            "profiler acquires a slot again after dropped map callbacks"
+        );
         profiler.abort_frame();
     }
 }

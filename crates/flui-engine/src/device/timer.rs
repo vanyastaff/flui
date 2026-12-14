@@ -29,6 +29,10 @@ pub(crate) const GPU_TIMER_RING: usize = 3;
 
 /// The two timestamps of one frame, eight bytes each.
 const TIMESTAMPS: u32 = 2;
+/// Total timestamp slots in one timer's shared `QuerySet`. Keeping the ring in
+/// one query set uses one `MTLCounterSampleBuffer` per slot on Metal, where a
+/// process hits silent device loss past 32 counter sample buffers.
+const RING_QUERIES: u32 = (GPU_TIMER_RING as u32) * TIMESTAMPS;
 const RESOLVED_BYTES: wgpu::BufferAddress =
     TIMESTAMPS as wgpu::BufferAddress * wgpu::QUERY_SIZE as wgpu::BufferAddress;
 
@@ -37,6 +41,43 @@ const RESOLVED_BYTES: wgpu::BufferAddress =
 const MAP_PENDING: u8 = 0;
 const MAP_DONE: u8 = 1;
 const MAP_FAILED: u8 = 2;
+const MAP_DROPPED: u8 = 3;
+
+/// Marks a mapping state with `dropped_state` if wgpu drops a `map_async` or
+/// `map_buffer_on_submit` callback without invoking it (wgpu 30.0.x drops
+/// callbacks during `Surface::configure` while leaving the buffer mapped).
+pub(super) struct MapCallbackGuard {
+    state: Arc<AtomicU8>,
+    dropped_state: u8,
+    settled: bool,
+}
+
+impl MapCallbackGuard {
+    pub(super) fn new(state: Arc<AtomicU8>, dropped_state: u8) -> Self {
+        Self {
+            state,
+            dropped_state,
+            settled: false,
+        }
+    }
+
+    pub(super) fn settle(mut self, state: u8) {
+        self.settled = true;
+        self.state.store(state, Ordering::Release);
+    }
+}
+
+impl Drop for MapCallbackGuard {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.state.store(self.dropped_state, Ordering::Release);
+        }
+    }
+}
+
+fn query_base(index: usize) -> u32 {
+    u32::try_from(index).expect("BUG: ring index fits in u32") * TIMESTAMPS
+}
 
 /// Where one entry of the ring stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +93,6 @@ enum Use {
 }
 
 struct Entry {
-    queries: wgpu::QuerySet,
     resolve: wgpu::Buffer,
     readback: wgpu::Buffer,
     mapped: Arc<AtomicU8>,
@@ -70,6 +110,9 @@ pub(crate) struct FrameGpuTimer {
     /// The device the entries are on, where a reclaimed entry's new readback
     /// is created.
     device: wgpu::Device,
+    /// Shared across all ring entries: entry `i` owns slots
+    /// `i * TIMESTAMPS..(i + 1) * TIMESTAMPS`.
+    queries: wgpu::QuerySet,
     entries: [Entry; GPU_TIMER_RING],
     /// Nanoseconds per timestamp tick (`Queue::get_timestamp_period`).
     period_ns: f64,
@@ -88,12 +131,12 @@ impl FrameGpuTimer {
         if !(period_ns.is_finite() && period_ns > 0.0) {
             return None;
         }
+        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("FLUI Frame GPU Timestamps"),
+            ty: wgpu::QueryType::Timestamp,
+            count: RING_QUERIES,
+        });
         let entry = || Entry {
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("FLUI Frame GPU Timestamps"),
-                ty: wgpu::QueryType::Timestamp,
-                count: TIMESTAMPS,
-            }),
             resolve: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("FLUI Frame GPU Timestamps Resolve"),
                 size: RESOLVED_BYTES,
@@ -106,6 +149,7 @@ impl FrameGpuTimer {
         };
         Some(Self {
             device: device.clone(),
+            queries,
             entries: [entry(), entry(), entry()],
             period_ns,
             ready: [None; GPU_TIMER_RING],
@@ -135,7 +179,7 @@ impl FrameGpuTimer {
             .iter()
             .position(|entry| entry.in_use == Use::Free)?;
         let entry = &mut self.entries[index];
-        timestamp_pass(encoder, &entry.queries, 0);
+        timestamp_pass(encoder, &self.queries, query_base(index));
         entry.in_use = Use::Encoded(epoch);
         Some(TimedFrame(index))
     }
@@ -143,15 +187,16 @@ impl FrameGpuTimer {
     /// End the frame `timed` names, last in `encoder`: its second timestamp,
     /// the resolve, and the readback mapped once the encoder is submitted.
     pub(crate) fn end(&mut self, encoder: &mut wgpu::CommandEncoder, timed: TimedFrame) {
+        let base = query_base(timed.0);
         let entry = &mut self.entries[timed.0];
-        timestamp_pass(encoder, &entry.queries, 1);
-        encoder.resolve_query_set(&entry.queries, 0..TIMESTAMPS, &entry.resolve, 0);
+        timestamp_pass(encoder, &self.queries, base + 1);
+        encoder.resolve_query_set(&self.queries, base..(base + TIMESTAMPS), &entry.resolve, 0);
         encoder.copy_buffer_to_buffer(&entry.resolve, 0, &entry.readback, 0, RESOLVED_BYTES);
         entry.mapped.store(MAP_PENDING, Ordering::Release);
-        let mapped = Arc::clone(&entry.mapped);
+        let guard = MapCallbackGuard::new(Arc::clone(&entry.mapped), MAP_DROPPED);
         encoder.map_buffer_on_submit(&entry.readback, wgpu::MapMode::Read, .., move |result| {
             let state = if result.is_ok() { MAP_DONE } else { MAP_FAILED };
-            mapped.store(state, Ordering::Release);
+            guard.settle(state);
         });
     }
 
@@ -184,6 +229,14 @@ impl FrameGpuTimer {
                     ticks.and_then(|ticks| duration_of(ticks, self.period_ns))
                 }
                 MAP_FAILED => None,
+                MAP_DROPPED => {
+                    // wgpu may leave the buffer mapped when it drops the
+                    // callback, so replace the readback before reusing this
+                    // ring entry.
+                    entry.readback = readback_buffer(&self.device);
+                    entry.mapped = Arc::new(AtomicU8::new(MAP_PENDING));
+                    None
+                }
                 _ => continue,
             };
             entry.in_use = Use::Free;
@@ -266,7 +319,31 @@ fn duration_of(ticks: u64, period_ns: f64) -> Option<std::time::Duration> {
 
 #[cfg(test)]
 mod tests {
-    use super::{duration_of, ticks_between};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
+
+    use super::{
+        MAP_DONE, MAP_DROPPED, MAP_FAILED, MAP_PENDING, MapCallbackGuard, duration_of,
+        ticks_between,
+    };
+
+    #[test]
+    fn map_callback_guard_marks_dropped_only_when_unsettled() {
+        let state = Arc::new(AtomicU8::new(MAP_PENDING));
+        let guard = MapCallbackGuard::new(Arc::clone(&state), MAP_DROPPED);
+        drop(guard);
+        assert_eq!(state.load(Ordering::Acquire), MAP_DROPPED);
+
+        let settled_done = Arc::new(AtomicU8::new(MAP_PENDING));
+        MapCallbackGuard::new(Arc::clone(&settled_done), MAP_DROPPED).settle(MAP_DONE);
+        assert_eq!(settled_done.load(Ordering::Acquire), MAP_DONE);
+
+        let settled_failed = Arc::new(AtomicU8::new(MAP_PENDING));
+        MapCallbackGuard::new(Arc::clone(&settled_failed), MAP_DROPPED).settle(MAP_FAILED);
+        assert_eq!(settled_failed.load(Ordering::Acquire), MAP_FAILED);
+    }
 
     #[test]
     fn ticks_convert_through_the_queues_period() {
@@ -383,5 +460,64 @@ mod frame_tests {
                 "a device without timestamps times nothing"
             );
         }
+    }
+
+    /// A `map_buffer_on_submit` callback dropped without running (as wgpu
+    /// 30.0.x does during `Surface::configure`) must not wedge the timer ring
+    /// or reuse the potentially-still-mapped readback buffer.
+    #[test]
+    fn dropped_map_callbacks_reclaim_ring_entries_with_fresh_readbacks() {
+        use std::sync::{Arc, atomic::Ordering};
+
+        use flui_foundation::FrameEpoch;
+
+        use super::{FrameGpuTimer, MAP_DROPPED, MAP_PENDING, MapCallbackGuard, Use};
+
+        let Some((device, queue)) =
+            crate::tests::support::try_timestamp_device_and_queue("Frame Timer Dropped Map")
+        else {
+            return;
+        };
+        let mut timer = FrameGpuTimer::try_new(&device, &queue).expect("timestamp timer");
+        let old_flags: Vec<_> = timer
+            .entries
+            .iter()
+            .map(|entry| Arc::clone(&entry.mapped))
+            .collect();
+
+        for (index, entry) in timer.entries.iter_mut().enumerate() {
+            entry.mapped.store(MAP_PENDING, Ordering::Release);
+            entry.in_use = Use::Submitted(FrameEpoch::from_raw((index as u64) + 1));
+            let guard = MapCallbackGuard::new(Arc::clone(&entry.mapped), MAP_DROPPED);
+            drop(guard);
+        }
+
+        timer.collect();
+        for (entry, old_flag) in timer.entries.iter().zip(&old_flags) {
+            assert_eq!(
+                entry.in_use,
+                Use::Free,
+                "dropped callback must free its ring entry"
+            );
+            assert!(
+                !Arc::ptr_eq(&entry.mapped, old_flag),
+                "reclaimed entry must allocate a fresh readback and flag"
+            );
+            assert_eq!(entry.mapped.load(Ordering::Acquire), MAP_PENDING);
+        }
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Frame Timer Recovery Check"),
+        });
+        let epoch = FrameEpoch::from_raw(99);
+        let timed = timer
+            .begin(&mut encoder, epoch)
+            .expect("timer ring is usable after dropped callbacks");
+        timer.end(&mut encoder, timed);
+        let _ = queue.submit(std::iter::once(encoder.finish()));
+        timer.submitted(timed);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        timer.collect();
+        assert_eq!(timer.entries[timed.0].in_use, Use::Free);
     }
 }
