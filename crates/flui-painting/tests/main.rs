@@ -222,10 +222,40 @@ mod text_overflow_unit;
 mod text_paint_attributes;
 #[path = "text_painter_unit.rs"]
 mod text_painter_unit;
+#[path = "text_rewrap.rs"]
+mod text_rewrap;
 #[path = "values.rs"]
 mod values;
 
 use cases::run_cases;
+
+/// A painter laid out again at another width breaks the text it shaped into
+/// new lines, and lays out what a fresh shaping at that width does.
+#[test]
+fn text_rewrap_contract() {
+    use text_rewrap as tr;
+    run_cases(
+        "text_rewrap",
+        &[
+            (
+                "a_new_width_breaks_the_shaped_text_again_without_shaping",
+                tr::a_new_width_breaks_the_shaped_text_again_without_shaping,
+            ),
+            (
+                "new_text_at_a_new_width_is_shaped",
+                tr::new_text_at_a_new_width_is_shaped,
+            ),
+            (
+                "a_layout_broken_again_lays_out_what_a_fresh_one_does",
+                tr::a_layout_broken_again_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "a_recoloured_layout_broken_again_paints_its_new_colours",
+                tr::a_recoloured_layout_broken_again_paints_its_new_colours,
+            ),
+        ],
+    );
+}
 
 #[test]
 fn path_geometry_contract() {

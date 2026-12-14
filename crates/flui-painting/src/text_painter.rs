@@ -121,6 +121,19 @@ pub(super) enum LayoutSlot {
     Current(TextLayoutCache),
     /// Invalidated: the dropped layout, kept for its buffers; no query reads it.
     Stale(ParagraphLayout),
+    /// Laid out at other widths than the next layout's, every other input
+    /// unchanged: the dropped layout, whose shaping the next layout breaks
+    /// into lines again; no query reads it.
+    Resized(ParagraphLayout),
+}
+
+/// What a dropped layout gives the next one.
+pub(super) enum Dropped {
+    /// Its buffers, to shape into.
+    Buffers(ParagraphLayout),
+    /// Its shaping, of the text and styles the next layout lays out, to break
+    /// into lines at the new widths.
+    Shaping(ParagraphLayout),
 }
 
 impl LayoutSlot {
@@ -128,7 +141,7 @@ impl LayoutSlot {
     pub(super) fn current(&self) -> Option<&TextLayoutCache> {
         match self {
             Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) => None,
+            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
         }
     }
 
@@ -136,29 +149,46 @@ impl LayoutSlot {
     pub(super) fn current_mut(&mut self) -> Option<&mut TextLayoutCache> {
         match self {
             Self::Current(cache) => Some(cache),
-            Self::Empty | Self::Stale(_) => None,
+            Self::Empty | Self::Stale(_) | Self::Resized(_) => None,
         }
     }
 
     /// Drops the current layout and keeps its buffers; the rest of the cache
-    /// (its paragraph, decor and answers) goes now.
+    /// (its paragraph, decor and answers) goes now. A layout kept for a new
+    /// width is kept only for its buffers from now on: what it shaped may no
+    /// longer be what the next layout lays out.
     fn invalidate(&mut self) {
-        if let Self::Current(_) = self
-            && let Self::Current(cache) = std::mem::take(self)
-        {
-            *self = Self::Stale(cache.layout);
+        match std::mem::take(self) {
+            Self::Current(TextLayoutCache { layout, .. }) | Self::Resized(layout) => {
+                *self = Self::Stale(layout);
+            }
+            kept @ (Self::Empty | Self::Stale(_)) => *self = kept,
         }
     }
 
-    /// The buffers an invalidation kept, leaving the slot empty; `None` when
-    /// the slot holds none.
-    pub(super) fn take_stale(&mut self) -> Option<ParagraphLayout> {
-        if let Self::Stale(_) = self
-            && let Self::Stale(layout) = std::mem::take(self)
+    /// Drops the current layout for one at other widths, keeping its
+    /// shaping for the next layout to break into lines again. The caller
+    /// asserts that nothing else the layout depends on has changed: the
+    /// text, styles and settings, the fonts and the sizing.
+    pub(super) fn resize(&mut self) {
+        if let Self::Current(_) = self
+            && let Self::Current(cache) = std::mem::take(self)
         {
-            return Some(layout);
+            *self = Self::Resized(cache.layout);
         }
-        None
+    }
+
+    /// Whatever layout the slot holds, for the next layout to start from,
+    /// leaving the slot empty: its shaping after a resize, else its buffers;
+    /// `None` when the slot holds none.
+    pub(super) fn take_dropped(&mut self) -> Option<Dropped> {
+        match std::mem::take(self) {
+            Self::Empty => None,
+            Self::Current(TextLayoutCache { layout, .. }) | Self::Stale(layout) => {
+                Some(Dropped::Buffers(layout))
+            }
+            Self::Resized(layout) => Some(Dropped::Shaping(layout)),
+        }
     }
 }
 
