@@ -1,6 +1,6 @@
 # ADR-0438: A mesh's live surface is a layer subtree recorded under its id, and a hit enters it at the raycast's UV
 
-- **Status:** Accepted (owner-approved roadmap step P2.2, 2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   §3 (the decision this builds: a mesh's surface is a child subtree of the scene view),

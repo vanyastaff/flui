@@ -1,6 +1,6 @@
 # ADR-0432: A frame's 3D scenes record on an encode worker, and bind one group per material
 
-- **Status:** Accepted (owner-approved roadmap step P2.1, 2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Superseded-by:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   for §3 only (instances in a per-instance vertex buffer, bind groups kept across frames)
@@ -25,8 +25,9 @@ graph, writes a uniform per instance through `queue.write_buffer`, creates a bin
 instance and pass, encodes its shadow and PBR passes into the frame's one encoder, and the walk
 composites the result. On lavapipe a frame of 600 shadowed meshes, 4096 rectangles and 16
 translucent cards spent 25 to 26 ms of CPU in its encode, most of it in the 1 200 bind groups
-and the 1 201 queue writes. The owner's roadmap step asks that the scene's passes record into a
-separate encoder in parallel with the 2D pass and that both go in one submission, in graph order.
+and the 1 201 queue writes. The target is that the scene's passes record into a
+separate encoder in parallel with the 2D pass and that both go in one submission, in graph order,
+cutting the CPU encode of such a frame by 30 to 40% on four or more cores.
 
 How does a scene's encode leave the replaying thread without breaking the frame's order, its
 zero-allocation recording, or ADR-0323's rule that a job owns what it reads?
@@ -110,7 +111,7 @@ triple of material views. `GpuWork` counts are unchanged: each draw still sets i
   the cut comes from §3.
 - Neutral, because with §3 in place the worker moved the same frame between 94% and 110% of the
   in-place time on lavapipe: the scene's recording is about 1 ms and the 2D walk dominates. The
-  roadmap's 30 to 40% bar is owed to a run on a hardware driver ([gaps](../gaps.md)).
+  30 to 40% target is owed to a run on a hardware driver ([gaps](../gaps.md)).
 - Bad, because before §3 the worker made the frame slower (140% to 154%): wgpu-hal's descriptor
   allocator and lavapipe's descriptor path serialize bind group creation, so a worker that creates
   bind groups while the walk does contends instead of overlapping. A recording handed to the worker

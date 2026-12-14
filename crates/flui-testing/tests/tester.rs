@@ -562,7 +562,7 @@ fn editable_field(t: &mut Tester, name: &str) -> Option<flui_testing::tester::In
             }
         })
     }
-    let reading = t.inspect_render();
+    let reading = t.inspect_render_tree();
     let node = find_editable(&reading.roots).expect("the field has an editable render object");
     node.fields
         .iter()

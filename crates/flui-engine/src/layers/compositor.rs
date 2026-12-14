@@ -3,10 +3,8 @@
 //! `LayerCompositor` owns the group-opacity layer state between `save_layer`
 //! and `restore_layer`:
 //!
-//! | Field             | Purpose                                         |
-//! |-------------------|-------------------------------------------------|
-//! | `current_opacity` | Accumulated opacity for the current subtree     |
-//! | `layer_stack`     | Save-state for each open opacity layer          |
+//! `layer_stack` holds the save-state of each open layer. A layer's children
+//! draw at full opacity and its own opacity applies once, when it composites.
 //!
 //! All GPU emission stays in `GpuReplay::submit` / `GpuReplay::flush_opacity_layer`;
 //! draw-record mutation (`draw_order`, `current_segment`) stays on `FramePainter`.
@@ -33,13 +31,9 @@ use crate::record::command_ir::{
 /// GPU-emission path to follow.  All payloads are owned values so the painter
 /// can mutate its own fields after the compositor call returns — no aliasing.
 // `DrawSegment` / `Vec<DrawItem>` contain `wgpu::TextureView` which is not `Debug`.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a short-lived per-frame value dominated by one variant; boxing it would add an allocation on the frame path"
-)]
 pub(crate) enum RestoreOutcome {
-    /// The layer needs a premultiplied offscreen composite (opacity ≠ 1.0,
-    /// non-white tint, a blend mode other than `SrcOver`, a filter or a
+    /// The layer needs a premultiplied offscreen composite (opacity ≠ 1.0, a
+    /// blend mode other than `SrcOver`, a filter or a
     /// composite clip) and either has content or a mode that replaces the
     /// destination under its empty, transparent offscreen.  The painter
     /// should finalize the parent segment, then queue a `DrawItem::OpacityLayer`.
@@ -50,8 +44,6 @@ pub(crate) enum RestoreOutcome {
         offscreen_final_segment: Box<DrawSegment>,
         /// Effective layer opacity in `[0, 1]`.
         layer_opacity: f32,
-        /// Per-channel RGB tint (`[1, 1, 1]` = no-op chroma).
-        tint_rgb: [f32; 3],
         /// Compositing bounds (provided or viewport-derived, pre-resolved by the painter).
         composite_bounds: Rect<f64>,
         /// Blend mode to apply when compositing this layer onto its parent.
@@ -64,13 +56,6 @@ pub(crate) enum RestoreOutcome {
         /// Forwarded from [`SavedLayer::filters`] so the painter can pass it into
         /// [`crate::record::command_ir::PendingOpacityLayer`] without coupling the flush path.
         layer_filter: LayerFilterChain,
-        /// Image filter (bounds-GROWING) to apply via `DrawItem::Filter` instead of
-        /// the normal `DrawItem::OpacityLayer` path.
-        ///
-        /// When `Some`, the painter emits `DrawItem::Filter` with the offscreen content
-        /// and a `Morph` pass derived from this spec, rather than `DrawItem::OpacityLayer`.
-        /// Forwarded from [`SavedLayer::image_filter`].
-        image_filter: Option<ImageFilterSpec>,
         /// The clip to apply to the COMPOSITE, when a
         /// `Clip::AntiAliasWithSaveLayer` layer opened this one.
         ///
@@ -82,7 +67,24 @@ pub(crate) enum RestoreOutcome {
         /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
         saved_draw_order: Vec<DrawItem>,
     },
-    /// The layer had content BUT opacity ≈ 1.0 AND tint is white — no offscreen
+    /// The layer opened an image filter: the painter queues its content as a
+    /// `DrawItem::Filter`, which draws it through the filter's passes and
+    /// composites the result, instead of a `DrawItem::OpacityLayer`.
+    ImageFiltered {
+        /// The filter, from [`SavedLayer::image_filter`].
+        spec: ImageFilterSpec,
+        /// Offscreen draw items accumulated inside the layer.
+        offscreen_items: Vec<DrawItem>,
+        /// Final offscreen segment accumulated after the last draw item.
+        offscreen_final_segment: Box<DrawSegment>,
+        /// The clip to apply to the filtered composite.
+        composite_clip: Option<crate::record::command_ir::GroupClip>,
+        /// Parent segment saved before `save_layer`: spliced back into `current_segment`.
+        saved_segment: Box<DrawSegment>,
+        /// Parent draw order saved before `save_layer`: spliced back into `draw_order`.
+        saved_draw_order: Vec<DrawItem>,
+    },
+    /// The layer had content and composites nothing of its own: no offscreen
     /// composite needed; the painter should re-integrate the offscreen items.
     Reintegrate {
         /// Offscreen draw items to merge back into the parent draw order.
@@ -118,17 +120,10 @@ pub(crate) enum RestoreOutcome {
 
 /// Opacity/layer save-state machine.
 ///
-/// Owns `current_opacity` and `layer_stack`. Performs pure
+/// Owns `layer_stack`. Performs pure
 /// book-keeping: snapshot into `SavedLayer` on push, restore + branch decision
 /// on pop. Never touches GPU, `draw_order`, or `current_segment` directly.
 pub(crate) struct LayerCompositor {
-    /// Current accumulated opacity for the active subtree (`1.0` = fully opaque).
-    ///
-    /// Draw methods read this via `current_opacity()` to modulate per-primitive
-    /// alpha within a layer.  Reset to `1.0` when a new layer starts (children
-    /// draw at full opacity; group opacity is applied at composite time).
-    current_opacity: f32,
-
     /// Stack of saved render state for each open opacity layer.
     ///
     /// Each entry captures draw state at `save_layer` time so the subtree can
@@ -137,10 +132,9 @@ pub(crate) struct LayerCompositor {
 }
 
 impl LayerCompositor {
-    /// Create a compositor at identity state: `current_opacity = 1.0`, empty stack.
+    /// Create a compositor with no open layer.
     pub(crate) fn new() -> Self {
         Self {
-            current_opacity: 1.0,
             layer_stack: Vec::new(),
         }
     }
@@ -148,10 +142,9 @@ impl LayerCompositor {
     /// Reset to identity state.
     ///
     /// Called by `FramePainter::reset_frame_state` AFTER `debug_assert_balanced`.
-    /// Clears `layer_stack` and restores `current_opacity` to `1.0`.
+    /// Clears `layer_stack`.
     pub(crate) fn reset(&mut self) {
         self.layer_stack.clear();
-        self.current_opacity = 1.0;
     }
 
     /// Assert that the layer stack is empty — every `save_layer` was balanced
@@ -169,26 +162,7 @@ impl LayerCompositor {
         );
     }
 
-    /// Returns the current accumulated opacity by **copy**.
-    ///
-    /// Always returned by value — never by reference — so draw-method callers
-    /// can read it while simultaneously holding a mutable borrow on
-    /// `current_segment`.
-    #[inline]
-    pub(crate) fn current_opacity(&self) -> f32 {
-        self.current_opacity
-    }
-
-    /// Compute the effective layer opacity: `current_opacity × paint_alpha`.
-    ///
-    /// Shared helper used by both `save_layer` (white-chroma path) and
-    /// `save_layer_with_tint` (chroma path) to avoid duplicating the multiply.
-    #[inline]
-    pub(crate) fn effective_layer_opacity(&self, paint_alpha: f32) -> f32 {
-        self.current_opacity * paint_alpha
-    }
-
-    /// Snapshot current opacity state and push a new opacity layer.
+    /// Push a new layer.
     ///
     /// The painter takes `saved_draw_order` and `saved_segment` from its own
     /// fields via `mem::take`/`mem::replace` before calling this, then passes
@@ -198,11 +172,11 @@ impl LayerCompositor {
     /// mode for `saveLayer` calls with an explicit one. `bounds` is the
     /// layer's device region, already mapped and clipped by the painter.
     ///
-    /// After this call `current_opacity` is `1.0`; children inside the layer
-    /// draw at full opacity and group opacity is applied during compositing.
+    /// Children inside the layer draw at full opacity, and the layer's
+    /// opacity is applied when it composites.
     #[expect(
         clippy::too_many_arguments,
-        reason = "all arguments are load-bearing: draw-order snapshot, opacity, tint, blend, \
+        reason = "all arguments are load-bearing: draw-order snapshot, opacity, blend, \
                   bounds, filter, and composite clip must all be stored on the SavedLayer; the \
                   alternative (a builder struct) adds complexity without a semantic boundary"
     )]
@@ -211,7 +185,6 @@ impl LayerCompositor {
         saved_draw_order: Vec<DrawItem>,
         saved_segment: Box<DrawSegment>,
         layer_opacity: f32,
-        layer_tint_rgb: [f32; 3],
         layer_blend: BlendMode,
         bounds: Option<[f32; 4]>,
         filters: LayerFilterChain,
@@ -221,9 +194,7 @@ impl LayerCompositor {
             force_isolation: false,
             saved_draw_order,
             saved_segment,
-            saved_opacity: self.current_opacity,
             layer_opacity,
-            layer_tint_rgb,
             layer_blend,
             bounds,
             filters,
@@ -231,10 +202,6 @@ impl LayerCompositor {
             composite_clip,
         };
         self.layer_stack.push(saved);
-
-        // Children inside the layer draw at full opacity; group opacity is
-        // applied at composite time by GpuReplay::flush_opacity_layer.
-        self.current_opacity = 1.0;
     }
 
     pub(crate) fn depth(&self) -> usize {
@@ -316,7 +283,7 @@ impl LayerCompositor {
         }
     }
 
-    /// Pop the top layer, restore parent opacity, and decide the compositing branch.
+    /// Pop the top layer and decide the compositing branch.
     ///
     /// Returns a [`RestoreOutcome`] describing which path the painter should
     /// follow.  The painter then performs all draw-record mutations
@@ -346,12 +313,9 @@ impl LayerCompositor {
             };
         };
 
-        // Restore parent opacity state.
-        self.current_opacity = saved.saved_opacity;
-
         // Glyphs are a batch of the segment like any other, so a text-only
         // layer is non-empty here and reaches the Composite/Reintegrate
-        // paths, where its text is composited WITH the layer's opacity/tint.
+        // paths, where its text is composited WITH the layer's opacity.
         let has_offscreen_content =
             !offscreen_final_segment.is_empty() || !offscreen_items.is_empty();
 
@@ -380,16 +344,26 @@ impl LayerCompositor {
             };
         }
 
+        if let Some(spec) = saved.image_filter {
+            return RestoreOutcome::ImageFiltered {
+                spec,
+                offscreen_items,
+                offscreen_final_segment,
+                composite_clip: saved.composite_clip,
+                saved_segment: saved.saved_segment,
+                saved_draw_order: saved.saved_draw_order,
+            };
+        }
+
         // `force_isolation` is set after the push (a shader mask, which also
         // carries a clip), so the painter's own reading of `composites` at
         // save time already sees that layer composite.
         let needs_composite = saved.force_isolation
             || composites(
                 saved.layer_opacity,
-                saved.layer_tint_rgb,
                 saved.layer_blend,
                 &saved.filters,
-                saved.image_filter.is_some(),
+                false,
                 saved.composite_clip.is_some(),
             );
 
@@ -398,11 +372,9 @@ impl LayerCompositor {
                 offscreen_items,
                 offscreen_final_segment,
                 layer_opacity: saved.layer_opacity,
-                tint_rgb: saved.layer_tint_rgb,
                 composite_bounds,
                 layer_blend: saved.layer_blend,
                 layer_filter: saved.filters,
-                image_filter: saved.image_filter,
                 composite_clip: saved.composite_clip,
                 saved_segment: saved.saved_segment,
                 saved_draw_order: saved.saved_draw_order,
@@ -421,10 +393,7 @@ impl LayerCompositor {
 /// Whether a layer with these composite parameters renders its children to an
 /// offscreen and composites it, rather than splicing them into the parent.
 ///
-/// A non-white tint carries color-filter chroma, which the splice cannot apply:
-/// a hue-only filter at opacity 1 still composites so the premultiplied tint
-/// shifts chroma. Any mode but `SrcOver` composites even at opacity 1 and white
-/// tint, since the splice would draw the children `SrcOver`; that holds for the
+/// Any mode but `SrcOver` composites even at opacity 1, since the splice would draw the children `SrcOver`; that holds for the
 /// advanced modes and the Porter-Duff ones alike (`Src` replaces its region,
 /// `DstOver` puts the layer under the backdrop). A color-filter chain or an
 /// image filter runs on the rendered offscreen before its pixels reach the
@@ -438,16 +407,12 @@ impl LayerCompositor {
 /// scissor into its clip, so [`LayerCompositor::pop_layer`] composites it.
 pub(crate) fn composites(
     layer_opacity: f32,
-    layer_tint_rgb: [f32; 3],
     layer_blend: BlendMode,
     filters: &LayerFilterChain,
     image_filtered: bool,
     clipped: bool,
 ) -> bool {
     (1.0 - layer_opacity).abs() > f32::EPSILON
-        || layer_tint_rgb
-            .iter()
-            .any(|channel| (channel - 1.0).abs() > f32::EPSILON)
         || layer_blend != BlendMode::SrcOver
         || !filters.is_empty()
         || image_filtered

@@ -217,10 +217,10 @@ web-time = "1.1"
 # the per-OS `accesskit_*` platform adapters are flui-native's target-specific
 # dependencies, and the `PlatformAccessibility` trait they implement is flui-semantics'.
 # One required dependency of its own (uuid), MIT OR Apache-2.0.
-accesskit = "0.25.1"
+accesskit = "0.25.2"
 # The tree model every AccessKit adapter reads through: flui-semantics' agent
 # read projects the published tree with the adapters' own predicates.
-accesskit_consumer = "0.39.1"
+accesskit_consumer = "0.39.3"
 
 # Win32 bindings: the Windows platform backend and hot-reload's library loader.
 # Each member names the API families it uses.
@@ -387,12 +387,14 @@ flui-devtools = { path = "packages/flui-devtools", version = "=0.1.0-dev" }
 
 # === Shared GPU/Window dependencies ===
 # Used by flui-engine, flui-app, and root examples
-# GPU RENDERING (WGPU BACKEND) - Track latest stable (30.x).
+# GPU RENDERING (WGPU BACKEND) - Track latest stable (31.x).
 # Update policy: bump within the same minor on security/bug fixes; bump major after
 # verifying API migration on a dedicated branch (see docs/adr/ADR-0027-owner-affine-ui-realms.md).
-wgpu = { version = "30.0", default-features = false, features = ["wgsl", "naga-ir"] }
-# Same naga 30 wgpu pulls on native targets, for AOT FragmentProgram WGSL validation.
-naga = { version = "30.0", default-features = false, features = ["wgsl-in"] }
+# `std` gives wgpu-sync its std locks; without it a non-atomic wasm32 build
+# gets a lock that is not `Sync`, which `fragile-send-sync-non-atomic-wasm` refuses.
+wgpu = { version = "31.0", default-features = false, features = ["std", "wgsl", "naga-ir"] }
+# Same naga 31 wgpu pulls on native targets, for AOT FragmentProgram WGSL validation.
+naga = { version = "31.0", default-features = false, features = ["wgsl-in"] }
 # Linux display source (flui-native `wayland` / `x11` features): the output
 # list and refresh rate from the compositor, on a connection of its own. `x11rb`
 # runs on its pure-Rust connection (no libxcb) and needs RandR only;
@@ -463,7 +465,8 @@ cfg_aliases = "0.2"
 
 # === Engine build-script dependencies ===
 # wgsl_bindgen: WGSL → Rust binding codegen, used in flui-engine's build.rs only.
-# Pins naga ^30 (same as wgpu 30) and brings naga_oil ^0.23 for its own import
+# Pins naga ^30, so a second naga builds for the build script alone (wgpu 31 is
+# on naga 31), and brings naga_oil ^0.23 for its own import
 # resolution, which flui-engine no longer uses: it hands wgsl_bindgen shaders
 # already composed by `wesl`. The build-script context is separate from the
 # compiled output, so neither reaches the binary.

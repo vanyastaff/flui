@@ -858,7 +858,7 @@ fn give_device_up(host: &mut RasterHost, slots: &ScriptedSlots) {
     host.service(address());
     let placed = host.placed.as_ref().expect("placed");
     assert!(matches!(
-        placed.sender.device_health(),
+        placed.sender.device().health,
         DeviceHealth::GivenUp { .. }
     ));
     assert!(placed.sender.take_device_failure().is_some());
@@ -903,7 +903,7 @@ fn a_window_given_back_adopts_a_probed_device_before_its_surface() {
     assert_eq!(rebuilds(&calls), rebuilt_before, "nothing rebuilt in place");
     assert_eq!(hold(&host), SurfaceState::Attached);
     assert_eq!(
-        host.placed.as_ref().expect("placed").sender.device_health(),
+        host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::Healthy
     );
 }
@@ -946,7 +946,7 @@ fn a_device_retry_replaces_only_a_given_up_device() {
         "the windows' next surfaces are made on the probe's instance"
     );
     assert_eq!(
-        host.placed.as_ref().expect("placed").sender.device_health(),
+        host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::Healthy
     );
     assert_eq!(
@@ -1620,7 +1620,7 @@ fn what_the_full_queue_refused_is_sent_again() {
     fill_the_lifecycle_queue(&mut host);
     let _ = host.set_surface(address(), true);
     assert_eq!(
-        host.placed.as_ref().expect("placed").sender.device_health(),
+        host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::Healthy,
         "the device retry reached the executor"
     );
@@ -1889,7 +1889,7 @@ fn an_owner_replaced_device_is_never_given_up_to_the_application() {
     );
     host.service(address());
     assert!(matches!(
-        host.placed.as_ref().expect("placed").sender.device_health(),
+        host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::GivenUp { .. }
     ));
     assert_eq!(

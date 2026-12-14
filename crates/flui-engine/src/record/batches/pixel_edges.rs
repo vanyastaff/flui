@@ -15,7 +15,7 @@ use crate::record::command_ir::{DrawItem, DrawSegment};
 use crate::record::instancing::RectInstance;
 use crate::record::state_stack::GpuStateStack;
 
-use super::DrawBatcher;
+use super::{DrawBatcher, RecordTarget, SegmentPool};
 
 /// The surface a scissor is recorded against.
 const SURFACE: (u32, u32) = (1 << 20, 1 << 20);
@@ -104,16 +104,22 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
             let state = placed(ratio, origin);
             let truth = true_device(&state, BOX);
             let mut batcher = DrawBatcher::new();
-            let mut segment = segment();
+            let mut segment = Box::new(segment());
             let mut order = Vec::<DrawItem>::new();
+            let mut pool = SegmentPool::new();
+            let mut target = RecordTarget {
+                segment: &mut segment,
+                order: &mut order,
+                pool: &mut pool,
+            };
 
             // A rectangle fill, anti-aliased and not, and the box beside it.
             for anti_alias in [true, false] {
                 let mut paint = Paint::fill(Color::RED);
                 paint.anti_alias = anti_alias;
-                batcher.draw_rect(&mut segment, &mut order, &state, 1.0, BOX, &paint);
-                batcher.draw_rect(&mut segment, &mut order, &state, 1.0, BESIDE, &paint);
-                let instances = &segment.rect_batch.instances;
+                batcher.draw_rect(&mut target, &state, BOX, &paint);
+                batcher.draw_rect(&mut target, &state, BESIDE, &paint);
+                let instances = &target.segment.rect_batch.instances;
                 let (fill, beside) = (
                     covered(&instances[instances.len() - 2]),
                     covered(&instances[instances.len() - 1]),
@@ -130,15 +136,8 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
             // A rounded rectangle and a rounded superellipse fill: their bounds.
             let radius = Radius::circular(1.5);
             let rrect = RRect::from_rect_and_radius(BOX, radius);
-            batcher.draw_rrect(
-                &mut segment,
-                &mut order,
-                &state,
-                1.0,
-                rrect,
-                &Paint::fill(Color::RED),
-            );
-            let instances = &segment.rect_batch.instances;
+            batcher.draw_rrect(&mut target, &state, rrect, &Paint::fill(Color::RED));
+            let instances = &target.segment.rect_batch.instances;
             assert_on_edges(
                 &format!("{at}: a rounded rect fill"),
                 covered(&instances[instances.len() - 1]),
@@ -146,15 +145,8 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
                 1e-3,
             );
             let rse = RSuperellipse::from_rect_and_radius(BOX, radius);
-            batcher.draw_rsuperellipse(
-                &mut segment,
-                &mut order,
-                &state,
-                1.0,
-                rse,
-                &Paint::fill(Color::RED),
-            );
-            let instances = &segment.rect_batch.instances;
+            batcher.draw_rsuperellipse(&mut target, &state, rse, &Paint::fill(Color::RED));
+            let instances = &target.segment.rect_batch.instances;
             assert_on_edges(
                 &format!("{at}: a rounded superellipse fill"),
                 covered(&instances[instances.len() - 1]),
@@ -169,14 +161,13 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
             line.stroke_cap = StrokeCap::Butt;
             let middle = BOX.top() + BOX.height() * 0.5;
             batcher.draw_line(
-                &mut segment,
-                &mut order,
+                &mut target,
                 &state,
                 flui_foundation::geometry::Point::new(BOX.left(), middle),
                 flui_foundation::geometry::Point::new(BOX.right(), middle),
                 &line,
             );
-            let instances = &segment.rect_batch.instances;
+            let instances = &target.segment.rect_batch.instances;
             assert_on_edges(
                 &format!("{at}: a line"),
                 covered(&instances[instances.len() - 1]),
@@ -186,8 +177,8 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
 
             // A blended rectangle takes the four-vertex route, which seals the segment.
             let clear = Paint::fill(Color::RED).with_blend_mode(BlendMode::Clear);
-            batcher.draw_rect(&mut segment, &mut order, &state, 1.0, BOX, &clear);
-            let Some(DrawItem::Segment(sealed)) = order.last() else {
+            batcher.draw_rect(&mut target, &state, BOX, &clear);
+            let Some(DrawItem::Segment(sealed)) = target.order.last() else {
                 panic!("{at}: a blended rect seals its segment");
             };
             let quad = &sealed.vertices[sealed.vertices.len() - 4..];
@@ -282,28 +273,21 @@ fn sizes_under(ratio: f64, offset: f64, motion: Motion) -> Vec<(f64, f64)> {
         flui_foundation::geometry::Matrix4::translation(offset / ratio, offset / ratio, 0.0);
     state.concat(&translation, motion);
     let mut batcher = DrawBatcher::new();
-    let mut segment = segment();
+    let mut segment = Box::new(segment());
     let mut order = Vec::<DrawItem>::new();
+    let mut pool = SegmentPool::new();
+    let mut target = RecordTarget {
+        segment: &mut segment,
+        order: &mut order,
+        pool: &mut pool,
+    };
     for rect in [BOX, BESIDE, Rect::from_ltrb(2.2, 6.15, 9.7, 11.05)] {
-        batcher.draw_rect(
-            &mut segment,
-            &mut order,
-            &state,
-            1.0,
-            rect,
-            &Paint::fill(Color::RED),
-        );
+        batcher.draw_rect(&mut target, &state, rect, &Paint::fill(Color::RED));
         let rrect = RRect::from_rect_and_radius(rect, Radius::circular(1.0));
-        batcher.draw_rrect(
-            &mut segment,
-            &mut order,
-            &state,
-            1.0,
-            rrect,
-            &Paint::fill(Color::RED),
-        );
+        batcher.draw_rrect(&mut target, &state, rrect, &Paint::fill(Color::RED));
     }
-    segment
+    target
+        .segment
         .rect_batch
         .instances
         .iter()

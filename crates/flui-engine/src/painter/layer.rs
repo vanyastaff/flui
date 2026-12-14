@@ -18,7 +18,7 @@ use crate::{
         clip_chain::{ClipChain, ClipOp},
         clip_geometry::{ValidatedAffine, ValidatedClip},
         command_ir::{
-            DrawItem, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain,
+            DrawItem, DrawSegment, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain,
             PendingOpacityLayer, RecordError,
         },
     },
@@ -106,15 +106,13 @@ impl FramePainter {
     /// `ColorFilter`), while `paint.blend_mode` composites over the layer's
     /// whole region (ADR-0099).
     pub(crate) fn save_layer(&mut self, bounds: Option<Rect<f64>>, paint: &Paint) {
-        let paint_alpha = paint.color.opacity();
-        let layer_opacity = self.compositor.effective_layer_opacity(paint_alpha);
+        let layer_opacity = paint.color.opacity();
         let region = self.composite_region(bounds);
         let composite_clip = self.composite_clip(bounds);
 
         self.save_layer_impl(
             Some(region),
             layer_opacity,
-            [1.0, 1.0, 1.0],
             paint.blend_mode,
             LayerFilters::Color(LayerFilterChain::new()),
             composite_clip,
@@ -123,11 +121,9 @@ impl FramePainter {
 
     /// Open an isolated group whose inherited coverage is applied at composite.
     pub(crate) fn save_layer_clipped(&mut self, clip: GroupClip, bounds: Rect<f64>) {
-        let layer_opacity = self.compositor.effective_layer_opacity(1.0);
         self.save_layer_impl(
             Some(bounds),
-            layer_opacity,
-            [1.0, 1.0, 1.0],
+            1.0,
             BlendMode::SrcOver,
             LayerFilters::Color(LayerFilterChain::new()),
             Some(clip),
@@ -141,11 +137,9 @@ impl FramePainter {
         bounds: Option<Rect<f64>>,
         filter: LayerFilter,
     ) {
-        let layer_opacity = self.compositor.effective_layer_opacity(1.0);
         self.save_layer_impl(
             bounds,
-            layer_opacity,
-            [1.0, 1.0, 1.0],
+            1.0,
             BlendMode::SrcOver,
             LayerFilters::Color(smallvec![filter]),
             None,
@@ -160,11 +154,9 @@ impl FramePainter {
                 .budget
                 .record_error(RecordError::Geometry(error));
         }
-        let layer_opacity = self.compositor.effective_layer_opacity(1.0);
         self.save_layer_impl(
             None,
-            layer_opacity,
-            [1.0, 1.0, 1.0],
+            1.0,
             BlendMode::SrcOver,
             LayerFilters::Image(spec),
             None,
@@ -175,7 +167,6 @@ impl FramePainter {
         &mut self,
         bounds: Option<Rect<f64>>,
         layer_opacity: f32,
-        layer_tint_rgb: [f32; 3],
         layer_blend: BlendMode,
         filters: LayerFilters,
         composite_clip: Option<GroupClip>,
@@ -203,7 +194,6 @@ impl FramePainter {
         let changes_nothing = inherited.is_unclipped()
             && !crate::layers::compositor::composites(
                 layer_opacity,
-                layer_tint_rgb,
                 layer_blend,
                 &chain,
                 image_filter.is_some(),
@@ -242,10 +232,9 @@ impl FramePainter {
         let saved_draw_order = std::mem::take(&mut self.draw_order);
         let saved_segment = self.take_current_segment();
         tracing::trace!(
-            "FramePainter::save_layer: layer_opacity={:.3}, tint={:?}, blend={:?}, \
+            "FramePainter::save_layer: layer_opacity={:.3}, blend={:?}, \
              filters={:?}, image_filter={:?}, bounds={:?}",
             layer_opacity,
-            layer_tint_rgb,
             layer_blend,
             chain,
             image_filter,
@@ -255,7 +244,6 @@ impl FramePainter {
             saved_draw_order,
             saved_segment,
             layer_opacity,
-            layer_tint_rgb,
             layer_blend,
             bounds_array.map(|a| a.map(|v| v as f32)),
             chain,
@@ -303,15 +291,31 @@ impl FramePainter {
             self.state.end_clip_group();
         }
         match outcome {
+            RestoreOutcome::ImageFiltered {
+                spec,
+                offscreen_items,
+                offscreen_final_segment,
+                composite_clip,
+                saved_segment,
+                saved_draw_order,
+            } => {
+                self.current_segment = saved_segment;
+                self.draw_order = saved_draw_order;
+                self.finish_current_segment();
+                self.queue_image_filter(
+                    spec,
+                    offscreen_final_segment,
+                    offscreen_items,
+                    composite_clip,
+                );
+            }
             RestoreOutcome::Composite {
                 offscreen_items,
                 mut offscreen_final_segment,
                 layer_opacity,
-                tint_rgb,
                 composite_bounds,
                 layer_blend,
                 layer_filter,
-                image_filter,
                 composite_clip,
                 saved_segment,
                 saved_draw_order,
@@ -320,69 +324,47 @@ impl FramePainter {
                 self.draw_order = saved_draw_order;
                 self.finish_current_segment();
 
-                match image_filter {
-                    Some(spec) => {
-                        let _ = (layer_opacity, tint_rgb, layer_blend, layer_filter);
-                        self.queue_image_filter(
-                            spec,
-                            offscreen_final_segment,
-                            offscreen_items,
-                            composite_clip,
-                        );
+                if composite_bounds.width() <= 0.0 || composite_bounds.height() <= 0.0 {
+                    tracing::trace!(
+                        bounds = ?composite_bounds,
+                        "FramePainter::restore_layer: empty region, layer dropped"
+                    );
+                } else if try_elide_opacity_segment(
+                    &mut offscreen_final_segment,
+                    layer_opacity,
+                    layer_blend,
+                    &layer_filter,
+                    composite_clip.as_ref(),
+                    &offscreen_items,
+                    composite_bounds,
+                ) {
+                    if layer_opacity > 0.0 && !offscreen_final_segment.is_empty() {
+                        self.splice_layer_content(offscreen_final_segment, offscreen_items);
                     }
-                    None if composite_bounds.width() <= 0.0 || composite_bounds.height() <= 0.0 => {
-                        tracing::trace!(
-                            bounds = ?composite_bounds,
-                            "FramePainter::restore_layer: empty region, layer dropped"
-                        );
-                    }
-                    None if try_elide_opacity_segment(
-                        &mut offscreen_final_segment,
+                    tracing::trace!(
+                        opacity = layer_opacity,
+                        "FramePainter::restore_layer: elided disjoint SrcOver OpacityLayer"
+                    );
+                } else {
+                    tracing::trace!(
+                        "FramePainter::restore_layer: queued OpacityLayer \
+                         (opacity={:.3}, blend={:?}, filters={:?}, bounds={:?})",
                         layer_opacity,
-                        tint_rgb,
                         layer_blend,
-                        &layer_filter,
-                        composite_clip.as_ref(),
-                        &offscreen_items,
-                        composite_bounds,
-                    ) =>
-                    {
-                        if layer_opacity > 0.0 && !offscreen_final_segment.is_empty() {
-                            crate::replay::GpuReplay::reintegrate_offscreen_content(
-                                offscreen_final_segment,
-                                offscreen_items,
-                                layer_opacity,
-                                &mut self.draw_order,
-                            );
-                        }
-                        tracing::trace!(
-                            opacity = layer_opacity,
-                            "FramePainter::restore_layer: elided disjoint SrcOver OpacityLayer"
-                        );
-                    }
-                    None => {
-                        tracing::trace!(
-                            "FramePainter::restore_layer: queued OpacityLayer \
-                             (opacity={:.3}, tint_rgb={:?}, blend={:?}, filters={:?}, bounds={:?})",
-                            layer_opacity,
-                            tint_rgb,
-                            layer_blend,
-                            layer_filter,
-                            composite_bounds
-                        );
-                        self.draw_order
-                            .push(DrawItem::OpacityLayer(PendingOpacityLayer {
-                                items: offscreen_items,
-                                final_segment: offscreen_final_segment.seal_boxed(),
-                                opacity: layer_opacity,
-                                tint_rgb,
-                                bounds: composite_bounds,
-                                blend: layer_blend,
-                                filters: layer_filter,
-                                composite_clip,
-                                stage: None,
-                            }));
-                    }
+                        layer_filter,
+                        composite_bounds
+                    );
+                    self.draw_order
+                        .push(DrawItem::OpacityLayer(PendingOpacityLayer {
+                            items: offscreen_items,
+                            final_segment: offscreen_final_segment.seal_boxed(),
+                            opacity: layer_opacity,
+                            bounds: composite_bounds,
+                            blend: layer_blend,
+                            filters: layer_filter,
+                            composite_clip,
+                            stage: None,
+                        }));
                 }
             }
             RestoreOutcome::Reintegrate {
@@ -394,12 +376,7 @@ impl FramePainter {
                 self.current_segment = saved_segment;
                 self.draw_order = saved_draw_order;
                 self.finish_current_segment();
-                crate::replay::GpuReplay::reintegrate_offscreen_content(
-                    offscreen_final_segment,
-                    offscreen_items,
-                    1.0,
-                    &mut self.draw_order,
-                );
+                self.splice_layer_content(offscreen_final_segment, offscreen_items);
             }
             RestoreOutcome::Empty {
                 saved_segment,
@@ -417,10 +394,15 @@ impl FramePainter {
             }
         }
         self.current_segment.budget.adopt_error_from(&child_budget);
+    }
 
-        tracing::trace!(
-            "FramePainter::restore_layer: restored opacity={:.3}",
-            self.compositor.current_opacity(),
-        );
+    /// Splice a layer's content into its parent's draw order, for a layer
+    /// that composites nothing of its own: its items, then its last segment.
+    fn splice_layer_content(&mut self, final_segment: Box<DrawSegment>, items: Vec<DrawItem>) {
+        self.draw_order.extend(items);
+        if !final_segment.is_empty() {
+            self.draw_order
+                .push(DrawItem::Segment(final_segment.seal_boxed()));
+        }
     }
 }

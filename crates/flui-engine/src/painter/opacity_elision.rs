@@ -14,16 +14,11 @@ use crate::record::command_ir::{DrawItem, DrawRun, DrawSegment, GroupClip, Layer
 ///
 /// Returns `true` when elision succeeded (and instance alphas have been scaled);
 /// returns `false` without mutating `segment` when an offscreen group is
-/// required (overlap, non-`SrcOver` blend, filters, tint, group clip, nested
+/// required (overlap, non-`SrcOver` blend, filters, group clip, nested
 /// items, layer-bounds crop, or unsupported draw kinds).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "opacity elision checks each independent layer property before mutating the segment"
-)]
 pub(super) fn try_elide_opacity_segment(
     segment: &mut DrawSegment,
     opacity: f32,
-    tint_rgb: [f32; 3],
     blend: BlendMode,
     filters: &LayerFilterChain,
     composite_clip: Option<&GroupClip>,
@@ -35,7 +30,6 @@ pub(super) fn try_elide_opacity_segment(
 
     if blend != BlendMode::SrcOver
         || !filters.is_empty()
-        || tint_rgb != [1.0, 1.0, 1.0]
         || composite_clip.is_some()
         || !offscreen_items.is_empty()
         || segment.recording_result().is_err()

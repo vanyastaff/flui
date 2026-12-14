@@ -478,16 +478,16 @@ executor runs each command under its own catch, in both placements.
   `DeviceHealth { Healthy, Rebuilding { attempts }, GivenUp { attempts } }`, which the host maps to
   ADR-0267's `DeviceRecovery { Pending, Failed, Abandoned }` (an executor's death is `Dead`, §9),
   with when the next rebuild may run
-  (`RasterSender::device_retry_at`, for the host's wake) and why the last one failed
+  (`retry_at` of `RasterSender::device`, for the host's wake) and why the last one failed
   (`RasterSender::take_device_failure`); that record is what `is_device_lost` reads instead of the
   backend (`raster_lane.rs:289`). A loss that this turn's own frames meet is published after the
-  slots are served, with its first rebuild due now (`device_retry_at` answers the current instant),
+  slots are served, with its first rebuild due now (`retry_at` answers the current instant),
   so the owner runs the next turn.
   The rebuild asks for its adapter on the executor's thread, since the adapter must present to a
   slot's surface and the request only enumerates the instance's adapters, and for its device on
   a worker of its own (`crates/flui-engine/src/device/worker.rs`), since a driver may take
   hundreds of milliseconds to answer after a reset. The turn that starts the request does not
-  wait for it. The device stays lost meanwhile, and the owner's deadline (`device_retry_at`) is
+  wait for it. The device stays lost meanwhile, and the owner's deadline (`retry_at`) is
   the request's own, `DEVICE_REQUEST_DEADLINE` (five seconds) after it started: a request
   unanswered by then is a failed attempt, so a driver that hangs inside it walks the backoff to
   the give-up instead of holding the device lost with no attempt counted, and its worker is left
@@ -710,7 +710,7 @@ the facade. Every production use of `with_backend` becomes:
 | `android.rs:608` | renders the hot-reload plugin's lent scene | `RasterExecutor::render_immediate`, inline only |
 | `device_recovery.rs:403` | rebuilds a lost device before a frame | the context's rebuild (§8); `RetryDevice` after `Abandoned` |
 | `device_recovery.rs:438` | the same rebuild after a frame | as above |
-| `raster_lane.rs:289` | asks whether the device is lost | reads `DeviceHealth` in the executor's record (`RasterSender::device_health`) |
+| `raster_lane.rs:289` | asks whether the device is lost | reads `DeviceHealth` in the executor's record (`RasterSender::device`) |
 | `raster_lane.rs:354` | applies external texture updates | the updates ride the slot's `Frame` |
 
 ### Consequences

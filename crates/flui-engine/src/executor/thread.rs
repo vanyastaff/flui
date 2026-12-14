@@ -242,7 +242,7 @@ fn rebuild_due_in<B: RasterBackend>(
     shared: &SharedState,
     owed: &mut bool,
 ) -> Option<Duration> {
-    let due = shared.device().next_attempt_at?;
+    let due = shared.device().snapshot.retry_at?;
     let mut caught = FirstPanic::new();
     let now = caught.contain(|| executor.clock.now());
     *owed |= hand_over(caught, shared);

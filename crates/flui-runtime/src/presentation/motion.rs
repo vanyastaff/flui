@@ -106,9 +106,8 @@ impl PresentationState {
 
     pub(crate) fn apply_motion(
         &self,
-        request: flui_protocol::motion::MotionRequest,
-    ) -> Result<(flui_protocol::motion::MotionState, bool), flui_animation::InvalidPlaybackRate>
-    {
+        request: flui_protocol::clock::ClockRequest,
+    ) -> Result<(flui_protocol::clock::ClockState, bool), flui_animation::InvalidPlaybackRate> {
         let rate = request
             .rate
             .map(flui_animation::PlaybackRate::try_new)
@@ -124,7 +123,7 @@ impl PresentationState {
         }
         let demand = clock.now() != old_time || (clock.rate() != old_rate && !clock.is_paused());
         Ok((
-            flui_protocol::motion::MotionState::new(
+            flui_protocol::clock::ClockState::new(
                 clock.rate().get(),
                 clock.now().as_duration().as_secs_f64() * 1000.0,
             ),

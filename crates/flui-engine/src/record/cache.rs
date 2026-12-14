@@ -18,8 +18,7 @@
 //! then sits under the entry's scissor and clip alone.
 //!
 //! What the IR bakes from outside the chunk is in its key: the device
-//! transform (`RasterKey`), the opacity it was entered under and the size of
-//! the target (`AmbientKey`) and the painter's resources (`ResourceEpoch`): a
+//! transform (`RasterKey`), the size of the target (`AmbientKey`) and the painter's resources (`ResourceEpoch`): a
 //! glyph texel or an image's atlas rectangle is valid only while no slot the
 //! recording names was freed since. The scissor and clip are not, so one
 //! recording serves a chunk scrolled under a fixed clip and a chunk drawn
@@ -814,7 +813,7 @@ mod tests {
             raster: RasterKey::from_ctm(&at_rest(ctm))
                 .expect("a translation is kept")
                 .0,
-            ambient: AmbientKey::new(1.0, (64, 64)),
+            ambient: AmbientKey::new((64, 64)),
             epoch: cache.epoch().expect("a fresh cache has an epoch"),
         }
     }
@@ -954,24 +953,13 @@ mod tests {
         }
     }
 
-    /// The ambient key holds the opacity bits and the target's size, and no
-    /// scissor or clip: the splice applies the entry's (ADR-0306 §2).
+    /// The ambient key holds the target's size and nothing else: the splice
+    /// applies the entry's scissor and clip (ADR-0306 §2), and a layer's
+    /// composite its opacity.
     #[test]
-    fn an_ambient_key_holds_the_opacity_and_the_target_size() {
-        assert_eq!(
-            AmbientKey::new(1.0, (64, 64)),
-            AmbientKey::new(1.0, (64, 64))
-        );
-        assert_ne!(
-            AmbientKey::new(1.0, (64, 64)),
-            AmbientKey::new(1.0, (32, 64)),
-            "size"
-        );
-        assert_ne!(
-            AmbientKey::new(0.5, (64, 64)),
-            AmbientKey::new(1.0, (64, 64)),
-            "opacity"
-        );
+    fn an_ambient_key_holds_the_target_size() {
+        assert_eq!(AmbientKey::new((64, 64)), AmbientKey::new((64, 64)));
+        assert_ne!(AmbientKey::new((64, 64)), AmbientKey::new((32, 64)), "size");
     }
 
     /// Over its budget the cache evicts the least recently rastered

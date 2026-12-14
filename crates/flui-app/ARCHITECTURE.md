@@ -190,7 +190,7 @@ the dispatch layer moves there too.
   served loop keeps it, attaches its `NativeLines` to each UI runtime it hands
   the agent, and the hello lists `native`
   (`the_hello_lists_the_native_layer_only_when_the_loop_journals`); a page's
-  conversation carries the `record_native` lines to its script like any other
+  conversation carries the `recording.native_line` lines to its script like any other
   (`a_page_conversation_carries_the_native_layer_of_a_recording`).
   In a page the transport is `flui-native`'s page export: the global the launch
   names takes `connect(onLine)`, each connection's conversation is a task of
@@ -263,12 +263,18 @@ the dispatch layer moves there too.
   (`OwnerHostClearGuard`), never in the thread's teardown, where wgpu's own
   thread-locals are gone. `two_windows_draw_on_one_device` and `native_linux`
   exercise it.
+- **A run reads time from its own clock.** `AppRuntime::clock` is a `ClockSource`, the system's
+  or the `ManualClock` `HeadlessRun::start_on_clock` installs, and the runner's deadlines, its UI
+  runtimes, the placement host, clipboard expiries and the raster executors read it
+  (`runner::run_clock`). A bound on a wait for another thread or the OS reads the wall clock,
+  marked `// wall clock:`, and `the_runner_reads_the_run_clock` refuses any other system clock
+  read under `src/app/runner/`.
 - **A slot's snapshot carries the frame's cadence, and its ticks wake the owner.** The raster
   host copies the `ScenePublication::cadence` the UI runtime stated onto the `SceneSnapshot` it
   sends (ADR-0439 §3), so the executor draws a tracked layer at each tick of it. Inline, a turn's
   `StepOutcome::next_tick` is kept on the slot (`Placed::turn_executor`, cleared before each
   turn, so a turn that panics leaves no tick in the past), and `RasterHost::track_tick_at` maps
-  the earliest onto the executor's system clock: the desktop loop's `window_deadline` and the
+  the earliest onto the run's clock: the desktop loop's `window_deadline` and the
   web runner's dirty gate both read it, so the owner turns again at the next tick with no frame
   from the tree. Each window's settle and pump take `RasterSender::take_track_settled` for its
   slot and hand it to `UiRuntime::settle_tracks` (`RasterSlot::settle_tracks`), with no borrow
@@ -605,8 +611,8 @@ run with nothing borrowed.
   deadline again.
 - **The read never blocks the owner.** `PlacementRecall` starts the read
   before the window opens and settles with a typed outcome (`Recalled`). The
-  window waits at most `RECALL_BOUND`, measured on the placement clock
-  (`SystemClock`, a `ManualClock` in tests), and then opens from its
+  window waits at most `RECALL_BOUND`, measured on the run's clock
+  (the system's, or the `ManualClock` a headless run starts on), and then opens from its
   configuration. The main window waits in `MainController::recalling`; a
   content window opened with `open_window` waits in `PlacementShared::awaiting`,
   its failures then reaching its `WindowRequest`.

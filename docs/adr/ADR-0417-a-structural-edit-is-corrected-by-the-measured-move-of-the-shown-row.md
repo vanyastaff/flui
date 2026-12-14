@@ -68,9 +68,9 @@ state that correction needs between layouts, and what becomes of a correction on
   jump at the toggle.
 - User code runs inside the layout (an extent answer, a roster's `edits_since` and `row_of`). A
   refusal or a panic at any of them leaves state the next layout can continue from.
-- `flui-rendering` is frozen while ADR-0304, ADR-0305 or ADR-0306 has a bullet in `docs/gaps.md`:
-  the scroll protocol (`ScrollPosition.pixels`, `SliverGeometry::scroll_offset_correction`) is
-  absolute pixels and stays so. The viewports are in `flui-objects` and are not frozen.
+- `flui-rendering` is not changed: the scroll protocol (`ScrollPosition.pixels`,
+  `SliverGeometry::scroll_offset_correction`) is absolute pixels and stays so. The viewports are
+  in `flui-objects`.
 - The work a correction adds to a layout is no more than the reveal map's own queries cost:
   polylogarithmic in the rows and linear in the reveals, never linear in the rows.
 
@@ -435,6 +435,6 @@ correction its base class returns is for leading children that are no longer pre
   `viewport/core.rs` (`keep_corrections`); the rule as the crate states it is in
   `crates/flui-objects/ARCHITECTURE.md`, "A tree sliver lays out a roster's rows and keeps the
   shown row in place".
-- Revisit when the scroll protocol is next opened (the render-scaling freeze lifts): an
+- Revisit when the scroll protocol is next opened: an
   item-relative position (option 6) would remove the correction pass, and the measurement on the
   rows as laid out would become the way that position is restored under a reveal.

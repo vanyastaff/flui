@@ -7,7 +7,7 @@
 //! (at least 24 logical px, or at least 18.66 px bold, CSS's 18 pt and 14 pt). The ratio is
 //! compared as computed: WCAG does not round it, and the colours come exact from the scene, so
 //! there is no sampling error for a tolerance to absorb (Flutter's guideline allows 0.01 because
-//! it samples pixels). The development agent's `audit.a11y` is its caller.
+//! it samples pixels). The development agent's `audit.accessibility` is its caller.
 //!
 //! Both colours come from the frame's scene, read in paint order, in the logical pixels the
 //! frame was laid out in:

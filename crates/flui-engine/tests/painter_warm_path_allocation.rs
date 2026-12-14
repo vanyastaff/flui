@@ -66,6 +66,7 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut painter =

@@ -1627,7 +1627,7 @@ fn lazy_pipeline_admission_recovers() {
         let submission = queue.submit(encoder.finish());
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
+                submission_index: submission,
                 timeout: None,
             })
             .expect("recovered clip completes");

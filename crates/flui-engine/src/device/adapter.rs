@@ -175,6 +175,7 @@ pub(crate) async fn request_flui_device(
             memory_hints: wgpu::MemoryHints::Performance,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             trace: wgpu::Trace::Off,
+            default_queue: wgpu::QueueDescriptor { label: Some(label) },
         })
         .await
         .map_err(Error::device_creation)

@@ -31,11 +31,11 @@ use flui_foundation::panic::FirstPanic;
 use flui_protocol::method::{self, Method, MethodEffect, WindowMethod};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::ActionRequest, act::ActionabilityParams,
-    build::BuildReportParams, events::AnnouncementJournal, events::AnnouncementsParams,
-    geometry::LogicalInsets, geometry::LogicalSize, input::InputParams, input::InputPath,
-    input::Journal, input::JournalParams, input::Released, inspect::InspectParams,
-    inspect::InspectReading, locator::LocateParams, locator::Locator, locator::Matches,
-    locator::Target, log::LogJournal, log::LogParams, motion::MotionParams, motion::MotionState,
+    clock::ClockParams, clock::ClockState, events::AnnouncementJournal,
+    events::AnnouncementsParams, geometry::LogicalInsets, geometry::LogicalSize,
+    input::InputParams, input::InputPath, input::Journal, input::JournalParams, input::Released,
+    inspect::InspectParams, inspect::InspectReading, locator::LocateParams, locator::Locator,
+    locator::Matches, locator::Target, log::LogJournal, log::LogParams, overlay::BuildStatusParams,
     session::Empty, session::Placement, session::Platform, session::WindowParams, tree::ReadParams,
     tree::Tree, tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams,
     wait::WaitOutcome, wait::WaitParams,
@@ -176,12 +176,12 @@ pub(super) trait Annotate: WindowMethod {
     ) -> Result<(Self::Output, bool), AgentError>;
 }
 
-impl Annotate for method::BuildReport {
+impl Annotate for method::OverlayShowBuildStatus {
     /// Shows the report; `Succeeded` clears what is shown. A report the window refuses changes
     /// nothing.
     fn annotate(
         banner: &BuildBanner,
-        params: BuildReportParams,
+        params: BuildStatusParams,
     ) -> Result<(Empty, bool), AgentError> {
         match banner.report(params.state) {
             Ok(changed) => Ok((Empty::default(), changed)),
@@ -381,7 +381,7 @@ macro_rules! not_answered {
     )+};
 }
 
-not_answered!(CapturePresented, CaptureRendered,);
+not_answered!(WindowScreenshot, WindowRenderedScreenshot,);
 
 impl Serve for method::WindowPlacement {
     /// The surface's logical size, scale and safe area as the presentation's root media query
@@ -425,7 +425,7 @@ fn wire_platform(platform: flui_platform::TargetPlatform) -> Option<Platform> {
     })
 }
 
-impl Serve for method::SemanticsRead {
+impl Serve for method::WindowSnapshot {
     fn record(tree: &Tree, issued: &mut IssuedHandles) {
         record_issued(tree, issued);
     }
@@ -455,7 +455,7 @@ impl Serve for method::InputInject {
             .is_some_and(|via| via.require && via.prefer != InputPath::Synthetic)
         {
             return Answer::Now(Err(AgentError::InvalidArgument {
-                reason: "input.inject is synthetic input; another path is input.perform's",
+                reason: "input.inject is synthetic input; another path is input.perform_actions's",
             }));
         }
         let script = match agent_input::lower(&params.actions) {
@@ -480,12 +480,12 @@ impl Serve for method::InputInject {
     }
 }
 
-impl Serve for method::InputRelease {
+impl Serve for method::InputReleaseActions {
     /// Lets go what the call's lease holds once the work queued before it has run.
     fn serve(ctx: &mut ServeContext<'_, Released>, _: WindowParams) -> Answer<Released> {
         let Some(lease) = ctx.lease else {
             return Answer::Now(Err(AgentError::InvalidArgument {
-                reason: "input.release is asked through an input lease",
+                reason: "input.release_actions is asked through an input lease",
             }));
         };
         ctx.runtime.queue_release(ctx.state, lease, ctx.park());
@@ -493,7 +493,7 @@ impl Serve for method::InputRelease {
     }
 }
 
-impl Serve for method::SemanticsLocate {
+impl Serve for method::ElementLocate {
     fn record(matches: &Matches, issued: &mut IssuedHandles) {
         record_issued_matches(matches, issued);
     }
@@ -503,7 +503,7 @@ impl Serve for method::SemanticsLocate {
     }
 }
 
-impl Serve for method::SemanticsAct {
+impl Serve for method::ElementPerformAction {
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
         record_issued_outcome(outcome, issued);
     }
@@ -643,7 +643,7 @@ fn inspect_now(
     Answer::Now(super::agent_inspect::inspect(ctx.state, target, params))
 }
 
-impl Serve for method::InspectWidgets {
+impl Serve for method::InspectWidgetTree {
     fn serve(
         ctx: &mut ServeContext<'_, InspectReading>,
         params: InspectParams,
@@ -652,7 +652,7 @@ impl Serve for method::InspectWidgets {
     }
 }
 
-impl Serve for method::InspectRender {
+impl Serve for method::InspectRenderTree {
     fn serve(
         ctx: &mut ServeContext<'_, InspectReading>,
         params: InspectParams,
@@ -661,7 +661,7 @@ impl Serve for method::InspectRender {
     }
 }
 
-impl Serve for method::InspectLayers {
+impl Serve for method::InspectLayerTree {
     /// Parked for the next scene the window shows.
     fn serve(
         ctx: &mut ServeContext<'_, InspectReading>,
@@ -673,8 +673,8 @@ impl Serve for method::InspectLayers {
     }
 }
 
-impl Serve for method::MotionSet {
-    fn serve(ctx: &mut ServeContext<'_, MotionState>, params: MotionParams) -> Answer<MotionState> {
+impl Serve for method::ClockSet {
+    fn serve(ctx: &mut ServeContext<'_, ClockState>, params: ClockParams) -> Answer<ClockState> {
         let applied = ctx.state.apply_motion(params.request);
         let result = match applied {
             Ok((state, demand)) => {
@@ -695,7 +695,7 @@ impl Serve for method::MotionSet {
     }
 }
 
-impl Serve for method::SemanticsAnnouncements {
+impl Serve for method::WindowAnnouncements {
     fn serve(
         ctx: &mut ServeContext<'_, AnnouncementJournal>,
         params: AnnouncementsParams,

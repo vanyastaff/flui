@@ -101,9 +101,9 @@ answer of a down's hit test), `flui-objects` (`RenderTapRegion`, `RenderTapRegio
 `flui-semantics` (the render object of a resolved action), `flui-protocol` (the
 class of an action), `flui-sdk`, `flui-testing` and `flui-widgets` (`TapRegion`,
 `TapRegionScope`, the popup route's two forms, the field's overlays). Liveness (§3) needs two
-read-only predicates of `flui-rendering` that are not public today. That crate takes only
-accepted work while ADR-0304 and ADR-0305 have sections not built (`AGENTS.md`, "Build what is
-leave for them, which the owner granted on 2026-12-09 ("Open questions"). The pipeline gains no
+read-only predicates of `flui-rendering` that are not public today. A change to that crate
+carries its ADR (`AGENTS.md`, "Build what is accepted before designing further"); this record is the
+one for them, with the owner's leave of 2026-12-09 ("Open questions"). The pipeline gains no
 behaviour.
 
 The question: who decides that a tap is inside or outside a region, from what, for which

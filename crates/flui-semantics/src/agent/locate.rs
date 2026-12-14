@@ -4,7 +4,7 @@
 //! A locator describes elements; it is resolved afresh at every use against
 //! the tree as the adapter would read it, so it cannot act on a node that has
 //! since been replaced. The criteria read the same wire [`Node`] an agent gets
-//! from `semantics.read`, so a locator matches exactly what the outline shows.
+//! from `window.snapshot`, so a locator matches exactly what the outline shows.
 //!
 //! # Scope
 //!
@@ -61,7 +61,7 @@ impl SemanticsOwner {
     /// A strict locator lists every match; `first`, `last` and `nth` list the
     /// one they name, or none. No match is an empty list, not an error: a wait
     /// for an element to appear polls this. `max_matches` keeps the first
-    /// matches and counts the rest in `truncated`.
+    /// matches and counts the rest in `omitted`.
     ///
     /// # Errors
     ///
@@ -84,11 +84,11 @@ impl SemanticsOwner {
             );
             let hits = flat.matching(&params.locator);
             let mut picked = pick(params.locator.pick, hits);
-            let mut truncated = 0;
+            let mut omitted = 0;
             if let Some(max) = params.max_matches {
                 let max = usize::try_from(max).unwrap_or(usize::MAX);
                 if picked.len() > max {
-                    truncated = u32::try_from(picked.len() - max).unwrap_or(u32::MAX);
+                    omitted = u32::try_from(picked.len() - max).unwrap_or(u32::MAX);
                     picked.truncate(max);
                 }
             }
@@ -97,7 +97,7 @@ impl SemanticsOwner {
                 .map(|index| flat.matched(index, placement, revision))
                 .collect();
             let mut out = Matches::new(matches);
-            out.truncated = truncated;
+            out.omitted = omitted;
             out
         });
         located.map_err(published_error)

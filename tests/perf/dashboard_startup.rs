@@ -7,12 +7,20 @@
 //! share of the live heap is `(live_bytes(3000) - live_bytes(300)) / 2700`,
 //! read from the files; `docs/gaps.md` holds it against its 22 000-byte target.
 //!
+//! `reclaim` delivers the system's critical memory-pressure notice to the
+//! settled dashboard: the framework gives back what it can rebuild before any
+//! application subscriber hears it (ADR-0237 decision 9). The bytes it frees
+//! (`freed_bytes`) are held by the files; the pipeline's dirty queues and the
+//! build owner's, grown once by the mount, are among them.
+//!
 //! `idle` rests a mouse over the middle of the orders table, lets the row it
 //! entered settle, and pumps one frame: nothing is built, laid out, painted or
 //! published, at any size. The frame still hit-tests the resting pointer
 //! again (`hit_test_nodes_visited`, held by the files; `docs/gaps.md`).
 
 use flui::widgets::SizedBox;
+use flui_foundation::memory::MemoryPressureLevel;
+use flui_platform::SystemNotice;
 use flui_testing::heap::HeapCounts;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
@@ -116,4 +124,46 @@ fn perf_a_settled_dashboard_frame_over_1000_orders_does_nothing() {
 #[test]
 fn perf_a_settled_dashboard_frame_over_3000_orders_does_nothing() {
     hold_idle("dashboard_idle_3000", 3_000);
+}
+
+/// Delivers the critical memory-pressure notice to the settled dashboard over
+/// `rows` orders inside one measured window, and holds to `scenario`'s file the
+/// bytes it gave back.
+fn hold_reclaim(scenario: &str, rows: u32) {
+    let mut t = settled(rows);
+    let mut freed_bytes = 0;
+    let window = measured(&mut t, scenario, |t| {
+        let (heap, ()) = HeapCounts::during(|| {
+            t.platform()
+                .notify(SystemNotice::MemoryPressure(MemoryPressureLevel::Critical));
+        });
+        freed_bytes = heap.live_bytes.wrapping_neg();
+    });
+    let report = window
+        .report()
+        .expect("the host has a window at both ends of the measured steps")
+        .clone();
+    let mut work = report.counters().to_vec();
+    work.push(("freed_bytes", freed_bytes));
+    let _held = baselines().hold_measured(scenario, &work, &window.cost());
+    // The mount grew the queues to hold every row's render objects at once; an
+    // order row puts about 1.5 kB in them that nothing reads once it settles.
+    let floor = u64::from(rows) * 1_500;
+    assert!(
+        freed_bytes >= floor,
+        "the notice gives back the room the mount grew: {freed_bytes} bytes freed, \
+         at least {floor} expected"
+    );
+    assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");
+    t.finish();
+}
+
+#[test]
+fn perf_memory_pressure_frees_the_settled_dashboards_spare_room_at_300_orders() {
+    hold_reclaim("dashboard_reclaim_300", 300);
+}
+
+#[test]
+fn perf_memory_pressure_frees_the_settled_dashboards_spare_room_at_3000_orders() {
+    hold_reclaim("dashboard_reclaim_3000", 3_000);
 }

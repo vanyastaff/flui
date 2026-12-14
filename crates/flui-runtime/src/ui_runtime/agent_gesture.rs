@@ -1,6 +1,6 @@
 //! The gestures the agent answers in the application (ADR-0400 §2): `element.tap`, `double_tap`,
 //! `long_press`, `drag_to`, `swipe`, `fling`, `pinch`, `type_text`, `press_keys` and
-//! `scroll_into_view` (`scroll_until` is [`agent_scroll`](super::agent_scroll)'s).
+//! `scroll_into_view` (`scroll_until_visible` is [`agent_scroll`](super::agent_scroll)'s).
 //!
 //! Each is held ([`agent_held`](super::agent_held)) until its target is ready, then performed in
 //! the turn it passed, aimed at that frame's bounds:
