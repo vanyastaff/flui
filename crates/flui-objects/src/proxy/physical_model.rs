@@ -633,17 +633,30 @@ impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        // No child means nothing is drawn at all, not even the shadow or fill.
-        if ctx.child_count() == 0 {
+        // A childless model is still a surface: it takes the smallest size its
+        // constraints allow and paints its shadow and fill there, as a
+        // childless `DecoratedBox` paints its decoration. Flutter 3.50.3's
+        // `RenderPhysicalModel.paint` returns before the shadow when `child`
+        // is null, so a sized `PhysicalModel` with no child shows nothing
+        // (`flutter/flutter@3.50.3`,
+        // `packages/flutter/lib/src/rendering/proxy_box.dart:2205`).
+        let size = ctx.size();
+        let has_child = ctx.child_count() != 0;
+        if !has_child && size.is_empty() {
             return;
         }
 
-        let size = ctx.size();
         let shape = self.clip_source.compute_clip(size);
 
         if self.elevation != 0.0 {
             ctx.canvas()
                 .draw_shadow(&shape.shadow_path(), self.shadow_color, self.elevation);
+        }
+
+        // Without a child nothing is clipped, so the fill needs no clip scope.
+        if !has_child {
+            shape.fill(ctx.canvas(), &Paint::fill(self.color));
+            return;
         }
 
         // The `uses_save_layer` fork controls WHERE the fill is drawn, not

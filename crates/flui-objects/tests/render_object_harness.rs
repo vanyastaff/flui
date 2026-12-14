@@ -8420,6 +8420,72 @@ fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
     );
 }
 
+/// A physical model or shape with no child is a surface of the size its
+/// constraints give it: it casts its shadow and paints its fill there, and at
+/// zero size it draws nothing.
+fn harness_physical_model_without_child_paints_its_surface() {
+    let model = || RenderPhysicalModel::new(Color::WHITE).with_elevation(6.0);
+    let shape = || RenderPhysicalShape::new(Color::WHITE).with_elevation(6.0);
+    let fills = |op: &DrawOp| matches!(op, DrawOp::RRect { .. } | DrawOp::Path { .. });
+
+    for (name, run) in [
+        (
+            "model",
+            RenderTester::mount(box_node(model()))
+                .with_size(Size::new(96.0, 64.0))
+                .run_frame(),
+        ),
+        (
+            "shape",
+            RenderTester::mount(box_node(shape()))
+                .with_size(Size::new(96.0, 64.0))
+                .run_frame(),
+        ),
+    ] {
+        let commands = run.draw_list();
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::Shadow { .. })),
+            1,
+            "a childless {name} casts its shadow; commands:\n{commands:#?}",
+        );
+        assert_eq!(
+            commands.count(fills),
+            1,
+            "a childless {name} paints its fill once; commands:\n{commands:#?}",
+        );
+        let shadow_idx = commands
+            .position(|op| matches!(op, DrawOp::Shadow { .. }))
+            .expect("shadow counted above");
+        let fill_idx = commands.position(fills).expect("fill counted above");
+        assert!(
+            shadow_idx < fill_idx,
+            "a childless {name} casts its shadow before the fill; commands:\n{commands:#?}",
+        );
+    }
+
+    for (name, run) in [
+        (
+            "model",
+            RenderTester::mount(box_node(model()))
+                .with_constraints(loose(200.0))
+                .run_frame(),
+        ),
+        (
+            "shape",
+            RenderTester::mount(box_node(shape()))
+                .with_constraints(loose(200.0))
+                .run_frame(),
+        ),
+    ] {
+        let commands = run.draw_list();
+        assert_eq!(
+            commands.count(|op| matches!(op, DrawOp::Shadow { .. }) || fills(op)),
+            0,
+            "a childless {name} of zero size draws nothing; commands:\n{commands:#?}",
+        );
+    }
+}
+
 /// A negative, NaN or infinite elevation, whether built in or set on a live
 /// model, is stored as `0.0`: the model casts no shadow and still paints its
 /// fill and child.
@@ -16432,6 +16498,10 @@ fn family_clips_and_effects() {
             (
                 "physical_model_elevation_casts_shadow_before_fill_and_child",
                 harness_physical_model_elevation_casts_shadow_before_fill_and_child,
+            ),
+            (
+                "physical_model_without_child_paints_its_surface",
+                harness_physical_model_without_child_paints_its_surface,
             ),
             (
                 "physical_model_unusable_elevation_casts_no_shadow",
