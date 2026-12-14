@@ -403,21 +403,8 @@ mod tests {
     #[cfg(feature = "testing")]
     #[test]
     fn transient_bindings_materialize_only_aliased_pool_textures() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::NOOP,
-            backend_options: wgpu::BackendOptions {
-                noop: wgpu::NoopBackendOptions::enabled(),
-                ..Default::default()
-            },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("noop adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("noop device");
-        let mut pool = TexturePool::with_capacity(std::sync::Arc::new(device), 16);
+        let device = crate::tests::support::noop_device();
+        let mut pool = TexturePool::with_capacity(device, 16);
 
         let mut graph = RenderGraph::new();
         let surface = graph.import_texture("surface", true);

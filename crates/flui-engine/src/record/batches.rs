@@ -246,6 +246,23 @@ impl DrawBatcher {
         }
     }
 
+    /// Release pooled segments and scratch containers.
+    pub(crate) fn reclaim_scratch(&mut self) {
+        self.pool.clear();
+        self.spatial_dedup.clear();
+        self.spatial_dedup.shrink_to_fit();
+        self.isolated_state.clear();
+        self.isolated_state.shrink_to_fit();
+    }
+
+    /// Reclaim tessellation cache and, on `Critical`, segment/scratch pools.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        self.path_cache.reclaim(level);
+        if level != flui_foundation::memory::MemoryPressureLevel::Moderate {
+            self.reclaim_scratch();
+        }
+    }
+
     // ===== Segment accumulation primitives =====
 
     /// Fast-path SDF clip interning from `state`: returns `0` in one 1-byte load

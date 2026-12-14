@@ -449,29 +449,16 @@ impl FramePainter {
     /// Call between frames, after the last submit, when every pooled buffer is
     /// free.
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
-        self.resources.texture_cache_mut().reclaim(level);
-        self.resources.uniform_pool_mut().reclaim(level);
-        // The filter transients and the frame's clip masks go back to the
-        // layer texture pool first, so the pool's trim reaches them too.
-        self.resources.reclaim_auxiliary(level);
-        self.replay
-            .reclaim(level, self.resources.layer_texture_pool_mut());
-        self.resources.layer_texture_pool_mut().reclaim(level);
-        self.batcher.path_cache.reclaim(level);
-        if level == MemoryPressureLevel::Moderate {
-            self.resources
-                .buffer_pool_mut()
-                .evict_over_budget(crate::resources::buffer_pool::DEFAULT_BUDGET_BYTES / 2);
-        } else {
-            self.resources.buffer_pool_mut().evict_over_budget(0);
+        let replay = &mut self.replay;
+        self.resources
+            .reclaim(crate::resources::ReclaimMode::Pressure(level), |pool| {
+                replay.reclaim(level, pool);
+            });
+        self.batcher.reclaim(level);
+        if level != MemoryPressureLevel::Moderate {
             self.pipelines.reclaim_fragment_programs();
             self.glyph_atlas.reset();
             self.state.clear_clip_pool();
-            self.batcher.pool.clear();
-            self.batcher.spatial_dedup.clear();
-            self.batcher.spatial_dedup.shrink_to_fit();
-            self.batcher.isolated_state.clear();
-            self.batcher.isolated_state.shrink_to_fit();
         }
         // Images and, at Critical, glyphs are placed anew: no kept recording
         // names their texels any more, and the memory goes with them.
@@ -482,27 +469,13 @@ impl FramePainter {
     /// slots become hidden, while preserving warm `GlyphAtlas`, `PipelineLibrary`
     /// and `RecordingCache` state for instant un-minimize.
     pub(crate) fn reclaim_transient_pools(&mut self) {
-        self.resources.buffer_pool_mut().evict_over_budget(0);
+        let replay = &mut self.replay;
         self.resources
-            .uniform_pool_mut()
-            .reclaim(MemoryPressureLevel::Critical);
-        // The filter transients and the frame's clip masks go back to the
-        // layer texture pool before it is emptied.
-        self.resources
-            .reclaim_auxiliary(MemoryPressureLevel::Moderate);
-        self.replay.reclaim(
-            MemoryPressureLevel::Critical,
-            self.resources.layer_texture_pool_mut(),
-        );
-        self.resources
-            .layer_texture_pool_mut()
-            .reclaim(MemoryPressureLevel::Critical);
+            .reclaim(crate::resources::ReclaimMode::HiddenTransient, |pool| {
+                replay.reclaim(MemoryPressureLevel::Critical, pool);
+            });
         self.state.clear_clip_pool();
-        self.batcher.pool.clear();
-        self.batcher.spatial_dedup.clear();
-        self.batcher.spatial_dedup.shrink_to_fit();
-        self.batcher.isolated_state.clear();
-        self.batcher.isolated_state.shrink_to_fit();
+        self.batcher.reclaim_scratch();
     }
 
     #[cfg(all(test, feature = "testing"))]

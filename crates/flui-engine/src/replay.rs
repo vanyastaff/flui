@@ -92,7 +92,6 @@ struct ClipBindingKey {
 // `wgpu::Device` / `wgpu::Queue` / `wgpu::Buffer` / `wgpu::BindGroup` /
 // `wgpu::Sampler` are opaque GPU handles with no useful `Debug` impl.
 pub(super) struct DepthAttachment {
-    pub(super) size: (u32, u32),
     pub(super) _texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
 }
@@ -132,7 +131,8 @@ pub(super) struct GpuReplay {
     /// Early-Z passes (`StoreOp::Discard` keeps it tile-local on TBDR GPUs),
     /// avoiding per-frame reallocation when alternating between main surface
     /// and an offscreen layer of a different size.
-    pub(super) depth_textures: [Option<DepthAttachment>; 2],
+    pub(super) depth_textures:
+        crate::resources::small_lru::SmallLru<(u32, u32), DepthAttachment, 2>,
     /// Reusable scratch buffers for Painter's-Order Z-Buffer compact instances.
     pub(super) z_opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
     pub(super) z_rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
@@ -351,7 +351,7 @@ impl GpuReplay {
             gradient_stop_pool: Vec::new(),
             gradient_stop_cursor: 0,
             gradient_stop_scratch: Vec::new(),
-            depth_textures: [None, None],
+            depth_textures: crate::resources::small_lru::SmallLru::new(),
             z_opaque_rects: Vec::new(),
             z_rounded_rects: Vec::new(),
             z_circles: Vec::new(),
@@ -425,7 +425,7 @@ impl GpuReplay {
             self.clip_bindings.shrink_to_fit();
             self.segment_clip_bindings.shrink_to_fit();
             self.segment_clip_uses.shrink_to_fit();
-            self.depth_textures = [None, None];
+            self.depth_textures.clear();
             self.gradient_stop_pool.clear();
             self.gradient_stop_pool.shrink_to_fit();
             self.gradient_stop_cursor = 0;

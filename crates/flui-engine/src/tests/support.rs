@@ -44,6 +44,33 @@ fn request_device(adapter: &wgpu::Adapter, label: &str) -> (wgpu::Device, wgpu::
     .expect("GPU device creation succeeded when adapter was found")
 }
 
+/// Creates a wgpu `Backends::NOOP` device and queue for unit tests that verify
+/// resource-pool and render-graph invariants without touching hardware GPUs.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::NOOP,
+        backend_options: wgpu::BackendOptions {
+            noop: wgpu::NoopBackendOptions::enabled(),
+            ..Default::default()
+        },
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .expect("noop adapter");
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("noop device");
+    (Arc::new(device), Arc::new(queue))
+}
+
+/// Creates a wgpu `Backends::NOOP` device for unit tests that do not need a queue.
+#[cfg(feature = "testing")]
+pub(crate) fn noop_device() -> Arc<wgpu::Device> {
+    noop_device_and_queue().0
+}
+
 /// Acquires the shared test device + queue, panicking when no adapter exists.
 ///
 /// `label` names the device in wgpu validation errors — pass the suite name.

@@ -3250,10 +3250,10 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 /// back to the layer texture pool before it trims the pool, so the pool ends
 /// empty: on a critical reclaim and on the one when every slot is hidden.
 ///
-/// Red-check: trim the layer texture pool before `reclaim_auxiliary` and
-/// `GpuReplay::reclaim` in `FramePainter::reclaim` and the critical case
-/// keeps idle textures; do so in `reclaim_transient_pools` and the hidden
-/// case does.
+/// Red-check: trim `layer_texture_pool` before `frame_graph.release` and
+/// `release_replay` in `GpuResources::reclaim` and the critical
+/// (`ReclaimMode::Pressure`) or hidden (`ReclaimMode::HiddenTransient`) case
+/// keeps idle textures.
 #[cfg(feature = "testing")]
 #[test]
 fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {

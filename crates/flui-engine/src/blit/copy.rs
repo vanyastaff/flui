@@ -138,25 +138,6 @@ impl SurfaceBlitter {
                     )),
                 });
 
-            let vertex_buffer_layout = wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<FullscreenVertex>() as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &[
-                    // @location(0) position: vec2<f32>
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x2,
-                        offset: 0,
-                        shader_location: 0,
-                    },
-                    // @location(1) uv: vec2<f32>
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x2,
-                        offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                        shader_location: 1,
-                    },
-                ],
-            };
-
             let pipeline = super::creator(
                 &self.device,
                 self.driver_cache.as_ref(),
@@ -169,7 +150,7 @@ impl SurfaceBlitter {
                 vertex: wgpu::VertexState {
                     module: &shader_module,
                     entry_point: Some("vs_main"),
-                    buffers: &[Some(vertex_buffer_layout)],
+                    buffers: &[Some(FullscreenVertex::layout())],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -204,9 +185,9 @@ impl SurfaceBlitter {
             let _ = self.blit_pipelines.insert(
                 surface_format,
                 BlitPipeline {
-                    pipeline: Arc::new(pipeline),
-                    bind_group_layout: Arc::new(bind_group_layout),
-                    cached_bind_groups: [None, None],
+                    pipeline,
+                    bind_group_layout,
+                    cached_bind_groups: crate::resources::small_lru::SmallLru::new(),
                 },
             );
         }
@@ -276,39 +257,34 @@ impl SurfaceBlitter {
         let device = Arc::clone(&self.device);
         let (sampler, vertex_buffer) = self.shared_quad();
         let blit = self.blit_pipeline(surface_format, super::Asked::ByFrame);
-        let pipeline = Arc::clone(&blit.pipeline);
+        let pipeline = blit.pipeline.clone();
+        let bind_group_layout = &blit.bind_group_layout;
 
-        let bind_group = if let Some((tex, bg)) = &blit.cached_bind_groups[0]
-            && tex == intermediate_texture
-        {
-            bg.clone()
-        } else if let Some((tex, bg)) = &blit.cached_bind_groups[1]
-            && tex == intermediate_texture
-        {
-            let bg = bg.clone();
-            blit.cached_bind_groups.swap(0, 1);
-            bg
-        } else {
-            let intermediate_view =
-                intermediate_texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Blit Bind Group"),
-                layout: &blit.bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&intermediate_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                ],
-            });
-            blit.cached_bind_groups[1] = blit.cached_bind_groups[0].take();
-            blit.cached_bind_groups[0] = Some((intermediate_texture.clone(), bg.clone()));
-            bg
-        };
+        let bind_group = blit
+            .cached_bind_groups
+            .get_or_insert_with(
+                intermediate_texture,
+                || intermediate_texture.clone(),
+                || {
+                    let intermediate_view =
+                        intermediate_texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Blit Bind Group"),
+                        layout: bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&intermediate_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&sampler),
+                            },
+                        ],
+                    })
+                },
+            )
+            .clone();
 
         {
             let mut blit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

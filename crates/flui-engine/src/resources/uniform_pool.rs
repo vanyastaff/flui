@@ -182,27 +182,9 @@ mod tests {
     use super::*;
     use flui_foundation::memory::MemoryPressureLevel;
 
-    fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::NOOP,
-            backend_options: wgpu::BackendOptions {
-                noop: wgpu::NoopBackendOptions::enabled(),
-                ..Default::default()
-            },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("noop adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("noop device");
-        (Arc::new(device), Arc::new(queue))
-    }
-
     #[test]
     fn reclaim_drops_oversized_and_critical_ring_buffers() {
-        let (device, queue) = noop_device_and_queue();
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
         let mut pool = UniformPool::new(device, queue);
         let payload = vec![0u8; 128 * 1024];
         let _slice = pool.alloc(&payload);
