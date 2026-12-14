@@ -1122,10 +1122,10 @@ fn a_placeholder_root_lays_out_as_an_object_replacement_character() {
     );
 }
 
-/// A dry measure of a warm paragraph under exact sizing asks the heap for no
-/// more than one under fixed sizing: the answers it finds sit in the room its
-/// requests take inline. What both still ask for is the copy of the span's
-/// text the measurement shapes from.
+/// A dry measure of a warm paragraph asks the heap for nothing, under exact
+/// sizing as under fixed: the answers it finds sit in the room its requests
+/// take inline, and the span's text the measurement shapes from is copied into
+/// the room the context kept from the measure before.
 #[test]
 fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {
     use flui_foundation::testing::heap::HeapCounts;
@@ -1160,6 +1160,6 @@ fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {
         let warm = measure();
         let (heap, again) = HeapCounts::during(&mut measure);
         assert_eq!(again, warm, "{name}");
-        assert_eq!(heap.allocations, 1, "{name}: {heap:?}");
+        assert_eq!(heap.allocations, 0, "{name}: {heap:?}");
     }
 }

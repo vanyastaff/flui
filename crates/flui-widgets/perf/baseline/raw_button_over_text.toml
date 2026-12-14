@@ -2,11 +2,11 @@
 # counts, not timings.
 
 [raw_button_over_text]
-allocations = 26
-bytes = 3429
+allocations = 27
+bytes = 3497
 elements = 2
 reallocations = 1
 render_nodes = 1
-text_allocations = 29
-text_bytes = 7000
+text_allocations = 28
+text_bytes = 7004
 text_reallocations = 0
