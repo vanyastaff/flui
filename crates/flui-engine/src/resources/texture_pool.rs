@@ -95,16 +95,12 @@ impl PooledTexture {
 struct TexturePoolInner {
     /// Available (idle) textures keyed by descriptor
     available: Vec<GpuTexture>,
-    /// Total number of textures ever allocated (including those currently out)
-    total_allocated: usize,
     /// Maximum number of idle textures to keep in the pool
     max_pool_size: usize,
     /// Maximum byte footprint of idle textures kept in `available`
     max_idle_bytes: usize,
     /// Total memory used by idle textures currently in `available` (bytes)
     idle_memory_bytes: usize,
-    /// Total memory used by all allocated textures (bytes)
-    total_memory_bytes: usize,
 }
 
 // Manual Debug because GpuTexture uses manual Debug
@@ -112,11 +108,9 @@ impl std::fmt::Debug for TexturePoolInner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TexturePoolInner")
             .field("available_count", &self.available.len())
-            .field("total_allocated", &self.total_allocated)
             .field("max_pool_size", &self.max_pool_size)
             .field("max_idle_bytes", &self.max_idle_bytes)
             .field("idle_memory_bytes", &self.idle_memory_bytes)
-            .field("total_memory_bytes", &self.total_memory_bytes)
             .finish()
     }
 }
@@ -125,11 +119,9 @@ impl TexturePoolInner {
     fn new(max_pool_size: usize) -> Self {
         Self {
             available: Vec::new(),
-            total_allocated: 0,
             max_pool_size,
             max_idle_bytes: DEFAULT_IDLE_BUDGET_BYTES,
             idle_memory_bytes: 0,
-            total_memory_bytes: 0,
         }
     }
 
@@ -149,8 +141,6 @@ impl TexturePoolInner {
         let bytes = retired.desc.size_bytes();
         drop(retired);
         self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
-        self.total_allocated = self.total_allocated.saturating_sub(1);
-        self.total_memory_bytes = self.total_memory_bytes.saturating_sub(bytes);
     }
 
     /// Return a texture to the pool for future reuse
@@ -172,8 +162,6 @@ impl TexturePoolInner {
             self.available.push(gpu_tex);
         } else {
             // Pool full or texture exceeds idle byte cap: discard GPU resource.
-            self.total_allocated = self.total_allocated.saturating_sub(1);
-            self.total_memory_bytes = self.total_memory_bytes.saturating_sub(incoming_bytes);
             tracing::trace!("Texture pool discarding: {:?}", gpu_tex.desc);
         }
     }
@@ -231,13 +219,10 @@ impl TexturePool {
         } else {
             // Create a new GPU texture
             let gpu_tex = self.create_gpu_texture(&desc);
-            self.inventory.total_allocated += 1;
-            self.inventory.total_memory_bytes += desc.size_bytes();
             tracing::trace!(
-                "Created new texture: {:?} (total: {}, memory: {} KB)",
+                "Created new texture: {:?} (idle: {} KB)",
                 desc,
-                self.inventory.total_allocated,
-                self.inventory.total_memory_bytes / 1024
+                self.inventory.idle_memory_bytes / 1024
             );
             gpu_tex
         };
