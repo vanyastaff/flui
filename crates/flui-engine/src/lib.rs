@@ -198,33 +198,3 @@ pub use headless::HeadlessRenderer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
-
-/// Common entry points and protocol types for driving the GPU engine.
-///
-/// # Examples
-///
-/// ```
-/// use flui_engine::prelude::*;
-///
-/// let config = SlotConfig::new()
-///     .visibility(SlotVisibility::Shown)
-///     .frame_latency(FrameLatency::Balanced);
-/// assert!(config.visibility.is_shown());
-/// ```
-pub mod prelude {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub use crate::ExecutorHandle;
-    pub use crate::device::{
-        DeviceHealth, DeviceProbe, DeviceRetryStats, DeviceSnapshot, GpuBackend, GpuDevice, GpuInit,
-    };
-    pub use crate::executor::{
-        ExecutorHealth, FontReset, FrameOutcome, FrameStatus, PainterEpoch, PresentOutcome,
-        RasterBackend, RasterCommand, RasterExecutor, RasterPlacement, RasterSendError,
-        RasterSender, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotSize, SlotStatus,
-        SlotSurface, SlotTarget, SlotVisibility, StepOutcome,
-    };
-    pub use crate::surface::{
-        FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory, SurfaceState,
-    };
-    pub use crate::{Error, GpuContext, HeadlessRenderer, Recoverability};
-}

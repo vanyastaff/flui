@@ -1175,3 +1175,63 @@ fn a_panic_in_the_platforms_wait_reaches_the_owner() {
     // The thread serves on.
     assert_eq!(handle.detach(&sender, at.slot, DETACH_DEADLINE), Ok(()));
 }
+
+/// A clock an hour further on at each read, past any idle time between two
+/// reads; counts the reads.
+#[derive(Debug)]
+struct LeapingClock {
+    start: web_time::Instant,
+    reads: std::sync::atomic::AtomicU32,
+}
+
+impl flui_foundation::MonotonicClock for LeapingClock {
+    fn now(&self) -> web_time::Instant {
+        let reads = self.reads.fetch_add(1, Ordering::SeqCst);
+        self.start + Duration::from_secs(3600) * reads
+    }
+
+    fn epoch(&self) -> web_time::Instant {
+        self.start
+    }
+}
+
+/// The raster thread gives its transient pools back by itself once no slot
+/// has drawn for the idle time, with nothing sent after the frame, and then
+/// waits for a ring: the release owes no further wake, so the thread does not
+/// turn on the clock in a loop.
+///
+/// Red-check: without the idle deadline in the thread's wait the thread
+/// sleeps until a ring and never releases; with the deadline left set after
+/// the release the thread turns again at once and the reads climb.
+#[test]
+fn a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle() {
+    let clock = Arc::new(LeapingClock {
+        start: web_time::Instant::now(),
+        reads: std::sync::atomic::AtomicU32::new(0),
+    });
+    let backend = ScriptedSlots::new();
+    let (_handle, sender) =
+        RasterExecutor::spawn(backend.clone(), Arc::clone(&clock) as _, || {}, None)
+            .expect("the raster thread starts");
+    let at = attach(&sender);
+    sender.send(frame(at, 1)).expect("accepted");
+    let released = || {
+        backend
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, SlotCall::ReclaimTransient))
+            .count()
+    };
+    eventually("gave its transient pools back", || released() == 1);
+    // Time for the turn that released to end and the thread to wait; a thread
+    // that turns on a past deadline reads the clock thousands of times by then.
+    std::thread::sleep(Duration::from_millis(50));
+    let settled = clock.reads.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        clock.reads.load(Ordering::SeqCst),
+        settled,
+        "the thread waits for a ring once the release is taken"
+    );
+    assert_eq!(released(), 1, "released once");
+}

@@ -6,7 +6,7 @@
   relation joins only once a shipped adapter reads it)
 - **Related:** [ADR-0206](ADR-0206-typed-semantics-attributes.md) (the typed model relations
   belong to), [ADR-0203](ADR-0203-semantics-vocabulary.md) (the vocabulary follows ARIA 1.2);
-  the [semantics-model spec](../plans/specs/semantics-model/design.md), (a).
+  the [semantics-model spec](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/semantics-model/design.md), (a).
 
 ## Context and problem statement
 

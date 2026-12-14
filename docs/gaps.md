@@ -78,6 +78,19 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   app's persistence rows through flui-driver's `os` lane (a kill in a write loop, a read-only
   file, a long and redirected profile path, two instances on one directory, a session end during
   a save), so the row stays 🟡 on every native column.
+- The acceptance app's exit rows (ADR-0258) run headless only: no native process has run, through
+  flui-driver's `os` lane, Alt+F4 and a programmatic close exiting 0 within `EXIT_BUDGET`, Alt+F4
+  then a close tearing down once, a close during an IME composition, session messages then a
+  restart keeping the state, or `acceptance_app_faults` with `save-panic` (the next real key
+  works), `dispose-panic` (exit 101 and the panic text on stderr, not `0xC0000409`) and
+  `build-panic` (`ErrorView`, the other screens open).
+- IME on Windows has not run through the acceptance app with a real input method: Microsoft IME
+  ja-JP Romaji committing `東京` read back through UIA, Escape cancelling, a "Save note" click
+  mid-composition, Alt+Tab and back, Ctrl+A, Ctrl+C and Ctrl+V in the title through UIA
+  `ValuePattern`, and candidates placed one line below the field (above it at the bottom edge) at
+  100 % and 150 % and on a second monitor. The Windows 11 IME draws its candidates in a cloaked
+  `TextInputHost.exe` window that enumerating top-level windows does not find, so the check reads
+  a screenshot near the field or UIA on that window.
 - The panic boundary's Apple entries (AppKit and UIKit methods, blocks, GCD work items) are
   type-checked only: no panic has been seen contained on a Mac or an iPhone
   ([#1840](https://github.com/vanyastaff/flui/issues/1840)).
@@ -517,14 +530,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - iOS asks its display link for the screen's best rate only while a presentation animates or a pointer is down (the runtime's frame-rate demand, as on Android), and leaves a still screen to the system's rate. On a still screen the link pauses: it runs only while a frame is asked for, and a request from any thread resumes it on the main thread (type-checked, no device run). The Web's frame loop stands still the same way once the refresh estimate has its window of frames, and a request resumes it (run in the wasm32 suite on Node, not in a browser).
 - The check forces each state and asserts a delivery within one event-loop turn and a frame-rate or work reduction.
 
-### GPU memory stays held while a shown window stands idle
-
-> **Environments:** all · **Who it hurts:** Apps left open and visible on screen without activity; machines with little video memory · **Parity:** [App lifecycle](platform-parity.md#app-lifecycle)
-
-- A window that becomes unseen (`!WindowState::is_seen()`: hidden, minimized, cloaked or covered) has its slot hidden and the raster host's executor turned in the same step, so the GPU context releases its transient pools when no slot is shown and keeps its warm caches for the uncover (`SharedRasterHost::set_visibility`, `hiding_windows_keeps_the_shared_gpu_caches_warm`); no test reads the executor's turn on a hidden window, since the scripted slots record no visibility. A window that remains visible on screen while idle still keeps its spare targets and caches until an OS memory-pressure notice arrives.
-- Rune frees spare layer targets beyond the most recent few megabytes once a window has drawn nothing for a while, sooner under pressure.
-- The check: a slot whose shown window has rendered nothing for a set time trims once as a moderate pressure notice would, its next frame rebuilds what it needs, and a test reads the slot's held bytes before and after.
-
 ### Locale edge: layout direction, per-app language, system fonts and fallback
 
 > **Environments:** all · **Who it hurts:** Apps in right-to-left or non-Latin languages; users who set a language for one app · **Parity:** [System preferences](platform-parity.md#system-preferences)
@@ -750,7 +755,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - An accepted ADR is the rule; whether the code follows it yet is not its status ([`adr/README.md`](adr/README.md)). Where a section is not built, a bullet here names it as `ADR-NNNN §k` and the record's Status stays `Accepted (date)`; the pull request that builds the section removes its bullet, and the record becomes `Implemented (date)` when none is left.
 - **ADR-0082 §5.** `flui-native` has no `desktop` feature grouping its desktop backends (`crates/flui-native/Cargo.toml`), and the confirmation items at the end of the record remain unbuilt.
 - **ADR-0083 §2.** `WidgetsBinding::draw_frame` is not sealed to `flui-runtime`, and `RuntimeTask` still lives in `flui-app` (`crates/flui-app/src/app/runner/owner_dispatch.rs`).
-- **ADR-0091 §3–§5.** Until they are built, `open_window`, `open_secondary_window` and `WindowPolicy` are published only under the additive `unstable-windows` feature of `flui-app` and the facade, so a stable application has one window; the pull request that builds them makes the three stable and deletes the feature. None of the Verification checks exist: a two-window test that asserts one device and one glyph atlas, the atlas types pinned free of `Mutex`/`RwLock`, §5's per-platform pacing budget in CI for Linux with a recorded run for Win32, and the "one window blocked, the other within budget" test with its atlas contention counter.
+- **ADR-0091 §3–§5.** Until they are built, `open_window`, `open_secondary_window` and `WindowPolicy` are published only under the additive `unstable-windows` feature of `flui-app` and the facade, so a stable application has one window; the pull request that builds them makes the three stable and deletes the feature. Two Verification checks are missing: §5's per-platform pacing budget in CI for Linux with a recorded run for Win32, and the "one window blocked, the other within budget" test with its atlas contention counter.
 - **ADR-0096.** Built: §3 and §4 in `flui-cli` (`crates/flui-cli/src/commands/run/dev_dylib.rs`), which `flui run` uses for the images of ADR-0394: the unit check; a process started from copies of the launcher and the dylib staged together under their content (`staged.rs`), the copy's own directory first on the loader's search path (`launch.rs`); and on Windows the export count. Past its budget of 55,000, at an export table that cannot be read, or at a failed build of the dylib itself, a link the export table refuses among them, which no edit of the application fixes, the run goes on by process restart until the dependencies change (`fixed_only_by_dependencies`), with `the_dylib_of_every_official_package_fits_a_windows_dll` on the nightly Windows leg (40,361 exports for a counter with every official package and `flui-devtools`, and 36,720 for the plain counter, on 2026-12-01). §2 holds on Linux, macOS and Windows: `an_edited_counter_keeps_its_count_across_two_images` runs the shape for a `flui create` counter on each, and on a 4-core Linux container a helper edit reloaded as an image 865 ms after the save, against 2.1 s for the static build's edit-to-build (both measured by hand). On a 4-core GitHub Windows runner that ran nothing else (2026-12-01, `an_image_reload_is_timed_against_the_static_build`, with the author's build settings and an edit of the library compiled without cargo, ADR-0394 §1) two edits of a counter took 3,739 ms and 2,989 ms from the save to the outcome under the static build and 1,785 ms and 1,725 ms as images, 52% and 42% shorter, and on a second run 3,718 ms and 3,360 ms against 1,900 ms and 1,720 ms, 49% shorter each; an image built through cargo, as a package with a build script or an author's rustc wrapper builds every image, was 28% to 37% shorter on two runs before that (static 5,221 / 4,540 and 5,118 / 4,481 ms, image 3,306 / 3,126 and 3,292 / 3,245 ms); the measurement runs on a push to a pull request carrying the `performance` label or a hand-started `time-reloads` run, and `FLUI_RUN_IMAGES=0` runs the static build on any desktop. Not built: §3's two dylibs, so a Windows dylib past the budget is not split.
 - **ADR-0098 §3.** Containment is inclusive: `Rect::contains`, `Rect<f64>::contains_offset`, `Size::contains` and `Bounds::contains` (`crates/flui-foundation/src/geometry/`), and hit testing reaches the first through the clip render objects (`crates/flui-objects/src/proxy/clip.rs`) and the sliver clips (`crates/flui-objects/src/sliver/sliver_clip.rs`, whose row `harness_sliver_clip_rejects_a_hit_outside_the_clip` holds a hit on a clip's main-axis end), `HitShape::contains` (`crates/flui-objects/src/interaction/content_shape.rs`) and `RawBoxHitTestContext::is_hit` (`crates/flui-rendering/src/protocol/box_protocol.rs`). The change makes a point on a clip's far edge stop reaching the clipped child.
 - **ADR-0098 §5.** `DeviceCoord`, `cover_device` and the sealed `CoordinateSpace` trait exist (`crates/flui-foundation/src/geometry/`), while `snap_edges` and `cover` still remain alongside them for logical `Rect` callers (`crates/flui-foundation/src/geometry/snap.rs`). The title bar a Wayland window draws itself sizes its buffer by the `f64` ratio (`paint_header` in `crates/flui-native/src/window/linux/wayland/client_frame.rs`), not in integers from the n/120 numerator as the content buffer is.
@@ -1053,6 +1058,22 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - `android-activity` 0.6.1 (`native_activity/mod.rs:225`) logs "Spurious ALOOPER_POLL_CALLBACK" about sixty times a second on a Galaxy S21 (Android 15, 2026-11-16), enough to wrap the logcat buffer; nothing else was seen to go wrong.
 - The entry closes when the loop no longer leaves a callback the looper reports as spurious, or the crate no longer logs it at that rate, checked in logcat on a device.
+
+### The engine's limits its code does not lift yet
+
+> **Environments:** all · **Who it hurts:** An application with many clipped or filtered layers on a memory-constrained device, and one that draws elliptical corners under a transform · **Parity:** none (the engine)
+
+Seven limits of `flui-engine`, each stated where the code holds it:
+
+- a panic in one layer's paint fails the whole frame; isolating the layer inside `render_scene`
+  changes the frame contract and needs its own ADR;
+- clip mask atlases are not bounded and a mask is not reused across frames;
+- no cap covers the engine's whole memory: `DrawItem` metadata is admitted by no budget;
+- an external texture has no managed producer factory and the engine keeps no ledger of them;
+- a blur under a non-uniform affine transform is not directional, a filter's foreground input
+  is not read outside the viewport, and a backdrop takes one filter, not a chain;
+- elliptical local corner radii are drawn with a max-radius approximation;
+- the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
 
 ### The engine's goldens hold on one adapter, and cover part of the engine
 

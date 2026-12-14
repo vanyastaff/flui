@@ -64,6 +64,9 @@ fn start_on_manual_clock(application: Application) -> (HeadlessRunHandle, Manual
         "the running loop takes the reopen"
     );
     run.run_owner_turn();
+    // The frame the window drew owes the raster executor's idle release, on the run's
+    // clock: taken now, so that the turn deadlines read by these tests are the placements'.
+    super::super::host::release_raster_idle_now();
     (run, clock)
 }
 

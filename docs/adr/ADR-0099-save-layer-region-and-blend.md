@@ -73,11 +73,12 @@ covers.
 The `wgpu` engine has none left in (1)–(3). A layer's bounds join its composite clip expression
 under their captured transform (`crates/flui-engine/src/painter/layer.rs`), so a bounded layer
 always composites and its region is the exact quad under a rotation or skew inside a rounded
-clip, and the mix in the anti-aliased edge of a clip is ADR-0102 §5's. Engine mapping decision
-19 in `crates/flui-engine/ARCHITECTURE.md` is the implementation detail.
+clip, and the mix in the anti-aliased edge of a clip is ADR-0102 §5's. "Layers, effects and
+compositing" in `crates/flui-engine/ARCHITECTURE.md` is the implementation detail.
 
 The engine implements (4) through an isolated group and a terminal shader draw
-with the requested mode (engine mapping decision 21). Unsupported shader variants
+with the requested mode (`flui-engine`'s `ARCHITECTURE.md`, "Layers, effects and compositing").
+Unsupported shader variants
 return typed errors rather than an alpha-only substitute.
 
 ## Pinned by
@@ -89,4 +90,4 @@ return typed errors rather than an alpha-only substitute.
   `tests::damage_readback::a_change_beside_a_viewport_compositing_layer_matches_a_full_frame`.
 - `flui-painting`: `damage_extent::a_bounded_save_layer_extent_is_its_mapped_bounds`.
 
-The engine-side detail is mapping decision 19 in `crates/flui-engine/ARCHITECTURE.md`.
+The engine-side detail is "Layers, effects and compositing" in `crates/flui-engine/ARCHITECTURE.md`.

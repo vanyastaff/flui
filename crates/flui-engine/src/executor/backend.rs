@@ -128,6 +128,14 @@ pub trait RasterBackend {
     /// Give back memory the next frames can rebuild.
     fn reclaim(&mut self, level: MemoryPressureLevel);
 
+    /// Give back the transient pools (spare layer targets, vertex and uniform
+    /// buffers, scratch, a 3D scene's attachments) and keep what a 2D frame
+    /// would have to rebuild: recordings, glyphs, pipelines, image textures.
+    /// The next frame refills the pools and re-records nothing. The executor
+    /// asks it once no slot has drawn for a while, so a window that stays shown
+    /// and draws nothing does not hold the pools until a memory-pressure notice.
+    fn reclaim_transient(&mut self);
+
     /// Whether the device is lost: every frame fails
     /// [`Error::DeviceLost`] until a requested device is installed
     /// ([`install_requested_device`](Self::install_requested_device)).
@@ -263,6 +271,10 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn reclaim(&mut self, level: MemoryPressureLevel) {
         (**self).reclaim(level);
+    }
+
+    fn reclaim_transient(&mut self) {
+        (**self).reclaim_transient();
     }
 
     fn is_device_lost(&self) -> bool {
