@@ -8,6 +8,7 @@ every field of `ThemeData` and `ColorScheme` is public. A `Theme` placed lower i
 overrides the theme for its subtree only.
 
 ```rust
+use flui::painting::typography::TextStyle;
 use flui::prelude::*;
 
 /// The application's brand colours over the Material 3 light baseline.

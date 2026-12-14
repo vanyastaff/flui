@@ -57,10 +57,7 @@ impl ViewState<SignUp> for SignUpState {
                     .on_saved(move |ctx, value| saved.set(ctx, Some(value.trim().to_owned()))),
             ),
             RawButton::new(Text::new("Sign up")).on_pressed(move |ctx| {
-                if form.validate() {
-                    form.save(ctx)?;
-                }
-                Ok(())
+                if form.validate() { form.save(ctx) } else { Ok(()) }
             }),
             Text::new(status),
         )))
