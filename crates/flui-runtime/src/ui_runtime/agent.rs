@@ -205,10 +205,17 @@ pub(crate) enum AgentError {
     /// once it ends (ADR-0421 §2).
     #[error("the window's driver lease is held by another client")]
     DriverSeatTaken,
-    /// The window, or its runtime, holds as many observers' leases as it admits, or the window
-    /// has minted every lease id.
+    /// The window holds as many observers' leases as it admits, or its runtime as many
+    /// observers' leases or as many leases over all its windows.
     #[error("the window holds as many leases as it admits")]
     TooManyLeases,
+    /// The window has given every number of `kind` it gives in its life (a lease id, a
+    /// recording's or a subscription's number): no later request of that kind is admitted there.
+    #[error("the window has given every {kind} number it has")]
+    NumbersSpent {
+        /// What the numbers name.
+        kind: &'static str,
+    },
     /// A lease that observes asked a row that changes the app: only the driver's lease acts.
     #[error("{method} changes the app, and this lease observes: only the window's driver acts")]
     NotDriver {
@@ -269,6 +276,7 @@ impl AgentError {
             | Self::InputQueueFull
             | Self::TooManyActs
             | Self::TooManyLeases
+            | Self::NumbersSpent { .. }
             | Self::TreeBusy(_) => ErrorCode::Busy,
             Self::InputPartial { failure, .. } => failure.code(),
             Self::InputFailed(answer) => answer.code,

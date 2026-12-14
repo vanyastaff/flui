@@ -22,7 +22,7 @@
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use flui_animation::PlaybackRate;
 use flui_foundation::IdMint;
@@ -56,13 +56,21 @@ pub(crate) const MAX_OBSERVER_RECORDINGS: usize = 6;
 /// The most subscriptions one lease holds.
 pub(crate) const MAX_LEASE_SUBSCRIPTIONS: usize = 16;
 
-/// The place a lease keeps for its end, outside the inbox's bound: the inbox holds its commands
-/// and one end for each lease in a table, so a lease costs the bound nothing and its end always
-/// has room. Two may spend it, the lease's end and the window's close; the first
+/// The most leases one runtime keeps an end's place for over all its windows: a lease is
+/// admitted only while fewer are kept, and its place is kept until the owner takes its end or
+/// spends the place unsent. The inbox is a channel of its capacity and this many places, so an
+/// end always has room and a command's send allocates nothing.
+pub(crate) const MAX_RUNTIME_LEASES: usize = 256;
+
+/// The place a lease keeps for its end, outside the inbox's capacity, counted among the
+/// runtime's [`MAX_RUNTIME_LEASES`] places until the owner takes the end or spends the place
+/// unsent. Two may spend it, the lease's end and the window's close; the first
 /// [`take`](Self::take) gets it, every later one `None`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct EndPlace {
     spent: AtomicBool,
+    /// The runtime's count of the places kept, shared with its inbox.
+    kept: Arc<AtomicUsize>,
 }
 
 /// The right to send one `AgentLeaseEnd`. Not `Clone`.
@@ -70,19 +78,38 @@ pub(crate) struct EndPlace {
 pub(crate) struct EndPermit(pub(super) ());
 
 impl EndPlace {
-    /// The place, the first time it is asked for.
+    /// A place kept in `kept`, which counts it already.
+    pub(super) fn kept_in(kept: Arc<AtomicUsize>) -> Self {
+        Self {
+            spent: AtomicBool::new(false),
+            kept,
+        }
+    }
+
+    /// The place, the first time it is asked for: the owner gives it back when it takes the end.
     pub(crate) fn take(&self) -> Option<EndPermit> {
         (!self.spent.swap(true, Ordering::AcqRel)).then_some(EndPermit(()))
     }
 
-    /// Spend the place without sending an end: the owner's, for a lease it closed or could not
-    /// deliver.
+    /// Spend the place without sending an end, giving it back: the owner's, for a lease it
+    /// closed or could not deliver. A place taken for an end already is given back when the
+    /// owner takes that end.
     pub(crate) fn spend(&self) {
-        self.spent.store(true, Ordering::Release);
+        if !self.spent.swap(true, Ordering::AcqRel) {
+            self.kept.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     fn is_spent(&self) -> bool {
         self.spent.load(Ordering::Acquire)
+    }
+}
+
+/// A place dropped unspent, by a lease refused or undelivered on a path that did not spend it,
+/// is given back rather than kept for an end nobody can send.
+impl Drop for EndPlace {
+    fn drop(&mut self) {
+        self.spend();
     }
 }
 
@@ -412,12 +439,17 @@ impl UiRuntime {
             }
             _ => {}
         }
-        let id = leases
-            .ids
-            .next()
-            .map(LeaseId::new)
-            .map_err(|_| AgentError::TooManyLeases)?;
-        let end = Arc::new(EndPlace::default());
+        // The end's place is kept last of the checks, so a refusal keeps none, and the id is
+        // minted once nothing refuses the lease, so a refusal spends none.
+        let end = slot
+            .sender()
+            .keep_end_place()
+            .ok_or(AgentError::TooManyLeases)?;
+        let Ok(id) = leases.ids.next().map(LeaseId::new) else {
+            end.spend();
+            return Err(AgentError::NumbersSpent { kind: "lease" });
+        };
+        let end = Arc::new(end);
         let lines = Arc::new(LeaseLines::default());
         let held_end = Box::new(HeldEnd {
             place: Arc::clone(&end),
@@ -599,13 +631,29 @@ fn answer_parked(state: &PresentationState, lease: LeaseId) -> FirstPanic {
 mod tests {
     use super::*;
 
-    /// The first take of an end place gets it and every later one finds it spent.
+    /// The first take of an end place gets it and every later one finds it spent; spending a
+    /// place taken already gives nothing back, since the owner does when it takes the end.
     #[test]
     fn an_end_place_is_taken_once() {
-        let place = EndPlace::default();
+        let kept = Arc::new(AtomicUsize::new(2));
+        let place = EndPlace::kept_in(Arc::clone(&kept));
         assert!(!place.is_spent());
         assert!(place.take().is_some());
         assert!(place.is_spent());
         assert!(place.take().is_none());
+        place.spend();
+        assert_eq!(
+            kept.load(Ordering::Acquire),
+            2,
+            "the end's taker gives it back"
+        );
+        let unsent = EndPlace::kept_in(Arc::clone(&kept));
+        unsent.spend();
+        unsent.spend();
+        assert_eq!(
+            kept.load(Ordering::Acquire),
+            1,
+            "a place spent unsent is given back once"
+        );
     }
 }

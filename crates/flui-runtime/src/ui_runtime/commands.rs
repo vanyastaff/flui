@@ -1,7 +1,7 @@
 //! The owner inbox: `UiCommand`, `UiCommandSender`, and draining it on the owner thread.
 
 use super::UiRuntime;
-use crossbeam_channel::{SendError, Sender};
+use crossbeam_channel::{Sender, TrySendError};
 use flui_foundation::PresentationId;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch, drop_contained};
 use flui_scheduler::SchedulerPhase;
@@ -263,9 +263,13 @@ pub struct UiCommandSender {
     pub(super) capacity: usize,
     /// The inbox's free places, of [`Self::capacity`]: a command takes one before it is sent
     /// ([`Self::reserve`]) and the owner frees it when it takes the command. A lease's end takes
-    /// none: it is sent with the place its lease keeps outside the bound (ADR-0421 §2), so the
-    /// channel itself is unbounded and its length never passes the places and the ends unspent.
+    /// none: it is sent with the place its lease keeps beside the capacity
+    /// ([`Self::keep_end_place`], ADR-0421 §2). The channel holds the capacity and every end
+    /// place, so a send never finds it full and never allocates.
     pub(super) places: Arc<AtomicUsize>,
+    /// How many end places the runtime's leases keep, at most
+    /// [`MAX_RUNTIME_LEASES`](super::agent_lease::MAX_RUNTIME_LEASES).
+    pub(super) end_places: Arc<AtomicUsize>,
     pub(super) redraw_pending: Arc<AtomicBool>,
     /// A platform wake accepts each command/redraw ticket only once that exact
     /// ticket is acknowledged. A panicking wake leaves debt so the
@@ -425,6 +429,30 @@ impl UiCommandSender {
             })
     }
 
+    /// Keep a place in the inbox for a lease's end, beside its capacity, while the runtime keeps
+    /// fewer than [`MAX_RUNTIME_LEASES`](super::agent_lease::MAX_RUNTIME_LEASES): one
+    /// compare-and-swap on the count. `None` when every end place is kept.
+    pub(super) fn keep_end_place(&self) -> Option<super::agent_lease::EndPlace> {
+        self.end_places
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |kept| {
+                (kept < super::agent_lease::MAX_RUNTIME_LEASES).then(|| kept + 1)
+            })
+            .ok()
+            .map(|_| super::agent_lease::EndPlace::kept_in(Arc::clone(&self.end_places)))
+    }
+
+    /// Put `command` in the channel, which has room for it: the places and the end places bound
+    /// what it holds, so it is never full and a send never waits or allocates.
+    fn put(&self, command: UiCommand) -> Result<(), CommandSendError> {
+        self.tx.try_send(command).map_err(|error| match error {
+            TrySendError::Disconnected(rejected) => CommandSendError::OwnerGone { rejected },
+            TrySendError::Full(rejected) => CommandSendError::ChannelFull {
+                capacity: self.capacity,
+                rejected,
+            },
+        })
+    }
+
     /// Enqueue `command` in the place `place` took: never refused for room.
     ///
     /// # Errors
@@ -435,9 +463,7 @@ impl UiCommandSender {
         mut place: InboxPermit<'_>,
         command: UiCommand,
     ) -> Result<(), CommandSendError> {
-        self.tx
-            .send(command)
-            .map_err(|SendError(rejected)| CommandSendError::OwnerGone { rejected })?;
+        self.put(command)?;
         place.spent = true;
         Ok(())
     }
@@ -454,9 +480,7 @@ impl UiCommandSender {
         command: UiCommand,
     ) -> Result<(), CommandSendError> {
         let super::agent_lease::EndPermit(()) = place;
-        self.tx
-            .send(command)
-            .map_err(|SendError(rejected)| CommandSendError::OwnerGone { rejected })
+        self.put(command)
     }
 
     /// Serialize only durable admission; delivery runs after any caller's fence.
@@ -636,9 +660,13 @@ impl UiRuntime {
             let Ok(command) = self.rx.try_recv() else {
                 break;
             };
-            // The place the command took is free once the owner holds it; a lease's end took
-            // none.
-            if !matches!(command, UiCommand::AgentLeaseEnd { .. }) {
+            // The place the command took is free once the owner holds it; a lease's end gives
+            // back the end place its lease kept.
+            if matches!(command, UiCommand::AgentLeaseEnd { .. }) {
+                self.sender_prototype
+                    .end_places
+                    .fetch_sub(1, Ordering::AcqRel);
+            } else {
                 self.sender_prototype.places.fetch_add(1, Ordering::AcqRel);
             }
             match command {

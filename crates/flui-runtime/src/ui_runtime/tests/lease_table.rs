@@ -619,22 +619,30 @@ fn a_stop_names_its_window_and_answers_the_taps_summary() {
     assert_eq!(summary.rows, rows, "the summary counts the rows written");
 }
 
-/// With three hundred windows each leased by one driver, the inbox still admits its 256
-/// commands: a lease keeps none of its places.
+/// A runtime keeps an end's place for 256 leases over all its windows: with 256 windows each
+/// leased by one driver, a 257th window's lease is refused `busy`, and the inbox still admits its
+/// 256 commands, since a lease keeps none of its places.
 ///
-/// Fails if a lease takes one of the inbox's places for its end while it lives.
+/// Fails if a lease takes one of the inbox's places for its end while it lives, or if the
+/// runtime admits more leases than the inbox keeps end places for.
 #[test]
-fn a_driver_leasing_three_hundred_windows_leaves_the_inbox_its_places() {
+fn a_runtime_admits_as_many_leases_as_it_keeps_end_places_for() {
+    use crate::ui_runtime::agent_lease::MAX_RUNTIME_LEASES;
+
     let (mut ui_runtime, window) = shown();
     let mut windows = vec![window];
-    for _ in 1..300 {
+    for _ in 0..MAX_RUNTIME_LEASES {
         let id = ui_runtime.install_second_presentation_for_test();
         windows.push(ui_runtime.dev_agent_window(id).expect("vended"));
     }
+    let spare = windows.pop().expect("one window more than the leases");
     let leases: Vec<WindowLease> = windows
         .iter()
         .map(|window| open(&ui_runtime, window, ClientRole::Driver).expect("each seat is free"))
         .collect();
+    let refused = open(&ui_runtime, &spare, ClientRole::Driver)
+        .expect_err("a lease past the runtime's end places");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
     let lease = &leases[0];
     let at = lease.window();
     let mut asked = Vec::new();
@@ -656,7 +664,11 @@ fn a_driver_leasing_three_hundred_windows_leaves_the_inbox_its_places() {
             .unwrap_or_else(|| panic!("command {n} is answered at the drain"))
             .unwrap_or_else(|refused| panic!("command {n}: {refused:?}"));
     }
-    assert_eq!(leases.len(), 300);
+    let mut leases = leases;
+    assert_eq!(leases.len(), MAX_RUNTIME_LEASES);
+    leases.pop().expect("a lease").end();
+    let _report = ui_runtime.drain_commands();
+    open(&ui_runtime, &spare, ClientRole::Driver).expect("an ended lease gave its end place back");
 }
 
 /// A lease's end goes into an inbox whose 256 places are taken, and is served: the end has a
@@ -683,6 +695,14 @@ fn a_lease_end_is_admitted_into_a_full_inbox() {
         table(&ui_runtime, id, |leases| leases.is_vacant()),
         "both ends were served"
     );
+    let sender = ui_runtime.command_sender();
+    let kept: Vec<_> = std::iter::from_fn(|| sender.keep_end_place()).collect();
+    assert_eq!(
+        kept.len(),
+        crate::ui_runtime::agent_lease::MAX_RUNTIME_LEASES,
+        "the drain that took both ends gave both end places back"
+    );
+    drop(kept);
     open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free again");
 }
 
@@ -924,16 +944,102 @@ fn sending_a_command_allocates_nothing_for_its_place() {
     drop(held);
     assert!(sender.reserve().is_some(), "every place came back");
 
-    let end = crate::ui_runtime::agent_lease::EndPlace::default();
+    let (counts, end) = HeapCounts::during(|| sender.keep_end_place());
+    assert_eq!(counts.allocations, 0, "an end place kept: {counts:?}");
+    let end = end.expect("the runtime keeps no end place yet");
     let (counts, permit) = HeapCounts::during(|| end.take());
     assert_eq!(counts.allocations, 0, "an end place: {counts:?}");
     assert!(permit.is_some(), "the first take gets it");
 }
 
+/// Filling the inbox, draining it and filling it again asks nothing of the heap for the
+/// commands' room: the channel holds the capacity and every end place from its start.
+///
+/// Fails if the inbox is a channel that grows, which allocates a block as sends pass its end.
+#[test]
+fn a_steady_stream_of_commands_allocates_nothing_in_the_inbox() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let (ui_runtime, _window) = shown();
+    let sender = ui_runtime.command_sender();
+    let id = ui_runtime.presentation_id();
+    for round in 0..4 {
+        let (counts, sent) = HeapCounts::during(|| {
+            (0..sender.capacity())
+                .filter(|_| {
+                    sender
+                        .enqueue(UiCommand::AssistiveFocus {
+                            presentation_id: id,
+                            node: None,
+                        })
+                        .is_ok()
+                })
+                .count()
+        });
+        assert_eq!(sent, sender.capacity(), "round {round}: the inbox fills");
+        assert_eq!(counts.allocations, 0, "round {round}: {counts:?}");
+        let _report = ui_runtime.drain_commands();
+    }
+}
+
+/// A subscription or a recording refused for its lease's limit spends no number: after the
+/// refusals of each, the next subscription is numbered one past the last recording.
+///
+/// Fails if the number is minted before the limits are checked.
+#[test]
+fn a_refused_hold_spends_no_number() {
+    use crate::ui_runtime::agent_lease::{MAX_LEASE_RECORDINGS, MAX_LEASE_SUBSCRIPTIONS};
+
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let subscribe = || {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::EventsSubscribe>(subscribe_frames(at))
+                .expect("room"),
+        )
+    };
+    let given: Vec<Subscription> = (0..MAX_LEASE_SUBSCRIPTIONS)
+        .map(|n| subscribe().unwrap_or_else(|refused| panic!("subscription {n}: {refused:?}")))
+        .collect();
+    let unsubscribed = given[given.len() - 1];
+    for _ in 0..3 {
+        let refused = subscribe().expect_err("past the lease's subscriptions");
+        assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    }
+    let start = || {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+                .expect("room"),
+        )
+    };
+    let recordings: Vec<Recording> = (0..MAX_LEASE_RECORDINGS)
+        .map(|n| start().unwrap_or_else(|refused| panic!("recording {n}: {refused:?}")))
+        .collect();
+    let last = recordings.last().expect("recordings").recording;
+    for _ in 0..3 {
+        let refused = start().expect_err("past the lease's recordings");
+        assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    }
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::EventsUnsubscribe>(unsubscribed)
+            .expect("room"),
+    )
+    .expect("the last subscription ends");
+    let next = subscribe().expect("a place came back");
+    assert_eq!(next.subscription, last + 1, "{next:?}");
+}
+
 /// A window numbers its recordings and subscriptions below 2^32, so a JSON reader that holds a
 /// number as a double reads each exactly: from a mint started one short of its end, the next
 /// subscription is numbered `u32::MAX`, and the one after it and a recording are refused `busy`
-/// rather than numbered past it or wrapped to a number given before.
+/// and never to be retried, rather than numbered past it or wrapped to a number given before.
 ///
 /// Fails if the numbers are minted as `u64`, or wrap.
 #[test]
@@ -957,6 +1063,11 @@ fn a_hold_number_is_minted_below_two_to_the_thirty_two() {
     assert_eq!(last.subscription, u64::from(u32::MAX), "{last:?}");
     let refused = subscribe().expect_err("past the last number");
     assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    assert_eq!(
+        refused.retry,
+        flui_protocol::error::Retry::Never,
+        "{refused:?}"
+    );
     let refused = served(
         &ui_runtime,
         lease
@@ -965,6 +1076,11 @@ fn a_hold_number_is_minted_below_two_to_the_thirty_two() {
     )
     .expect_err("a recording past the last number");
     assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    assert_eq!(
+        refused.retry,
+        flui_protocol::error::Retry::Never,
+        "{refused:?}"
+    );
 }
 
 /// A waker whose destructor panics.

@@ -265,14 +265,19 @@ impl Serve for method::EventsSubscribe {
                 .each_observed()
                 .map(|(holds, _)| holds.subscriptions.len())
                 .sum::<usize>();
-            let number = leases.next_number();
             let Some((holds, _)) = leases.observed_mut(lease) else {
                 return Err(AgentError::LeaseEnded);
             };
             if held >= MAX_SUBSCRIPTIONS || holds.subscriptions.len() >= MAX_LEASE_SUBSCRIPTIONS {
                 return Err(AgentError::TooManySubscriptions);
             }
-            let number = number.ok_or(AgentError::TooManySubscriptions)?;
+            // Minted once nothing refuses the request, so a refusal spends no number.
+            let number = leases.next_number().ok_or(AgentError::NumbersSpent {
+                kind: "subscription",
+            })?;
+            let (holds, _) = leases
+                .observed_mut(lease)
+                .expect("BUG: the lease was found in the table above");
             holds.subscriptions.push(Subscriber {
                 number,
                 filters: params.events,

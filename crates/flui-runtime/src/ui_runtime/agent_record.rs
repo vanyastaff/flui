@@ -628,14 +628,19 @@ impl Serve for method::RecordingStart {
         }
         let lease = ctx.lease;
         let admitted = UiRuntime::with_leases(ctx.state, |leases| {
-            let number = leases.next_number();
-            let Some((holds, lines)) = leases.observed_mut(lease) else {
+            let Some((holds, _)) = leases.observed_mut(lease) else {
                 return Err(AgentError::LeaseEnded);
             };
             if holds.recordings.len() >= MAX_LEASE_RECORDINGS {
                 return Err(AgentError::TooManyRecordings);
             }
-            let number = number.ok_or(AgentError::TooManyRecordings)?;
+            // Minted once nothing refuses the request, so a refusal spends no number.
+            let number = leases
+                .next_number()
+                .ok_or(AgentError::NumbersSpent { kind: "recording" })?;
+            let (_, lines) = leases
+                .observed_mut(lease)
+                .expect("BUG: the lease was found in the table above");
             Ok((number, Arc::clone(lines)))
         });
         let (number, lines) = match admitted {

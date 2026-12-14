@@ -519,7 +519,9 @@ fn a_call_that_timed_out_waiting_for_its_lease_was_not_sent() {
         .try_take()
         .expect("answered")
         .expect("the seat is free");
-    let mut driver = wire.greet(ClientRole::Driver).expect("the conversation's seat is free");
+    let mut driver = wire
+        .greet(ClientRole::Driver)
+        .expect("the conversation's seat is free");
 
     driver.receive(
         &line(&json!({ "id": 1, "method": "clock.set", "params": clock(window, Some(0.5)) })),
@@ -544,7 +546,13 @@ fn a_call_that_timed_out_waiting_for_its_lease_was_not_sent() {
     let _report = ui_runtime.drain_commands();
     held.end();
     let _report = ui_runtime.drain_commands();
-    let answered = wire.ask(&mut driver, &ui_runtime, 2, "clock.set", clock(window, Some(0.5)));
+    let answered = wire.ask(
+        &mut driver,
+        &ui_runtime,
+        2,
+        "clock.set",
+        clock(window, Some(0.5)),
+    );
     assert!(
         answered.get("result").is_some(),
         "the next call asks for the lease again and is served: {answered}"
