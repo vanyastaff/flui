@@ -142,7 +142,7 @@ impl PipelineOwner {
         }
         let (mut child_id, mut child) = (id, node);
         loop {
-            if self.last_hidden_follower_ids.contains(&child_id) {
+            if child.layout_unsettled() || self.last_hidden_follower_ids.contains(&child_id) {
                 return false;
             }
             let Some(parent_id) = self.render_tree.parent(child_id) else {
@@ -214,6 +214,9 @@ impl PipelineOwner {
         let Some(node) = self.render_tree.get(id) else {
             return false;
         };
+        if node.layout_unsettled() {
+            return false;
+        }
         let Some(entry) = node.as_box() else {
             if node.as_sliver().is_some() {
                 let sliver_position = Self::sliver_hit_position_from_offset(node, position);
@@ -710,6 +713,9 @@ impl PipelineOwner {
         let Some(node) = self.render_tree.get(id) else {
             return false;
         };
+        if node.layout_unsettled() {
+            return false;
+        }
         let Some(entry) = node.as_sliver() else {
             return false;
         };

@@ -334,7 +334,7 @@ fn apply_query_poison_drain(
     for succeeded in successes {
         layout_poison.note_success(succeeded);
     }
-    for (parent, failed, kind, first_report) in layout_poison.note_failures(failures) {
+    for (parent, failed, kind, first_report) in layout_poison.note_failures(&failures) {
         if let Some(node) = render_tree.get(failed) {
             node.clear_needs_layout();
         }

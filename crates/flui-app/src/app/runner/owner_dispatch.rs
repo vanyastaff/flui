@@ -1381,7 +1381,7 @@ pub(super) fn teardown_platform_ui_runtime_logged(log: &mut dyn FnMut(TeardownSt
             // The run's providers are user code: they drop outside the borrow.
             (
                 state.application.capabilities.take(),
-                state.clear_redraw_window(),
+                state.clear_redraw_windows(),
             )
         });
         // Ordinarily `None` already: the window-close path released this pin

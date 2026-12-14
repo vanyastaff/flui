@@ -283,9 +283,9 @@ names the cure: one owner, written when layout commits.
      extent, the slivers after it in their places. The record keeps no earlier pass for that
      band, since the failed pass may have moved the children it laid out. Either way no part is
      hit or published until a layout succeeds. The per-child record still commits a
-     pass in which a child's layout failed and was handed a stand-in, which paint skips
-     ([gaps.md](../../../gaps.md), "A lazy sliver whose child's layout fails is hit and
-     published before it is painted").
+     pass in which a child's layout failed and was handed a stand-in, and while the child stays
+     unpoisoned `flui-rendering` keeps the parent unsettled (`RenderFlags::LAYOUT_UNSETTLED`) so
+     paint, hit testing and semantics all skip it.
   2. *Readers delegate.* `paint` draws the parts in order, each under its clip. `hit_test`
      maps the hit position through `SliverFrame`, walks the parts in reverse, and in each the
      slots in reverse, and rejects a point outside the part's clip.

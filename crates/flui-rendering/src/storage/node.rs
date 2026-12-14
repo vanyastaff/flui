@@ -331,6 +331,13 @@ impl RenderNode {
         with_entry!(self, entry => entry.needs_layout())
     }
 
+    /// Whether this node's last layout pass left `NEEDS_LAYOUT` set because an
+    /// unpoisoned descendant failed during it.
+    #[inline]
+    pub(crate) fn layout_unsettled(&self) -> bool {
+        with_entry!(self, entry => entry.state().layout_unsettled())
+    }
+
     /// Whether this node's last committed geometry came from a degraded pass
     /// (see `RenderFlags::GEOMETRY_DEGRADED`).
     #[inline]

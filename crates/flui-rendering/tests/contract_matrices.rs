@@ -16,6 +16,7 @@ fn layout_failure_matrix() {
         ("layout_poison::a_recovery_beside_a_child_that_still_fails_settles", crate::layout_poison::a_recovery_beside_a_child_that_still_fails_settles),
         ("layout_poison::a_walk_that_recovers_nothing_marks_nothing_above_its_root", crate::layout_poison::a_walk_that_recovers_nothing_marks_nothing_above_its_root),
         ("layout_poison::a_degraded_node_that_loses_its_children_is_healthy_again", crate::layout_poison::a_degraded_node_that_loses_its_children_is_healthy_again),
+        ("layout_poison::an_unsettled_parent_is_neither_hit_nor_published_until_it_settles", crate::layout_poison::an_unsettled_parent_is_neither_hit_nor_published_until_it_settles),
         ("layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch", crate::layout_poison::a_failed_dirty_root_keeps_the_rest_of_its_batch),
         ("layout_cycle_guard::callback_reentry_poisons_structural_cycle", crate::layout_cycle_guard::callback_reentry_poisons_structural_cycle),
         ("layout_cycle_guard::drop_guard_clears_id_on_perform_layout_panic", crate::layout_cycle_guard::drop_guard_clears_id_on_perform_layout_panic),

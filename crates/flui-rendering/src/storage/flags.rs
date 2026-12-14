@@ -63,7 +63,8 @@ bitflags! {
     /// Bit 14: LAID_OUT_SINCE_PAINT
     /// Bit 15: PAINT_CHANGED
     /// Bit 16: CHILDREN_STAY_IN_SIZE
-    /// Bits 17-31: Reserved for future use
+    /// Bit 17: LAYOUT_UNSETTLED
+    /// Bits 18-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -223,6 +224,18 @@ bitflags! {
         /// the last layout, so it holds only while the node is not marked for
         /// layout.
         const CHILDREN_STAY_IN_SIZE = 1 << 16;
+
+        /// The node's last layout pass kept [`Self::NEEDS_LAYOUT`] set because a
+        /// direct child failed with an open retriable error.
+        ///
+        /// Paint skips the node while [`Self::NEEDS_LAYOUT`] remains set from
+        /// that pass, whereas a settled node marked `mark_needs_layout` between
+        /// frames keeps its last painted frame live for hit testing until the
+        /// next layout runs (ADR-0424 §3). Set only when a layout pass leaves
+        /// [`Self::NEEDS_LAYOUT`] on for retry, and cleared by
+        /// [`RenderFlagsCell::clear_needs_layout`] when a pass succeeds or
+        /// every failing direct child poisons.
+        const LAYOUT_UNSETTLED = 1 << 17;
     }
 }
 
@@ -566,7 +579,22 @@ impl RenderFlagsCell {
     /// ```
     #[inline]
     pub fn clear_needs_layout(&self) {
-        self.remove(RenderFlags::NEEDS_LAYOUT);
+        self.remove(RenderFlags::NEEDS_LAYOUT | RenderFlags::LAYOUT_UNSETTLED);
+    }
+
+    /// Records that a layout pass left [`RenderFlags::NEEDS_LAYOUT`] set
+    /// because an unpoisoned direct child failed during it, including when the
+    /// parent entered layout clean under changed constraints.
+    #[inline]
+    pub(crate) fn mark_layout_unsettled(&self) {
+        self.insert(RenderFlags::NEEDS_LAYOUT | RenderFlags::LAYOUT_UNSETTLED);
+    }
+
+    /// Whether the last layout pass left this node needing layout for retry
+    /// ([`RenderFlags::LAYOUT_UNSETTLED`]).
+    #[inline]
+    pub(crate) fn layout_unsettled(&self) -> bool {
+        self.contains(RenderFlags::LAYOUT_UNSETTLED)
     }
 
     /// Checks if the render object needs layout.

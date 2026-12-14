@@ -1335,7 +1335,9 @@ fn preferences_wake_each_isolated_window() {
                         resize: None,
                     }))
                     .expect("driver");
-                APP_RUNTIME.with(|slot| slot.borrow().set_redraw_window(Rc::clone(&window)));
+                let displaced = APP_RUNTIME
+                    .with(|slot| slot.borrow().register_redraw_window(Rc::clone(&window)));
+                drop(displaced);
                 installation
                     .submit()
                     .outcome()

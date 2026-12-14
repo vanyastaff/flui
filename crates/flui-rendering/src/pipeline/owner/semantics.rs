@@ -754,6 +754,25 @@ fn build_semantics_fragments_impl<'f>(
     ASSEMBLY_VISITS.with(|counter| counter.set(counter.get() + 1));
 
     let node = tree.get(id)?;
+    if node.layout_unsettled() {
+        if !context.is_root {
+            return None;
+        }
+        let mut nodes = Vec::with_capacity_in(1, regions.arena);
+        nodes.push(SemanticsFragment::Formed(BuiltSemanticsNode {
+            source: SemanticsSource::Render(id),
+            config: SemanticsConfiguration::default(),
+            rect: Rect::ZERO,
+            reveal_rect: Rect::ZERO,
+            clips_children: false,
+            contained: true,
+            children: Vec::new_in(regions.built),
+        }));
+        return Some(SemanticsFragments {
+            nodes,
+            blocks_previous_siblings: false,
+        });
+    }
     let mut config = describe_semantics_configuration(id, node, regions);
     // The runs regions may hold are the authored ones, transformed or not.
     let authored_runs = config.text_content().map(|content| content.runs().len());

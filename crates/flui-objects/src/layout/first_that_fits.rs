@@ -39,12 +39,12 @@
 //! record named. The object does not clip: the child it shows lies inside it, except a last
 //! alternative the walk skips as poisoned, which keeps the size it last committed.
 //!
-//! A pass in which a probe fails returns a size and commits the last alternative, and the walk
-//! keeps the object needing layout until the probe is poisoned or recovers. Paint skips the
-//! object in those frames, so the screen keeps what it showed before, while hit testing and the
-//! semantics walk reach the last alternative: the object cannot refuse that pass, since a pass
-//! that serves a poisoned probe's stand-in answers the same and is one to show (`docs/gaps.md`,
-//! "A lazy sliver whose child's layout fails is hit and published before it is painted").
+//! A pass in which a probe fails returns a size and commits the last alternative. When the
+//! direct probe child itself fails with an open retriable error, the walk keeps this object
+//! unsettled (`RenderFlags::LAYOUT_UNSETTLED`), so paint, hit testing, `PipelineOwner::shows`
+//! and the semantics walk all skip it until that probe poisons or recovers; when a deeper node
+//! inside a wrapper probe fails, the wrapper stays unsettled while this object settles on and
+//! paints the last alternative, so hit testing and semantics reach that painted alternative.
 //!
 //! Intrinsic sizes are the first alternative's. The dry layout and the dry baseline make the
 //! layout's choice from the children's dry sizes while no alternative the layout lays out is
