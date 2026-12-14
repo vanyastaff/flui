@@ -1,7 +1,9 @@
 [package]
 publish = ["crates-io"]
 name = "flui-cli"
-version.workspace = true
+# `flui-cli 0.1.0` was published on crates.io on 2026-09-22, so `flui-cli` ships
+# as `0.1.1` alongside the `0.1.0` framework release train.
+version = "0.1.1-dev"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

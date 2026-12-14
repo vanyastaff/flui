@@ -1838,7 +1838,7 @@ checksum = "8bf7cc16383c4b8d58b9905a8509f02926ce3058053c056376248d958c9df1e8"
 
 [[package]]
 name = "flui"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "cargo_metadata",
  "flui-animation",
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "flui-animation"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "criterion",
  "flui-foundation",
@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "flui-app"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "android-activity",
  "anyhow",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "flui-assets"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "flui-foundation",
  "flui-painting",
@@ -1950,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "flui-cli"
-version = "0.2.0-dev"
+version = "0.1.1-dev"
 dependencies = [
  "assert_cmd",
  "cargo-platform",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "flui-cupertino"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "flui-objects",
  "flui-painting",
@@ -2009,7 +2009,7 @@ dependencies = [
 
 [[package]]
 name = "flui-desktop-mcp"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "anyhow",
  "base64",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "flui-desktop-scene"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "flui-foundation",
  "flui-hot-reload",
@@ -2047,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "flui-devtools"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "criterion",
  "flui-app",
@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "flui-engine"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "flui-foundation"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "dhat",
  "flui-foundation",
@@ -2181,7 +2181,7 @@ dependencies = [
 
 [[package]]
 name = "flui-gallery"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "flui",
  "toml",
@@ -2189,7 +2189,7 @@ dependencies = [
 
 [[package]]
 name = "flui-hot-reload"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "android_log-sys",
  "flui",
@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "flui-hot-reload-lifecycle-fixture"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "flui-foundation",
  "flui-hot-reload",
@@ -2223,7 +2223,7 @@ dependencies = [
 
 [[package]]
 name = "flui-interaction"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "criterion",
  "cursor-icon",
@@ -2246,7 +2246,7 @@ dependencies = [
 
 [[package]]
 name = "flui-layer"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "criterion",
  "flui-foundation",
@@ -2262,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "flui-log"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "android_log-sys",
  "flui-foundation",
@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "flui-macros"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2289,7 +2289,7 @@ dependencies = [
 
 [[package]]
 name = "flui-material"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "flui-animation",
  "flui-interaction",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "flui-native"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -2396,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "flui-objects"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "flui-animation",
  "flui-foundation",
@@ -2419,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "flui-painting"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "color",
  "criterion",
@@ -2458,7 +2458,7 @@ dependencies = [
 
 [[package]]
 name = "flui-painting-demo"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "console_error_panic_hook",
  "flui",
@@ -2467,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "flui-platform"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "cargo_metadata",
  "cursor-icon",
@@ -2488,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "flui-protocol"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "flui-protocol",
  "schemars",
@@ -2498,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "flui-rendering"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "accesskit",
  "bitflags",
@@ -2529,7 +2529,7 @@ dependencies = [
 
 [[package]]
 name = "flui-runtime"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "accesskit",
  "crossbeam-channel",
@@ -2568,7 +2568,7 @@ dependencies = [
 
 [[package]]
 name = "flui-scheduler"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "bitflags",
  "flui-foundation",
@@ -2604,7 +2604,7 @@ dependencies = [
 
 [[package]]
 name = "flui-semantics"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "flui-system"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "flui-testing"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "accesskit",
  "backtrace",
@@ -2698,7 +2698,7 @@ dependencies = [
 
 [[package]]
 name = "flui-view"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "criterion",
  "flui-animation",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "flui-web-demo"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "console_error_panic_hook",
  "flui-foundation",
@@ -2747,7 +2747,7 @@ dependencies = [
 
 [[package]]
 name = "flui-widgets"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -6227,7 +6227,7 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "test-desktop"
-version = "0.2.0-dev"
+version = "0.1.0-dev"
 dependencies = [
  "windows 0.62.2",
 ]
