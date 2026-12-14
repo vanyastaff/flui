@@ -22,11 +22,9 @@ pub(crate) type LiveSources<const N: usize> = [Option<Rc<dyn Listenable>>; N];
 /// Each subscription's relay is its one allocation and holds a clone of the
 /// handle, so an object whose values are all fixed asks the heap for nothing.
 ///
-/// The relay needs no gate of its own: the handle addresses one attachment
-/// of the node, and the owner refuses its marks once that attachment is
-/// withdrawn at detach (ADR-0013). An entry a source could not withdraw
-/// therefore marks nothing after the object detaches, and a reattached
-/// object subscribes with relays of its new handle.
+/// The relays are not gated (the rule is in `subscription.rs`): every source
+/// is a `PaintSource`, whose withdrawal always takes the entry, and the
+/// handle's attachment refuses a mark once the object detaches.
 pub(crate) struct PaintSubscriptions<const N: usize> {
     handle: Option<LocalRenderInvalidationHandle>,
     /// Slot `i` holds the subscription of slot `i`'s source when no slot
@@ -98,6 +96,8 @@ impl<const N: usize> PaintSubscriptions<N> {
     ///
     /// A source that stays but is now led by another slot, because the value
     /// that led it took another source, is subscribed again in its new slot.
+    /// A slot is kept only while it holds the subscription it leads: one an
+    /// earlier `listen` left empty by panicking is subscribed again.
     pub(crate) fn follow(
         &mut self,
         before: &LiveSources<N>,
@@ -107,7 +107,9 @@ impl<const N: usize> PaintSubscriptions<N> {
         for slot in 0..N {
             let now = leading(after, slot);
             let kept = match (leading(before, slot), now) {
-                (Some(was), Some(now)) => Rc::ptr_eq(was, now),
+                (Some(was), Some(now)) => {
+                    Rc::ptr_eq(was, now) && (self.handle.is_none() || self.slots[slot].is_some())
+                }
                 (None, None) => true,
                 _ => false,
             };
@@ -140,5 +142,79 @@ impl<const N: usize> PaintSubscriptions<N> {
                 let _ = mark.request_update(RenderUpdateImpact::PAINT);
             }))
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use flui_foundation::{ListenerCallback, ListenerObserver};
+    use flui_rendering::pipeline::PipelineOwner;
+    use flui_rendering::protocol::BoxProtocol;
+
+    use super::*;
+
+    /// A listenable whose `listen` panics while `refusing` is set and
+    /// otherwise counts the listeners it holds.
+    #[derive(Default)]
+    struct Refusing {
+        refusing: Cell<bool>,
+        changed: flui_foundation::ChangeNotifier,
+    }
+
+    impl Listenable for Refusing {
+        fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+            assert!(!self.refusing.get(), "the source refuses");
+            self.changed.listen_with_recovery(relay)
+        }
+
+        fn listen(&self, listener: ListenerCallback) -> Subscription {
+            assert!(!self.refusing.get(), "the source refuses");
+            self.changed.listen(listener)
+        }
+    }
+
+    /// A slot whose `listen` panicked holds no subscription; the next
+    /// `follow` that keeps its source subscribes it again, rather than
+    /// taking the same source for a kept subscription.
+    ///
+    /// Red-check: keep a slot on its source alone, and the source is left
+    /// with no listener for as long as it stays.
+    #[test]
+    fn a_slot_whose_listen_panicked_is_subscribed_by_the_next_follow() {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let anchor = owner.insert(Box::new(crate::RenderColoredBox::red(10.0, 10.0))
+            as Box<dyn flui_rendering::traits::RenderObject<BoxProtocol>>);
+        let handle = owner
+            .local_render_invalidation_handle(anchor)
+            .expect("live anchor");
+        let refusing = Rc::new(Refusing::default());
+        let other = Rc::new(Refusing::default());
+        let source: Rc<dyn Listenable> = Rc::clone(&refusing) as Rc<dyn Listenable>;
+        let other_source: Rc<dyn Listenable> = Rc::clone(&other) as Rc<dyn Listenable>;
+
+        let mut subscriptions = PaintSubscriptions::<2>::default();
+        refusing.refusing.set(true);
+        let mut failure = FirstPanic::new();
+        subscriptions.attach(handle, &[Some(Rc::clone(&source)), None], &mut failure);
+        let payload = failure.into_payload().expect("the refused listen panicked");
+        flui_foundation::panic::discard_payload(payload);
+        assert_eq!(refusing.changed.len(), 0);
+
+        // The second value takes another source; the first keeps its own.
+        refusing.refusing.set(false);
+        let mut failure = FirstPanic::new();
+        subscriptions.follow(
+            &[Some(Rc::clone(&source)), None],
+            &[Some(Rc::clone(&source)), Some(Rc::clone(&other_source))],
+            &mut failure,
+        );
+        failure.resume();
+        assert_eq!(
+            [refusing.changed.len(), other.changed.len()],
+            [1, 1],
+            "the slot the panic left empty is subscribed again"
+        );
     }
 }

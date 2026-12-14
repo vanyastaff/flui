@@ -1,4 +1,19 @@
 //! Owned render subscriptions, including cleanup during exceptional retirement.
+//!
+//! # When a relay is gated
+//!
+//! A relay that marks its node through the node's invalidation handle marks
+//! nothing once the node detaches: the owner withdraws the attachment the
+//! handle addresses and refuses its marks (ADR-0013). What the handle cannot
+//! see is a registration its source failed to withdraw while the node stays
+//! attached, as when the node closes one source for another. So a relay is
+//! gated, by an admission flag its subscription clears when it closes,
+//! exactly when its source's withdrawal runs application code that may
+//! panic and leave the entry registered: a painter's repaint listenable, an
+//! animation, a delegate's listenable ([`RenderSubscription`]). A relay on a
+//! [`PaintSource`](flui_painting::PaintSource), whose withdrawal is
+//! `flui_foundation`'s own and always takes the entry, is not gated
+//! (`PaintSubscriptions`).
 
 use std::{cell::Cell, fmt, rc::Rc};
 

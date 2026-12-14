@@ -1,7 +1,8 @@
-//! [`HostedNotifier`]: a listener list that lives inside the `Rc` allocation
-//! of the value it belongs to (ADR-0423 §1).
+//! [`Hosted`]: a value and the listener list that tells its readers, in the
+//! one `Rc` allocation the value is shared through (ADR-0423 §1).
 
 use std::fmt;
+use std::ops::Deref;
 use std::rc::{Rc, Weak};
 
 use super::channel::{ListenerStorage, NotificationCallback, Notifier};
@@ -9,99 +10,63 @@ use super::{Listenable, ListenerCallback, ListenerObserver, SubscribedChannel, S
 use crate::panic::PanicRecovery;
 use crate::sequence::ListenerId;
 
-/// A value shared through one `Rc` that holds its own listener list, made
-/// by [`HostedNotifier::host`].
-///
-/// [`notifier`](Self::notifier) returns the notifier `host` handed to the
-/// value's constructor; `host` checks it once the value exists.
-pub trait NotifierHost: 'static {
-    /// The notifier [`HostedNotifier::host`] made for this value.
-    fn notifier(&self) -> &HostedNotifier;
-}
-
-impl<H: NotifierHost> SubscribedChannel for H {
-    fn detach_listener(&self, id: ListenerId) {
-        self.notifier().storage.detach_listener(id);
-    }
-}
-
-/// A listener list held inline in the allocation of the value it notifies
-/// for, so a shared value and its listeners cost that one allocation and
-/// each listener's own callback.
+/// A value shared through one `Rc` that holds its own listener list, made by
+/// [`Hosted::new`].
 ///
 /// A [`ChangeNotifier`](super::ChangeNotifier) allocates its list apart from
 /// its owner the first time it is listened to, so that a [`Subscription`]
-/// can hold the list weakly. A hosted notifier's subscriptions hold the
-/// value instead, by the weak reference [`host`](Self::host) makes while it
-/// builds the value, so the list needs no allocation of its own; it is not
-/// `Clone`, since a clone would be a second list for one host.
+/// can hold the list weakly. A hosted value's subscriptions hold the value's
+/// own allocation instead, by the weak reference `new` keeps in it, so the
+/// list costs no allocation of its own. The layout is this crate's: a
+/// subscription detaches from the list of the allocation it holds, and no
+/// code of the value runs to find it.
 ///
-/// A delivery runs as a [`ChangeNotifier`](super::ChangeNotifier)'s does:
-/// in registration order, each listener contained, a listener detached
+/// A delivery runs as a [`ChangeNotifier`](super::ChangeNotifier)'s does: in
+/// registration order, each listener contained, a listener detached
 /// mid-round skipped, and the first panic resumed after the round
-/// (ADR-0287). The host is kept alive for the round.
+/// (ADR-0287). The allocation is kept alive for the round.
+///
+/// A `Hosted` moved out of its `Rc` (`Rc::into_inner`, `Rc::try_unwrap`) is
+/// orphaned: the subscriptions made while it was shared can no longer reach
+/// it, so it refuses new listeners (their subscription is
+/// [`inert`](Subscription::inert)), and its next `notify` delivers nothing and
+/// drops every listener it still holds.
 ///
 /// ```
 /// use std::{cell::Cell, rc::Rc};
 ///
-/// use flui_foundation::{HostedNotifier, Listenable, NotifierHost};
+/// use flui_foundation::{Hosted, Listenable};
 ///
-/// struct Level {
-///     notifier: HostedNotifier,
-///     value: Cell<u32>,
-/// }
-///
-/// impl NotifierHost for Level {
-///     fn notifier(&self) -> &HostedNotifier {
-///         &self.notifier
-///     }
-/// }
-///
-/// let level = HostedNotifier::host(|notifier| Level {
-///     notifier,
-///     value: Cell::new(0),
-/// });
+/// let level = Hosted::new(Cell::new(0_u32));
 /// let seen = Rc::new(Cell::new(0));
-/// let _listening = level.notifier.listen({
+/// let _listening = level.listen({
 ///     let (level, seen) = (Rc::downgrade(&level), Rc::clone(&seen));
 ///     Rc::new(move || {
 ///         if let Some(level) = level.upgrade() {
-///             seen.set(level.value.get());
+///             seen.set(level.get());
 ///         }
 ///     })
 /// });
-/// level.value.set(3);
-/// level.notifier.notify();
+/// level.set(3);
+/// level.notify();
 /// assert_eq!(seen.get(), 3);
 /// ```
-pub struct HostedNotifier {
-    storage: ListenerStorage<()>,
-    /// The value this list lives in: what a subscription detaches through.
-    host: Weak<dyn SubscribedChannel>,
+pub struct Hosted<T> {
+    listeners: ListenerStorage<()>,
+    /// The allocation this value lives in: what a subscription detaches
+    /// through. Dead once the value left it.
+    this: Weak<Hosted<T>>,
+    value: T,
 }
 
-impl HostedNotifier {
-    /// Builds a value with `make`, which receives the value's notifier and
-    /// stores it, in one `Rc` allocation.
-    ///
-    /// # Panics
-    ///
-    /// When the value's [`NotifierHost::notifier`] returns another notifier
-    /// than the one `make` received: its subscriptions would detach from a
-    /// list they are not on.
-    pub fn host<H: NotifierHost>(make: impl FnOnce(Self) -> H) -> Rc<H> {
-        let hosted = Rc::new_cyclic(|this: &Weak<H>| {
-            let host: Weak<dyn SubscribedChannel> = this.clone();
-            make(Self {
-                storage: ListenerStorage::new(false),
-                host,
-            })
-        });
-        assert!(
-            std::ptr::addr_eq(hosted.notifier().host.as_ptr(), Rc::as_ptr(&hosted)),
-            "BUG: a NotifierHost returns the notifier HostedNotifier::host made for it"
-        );
-        hosted
+impl<T: 'static> Hosted<T> {
+    /// `value` with an empty listener list, in one `Rc` allocation.
+    pub fn new(value: T) -> Rc<Self> {
+        Rc::new_cyclic(|this| Self {
+            listeners: ListenerStorage::new(false),
+            this: this.clone(),
+            value,
+        })
     }
 
     /// Calls every listener, in registration order, then resumes the first
@@ -109,46 +74,79 @@ impl HostedNotifier {
     ///
     /// The caller commits what the listeners read before it calls this
     /// (ADR-0287 §1). A listener may notify again: that call delivers its
-    /// own round before the rest of this one.
+    /// own round before the rest of this one. An orphaned value delivers
+    /// nothing and drops the listeners it holds.
     pub fn notify(&self) {
-        // Kept for the round: a listener that drops the host's last outside
-        // owner leaves this list alive until the round ends.
-        let held = self.host.upgrade();
+        // Kept for the round: a listener that drops the last outside owner
+        // leaves this list alive until the round ends.
+        let Some(held) = self.this.upgrade() else {
+            self.listeners.release_all();
+            return;
+        };
         let mut recovery = PanicRecovery::new();
-        if self.storage.failed() {
+        if self.listeners.failed() {
             recovery.inherit_failure();
         }
         {
             let mut scope = recovery.scope();
-            Notifier::<()>::deliver(&self.storage, &(), None, &mut scope, || {});
+            Notifier::<()>::deliver(&self.listeners, &(), None, &mut scope, || {});
             scope.retire(held);
         }
         recovery.finish();
     }
 
-    fn subscription(&self, id: ListenerId) -> Subscription {
-        Subscription::for_channel(self.host.clone(), id)
+    /// How many listeners the list holds: one per live subscription, as
+    /// [`ChangeNotifier::len`](super::ChangeNotifier::len) counts them.
+    #[must_use]
+    pub fn listener_count(&self) -> usize {
+        self.listeners.len()
+    }
+
+    /// Admits `listener`, or drops it and hands out an inert subscription
+    /// when the value is orphaned: no subscription could detach it.
+    fn admit(&self, listener: NotificationCallback<()>) -> Subscription {
+        if self.this.strong_count() == 0 {
+            drop(listener);
+            return Subscription::inert();
+        }
+        let id = self.listeners.admit(listener);
+        let channel: Weak<dyn SubscribedChannel> = self.this.clone();
+        Subscription::for_channel(channel, id)
     }
 }
 
-impl Listenable for HostedNotifier {
+impl<T> Deref for Hosted<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: 'static> SubscribedChannel for Hosted<T> {
+    fn detach_listener(&self, id: ListenerId) {
+        self.listeners.detach_listener(id);
+    }
+}
+
+impl<T: 'static> Listenable for Hosted<T> {
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        let id = self.storage.admit(NotificationCallback::relay(Rc::new(
+        self.admit(NotificationCallback::relay(Rc::new(
             move |(): &(), recovery: &mut crate::panic::RecoveryScope<'_>| relay(recovery),
-        )));
-        self.subscription(id)
+        )))
     }
 
     fn listen(&self, listener: ListenerCallback) -> Subscription {
-        let id = self.storage.admit(NotificationCallback::plain(listener));
-        self.subscription(id)
+        self.admit(NotificationCallback::plain(listener))
     }
 }
 
-impl fmt::Debug for HostedNotifier {
+impl<T: fmt::Debug> fmt::Debug for Hosted<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HostedNotifier")
-            .field("listeners", &self.storage.len())
-            .finish_non_exhaustive()
+        f.debug_struct("Hosted")
+            .field("value", &self.value)
+            .field("listeners", &self.listeners.len())
+            .field("shared", &(self.this.strong_count() > 0))
+            .finish()
     }
 }

@@ -54,7 +54,7 @@ use flui_rendering::{
 };
 
 use super::clip::ClipSourceToken;
-use crate::paint_value::{LiveSources, PaintSubscriptions};
+use crate::paint_subscriptions::{LiveSources, PaintSubscriptions};
 
 // =============================================================================
 // PhysicalClipShape — shape-level operations (RRect, Path)
@@ -350,7 +350,7 @@ impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// shadow that covers the whole canvas is never what a caller meant.
     ///
     /// The model applies it to every elevation it reads; an owner that
-    /// writes a live elevation applies it too, so its cell notifies only for
+    /// writes a live elevation applies it too, so its source notifies only for
     /// a change the model paints.
     #[must_use]
     pub fn shadow_elevation(elevation: f64) -> f64 {

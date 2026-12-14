@@ -10,8 +10,8 @@ mod cross_thread_lock;
 #[path = "notifier.rs"]
 mod notifier;
 
-#[path = "hosted_notifier.rs"]
-mod hosted_notifier;
+#[path = "hosted.rs"]
+mod hosted;
 
 #[path = "app_id.rs"]
 mod app_id;

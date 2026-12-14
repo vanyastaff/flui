@@ -358,7 +358,7 @@ pub mod painting {
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
     pub use flui_painting::TextSizing;
-    pub use flui_painting::{LiveValue, PaintField, PaintValue};
+    pub use flui_painting::{Field, LiveValue, PaintField, PaintRecord, PaintSource, PaintValue};
     pub use flui_painting::{paint, scene3d, styling, typography};
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;

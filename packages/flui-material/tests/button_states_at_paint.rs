@@ -290,3 +290,102 @@ pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
     assert_eq!(surface(&mut t), (HOVERED, 3.0));
     t.finish();
 }
+
+/// A style or a theme that changes with no change of the states repaints
+/// the surface with the new colours: the build commits the new resolution
+/// to the source, which notifies the surface, since its setters see the
+/// same source and mark nothing.
+///
+/// Red-check: store the record in the build's commit without notifying,
+/// and the presented scene keeps the old fill.
+pub fn a_style_or_theme_change_with_no_state_change_repaints() {
+    let styled = |background: Color| ButtonStyle {
+        background_color: Some(WidgetStateProperty::all(Some(background))),
+        elevation: Some(WidgetStateProperty::all(Some(2.0))),
+        ..ButtonStyle::default()
+    };
+    let (first, second) = (Color::rgb(10, 20, 30), Color::rgb(40, 50, 60));
+    let mut t = mount(styled(first));
+    assert!(painted(&mut t, first, 2.0), "the first style's fill");
+
+    t.replace_root(Theme::new(
+        ThemeData::light(),
+        ElevatedButton::new(Text::new("Save"))
+            .on_pressed(|_ctx| {})
+            .style(styled(second)),
+    ));
+    t.pump();
+    assert!(
+        painted(&mut t, second, 2.0),
+        "a style change with no state change repaints the surface"
+    );
+
+    // The theme's default fill: the button sets no background of its own.
+    let themed = |surface: Color| {
+        let mut theme = ThemeData::light();
+        theme.color_scheme.surface_container_low = surface;
+        Theme::new(
+            theme,
+            ElevatedButton::new(Text::new("Save")).on_pressed(|_ctx| {}),
+        )
+    };
+    t.replace_root(themed(first));
+    t.pump();
+    assert!(
+        t.frame()
+            .draw_list()
+            .count(|op| matches!(op, DrawOp::Path { paint, .. } if paint.color == first))
+            > 0,
+        "the first theme's default fill"
+    );
+    t.replace_root(themed(second));
+    t.pump();
+    assert!(
+        t.frame()
+            .draw_list()
+            .count(|op| matches!(op, DrawOp::Path { paint, .. } if paint.color == second))
+            > 0,
+        "a theme change with no state change repaints the surface"
+    );
+    t.finish();
+}
+
+/// A button removed while its well still holds `Pressed` after a tap runs
+/// none of its style's resolvers as it goes: the well's node clearing the
+/// states it wrote, `Pressed` included, reaches the button's listener as its
+/// teardown, not as a state change, and the well's release of its hold after
+/// it changes nothing.
+///
+/// Red-check: clear the states in the node's `dispose` outside
+/// `while_disposing`, and the removal resolves the style.
+pub fn a_button_removed_while_pressed_resolves_nothing_as_it_goes() {
+    let resolves = Rc::new(Cell::new(0_u32));
+    let style = ButtonStyle {
+        background_color: Some(WidgetStateProperty::resolve_with({
+            let resolves = Rc::clone(&resolves);
+            move |states: &WidgetStates| {
+                resolves.set(resolves.get() + 1);
+                Some(by_state(states))
+            }
+        })),
+        ..colour_style()
+    };
+    let mut t = mount(style);
+    let mouse = HeldPointer::mouse();
+    mouse.move_to(&mut t, ON);
+    mouse.press(&mut t, ON);
+    // The tap fires on the release, and the well holds `Pressed` a short
+    // while after it.
+    mouse.release(&mut t);
+    assert_eq!(surface(&mut t), (PRESSED, 1.0), "the well holds the press");
+
+    resolves.set(0);
+    t.replace_root(SizedBox::new(120.0, 48.0));
+    t.pump();
+    assert_eq!(
+        resolves.get(),
+        0,
+        "removing the button ran none of its resolvers"
+    );
+    t.finish();
+}

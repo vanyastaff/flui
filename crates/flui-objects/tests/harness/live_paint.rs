@@ -1,69 +1,51 @@
 //! Paint sources a physical shape's live values read from (ADR-0423 §3): a
 //! source of one value, and a source of a surface's three values behind one
-//! notifier, each counting the listeners it holds.
+//! notifier.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_foundation::{
-    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, Subscription,
-};
 use flui_painting::styling::Color;
-use flui_painting::{PaintField, PaintValue};
+use flui_painting::{Field, PaintRecord, PaintSource, PaintValue};
 
-/// A value its owner writes and its readers listen to, counting them.
-pub(crate) struct LiveCell<T> {
-    value: Cell<T>,
-    changed: ChangeNotifier,
+/// A source that paints one value.
+pub(crate) type OneValue<T> = PaintSource<(T,)>;
+
+/// A source painting `value` until it is written.
+pub(crate) fn one_value<T: Copy + 'static>(value: T) -> Rc<OneValue<T>> {
+    PaintRecord::source((value,), ())
 }
 
-impl<T: Copy + PartialEq> LiveCell<T> {
-    pub(crate) fn new(value: T) -> Rc<Self> {
-        Rc::new(Self {
-            value: Cell::new(value),
-            changed: ChangeNotifier::new(),
-        })
-    }
+/// What a test does to a source its owner writes.
+pub(crate) trait Written<R> {
+    /// Stores `record` and notifies when it changed; returns whether it did.
+    fn write(&self, record: R) -> bool;
 
-    /// Stores `value` and notifies when it changed; returns whether it did.
-    pub(crate) fn set(&self, value: T) -> bool {
-        if self.value.replace(value) == value {
+    /// The subscriptions its readers hold.
+    fn listeners(&self) -> usize;
+}
+
+impl<R: Copy + PartialEq + 'static> Written<R> for PaintSource<R> {
+    fn write(&self, record: R) -> bool {
+        if self.replace_record(record) == record {
             return false;
         }
-        self.changed.notify_listeners();
+        self.notify();
         true
     }
 
-    /// The subscriptions its readers hold.
-    pub(crate) fn listeners(&self) -> usize {
-        self.changed.len()
+    fn listeners(&self) -> usize {
+        self.listener_count()
     }
 }
 
-impl<T> Listenable for LiveCell<T> {
-    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        self.changed.listen_with_recovery(relay)
-    }
-
-    fn listen(&self, listener: ListenerCallback) -> Subscription {
-        self.changed.listen(listener)
-    }
+/// Writes `value` into a source of one value; returns whether it changed.
+pub(crate) fn set<T: Copy + PartialEq + 'static>(source: &OneValue<T>, value: T) -> bool {
+    source.write((value,))
 }
 
-/// The value of a [`LiveCell`], as a painted field.
-pub(crate) struct Whole;
-
-impl<T: Copy + PartialEq + 'static> PaintField<T> for Whole {
-    type Source = LiveCell<T>;
-
-    fn read(source: &LiveCell<T>) -> T {
-        source.value.get()
-    }
-}
-
-/// `cell`'s value, read at paint.
-pub(crate) fn live<T: Copy + PartialEq + 'static>(cell: &Rc<LiveCell<T>>) -> PaintValue<T> {
-    PaintValue::live::<Whole>(Rc::clone(cell))
+/// `source`'s value, read at paint.
+pub(crate) fn live<T: Copy + PartialEq + 'static>(source: &Rc<OneValue<T>>) -> PaintValue<T> {
+    PaintValue::live(Rc::clone(source), Field::<0>)
 }
 
 /// A surface's fill, shadow colour and elevation, written as one record.
@@ -74,35 +56,21 @@ pub(crate) struct SurfacePaint {
     pub(crate) elevation: f64,
 }
 
-/// The fill of a [`SurfacePaint`] source.
-pub(crate) struct Fill;
+/// A source of a surface's three values.
+pub(crate) type SurfaceSource = PaintSource<(Color, Color, f64)>;
 
-impl PaintField<Color> for Fill {
-    type Source = LiveCell<SurfacePaint>;
-
-    fn read(source: &LiveCell<SurfacePaint>) -> Color {
-        source.value.get().fill
+impl SurfacePaint {
+    /// The record a [`SurfaceSource`] holds.
+    pub(crate) fn record(self) -> (Color, Color, f64) {
+        (self.fill, self.shadow, self.elevation)
     }
 }
 
-/// The shadow colour of a [`SurfacePaint`] source.
-pub(crate) struct Shadow;
+/// The fill of a [`SurfaceSource`].
+pub(crate) const FILL: Field<0> = Field;
 
-impl PaintField<Color> for Shadow {
-    type Source = LiveCell<SurfacePaint>;
+/// The shadow colour of a [`SurfaceSource`].
+pub(crate) const SHADOW: Field<1> = Field;
 
-    fn read(source: &LiveCell<SurfacePaint>) -> Color {
-        source.value.get().shadow
-    }
-}
-
-/// The elevation of a [`SurfacePaint`] source.
-pub(crate) struct Elevation;
-
-impl PaintField<f64> for Elevation {
-    type Source = LiveCell<SurfacePaint>;
-
-    fn read(source: &LiveCell<SurfacePaint>) -> f64 {
-        source.value.get().elevation
-    }
-}
+/// The elevation of a [`SurfaceSource`].
+pub(crate) const ELEVATION: Field<2> = Field;

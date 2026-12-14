@@ -1,95 +1,164 @@
 //! [`PaintValue`]: a value a render object paints, fixed by its view or read
-//! at paint from a source its owner writes (ADR-0423 §1, §3).
+//! at paint from a [`PaintSource`] its owner writes (ADR-0423 §1, §3).
+//!
+//! What runs at paint is this module's: a copy of the source's record out
+//! of its `Cell` and a read of one of its tuple fields. The record is
+//! `Copy`, so the copy runs no code of the owner, and a field is a
+//! [`Field`] index whose [`PaintField`] impls are sealed here, so no
+//! application code runs at paint whatever source a value reads.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
+use std::ops::Deref;
 use std::rc::Rc;
 
-use flui_foundation::Listenable;
+use flui_foundation::{Hosted, Listenable};
 
-/// One value a render object can read at paint from its owner's source: the
-/// source's type, and how the value is read from it.
+/// The record a control paints and the state its owner keeps to resolve it,
+/// shared through one `Rc` with the listener list that tells its readers.
 ///
-/// A source holds every value one owner paints behind one notifier, so a
-/// render object that reads several of them subscribes once, and a source
-/// may paint any number of values of one type. A source that holds its
-/// listener list in a [`HostedNotifier`](flui_foundation::HostedNotifier)
-/// is one allocation with its listeners. The field is a type rather
-/// than a closure, so a [`PaintValue`] that reads it is two pointers and asks
-/// the heap for nothing.
+/// Every value one owner paints is a field of the record `R`, a tuple of
+/// `Copy` values, so a render object that reads several of them subscribes
+/// once. The owner keeps whatever else it resolves from in `O`, in the same
+/// allocation; a reader reaches only the record.
 ///
 /// ```
-/// use std::{cell::Cell, rc::Rc};
+/// use std::rc::Rc;
 ///
-/// use flui_foundation::{
-///     HostedNotifier, Listenable, ListenerCallback, ListenerObserver, NotifierHost, Subscription,
-/// };
-/// use flui_painting::{PaintField, PaintValue};
+/// use flui_painting::{Field, PaintRecord, PaintValue};
 ///
-/// /// The fill and the shadow a control paints, written as one record
-/// /// beside the notifier that tells its readers.
-/// #[derive(Clone, Copy, PartialEq)]
-/// struct Painted {
-///     fill: f64,
-///     shadow: f64,
-/// }
-///
-/// struct Control {
-///     notifier: HostedNotifier,
-///     painted: Cell<Painted>,
-/// }
-///
-/// impl NotifierHost for Control {
-///     fn notifier(&self) -> &HostedNotifier {
-///         &self.notifier
-///     }
-/// }
-///
-/// impl Listenable for Control {
-///     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-///         self.notifier.listen_with_recovery(relay)
-///     }
-///     fn listen(&self, listener: ListenerCallback) -> Subscription {
-///         self.notifier.listen(listener)
-///     }
-/// }
-///
-/// struct Fill;
-/// impl PaintField<f64> for Fill {
-///     type Source = Control;
-///     fn read(source: &Control) -> f64 {
-///         source.painted.get().fill
-///     }
-/// }
-///
-/// let control = HostedNotifier::host(|notifier| Control {
-///     notifier,
-///     painted: Cell::new(Painted { fill: 1.0, shadow: 0.0 }),
-/// });
-/// let fill = PaintValue::live::<Fill>(Rc::clone(&control));
-/// control.painted.set(Painted { fill: 3.0, shadow: 0.0 });
-/// control.notifier.notify();
+/// /// The fill and the shadow a control paints.
+/// let source = PaintRecord::source((1.0_f64, 0.0_f64), ());
+/// let fill = PaintValue::live(Rc::clone(&source), Field::<0>);
+/// source.replace_record((3.0, 0.0));
+/// source.notify();
 /// assert_eq!(fill.get(), 3.0);
 /// ```
-pub trait PaintField<T>: 'static {
-    /// What the value is read from: it notifies its listeners when the value
-    /// may have changed.
-    type Source: Listenable + 'static;
+pub type PaintSource<R, O = ()> = Hosted<PaintRecord<R, O>>;
 
-    /// The value to paint now. It runs at paint, so it reads what the owner
-    /// stored and runs no application code.
-    fn read(source: &Self::Source) -> T;
+/// The value a [`PaintSource`] holds: the record its readers paint, in a
+/// `Cell`, beside the owner's own state, which it dereferences to.
+pub struct PaintRecord<R, O = ()> {
+    record: Cell<R>,
+    owner: O,
 }
 
+impl<R: Copy + 'static, O: 'static> PaintRecord<R, O> {
+    /// A source painting `record` until its owner replaces it, beside
+    /// `owner`.
+    pub fn source(record: R, owner: O) -> Rc<PaintSource<R, O>> {
+        Hosted::new(Self {
+            record: Cell::new(record),
+            owner,
+        })
+    }
+}
+
+impl<R: Copy, O> PaintRecord<R, O> {
+    /// The record as last stored.
+    #[must_use]
+    #[inline]
+    pub fn record(&self) -> R {
+        self.record.get()
+    }
+
+    /// Stores `record` and returns the one it replaced. The owner notifies
+    /// the source's readers after the store (ADR-0287 §1), when a field
+    /// changed.
+    pub fn replace_record(&self, record: R) -> R {
+        self.record.replace(record)
+    }
+}
+
+impl<R, O> Deref for PaintRecord<R, O> {
+    type Target = O;
+
+    fn deref(&self) -> &O {
+        &self.owner
+    }
+}
+
+impl<R: Copy + fmt::Debug, O> fmt::Debug for PaintRecord<R, O> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaintRecord")
+            .field("record", &self.record.get())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The field at index `I` of a [`PaintRecord`]'s tuple, as a
+/// [`PaintValue::live`] reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Field<const I: usize>;
+
+mod sealed {
+    /// Implemented only in this module: a field read is a tuple index.
+    pub trait Sealed<R> {}
+}
+
+/// How a [`Field`] reads a record of type `R`: the tuple's field at the
+/// field's index. Sealed: its impls are this crate's, for tuples of up to
+/// eight `Copy` values, so reading a value at paint runs no code of the
+/// value's owner.
+pub trait PaintField<R>: sealed::Sealed<R> + 'static {
+    /// The field's type.
+    type Value: Copy;
+
+    /// The field of `record`.
+    fn read(record: &R) -> Self::Value;
+}
+
+/// The [`PaintField`] impls of one tuple type: `[A, B]` names its type
+/// parameters, and each `index => type` pair one of its fields.
+macro_rules! tuple_fields {
+    ($params:tt $record:ty: $($index:tt => $value:ident),+) => {
+        $(tuple_field!($params $record, $index, $value);)+
+    };
+}
+
+macro_rules! tuple_field {
+    ([$($param:ident),+] $record:ty, $index:tt, $value:ident) => {
+        impl<$($param: Copy + 'static),+> sealed::Sealed<$record> for Field<$index> {}
+
+        impl<$($param: Copy + 'static),+> PaintField<$record> for Field<$index> {
+            type Value = $value;
+
+            #[inline]
+            fn read(record: &$record) -> $value {
+                record.$index
+            }
+        }
+    };
+}
+
+tuple_fields!([A] (A,): 0 => A);
+tuple_fields!([A, B] (A, B): 0 => A, 1 => B);
+tuple_fields!([A, B, C] (A, B, C): 0 => A, 1 => B, 2 => C);
+tuple_fields!([A, B, C, D] (A, B, C, D): 0 => A, 1 => B, 2 => C, 3 => D);
+tuple_fields!([A, B, C, D, E] (A, B, C, D, E): 0 => A, 1 => B, 2 => C, 3 => D, 4 => E);
+tuple_fields!(
+    [A, B, C, D, E, F] (A, B, C, D, E, F): 0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F
+);
+tuple_fields!(
+    [A, B, C, D, E, F, G] (A, B, C, D, E, F, G):
+    0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F, 6 => G
+);
+tuple_fields!(
+    [A, B, C, D, E, F, G, H] (A, B, C, D, E, F, G, H):
+    0 => A, 1 => B, 2 => C, 3 => D, 4 => E, 5 => F, 6 => G, 7 => H
+);
+
 /// A value a render object reads when it paints: fixed when its view is
-/// built, or read from its owner's source, which the owner writes between
-/// builds.
+/// built, or read from its owner's [`PaintSource`], which the owner writes
+/// between builds.
 ///
 /// A render object that takes one subscribes the source of a
 /// [`Live`](Self::Live) value while it is attached and repaints when the
 /// source notifies, so the owner changes what is painted without a build.
-/// Values that read one source share its subscription. No code of the owner
-/// runs at paint but the field's [`read`](PaintField::read).
+/// Values that read one source share its subscription. Reading a live value
+/// copies the source's record and takes one of its fields; no code of the
+/// owner runs.
 ///
 /// ```
 /// use flui_painting::PaintValue;
@@ -122,19 +191,23 @@ trait LiveSource: Listenable + Any {}
 
 impl<S: Listenable + Any> LiveSource for S {}
 
-/// Reads `F` from `source`, which [`PaintValue::live`] made from an
-/// `Rc<F::Source>`.
+/// Reads field `F` of the record `source` holds, which [`PaintValue::live`]
+/// made from an `Rc<PaintSource<R, O>>`.
 #[expect(
     clippy::expect_used,
-    reason = "`PaintValue::live` pairs this function with an `Rc<F::Source>` and nothing else builds a `LiveValue`, so the downcast always finds its type"
+    reason = "`PaintValue::live` pairs this function with an `Rc<PaintSource<R, O>>` and nothing else builds a `LiveValue`, so the downcast always finds its type"
 )]
-fn read_field<T, F: PaintField<T>>(source: &dyn LiveSource) -> T {
+fn read_field<R, O, F>(source: &dyn LiveSource) -> F::Value
+where
+    R: Copy + 'static,
+    O: 'static,
+    F: PaintField<R>,
+{
     let source: &dyn Any = source;
-    F::read(
-        source
-            .downcast_ref::<F::Source>()
-            .expect("BUG: a live value reads the source it was made with"),
-    )
+    let source = source
+        .downcast_ref::<PaintSource<R, O>>()
+        .expect("BUG: a live value reads the source it was made with");
+    F::read(&source.record())
 }
 
 impl<T> Clone for LiveValue<T> {
@@ -146,16 +219,23 @@ impl<T> Clone for LiveValue<T> {
     }
 }
 
-impl<T> PaintValue<T> {
-    /// The field `F` read from `source` at each paint.
+impl<T: Copy + 'static> PaintValue<T> {
+    /// The field `field` of `source`'s record, read at each paint.
     #[must_use]
-    pub fn live<F: PaintField<T>>(source: Rc<F::Source>) -> Self {
+    pub fn live<const I: usize, R, O>(source: Rc<PaintSource<R, O>>, _field: Field<I>) -> Self
+    where
+        R: Copy + 'static,
+        O: 'static,
+        Field<I>: PaintField<R, Value = T>,
+    {
         Self::Live(LiveValue {
             source,
-            read: read_field::<T, F>,
+            read: read_field::<R, O, Field<I>>,
         })
     }
+}
 
+impl<T> PaintValue<T> {
     /// The source to subscribe to while attached, for a [`Live`](Self::Live)
     /// value. Values whose sources are the same `Rc`
     /// ([`Rc::ptr_eq`]) read one source.

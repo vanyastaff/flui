@@ -159,7 +159,7 @@ impl Material {
     }
 
     /// Sets the fill color in place of the theme's surface color: a fixed
-    /// color, or a [`PaintValue::Live`] cell the surface reads at paint and
+    /// color, or a [`PaintValue::Live`] value the surface reads at paint and
     /// repaints on when it changes, with no build (ADR-0423 §3).
     #[must_use]
     pub fn color(mut self, color: impl Into<PaintValue<Color>>) -> Self {
@@ -174,7 +174,7 @@ impl Material {
     /// operate on the same continuous value). A negative or non-finite
     /// elevation casts no shadow: the render object paints it as `0.0`
     /// (where Flutter asserts `elevation >= 0.0`). A [`PaintValue::Live`]
-    /// cell is read at paint, as [`color`](Self::color)'s is.
+    /// value is read at paint, as [`color`](Self::color)'s is.
     #[must_use]
     pub fn elevation(mut self, elevation: impl Into<PaintValue<f64>>) -> Self {
         self.elevation = elevation.into();

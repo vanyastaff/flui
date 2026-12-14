@@ -192,6 +192,14 @@ fn action_component_contracts() {
             button_states_at_paint::a_resolver_that_panics_on_hover_reaches_the_error_view,
         ),
         (
+            "button_states_at_paint::a style or theme change with no state change repaints",
+            button_states_at_paint::a_style_or_theme_change_with_no_state_change_repaints,
+        ),
+        (
+            "button_states_at_paint::a button removed while pressed resolves nothing as it goes",
+            button_states_at_paint::a_button_removed_while_pressed_resolves_nothing_as_it_goes,
+        ),
+        (
             "elevated_button::a button rebuilt under another theme takes its defaults",
             elevated_button::a_button_rebuilt_under_another_theme_takes_its_defaults,
         ),

@@ -265,6 +265,12 @@ impl<Arg> ListenerStorage<Arg> {
         self.failed.get()
     }
 
+    /// Drops every registration, outside the borrow, in registration order.
+    pub(super) fn release_all(&self) {
+        let taken = std::mem::take(&mut *self.entries.borrow_mut());
+        retire_listeners(taken);
+    }
+
     #[inline]
     fn note_withdrawal(&self) {
         self.withdrawals
@@ -317,8 +323,10 @@ fn retire_callbacks<Arg>(mut callbacks: Vec<(ListenerId, NotificationCallback<Ar
 
 /// The channel a [`Subscription`](crate::notifier::Subscription) holds as a
 /// weak: the removal of its own listener. Sealed: the only implementations
-/// are this crate's shared listener storages, so a subscription can only
-/// detach through the channel it subscribed on — a [`ListenerId`]'s value
+/// are this crate's listener storages, shared ([`Notifier`]'s) or held inline
+/// in a [`Hosted`](super::Hosted) value, each removing from its own list with
+/// no code outside this crate run to find it, so a subscription can only
+/// detach through the channel it subscribed on: a [`ListenerId`]'s value
 /// never names another channel's registration.
 pub(crate) trait SubscribedChannel {
     fn detach_listener(&self, id: ListenerId);

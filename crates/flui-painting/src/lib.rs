@@ -124,7 +124,7 @@ pub use display_list::{
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;
-pub use paint_value::{LiveValue, PaintField, PaintValue};
+pub use paint_value::{Field, LiveValue, PaintField, PaintRecord, PaintSource, PaintValue};
 pub use text_layout::{
     FaceRef, FallbackOrder, FontCollection, HostFaceCache, HostFontFeed, HostFonts, ScriptCode,
     SystemFallback, TextContext, TextLayoutError, TextLayoutResult,

@@ -21,9 +21,9 @@ pub use flui_painting::{
     Alignment, AlignmentDirectional, AlignmentGeometry, BoxFit, BoxShape, FittedSizes, TextSizing,
 };
 pub use flui_painting::{
-    BlurSigma, Canvas, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp,
-    ImagePlacement, ImageRegionPlacement, LiveValue, NestedRRects, PaintField, PaintValue, Payload,
-    PayloadId,
+    BlurSigma, Canvas, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp, Field,
+    ImagePlacement, ImageRegionPlacement, LiveValue, NestedRRects, PaintField, PaintRecord,
+    PaintSource, PaintValue, Payload, PayloadId,
 };
 pub use flui_painting::{
     Invalidation, ShapedParagraph, TextLayoutError, TextMeasurement, TextMeasurementError,

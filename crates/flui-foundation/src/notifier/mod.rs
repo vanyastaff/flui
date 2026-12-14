@@ -42,7 +42,7 @@ mod subscription;
 pub use subscription::Subscription;
 
 mod hosted;
-pub use hosted::{HostedNotifier, NotifierHost};
+pub use hosted::Hosted;
 
 /// A listener callback function.
 // Stored callbacks own their captures for the subscription's lifetime.
