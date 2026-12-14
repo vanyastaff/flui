@@ -4030,7 +4030,7 @@ quit handler from it and the runner runs the teardown.
 
 **Trade-off.** Two `objc2` generations are in the tree: this backend uses
 0.6/0.3 (already there via `wgpu-hal`), while `accesskit_macos` 0.27 and
-`accesskit_ios` 0.2 still pull 0.5.2/0.2.2. The duplicate resolves when
+`accesskit_ios` 0.3 still pull 0.5.2/0.2.2. The duplicate resolves when
 AccessKit's adapters move, not by anything here. A real device is not
 covered — the simulator slice is, by a manual run — and no CI job boots a
 simulator; `cross-typecheck` gained an `aarch64-apple-ios` clippy line so a
@@ -4104,7 +4104,7 @@ selector encoding at run time, so a selector declared with the wrong return type
 instead of being accepted silently.
 
 **Trade-off.** A second `objc2` generation is still in the lock via
-`accesskit_macos` 0.27 and `accesskit_ios` 0.2 (both on 0.5); resolved when
+`accesskit_macos` 0.27 and `accesskit_ios` 0.3 (both on 0.5); resolved when
 those move, not by anything here.
 
 **Replacement coverage.** The four bundled macOS probes drive the `msg_send!`

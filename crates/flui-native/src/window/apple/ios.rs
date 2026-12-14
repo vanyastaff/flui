@@ -258,15 +258,28 @@ define_class!(
             })
         }
 
+        // VoiceOver up to iOS 26 asks the one-argument form and iOS 27 only the
+        // two-argument one (AccessKit#888), so the view answers both from the bridge.
         #[unsafe(method(accessibilityHitTest:))]
         fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
             os_entry("accessibilityHitTest:", (), AfterPanic::Answer(|()| std::ptr::null_mut()), || {
-                let at = ViewPoint { x: point.x, y: point.y };
-                match self.ivars().accessibility.get().and_then(|bridge| bridge.hit_test(at)) {
-                    Some(element) => element.cast::<AnyObject>(),
+                match self.bridge_hit_test(point) {
+                    Some(element) => element,
                     // SAFETY: UIView declares this selector; its answer is
                     // autoreleased, as the bridge's is.
                     None => unsafe { msg_send![super(self), accessibilityHitTest: point] },
+                }
+            })
+        }
+
+        #[unsafe(method(accessibilityHitTest:withEvent:))]
+        fn accessibility_hit_test_with_event(&self, point: NSPoint, event: Option<&UIEvent>) -> *mut AnyObject {
+            os_entry("accessibilityHitTest:withEvent:", (), AfterPanic::Answer(|()| std::ptr::null_mut()), || {
+                match self.bridge_hit_test(point) {
+                    Some(element) => element,
+                    // SAFETY: UIKit's `UIAccessibilityHitTest` category on NSObject
+                    // declares this selector; its answer is autoreleased, as the bridge's is.
+                    None => unsafe { msg_send![super(self), accessibilityHitTest: point, withEvent: event] },
                 }
             })
         }
@@ -1122,6 +1135,20 @@ impl FluiView {
 
     fn delivery(&self) -> &Rc<WindowDelivery> {
         &self.ivars().delivery
+    }
+
+    /// The bridge's element at `point`, autoreleased (null over no element), or
+    /// `None` while the view has no bridge, so the caller asks `UIView`.
+    fn bridge_hit_test(&self, point: NSPoint) -> Option<*mut AnyObject> {
+        let at = ViewPoint {
+            x: point.x,
+            y: point.y,
+        };
+        self.ivars()
+            .accessibility
+            .get()
+            .and_then(|bridge| bridge.hit_test(at))
+            .map(<*mut std::ffi::c_void>::cast::<AnyObject>)
     }
 
     fn pin_for_native_callback(&self) {

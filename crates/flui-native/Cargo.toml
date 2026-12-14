@@ -633,7 +633,7 @@ version = "0.27.3"
 # no assistive focus
 # (docs/gaps.md#accessibility-bridge-fidelity-properties-and-announcements).
 [target.'cfg(target_os = "ios")'.dependencies.accesskit_ios]
-version = "0.2.2"
+version = "0.3.0"
 
 # TalkBack (docs/gaps.md#no-accessibility-on-mobile-and-the-web): the low-level
 # adapter, which `FluiView`'s
