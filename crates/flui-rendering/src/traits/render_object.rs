@@ -503,6 +503,23 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         false
     }
 
+    /// Returns `true` when a clean layout computed under `cached_constraints`
+    /// with output `cached_geometry` remains bit-for-bit valid under
+    /// `incoming_constraints`, allowing the pipeline to skip `perform_layout`
+    /// and its subtree walk in O(1).
+    ///
+    /// Default requires exact constraint equality. Constraint-absorbing boxes
+    /// (such as fixed-size `RenderConstrainedBox`, `RenderSizedBox`, and
+    /// `RenderLimitedBox`) override this to absorb parent resize changes.
+    fn constraints_hold(
+        &self,
+        _cached_constraints: &P::Constraints,
+        _cached_geometry: &P::Geometry,
+        _incoming_constraints: &P::Constraints,
+    ) -> bool {
+        false
+    }
+
     /// Returns whether this widget always needs compositing.
     ///
     /// Use for widgets that apply effects requiring their own layer

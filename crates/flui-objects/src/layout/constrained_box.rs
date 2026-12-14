@@ -123,6 +123,17 @@ impl RenderBox for RenderConstrainedBox {
         true
     }
 
+    fn constraints_hold(
+        &self,
+        cached_constraints: &BoxConstraints,
+        cached_size: Size,
+        incoming_constraints: &BoxConstraints,
+    ) -> bool {
+        self.additional_constraints.enforce(cached_constraints)
+            == self.additional_constraints.enforce(incoming_constraints)
+            && incoming_constraints.constrain(cached_size) == cached_size
+    }
+
     fn perform_layout(
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
@@ -301,6 +312,125 @@ mod normalize_tests {
         assert_eq!(
             bx.additional_constraints(),
             BoxConstraints::new(0.0, 0.0, 80.0, 80.0)
+        );
+    }
+
+    #[test]
+    fn constraints_hold_skips_subtree_relayout_when_enforced_bounds_unchanged() {
+        use flui_foundation::{Leaf, Single};
+        use flui_rendering::context::{BoxLayoutContext, PaintContext};
+        use flui_rendering::testing::{RenderReads, RenderTester, box_node};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        #[derive(Debug)]
+        struct LooseParent(Rc<Cell<Size>>);
+
+        impl flui_foundation::inspect::Inspect for LooseParent {
+            fn kind(&self) -> &'static str {
+                "LooseParent"
+            }
+            fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+        }
+
+        impl RenderBox for LooseParent {
+            type Arity = Single;
+            type ParentData = BoxParentData;
+
+            fn perform_layout(
+                &mut self,
+                ctx: &mut BoxLayoutContext<'_, Single, BoxParentData>,
+            ) -> flui_rendering::RenderResult<Size> {
+                let target = self.0.get();
+                let child_size = ctx.layout_child(0, BoxConstraints::loose(target))?;
+                ctx.position_child(0, Offset::ZERO);
+                Ok(ctx.constrain(child_size))
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_, Single>) {}
+        }
+
+        #[derive(Debug)]
+        struct CountingLeaf(Rc<Cell<u32>>);
+
+        impl flui_foundation::inspect::Inspect for CountingLeaf {
+            fn kind(&self) -> &'static str {
+                "CountingLeaf"
+            }
+            fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+        }
+
+        impl RenderBox for CountingLeaf {
+            type Arity = Leaf;
+            type ParentData = BoxParentData;
+
+            fn perform_layout(
+                &mut self,
+                ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+            ) -> flui_rendering::RenderResult<Size> {
+                self.0.set(self.0.get() + 1);
+                Ok(ctx.constraints().biggest())
+            }
+
+            fn paint(&self, _: &mut PaintContext<'_, Leaf>) {}
+        }
+
+        let parent_size = Rc::new(Cell::new(Size::new(800.0, 600.0)));
+        let layouts = Rc::new(Cell::new(0));
+        let tree = box_node(LooseParent(Rc::clone(&parent_size))).child(
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                200.0, 100.0,
+            ))))
+            .child(box_node(CountingLeaf(Rc::clone(&layouts)))),
+        );
+
+        let mut run = RenderTester::mount(tree)
+            .with_size(Size::new(1200.0, 900.0))
+            .run_frame();
+        let root = run.only::<LooseParent>().expect("root").render;
+        let boxed = run.only::<RenderConstrainedBox>().expect("boxed").render;
+        assert_eq!(layouts.get(), 1);
+        assert_eq!(
+            run.geometry::<RenderConstrainedBox>(boxed)
+                .expect("geom")
+                .size,
+            Some(Size::new(200.0, 100.0))
+        );
+
+        // Resizing loose parent constraints while keeping enforced tight(200, 100)
+        // must skip relayout of the constrained subtree completely.
+        parent_size.set(Size::new(1024.0, 768.0));
+        run.owner_mut().mark_needs_layout(root);
+        run = run.run_frame_again();
+        assert_eq!(layouts.get(), 1);
+        assert_eq!(
+            run.geometry::<RenderConstrainedBox>(boxed)
+                .expect("geom")
+                .size,
+            Some(Size::new(200.0, 100.0))
+        );
+
+        parent_size.set(Size::new(400.0, 300.0));
+        run.owner_mut().mark_needs_layout(root);
+        run = run.run_frame_again();
+        assert_eq!(layouts.get(), 1);
+        assert_eq!(
+            run.geometry::<RenderConstrainedBox>(boxed)
+                .expect("geom")
+                .size,
+            Some(Size::new(200.0, 100.0))
+        );
+
+        // Shrinking below the constrained width changes enforced bounds and must relayout.
+        parent_size.set(Size::new(150.0, 100.0));
+        run.owner_mut().mark_needs_layout(root);
+        run = run.run_frame_again();
+        assert_eq!(layouts.get(), 2);
+        assert_eq!(
+            run.geometry::<RenderConstrainedBox>(boxed)
+                .expect("geom")
+                .size,
+            Some(Size::new(150.0, 100.0))
         );
     }
 }

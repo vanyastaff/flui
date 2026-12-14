@@ -1043,7 +1043,18 @@ fn layout_subtree_borrowed_impl(
         // the third is a defect (see the short-circuit below). Collapsing
         // them loses the distinction at the only point that can still tell
         // them apart.
-        let constraints_match = entry.state().has_constraints(&constraints);
+        let constraints_match = entry.state().has_constraints(&constraints)
+            || match (entry.state().constraints(), entry.state().geometry()) {
+                (Some(cached), Some(size))
+                    if crate::constraints::Constraints::is_tight(cached)
+                        == crate::constraints::Constraints::is_tight(&constraints) =>
+                {
+                    entry
+                        .render_object()
+                        .constraints_hold(cached, &size, &constraints)
+                }
+                _ => false,
+            };
         let has_cached_constraints = entry.state().constraints().is_some();
         let cached_geometry: Option<flui_foundation::geometry::Size> =
             if needs_layout_flag || !constraints_match {

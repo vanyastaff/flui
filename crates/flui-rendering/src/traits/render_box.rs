@@ -132,6 +132,21 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         ctx: &mut BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
     ) -> crate::error::RenderResult<Size>;
 
+    /// Returns `true` when a clean layout computed under `cached_constraints`
+    /// producing `cached_size` remains bit-for-bit valid under
+    /// `incoming_constraints` without re-running `perform_layout`.
+    ///
+    /// Default requires exact constraint equality.
+    fn constraints_hold(
+        &self,
+        cached_constraints: &BoxConstraints,
+        cached_size: Size,
+        incoming_constraints: &BoxConstraints,
+    ) -> bool {
+        let _ = cached_size;
+        cached_constraints == incoming_constraints
+    }
+
     // 2B field dedup: the box `Size` lives **only** on
     // `RenderState<BoxProtocol>` (committed from the `perform_layout`
     // return value). The former `size()` / `size_mut()` / `has_size()`
@@ -838,6 +853,20 @@ where
         let mut layout_ctx =
             crate::context::BoxLayoutContext::<T::Arity, T::ParentData>::new(typed_inner);
         T::perform_layout(self, &mut layout_ctx)
+    }
+
+    fn constraints_hold(
+        &self,
+        cached_constraints: &BoxConstraints,
+        cached_geometry: &Size,
+        incoming_constraints: &BoxConstraints,
+    ) -> bool {
+        <T as RenderBox>::constraints_hold(
+            self,
+            cached_constraints,
+            *cached_geometry,
+            incoming_constraints,
+        )
     }
 
     fn paint_raw(
