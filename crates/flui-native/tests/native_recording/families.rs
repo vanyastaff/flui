@@ -1,6 +1,6 @@
 //! Recordings of the streams beside a pointer registry's (ADR-0215 §4): a
 //! loop's application delivery (system notices, session ends, reopens), a
-//! window's delivery (its input method's events), a platform's reads of the
+//! window's delivery (its keys and its input method's events), a platform's reads of the
 //! system (its preferences and displays) and a window's published snapshots,
 //! replayed on the headless host.
 
@@ -34,7 +34,7 @@ use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 /// The checked-in recordings of the streams beside a registry's.
-pub(super) const FAMILY_RECORDINGS: [(&str, &str); 6] = [
+pub(super) const FAMILY_RECORDINGS: [(&str, &str); 7] = [
     (
         "headless_window_store_and_close",
         include_str!("headless_window_store_and_close.jsonl"),
@@ -56,6 +56,10 @@ pub(super) const FAMILY_RECORDINGS: [(&str, &str); 6] = [
         include_str!("headless_window_state.jsonl"),
     ),
     ("x11_xtest_keys", include_str!("x11_xtest_keys.jsonl")),
+    (
+        "wayland_scripted_keys",
+        include_str!("wayland_scripted_keys.jsonl"),
+    ),
 ];
 
 /// Asserts a replay reproduced every row: a cut recording is not a match.
