@@ -645,6 +645,7 @@ impl FramePainter {
         self.glyph_atlas.flush_uploads();
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
+        self.resources.uniform_pool_mut().begin_batch();
         let result = self.replay.submit(
             &mut items,
             &mut self.batcher.pool,
@@ -659,7 +660,9 @@ impl FramePainter {
             target,
             initial_load,
         );
-        // Unmap active StagingBelt chunks before returning control to the submitter.
+        // Flush staged uniform writes and unmap active StagingBelt chunks
+        // before returning control to the submitter.
+        self.resources.uniform_pool_mut().end_batch();
         self.resources.buffer_pool_mut().finish_belt();
         // Restore the drained `draw_order` buffer so its capacity survives
         // across flushes and frames.
