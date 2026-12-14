@@ -324,7 +324,7 @@ impl ShapeKey {
 /// An empty table of remembered hashes that holds at most `bound` (one when
 /// `bound` is zero: [`ShapeCache::offer`] then remembers none). It allocates
 /// no room up front: `LruCache::new` would reserve the whole bound.
-fn seen_table(bound: usize) -> LruCache<u64, ()> {
+fn seen_table(bound: usize) -> LruCache<u64, bool> {
     let mut seen = LruCache::unbounded();
     seen.resize(NonZeroUsize::new(bound).unwrap_or(NonZeroUsize::MIN));
     seen
@@ -575,11 +575,13 @@ pub(crate) struct ShapeCache {
     entries: LruCache<u64, Entry>,
     bytes: usize,
     /// Hashes of paragraphs laid out once and not kept, the least recently
-    /// seen forgotten first. Grown as hashes come, so a context that lays out
-    /// a few paragraphs holds room for a few; its capacity is the bound, so at
-    /// the bound a new hash takes the forgotten one's node instead of freeing
-    /// it and allocating another.
-    seen: LruCache<u64, ()>,
+    /// seen forgotten first, each with whether it is still remembered. Grown
+    /// as hashes come, so a context that lays out a few paragraphs holds room
+    /// for a few; its capacity is the bound, so at the bound a new hash takes
+    /// the node of a forgotten one instead of freeing it and allocating
+    /// another. A hash found again is forgotten in place, as the least
+    /// recently seen, so its node is the next one taken.
+    seen: LruCache<u64, bool>,
     bounds: ShapeCacheBounds,
 }
 
@@ -688,14 +690,21 @@ impl ShapeCache {
     }
 
     /// Whether `hash` was seen since it was last forgotten, forgetting it if
-    /// so; otherwise it is remembered, the least recently seen hash forgotten
-    /// at the bound.
+    /// so, its node kept for the next new hash; otherwise it is remembered,
+    /// the least recently seen hash forgotten at the bound.
     fn remember(&mut self, hash: u64) -> bool {
-        if self.seen.pop(&hash).is_some() {
-            return true;
+        let Some(remembered) = self.seen.peek_mut(&hash) else {
+            self.seen.put(hash, true);
+            return false;
+        };
+        let found = *remembered;
+        *remembered = !found;
+        if found {
+            self.seen.demote(&hash);
+        } else {
+            self.seen.promote(&hash);
         }
-        self.seen.put(hash, ());
-        false
+        found
     }
 
     /// Keeps at most what `bounds` allows from now on, dropping every kept
@@ -850,6 +859,28 @@ mod tests {
         assert!(!cache.remember(1), "1 was forgotten for 4");
         assert!(cache.remember(3), "3 is remembered");
         assert!(!cache.remember(3), "3 was forgotten when it was found");
+    }
+
+    /// A hash found again is forgotten but keeps its node, the first a new
+    /// hash takes, so a table at its bound asks the heap for nothing however
+    /// many hashes are found; the hashes still remembered outlive it.
+    #[test]
+    fn a_found_hash_leaves_its_node_to_the_next_new_hash() {
+        let mut cache = ShapeCache::default();
+        cache.bound(ShapeCacheBounds {
+            seen: 3,
+            ..ShapeCacheBounds::default()
+        });
+        for hash in 1..=3 {
+            assert!(!cache.remember(hash), "{hash} is new");
+        }
+        assert!(cache.remember(1), "1 is remembered");
+        assert_eq!(cache.seen.len(), 3, "1's node is kept");
+        assert!(!cache.remember(4), "4 is new");
+        assert_eq!(cache.seen.len(), 3);
+        assert!(cache.remember(2), "4 took 1's node, not 2's");
+        assert!(cache.remember(3), "nor 3's");
+        assert!(!cache.remember(1), "1 stays forgotten");
     }
 
     /// A spec whose spans differ from the key's in their text, their
