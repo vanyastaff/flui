@@ -196,7 +196,6 @@ fn the_router_contains_the_report_of_a_handlers_panic() {
     }
 }
 
-
 /// A window whose close its owner asked for and its handler refused is
 /// still asked by a quit, as the program's close, and the quit waits for the
 /// close that question records. Keeping the window open for its owner
@@ -218,11 +217,9 @@ fn a_refused_owners_close_neither_answers_nor_ends_a_quit() {
     fn steps(source: &CloseGuardSource, at: PresentationAddress) -> Vec<SettledStep> {
         let settled_now = source.settle();
         let mut settled = SettledCloses::default();
-        settled.due.extend(
-            settled_now
-                .close
-                .map(|reason| (at.presentation_id, reason)),
-        );
+        settled
+            .due
+            .extend(settled_now.close.map(|reason| (at.presentation_id, reason)));
         settled.declined.extend(
             settled_now
                 .declined
@@ -291,7 +288,9 @@ fn a_refused_owners_close_neither_answers_nor_ends_a_quit() {
 
     let quits = source.guard().pending().expect("the quit's close waits");
     assert_eq!(quits.reason(), CloseReason::Program);
-    quits.discard_and_close().expect("the record is the current one");
+    quits
+        .discard_and_close()
+        .expect("the record is the current one");
     let quit_steps = steps(&source, at);
     assert_eq!(quit_steps, [SettledStep::QuitConsented(at)]);
     assert_eq!(quit.consented(at), QuitVerdict::Commit);

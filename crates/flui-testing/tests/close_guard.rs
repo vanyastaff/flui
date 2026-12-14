@@ -1091,7 +1091,10 @@ pub(crate) fn a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_as
             .request_close()
             .expect("the window is open");
         let _ = host.pump(Duration::ZERO);
-        assert!(!host.is_closed(second), "held={held}: the close was refused");
+        assert!(
+            !host.is_closed(second),
+            "held={held}: the close was refused"
+        );
         assert_eq!(
             pending_reason(),
             Some(CloseReason::Owner),
