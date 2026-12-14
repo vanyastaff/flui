@@ -155,6 +155,7 @@ impl RenderBackdropFilter {
         }
         self.enabled = enabled;
         flui_rendering::RenderUpdateImpact::PAINT
+            | flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
     }
 }
 
@@ -183,12 +184,12 @@ impl RenderBox for RenderBackdropFilter {
 
     flui_rendering::forward_single_child_box_queries!();
 
-    // Compositing is needed iff there is a child: data-dependent (not an
+    // Compositing is needed iff the filter is enabled and there is a child: data-dependent (not an
     // unconditional `true`). This trait default
     // (`false`) is live, consumed infrastructure in this pipeline (see
     // design research plan §2.7), so the override matters.
     fn always_needs_compositing(&self) -> bool {
-        self.has_child
+        self.enabled && self.has_child
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -238,4 +239,33 @@ impl RenderBox for RenderBackdropFilter {
 
 // =============================================================================
 // Tests
-// =============================================================================
+// ===========================================================================
+
+#[cfg(test)]
+mod enabled_compositing_tests {
+    use super::*;
+
+    #[test]
+    fn set_enabled_reports_compositing_bits_and_gates_always_needs_compositing() {
+        let mut filter = RenderBackdropFilter::new(ImageFilter::blur(4.0));
+        filter.has_child = true;
+        assert!(filter.always_needs_compositing());
+
+        assert_eq!(
+            filter.set_enabled(false),
+            flui_rendering::RenderUpdateImpact::PAINT
+                | flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
+        );
+        assert!(!filter.always_needs_compositing());
+        assert_eq!(
+            filter.set_enabled(false),
+            flui_rendering::RenderUpdateImpact::NONE
+        );
+        assert_eq!(
+            filter.set_enabled(true),
+            flui_rendering::RenderUpdateImpact::PAINT
+                | flui_rendering::RenderUpdateImpact::COMPOSITING_BITS
+        );
+        assert!(filter.always_needs_compositing());
+    }
+}

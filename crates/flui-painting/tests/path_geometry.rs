@@ -1006,3 +1006,51 @@ pub(crate) fn a_shape_reads_alike_before_and_after_its_curves_are_built() {
     assert_eq!(far_bounds, far.compute_bounds(), "far bounds: {built:?}");
     assert_eq!(Path::new(), Path::new().translate(Offset::new(3.0, 4.0)));
 }
+
+pub(crate) fn boolean_union_of_dense_comb_keeps_its_crossings_and_gaps() {
+    use flui_painting::paint::PathOp;
+
+    // Two orthogonal multi-tooth comb polygons producing > 2,500 split vertices and > 5,000
+    // refined edges. How the union's work grows with the teeth is bounded beside the union, in
+    // `paint/path/ops.rs`, by a count of the candidates its scans visit.
+    let build_horizontal_comb = |teeth: usize| -> Path {
+        let mut pts = Vec::with_capacity(teeth * 4 + 2);
+        pts.push(Point::new(0.0, 0.0));
+        for i in 0..teeth {
+            let y0 = f64::from(i as u32) * 4.0;
+            pts.push(Point::new(0.0, y0 + 1.0));
+            pts.push(Point::new(260.0, y0 + 1.0));
+            pts.push(Point::new(260.0, y0 + 2.5));
+            pts.push(Point::new(0.0, y0 + 2.5));
+        }
+        pts.push(Point::new(-6.0, f64::from(teeth as u32) * 4.0));
+        pts.push(Point::new(-6.0, 0.0));
+        Path::polygon(&pts)
+    };
+    let build_vertical_comb = |teeth: usize| -> Path {
+        let mut pts = Vec::with_capacity(teeth * 4 + 2);
+        pts.push(Point::new(0.0, 0.0));
+        for i in 0..teeth {
+            let x0 = f64::from(i as u32) * 4.0;
+            pts.push(Point::new(x0 + 1.0, 0.0));
+            pts.push(Point::new(x0 + 1.0, 260.0));
+            pts.push(Point::new(x0 + 2.5, 260.0));
+            pts.push(Point::new(x0 + 2.5, 0.0));
+        }
+        pts.push(Point::new(f64::from(teeth as u32) * 4.0, -6.0));
+        pts.push(Point::new(0.0, -6.0));
+        Path::polygon(&pts)
+    };
+
+    let h = build_horizontal_comb(48);
+    let v = build_vertical_comb(48);
+    let united = Path::op(&h, &v, PathOp::Union).expect("boolean union succeeds");
+    assert!(
+        united.contains(Point::new(1.75, 1.75)),
+        "tooth intersection lies inside union"
+    );
+    assert!(
+        !united.contains(Point::new(3.25, 3.25)),
+        "gap hole between teeth lies outside union"
+    );
+}

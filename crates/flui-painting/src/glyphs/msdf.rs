@@ -194,6 +194,10 @@ struct FlatSegment {
     p1: Point,
     dir: Point,
     len: f32,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
     color: u8,
     extend_start: bool,
     extend_end: bool,
@@ -272,26 +276,38 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
         reason = "px_range is a small positive constant around 4.0"
     )]
     let pad = (px_range.ceil() as i32).max(2);
+    let min_x_f = f64::from(min_x).floor();
+    let min_y_f = f64::from(min_y).floor();
+    let max_x_f = f64::from(max_x).ceil();
+    let max_y_f = f64::from(max_y).ceil();
+    if !(min_x_f.is_finite() && min_y_f.is_finite() && max_x_f.is_finite() && max_y_f.is_finite()) {
+        return None;
+    }
+    let lo_limit = f64::from(i32::MIN + pad);
+    let hi_limit = f64::from(i32::MAX - pad);
+    if min_x_f < lo_limit || min_y_f < lo_limit || max_x_f > hi_limit || max_y_f > hi_limit {
+        return None;
+    }
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "glyph bounds at finite font sizes fit comfortably in i32"
+        reason = "f64 bounds checked against exact i32::MIN + pad ..= i32::MAX - pad above"
     )]
-    let left = (min_x.floor() as i32).saturating_sub(pad);
+    let left = (min_x_f as i32) - pad;
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "glyph bounds at finite font sizes fit comfortably in i32"
+        reason = "f64 bounds checked against exact i32::MIN + pad ..= i32::MAX - pad above"
     )]
-    let bottom = (min_y.floor() as i32).saturating_sub(pad);
+    let bottom = (min_y_f as i32) - pad;
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "glyph bounds at finite font sizes fit comfortably in i32"
+        reason = "f64 bounds checked against exact i32::MIN + pad ..= i32::MAX - pad above"
     )]
-    let right = (max_x.ceil() as i32).saturating_add(pad);
+    let right = (max_x_f as i32) + pad;
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "glyph bounds at finite font sizes fit comfortably in i32"
+        reason = "f64 bounds checked against exact i32::MIN + pad ..= i32::MAX - pad above"
     )]
-    let top = (max_y.ceil() as i32).saturating_add(pad);
+    let top = (max_y_f as i32) + pad;
 
     let width = u32::try_from(right.saturating_sub(left)).ok()?;
     let height = u32::try_from(top.saturating_sub(bottom)).ok()?;
@@ -322,14 +338,33 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
             let mut true_min = f32::INFINITY;
 
             for seg in &segments {
-                // NonZero horizontal ray winding test.
-                let y0 = seg.p0.y;
-                let y1 = seg.p1.y;
-                if (y0 <= py && y1 > py) || (y1 <= py && y0 > py) {
-                    let t_ray = (py - y0) / (y1 - y0);
-                    let x_hit = seg.p0.x + t_ray * (seg.p1.x - seg.p0.x);
-                    if x_hit > px {
-                        winding += if y1 > y0 { 1 } else { -1 };
+                // NonZero horizontal ray winding test (only segments straddling `py`).
+                if py >= seg.min_y && py <= seg.max_y {
+                    let y0 = seg.p0.y;
+                    let y1 = seg.p1.y;
+                    if (y0 <= py && y1 > py) || (y1 <= py && y0 > py) {
+                        let t_ray = (py - y0) / (y1 - y0);
+                        let x_hit = seg.p0.x + t_ray * (seg.p1.x - seg.p0.x);
+                        if x_hit > px {
+                            winding += if y1 > y0 { 1 } else { -1 };
+                        }
+                    }
+                }
+
+                // Prune segments whose AABB is strictly farther than the worst
+                // channel's current best distance (+ tie-break tolerance).
+                let worst_best = ch_r.dist.max(ch_g.dist).max(ch_b.dist);
+                let bound_sq = if worst_best.is_finite() {
+                    let b = worst_best + 2e-4;
+                    b * b
+                } else {
+                    f32::INFINITY
+                };
+                if bound_sq.is_finite() {
+                    let dx_box = (seg.min_x - px).max(0.0).max(px - seg.max_x);
+                    let dy_box = (seg.min_y - py).max(0.0).max(py - seg.max_y);
+                    if dx_box * dx_box + dy_box * dy_box > bound_sq {
+                        continue;
                     }
                 }
 
@@ -341,7 +376,11 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
                     seg.p0.y + seg.dir.y * clamped,
                 );
                 let diff = p - closest;
-                let euclid = diff.x.hypot(diff.y);
+                let dist_sq = diff.x * diff.x + diff.y * diff.y;
+                if dist_sq > bound_sq {
+                    continue;
+                }
+                let euclid = dist_sq.sqrt();
                 if euclid < true_min {
                     true_min = euclid;
                 }
@@ -606,15 +645,23 @@ impl FlatContourSink<'_> {
         if !len.is_finite() || len <= min_len {
             return false;
         }
-        *self.min_x = self.min_x.min(p0.x).min(p1.x);
-        *self.min_y = self.min_y.min(p0.y).min(p1.y);
-        *self.max_x = self.max_x.max(p0.x).max(p1.x);
-        *self.max_y = self.max_y.max(p0.y).max(p1.y);
+        let seg_min_x = p0.x.min(p1.x);
+        let seg_max_x = p0.x.max(p1.x);
+        let seg_min_y = p0.y.min(p1.y);
+        let seg_max_y = p0.y.max(p1.y);
+        *self.min_x = self.min_x.min(seg_min_x);
+        *self.min_y = self.min_y.min(seg_min_y);
+        *self.max_x = self.max_x.max(seg_max_x);
+        *self.max_y = self.max_y.max(seg_max_y);
         self.out.push(FlatSegment {
             p0,
             p1,
             dir: Point::new(d.x / len, d.y / len),
             len,
+            min_x: seg_min_x,
+            max_x: seg_max_x,
+            min_y: seg_min_y,
+            max_y: seg_max_y,
             color,
             extend_start,
             extend_end,
@@ -862,6 +909,54 @@ mod tests {
             !(r2 == g2 && g2 == b2),
             "adjacent sharp-corner edges must carry distinct MSDF channel values off the bisector, got {:?}",
             [r2, g2, b2]
+        );
+    }
+
+    #[test]
+    fn generate_msdf_rejects_out_of_i32_bounds_instead_of_saturating() {
+        let huge = 1e12_f32;
+        let delta = 1e6_f32;
+        let outline = OutlineBuf {
+            points: vec![
+                Point::new(huge, huge),
+                Point::new(huge + delta, huge),
+                Point::new(huge + delta, huge + delta),
+                Point::new(huge, huge + delta),
+            ],
+            verbs: vec![
+                Verb::MoveTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::Close,
+            ],
+        };
+        assert!(
+            generate_msdf(&outline, 4.0).is_none(),
+            "coordinates outside i32 range must return None rather than saturating to i32::MAX"
+        );
+        // 2^31 (`2_147_483_648.0_f32`) rounds to `i32::MAX` in `f32`, so checking in
+        // `f64` is required to reject it cleanly.
+        let near_max = 2_147_483_520.0_f32;
+        let boundary = 2_147_483_648.0_f32;
+        let boundary_outline = OutlineBuf {
+            points: vec![
+                Point::new(near_max, 0.0),
+                Point::new(boundary, 0.0),
+                Point::new(boundary, 128.0),
+                Point::new(near_max, 128.0),
+            ],
+            verbs: vec![
+                Verb::MoveTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::Close,
+            ],
+        };
+        assert!(
+            generate_msdf(&boundary_outline, 4.0).is_none(),
+            "2^31 boundary must return None instead of saturating to i32::MAX"
         );
     }
 }

@@ -25,9 +25,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_material::{
-    AlertDialog, AppBar, Checkbox, Chip, ElevatedButton, FilterChip, InkWell, ListTile,
-    MaterialApp, NavigationBar, NavigationDestination, Radio, Scaffold, Switch, Tab, TabBar,
-    TabController, TextButton, Theme, ThemeData, show_dialog,
+    AlertDialog, AppBar, Checkbox, Chip, ElevatedButton, FilterChip, InkWell,
+    LinearProgressIndicator, ListTile, MaterialApp, NavigationBar, NavigationDestination, Radio,
+    Scaffold, Switch, Tab, TabBar, TabController, TextButton, Theme, ThemeData, show_dialog,
 };
 use flui_sdk::scheduler::{AsyncDriver, TaskToken};
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
@@ -55,6 +55,7 @@ const SCENARIOS: &[&str] = &[
     "elevated_button_over_text",
     "filter_chip_over_text",
     "ink_well_over_text",
+    "linear_progress_alone",
     "list_tile_over_text",
     "navigation_bar_alone",
     "radio_alone",
@@ -185,6 +186,37 @@ fn perf_radio_alone() {
             .on_changed(|_ctx, _value| {})
             .boxed()
     });
+}
+
+/// What a determinate `LinearProgressIndicator` costs in place of an empty
+/// box, under a theme: its state, its `Semantics` and its `CustomPaint`, and
+/// no animation, since its controller, curves and bar tracks are made only
+/// once it turns indeterminate. Its file holds the allocations and bytes.
+#[test]
+fn perf_linear_progress_alone() {
+    let (cost, _baseline) = held_to_baseline(
+        "linear_progress_alone",
+        control_alone_under(
+            |column| Theme::new(ThemeData::light(), column).boxed(),
+            |row| {
+                LinearProgressIndicator::new()
+                    .value(Some((row % 10) as f64 / 10.0))
+                    .boxed()
+            },
+        ),
+    );
+    // The indicator's own element, its `Semantics` and its `CustomPaint`,
+    // less the box's one.
+    assert!(
+        cost.elements <= 2,
+        "an indicator adds {} elements",
+        cost.elements
+    );
+    assert!(
+        cost.render_nodes <= 1,
+        "an indicator adds {} render nodes",
+        cost.render_nodes
+    );
 }
 
 /// What a pressable `Chip` adds to the `Text` it labels, under a theme: its

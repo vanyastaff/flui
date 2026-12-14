@@ -75,7 +75,7 @@ The attach seam has one lifecycle, whichever lane delivers a mark.
   frame, so a render object that does not override them pays nothing.
 - **Attach follows insertion.** The owner calls `attach` once the node's id is minted and its
   links are wired, with a handle bound to the node's next `AttachmentEpoch`
-  (`attach_inserted_node`, `crates/flui-rendering/src/pipeline/owner/insertion.rs:252`;
+  (`attach_inserted_node`, `crates/flui-rendering/src/pipeline/owner/insertion.rs:248`;
   `RenderNode::attach`, `crates/flui-rendering/src/storage/node.rs:169`).
 - **Detach covers removal and relocation.** `detach` runs for every node of a removed subtree
   (`PipelineOwner::remove_render_object`,

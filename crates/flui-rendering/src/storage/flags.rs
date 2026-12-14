@@ -62,7 +62,9 @@ bitflags! {
     /// Bit 13: NEEDS_COMPOSITED_LAYER_UPDATE
     /// Bit 14: LAID_OUT_SINCE_PAINT
     /// Bit 15: PAINT_CHANGED
-    /// Bits 16-31: Reserved for future use
+    /// Bit 16: CHILDREN_STAY_IN_SIZE
+    /// Bit 17: LAYOUT_UNSETTLED
+    /// Bits 18-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -170,7 +172,10 @@ bitflags! {
         /// serves this node's cached geometry (clean, same constraints) never
         /// walks the broken descendant and would otherwise look healthy. It is
         /// cleared the first time the node completes a pass in which nothing
-        /// below it degraded.
+        /// below it degraded, a leaf's pass included. A relayout root whose
+        /// walk recovers healthy marks its parent's layout when the parent
+        /// carries the flag, so a recovery below a relayout boundary reaches
+        /// the degraded nodes above it in the same frame.
         const GEOMETRY_DEGRADED = 1 << 12;
 
         /// This node's own composited-layer properties changed, but nothing it
@@ -194,9 +199,10 @@ bitflags! {
         /// it lays out, not on every node, so a node inside a boundary can
         /// change what it paints with [`Self::NEEDS_PAINT`] clear. Set by the
         /// layout walk on every node it lays out rather than serves from its
-        /// cache, and taken by the paint walk on every node it reaches: a
-        /// node carrying it records its chunks again (ADR-0304 §2), and so
-        /// do its descendants, which it may have moved.
+        /// cache, and taken by the paint walk on every node it reaches: the
+        /// paint of a node carrying it, and of its descendants, which it may
+        /// have moved, is not clean, so it keeps a chunk only when its run
+        /// draws as the previous one (ADR-0304 §2).
         const LAID_OUT_SINCE_PAINT = 1 << 14;
 
         /// The node itself was marked for paint since its last paint.
@@ -204,9 +210,32 @@ bitflags! {
         /// [`Self::NEEDS_PAINT`] is also set on every ancestor a mark walks
         /// up through; this one only on the node the mark names, whose own
         /// paint changed and with it, perhaps, where it paints its children.
-        /// Taken by the paint walk on every node it reaches: the descendants
-        /// of a node carrying it record their chunks again (ADR-0304 §2).
+        /// Taken by the paint walk on every node it reaches: the paint of a
+        /// descendant of a node carrying it is not clean, so it keeps a chunk
+        /// only when its run draws as the previous one (ADR-0304 §2).
         const PAINT_CHANGED = 1 << 15;
+
+        /// Every child of this node was laid out by its last layout and is hit
+        /// only inside its own laid-out size (`RenderBox::HIT_TEST_STAYS_IN_SIZE`).
+        ///
+        /// Written by the layout walk when it commits the node's placement of
+        /// its children, and read by the hit-test walk, which lends a node
+        /// carrying it its children's laid-out rects (ADR-0440). It describes
+        /// the last layout, so it holds only while the node is not marked for
+        /// layout.
+        const CHILDREN_STAY_IN_SIZE = 1 << 16;
+
+        /// The node's last layout pass kept [`Self::NEEDS_LAYOUT`] set because a
+        /// direct child failed with an open retriable error.
+        ///
+        /// Paint skips the node while [`Self::NEEDS_LAYOUT`] remains set from
+        /// that pass, whereas a settled node marked `mark_needs_layout` between
+        /// frames keeps its last painted frame live for hit testing until the
+        /// next layout runs (ADR-0424 §3). Set only when a layout pass leaves
+        /// [`Self::NEEDS_LAYOUT`] on for retry, and cleared by
+        /// [`RenderFlagsCell::clear_needs_layout`] when a pass succeeds or
+        /// every failing direct child poisons.
+        const LAYOUT_UNSETTLED = 1 << 17;
     }
 }
 
@@ -550,7 +579,22 @@ impl RenderFlagsCell {
     /// ```
     #[inline]
     pub fn clear_needs_layout(&self) {
-        self.remove(RenderFlags::NEEDS_LAYOUT);
+        self.remove(RenderFlags::NEEDS_LAYOUT | RenderFlags::LAYOUT_UNSETTLED);
+    }
+
+    /// Records that a layout pass left [`RenderFlags::NEEDS_LAYOUT`] set
+    /// because an unpoisoned direct child failed during it, including when the
+    /// parent entered layout clean under changed constraints.
+    #[inline]
+    pub(crate) fn mark_layout_unsettled(&self) {
+        self.insert(RenderFlags::NEEDS_LAYOUT | RenderFlags::LAYOUT_UNSETTLED);
+    }
+
+    /// Whether the last layout pass left this node needing layout for retry
+    /// ([`RenderFlags::LAYOUT_UNSETTLED`]).
+    #[inline]
+    pub(crate) fn layout_unsettled(&self) -> bool {
+        self.contains(RenderFlags::LAYOUT_UNSETTLED)
     }
 
     /// Checks if the render object needs layout.

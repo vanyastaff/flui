@@ -1065,19 +1065,11 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
     answer.set(Some(50.0));
     scroll_to(&mut run, 12.0);
     keeps_the_layout(&run, &record, measured, "the poisoned child's answer");
-    // An invalidated child answers and lays out healthy, but its answer is no
-    // measure until it has laid out in a pass that did not degrade; the next
-    // layout measures.
+    // An invalidated child is un-poisoned, so it answers and lays out healthy
+    // on the very next pass.
     answer.set(Some(60.0));
     run.owner_mut().mark_needs_layout(child);
     scroll_to(&mut run, 14.0);
-    keeps_the_layout(
-        &run,
-        &record,
-        measured,
-        "the invalidated child's first answer",
-    );
-    scroll_to(&mut run, 15.0);
     let remeasured = layout_of(&record);
     assert_eq!(
         (remeasured.max_extent(), remeasured.is_scrolled_under()),
@@ -2577,4 +2569,315 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         0,
         "a removed header asks for no layout"
     );
+}
+
+/// A resizing header without a maximum prototype whose child wraps a descendant
+/// that becomes layout-poisoned at one cross-axis extent and recovers when the
+/// viewport resizes to another must not cache the poisoned descendant's
+/// zero-based intrinsic answer as the header's maximum.
+#[test]
+fn harness_resizing_header_does_not_cache_poisoned_descendant_intrinsic_across_resize_recovery() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_foundation::Leaf;
+    use flui_foundation::geometry::EdgeInsets;
+    use flui_objects::RenderPadding;
+
+    /// A leaf with intrinsic height 90 that fails layout when `fail_narrow` is
+    /// set and `max_width <= CROSS`, and recovers when resized wider.
+    struct ResizeRecoveringLeaf {
+        fail_narrow: Rc<Cell<bool>>,
+    }
+
+    impl flui_foundation::inspect::Inspect for ResizeRecoveringLeaf {
+        fn kind(&self) -> &'static str {
+            "ResizeRecoveringLeaf"
+        }
+        fn inspect(&self, _out: &mut flui_foundation::inspect::Fields<'_>) {}
+    }
+
+    impl RenderBox for ResizeRecoveringLeaf {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> RenderResult<Size> {
+            let c = *ctx.constraints();
+            assert!(
+                !(self.fail_narrow.get() && c.max_width <= CROSS),
+                "simulated narrow layout failure"
+            );
+            Ok(c.constrain(Size::new(c.max_width, 90.0)))
+        }
+
+        fn compute_max_intrinsic_height(
+            &self,
+            _width: f64,
+            _ctx: &mut BoxIntrinsicsContext<'_>,
+        ) -> RenderResult<f64> {
+            Ok(90.0)
+        }
+    }
+
+    let axis = AxisDirection::TopToBottom;
+    let fail_narrow = Rc::new(Cell::new(false));
+    let record = HeaderFrameRecord::new();
+    let header = sliver_node(RenderSliverResizingHeader::new(
+        record.clone(),
+        HeaderPrototypes {
+            min_extent: true,
+            max_extent: false,
+        },
+    ))
+    .label("header")
+    .child(
+        box_node(RenderPadding::new(EdgeInsets::ZERO))
+            .label("wrapper")
+            .child(
+                box_node(ResizeRecoveringLeaf {
+                    fail_narrow: Rc::clone(&fail_narrow),
+                })
+                .label("leaf"),
+            ),
+    )
+    .child(leaf(axis, 20.0, "min"));
+
+    let mut run = frame(
+        axis,
+        viewport(axis, 0.0, [header, adapted(axis, 500.0, "after")]),
+    );
+    let initial = layout_of(&record);
+    assert_eq!(
+        (initial.min_extent(), initial.max_extent()),
+        (20.0, 90.0),
+        "premise: healthy layout measures 20..90"
+    );
+
+    // Poison the descendant at the narrow width (CROSS).
+    let leaf_id = run.id("leaf");
+    fail_narrow.set(true);
+    for _ in 0..8 {
+        run.owner_mut().mark_needs_layout(leaf_id);
+        run.pump();
+    }
+    assert!(
+        run.owner().is_layout_poisoned(leaf_id),
+        "premise: leaf is layout-poisoned before resize"
+    );
+
+    // Resize the viewport to a wider cross-axis extent (CROSS + 100.0) where
+    // `wrapper` has no cached intrinsic answer and `leaf` recovers under the
+    // new constraints during child layout.
+    let wider = Size::new(CROSS + 100.0, MAIN);
+    run.owner_mut()
+        .set_root_constraints(Some(BoxConstraints::tight(wider)));
+    run.pump();
+    assert!(
+        !run.owner().is_layout_poisoned(leaf_id),
+        "premise: leaf recovered under the wider constraints"
+    );
+    let after_resize = layout_of(&record);
+    assert_eq!(
+        after_resize.max_extent(),
+        90.0,
+        "header keeps its measured maximum instead of collapsing to minimum on the degraded resize pass"
+    );
+
+    // On the next layout at the wider width, `wrapper` must NOT have cached
+    // the poisoned 0.0 answer: it re-queries the recovered leaf and measures 90.
+    let header_id = run.id("header");
+    run.owner_mut().mark_needs_layout(header_id);
+    run.pump();
+    let recovered = layout_of(&record);
+    assert_eq!(
+        (recovered.min_extent(), recovered.max_extent()),
+        (20.0, 90.0),
+        "header measures the recovered 90.0 maximum, not a stale 0.0/20.0 cache"
+    );
+}
+
+/// A floating persistent header whose settle command is delivered before the layout of the
+/// scroll's last step decides its snap after that layout advances the effective scroll offset,
+/// not from the previous layout's offset. Covers both `RenderSliverFloatingPersistentHeader` and
+/// `RenderSliverFloatingPinnedPersistentHeader`, including:
+/// - a last scroll step that reaches the fully-open edge starts no snap,
+/// - a last scroll step that reveals part of the header starts the snap from that revealed
+///   offset rather than jumping back to the prior layout's offset,
+/// - a `Stop` admitted before that layout drops the owed settle.
+pub fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_layout() {
+    use flui_animation::__runtime::VsyncDriver;
+    use flui_animation::{Animation, MotionClock, SharedCurve, curves};
+    use flui_objects::{
+        RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
+    };
+    use flui_rendering::view::ScrollDirection::{Forward, Reverse};
+    use std::time::Duration;
+
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    let mut elapsed = 0;
+    let mut tick = |run: &mut FrameRun, millis: u64| {
+        elapsed += millis;
+        driver.tick_all(&clock.frame(Duration::from_millis(elapsed)));
+        run.pump();
+    };
+    let controller =
+        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.vsync()));
+    let scrolled = |pixels: f64, direction: ScrollDirection| -> ScrollPosition {
+        let (position, writer) = ScrollPosition::with_writer(pixels);
+        writer.set_is_scrolling(direction != ScrollDirection::Idle);
+        writer.set_user_scroll_direction(direction);
+        position
+    };
+
+    macro_rules! check {
+        ($header:ty) => {{
+            // Case 1: 40px hidden (effective=40), last scroll step moves 40px Forward to fully
+            // open (effective=0) and settles in the same frame before layout. Must start no snap.
+            let snap = controller();
+            let header = <$header>::new(40.0, 120.0, Some(snap.controller().clone()))
+                .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
+                    SharedCurve::new(curves::LINEAR),
+                    Duration::from_millis(200),
+                ));
+            let mut run = frame(
+                AxisDirection::TopToBottom,
+                viewport(
+                    AxisDirection::TopToBottom,
+                    0.0,
+                    [
+                        sliver_node(header)
+                            .label("header")
+                            .child(box_node(RenderColoredBox::red(300.0, 1000.0))),
+                        adapted(AxisDirection::TopToBottom, 2_000.0, "after"),
+                    ],
+                ),
+            );
+            let (header_id, vp_id) = (run.id("header"), run.id("viewport"));
+            for &(pixels, dir) in &[(300.0, Reverse), (220.0, Forward)] {
+                run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                    let _ = vp.set_offset(scrolled(pixels, dir));
+                });
+                run.pump();
+            }
+            // Effective is 40.0 (80px shown). Now scroll 40px Forward (to 180.0) and deliver
+            // Settle(Forward) before layout runs.
+            run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                let _ = vp.set_offset(scrolled(180.0, Forward));
+            });
+            run.update::<$header>(header_id, |h| {
+                let _ = h.apply_snap_command(SnapCommand {
+                    epoch: 1,
+                    action: SnapAction::Settle(Forward),
+                });
+            });
+            run.pump();
+            assert!(
+                !snap.controller().is_animating(),
+                "{}: last scroll step reached fully open (effective=0), so settle must start no snap",
+                stringify!($header)
+            );
+
+            // Case 2: hidden (effective=120), last scroll step reveals 40px (to 260.0, effective=80)
+            // and settles in the same frame before layout. Snap must start from 80.0 (not 120.0),
+            // so at half duration effective is 40.0 (paint_extent=80.0), not 60.0 (paint_extent=60.0).
+            let snap = controller();
+            let header = <$header>::new(40.0, 120.0, Some(snap.controller().clone()))
+                .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
+                    SharedCurve::new(curves::LINEAR),
+                    Duration::from_millis(200),
+                ));
+            let mut run = frame(
+                AxisDirection::TopToBottom,
+                viewport(
+                    AxisDirection::TopToBottom,
+                    0.0,
+                    [
+                        sliver_node(header)
+                            .label("header")
+                            .child(box_node(RenderColoredBox::red(300.0, 1000.0))),
+                        adapted(AxisDirection::TopToBottom, 2_000.0, "after"),
+                    ],
+                ),
+            );
+            let (header_id, vp_id) = (run.id("header"), run.id("viewport"));
+            run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                let _ = vp.set_offset(scrolled(300.0, Reverse));
+            });
+            run.pump();
+            run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                let _ = vp.set_offset(scrolled(260.0, Forward));
+            });
+            run.update::<$header>(header_id, |h| {
+                let _ = h.apply_snap_command(SnapCommand {
+                    epoch: 1,
+                    action: SnapAction::Settle(Forward),
+                });
+            });
+            run.pump();
+            assert!(
+                snap.controller().is_animating(),
+                "{}: partly revealed header must snap open",
+                stringify!($header)
+            );
+            tick(&mut run, 0);
+            tick(&mut run, 100);
+            let paint_extent = run.sliver_geometry(header_id).paint_extent;
+            assert!(
+                (paint_extent - 80.0).abs() < 1.0,
+                "{}: snap must start from post-step effective=80 (midpoint paint_extent ~80), got {paint_extent}",
+                stringify!($header)
+            );
+
+            // Case 3: Stop admitted before layout drops the owed settle.
+            let snap = controller();
+            let header = <$header>::new(40.0, 120.0, Some(snap.controller().clone()))
+                .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
+                    SharedCurve::new(curves::LINEAR),
+                    Duration::from_millis(200),
+                ));
+            let mut run = frame(
+                AxisDirection::TopToBottom,
+                viewport(
+                    AxisDirection::TopToBottom,
+                    0.0,
+                    [
+                        sliver_node(header)
+                            .label("header")
+                            .child(box_node(RenderColoredBox::red(300.0, 1000.0))),
+                        adapted(AxisDirection::TopToBottom, 2_000.0, "after"),
+                    ],
+                ),
+            );
+            let (header_id, vp_id) = (run.id("header"), run.id("viewport"));
+            for &(pixels, dir) in &[(300.0, Reverse), (260.0, Forward)] {
+                run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                    let _ = vp.set_offset(scrolled(pixels, dir));
+                });
+                run.pump();
+            }
+            run.update::<$header>(header_id, |h| {
+                let _ = h.apply_snap_command(SnapCommand {
+                    epoch: 1,
+                    action: SnapAction::Settle(Forward),
+                });
+                let _ = h.apply_snap_command(SnapCommand {
+                    epoch: 2,
+                    action: SnapAction::Stop,
+                });
+            });
+            run.pump();
+            assert!(
+                !snap.controller().is_animating(),
+                "{}: Stop before layout must drop the owed settle",
+                stringify!($header)
+            );
+        }};
+    }
+
+    check!(RenderSliverFloatingPersistentHeader);
+    check!(RenderSliverFloatingPinnedPersistentHeader);
 }

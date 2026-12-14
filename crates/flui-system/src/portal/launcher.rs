@@ -149,12 +149,32 @@ impl PortalLauncher {
 /// file this process may not write, goes read-only, which the portal accepts
 /// from an unsandboxed application.
 ///
-/// Non-blocking: opening a named pipe with no writer would otherwise hold
-/// the portal's thread until one comes. The portal is never read through
-/// the descriptor, so the mode costs nothing.
+/// Non-blocking and `O_NOCTTY`: opening a named pipe with no writer would
+/// otherwise hold the portal's thread until one comes, and opening a character
+/// terminal device must never make it this process's controlling terminal.
 fn open(path: &Path, purpose: Purpose) -> Result<File, LaunchError> {
+    let map_open_error = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound => LaunchError::NotFound,
+        io::ErrorKind::PermissionDenied => LaunchError::Denied,
+        // `O_NOFOLLOW` met a symbolic link.
+        _ if error.raw_os_error() == Some(libc::ELOOP) => LaunchError::Denied,
+        // std answers without an errno only for a path it cannot hand the
+        // system (an interior NUL), and such a path names no file.
+        _ => error
+            .raw_os_error()
+            .map_or(LaunchError::NotFound, |code| SystemFailure::Os(code).into()),
+    };
+    if purpose == Purpose::Open {
+        let examined = std::fs::metadata(path).map_err(map_open_error)?;
+        if !(examined.is_file() || examined.is_dir()) {
+            return Err(LaunchError::NotADocument);
+        }
+    }
     let open = |write: bool, follow: bool| {
-        let flags = libc::O_CLOEXEC | libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW };
+        let flags = libc::O_CLOEXEC
+            | libc::O_NONBLOCK
+            | libc::O_NOCTTY
+            | if follow { 0 } else { libc::O_NOFOLLOW };
         std::fs::OpenOptions::new()
             .read(true)
             .write(write)
@@ -170,16 +190,11 @@ fn open(path: &Path, purpose: Purpose) -> Result<File, LaunchError> {
             _ => Err(error),
         }),
     };
-    let file = opened.map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => LaunchError::NotFound,
-        io::ErrorKind::PermissionDenied => LaunchError::Denied,
-        // `O_NOFOLLOW` met a symbolic link.
-        _ if error.raw_os_error() == Some(libc::ELOOP) => LaunchError::Denied,
-        // std answers without an errno only for a path it cannot hand the
-        // system (an interior NUL), and such a path names no file.
-        _ => error
-            .raw_os_error()
-            .map_or(LaunchError::NotFound, |code| SystemFailure::Os(code).into()),
+    let file = opened.map_err(|error| {
+        if purpose == Purpose::Open && error.raw_os_error() == Some(libc::ENXIO) {
+            return LaunchError::NotADocument;
+        }
+        map_open_error(error)
     })?;
     if purpose == Purpose::Open {
         judge_opened(&file)?;
@@ -187,12 +202,16 @@ fn open(path: &Path, purpose: Purpose) -> Result<File, LaunchError> {
     Ok(file)
 }
 
-/// Whether the file `file` holds may be opened as a document: its resolved
-/// name (`/proc/self/fd`, which follows every link the open followed) is not
-/// one that [`runs_when_opened`], a desktop entry included, and it is not a
-/// regular file with an execute bit, which a file manager may run. A
-/// directory is a folder to show, whatever its bits.
+/// Whether the file `file` holds may be opened as a document: it is a linked
+/// regular file or directory (`nlink > 0`, never a pipe, socket, device node,
+/// or unlinked inode), its resolved name (`/proc/self/fd`, read before `fstat`
+/// so a concurrent `unlink` that appends `" (deleted)"` is caught by
+/// `nlink == 0`) is not one that [`runs_when_opened`], a desktop entry
+/// included, and it is not a regular file with an execute bit, which a file
+/// manager may run. A directory is a folder to show, whatever its bits.
 fn judge_opened(file: &File) -> Result<(), LaunchError> {
+    use std::os::unix::fs::MetadataExt as _;
+
     // Both calls read a descriptor this process holds open; a failure is
     // the system's, named by its errno.
     let failed = |error: io::Error| -> LaunchError {
@@ -200,10 +219,13 @@ fn judge_opened(file: &File) -> Result<(), LaunchError> {
     };
     let resolved =
         std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(failed)?;
+    let metadata = file.metadata().map_err(failed)?;
+    if !(metadata.is_file() || metadata.is_dir()) || metadata.nlink() == 0 {
+        return Err(LaunchError::NotADocument);
+    }
     if runs_when_opened(&resolved) {
         return Err(LaunchError::NotADocument);
     }
-    let metadata = file.metadata().map_err(failed)?;
     if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
         return Err(LaunchError::NotADocument);
     }

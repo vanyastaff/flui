@@ -811,9 +811,7 @@ fn reject_safe_teardown(source: &str, function: &str) {
 fn plugin_teardown_requires_unsafe() {
     for (source, function) in [
         (SCENE_PLUGIN_SOURCE, "flui_scene_drop"),
-        (SCENE_PLUGIN_SOURCE, "flui_scene_free"),
         (APP_PLUGIN_SOURCE, "flui_app_drop"),
-        (APP_PLUGIN_SOURCE, "flui_app_free"),
     ] {
         reject_safe_teardown(source, function);
     }

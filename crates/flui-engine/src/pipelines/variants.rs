@@ -942,7 +942,7 @@ mod blend_logic {
             crate::shaders::SHAPE.second_source.contains(&declaration),
             "no `{declaration}` in the second-source shape shader"
         );
-        crate::pipelines::set::premultiplied_source_override_matches_the_shader();
+        crate::pipelines::textures::premultiplied_source_override_matches_the_shader();
     }
 
     /// The modes a warm-up builds each keyed cache for are the modes

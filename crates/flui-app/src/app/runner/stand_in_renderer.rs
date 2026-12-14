@@ -323,6 +323,7 @@ impl RasterBackend for StandInBackend {
         _frame: flui_foundation::FrameStamp,
         _scene: &Scene,
         _damage: DamageRegion,
+        _at: flui_layer::TrackTime,
     ) -> EngineResult<PresentOutcome> {
         self.present(slot)
     }

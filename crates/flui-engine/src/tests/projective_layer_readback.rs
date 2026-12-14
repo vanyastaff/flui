@@ -1,0 +1,249 @@
+//! Readback evidence that a transform layer turned about X or Y draws on the
+//! GPU (ADR-0437): with a camera, through an offscreen composited by a
+//! projective resample; without one, flattened onto the plane.
+//!
+//! The expected geometry comes from `Matrix4::project_plane_point`, the
+//! projection hit testing uses, not from the engine's own homography.
+
+use flui_foundation::geometry::{Matrix4, Rect};
+use flui_layer::{Scene, SceneBuilder, TransformLayer};
+use flui_painting::{Canvas, paint::Paint, styling::Color};
+
+const WIDTH: u32 = 400;
+const HEIGHT: u32 = 300;
+/// Where the card's centre lands on the surface, flat or turned.
+const CENTRE: (f64, f64) = (200.0, 150.0);
+
+/// A solid red card of `width` x `height` at the layer's origin.
+fn card(width: f64, height: f64) -> flui_painting::DisplayList {
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, width, height),
+        &Paint::fill(Color::RED),
+    );
+    canvas.finish()
+}
+
+/// The card's matrix: `turn` about its centre under a camera `distance` away
+/// (none for `None`), the centre placed at [`CENTRE`], as `Transform3d`
+/// composes it about a centred alignment.
+fn turned(turn: Matrix4, distance: Option<f64>, width: f64, height: f64) -> Matrix4 {
+    let mut camera = Matrix4::identity();
+    if let Some(distance) = distance {
+        camera.m[11] = -1.0 / distance;
+    }
+    Matrix4::translation(CENTRE.0, CENTRE.1, 0.0)
+        * camera
+        * turn
+        * Matrix4::translation(-width / 2.0, -height / 2.0, 0.0)
+}
+
+fn scene(matrix: Matrix4, width: f64, height: f64) -> Scene {
+    let mut builder = SceneBuilder::new();
+    builder.push_transform(TransformLayer::at_rest(matrix));
+    builder.add_picture(card(width, height));
+    builder.build()
+}
+
+fn is_red(pixels: &[u8], x: u32, y: u32) -> bool {
+    let index = ((y * WIDTH + x) * 4) as usize;
+    let [red, green, blue] = [pixels[index], pixels[index + 1], pixels[index + 2]];
+    red > 200 && green < 64 && blue < 64
+}
+
+fn is_white(pixels: &[u8], x: u32, y: u32) -> bool {
+    let index = ((y * WIDTH + x) * 4) as usize;
+    pixels[index..index + 3].iter().all(|&value| value > 245)
+}
+
+/// How many pixels of column `x` are red.
+fn red_in_column(pixels: &[u8], x: u32) -> u32 {
+    (0..HEIGHT).filter(|&y| is_red(pixels, x, y)).count() as u32
+}
+
+/// The card's projected height at surface column `x`, from its projected
+/// corners: the top and bottom edges stay straight lines under projection.
+fn projected_height(corners: [(f64, f64); 4], x: f64) -> f64 {
+    let [top_left, top_right, bottom_right, bottom_left] = corners;
+    let along = |a: (f64, f64), b: (f64, f64)| a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0);
+    along(bottom_left, bottom_right) - along(top_left, top_right)
+}
+
+fn render(renderer: &crate::headless::HeadlessRenderer, scene: &Scene) -> Vec<u8> {
+    renderer
+        .render_scene(scene, (WIDTH, HEIGHT))
+        .expect("a frame holding a turned transform layer records")
+}
+
+/// A 200 x 100 card turned 55 degrees about Y under a camera 800 px away
+/// draws as the camera shows it: its near (left) edge column is taller than
+/// its far one, each by the projected height, and where the flat card would
+/// stand but the turned one does not, nothing is drawn.
+#[test]
+fn a_card_turned_under_a_camera_draws_its_near_edge_taller() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (width, height) = (200.0, 100.0);
+    let matrix = turned(
+        Matrix4::rotation_y(55.0_f64.to_radians()),
+        Some(800.0),
+        width,
+        height,
+    );
+    let corners = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)].map(|(x, y)| {
+        matrix
+            .project_plane_point(x, y)
+            .expect("every corner is in front of the camera")
+    });
+    let pixels = render(&renderer, &scene(matrix, width, height));
+
+    let near_x = corners[0].0.ceil() + 3.0;
+    let far_x = corners[1].0.floor() - 3.0;
+    let near = red_in_column(&pixels, near_x as u32);
+    let far = red_in_column(&pixels, far_x as u32);
+    let expected_near = projected_height(corners, near_x + 0.5);
+    let expected_far = projected_height(corners, far_x + 0.5);
+    assert!(
+        (f64::from(near) - expected_near).abs() <= 2.0,
+        "near column {near_x}: {near} red pixels, {expected_near:.1} expected"
+    );
+    assert!(
+        (f64::from(far) - expected_far).abs() <= 2.0,
+        "far column {far_x}: {far} red pixels, {expected_far:.1} expected"
+    );
+    assert!(
+        near > far + 15,
+        "the near edge ({near}) is drawn taller than the far one ({far})"
+    );
+    // The flat card spans x 100..300 and y 100..200.
+    assert!(
+        is_white(&pixels, 115, 150),
+        "left of the turned card, inside the flat one, nothing is drawn"
+    );
+    assert!(
+        is_white(&pixels, 285, 150),
+        "right of the turned card, inside the flat one, nothing is drawn"
+    );
+    let top_at_near = corners[0].1
+        + (corners[1].1 - corners[0].1) * (near_x - corners[0].0) / (corners[1].0 - corners[0].0);
+    assert!(
+        top_at_near < 97.0,
+        "the near edge reaches above the flat card"
+    );
+    assert!(
+        is_red(&pixels, near_x as u32, 98),
+        "above the flat card, inside the turned one's near edge, the card is drawn"
+    );
+}
+
+/// A card turned 60 degrees about X with no camera is the flat card at half
+/// its height (cos 60): its z terms are dropped, not refused.
+#[test]
+fn a_card_turned_about_x_without_a_camera_draws_at_its_cosine() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (width, height) = (200.0, 100.0);
+    let matrix = turned(
+        Matrix4::rotation_x(60.0_f64.to_radians()),
+        None,
+        width,
+        height,
+    );
+    let pixels = render(&renderer, &scene(matrix, width, height));
+    let column = red_in_column(&pixels, 200);
+    assert!(
+        column.abs_diff(50) <= 1,
+        "the card is drawn {column} px tall, half of 100"
+    );
+    assert!(is_red(&pixels, 200, 140) && is_red(&pixels, 105, 150));
+    assert!(is_white(&pixels, 200, 115) && is_white(&pixels, 200, 185));
+}
+
+/// A card wider than twice the camera distance turned far enough to put its
+/// near part behind the camera records: the part in front draws, cut where
+/// it crosses the camera plane, and the rest of the frame draws beside it.
+#[test]
+fn a_card_crossing_the_camera_plane_draws_its_front_part() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (width, height) = (400.0, 100.0);
+    let distance = 100.0;
+    let turn = 80.0_f64.to_radians();
+    // The left edge, 200 px from the centre, is past d / sin(80) ~ 101.5.
+    assert!(width / 2.0 > distance / turn.sin());
+    let matrix = turned(Matrix4::rotation_y(turn), Some(distance), width, height);
+    let mut builder = SceneBuilder::new();
+    builder.push_transform(TransformLayer::at_rest(matrix));
+    builder.add_picture(card(width, height));
+    builder.pop();
+    let mut beside = Canvas::new();
+    beside.draw_rect(
+        Rect::from_xywh(360.0, 260.0, 30.0, 30.0),
+        &Paint::fill(Color::rgb(0, 0, 255)),
+    );
+    builder.add_picture(beside.finish());
+    let pixels = render(&renderer, &builder.build());
+
+    let far_edge = matrix
+        .project_plane_point(width, height / 2.0)
+        .expect("the far edge is in front of the camera");
+    assert!(
+        is_red(&pixels, (far_edge.0 - 4.0) as u32, 150),
+        "inside the far edge ({:.1}) the card is drawn",
+        far_edge.0
+    );
+    assert!(
+        is_white(&pixels, (far_edge.0 + 4.0) as u32, 150),
+        "past the far edge nothing is drawn"
+    );
+    assert!(
+        is_red(&pixels, 100, 150),
+        "the front part nearing the camera plane fills the left of the surface"
+    );
+    let index = ((275 * WIDTH + 375) * 4) as usize;
+    assert_eq!(
+        &pixels[index..index + 3],
+        &[0, 0, 255],
+        "the picture beside the layer draws"
+    );
+}
+
+/// A canvas transform with a perspective row draws nothing under it, and the
+/// draws around it and the rest of the frame still record.
+#[test]
+fn a_canvas_transform_with_a_perspective_row_drops_only_its_draws() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let matrix = turned(
+        Matrix4::rotation_y(55.0_f64.to_radians()),
+        Some(800.0),
+        200.0,
+        100.0,
+    );
+    let mut canvas = Canvas::new();
+    canvas.save();
+    canvas.transform(matrix);
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 200.0, 100.0),
+        &Paint::fill(Color::RED),
+    );
+    canvas.restore();
+    canvas.draw_rect(
+        Rect::from_xywh(10.0, 10.0, 40.0, 40.0),
+        &Paint::fill(Color::rgb(0, 0, 255)),
+    );
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let pixels = render(&renderer, &builder.build());
+    assert!(is_white(&pixels, 200, 150), "the projected draw is dropped");
+    let index = ((30 * WIDTH + 30) * 4) as usize;
+    assert_eq!(
+        &pixels[index..index + 3],
+        &[0, 0, 255],
+        "the draw beside it records"
+    );
+}

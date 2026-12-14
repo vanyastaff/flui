@@ -21,12 +21,12 @@
 //! origin computes.
 //!
 //! A glyph on the device grid is placed in whole pixels and a subpixel bin
-//! from an offset that holds no whole pixel of the translation: the
-//! translation's fraction, `split_translation`, plus the linear part's image
-//! of the paragraph's position (`ShapedRun::placed_glyphs`). A replay shares
-//! those bits with a recording at the new origin, so its glyphs are the
-//! ones that recording places, at every magnitude the key admits, as long as
-//! the translation the paragraph is drawn under is the chunk's own. A
+//! from an offset that holds no whole pixel of the translation: the rest
+//! frame's fraction (`PixelFrame::fraction`, which the recording key holds)
+//! plus the scaled position of the paragraph (`ShapedRun::placed_glyphs`). A
+//! replay shares those bits with a recording at the new origin, so its glyphs
+//! are the ones that recording places, at every magnitude the key admits, as
+//! long as the translation the paragraph is drawn under is the chunk's own. A
 //! translation pushed inside the chunk is composed with the chunk's in `f64`
 //! at the device magnitude, so its fraction can round to other bits at
 //! another whole pixel, and a glyph at a rounding boundary can then land a
@@ -41,7 +41,7 @@ use crate::record::instancing::{
 use crate::record::vertex::Vertex;
 
 /// The whole device pixels of a chunk's translation, `floor(t)` on each axis.
-/// [`crate::record::cache::RasterKey::from_transform`] admits translations below 2^23,
+/// [`crate::record::cache::RasterKey::from_ctm`] admits translations below 2^23,
 /// so each axis fits an `f32` exactly and two of them differ by less than
 /// 2^24.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -149,6 +149,7 @@ impl Shift for RectInstance {
             transform_translate,
             clip_id: _,
             shape_flags: _,
+            stroke_width: _,
         } = &mut self;
         place(bounds, *transform, transform_translate, by);
         self
@@ -180,6 +181,8 @@ impl Shift for ArcInstance {
             color: _,
             transform: _,
             transform_translate,
+            clip_id: _,
+            padding: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -200,7 +203,7 @@ impl Shift for ShadowInstance {
             inner_size: _,
             shadow_offset: _,
             blur_and_spread: _,
-            flags_and_pad: _,
+            flags_and_depth: _,
             shadow_color: _,
         } = &mut self;
         by.apply(bounds);

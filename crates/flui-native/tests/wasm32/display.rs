@@ -498,9 +498,9 @@ extern "C" {
     #[wasm_bindgen(js_name = restoreDisplayProbe)]
     fn restore_probe();
     #[wasm_bindgen(js_name = runFrames)]
-    fn run_frames(start: f64, interval: f64, count: u32) -> f64;
+    pub(super) fn run_frames(start: f64, interval: f64, count: u32) -> f64;
     #[wasm_bindgen(js_name = queuedFrames)]
-    fn queued_frames() -> u32;
+    pub(super) fn queued_frames() -> u32;
     #[wasm_bindgen(js_name = setPixelRatio)]
     fn set_pixel_ratio(next: f64);
     #[wasm_bindgen(js_name = driftRatioOnNextQuery)]

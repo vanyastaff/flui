@@ -60,6 +60,9 @@ enum Registration {
     /// A registration on a custom source, removed by the source's own
     /// function.
     Source(Box<dyn SourceRemoval>),
+    /// Two registrations a source made on two channels, detached together:
+    /// the first's withdrawal failing does not keep the second registered.
+    Pair(Box<[Subscription; 2]>),
 }
 
 /// The removal half of a custom source's registration, with its user
@@ -139,6 +142,16 @@ impl Subscription {
         }
     }
 
+    /// One subscription that owns `first` and `second`: for a source whose
+    /// notifications arrive on two channels (a position's pixels and its
+    /// activity). Detaching or dropping it detaches both under one recovery
+    /// scope, so the first failure is kept and the second still detaches.
+    pub fn joined(first: Subscription, second: Subscription) -> Self {
+        Self {
+            registration: Registration::Pair(Box::new([first, second])),
+        }
+    }
+
     /// Detach now rather than at drop. A panic in the withdrawn callback's
     /// destructor propagates after the withdrawal has committed.
     pub fn detach(mut self) {
@@ -150,9 +163,16 @@ impl Subscription {
     /// keeps the callback it already owns, and this handle gives up its right
     /// to remove it.
     pub fn forget(mut self) {
-        // The registration holds only a weak reference, a `Copy` token and a
-        // function pointer: dropping it runs no user code.
-        self.registration = Registration::Detached;
+        // A registration holds only a weak reference, a `Copy` token and a
+        // function pointer, so dropping it runs no user code; a pair forgets
+        // each of its two.
+        if let Registration::Pair(pair) =
+            std::mem::replace(&mut self.registration, Registration::Detached)
+        {
+            for subscription in *pair {
+                subscription.forget();
+            }
+        }
     }
 
     /// Detach inside an enclosing cleanup round: the withdrawn callback is
@@ -164,6 +184,11 @@ impl Subscription {
             Registration::Channel { channel, id } => {
                 if let Some(channel) = channel.upgrade() {
                     recovery.run(|| channel.detach_listener(id));
+                }
+            }
+            Registration::Pair(pair) => {
+                for subscription in *pair {
+                    subscription.detach_with_recovery(recovery);
                 }
             }
             Registration::Source(removal) => {
@@ -179,6 +204,16 @@ impl Subscription {
                 if let Some(channel) = channel.upgrade() {
                     channel.detach_listener(id);
                 }
+            }
+            Registration::Pair(pair) => {
+                let mut recovery = PanicRecovery::new();
+                {
+                    let mut scope = recovery.scope();
+                    for subscription in *pair {
+                        subscription.detach_with_recovery(&mut scope);
+                    }
+                }
+                recovery.finish();
             }
             Registration::Source(removal) => {
                 let mut recovery = PanicRecovery::new();
@@ -201,6 +236,7 @@ impl fmt::Debug for Subscription {
             Registration::Detached => f.write_str("Subscription(detached)"),
             Registration::Channel { id, .. } => write!(f, "Subscription({id:?})"),
             Registration::Source(_) => f.write_str("Subscription(source)"),
+            Registration::Pair(_) => f.write_str("Subscription(pair)"),
         }
     }
 }

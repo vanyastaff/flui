@@ -207,3 +207,43 @@ pub(crate) fn taking_into_a_kept_buffer_folds_as_merge() {
     assert_eq!(carried.retired, [retired_id]);
     assert!(!owed(&registry), "everything was taken");
 }
+
+#[test]
+fn large_working_set_uses_hash_indexed_merge_and_take_updates_into() {
+    let registry = TextureRegistry::new(Arc::new(|| {}));
+    let mut regs: Vec<_> = (0..12).map(|_| registry.register().expect("id")).collect();
+    for (i, reg) in regs.iter().enumerate() {
+        reg.submit_frame(frame(i as u8));
+    }
+    let mut carried = flui_layer::TextureUpdates::default();
+    registry.take_updates_into(&mut carried);
+    assert_eq!(carried.frames.len(), 12);
+
+    // Update all 12 frames (> 8 threshold -> FxHashMap path) and retire 6 (> 64 product -> FxHashSet path).
+    for (i, reg) in regs.iter().enumerate() {
+        reg.submit_frame(frame((i + 100) as u8));
+    }
+    let retired_ids: Vec<_> = regs.drain(..6).map(|r| r.id()).collect();
+    registry.take_updates_into(&mut carried);
+    assert_eq!(carried.frames.len(), 6);
+    assert_eq!(carried.retired.len(), 6);
+    for (id, img) in &carried.frames {
+        assert!(!retired_ids.contains(id));
+        assert!(img.data()[0] >= 106);
+    }
+
+    // Exercise `TextureUpdates::merge` above the 64-product threshold.
+    let mut extra = flui_layer::TextureUpdates::default();
+    for (i, reg) in regs.iter().enumerate() {
+        reg.submit_frame(frame((i + 200) as u8));
+    }
+    registry.take_updates_into(&mut extra);
+    // Add 6 more textures so `carried.frames.len() * (retired + frames) > 64`.
+    let more: Vec<_> = (0..6).map(|_| registry.register().expect("id")).collect();
+    for (i, reg) in more.iter().enumerate() {
+        reg.submit_frame(frame((i + 50) as u8));
+    }
+    registry.take_updates_into(&mut extra);
+    carried.merge(extra);
+    assert_eq!(carried.frames.len(), 12);
+}

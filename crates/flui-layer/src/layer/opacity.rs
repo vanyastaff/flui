@@ -1,7 +1,11 @@
 //! `OpacityLayer` — composites its subtree at an alpha, optionally with a blend mode.
 
+use std::sync::Arc;
+
 use flui_foundation::geometry::Offset;
 use flui_painting::paint::BlendMode;
+
+use crate::track::{MotionTrack, TrackTime};
 
 /// Layer that applies opacity (alpha blending) to its children.
 ///
@@ -42,7 +46,7 @@ use flui_painting::paint::BlendMode;
 /// assert!(!layer.is_invisible());
 /// assert!(!layer.is_opaque());
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpacityLayer {
     /// Opacity value (0.0 = fully transparent, 1.0 = fully opaque)
     alpha: f64,
@@ -55,7 +59,12 @@ pub struct OpacityLayer {
     /// `SrcOver` for plain opacity layers; an advanced mode (e.g. Multiply)
     /// when the layer was created by a `saveLayer` with an explicit blend mode.
     blend: BlendMode,
+
+    /// The alpha's motion, for a layer whose `alpha` is where that motion rests (ADR-0439 §2).
+    track: Option<Arc<MotionTrack>>,
 }
+
+const _: () = assert!(size_of::<OpacityLayer>() <= 40);
 
 impl OpacityLayer {
     /// Composites the subtree at `alpha` (clamped to `0.0..=1.0`) with `BlendMode::SrcOver`.
@@ -66,6 +75,7 @@ impl OpacityLayer {
             alpha: super::unit_alpha(alpha),
             offset: Offset::ZERO,
             blend: BlendMode::SrcOver,
+            track: None,
         }
     }
 
@@ -77,6 +87,7 @@ impl OpacityLayer {
             alpha: super::unit_alpha(alpha),
             offset,
             blend: BlendMode::SrcOver,
+            track: None,
         }
     }
 
@@ -89,6 +100,40 @@ impl OpacityLayer {
             alpha: super::unit_alpha(alpha),
             offset,
             blend,
+            track: None,
+        }
+    }
+
+    /// Composites the subtree at the alpha `track` states over time, translated by `offset`,
+    /// with `BlendMode::SrcOver` (ADR-0439 §2). The layer's [`alpha`](Self::alpha) is the one
+    /// the track comes to rest at; [`alpha_at`](Self::alpha_at) answers it at a time.
+    #[inline]
+    #[must_use]
+    pub fn tracked(track: impl Into<Arc<MotionTrack>>, offset: Offset<f64>) -> Self {
+        let track = Into::<Arc<MotionTrack>>::into(track);
+        Self {
+            alpha: super::unit_alpha(track.rest()),
+            offset,
+            blend: BlendMode::SrcOver,
+            track: Some(track),
+        }
+    }
+
+    /// The track the alpha follows, `None` for a layer that states its alpha alone.
+    #[inline]
+    #[must_use]
+    pub fn track(&self) -> Option<&MotionTrack> {
+        self.track.as_deref()
+    }
+
+    /// The alpha the group composites at at `at`, in `0.0..=1.0`: the one read the raster
+    /// side takes at each tick. A spring that overshoots is held to the range.
+    #[inline]
+    #[must_use]
+    pub fn alpha_at(&self, at: TrackTime) -> f64 {
+        match &self.track {
+            Some(track) if !track.is_settled(at) => super::unit_alpha(track.evaluate(at).value),
+            _ => self.alpha,
         }
     }
 
@@ -100,6 +145,7 @@ impl OpacityLayer {
             alpha: 0.0,
             offset: Offset::ZERO,
             blend: BlendMode::SrcOver,
+            track: None,
         }
     }
 
@@ -111,6 +157,7 @@ impl OpacityLayer {
             alpha: 1.0,
             offset: Offset::ZERO,
             blend: BlendMode::SrcOver,
+            track: None,
         }
     }
 

@@ -635,10 +635,12 @@ impl GestureArenaMember for LongPressGestureRecognizer {
 }
 impl std::fmt::Debug for LongPressGestureRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LongPressGestureRecognizer")
-            .field("state", &self.state.borrow())
-            .field("settings", &self.settings)
-            .finish_non_exhaustive()
+        let mut s = f.debug_struct("LongPressGestureRecognizer");
+        match self.state.try_borrow() {
+            Ok(state) => s.field("state", &*state),
+            Err(_) => s.field("state", &"<borrowed>"),
+        };
+        s.field("settings", &self.settings).finish_non_exhaustive()
     }
 }
 impl std::fmt::Debug for LongPressGestureRecognizerBuilder {

@@ -177,11 +177,24 @@ impl RecordingBudget {
     }
 }
 
+/// Working-set byte threshold above which idle arenas shrink after
+/// [`SHRINK_HYSTERESIS_FRAMES`] consecutive low-usage frames.
+const SOFT_RETAINED_BYTES: usize = 512 * 1024;
+
+/// Hard byte ceiling above which transient spikes shrink immediately on frame
+/// reset so one-off huge frames never pin tens of megabytes.
+const HARD_RETAINED_BYTES: usize = 4 * 1024 * 1024;
+
+/// Consecutive frames using at most [`SOFT_RETAINED_BYTES`] before shrinking
+/// an arena that grew past the soft threshold, matching `UniformPool`.
+const SHRINK_HYSTERESIS_FRAMES: u16 = 120;
+
 #[derive(Debug, Clone)]
 pub(crate) struct BudgetVec<T> {
     values: Vec<T>,
     charged_bytes: usize,
     charged_elements: usize,
+    low_usage_frames: u16,
 }
 
 impl<T> BudgetVec<T> {
@@ -191,6 +204,7 @@ impl<T> BudgetVec<T> {
             values: Vec::new(),
             charged_bytes: 0,
             charged_elements: 0,
+            low_usage_frames: 0,
         }
     }
 
@@ -200,6 +214,7 @@ impl<T> BudgetVec<T> {
             values: Vec::with_capacity(capacity),
             charged_bytes: 0,
             charged_elements: 0,
+            low_usage_frames: 0,
         }
     }
 
@@ -276,13 +291,17 @@ impl<T> BudgetVec<T> {
         budget: &mut RecordingBudget,
         values: I,
     ) {
-        let mut values = values.into_iter();
+        let values = values.into_iter();
         let (lower, upper) = values.size_hint();
         if upper == Some(lower) {
             if !self.admit(budget, lower) {
                 return;
             }
-            self.values.extend(values.by_ref().take(lower));
+            // Passing `values` by value (rather than `by_ref()`) preserves
+            // `TrustedLen` for slice/map iterators so `Vec::extend` writes into
+            // the pre-admitted buffer without per-element capacity checks.
+            self.values.extend(values.take(lower));
+            return;
         }
         for value in values {
             if budget.has_failed() {
@@ -322,46 +341,80 @@ impl<T> BudgetVec<T> {
         }
     }
 
+    #[inline]
+    fn trim_retained_capacity(&mut self, used_bytes: usize) {
+        let element_size = std::mem::size_of::<T>();
+        if element_size == 0 {
+            return;
+        }
+        let soft_cap = (SOFT_RETAINED_BYTES / element_size).max(16);
+        if self.values.capacity() <= soft_cap {
+            self.low_usage_frames = 0;
+            return;
+        }
+        self.trim_oversized_capacity(used_bytes, element_size, soft_cap);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn trim_oversized_capacity(&mut self, used_bytes: usize, element_size: usize, soft_cap: usize) {
+        let hard_cap = (HARD_RETAINED_BYTES / element_size).max(soft_cap);
+        if self.values.capacity() > hard_cap {
+            self.values.shrink_to(hard_cap);
+        }
+        if self.values.capacity() > soft_cap {
+            if used_bytes <= SOFT_RETAINED_BYTES {
+                self.low_usage_frames = self.low_usage_frames.saturating_add(1);
+                if self.low_usage_frames >= SHRINK_HYSTERESIS_FRAMES {
+                    self.values.shrink_to(soft_cap);
+                    self.low_usage_frames = 0;
+                }
+            } else {
+                self.low_usage_frames = 0;
+            }
+        } else {
+            self.low_usage_frames = 0;
+        }
+    }
+
     /// Clear elements while retaining heap capacity for reuse under `budget`.
-    /// Oversized arenas (> 512 KiB) are shrunk so transient spikes do not pin memory.
+    /// Arenas above [`HARD_RETAINED_BYTES`] shrink immediately; arenas between
+    /// [`SOFT_RETAINED_BYTES`] and [`HARD_RETAINED_BYTES`] shrink after
+    /// [`SHRINK_HYSTERESIS_FRAMES`] low-usage frames to avoid per-frame
+    /// shrink/grow thrashing on steady working sets.
     pub(crate) fn reset_with_budget(&mut self, budget: &mut RecordingBudget) {
+        let used_bytes = self.values.len().saturating_mul(std::mem::size_of::<T>());
         self.values.clear();
         self.charged_bytes = 0;
         self.charged_elements = 0;
 
-        let element_size = std::mem::size_of::<T>();
-        const MAX_RETAINED_BYTES: usize = 512 * 1024;
-        if let Some(raw_max) = MAX_RETAINED_BYTES.checked_div(element_size) {
-            let max_cap = raw_max.max(16);
-            if self.values.capacity() > max_cap {
-                self.values.shrink_to(max_cap);
-            }
-            let cap_bytes = self.values.capacity().saturating_mul(element_size);
-            if cap_bytes > 0 {
-                if budget.try_charge_retained_bytes(cap_bytes) {
-                    self.charged_bytes = cap_bytes;
-                } else {
-                    self.values = Vec::new();
-                }
+        self.trim_retained_capacity(used_bytes);
+        let cap_bytes = self
+            .values
+            .capacity()
+            .saturating_mul(std::mem::size_of::<T>());
+        if cap_bytes > 0 {
+            if budget.try_charge_retained_bytes(cap_bytes) {
+                self.charged_bytes = cap_bytes;
+            } else {
+                self.values = Vec::new();
+                self.low_usage_frames = 0;
             }
         }
     }
 
-    /// Clear elements while keeping retained heap capacity (shrinks oversized
-    /// buffers > 512 KiB), returning the retained byte capacity to charge on
-    /// the reset frame budget.
+    /// Clear elements while keeping retained heap capacity with shrink
+    /// hysteresis, returning the retained byte capacity to charge on the reset
+    /// frame budget.
     pub(crate) fn clear_for_new_frame(&mut self) -> usize {
+        let used_bytes = self.values.len().saturating_mul(std::mem::size_of::<T>());
         self.values.clear();
         self.charged_elements = 0;
-        let element_size = std::mem::size_of::<T>();
-        const MAX_RETAINED_BYTES: usize = 512 * 1024;
-        if let Some(raw_max) = MAX_RETAINED_BYTES.checked_div(element_size) {
-            let max_cap = raw_max.max(16);
-            if self.values.capacity() > max_cap {
-                self.values.shrink_to(max_cap);
-            }
-        }
-        self.charged_bytes = self.values.capacity().saturating_mul(element_size);
+        self.trim_retained_capacity(used_bytes);
+        self.charged_bytes = self
+            .values
+            .capacity()
+            .saturating_mul(std::mem::size_of::<T>());
         self.charged_bytes
     }
 }
@@ -451,5 +504,46 @@ mod tests {
             "oversized rollback must release transient byte capacity above 512 KiB"
         );
         assert_eq!(sibling.len(), 4_000);
+    }
+
+    #[test]
+    fn clear_for_new_frame_uses_hysteresis_before_shrinking_active_working_set() {
+        let mut budget = RecordingBudget::default_frame();
+        let mut arena = BudgetVec::<[u8; 256]>::new();
+
+        // Populate a 768 KiB working set (above SOFT_RETAINED_BYTES = 512 KiB,
+        // below HARD_RETAINED_BYTES = 4 MiB).
+        let active_elems = (768 * 1024) / 256;
+        for _ in 0..active_elems {
+            arena.push(&mut budget, [0_u8; 256]);
+        }
+        let warm_cap = arena.values.capacity();
+        assert!(warm_cap * 256 >= 768 * 1024);
+
+        // Steady frames at 768 KiB must retain capacity without shrink/grow thrash.
+        for _ in 0..5 {
+            let _ = arena.clear_for_new_frame();
+            assert_eq!(arena.values.capacity(), warm_cap);
+            let mut frame_budget = RecordingBudget::default_frame();
+            for _ in 0..active_elems {
+                arena.push(&mut frame_budget, [1_u8; 256]);
+            }
+            assert_eq!(arena.values.capacity(), warm_cap);
+        }
+
+        // Finish the last active frame, then run SHRINK_HYSTERESIS_FRAMES
+        // consecutive low-usage frames; capacity shrinks back down to
+        // SOFT_RETAINED_BYTES.
+        let _ = arena.clear_for_new_frame();
+        assert_eq!(arena.values.capacity(), warm_cap);
+        let soft_cap = SOFT_RETAINED_BYTES / 256;
+        for _ in 0..SHRINK_HYSTERESIS_FRAMES {
+            let _ = arena.clear_for_new_frame();
+        }
+        assert!(
+            arena.values.capacity() <= soft_cap,
+            "idle arena must shrink after hysteresis window (cap={}, soft={soft_cap})",
+            arena.values.capacity()
+        );
     }
 }

@@ -310,20 +310,16 @@ impl GpuReplay {
                 frame,
             )
             .clone();
-            let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("FLUI WBOIT Resolve BG"),
-                layout: &pipes_3d.wboit_resolve_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&av),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&rv),
-                    },
-                ],
-            });
+            let layouts = super::bindings::GroupLayouts {
+                shadow: &pipes_3d.shadow_bgl,
+                scene: &pipes_3d.pbr_scene_bgl,
+                material: &pipes_3d.pbr_material_bgl,
+                wboit_resolve: &pipes_3d.wboit_resolve_bgl,
+                shadow_sampler: &s3d.shadow_sampler,
+                material_sampler: &s3d.linear_repeat_sampler,
+                dfg_sampler: &s3d.clamp_linear_sampler,
+            };
+            let resolve_bg = s3d.bind_groups.wboit_resolve(device, &layouts, &av, &rv);
             (av, rv, resolve_bg)
         });
 
@@ -360,12 +356,16 @@ impl GpuReplay {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let mut active_double_sided = None;
                 for (double_sided, bg) in &opaque_cards {
-                    pass.set_pipeline(if *double_sided {
-                        &pipes_3d.card_opaque_twosided
-                    } else {
-                        &pipes_3d.card_opaque_cull
-                    });
+                    if active_double_sided != Some(*double_sided) {
+                        pass.set_pipeline(if *double_sided {
+                            &pipes_3d.card_opaque_twosided
+                        } else {
+                            &pipes_3d.card_opaque_cull
+                        });
+                        active_double_sided = Some(*double_sided);
+                    }
                     pass.set_bind_group(0, bg, &[]);
                     pass.draw(0..6, 0..1);
                 }
@@ -415,12 +415,16 @@ impl GpuReplay {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let mut active_double_sided = None;
                 for (double_sided, bg) in &wboit_cards {
-                    pass.set_pipeline(if *double_sided {
-                        &pipes_3d.card_wboit_twosided
-                    } else {
-                        &pipes_3d.card_wboit_cull
-                    });
+                    if active_double_sided != Some(*double_sided) {
+                        pass.set_pipeline(if *double_sided {
+                            &pipes_3d.card_wboit_twosided
+                        } else {
+                            &pipes_3d.card_wboit_cull
+                        });
+                        active_double_sided = Some(*double_sided);
+                    }
                     pass.set_bind_group(0, bg, &[]);
                     pass.draw(0..6, 0..1);
                 }

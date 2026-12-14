@@ -1,4 +1,4 @@
-//! Pipeline for the affine resample pass.
+//! Pipeline for the resample pass.
 //!
 //! [`ResamplePipeline`] owns the `wgpu::RenderPipeline` that
 //! [`super::apply_resample`] draws with, built for one target format.
@@ -9,15 +9,15 @@
 //!
 //! | Binding | Stage | Type              | Content                        |
 //! |---------|-------|-------------------|--------------------------------|
-//! | 0       | FS    | Uniform buffer    | `ResampleUniforms` (64 bytes)  |
+//! | 0       | FS    | Uniform buffer    | `ResampleUniforms` (80 bytes)  |
 //! | 1       | FS    | 2D float texture  | Source (premultiplied RGBA)    |
 //! | 2       | FS    | Filtering sampler | Nearest or linear, clamped     |
 
 use super::generated::resample;
 
-/// The generated `ResampleUniforms` is the 64 bytes `resample.wgsl` declares.
+/// The generated `ResampleUniforms` is the 80 bytes `resample.wgsl` declares.
 const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
-    assert!(std::mem::size_of::<resample::ResampleUniforms>() == 64);
+    assert!(std::mem::size_of::<resample::ResampleUniforms>() == 80);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, linear) == 0);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, translate) == 16);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, source_size) == 24);
@@ -25,6 +25,7 @@ const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
     assert!(std::mem::offset_of!(resample::ResampleUniforms, cubic_bc) == 48);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, mode) == 56);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, pad) == 60);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, projective) == 64);
 };
 
 /// Render pipeline for the resample pass.
@@ -44,81 +45,24 @@ impl ResamplePipeline {
     pub(crate) fn new(
         gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
+        samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let device = gpu.device();
-        let bind_group_layout = resample::WgpuBindGroup0::get_bind_group_layout(device);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Resample Pipeline Layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Resample Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::RESAMPLE)),
-        });
-        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Resample Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                // The vertex stage makes a full-target quad from the vertex index.
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+        let bind_group_layout = resample::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
+            gpu,
+            crate::filters::pass::FullscreenPipelineSpec {
+                label: "Resample Pipeline",
+                bind_group_layouts: &[Some(&bind_group_layout)],
+                wgsl: crate::shaders::RESAMPLE,
+                surface_format,
+                constants: &[],
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Resample Nearest Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Resample Linear Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        );
         Self {
             pipeline,
             bind_group_layout,
-            nearest_sampler,
-            linear_sampler,
+            nearest_sampler: samplers.nearest.clone(),
+            linear_sampler: samplers.linear.clone(),
         }
     }
 }

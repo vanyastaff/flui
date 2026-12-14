@@ -45,6 +45,8 @@ pub enum HandlerCall {
     Closed,
     /// [`WindowHandler::surface_changed`], with the change.
     SurfaceChanged(SurfaceChange),
+    /// [`WindowHandler::back_requested`].
+    BackRequested,
 }
 
 impl HandlerCall {
@@ -67,7 +69,8 @@ impl PartialEq for HandlerCall {
             (Self::SurfaceChanged(a), Self::SurfaceChanged(b)) => a == b,
             (Self::StateChanged, Self::StateChanged)
             | (Self::CloseRequested, Self::CloseRequested)
-            | (Self::Closed, Self::Closed) => true,
+            | (Self::Closed, Self::Closed)
+            | (Self::BackRequested, Self::BackRequested) => true,
             _ => false,
         }
     }
@@ -79,10 +82,11 @@ type Reaction<A, R> = Rc<dyn Fn(A) -> R>;
 struct Reactions {
     input: Option<Reaction<PlatformInput, DispatchEventResult>>,
     state_changed: Option<Reaction<(), ()>>,
-    frame_requested: Option<Reaction<FrameRequest, ()>>,
+    frame_requested: Option<Reaction<FrameRequest, FrameOutcome>>,
     close_requested: Option<Reaction<(), CloseDecision>>,
     closed: Option<Reaction<(), ()>>,
     surface_changed: Option<Reaction<SurfaceChange, ()>>,
+    back_requested: Option<Reaction<(), ()>>,
 }
 
 /// A [`WindowHandler`] that records its calls and answers as told: by
@@ -156,8 +160,19 @@ impl RecordingWindowHandler {
         self.reactions.borrow_mut().state_changed = Some(Rc::new(move |()| reaction()));
     }
 
-    /// Run `reaction` on each later frame request.
+    /// Run `reaction` on each later frame request, answering [`FrameOutcome::Produced`].
     pub fn react_to_frame(&self, reaction: impl Fn(FrameRequest) + 'static) {
+        self.reactions.borrow_mut().frame_requested = Some(Rc::new(move |request| {
+            reaction(request);
+            FrameOutcome::Produced
+        }));
+    }
+
+    /// Answer each later frame request with `reaction`'s [`FrameOutcome`].
+    pub fn react_to_frame_outcome(
+        &self,
+        reaction: impl Fn(FrameRequest) -> FrameOutcome + 'static,
+    ) {
         self.reactions.borrow_mut().frame_requested = Some(Rc::new(reaction));
     }
 
@@ -174,6 +189,11 @@ impl RecordingWindowHandler {
     /// Run `reaction` on each later surface change.
     pub fn react_to_surface_change(&self, reaction: impl Fn(SurfaceChange) + 'static) {
         self.reactions.borrow_mut().surface_changed = Some(Rc::new(reaction));
+    }
+
+    /// Run `reaction` on each later system Back request.
+    pub fn react_to_back_request(&self, reaction: impl Fn() + 'static) {
+        self.reactions.borrow_mut().back_requested = Some(Rc::new(move |()| reaction()));
     }
 
     /// Record `call`, then hand out the reaction `pick` names, for the caller
@@ -207,14 +227,10 @@ impl WindowHandler for RecordingWindowHandler {
     /// A frame runs when the test gave a reaction to run it with; without
     /// one the request is declined.
     fn frame_requested(&self, request: FrameRequest) -> FrameOutcome {
-        if let Some(reaction) = self.record(HandlerCall::FrameRequested(request), |reactions| {
+        self.record(HandlerCall::FrameRequested(request), |reactions| {
             &reactions.frame_requested
-        }) {
-            reaction(request);
-            FrameOutcome::Produced
-        } else {
-            FrameOutcome::Declined
-        }
+        })
+        .map_or(FrameOutcome::Declined, |reaction| reaction(request))
     }
 
     fn close_requested(&self) -> CloseDecision {
@@ -235,6 +251,14 @@ impl WindowHandler for RecordingWindowHandler {
             &reactions.surface_changed
         }) {
             reaction(change);
+        }
+    }
+
+    fn back_requested(&self) {
+        if let Some(reaction) = self.record(HandlerCall::BackRequested, |reactions| {
+            &reactions.back_requested
+        }) {
+            reaction(());
         }
     }
 }

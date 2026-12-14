@@ -108,6 +108,8 @@ impl WindowHandler for ConsoleLog {
 
     // Nothing renders into the canvas's surface.
     fn surface_changed(&self, _change: SurfaceChange) {}
+
+    fn back_requested(&self) {}
 }
 
 /// Entry point invoked by the generated JS glue on module load: brings up the

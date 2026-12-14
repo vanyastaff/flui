@@ -340,6 +340,7 @@ fn live_build_ctx<'a>(
         core.rebuild_handle(),
         crate::context::BuildCapabilities {
             focus_manager: owner.focus_manager,
+            tap_regions: owner.tap_regions,
             lifecycle_handle: owner.lifecycle_handle,
             window_handle: owner.window_handle,
             async_driver: owner.async_driver,
@@ -1459,7 +1460,7 @@ where
 /// so the optimizer may keep one copy of it (ADR-0405 §2).
 fn should_build_render(core: &CoreState, render_id: Option<RenderId>) -> bool {
     if core.dirty.get() && core.lifecycle.can_build() {
-        tracing::info!(
+        tracing::trace!(
             "RenderBehavior::build_into_views START render_id={:?}",
             render_id
         );

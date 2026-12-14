@@ -103,8 +103,8 @@ gestures on its UI thread; the ones that scroll off-thread make chaining declara
    input to a surface through `UiRuntime::handle_input_on`; the runtime holds an embedded
    surface's input with the window's until the tree is committed, and refuses pointer input on a
    surface that shows no subtree (released, or minted by a gesture binding alone). Every hit test
-   of a surface's input, and the hover refresh after each frame, walks the tree that surface
-   shows: the window's from its root, an embedded surface's from its bound root
+   of a surface's input, and the hover refresh after a frame when it probes, walks the tree
+   that surface shows: the window's from its root, an embedded surface's from its bound root
    (`PipelineOwner::hit_test_from`). That walk finds nothing from a root the window does not
    show: one not in the tree, not placed by an ancestor's last layout, left out by an ancestor's
    last paint (an `Offstage` child), or under a follower the last composite hid. An ancestor

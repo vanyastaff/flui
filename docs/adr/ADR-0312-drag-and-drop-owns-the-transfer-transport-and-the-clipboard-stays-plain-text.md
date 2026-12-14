@@ -252,7 +252,7 @@ impl ClipboardWrite {
 - **Existing backends keep compiling.** `ClipboardBackend` and `NativeClipboard` gain the read
   with a default body that answers `Text` from `read_text` and `Ok(None)` for every other format.
 
-Until then no type of §7 exists; `docs/gaps.md` lists the section.
+`ClipboardFormat`, `ClipboardAsk`, `ClipboardHandle::read` and `ClipboardWrite::with` are implemented in `flui-platform`, `flui-interaction`, `flui-app` and `flui-native` (Memory/Headless, Windows, macOS, iOS, Wayland and Web).
 
 ### Consequences
 

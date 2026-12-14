@@ -118,6 +118,40 @@ pub(crate) fn conflicting_registrations_fail_run_before_the_platform_starts() {
     );
 }
 
+/// A plugin that panics while it registers.
+struct FailingPlugin(fn());
+
+impl Plugin for FailingPlugin {
+    fn register(&self, _registrar: &mut CapabilityRegistrar) {
+        (self.0)();
+    }
+}
+
+/// A plugin's `register` that panics before the loop starts ends the run as
+/// a panic: the exit names the panic's text, or says it had none.
+///
+/// If reverted: let the start's panic unwind out of `HeadlessRun::start` and
+/// the run has no exit to report.
+pub(crate) fn a_plugin_panic_before_the_loop_is_the_runs_panic() {
+    use flui_app::testing::{EXIT_CODE_PANIC, HeadlessRun, RunExit};
+
+    for (panics, message) in [
+        ((|| panic!("the plugin fails")) as fn(), "the plugin fails"),
+        (|| std::panic::panic_any(7_u8), "<non-string panic payload>"),
+    ] {
+        let run = HeadlessRun::start(Application::new().plugin(FailingPlugin(panics)), Unbuilt);
+        assert!(!run.is_running(), "{message}: no loop started");
+        let report = run.join().expect("a panic is no run error");
+        assert_eq!(
+            report.exit,
+            RunExit::Panicked {
+                message: message.to_owned()
+            }
+        );
+        assert_eq!(report.code(), EXIT_CODE_PANIC);
+    }
+}
+
 /// A root the conflicting launch never builds.
 #[derive(Clone, StatelessView)]
 struct Unbuilt;

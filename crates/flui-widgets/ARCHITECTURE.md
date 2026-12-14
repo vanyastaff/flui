@@ -334,12 +334,17 @@ different kinds of gap, not one undifferentiated "not yet":
   to turn it off — adding the setter is one field plus one call-site change,
   not a structural gap.
 
-A `BoxDecoration` border's thickness is separately still not folded into the
-effective padding (`_paddingIncludingDecoration`) because
-`flui_painting::styling::BoxDecoration` exposes no border insets. `color`
+A `BoxDecoration` border's widths are folded into the padding
+(`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its layout
+context answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
+padding in layout, dry layout, its dry baseline and its intrinsics, so the child meets the inner
+edge of the band its paint draws at the same ratio, and a change of ratio lays it out again. A
+container whose decoration has no border reads no ratio
+(`harness_container_insets_its_child_by_its_resolved_border`,
+`harness_a_ratio_change_lays_out_the_nodes_that_read_it`). `color`
 and `decoration` are not mutually exclusive: FLUI accepts both and paints color
-over the decoration — the order the widget stack would have produced
-(`DecoratedBox` enclosing `ColoredBox`) — rather than panicking.
+over the decoration, the order the widget stack would have produced
+(`DecoratedBox` enclosing `ColoredBox`), rather than panicking.
 
 **Tests:** the geometry the collapsed stack owes is pinned against
 the stack itself by `harness_container_matches_the_widget_stack_it_collapses`
@@ -638,6 +643,12 @@ answer shows is held by
 older generation by `a_late_answer_of_an_older_generation_is_dropped`, all in `image::resolve`,
 and by `a_retired_providers_late_completion_cannot_replace_the_current_image`.
 
+The state's loads wait for the cache's slots at the level of one `flui_assets::SharedPriority` it
+keeps (ADR-0431 §2): `Prefetch` until the demand reads `painted`, then `Visible`, set in the check
+before a load starts. The first paint wakes the check, so a row laid out in a list's cache extent
+loads behind the rows shown and moves ahead once scrolled into view. A state without a post-frame
+queue starts visible. An image moved back into the cache extent is not demoted ([gaps](../../docs/gaps.md)).
+
 ## Icons
 
 ### Animated icon data is constant key frames, checked once
@@ -767,10 +778,19 @@ a critically damped spring unless told otherwise.
 
 `changing_only_the_duration_preserves_motion_and_sets_a_new_deadline` pins the
 builder merge, `new_implicit_widgets_keep_velocity_across_a_spring_retarget`
-the spring path on every new widget,
+the spring path on every new widget but the slide,
 `animated_size_defaults_to_a_critically_damped_spring` the default and
 `an_active_size_run_migrates_between_registries` the owner staying with the
 state.
+
+`AnimatedSlide` under a spring, in a tree bound to a UI runtime, does not run its motion on the
+UI thread: its state holds the animation at the new target and states the whole spring from the
+offset shown, its velocity kept, as a motion track over it (ADR-0439 §2). The raster side draws
+the track and the hit test reads it at the event's time, so the tree builds and paints nothing
+while the button slides. The state takes the runtime's clock from `LifecycleContext::timer` in
+`create_state`; in a tree with no runtime, and under every curve, the slide runs on the animation.
+`motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity` pins its spring path in
+place of the row above.
 
 ### Implicit retarget captures the displayed sample before changing easing
 
@@ -923,9 +943,10 @@ configuration.
 `SemanticsActionHandler` is the owner-local `Rc<dyn Fn(ActionCall)>`
 (`crates/flui-semantics/src/action.rs`), stored in a `SemanticsConfiguration`
 that rides in the annotation render object. The handler is never invoked
-across a thread — resolution is owner-local
-(`PipelineOwner::resolve_semantics_action`) and the UI runtime drains it at a
-frame boundary, inside its entry; an accessibility adapter sends a
+across a thread. A request is resolved and invoked owner-local, through the
+presentation's one door (`PresentationState::dispatch_semantics_action`, which
+tells the tap regions of an activation first, ADR-0424 §6), and the UI runtime
+drains it at a frame boundary, inside its entry; an accessibility adapter sends a
 `SemanticsActionRequest`, not the handler. The widget keeps its closures and its
 `WriterSource` in the interaction lane as one table per node, stores only the
 lane's ticket on the render object (`SemanticsActionRoute`), and advertises
@@ -3105,13 +3126,13 @@ model runs while it holds itself (a `TreeNodeSource`, a node's `Eq`, `Hash` or `
 - **A row follows its node.** Each row is keyed by its node (`ValueKey`), and
   the sliver finds a key's row through the revision's node index, so a row's
   element and state move with it when rows are inserted or removed above it.
-  A row is a tree item whose level is its depth plus one, whose position is its
-  place among its siblings and which, with children, publishes whether it is
-  expanded ([gaps](../../docs/gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)).
+  A row is a tree item inside the sliver's `Tree` collection whose level is its
+  depth plus one, whose position and set size describe its place among its
+  siblings and which, with children, publishes whether it is expanded.
   A row of a block that is revealing or hiding is wrapped in an `ExcludeFocus`
-  that excludes until the block settles: the reveal may hide the row whole,
-  and its element is built all the same
-  ([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)).
+  that excludes until the block settles: already-mounted residents stay out of
+  focus while a reveal hides them, and absent rows hidden whole by the reveal
+  are not built.
 
 The tests of `tests/tree_sliver.rs` pin these through mounted trees.
 
@@ -3270,8 +3291,9 @@ Resize samples enter that same owner post-frame lane directly from the collapse
 controller listener. Build retains only completion debt; it cannot erase accepted
 resize samples when completion arrives before the next build. Weak listener routes
 avoid retaining the widget after disposal, and delivery resolves current callbacks.
-`resize_delivery_keeps_accepted_ticks_before_completion` admits two samples and
-completion without an intervening build, verifies their order with a healthy or
+`resize_delivery_keeps_accepted_ticks_before_completion` admits the anchor sample, one
+sample that advances the collapse (the only resize) and completion without an intervening
+build, verifies their order with a healthy or
 panicking resize callback, checks replacement and unmount before delivery, and
 checks that recovery does not repeat delivery.
 

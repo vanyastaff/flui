@@ -1270,7 +1270,10 @@ impl X11Pointers {
             contact: PINCH,
             kind: PointerKind::Trackpad,
         };
-        for (component, phase, delta) in readings {
+        // The readings of one XInput event are one report: each but the last is
+        // joined to the next, so the window hears one update for them.
+        let count = readings.len();
+        for (index, (component, phase, delta)) in readings.into_iter().enumerate() {
             let reading = Self::reading(
                 event,
                 surface,
@@ -1280,6 +1283,7 @@ impl X11Pointers {
                     component,
                     phase,
                     delta,
+                    with_next: index + 1 < count,
                 }),
             );
             self.assemble(&reading, out);

@@ -59,11 +59,8 @@ fn gradient_needs_portable(
     // All gradient shaders apply SDF edge AA, including zero-radius rectangles.
     // Neither corner radii nor the clip chain can rule out partial coverage;
     // Paint::anti_alias is not carried by gradient instances.
-    runs.iter().any(|run| {
-        (run.start as usize) < range.end
-            && (run.start + run.count) as usize > range.start
-            && needs_portable(device, run.blend)
-    })
+    crate::record::command_ir::spans_within(runs, range.clone())
+        .any(|(_, run)| needs_portable(device, run.blend))
 }
 
 // Bounds come from the geometry sent to the vertex stage, scaled by the same
@@ -414,7 +411,8 @@ impl GpuReplay {
                     let mut pass = isolation_pass(encoder, &scratch, &crop);
                     pass.set_pipeline(cache.isolation(batch.pipeline_key));
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
-                    pass.set_bind_group(1, &tess.clip_bind_groups[index], &[]);
+                    let clip_slot = tess.batch_clip_slots[index] as usize;
+                    pass.set_bind_group(1, &tess.clip_bind_groups[clip_slot], &[]);
                     pass.set_bind_group(2, &mapping, &[]);
                     pass.set_vertex_buffer(0, tess.vertex_buffer.slice(..));
                     pass.set_index_buffer(tess.index_buffer.slice(..), wgpu::IndexFormat::Uint32);

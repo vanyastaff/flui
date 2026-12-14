@@ -60,7 +60,7 @@ use flui_rendering::{
         BoxLayoutContext, PaintContext,
     },
     parent_data::BoxParentData,
-    traits::{RenderBox, TextBaseline},
+    traits::{PaintTransform, RenderBox, TextBaseline},
 };
 use flui_semantics::SemanticsConfiguration;
 
@@ -427,7 +427,7 @@ impl RenderEditable {
                 continue;
             };
             ctx.with_transform(
-                Matrix4::translation(caret.left(), caret.top(), 0.0),
+                PaintTransform::at_rest(Matrix4::translation(caret.left(), caret.top(), 0.0)),
                 |ctx| {
                     ctx.with_leader(link, Size::new(0.0, caret.height()), |_| {});
                 },

@@ -105,7 +105,13 @@ row `nonfinite_reading_order_is_refused_before_publication` pin these contracts.
 The driver adds each forwarded child's vertical layout offset and bounds the
 walk by its arena's node count. A wrapper need not mirror child baselines or
 truncate valid nesting at a fixed depth. Paint effects do not alter layout
-baselines. [ADR-0234](../../docs/adr/ADR-0234-layout-baseline-composition.md)
+baselines. A layout's read that crosses a relayout boundary records, in the
+owner's `BaselineReads`, the box asked and the line it answered. After a
+relayout root's walk the pipeline reads the line again for each recorded box on
+the root's forwarding chain and marks the parent of each box whose line moved,
+so the boundary stops a mark only from readers whose line held
+(`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
+[ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)
 records the contract and its distinction from multi-child baseline selection.
 The objects harness rows
 `harness_single_child_layouts_preserve_live_and_dry_baselines` and
@@ -353,7 +359,7 @@ clip, an unclipped child, and the resumed parent run through a real frame and GP
 
 The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
 and carries down the rect the fragment clips open around a child leave visible (`Cull`). At a
-parent with several children, a child that is not a repaint boundary and whose reach misses that
+parent with several children, a child whose reach misses that
 rect by more than a device pixel (and at least a logical one of the content) is not in the
 boundary's content
 ([ADR-0411](../../docs/adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md)): a clean
@@ -361,8 +367,18 @@ one with a kept reach is not walked, and any other is painted and then taken out
 `Composer::leave_out`. The content therefore depends on the tree alone, not on which paints came
 before, which is what `Tester::recompute` compares.
 
+A repaint boundary child is placed by its content's reach, moved to where it sits and grown by a
+viewport's 250-unit cache extent (`KEPT_BOUNDARY_MARGIN`), and is left out past that: the pass
+takes back its serve (`Composer::take_back`), and it keeps no record and no retained layer, so a
+mark for paint inside it walks on to the boundary above
+([ADR-0442](../../docs/adr/ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md)).
+A parent keeps the placement its record's reach gave until it is painted again; a boundary served
+alone whose reach moved marks the records above it stale (`reach_stale`), and the first content up
+the chain that placed one under a clip is painted again next frame. A row that slotted a boundary
+the clips let show is `Pinned`.
+
 Three things keep a subtree in whatever the clips are. It is `Pinned` when the scene reads it
-besides its pixels: a repaint boundary, a leader, a follower, an annotated region, a shader mask
+besides its pixels: a leader, a follower, an annotated region, a shader mask
 or a backdrop filter, a paint that read its anchor. A transform scope or the node's own transform
 effect opens the cull below it, since the clip is not mapped through the transform. And a clip
 declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update
@@ -692,7 +708,7 @@ or a failing wake, when no later animation sample can retry.
 **`RenderTransform`.** A transform change is also served as a layer update.
 The transitions (`SlideTransition`, `ScaleTransition`, `RotationTransition`)
 build `RenderAnimatedTransform`, not a `RenderTransform`: it takes the same layer-update path from its tick
-listener and, unlike `RenderTransform`, gives a moving pure translation a layer too
+listener, gives a pure translation a layer too, and states its source's motion with each sample
 (`flui-objects`; see that crate's `## Mapping decisions`).
 
 FLUI reports `COMPOSITED_LAYER_UPDATE` for a matrix change that stays within the
@@ -710,14 +726,15 @@ Two things this costs, both deliberate:
    no such ordering constraint, and only the `paint_effects` route is patchable. The
    asymmetry between the two is intentional; a future reader comparing them
    should not "fix" either toward the other.
-2. **A pure translation keeps the no-layer fast path** (`paint_effects`
-   reports no transform, `paint` applies a plain child offset), so translation ↔
-   non-translation is a layer-count change and the setters report `PAINT`
-   across it, as they do across singular ↔ non-singular. This is what keeps
-   a static `Transform.translate` from paying for a compositing layer. An
-   animated translation is the opposite case and lives in a different object:
-   `RenderAnimatedTransform` keeps the layer, because patching it on every
-   frame is cheaper than repainting the moved subtree.
+2. **A translation at rest keeps the no-layer fast path** (`paint_effects`
+   reports no transform, `paint` applies a plain child offset), so the fork
+   between a layer and an offset is a layer-count change and the setters report
+   `PAINT` across it, as they do across singular and non-singular. A transform
+   states its motion with its matrix (`PaintTransform`, `Motion`, ADR-0425 §2),
+   and a moving translation keeps its layer, because patching it on every frame
+   is cheaper than repainting the moved subtree; `flui-objects`'
+   `transform_owns_layer` owns the fork. This is what keeps a static
+   `Transform.translate` from paying for a compositing layer.
 
 **Tests:** pixel equivalence against a forced repaint,
 `the_transform_update_path_and_a_repaint_produce_the_same_pixels`
@@ -944,13 +961,19 @@ on that cost, not on geometry.
 `RotatedBox(1)` / `RotatedBox(3)` at the cross start, and asserts the dry
 answer by value at all four quadrants.
 
-### A repainted boundary keeps the chunks of the render objects that owe no paint
+### A repainted boundary keeps the chunks that owe no paint or draw the same
 
 **Rule (ADR-0304 §2):** a repaint reruns every `paint` in the boundary, but a
 chunk keeps the `Arc<Chunk>`, and so the `ContentVersion`, that the boundary
 published before at the same owner and ordinal when the paint that sealed it
-is clean; otherwise `seal_picture` mints a new version
-(`pipeline/owner/paint/kept_chunks.rs`). A paint is clean when:
+is clean, or when the run it sealed draws as that chunk does
+(`DisplayList::draws_as`); otherwise `seal_picture` mints a new version
+(`pipeline/owner/paint/kept_chunks.rs`). The comparison is what keeps the
+chunk of an ancestor a descendant's mark walked through: each carries
+`NEEDS_PAINT`, so none is clean, and without it a change at any depth would
+damage every background above it
+(`a_render_object_above_a_change_keeps_the_chunk_it_records_again`). A paint
+is clean, and keeps its chunks unread, when:
 
 - its render object owes no paint work: no `NEEDS_PAINT`,
   `NEEDS_COMPOSITED_LAYER_UPDATE`, `PAINT_CHANGED` or `LAID_OUT_SINCE_PAINT`.
@@ -994,8 +1017,10 @@ under the same owner, ordinal and version, so the scene's damage pairs it with
 itself and the engine's recording cache replays it.
 
 **A missing mark is visible.** A render object that changes what it paints
-without marking itself keeps its old recording even when its boundary
-repaints for another reason.
+without marking itself owes no paint, so its paint is clean and keeps its old
+recording unread even when its boundary repaints for another reason: the
+comparison runs only for a paint that is not clean
+(`a_render_object_no_mark_walked_through_keeps_its_chunk_unread`).
 
 **Nothing is stored for it.** The lookup reads the previous content's entries:
 a forward scan from a cursor and, after the first miss, an index of that
@@ -1006,6 +1031,8 @@ costs one pass over it.
 `a_chunk_that_moved_in_its_boundary_is_a_new_recording`,
 `a_chunk_its_parent_paints_elsewhere_is_a_new_recording`,
 `a_chunk_that_read_its_paint_anchor_is_a_new_recording`,
+`a_render_object_above_a_change_keeps_the_chunk_it_records_again`,
+`a_render_object_no_mark_walked_through_keeps_its_chunk_unread`,
 `the_pass_after_a_failed_one_keeps_no_chunk`,
 `a_chunk_holds_one_paint_of_its_render_object` and
 `a_render_object_painted_twice_owes_paint_on_both_paints`
@@ -1110,6 +1137,16 @@ only stages the patch: the caller applies it and reports the applied version wit
 `scene_applied`, and a paint that panics applies no patch and leaves the
 presented version alone.
 
+A pass with no root to walk (the root removed, or `root_id` naming a node no
+longer in the tree) retires the owner's scene: it forgets every record and
+stages a patch that retires each node of the owner's lineage the scene still
+holds, the nodes of records an earlier pass dropped and never replaced (a new
+pixel ratio or an unapplied patch, then a failed paint) included, and the
+caller composes the scene's root around no frame (`retire_scene_without_root`
+in `src/pipeline/owner/paint/records.rs`). Once that patch is reported applied
+the owner holds nothing of the scene, so a later frame with no root stages
+nothing, and the root's return repaints from scratch.
+
 **Why not pointer identity of the pictures:** a boundary re-records its pictures
 whenever it repaints, and it can repaint without its content changing (its record
 was dropped as stale, so the frame descends into it again). Their `Arc`s change
@@ -1128,7 +1165,10 @@ like any other (`a_boundary_holding_a_follower_keeps_its_content`).
 `a_layer_update_republishes`,
 `root_keeps_its_content_when_only_a_nested_boundary_is_dirty`,
 `pipeline_frames_diff_to_the_changed_boundary_rect` and
-`a_paint_panic_applies_no_patch_and_keeps_the_presented_version`.
+`a_paint_panic_applies_no_patch_and_keeps_the_presented_version`;
+`tests/retained_boundary_layers.rs` pins `a_removed_root_takes_its_scene_with_it`,
+`a_removed_root_retires_the_scene_a_failed_pass_left_unrecorded` and
+`a_frame_without_a_root_forgets_the_scene_it_cannot_paint`.
 
 ### Paint reports the offset to the nearest paint anchor
 
@@ -1224,11 +1264,36 @@ adds its own entry.
 cursor reaches the window. A test that asserted a write landed in a structure nobody read could not fail
 for a reason a user would notice, so none exists.
 
+### A parent whose children stay in their sizes searches their rects
+
+**Rule:** [ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md).
+A box type that is hit only inside its laid-out size declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`.
+The walk holds it to that before it asks anything of the node: a position outside the size misses,
+and a debug build asserts the node has no hit-test transform, follower shift or expanded area.
+`LentChildren::commit_placement` records on the parent whether every child it placed this pass
+declares (`RenderFlags::CHILDREN_STAY_IN_SIZE`); while that holds and the parent is not marked for
+layout, the walk lends its hit-test context the children's committed rects (`ChildRects`, through
+`RenderObject::hit_test_raw_with_child_rects`), and
+`BoxHitTestContext::hit_test_children_in_sequence(axis)` finds the child under the position by a
+binary search and enters only it. Without the rects it tests every child from the last, so a parent
+that calls it gets the same hits either way.
+
+**Why the walk enforces it:** a parent that skips children relies on a promise about each child's
+`hit_test`, which the compiler cannot check. The gate makes a broken promise a miss outside the
+size, the one place the search assumes nothing is hit, instead of a wrong child elsewhere.
+
+**Pinned:** `a_node_that_stays_in_its_size_is_not_hit_outside_it`,
+`a_declaring_node_with_a_hit_transform_is_a_debug_assertion` and
+`a_hit_test_counts_the_nodes_it_enters` (`hit_test_matrix`); the flex rows of
+`crates/flui-objects/tests/harness/flex_hit.rs`, which compare the search with the scan in 864
+configurations, and pin the flag cleared by a layout that places a child that does not declare and
+the debug assertion against children searched out of sequence.
+
 ### Lazy-sliver scroll correction keeps the first visible item stationary
 
-**Rule:** [ADR-0051](../../docs/adr/ADR-0051-anchor-stationary-scroll-correction.md).
+**Rule:** [ADR-0051](../../docs/adr/ADR-0051-anchor-stationary-scroll-correction.md), [ADR-0417](../../docs/adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md).
 
-**Choice:** `Virtualizer::set_measured` / `adapt_default_estimate` report the offset delta of the anchor (the first visible item) whenever an extent above it changes; the consumer sliver accumulates the deltas and emits them as `SliverGeometry::scroll_offset_correction` at the end of the pass, in either scroll direction. The viewport applies the correction and re-runs layout in the same pass, so the anchor never moves on screen. `Virtualizer::splice` is the third source: an edit that inserts or removes items above the anchor moves the anchor with its item and returns the correction, measured from the extents the edit inserted and removed above it against the anchor the caller passes. That correction is relative to the scroll offset the anchor was observed at, not to the next pass's, so a sliver applies it as the correction of a pass that does nothing else, before its walk queries, and never adds it to the walk's accumulator (`a_splice_correction_is_applied_before_the_next_query`). No sliver calls `splice` yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+**Choice:** `Virtualizer::set_measured` / `adapt_default_estimate` report the offset delta of the anchor (the first visible item) whenever an extent above it changes; the consumer sliver accumulates the deltas and emits them as `SliverGeometry::scroll_offset_correction` at the end of the pass, in either scroll direction. The viewport applies the correction and re-runs layout in the same pass, so the anchor never moves on screen. For structural edits (`Virtualizer::splice`), `splice` keeps its anchor argument and returns `SplicedAnchor` with the index-level offset shift (`a_splices_anchor_correction_shifts_the_anchored_item_to_its_post_splice_offset`), while slivers such as `RenderTreeSliver` do not sum splice corrections: a part-hidden or animated block hides part of its extent, so `AnswerSettlement` (`crates/flui-objects/src/sliver/answer_settlement.rs`) measures the move of the shown row directly on the laid-out rows (ADR-0417 §1).
 
 **Alternatives:** retaining each resident child's stale layout offset, walking forward from the first retained child with current sizes, and correcting only at a boundary — growth of a retained-but-invisible child then shifts visible content. ADR-0003's original consumer note additionally withheld corrections during a backward scroll; measured on the pinned scene it changed nothing and, where it can act, it is a one-frame anchor drift.
 
@@ -1257,11 +1322,32 @@ builds (a one-sided child edge, a stale child id, flags cleared behind the queue
 re-derived which nodes to mark, and the batch child sync and the single-parent sync marked
 differently by hand.
 
+### A hit test is asked again only when what it reads has moved
+
+**Rule:** a pointer that has not moved is hit-tested again after a frame only when the tree it
+reads could answer differently.
+
+**Choice:** `PipelineOwner::hit_revision(at)` names what a hit test reads, as one
+`flui_interaction::pointer::HitRevision`: the render tree's own count, which every exclusive
+borrow of its slab moves, plus the owner's count, which a root change, a committed paint pass
+and an applied scene (the transforms a follower and a track read) move. It is `None` while a
+track still moves at `at`, so a revision is never reused for an answer that time alone changes;
+a presentation that cannot read its tree refreshes with none.
+`MouseTracker::refresh_devices` skips its probes under the revision of the last refresh that
+probed. A render object whose hit test reads state kept outside the tree marks layout or paint
+when that state changes (`RenderBox::hit_test`).
+`the_hit_revision_moves_only_with_what_a_hit_test_reads` pins each count;
+`a_refresh_holds_while_its_revision_does` pins the skip.
+
+**Alternatives:** probing every device after every frame, the form this replaces, which made an
+idle frame walk the tree once per resting pointer; and a count kept by each render object,
+which every reader of the path would have had to sum and every new kind of hit state to join.
+
 ### Render-tree storage uses a `NodeSlab` with generational `RenderId` keys
 
 **Rule:** state only the owner thread touches is not shared through `Arc<Mutex<_>>` trees (`AGENTS.md`, "Current forms"); a tree is an arena addressed by generational ids ([ADR-0252](../../docs/adr/ADR-0252-layout-walk-leases-nodes-on-demand.md); ID offset and generation rules in [`docs/architecture.md`](../../docs/architecture.md)).
 
-**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `Vec` of slots with a free list. Each slot carries its generation, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node; a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot advances its generation, and a slot that runs out of generations retires instead of issuing one again, so a stale id misses instead of naming a later occupant. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
+**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `Vec` of slots with a free list. Each slot carries an occupancy bit, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the slot generations live in the `GenSlots` ledger beside the slots (ADR-0313); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last generation retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot is occupied and the ledger carries its generation. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
 
 **Alternatives:** a graph of references with direct child pointers on every render object would need `Arc<RwLock<RenderObject>>` or `Rc<RefCell<RenderObject>>` for parent/child cycles. `typed-arena::Arena` cannot delete individual entries, which the element reconciler needs.
 
@@ -1549,14 +1635,18 @@ subtree is drawn and hit (`a_box_under_a_follower_maps_into_the_root_where_it_is
 line) watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenable` with
 `geometry() -> Option<LeaderGeometry>`. The watches live in a registry the cell and the owner
 share, so registering never checks the owner out, and an owner replaced through `with_mut` takes
-the cell's registry. After a paint's patch is applied, the owner compares each live watch with
-the applied version's `leader(link)` and schedules a delivery into the watch's post-frame lane only when the value
-changed; the listeners run there, outside every render-tree borrow.
+the cell's registry. After a paint's patch is applied, the owner reads each live watch's leader
+through `SceneVersion::leader_size(link)` and `SceneVersion::leader_origin(link)` (walking the
+leader's boundary chain to the scene root) and schedules a delivery into the watch's post-frame
+lane only when the logical geometry changed; the listeners run there, outside every render-tree
+borrow.
 
-**Why.** The leader's size is already in the applied scene, so a watch costs one lookup
-per live watch per painted frame and nothing while the value holds: a steady layout queues no
-delivery and requests no frame (`leader_watch::a_watch_hears_only_changes`). A per-frame
-post-frame check would request frames itself; a value each render object reports from
+**Why.** The leader's size and origin are already in the applied scene, so the watch pass reuses
+its scratch buffer across applied scenes (allocating nothing once warmed up,
+`transform_allocations::a_warm_leader_watch_check_allocates_nothing`), costs one size lookup and
+one root-ward origin walk per live watch per applied scene, and queues no delivery and requests no
+frame while the value holds (`leader_watch::a_watch_hears_only_changes`). Reading at scene apply
+checks only when a patch is applied, whereas a value each render object reports from
 `perform_layout` needs an opt-in per object and a flush hook beside it.
 
 A leader in a boundary that is kept without repainting is still found in the applied version, so a
@@ -1577,6 +1667,22 @@ and both walks pass it to `hit_slop_area(size, kind)`: a `RenderHitSlop` sizes i
 minimum target for that kind's preset, so a finger and a mouse on one window get their
 own areas (ADR-0212 §4). flui-testing's `a_mouse_and_a_touch_get_their_own_preset_and_min_target`
 pins it through the runtime's input path.
+
+**Time.** A hit test also names the time it reads motion tracks at: `hit_test` takes
+`impl Into<HitQuery>`, and the walk hands `HitQuery::time` to each node's
+`hit_test_transform(size, at)` (ADR-0439 §4). A node that draws through a tracked layer answers
+the layer's matrix at that time, so a pointer event routed with its own time finds a moving node
+where the raster side drew it. A `PointerKind` alone converts to a query at `TrackTime::REST`,
+which reads every track at its target.
+
+**Settle.** `PipelineOwner::settle_tracks(at)` hands the raster side's report that a scene came
+to rest to the nodes that stated its tracks (ADR-0439 §6). It reads the effect layers each
+repaint boundary's record holds, so it keeps no list of its own, and tells each node whose
+transform or opacity layer carries a track settled at `at` through
+`RenderObject::track_settled(at)`, then applies the impact the node answers. A node whose track
+still moves at `at` is not told, so a report for an older frame, or for a scene the node has
+since left, changes nothing. Each hook and each impact runs contained; the first panic is resumed
+after every node was told. It runs between frames, never inside layout or paint.
 
 **Rule.** A node reporting `RenderObject::hit_slop_area` never takes a position in the
 visual walk. When the walk passes through one whose area holds the position its bounds
@@ -1742,11 +1848,33 @@ walk's `catch_unwind` turns it into `Poisoned`. Locked by
 (`tests/text_context.rs`), `a_frame_that_unwinds_leaves_the_pipeline_its_owner`
 (`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and `tests/compile_fail/context_free_pipeline.rs` and `default_pipeline.rs` on `PipelineOwner::new`.
 
+### A change of ratio re-lays out what read the ratio in layout, found by its reads
+
+**Rule.** The layout contexts answer `device_pixel_ratio()`: `BoxLayoutContext`, its erased
+form (`ErasedBoxLayoutContext::device_pixel_ratio`, which every implementor answers),
+`BoxIntrinsicsContext`, `BoxDryLayoutContext` and `BoxDryBaselineContext` (ADR-0425 §5). The
+walk carries the ratio in the node's `TextSource`, minted from a `RatioLender` beside the text
+lender, and a read inserts the node into the pipeline's ratio `NodeRecord`.
+`PipelineOwner::set_device_pixel_ratio`, when the ratio changes, marks every live node in it for
+layout through `commit_needs_layout`, which clears the cached dry layouts and intrinsics of the
+node and of the ancestors that consumed them. A node stays recorded while it lives, so a result
+cached from a read cannot outlive its invalidation; the record forgets removed nodes once they
+outnumber the live tree. A node that stops reading is laid out once more than it needs at the
+next change. A context the walk did not build answers `DevicePixelRatio::ONE`. The sliver
+layout context carries no ratio yet: its first reader is the viewport of ADR-0425 §6, which
+brings it ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+
+**Why.** A width a render object resolves in layout (a border folded into an inset) and the band
+its paint draws have to be one number, and layout had no way to read the ratio. Recording reads
+the way text loans are recorded needs no opt-in from a render object and lays out only the nodes
+that read it. Locked by `harness_container_insets_its_child_by_its_resolved_border` and
+`harness_a_ratio_change_lays_out_the_nodes_that_read_it` (`crates/flui-objects/tests/`).
+
 ### A font collection change re-lays out what measured text, found by its loans, not by an opt-in mixin
 
 **Rule.** Every loan of the text context a walk makes records the node it was made for: the
 walk mints each node's `TextSource` from a crate-private `TextLender` (the context's cell and
-the pipeline's `TextMeasurers`, a set of `RenderId`s), and `lend` inserts the node before it
+the pipeline's text `NodeRecord`, a set of `RenderId`s), and `lend` inserts the node before it
 borrows. `PipelineOwner::apply_font_change` reads the collection's generation through a
 `try_borrow` of the context: while the context is lent (a drain run from inside a
 measurement) it does nothing and the change waits for the next drain, rather than panic. When
@@ -1881,15 +2009,15 @@ control, checking published extents and the cached items' committed geometry.
 | `nodes_acquired` | `SubtreeArena`'s walk entry sites | render nodes the layout walks entered, including nodes served from a cache |
 | `nodes_painted` | `FragmentComposer`, next to `paint_raw` | nodes whose `paint_raw` ran; a boundary kept as it is is not a paint |
 | `layers_produced` | `FragmentComposer::seal_picture`, `push_layer`, and `refresh_boundary`'s patched effects | scene entries created fresh this pass, including effects a composited-layer update patches into a republished content |
-| `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept for the render objects that owed no paint, and entries a composited-layer update shares unchanged with the content it replaces |
+| `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept, for the render objects that owed no paint and for those whose paint recorded the same commands again, and entries a composited-layer update shares unchanged with the content it replaces |
 | `scene_ops` | `SceneWriter` buffered patch operations | publishes, placements and retirements buffered by paint (ADR-0304 §3) |
 | `semantics_nodes_updated` | `run_semantics`, from `SemanticsOwner::flush`'s return | nodes in the delivered accessibility update; 0 when the diff is empty |
 | `frames_produced` | `run_frame` | frames whose paint pass committed its scene work |
 
-The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but `layers_reused` moves on a full frame (not that each of a counter's
+The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but the damage, depth, mount, creation, hit-test and shaping ones moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.
 
-`PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds two totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`). `PipelineCounters` does not carry them.
+`PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds three totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`); and `hit_test_child_rects_read`, bumped where `ChildRects` reads a child's rect for a parent's search (ADR-0440), which a node count cannot see because a search enters only the child under the position however many rects it reads (`harness_flex_hit_search_matches_the_linear_scan`). `PipelineCounters` does not carry them.
 
 ## Thread safety
 

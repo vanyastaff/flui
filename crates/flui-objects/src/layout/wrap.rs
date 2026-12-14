@@ -79,6 +79,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::paint::Clip;
+use smallvec::SmallVec;
 
 use flui_rendering::{
     BoxProtocol, Protocol,
@@ -249,10 +250,10 @@ struct WrapSizes {
     /// Constrained container size.
     container: Size,
     /// Run descriptors built in Phase 1; used by Phase 3 for positioning.
-    runs: Vec<RunMetrics>,
+    runs: SmallVec<[RunMetrics; 8]>,
     /// Per-child sizes in child order, parallel to the child index; used by
     /// Phase 3 to compute each child's main/cross extent and offset.
-    child_sizes: Vec<Size>,
+    child_sizes: SmallVec<[Size; 16]>,
     /// The children the runs place.
     shown: Shown,
     /// The children before the indicator that the runs do not place.
@@ -270,11 +271,24 @@ struct WrapSizes {
     read_by_runs: usize,
 }
 
+/// Cross-axis interval and contiguous leading-child range of one laid-out run,
+/// stored in ascending `cross_start` order for binary-search hit testing (ADR-0440).
+#[derive(Debug, Clone, Copy)]
+struct HitRun {
+    cross_start: f64,
+    cross_extent: f64,
+    first_child: usize,
+    child_count: usize,
+}
+
 /// What a layout decided beyond its geometry, committed with its size.
 struct Decided {
     shown: Shown,
     hidden: usize,
     reserve: Option<IndicatorReserve>,
+    /// Runs positioned by the last layout when `spacing >= 0.0` and
+    /// `run_spacing >= 0.0`, in ascending cross-axis order.
+    hit_runs: SmallVec<[HitRun; 8]>,
     /// Whether no measure the runs read was a stand-in, so that the overflow
     /// answer, the split and the reserve, which read no other measure, are
     /// true of the children.
@@ -330,6 +344,9 @@ pub struct RenderWrap {
     /// What the last committed layout shows; nothing before the first and
     /// after a layout that failed or whose size the walk refused.
     shown: Shown,
+    /// Cross-axis run intervals from the last committed layout when `spacing`
+    /// and `run_spacing` are non-negative, used by `hit_test` (ADR-0440).
+    hit_runs: SmallVec<[HitRun; 8]>,
     /// The room held for the indicator and its key, as the last measured
     /// layout left them.
     reserve: Option<IndicatorReserve>,
@@ -362,6 +379,7 @@ impl Default for RenderWrap {
             indicator: false,
             indicator_count: None,
             shown: Shown::default(),
+            hit_runs: SmallVec::new(),
             reserve: None,
             split: WrapSplit::new(),
             clip_behavior: Clip::None,
@@ -701,10 +719,10 @@ impl RenderWrap {
         extents: &[(f64, f64)],
         main_limit: f64,
         reserve: Option<f64>,
-    ) -> (Vec<RunMetrics>, Shown, usize) {
+    ) -> (SmallVec<[RunMetrics; 8]>, Shown, usize) {
         let indicator = self.indicator_index(extents.len());
         let items = indicator.unwrap_or(extents.len());
-        let mut runs: Vec<RunMetrics> = Vec::new();
+        let mut runs: SmallVec<[RunMetrics; 8]> = SmallVec::new();
         let mut first = 0_usize;
         while first < items {
             let mut count = 1_usize;
@@ -841,11 +859,11 @@ impl RenderWrap {
         let past_runs = sized.past_runs?;
         let max_runs = self.max_runs?;
         let index = self.indicator_index(sized.child_sizes.len())?;
-        let extents = sized
+        let extents: SmallVec<[(f64, f64); 16]> = sized
             .child_sizes
             .iter()
             .map(|&size| (self.main_extent(size), self.cross_extent(size)))
-            .collect::<Vec<(f64, f64)>>();
+            .collect();
         let mut labels = self
             .kept_reserve(&constraints, &extents, past_runs, max_runs)
             .map_or_else(Vec::new, |reserve| reserve.labels.clone());
@@ -892,8 +910,8 @@ impl RenderWrap {
         if child_count == 0 {
             return Ok(WrapSizes {
                 container: constraints.smallest(),
-                runs: vec![],
-                child_sizes: vec![],
+                runs: SmallVec::new(),
+                child_sizes: SmallVec::new(),
                 shown: Shown::default(),
                 hidden: 0,
                 reserve: None,
@@ -912,7 +930,8 @@ impl RenderWrap {
         // hidden children's, holds back no answer (`read_by_runs`).
         let indicator = self.indicator_index(child_count);
         let items = indicator.unwrap_or(child_count);
-        let mut child_sizes = vec![Size::ZERO; child_count];
+        let mut child_sizes: SmallVec<[Size; 16]> = SmallVec::with_capacity(child_count);
+        child_sizes.resize(child_count, Size::ZERO);
         let mut past_runs = None;
         let mut run_count = 0_usize;
         let mut run_main = 0.0_f64;
@@ -944,10 +963,10 @@ impl RenderWrap {
             }
             items
         };
-        let extents = child_sizes
+        let extents: SmallVec<[(f64, f64); 16]> = child_sizes
             .iter()
             .map(|&size| (self.main_extent(size), self.cross_extent(size)))
-            .collect::<Vec<(f64, f64)>>();
+            .collect();
         let reserve = self.reserve_for(&constraints, &extents, past_runs);
         let (runs, shown, hidden) = self.arrange_runs(&extents, main_limit, reserve);
 
@@ -1141,10 +1160,16 @@ impl RenderWrap {
             measures += 1;
             Ok(size)
         })?;
+        let hit_runs = if self.spacing >= 0.0 && self.run_spacing >= 0.0 {
+            self.collect_hit_runs(&sized)
+        } else {
+            SmallVec::new()
+        };
         let decided = Decided {
             shown: sized.shown,
             hidden: sized.hidden,
             reserve: self.reserve_record(constraints, &sized),
+            hit_runs,
             measured: first_stand_in.is_none_or(|first| first >= sized.read_by_runs),
         };
 
@@ -1214,7 +1239,7 @@ impl RenderWrap {
     /// stand-in.
     fn commit_pass(
         &mut self,
-        ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
+        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
         size: Size,
         overflows: bool,
         decided: Decided,
@@ -1233,8 +1258,10 @@ impl RenderWrap {
             .commit_shown(ctx, Ok((size, decided.measured.then_some(overflows))))?;
         if accepted {
             self.shown = decided.shown;
-            if decided.measured {
+            self.hit_runs = decided.hit_runs;
+            if decided.measured && self.reserve != decided.reserve {
                 self.reserve = decided.reserve;
+                ctx.invalidate_dry_cache();
             }
         }
         Ok(size)
@@ -1246,6 +1273,7 @@ impl RenderWrap {
 impl RenderBox for RenderWrap {
     type Arity = Variable;
     type ParentData = BoxParentData;
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("has_visual_overflow", &self.overflow.clips());
@@ -1265,6 +1293,7 @@ impl RenderBox for RenderWrap {
     ) -> flui_rendering::RenderResult<Size> {
         self.overflow.begin();
         self.shown = Shown::default();
+        self.hit_runs.clear();
         // An error, or a panic in a child's layout or in the split's wake,
         // leaves the overflow answer and what the wrap shows as `begin` and
         // the line above wrote them.
@@ -1424,11 +1453,111 @@ impl RenderBox for RenderWrap {
 
         // Reverse paint order: the indicator is painted last, on top.
         let shown = self.shown;
-        shown
-            .indicator
-            .into_iter()
-            .chain((0..shown.leading).rev())
+        if let Some(indicator) = shown.indicator
+            && ctx.hit_test_child_at_layout_offset(indicator)
+        {
+            return true;
+        }
+        if shown.leading == 0 {
+            return false;
+        }
+        if !self.hit_runs.is_empty()
+            && let Some(hit) = self.hit_test_runs_in_sequence(ctx)
+        {
+            return hit;
+        }
+        (0..shown.leading)
+            .rev()
             .any(|i| ctx.hit_test_child_at_layout_offset(i))
+    }
+}
+
+impl RenderWrap {
+    /// Collects the cross-axis interval and leading-child range of each run in
+    /// ascending cross-axis order, matching [`Self::visit_offsets`].
+    fn collect_hit_runs(&self, sized: &WrapSizes) -> SmallVec<[HitRun; 8]> {
+        let runs = &sized.runs;
+        let mut hit_runs = SmallVec::with_capacity(runs.len());
+        if runs.is_empty() {
+            return hit_runs;
+        }
+        let container_cross = self.cross_extent(sized.container);
+        let (_, flip_cross) = self.axes_flipped();
+        let num_runs = runs.len();
+        let total_cross: f64 = runs.iter().map(|run| run.cross_axis_extent).sum::<f64>()
+            + self.run_spacing * num_runs.saturating_sub(1) as f64;
+        let (mut cross_cursor, run_gap) = distribute_space(
+            self.run_alignment,
+            (container_cross - total_cross).max(0.0),
+            self.run_spacing,
+            num_runs,
+            flip_cross,
+        );
+        for run_position in 0..num_runs {
+            let run = &runs[if flip_cross {
+                num_runs - 1 - run_position
+            } else {
+                run_position
+            }];
+            hit_runs.push(HitRun {
+                cross_start: cross_cursor,
+                cross_extent: run.cross_axis_extent,
+                first_child: run.first_child_index,
+                child_count: run.child_count,
+            });
+            cross_cursor += run.cross_axis_extent + run_gap;
+        }
+        hit_runs
+    }
+
+    /// Binary-searches `self.hit_runs` along the cross axis and searches each
+    /// candidate run's leading children along `self.direction` when the walk
+    /// lent laid-out child rects (ADR-0440). Returns `None` when rects are not
+    /// lent or a child has no rect, telling `hit_test` to fall back to scanning.
+    fn hit_test_runs_in_sequence(
+        &self,
+        ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>,
+    ) -> Option<bool> {
+        let cross = match self.direction {
+            Axis::Horizontal => ctx.position().dy,
+            Axis::Vertical => ctx.position().dx,
+        };
+        let first_after = self
+            .hit_runs
+            .partition_point(|run| run.cross_start <= cross);
+        if first_after == 0 {
+            return ctx.try_hit_test_children_in_sequence(0..0, self.direction);
+        }
+        let (_, flip_cross) = self.axes_flipped();
+        let mut candidates: SmallVec<[usize; 4]> = SmallVec::new();
+        let mut rank = first_after;
+        let mut non_empty = 0;
+        while rank > 0 && non_empty < 2 {
+            rank -= 1;
+            let run = self.hit_runs[rank];
+            if run.cross_extent > 0.0 {
+                non_empty += 1;
+            }
+            if run.child_count > 0 {
+                candidates.push(rank);
+            }
+        }
+        if candidates.is_empty() {
+            return ctx.try_hit_test_children_in_sequence(0..0, self.direction);
+        }
+        if flip_cross {
+            candidates.reverse();
+        }
+        for rank in candidates {
+            let run = self.hit_runs[rank];
+            if ctx.try_hit_test_children_in_sequence(
+                run.first_child..run.first_child + run.child_count,
+                self.direction,
+            )? {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 }
 

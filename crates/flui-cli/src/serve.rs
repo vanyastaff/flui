@@ -425,14 +425,14 @@ impl Response {
 /// asset fetch. `None` for an empty read.
 fn read_request(stream: &mut TcpStream) -> io::Result<Head> {
     let deadline = Deadline {
-        stream: stream.try_clone()?,
+        stream,
         until: Instant::now() + REQUEST_HEAD,
     };
     let mut reader = BufReader::new(deadline).take(MAX_HEAD as u64);
     // A line that ends without its line feed ends the head unfinished: cut
     // at the cap (`limit() == 0`) it is too large, at the stream's end it is
     // a client that went away.
-    let unfinished = |reader: &io::Take<BufReader<Deadline>>| {
+    let unfinished = |reader: &io::Take<BufReader<Deadline<'_>>>| {
         if reader.limit() == 0 {
             Head::TooLarge
         } else {
@@ -539,12 +539,12 @@ impl Drop for Slot<'_> {
 }
 
 /// A stream whose reads end at `until`, however the bytes trickle in.
-struct Deadline {
-    stream: TcpStream,
+struct Deadline<'a> {
+    stream: &'a mut TcpStream,
     until: Instant,
 }
 
-impl Read for Deadline {
+impl Read for Deadline<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -791,9 +791,10 @@ fn mime_for(path: &Path) -> &'static str {
 /// Add the reload script before `</body>` (or at the end when there is none).
 fn inject_reload_script(html: &[u8], generation: u64) -> Vec<u8> {
     let tag = format!("<script src=\"{RELOAD_SCRIPT_PATH}?generation={generation}\"></script>\n");
-    let text = String::from_utf8_lossy(html);
-    let Some(at) = text.rfind("</body>") else {
-        let mut out = html.to_vec();
+    let needle = b"</body>";
+    let Some(at) = html.windows(needle.len()).rposition(|w| w == needle) else {
+        let mut out = Vec::with_capacity(html.len() + tag.len());
+        out.extend_from_slice(html);
         out.extend_from_slice(tag.as_bytes());
         return out;
     };
@@ -814,9 +815,6 @@ fn refuse(stream: &mut TcpStream, response: Response, until: Instant) {
         return;
     }
     let _ = stream.shutdown(Shutdown::Write);
-    let Ok(stream) = stream.try_clone() else {
-        return;
-    };
     let _ = io::copy(
         &mut Deadline { stream, until }.take(MAX_HEAD as u64),
         &mut io::sink(),
@@ -1662,6 +1660,88 @@ mod tests {
                 "missing files traversal and directories are 404 and head has no body",
                 missing_files_traversal_and_directories_are_404_and_head_has_no_body,
             ),
+            (
+                "a child process spawned mid-request does not keep the connection open",
+                a_child_process_spawned_mid_request_does_not_keep_the_connection_open,
+            ),
         ]);
+    }
+
+    fn a_child_process_spawned_mid_request_does_not_keep_the_connection_open() {
+        let (_dir, server) = fixture();
+
+        let mut client = TcpStream::connect(server.addr).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("read timeout");
+        write!(
+            client,
+            "GET /index.html HTTP/1.1\r\nHost: {}\r\n",
+            server.addr
+        )
+        .expect("partial head");
+        client.flush().expect("flush");
+        // Let the server accept and enter `read_request`, waiting on the blank line.
+        thread::sleep(Duration::from_millis(50));
+
+        // Spawn a child process that stays alive until its stdin closes.
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("findstr")
+            .arg("^")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn child");
+        #[cfg(not(windows))]
+        let mut child = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn child");
+
+        // Finish the request so the server writes the response and closes its socket.
+        client.write_all(b"\r\n").expect("finish head");
+        client.flush().expect("flush");
+
+        let mut response = Vec::new();
+        let read_result = client.read_to_end(&mut response);
+
+        // Clean up the child regardless of assertion outcome.
+        drop(child.stdin.take());
+        let _ = child.kill();
+        let _ = child.wait();
+
+        read_result.expect(
+            "client must see EOF once the server closes the connection, even while a child process is alive",
+        );
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "got: {text}");
+    }
+
+    #[test]
+    fn inject_reload_script_handles_non_utf8_bytes_without_panicking() {
+        // Invalid UTF-8 bytes before `</body>` expand under `from_utf8_lossy`;
+        // raw-byte search must slice at the exact byte offset without OOB panic.
+        let html = b"<html><body>\xff\xfe\xfd</body></html>";
+        let out = inject_reload_script(html, 7);
+        let expected_tag = format!("<script src=\"{RELOAD_SCRIPT_PATH}?generation=7\"></script>\n");
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"<html><body>\xff\xfe\xfd");
+        expected.extend_from_slice(expected_tag.as_bytes());
+        expected.extend_from_slice(b"</body></html>");
+        assert_eq!(out, expected);
+
+        let no_body = b"\xff\xfe<p>hi</p>";
+        let out_no_body = inject_reload_script(no_body, 3);
+        assert!(out_no_body.starts_with(no_body));
+        assert!(out_no_body.ends_with(b"</script>\n"));
+
+        // Short tail after `</body>` where `from_utf8_lossy` pushes `at > html.len()`.
+        let short_oob = b"\xff\xfe\xfd\xff</body>";
+        let out_short = inject_reload_script(short_oob, 1);
+        assert!(out_short.starts_with(b"\xff\xfe\xfd\xff<script"));
+        assert!(out_short.ends_with(b"</body>"));
     }
 }

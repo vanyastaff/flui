@@ -71,4 +71,5 @@ mod input_sequences;
 mod replay_determinism;
 mod scroll_contact;
 mod surface_withdrawal;
+mod tap_regions;
 mod touchpad_swipes;

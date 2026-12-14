@@ -1,6 +1,8 @@
-// Compact 52-byte axis-aligned antialiased (rounded or translucent) rectangle
-// shader for Painter's-Order Early-Z Pass 2 (1.54× smaller than 80-byte `RectInstance`):
-// skips affine transform, clip SDF evaluation, and hard-edge branching.
+// Compact 68-byte axis-aligned antialiased rounded box or concentric band for
+// painter's-order early-Z pass 2: no affine transform; its clip slot and
+// scissor ride in the instance so runs under different clips share one draw
+// (ADR-0427 §3). The clipped variant evaluates the clip table, the unclipped
+// one folds `clipAlphaFromTable` to 1.
 
 struct VertexInput {
     @location(0) position: vec2<f32>,
@@ -11,14 +13,20 @@ struct InstanceInput {
     @location(3) color: vec4<f32>,
     @location(4) corner_radii: vec4<f32>,
     @location(5) depth_z: f32,
+    @location(6) stroke_width: f32,
+    @location(7) clip_id: u32,
+    @location(8) scissor: vec2<u32>,
 }
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) rect_size: vec2<f32>,
-    @location(3) corner_radii: vec4<f32>,
+    @location(2) @interpolate(flat) rect_size: vec2<f32>,
+    @location(3) @interpolate(flat) corner_radii: vec4<f32>,
+    @location(4) world_pos: vec2<f32>,
+    @location(5) @interpolate(flat) stroke_width: f32,
+    @location(6) @interpolate(flat) clip_id: u32,
 }
 
 struct Viewport {
@@ -36,24 +44,35 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     let size_safe = max(instance.bounds.zw, vec2<f32>(1e-6, 1e-6));
     let expand = vec2<f32>(fringe_device) / size_safe;
     let exp_pos = vertex.position * (1.0 + 2.0 * expand) - expand;
-    let device_pos = exp_pos * instance.bounds.zw + instance.bounds.xy;
+    let device_pos = clampToTexelScissor(
+        exp_pos * instance.bounds.zw + instance.bounds.xy,
+        instance.scissor,
+        viewport.root_origin,
+    );
 
     let clip_x = ((device_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((device_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
 
     out.position = vec4<f32>(clip_x, clip_y, instance.depth_z, 1.0);
     out.color = instance.color;
-    out.uv = exp_pos;
+    // Recomputed from the clamped position, so the clamp moves no texel's
+    // place on the shape.
+    out.uv = (device_pos - instance.bounds.xy) / size_safe;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
+    out.world_pos = device_pos;
+    out.stroke_width = instance.stroke_width;
+    out.clip_id = instance.clip_id;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = (in.uv - 0.5) * in.rect_size;
-    let dist = sdRoundedBox(p, in.rect_size * 0.5, in.corner_radii);
-    let normal = sdRoundedBoxNormal(p, in.rect_size * 0.5, in.corner_radii);
+    let half = in.rect_size * 0.5;
+    let dist = concentricBand(sdRoundedBox(p, half, in.corner_radii), in.stroke_width);
+    let normal = sdRoundedBoxNormal(p, half, in.corner_radii);
     let alpha = sdfToAlpha(dist, p, normal);
-    return vec4<f32>(in.color.rgb, in.color.a * alpha);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
+    return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);
 }

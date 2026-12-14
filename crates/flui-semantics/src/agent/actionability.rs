@@ -308,12 +308,9 @@ impl<'h> Hit<'h> {
 /// its bounds for it (the glyph boxes of a region that wraps), in logical
 /// pixels.
 fn hit_rects_of(owner: &SemanticsOwner, element: ElementRef) -> Option<&[Bounds<f64>]> {
-    owner.tree().iter().find_map(|(_, node)| {
-        node.accessibility_id()
-            .is_some_and(|id| id.as_u64() == element.element.get())
-            .then(|| node.hit_rects())
-            .flatten()
-    })
+    let id = crate::AccessibilityNodeId::from_u64(element.element.get())?;
+    let sid = owner.tree().find_by_accessibility_id(id)?;
+    owner.tree().get(sid)?.hit_rects()
 }
 
 /// The node a pointer at `point` reaches: for the first render object of the
@@ -396,7 +393,7 @@ fn is_self_or_under(node: &NodeRef<'_>, ancestor: &NodeRef<'_>) -> bool {
 }
 
 /// Whether the node or any ancestor refuses interaction.
-fn disabled_through_ancestors(node: &NodeRef<'_>) -> bool {
+pub(super) fn disabled_through_ancestors(node: &NodeRef<'_>) -> bool {
     let mut current = Some(*node);
     while let Some(candidate) = current {
         if candidate.is_disabled() {

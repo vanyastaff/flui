@@ -61,15 +61,12 @@ pub struct ElementTree {
     generations: GenSlots,
     /// Root element ID.
     root: Option<ElementId>,
-    /// Set whenever a render-bearing element is inserted, so the post-build
-    /// pass ([`reorder_render_children_after_build`]) knows a render child may
-    /// have attached out of element-slot order (a component ancestor — a
-    /// `StatelessView`/`ParentDataView` — builds its render descendant in a
-    /// *later* `build_scope` iteration than a render sibling that already
-    /// appended itself). Cleared by that pass. No insert ⇒ no reorder work.
+    /// Dirty render parents and parentless non-render roots whose direct render
+    /// frontiers may have drifted from element-slot order during the current
+    /// build drain; drained by [`reorder_render_children_after_build`].
     ///
     /// [`reorder_render_children_after_build`]: ElementTree::reorder_render_children_after_build
-    needs_render_reorder: bool,
+    dirty_render_order: render_children::DirtyRenderOrder,
     reconcile_state: Rc<ReconcileState>,
     /// The buffers `remove_subtree` walks into, reused across removals.
     removal_scratch: RemovalScratch,
@@ -108,7 +105,7 @@ impl ElementTree {
             nodes: Slab::new(),
             generations: GenSlots::new(),
             root: None,
-            needs_render_reorder: false,
+            dirty_render_order: render_children::DirtyRenderOrder::default(),
             reconcile_state: Rc::new(ReconcileState::default()),
             removal_scratch: RemovalScratch::default(),
         }
@@ -120,7 +117,7 @@ impl ElementTree {
             nodes: Slab::with_capacity(capacity),
             generations: GenSlots::new(),
             root: None,
-            needs_render_reorder: false,
+            dirty_render_order: render_children::DirtyRenderOrder::default(),
             reconcile_state: Rc::new(ReconcileState::default()),
             removal_scratch: RemovalScratch::default(),
         }
@@ -1042,8 +1039,587 @@ mod tests {
                     "providers_folded_into_the_table_resolve_and_shadow",
                     providers_folded_into_the_table_resolve_and_shadow as fn(),
                 ),
+                (
+                    "retake_refreshes_descendant_depths_before_activation_schedules_dependency_builds",
+                    retake_refreshes_descendant_depths_before_activation_schedules_dependency_builds
+                        as fn(),
+                ),
+                (
+                    "post_build_render_reorder_visits_only_dirty_render_frontiers",
+                    post_build_render_reorder_visits_only_dirty_render_frontiers as fn(),
+                ),
+                (
+                    "dirty_render_order_covers_roots_inactive_tokens_and_sparse_slivers",
+                    dirty_render_order_covers_roots_inactive_tokens_and_sparse_slivers as fn(),
+                ),
             ],
         );
+    }
+
+    #[derive(Clone, StatelessView)]
+    struct DynamicSlotHost {
+        slot: std::rc::Rc<std::cell::RefCell<BoxedView>>,
+    }
+
+    impl StatelessView for DynamicSlotHost {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            self.slot.borrow().clone()
+        }
+    }
+
+    #[derive(Clone, StatelessView)]
+    struct KeyedRelocatingParent {
+        #[view(key)]
+        key: GlobalKey<()>,
+        generation: u32,
+        builds: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, u32)>>>,
+    }
+
+    impl StatelessView for KeyedRelocatingParent {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            self.builds.borrow_mut().push(("parent", self.generation));
+            ThemeDependentChild {
+                generation: self.generation,
+                builds: std::rc::Rc::clone(&self.builds),
+            }
+        }
+    }
+
+    #[derive(Clone, StatelessView)]
+    struct ThemeDependentChild {
+        generation: u32,
+        builds: std::rc::Rc<std::cell::RefCell<Vec<(&'static str, u32)>>>,
+    }
+
+    impl StatelessView for ThemeDependentChild {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            use crate::context::BuildContextExt as _;
+
+            let color = ctx
+                .depend_on::<Theme, _>(|theme| theme.data.color)
+                .unwrap_or(0);
+            self.builds
+                .borrow_mut()
+                .push(("child", color + self.generation * 100));
+            UnitRenderHost
+        }
+    }
+
+    fn retake_refreshes_descendant_depths_before_activation_schedules_dependency_builds() {
+        for deactivate_first in [false, true] {
+            let mut tree = ElementTree::new();
+            let mut owner = BuildOwner::new();
+            let pipeline = PipelineCell::new(flui_rendering::pipeline::PipelineOwner::new(
+                flui_rendering::TextContextHandle::standalone(),
+            ));
+            let root = tree.mount_root_with_pipeline_owner(
+                &UnitRenderHost.boxed(),
+                Some(pipeline),
+                &mut owner.element_owner_mut(),
+            );
+            let shallow_donor =
+                tree.insert(&theme(10).boxed(), root, 0, &mut owner.element_owner_mut());
+            let hop1 = tree.insert(&leaf("h1").boxed(), root, 1, &mut owner.element_owner_mut());
+            let hop2 = tree.insert(&leaf("h2").boxed(), hop1, 0, &mut owner.element_owner_mut());
+            let hop3 = tree.insert(&leaf("h3").boxed(), hop2, 0, &mut owner.element_owner_mut());
+            let deep_destination =
+                tree.insert(&theme(20).boxed(), hop3, 0, &mut owner.element_owner_mut());
+            tree.get_mut(root)
+                .unwrap()
+                .set_child_ids(&[shallow_donor, hop1]);
+            tree.get_mut(hop1).unwrap().set_child_ids(&[hop2]);
+            tree.get_mut(hop2).unwrap().set_child_ids(&[hop3]);
+            tree.get_mut(hop3)
+                .unwrap()
+                .set_child_ids(&[deep_destination]);
+
+            let builds = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let key = GlobalKey::<()>::new();
+            let shallow_slot = std::rc::Rc::new(std::cell::RefCell::new(
+                KeyedRelocatingParent {
+                    key: key.clone(),
+                    generation: 1,
+                    builds: std::rc::Rc::clone(&builds),
+                }
+                .boxed(),
+            ));
+            let deep_slot = std::rc::Rc::new(std::cell::RefCell::new(UnitRenderHost.boxed()));
+
+            let shallow_host = tree.insert(
+                &DynamicSlotHost {
+                    slot: std::rc::Rc::clone(&shallow_slot),
+                }
+                .boxed(),
+                shallow_donor,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            tree.get_mut(shallow_donor)
+                .unwrap()
+                .set_child_ids(&[shallow_host]);
+            let deep_host = tree.insert(
+                &DynamicSlotHost {
+                    slot: std::rc::Rc::clone(&deep_slot),
+                }
+                .boxed(),
+                deep_destination,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            tree.get_mut(deep_destination)
+                .unwrap()
+                .set_child_ids(&[deep_host]);
+
+            owner.schedule_build_for(
+                shallow_host,
+                tree.get(shallow_host).unwrap().depth(),
+                crate::RebuildReason::InitialMount,
+            );
+            owner.schedule_build_for(
+                deep_host,
+                tree.get(deep_host).unwrap().depth(),
+                crate::RebuildReason::InitialMount,
+            );
+            owner.build_scope(&mut tree);
+            assert_eq!(*builds.borrow(), [("parent", 1), ("child", 110)]);
+            builds.borrow_mut().clear();
+
+            *deep_slot.borrow_mut() = KeyedRelocatingParent {
+                key,
+                generation: 2,
+                builds: std::rc::Rc::clone(&builds),
+            }
+            .boxed();
+            if deactivate_first {
+                *shallow_slot.borrow_mut() = UnitRenderHost.boxed();
+                tree.mark_needs_build(shallow_host);
+                owner.schedule_build_for(
+                    shallow_host,
+                    tree.get(shallow_host).unwrap().depth(),
+                    crate::RebuildReason::StateChange,
+                );
+            }
+            tree.mark_needs_build(deep_host);
+            owner.schedule_build_for(
+                deep_host,
+                tree.get(deep_host).unwrap().depth(),
+                crate::RebuildReason::StateChange,
+            );
+
+            owner.build_scope(&mut tree);
+            assert_eq!(
+                *builds.borrow(),
+                [("parent", 2), ("child", 220)],
+                "deactivate_first={deactivate_first}: parent must rebuild once before its relocated child"
+            );
+        }
+    }
+
+    fn post_build_render_reorder_visits_only_dirty_render_frontiers() {
+        let mut tree = ElementTree::new();
+        let mut owner = BuildOwner::new();
+        let pipeline = PipelineCell::new(flui_rendering::pipeline::PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ));
+        let root = tree.mount_root_with_pipeline_owner(
+            &UnitRenderHost.boxed(),
+            Some(pipeline.clone()),
+            &mut owner.element_owner_mut(),
+        );
+
+        let mut branches = Vec::with_capacity(500);
+        let mut target_wrapper = None;
+        let mut target_branch = None;
+        let mut target_late = None;
+        for index in 0..500_usize {
+            let branch = tree.insert(
+                &UnitRenderHost.boxed(),
+                root,
+                index,
+                &mut owner.element_owner_mut(),
+            );
+            let wrapper = tree.insert(
+                &leaf("w").boxed(),
+                branch,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            let first = tree.insert(
+                &UnitRenderHost.boxed(),
+                wrapper,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            let second = tree.insert(
+                &UnitRenderHost.boxed(),
+                branch,
+                1,
+                &mut owner.element_owner_mut(),
+            );
+            tree.get_mut(wrapper).unwrap().set_child_ids(&[first]);
+            tree.get_mut(branch)
+                .unwrap()
+                .set_child_ids(&[wrapper, second]);
+            if index == 250 {
+                target_branch = Some(branch);
+                target_wrapper = Some(wrapper);
+                target_late = Some((first, second));
+            }
+            branches.push(branch);
+        }
+        tree.get_mut(root).unwrap().set_child_ids(&branches);
+
+        let mut arena = flui_foundation::arena::FrameArena::new();
+        let initial_visited = tree.reorder_render_children_after_build(&mut arena);
+        assert!(initial_visited > 2_000);
+
+        // Now mount one deferred render child inside `target_wrapper` (slot 1 of `target_wrapper`,
+        // which precedes `second` on `target_branch` even though it attached after `second`).
+        let branch = target_branch.unwrap();
+        let wrapper = target_wrapper.unwrap();
+        let (first, second) = target_late.unwrap();
+        let inserted = tree.insert(
+            &UnitRenderHost.boxed(),
+            wrapper,
+            1,
+            &mut owner.element_owner_mut(),
+        );
+        tree.get_mut(wrapper)
+            .unwrap()
+            .set_child_ids(&[first, inserted]);
+
+        let local_visited = tree.reorder_render_children_after_build(&mut arena);
+        assert_eq!(
+            local_visited, 5,
+            "localized render reorder must walk only branch + wrapper + 3 frontier nodes"
+        );
+        assert_eq!(
+            tree.reorder_render_children_after_build(&mut arena),
+            0,
+            "a clean second pass must return immediately without re-walking"
+        );
+
+        let branch_render = tree.get(branch).unwrap().element().render_id().unwrap();
+        let expected = [first, inserted, second]
+            .map(|id| tree.get(id).unwrap().element().render_id().unwrap());
+        pipeline.with(|owner| {
+            assert_eq!(
+                owner.render_tree().get(branch_render).unwrap().children(),
+                expected
+            );
+        });
+    }
+
+    #[derive(Clone)]
+    struct KeyedRenderHost {
+        key: GlobalKey<()>,
+    }
+
+    impl crate::RenderView for KeyedRenderHost {
+        type Protocol = flui_rendering::protocol::BoxProtocol;
+        type RenderObject = flui_objects::RenderSizedBox;
+
+        fn create_render_object(
+            &self,
+            _ctx: &crate::RenderObjectContext<'_>,
+        ) -> Self::RenderObject {
+            flui_objects::RenderSizedBox::shrink()
+        }
+
+        fn update_render_object(
+            &self,
+            _ctx: &crate::RenderObjectContext<'_>,
+            _render_object: &mut Self::RenderObject,
+        ) -> flui_rendering::RenderUpdateImpact {
+            flui_rendering::RenderUpdateImpact::NONE
+        }
+
+        fn has_children(&self) -> bool {
+            true
+        }
+    }
+
+    impl View for KeyedRenderHost {
+        fn key(&self) -> Option<&dyn flui_foundation::ViewKey> {
+            Some(&self.key)
+        }
+
+        fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
+            crate::element::ElementKind::render_variable(self)
+        }
+    }
+
+    fn dirty_render_order_covers_roots_inactive_tokens_and_sparse_slivers() {
+        let mut arena = flui_foundation::arena::FrameArena::new();
+
+        // 1a. A renderless root without a PipelineOwner records and clears `dirty_render_order.roots`
+        //     cleanly without leaving stale marks behind.
+        {
+            let mut tree = ElementTree::new();
+            let mut owner = BuildOwner::new();
+            let non_render_root =
+                tree.mount_root(&leaf("root").boxed(), &mut owner.element_owner_mut());
+            let child = tree.insert(
+                &leaf("child").boxed(),
+                non_render_root,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            tree.get_mut(non_render_root)
+                .unwrap()
+                .set_child_ids(&[child]);
+            tree.mark_render_reorder_needed_for(child);
+            assert_eq!(tree.reorder_render_children_after_build(&mut arena), 2);
+            assert_eq!(tree.reorder_render_children_after_build(&mut arena), 0);
+        }
+
+        // 1b. Multi-parent top-down depth sort settles a shallower ancestor before a deeper
+        //     descendant even when the deeper parent was marked dirty first.
+        {
+            let mut tree = ElementTree::new();
+            let mut owner = BuildOwner::new();
+            let pipeline = PipelineCell::new(flui_rendering::pipeline::PipelineOwner::new(
+                flui_rendering::TextContextHandle::standalone(),
+            ));
+            let root = tree.mount_root_with_pipeline_owner(
+                &UnitRenderHost.boxed(),
+                Some(pipeline.clone()),
+                &mut owner.element_owner_mut(),
+            );
+            let outer = tree.insert(
+                &UnitRenderHost.boxed(),
+                root,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            let inner = tree.insert(
+                &UnitRenderHost.boxed(),
+                outer,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            let leaf_a = tree.insert(
+                &UnitRenderHost.boxed(),
+                inner,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            let leaf_b = tree.insert(
+                &UnitRenderHost.boxed(),
+                inner,
+                1,
+                &mut owner.element_owner_mut(),
+            );
+            tree.get_mut(root).unwrap().set_child_ids(&[outer]);
+            tree.get_mut(outer).unwrap().set_child_ids(&[inner]);
+            tree.get_mut(inner)
+                .unwrap()
+                .set_child_ids(&[leaf_b, leaf_a]);
+            let _ = tree.reorder_render_children_after_build(&mut arena);
+
+            // Mark `inner` (depth 2) dirty BEFORE `outer` (depth 1), while `outer` adopts `leaf_a`
+            // ahead of `inner` and `inner` keeps `[leaf_b]`.
+            tree.get_mut(inner).unwrap().set_child_ids(&[leaf_b]);
+            tree.mark_render_reorder_needed_for(inner);
+            tree.get_mut(outer).unwrap().set_child_ids(&[leaf_a, inner]);
+            tree.mark_render_reorder_needed_for(outer);
+
+            let _ = tree.reorder_render_children_after_build(&mut arena);
+            let outer_r = tree.get(outer).unwrap().element().render_id().unwrap();
+            let inner_r = tree.get(inner).unwrap().element().render_id().unwrap();
+            let a_r = tree.get(leaf_a).unwrap().element().render_id().unwrap();
+            let b_r = tree.get(leaf_b).unwrap().element().render_id().unwrap();
+            pipeline.with(|p| {
+                assert_eq!(
+                    p.render_tree().get(outer_r).unwrap().children(),
+                    &[a_r, inner_r]
+                );
+                assert_eq!(p.render_tree().get(inner_r).unwrap().children(), &[b_r]);
+            });
+        }
+
+        // 2. Soft-removed (`Lifecycle::Inactive`) GlobalKey render parent with drifted children
+        //    preserves its DetachedRenderSubtrees snapshot through `finalize_tree`, and settles its
+        //    children if retaken before finalization.
+        for retake_before_finalize in [false, true] {
+            let mut tree = ElementTree::new();
+            let mut owner = BuildOwner::new();
+            let pipeline = PipelineCell::new(flui_rendering::pipeline::PipelineOwner::new(
+                flui_rendering::TextContextHandle::standalone(),
+            ));
+            let root = tree.mount_root_with_pipeline_owner(
+                &UnitRenderHost.boxed(),
+                Some(pipeline.clone()),
+                &mut owner.element_owner_mut(),
+            );
+            let key = GlobalKey::<()>::new();
+            let keyed_parent = tree.insert(
+                &KeyedRenderHost { key: key.clone() }.boxed(),
+                root,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            let wrapper = tree.insert(
+                &leaf("w").boxed(),
+                keyed_parent,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            let second = tree.insert(
+                &UnitRenderHost.boxed(),
+                keyed_parent,
+                1,
+                &mut owner.element_owner_mut(),
+            );
+            let late_first = tree.insert(
+                &UnitRenderHost.boxed(),
+                wrapper,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            tree.get_mut(wrapper).unwrap().set_child_ids(&[late_first]);
+            tree.get_mut(keyed_parent)
+                .unwrap()
+                .set_child_ids(&[wrapper, second]);
+            tree.get_mut(root).unwrap().set_child_ids(&[keyed_parent]);
+
+            // Soft-remove `keyed_parent` BEFORE `reorder_render_children_after_build` runs: its
+            // render children are still in attach order `[second, late_first]`.
+            tree.remove(keyed_parent, &mut owner.element_owner_mut());
+            let _ = tree.reorder_render_children_after_build(&mut arena);
+
+            if retake_before_finalize {
+                let retaken = tree.insert(
+                    &KeyedRenderHost { key }.boxed(),
+                    root,
+                    0,
+                    &mut owner.element_owner_mut(),
+                );
+                assert_eq!(retaken, keyed_parent);
+                tree.get_mut(root).unwrap().set_child_ids(&[retaken]);
+                let _ = tree.reorder_render_children_after_build(&mut arena);
+                let kp_render = tree.get(retaken).unwrap().element().render_id().unwrap();
+                let expected = [late_first, second]
+                    .map(|id| tree.get(id).unwrap().element().render_id().unwrap());
+                pipeline.with(|p| {
+                    assert_eq!(p.render_tree().get(kp_render).unwrap().children(), expected);
+                });
+            }
+            owner.finalize_tree(&mut tree);
+        }
+
+        // 3. GlobalKey retake into a component sparse child of a `SliverList` attaches and stamps
+        //    the relocated render node, and `relocate_sparse_child` re-sorts the sliver's children.
+        {
+            type BoxObject = Box<
+                dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::BoxProtocol>,
+            >;
+            let mut tree = ElementTree::new();
+            let mut owner = BuildOwner::new();
+            let pipeline = PipelineCell::new(flui_rendering::pipeline::PipelineOwner::new(
+                flui_rendering::TextContextHandle::standalone(),
+            ));
+            let root = tree.mount_root_with_pipeline_owner(
+                &UnitRenderHost.boxed(),
+                Some(pipeline.clone()),
+                &mut owner.element_owner_mut(),
+            );
+            let donor = tree.insert(
+                &UnitRenderHost.boxed(),
+                root,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            let sliver_view = crate::element::SliverList::list(
+                24.0,
+                (0..10).map(|_| leaf("s").boxed()).collect(),
+            );
+            let sliver = tree.insert(
+                &sliver_view.boxed(),
+                root,
+                1,
+                &mut owner.element_owner_mut(),
+            );
+            tree.get_mut(root).unwrap().set_child_ids(&[donor, sliver]);
+
+            let key = GlobalKey::<()>::new();
+            let candidate = tree.insert(
+                &KeyedRenderHost { key: key.clone() }.boxed(),
+                donor,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            tree.get_mut(donor).unwrap().set_child_ids(&[candidate]);
+            let _ = tree.reorder_render_children_after_build(&mut arena);
+
+            // Mount a sparse component child at logical slot 2 under `sliver`, plus an existing
+            // sparse render sibling at slot 5.
+            let sliver_render = tree.get(sliver).unwrap().element().render_id().unwrap();
+            let existing_sparse = pipeline.with_mut(|p| {
+                let id = p
+                    .insert_child_render_object(
+                        sliver_render,
+                        Box::new(flui_objects::RenderSizedBox::shrink()) as BoxObject,
+                    )
+                    .unwrap();
+                let _ = p.update_parent_data(id, |slot| {
+                    slot.set(Box::new(SliverMultiBoxAdaptorParentData::new(5)));
+                    flui_rendering::RenderUpdateImpact::NONE
+                });
+                id
+            });
+            let sparse_component = tree.insert(
+                &leaf("item2").boxed(),
+                sliver,
+                2,
+                &mut owner.element_owner_mut(),
+            );
+
+            let guard = tree.begin_reconcile(sparse_component);
+            let retaken = tree.insert(
+                &KeyedRenderHost { key }.boxed(),
+                sparse_component,
+                0,
+                &mut owner.element_owner_mut(),
+            );
+            drop(guard);
+            assert_eq!(retaken, candidate);
+            tree.get_mut(sparse_component)
+                .unwrap()
+                .set_child_ids(&[retaken]);
+            let _ = tree.reorder_render_children_after_build(&mut arena);
+
+            let retaken_render = tree.get(retaken).unwrap().element().render_id().unwrap();
+            pipeline.with(|p| {
+                assert_eq!(p.render_tree().parent(retaken_render), Some(sliver_render));
+                assert_eq!(
+                    p.render_tree().get(sliver_render).unwrap().children(),
+                    &[retaken_render, existing_sparse]
+                );
+            });
+
+            // Now relocate `sparse_component` from logical slot 2 to slot 8 and restamp:
+            // `relocate_sparse_child` marks `sliver` so `reorder_render_children_after_build`
+            // settles `[existing_sparse (5), retaken_render (8)]`.
+            tree.relocate_sparse_child(sparse_component, 8, &owner.element_owner_mut());
+            pipeline.with_mut(|p| {
+                crate::element::behavior_commons::stamp_sliver_slot(
+                    p,
+                    retaken_render,
+                    flui_rendering::parent_data::SliverSlot {
+                        logical: 8,
+                        semantic: Some(8),
+                    },
+                );
+            });
+            let _ = tree.reorder_render_children_after_build(&mut arena);
+            pipeline.with(|p| {
+                assert_eq!(
+                    p.render_tree().get(sliver_render).unwrap().children(),
+                    &[existing_sparse, retaken_render]
+                );
+            });
+        }
     }
 }
 #[cfg(test)]

@@ -13,6 +13,11 @@ use std::rc::{Rc, Weak};
 use crate::identity::AccessibilityNodeId;
 use crate::node::SemanticsNode;
 
+/// The most dirty ids [`SemanticsTree::mark_all_clean`] keeps room for: a
+/// frame that changes a few nodes reuses the set, and one grown by a full
+/// republish of a large tree is let go.
+const KEPT_DIRTY_ROOM: usize = 256;
+
 // ============================================================================
 // SEMANTICS TREE
 // ============================================================================
@@ -101,6 +106,13 @@ pub struct SemanticsTree {
     /// publish; grows only while no publisher is attached, in which case
     /// the arena itself is the caller's to manage.
     removed_stable: Vec<u64>,
+
+    /// Set once a caller obtains `&mut SemanticsNode` directly (`get_mut`,
+    /// `iter_mut`) or inserts/replaces a node with pre-populated parent/child
+    /// links. While `false`, `child.parent()` is the exact inverse of every
+    /// parent's `children` list, so `add_child` appends in `O(1)` without a
+    /// linear duplicate scan.
+    unchecked_edges: bool,
 }
 
 impl SemanticsTree {
@@ -114,6 +126,7 @@ impl SemanticsTree {
             stable_index: FxHashMap::default(),
             aliased_identities: 0,
             removed_stable: Vec::new(),
+            unchecked_edges: false,
         }
     }
 
@@ -127,6 +140,7 @@ impl SemanticsTree {
             stable_index: FxHashMap::default(),
             aliased_identities: 0,
             removed_stable: Vec::new(),
+            unchecked_edges: false,
         }
     }
 
@@ -194,6 +208,9 @@ impl SemanticsTree {
     /// let id = tree.insert(node);
     /// ```
     pub fn insert(&mut self, node: SemanticsNode) -> SemanticsId {
+        if node.parent().is_some() || !node.children().is_empty() {
+            self.unchecked_edges = true;
+        }
         let is_dirty = node.is_dirty();
         let stable = node.accessibility_id();
         let slab_index = self.nodes.insert(node);
@@ -258,6 +275,11 @@ impl SemanticsTree {
     /// mutation. A borrow that turns out to be read-only costs one spurious
     /// dirty bit that the next flush clears without publishing anything.
     pub fn get_mut(&mut self, id: SemanticsId) -> Option<&mut SemanticsNode> {
+        self.unchecked_edges = true;
+        self.node_mut_internal(id)
+    }
+
+    fn node_mut_internal(&mut self, id: SemanticsId) -> Option<&mut SemanticsNode> {
         let node = self.nodes.get_mut(id.get() - 1)?;
         self.memberships.get_mut().remove(&id);
         if !node.is_dirty() {
@@ -267,10 +289,12 @@ impl SemanticsTree {
         Some(node)
     }
 
-    /// Removes `id` and every descendant, children before their parent
-    /// (each through [`Self::remove_shallow`], so parent links, the root,
-    /// the dirty set and the stable index stay consistent), and returns the
-    /// removed `id` node.
+    /// Removes `id` and every descendant in `O(N)`.
+    ///
+    /// Unlinks `id` from its external parent once (marking that parent dirty),
+    /// then evicts every node in the subtree from storage, `root`, `dirty`,
+    /// `memberships`, and the stable index before retiring removed descendants
+    /// under panic containment. Returns the removed `id` node.
     ///
     /// Returns `None` if `id` is not live, or — with a `tracing::warn!` and
     /// nothing removed — if the pre-walk meets a node twice. That is a
@@ -306,13 +330,44 @@ impl SemanticsTree {
             }
         }
 
-        // Drain in reverse: children are removed before their parents.
+        // Unlink the removed subtree's root from its external parent once,
+        // marking that parent dirty so incremental publishing reports the
+        // updated children list. Internal parent-child links inside the
+        // removed subtree are discarded directly in O(N) instead of O(N^2)
+        // per-child `SmallVec::retain` scans.
+        if let Some(parent_id) = self.get(id).and_then(SemanticsNode::parent)
+            && !visited.contains(&parent_id)
+            && let Some(parent) = self.node_mut_internal(parent_id)
+        {
+            parent.remove_child(id);
+        }
+
+        // Evict every node from tree indices before dropping any descendant
+        // so a panicking handler destructor cannot leave the tree half-removed.
         let mut removed_root = None;
+        let mut retired_descendants: SmallVec<[SemanticsNode; 16]> = SmallVec::new();
         for node_id in worklist.into_iter().rev() {
-            let removed = self.remove_shallow(node_id);
+            if self.root == Some(node_id) {
+                self.root = None;
+            }
+            let removed = self.nodes.try_remove(node_id.get() - 1);
+            self.memberships.get_mut().remove(&node_id);
+            self.dirty.remove(&node_id);
+            if let Some(stable) = removed.as_ref().and_then(SemanticsNode::accessibility_id) {
+                self.forget_stable(stable.as_u64(), node_id);
+            }
             if node_id == id {
                 removed_root = removed;
+            } else if let Some(node) = removed {
+                retired_descendants.push(node);
             }
+        }
+        if !retired_descendants.is_empty() {
+            let mut first = flui_foundation::panic::FirstPanic::new();
+            for node in retired_descendants {
+                first.retire(node);
+            }
+            first.resume();
         }
         removed_root
     }
@@ -333,13 +388,14 @@ impl SemanticsTree {
         if !self.contains(id) {
             return None;
         }
-        // Unlink from parent's children vec — matches the trait
-        // contract. `get_mut` also marks the parent dirty, which is
-        // load-bearing for incremental publishing: the parent's children
-        // list is part of its published payload, and republishing the
-        // parent is what tells an adapter the child is gone.
+        // Unlink from parent's children vec to match the trait
+        // contract. `node_mut_internal` marks the parent dirty without
+        // invalidating `unchecked_edges`, which is load-bearing for
+        // incremental publishing: the parent's children list is part of its
+        // published payload, and republishing the parent tells an adapter
+        // the child is gone.
         if let Some(parent_id) = self.get(id).and_then(SemanticsNode::parent)
-            && let Some(parent) = self.get_mut(parent_id)
+            && let Some(parent) = self.node_mut_internal(parent_id)
         {
             parent.remove_child(id);
         }
@@ -347,6 +403,17 @@ impl SemanticsTree {
             self.root = None;
         }
         let removed = self.nodes.try_remove(id.get() - 1);
+        if let Some(removed_node) = removed.as_ref() {
+            let orphaned: smallvec::SmallVec<[SemanticsId; 8]> =
+                removed_node.children().iter().copied().collect();
+            for child_id in orphaned {
+                if let Some(child) = self.node_mut_internal(child_id)
+                    && child.parent() == Some(id)
+                {
+                    child.set_parent(None);
+                }
+            }
+        }
         self.memberships.get_mut().remove(&id);
         self.dirty.remove(&id);
         if let Some(stable) = removed.as_ref().and_then(SemanticsNode::accessibility_id) {
@@ -388,6 +455,7 @@ impl SemanticsTree {
         self.dirty.clear();
         self.stable_index.clear();
         self.aliased_identities = 0;
+        self.unchecked_edges = false;
     }
 
     /// Whether `ancestor` is a strict ancestor of `descendant` (a node is not
@@ -451,25 +519,28 @@ impl SemanticsTree {
         let prev_parent = self.get(child_id).and_then(SemanticsNode::parent);
         if let Some(prev) = prev_parent {
             if prev == parent_id {
-                // Already attached to this parent — short-circuit. The
-                // node-level dedup in SemanticsNode::add_child would
-                // catch a double-add, but bailing here avoids the
-                // redundant mutation + dirty-bit ripple.
                 return;
             }
-            if let Some(prev_node) = self.get_mut(prev) {
+            if let Some(prev_node) = self.node_mut_internal(prev) {
                 prev_node.remove_child(child_id);
             }
         }
 
-        // 2. Attach to new parent. `SemanticsNode::add_child` already
-        //    has the containment dedup (node.rs).
-        if let Some(parent) = self.get_mut(parent_id) {
-            parent.add_child(child_id);
+        // 2. Attach to new parent. When no direct `&mut SemanticsNode` escape
+        //    has occurred (`!self.unchecked_edges`), step 1 already proved
+        //    `child_id` is absent from `parent.children`, so `push_unique_child`
+        //    appends in O(1) without an O(N) duplicate scan.
+        let unchecked = self.unchecked_edges;
+        if let Some(parent) = self.node_mut_internal(parent_id) {
+            if unchecked {
+                parent.add_child(child_id);
+            } else {
+                parent.push_unique_child(child_id);
+            }
         }
 
         // 3. Update child's parent pointer.
-        if let Some(child) = self.get_mut(child_id) {
+        if let Some(child) = self.node_mut_internal(child_id) {
             child.set_parent(Some(parent_id));
         }
     }
@@ -481,12 +552,12 @@ impl SemanticsTree {
             return;
         }
         // Update parent's children
-        if let Some(parent) = self.get_mut(parent_id) {
+        if let Some(parent) = self.node_mut_internal(parent_id) {
             parent.remove_child(child_id);
         }
 
         // Update child's parent
-        if let Some(child) = self.get_mut(child_id) {
+        if let Some(child) = self.node_mut_internal(child_id) {
             child.set_parent(None);
         }
     }
@@ -732,10 +803,10 @@ impl SemanticsTree {
     /// Marks a single node as dirty (no-op for a missing id).
     ///
     /// The tree-level entry point for "this node's published payload is
-    /// stale" — routes through [`Self::get_mut`] so the O(1) dirty
-    /// accounting observes the transition.
+    /// stale": routes through `node_mut_internal` so the O(1) dirty
+    /// accounting observes the transition without invalidating edge tracking.
     pub fn mark_dirty(&mut self, id: SemanticsId) {
-        let _ = self.get_mut(id);
+        let _ = self.node_mut_internal(id);
     }
 
     /// Marks every node as dirty.
@@ -750,14 +821,22 @@ impl SemanticsTree {
     }
 
     /// Marks all nodes as clean.
+    ///
+    /// The dirty set keeps its room while it is at most 256 ids
+    /// (`KEPT_DIRTY_ROOM`), so a frame that changes a few nodes marks them
+    /// without asking the heap for a new set; a set grown past that, by a full
+    /// republish, is let go rather than pinned for the tree's life.
     pub fn mark_all_clean(&mut self) {
         // Bits are cleared through the set, not a full-arena sweep: only
         // members can have a set bit (every bit-setting seam also inserts),
         // so this is O(dirty).
-        for id in std::mem::take(&mut self.dirty) {
+        for id in self.dirty.drain() {
             if let Some(node) = self.nodes.get_mut(id.get() - 1) {
                 node.mark_clean();
             }
+        }
+        if self.dirty.capacity() > KEPT_DIRTY_ROOM {
+            self.dirty = FxHashSet::default();
         }
     }
 
@@ -808,6 +887,11 @@ impl SemanticsTree {
         self.stable_index.contains_key(&raw)
     }
 
+    /// Views the pending removed stable accessibility IDs without draining them.
+    pub(crate) fn removed_accessibility_ids(&self) -> &[u64] {
+        &self.removed_stable
+    }
+
     /// Drains the stable identities removed since the last drain.
     ///
     /// The publish path's O(removed) prune feed — see the `removed_stable`
@@ -817,24 +901,46 @@ impl SemanticsTree {
         std::mem::take(&mut self.removed_stable)
     }
 
-    /// Replaces the node stored at `id` in place, preserving the arena id
-    /// and the parent link (so the parent's children vector stays valid
+    /// Replaces the node stored at `id` in place with `node`, preserving `id`'s
+    /// arena slot and parent link (so the parent's children list stays valid
     /// without re-linking).
     ///
-    /// The subtree-graft primitive: re-assembly replaces a boundary node's
-    /// content while every reference to it — its parent's children list,
-    /// its published stable identity — survives. The caller owns the
-    /// children: the OLD node's children must already have been removed (or
-    /// be about to be re-attached), and the NEW node starts with whatever
-    /// children the caller attaches afterwards. Returns `false` (and
+    /// Children removed from the previous node have their `parent` cleared when
+    /// it still pointed to `id`; newly listed children with no current parent
+    /// have `parent` set to `Some(id)` (without stealing children owned by
+    /// another parent or creating self-parent links). Returns `false` (and
     /// changes nothing) if `id` is not live.
     pub fn replace_node(&mut self, id: SemanticsId, mut node: SemanticsNode) -> bool {
+        let new_has_children = !node.children().is_empty();
         let Some(slot) = self.nodes.get_mut(id.get() - 1) else {
             return false;
         };
+        if new_has_children || !slot.children().is_empty() {
+            self.unchecked_edges = true;
+        }
         node.set_parent(slot.parent());
         self.memberships.get_mut().remove(&id);
+        let new_children: smallvec::SmallVec<[SemanticsId; 8]> =
+            node.children().iter().copied().collect();
         let old = std::mem::replace(slot, node);
+
+        for &child_id in old.children() {
+            if child_id != id
+                && !new_children.contains(&child_id)
+                && let Some(child) = self.nodes.get_mut(child_id.get() - 1)
+                && child.parent() == Some(id)
+            {
+                child.set_parent(None);
+            }
+        }
+        for &child_id in &new_children {
+            if child_id != id
+                && let Some(child) = self.nodes.get_mut(child_id.get() - 1)
+                && child.parent().is_none()
+            {
+                child.set_parent(Some(id));
+            }
+        }
 
         let old_stable = old.accessibility_id();
         let new_stable = self.nodes[id.get() - 1].accessibility_id();
@@ -850,6 +956,12 @@ impl SemanticsTree {
         // Replacement is a mutation: the slot's published payload changed.
         self.mark_dirty(id);
         true
+    }
+
+    /// Whether an escaped mutable borrow or replacement may have edited edges
+    /// outside `add_child`/`remove_child`.
+    pub(crate) const fn has_unchecked_edges(&self) -> bool {
+        self.unchecked_edges
     }
 
     // ========== Iteration ==========
@@ -869,6 +981,7 @@ impl SemanticsTree {
     /// mutation through the handed-out `&mut`, and under-counting would let
     /// a real change slip past the O(1) dirty check.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (SemanticsId, &mut SemanticsNode)> + '_ {
+        self.unchecked_edges = true;
         self.mark_all_dirty();
         self.memberships.get_mut().clear();
         self.nodes
@@ -935,5 +1048,90 @@ mod slab_hygiene_tests {
         assert_eq!(tree.len(), 0);
         assert!(!tree.contains(mid));
         assert!(!tree.contains(leaf));
+    }
+
+    #[test]
+    fn unchecked_edges_fast_path_survives_incremental_edits_and_falls_back_on_escaped_borrow() {
+        let mut tree = SemanticsTree::new();
+        let root = tree.insert(empty_node());
+        let a = tree.insert(empty_node());
+        let b = tree.insert(empty_node());
+        tree.add_child(root, a);
+        tree.add_child(root, b);
+        tree.mark_dirty(a);
+        assert!(
+            !tree.unchecked_edges,
+            "tree-managed insert, add_child and mark_dirty must keep unchecked_edges false"
+        );
+        assert!(tree.remove(b).is_some());
+        assert!(
+            !tree.unchecked_edges,
+            "tree-managed remove/remove_shallow must keep unchecked_edges false"
+        );
+
+        // Replacing a parent that currently holds children invalidates the inverse-edge fast path
+        // so re-attaching `a` cannot violate `push_unique_child`.
+        assert!(tree.replace_node(root, empty_node()));
+        assert!(
+            tree.unchecked_edges,
+            "replace_node over a parent with children must latch unchecked_edges"
+        );
+
+        tree.clear();
+        assert!(!tree.unchecked_edges, "clear resets unchecked_edges");
+        let root2 = tree.insert(empty_node());
+        let c = tree.insert(empty_node());
+        // Direct `&mut SemanticsNode` mutation via `get_mut` latches `unchecked_edges` and makes
+        // subsequent `add_child` deduplicate pre-pushed child IDs safely.
+        tree.get_mut(root2).unwrap().add_child(c);
+        assert!(tree.unchecked_edges);
+        tree.add_child(root2, c);
+        assert_eq!(tree.get(root2).unwrap().children(), &[c]);
+    }
+
+    #[test]
+    fn remove_non_root_subtree_unlinks_parent_once_and_cleans_descendants() {
+        let mut tree = SemanticsTree::new();
+        let root = tree.insert(empty_node());
+        let sub_root = tree.insert(empty_node());
+        let child = tree.insert(empty_node());
+        let grandchild = tree.insert(empty_node());
+        tree.set_root(Some(root));
+        tree.add_child(root, sub_root);
+        tree.add_child(sub_root, child);
+        tree.add_child(child, grandchild);
+        tree.nodes[root.get() - 1].mark_clean();
+        tree.dirty.clear();
+
+        assert!(tree.remove(sub_root).is_some());
+        assert!(!tree.unchecked_edges);
+        assert_eq!(tree.get(root).unwrap().children(), []);
+        assert!(tree.get(root).unwrap().is_dirty());
+        assert!(!tree.contains(sub_root));
+        assert!(!tree.contains(child));
+        assert!(!tree.contains(grandchild));
+        assert_eq!(tree.len(), 1);
+    }
+
+    #[test]
+    fn replace_node_updates_child_parent_links_without_dirtying_retained_children() {
+        let mut tree = SemanticsTree::new();
+        let root = tree.insert(empty_node());
+        let kept = tree.insert(empty_node());
+        let dropped = tree.insert(empty_node());
+        let adopted = tree.insert(empty_node());
+        tree.set_root(Some(root));
+        tree.add_child(root, kept);
+        tree.add_child(root, dropped);
+        tree.mark_all_clean();
+
+        let mut replacement = empty_node();
+        replacement.add_child(kept);
+        replacement.add_child(adopted);
+        assert!(tree.replace_node(root, replacement));
+        assert_eq!(tree.get(dropped).unwrap().parent(), None);
+        assert_eq!(tree.get(kept).unwrap().parent(), Some(root));
+        assert!(!tree.get(kept).unwrap().is_dirty());
+        assert_eq!(tree.get(adopted).unwrap().parent(), Some(root));
     }
 }

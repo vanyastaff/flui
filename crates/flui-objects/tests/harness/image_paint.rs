@@ -422,6 +422,44 @@ pub(super) fn harness_image_writes_its_folded_constraints_to_its_display_demand(
     assert_eq!(demand.constraints(), Some(parent.tighten(Some(80.0), None)));
 }
 
+/// A paint marks the image's `DisplayDemand` painted and wakes it at the first paint, with no
+/// pixels held yet; a layout alone leaves it unpainted, as a sliver leaves a child it lays out in
+/// its cache extent (ADR-0431).
+pub(super) fn harness_image_marks_its_display_demand_painted_at_its_first_paint() {
+    let mount = |demand: &DisplayDemand| {
+        let mut image = RenderImage::new(
+            Size::new(400.0, 300.0),
+            ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER),
+        );
+        let _ = image.set_display_demand(Some(demand.clone()));
+        let wakes = Rc::new(Cell::new(0_u32));
+        let counted = Rc::clone(&wakes);
+        demand.set_wake(Some(Rc::new(move || counted.set(counted.get() + 1))));
+        let tester = RenderTester::mount(box_node(image))
+            .with_constraints(BoxConstraints::loose(Size::new(200.0, 100.0)));
+        (tester, wakes)
+    };
+
+    let laid_out = DisplayDemand::new();
+    let (tester, wakes) = mount(&laid_out);
+    let _run = tester.run_layout();
+    assert!(!laid_out.painted(), "a layout alone paints nothing");
+    assert_eq!(wakes.get(), 1, "the layout's constraints alone wake it");
+
+    let shown = DisplayDemand::new();
+    let (tester, wakes) = mount(&shown);
+    let run = tester.run_frame();
+    assert!(shown.painted(), "a frame paints the placeholder");
+    assert_eq!(
+        wakes.get(),
+        2,
+        "the layout's constraints and the first paint"
+    );
+    let _run = run.run_frame_again();
+    assert!(shown.painted());
+    assert_eq!(wakes.get(), 2, "a later frame wakes nothing more");
+}
+
 /// The source size and the display demand each mark layout when they change, and nothing when
 /// set to what is held: a new image holds no demand, a clone of the record held is the same
 /// record, and another record is a change the next layout writes.

@@ -14,11 +14,6 @@ struct Params {
     _pad: f32,
 }
 
-struct VertexInput {
-    @location(0) position: vec2<f32>,
-    @location(1) uv: vec2<f32>,
-}
-
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -28,11 +23,14 @@ struct VertexOutput {
 @group(0) @binding(1) var nearest_sampler: sampler;
 @group(0) @binding(2) var<uniform> params: Params;
 
+// Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
 @vertex
-fn vs_main(input: VertexInput) -> VertexOutput {
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    let x = f32(vertex_index & 2u);
+    let y = f32((vertex_index << 1u) & 2u);
     var output: VertexOutput;
-    output.position = vec4<f32>(input.position, 0.0, 1.0);
-    output.uv = input.uv;
+    output.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+    output.uv = vec2<f32>(x, y);
     return output;
 }
 

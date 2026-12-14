@@ -4,9 +4,10 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, canonical_bits, canonical_bits_f64};
+use flui_foundation::geometry::{canonical_bits, canonical_bits_f64};
 use flui_layer::{BoundaryContent, ContentVersion, SceneNodeId};
 
+use crate::record::ctm::{Ctm, GridKind};
 use crate::record::pixel_shift::{PixelOrigin, split_translation};
 
 /// Whether a frame may replay recordings from the cache. A publication whose
@@ -45,16 +46,18 @@ impl CachePolicy {
 pub(crate) struct ResourceEpoch(pub(super) NonZeroU64);
 
 /// The device transform a chunk is recorded under, as far as its IR depends
-/// on it, in canonical bits (ADR-0098 §4): the linear part and the fraction
-/// of the translation. The whole pixels of the translation are the chunk's
-/// [`PixelOrigin`], which a replay shifts its IR by. A chunk moved by whole
-/// device pixels keeps its key when the fraction keeps its bits, which it
-/// does for a translation on a dyadic grid (whole pixels, or a quarter
-/// pixel); a non-dyadic fraction can round to other bits once the
-/// translation crosses a power of two, and that move records again, as one
-/// by a fraction of a pixel does.
+/// on it, in canonical bits (ADR-0098 §4), with the grid it fits edges to
+/// (ADR-0425 §3). Under a `Direct` grid the bits are the rest frame's: its
+/// scale and the fraction of its offset, so a carried translation, whole
+/// pixels by construction, changes no bit of the key. Under `Off` they are
+/// the linear part and the fraction of the drawing translation. The whole
+/// pixels are the chunk's [`PixelOrigin`], which a replay shifts its IR by.
+/// A non-dyadic fraction of an `Off` translation can round to other bits
+/// once the translation crosses a power of two, and that move records
+/// again, as one by a fraction of a pixel does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RasterKey {
+    pub(super) grid: GridKind,
     pub(super) linear: [u64; 4],
     pub(super) fraction: [u64; 2],
 }
@@ -67,8 +70,8 @@ impl RasterKey {
     /// The key of a chunk entered under `ctm` and the origin it is drawn at;
     /// `None` for a transform that is not a finite 2D affine one, or
     /// translates past the f32 lattice.
-    pub(crate) fn from_transform(ctm: &Matrix4) -> Option<(Self, PixelOrigin)> {
-        let m = &ctm.m;
+    pub(crate) fn from_ctm(ctm: &Ctm) -> Option<(Self, PixelOrigin)> {
+        let m = ctm.draw().to_cols_array();
         let planar = [m[2], m[3], m[6], m[7], m[8], m[9], m[11], m[14]]
             .iter()
             .all(|&value| value == 0.0)
@@ -84,7 +87,21 @@ impl RasterKey {
         {
             return None;
         }
+        if let Some(frame) = ctm.pixel_frame() {
+            let [x, y] = frame.whole();
+            if x.abs() >= TRANSLATION_LIMIT || y.abs() >= TRANSLATION_LIMIT {
+                return None;
+            }
+            let [sx, sy] = frame.scale();
+            let key = Self {
+                grid: GridKind::Direct,
+                linear: [sx, 0.0, 0.0, sy].map(canonical_bits_f64),
+                fraction: frame.fraction().map(canonical_bits_f64),
+            };
+            return Some((key, PixelOrigin::from_bounded(x, y)));
+        }
         let key = Self {
+            grid: GridKind::Off,
             linear: [m[0], m[1], m[4], m[5]].map(canonical_bits_f64),
             fraction: [m[12], m[13]].map(|t| canonical_bits_f64(split_translation(t).1)),
         };

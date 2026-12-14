@@ -5,7 +5,7 @@ use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
 use super::{DrawItem, GroupClip, SealedSegment};
-use crate::filters::resample::ResampleFilter;
+use crate::filters::resample::{Homography, ResampleFilter};
 
 /// Direction of the sRGB gamma transfer function.
 ///
@@ -93,6 +93,30 @@ pub(crate) enum LayerFilter {
     /// Constructed from the production `push_color_filter` path via
     /// `ColorFilter::LinearToSrgbGamma` / `ColorFilter::SrgbToLinearGamma`.
     Gamma(GammaDirection),
+}
+
+impl LayerFilter {
+    /// Returns `true` when applying this filter to transparent black
+    /// `(0, 0, 0, 0)` can produce non-zero alpha.
+    #[must_use]
+    pub(crate) fn modifies_transparent_black(&self) -> bool {
+        match self {
+            Self::ColorMatrix(m) => m[19] > 0.0,
+            Self::Mode { color, blend_mode } => {
+                color[3] > 0.0
+                    && !matches!(
+                        blend_mode,
+                        flui_painting::paint::BlendMode::Clear
+                            | flui_painting::paint::BlendMode::Dst
+                            | flui_painting::paint::BlendMode::SrcIn
+                            | flui_painting::paint::BlendMode::DstIn
+                            | flui_painting::paint::BlendMode::DstOut
+                            | flui_painting::paint::BlendMode::SrcAtop
+                    )
+            }
+            Self::Gamma(_) => false,
+        }
+    }
 }
 
 /// An inline-storage chain of [`LayerFilter`]s folded in `flush_opacity_layer`.
@@ -186,6 +210,21 @@ pub(crate) enum ImageFilterSpec {
     Chain(SmallVec<[ImageFilterPass; 4]>),
 }
 
+impl ImageFilterSpec {
+    /// Returns `true` when applying this image filter to a transparent
+    /// offscreen can produce non-zero alpha.
+    #[must_use]
+    pub(crate) fn modifies_transparent_black(&self) -> bool {
+        match self {
+            Self::Lut(lut) => lut.modifies_transparent_black(),
+            Self::Chain(passes) => passes
+                .iter()
+                .any(ImageFilterPass::modifies_transparent_black),
+            Self::Blur { .. } | Self::Morph { .. } => false,
+        }
+    }
+}
+
 /// A lowered, flattened image-filter pass.
 ///
 /// Passes are bounds-growing (`Morph`, `Blur`), bounds-preserving (`ColorMatrix`,
@@ -193,8 +232,9 @@ pub(crate) enum ImageFilterSpec {
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
-/// Adding a new variant requires adding a match arm in
-/// `apply_image_filter_passes`, enforced by the compiler (no `_` catch-all).
+/// Adding a new variant requires a match arm in `apply_image_filter_passes`
+/// (`layers/image_filter.rs`) and in `FrameGraphBuilder::filter_chain`
+/// (`graph/frame.rs`), which declares its targets; neither has a `_` arm.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
     /// Passthrough: render the input segment and copy it through unchanged.
@@ -277,6 +317,43 @@ pub(crate) enum ImageFilterPass {
         /// How the input is read between texels.
         filter: ResampleFilter,
     },
+    /// The input seen through a camera: a transform layer with a perspective
+    /// row (ADR-0437). Moves its support as [`Self::Resample`] does, through a
+    /// projective map whose bounds are cut at the camera plane.
+    Projective(Box<ProjectivePass>),
+}
+
+impl ImageFilterPass {
+    /// Returns `true` when applying this pass to transparent black can produce
+    /// non-zero alpha. Exhaustive over all variants so new passes must declare
+    /// their transparency behavior explicitly.
+    #[must_use]
+    pub(crate) fn modifies_transparent_black(&self) -> bool {
+        match self {
+            Self::ColorMatrix(m) => m[19] > 0.0,
+            Self::Lut(lut) => lut.modifies_transparent_black(),
+            Self::Identity
+            | Self::Morph { .. }
+            | Self::Blur { .. }
+            | Self::Resample { .. }
+            | Self::Projective(_) => false,
+        }
+    }
+}
+
+/// The pass a transform layer with a perspective row lowers to (ADR-0437).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProjectivePass {
+    /// From an output point to the input point it shows, in root device
+    /// pixels: the subtree as the transform outside the layer draws it, scaled
+    /// by the supersampling the painter chose.
+    pub(crate) map: Homography,
+    /// How the input is read between texels.
+    pub(crate) filter: ResampleFilter,
+    /// The input this pass may read, in root device pixels: a square of the
+    /// device's texture limit about the layer's origin, so the preimage of an
+    /// output near the plane's horizon never asks for a texture past it.
+    pub(crate) input_limit: Rect<f64>,
 }
 
 /// Root-space integer origin and texel dimensions of one working framebuffer stage
@@ -334,6 +411,9 @@ pub(crate) struct FilterOp {
     pub(crate) fb_origin: AttachmentOrigin,
     /// Exact initial input attachment dimensions, bounded and admitted before texture acquisition.
     pub(crate) fb_dim: (u32, u32),
+    /// The frame graph stages the lowering declared for this op (ADR-0429);
+    /// `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }
 
 impl FilterOp {
@@ -418,7 +498,9 @@ impl ImageFilterPass {
                 Ok((0, 0))
             }
             // A resample or LUT has no spatial kernel.
-            Self::Identity | Self::Resample { .. } | Self::Lut(_) => Ok((0, 0)),
+            Self::Identity | Self::Resample { .. } | Self::Projective(_) | Self::Lut(_) => {
+                Ok((0, 0))
+            }
         }
     }
 
@@ -427,6 +509,10 @@ impl ImageFilterPass {
         &self,
         input: Rect<f64>,
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
+        if let Self::Projective(pass) = self {
+            let reach = pass.filter.reach();
+            return Ok(pass.map.output_bounds(input.inflate(reach, reach)));
+        }
         if let Self::Resample { map, filter } = self {
             let reach = filter.reach();
             return Ok(crate::filters::resample::mapped_bounds(
@@ -443,6 +529,15 @@ impl ImageFilterPass {
         &self,
         output: Rect<f64>,
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
+        if let Self::Projective(pass) = self {
+            let shown = pass
+                .map
+                .input_bounds(output)
+                .intersect(&pass.input_limit)
+                .filter(|shown| !shown.is_empty());
+            let reach = pass.filter.reach();
+            return Ok(shown.map_or(Rect::ZERO, |shown| shown.inflate(reach, reach)));
+        }
         if let Self::Resample { map, filter } = self {
             let reach = filter.reach();
             return Ok(crate::filters::resample::mapped_bounds(*map, output).inflate(reach, reach));

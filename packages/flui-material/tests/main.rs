@@ -532,6 +532,10 @@ fn selection_control_contracts() {
             "data_table::a data table lays out from the reading start edge",
             data_table::a_data_table_lays_out_from_the_reading_start_edge,
         ),
+        (
+            "data_table::a data row min height above default expands max height without panicking",
+            data_table::a_data_row_min_height_above_default_expands_max_height_without_panicking,
+        ),
     ]);
 }
 
@@ -558,6 +562,10 @@ fn text_input_contracts() {
         (
             "selection_handles::a caret shows a material drop pointing up",
             selection_handles::a_caret_shows_a_material_drop_pointing_up,
+        ),
+        (
+            "selection_handles::a field selection shows material drops outside a word read against its line",
+            selection_handles::a_field_selection_shows_material_drops_outside_a_word_read_against_its_line,
         ),
         (
             "selection_toolbar::the toolbar is a card in the android menu colours",
@@ -962,6 +970,10 @@ fn surface_contracts() {
             "divider::widget color override wins over the divider theme",
             divider::widget_color_override_wins_over_the_divider_theme,
         ),
+        (
+            "divider::the line is a border side as wide as the box is high",
+            divider::the_line_is_a_border_side_as_wide_as_the_box_is_high,
+        ),
     ]);
 }
 
@@ -1123,6 +1135,10 @@ fn linear_progress_switches_to_determinate() {
         (
             "progress_indicator::switching to a value stops the bars",
             progress_indicator::switching_to_a_value_stops_the_bars,
+        ),
+        (
+            "progress_indicator::a value turned indeterminate starts the bars",
+            progress_indicator::a_value_turned_indeterminate_starts_the_bars,
         ),
         (
             "progress_indicator::values outside the range are clamped",

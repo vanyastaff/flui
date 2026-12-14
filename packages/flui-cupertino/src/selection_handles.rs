@@ -43,8 +43,8 @@ pub(crate) struct CupertinoHandles;
 /// Where a handle's knob sits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Knob {
-    /// Above the line: Flutter's left handle, the start of left-to-right
-    /// text and the end of right-to-left text.
+    /// Above the line: Flutter's left handle, the start in a left-to-right
+    /// run and the end in a right-to-left one, the run being the end's own.
     Above,
     /// Below the line: Flutter's right handle.
     Below,
@@ -54,7 +54,7 @@ enum Knob {
 
 impl Knob {
     fn of(info: &HandleInfo) -> Self {
-        match (info.side, info.text_direction) {
+        match (info.side, info.direction) {
             (HandleSide::Collapsed, _) => Self::Hidden,
             (HandleSide::Start, TextDirection::Ltr) | (HandleSide::End, TextDirection::Rtl) => {
                 Self::Above
@@ -107,12 +107,42 @@ impl SelectionHandles for CupertinoHandles {
     /// spans the line, the knob hangs under it), and the middle of the part
     /// under the line for a caret's box.
     fn anchor(&self, info: &HandleInfo) -> Alignment {
-        let height = handle_height(info.line_height);
-        let below_top = match Knob::of(info) {
-            Knob::Above => height,
-            Knob::Below => info.line_height,
-            Knob::Hidden => info.line_height + (height - info.line_height) / 2.0,
-        };
-        Alignment::new(0.0, 2.0 * below_top / height - 1.0)
+        anchor_for_height(Knob::of(info), info.line_height)
+    }
+}
+
+fn anchor_for_height(knob: Knob, line_height: f64) -> Alignment {
+    let height = handle_height(line_height);
+    if !line_height.is_finite() || line_height < 0.0 || !height.is_finite() || height <= 0.0 {
+        return Alignment::CENTER;
+    }
+    let below_top = match knob {
+        Knob::Above => height,
+        Knob::Below => line_height,
+        Knob::Hidden => line_height + (height - line_height) / 2.0,
+    };
+    Alignment::new(0.0, 2.0 * (below_top / height) - 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchor_returns_center_for_degenerate_or_non_finite_line_height() {
+        for line_height in [-5.0, -10.5, -100.0, f64::NAN, f64::INFINITY] {
+            for knob in [Knob::Above, Knob::Below, Knob::Hidden] {
+                let anchor = anchor_for_height(knob, line_height);
+                assert_eq!(anchor, Alignment::CENTER, "line_height={line_height}");
+            }
+        }
+        // Large finite line height must not overflow `2.0 * below_top`.
+        for knob in [Knob::Above, Knob::Below, Knob::Hidden] {
+            let anchor = anchor_for_height(knob, f64::MAX);
+            assert!(
+                anchor.x.is_finite() && anchor.y.is_finite(),
+                "expected finite anchor for f64::MAX, got {anchor:?}"
+            );
+        }
     }
 }

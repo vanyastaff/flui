@@ -96,7 +96,26 @@ fn a_line_reader_takes_whole_lines_however_the_bytes_arrive() {
         ("an empty line", &[b"\n"], &[b""], false),
         ("a line not yet ended", &[b"abc"], &[], false),
         ("exactly the limit", &[b"12345678\n"], &[b"12345678"], false),
+        (
+            "exactly the limit with CRLF",
+            &[b"12345678\r\n"],
+            &[b"12345678"],
+            false,
+        ),
+        (
+            "exactly the limit with split CRLF",
+            &[b"12345678\r", b"\n"],
+            &[b"12345678"],
+            false,
+        ),
         ("over the limit, ended", &[b"123456789\n"], &[], true),
+        ("over the limit with CRLF", &[b"123456789\r\n"], &[], true),
+        (
+            "limit plus bare CR followed by non-LF",
+            &[b"12345678\r", b"x\n"],
+            &[],
+            true,
+        ),
         (
             "over the limit, not yet ended",
             &[b"1234", b"56789"],

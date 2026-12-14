@@ -5,9 +5,13 @@
 //! a cyclic child link detectable rather than UB.
 
 use flui_foundation::RenderId;
+use smallvec::SmallVec;
+
+/// Inline child capacity for dry-layout and intrinsic query scratch slices.
+const INLINE_QUERY_CHILDREN: usize = 8;
 
 use crate::parent_data::ParentData;
-use crate::pipeline::TextLender;
+use crate::pipeline::{RatioLender, TextLender};
 use crate::storage::{EnterRefusal, RenderTree};
 
 use super::{
@@ -146,7 +150,7 @@ impl PipelineOwner {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
         let lease = self.render_tree.lease();
-        super::subtree_arena::distance_to_actual_baseline(&lease, id, baseline)
+        super::subtree_arena::distance_to_actual_baseline(&lease, id, baseline).line
     }
 
     /// Run `query` over the subtree at `id` on a lease of the tree. A walk that memoizes
@@ -168,6 +172,8 @@ impl PipelineOwner {
             layout_poison,
             text_measurers,
             text_sizing,
+            device_pixel_ratio,
+            ratio_readers,
             ..
         } = self;
         if !render_tree.contains(id) {
@@ -176,7 +182,12 @@ impl PipelineOwner {
         let walk = QueryWalk::new(render_tree);
         let mut ctx = QueryPoisonContext::new(
             layout_poison,
-            TextLender::new(text.cell(), text_measurers, text_sizing),
+            TextLender::new(
+                text.cell(),
+                text_measurers,
+                text_sizing,
+                RatioLender::new(device_pixel_ratio.get(), ratio_readers),
+            ),
             memo,
         );
         let result = query(&walk, &mut ctx);
@@ -323,7 +334,7 @@ fn apply_query_poison_drain(
     for succeeded in successes {
         layout_poison.note_success(succeeded);
     }
-    for (parent, failed, kind, first_report) in layout_poison.note_failures(failures) {
+    for (parent, failed, kind, first_report) in layout_poison.note_failures(&failures) {
         if let Some(node) = render_tree.get(failed) {
             node.clear_needs_layout();
         }
@@ -358,7 +369,7 @@ fn apply_query_poison_drain(
 fn build_child_parent_data(
     walk: &QueryWalk<'_>,
     children: &[RenderId],
-) -> Vec<Option<Box<dyn ParentData>>> {
+) -> SmallVec<[Option<Box<dyn ParentData>>; INLINE_QUERY_CHILDREN]> {
     children
         .iter()
         .map(|child_id| walk.child_parent_data(*child_id))
@@ -367,7 +378,9 @@ fn build_child_parent_data(
 
 /// Borrows the owned parent-data boxes as a `&[Option<&dyn ParentData>]`
 /// suitable for passing to `*_raw` methods.
-fn parent_data_refs(owned: &[Option<Box<dyn ParentData>>]) -> Vec<Option<&dyn ParentData>> {
+fn parent_data_refs(
+    owned: &[Option<Box<dyn ParentData>>],
+) -> SmallVec<[Option<&dyn ParentData>; INLINE_QUERY_CHILDREN]> {
     owned.iter().map(|opt| opt.as_deref()).collect()
 }
 
@@ -439,8 +452,6 @@ fn intrinsic_query_impl(
         return Ok(value);
     }
 
-    let children = node.children().to_vec();
-
     (|| {
         let Some(entry) = node.as_box_mut() else {
             return Err(crate::error::RenderError::ProtocolMismatch {
@@ -456,6 +467,9 @@ fn intrinsic_query_impl(
         {
             return Ok(hit);
         }
+
+        let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
+            SmallVec::from_slice(entry.links().children());
 
         // Build the per-child parent-data slice before creating the recursion
         // closure. The owned boxes coexist with the &walk the closure needs.
@@ -540,8 +554,6 @@ fn dry_layout_query_impl(
         }
     };
     let node = held.node_mut();
-    let children = node.children().to_vec();
-
     (|| {
         let Some(entry) = node.as_box_mut() else {
             return Err(crate::error::RenderError::ProtocolMismatch {
@@ -554,6 +566,9 @@ fn dry_layout_query_impl(
         {
             return Ok(hit);
         }
+
+        let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
+            SmallVec::from_slice(entry.links().children());
 
         // Build the per-child parent-data slice strictly before the recursion
         // closure — no new re-entrancy surface, no aliasing with the walk.
@@ -642,8 +657,6 @@ fn dry_baseline_query_impl(
         }
     };
     let node = held.node_mut();
-    let children = node.children().to_vec();
-
     (|| {
         let Some(entry) = node.as_box_mut() else {
             return Err(crate::error::RenderError::ProtocolMismatch {
@@ -659,6 +672,9 @@ fn dry_baseline_query_impl(
         {
             return Ok(hit);
         }
+
+        let children: SmallVec<[RenderId; INLINE_QUERY_CHILDREN]> =
+            SmallVec::from_slice(entry.links().children());
 
         // Build the per-child parent-data slice strictly before the recursion
         // closure — no new re-entrancy surface, no aliasing with the walk.

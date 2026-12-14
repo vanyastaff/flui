@@ -208,11 +208,21 @@ struct PersistentHeaderCore {
 }
 
 impl PersistentHeaderCore {
+    fn sanitize_extent(value: f64) -> f64 {
+        if value.is_finite() && value >= 0.0 {
+            value
+        } else {
+            0.0
+        }
+    }
+
     fn new(
         min_extent: f64,
         max_extent: f64,
         stretch_configuration: Option<OverScrollHeaderStretchConfiguration>,
     ) -> Self {
+        let min_extent = Self::sanitize_extent(min_extent);
+        let max_extent = Self::sanitize_extent(max_extent).max(min_extent);
         Self {
             stretch_configuration,
             last_stretch_offset: 0.0,
@@ -226,10 +236,14 @@ impl PersistentHeaderCore {
     }
 
     fn set_min_extent(&mut self, min_extent: f64) -> bool {
+        let min_extent = Self::sanitize_extent(min_extent);
         if self.min_extent == min_extent {
             return false;
         }
         self.min_extent = min_extent;
+        if self.max_extent < min_extent {
+            self.max_extent = min_extent;
+        }
         // Every dirtying event forces `needs_update_child`, not just a
         // shrink-offset change — a future delegate-driven child rebuild
         // must see the extent change even if the shrink offset happens to
@@ -239,6 +253,7 @@ impl PersistentHeaderCore {
     }
 
     fn set_max_extent(&mut self, max_extent: f64) -> bool {
+        let max_extent = Self::sanitize_extent(max_extent).max(self.min_extent);
         if self.max_extent == max_extent {
             return false;
         }
@@ -824,16 +839,12 @@ impl FloatingHeaderMode for FloatingPinnedMode {
         let _ = child_extent; // Always pinned at 0.0 — unlike Floating, which can be negative.
         let min_extent = core.min_extent();
         let max_extent = core.max_extent();
-        let min_allowed_extent = if constraints.remaining_paint_extent > min_extent {
-            min_extent
-        } else {
-            constraints.remaining_paint_extent
-        };
+        let remaining = constraints.remaining_paint_extent.max(0.0);
+        let min_allowed_extent = min_extent.clamp(0.0, remaining);
         let paint_extent = max_extent - effective_scroll_offset;
-        let clamped_paint_extent =
-            paint_extent.clamp(min_allowed_extent, constraints.remaining_paint_extent);
+        let clamped_paint_extent = paint_extent.clamp(min_allowed_extent, remaining);
         let layout_extent =
-            (max_extent - constraints.scroll_offset).clamp(0.0, clamped_paint_extent);
+            (max_extent - constraints.scroll_offset).clamp(0.0, clamped_paint_extent.max(0.0));
         let stretch_offset = core.stretch_offset_for_geometry(constraints);
         // As above: `visible` and `hit_test_extent` take `new`'s defaults;
         // the cache extent follows `layout_extent`.
@@ -919,21 +930,28 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingExtentHeader<M> {
     /// The command rides the VIEW through the canonical
     /// `update_render_object` path (so no caller ever mutates this render
     /// object outside the frame's own update step), and updates re-deliver
-    /// whatever command the view currently carries — the epoch is what
-    /// makes redelivery idempotent. A command with an epoch not NEWER than
-    /// the last applied one is refused, never re-run: an update pass
-    /// rebuilding the view for an unrelated reason must not restart a snap
-    /// the user has since interrupted. A settle snaps by the direction of
-    /// the scroll that ended: fully open after a `Forward` scroll, hidden
-    /// after any other.
-    pub fn apply_snap_command(&mut self, command: SnapCommand) {
+    /// whatever command the view currently carries: the epoch is what makes
+    /// redelivery idempotent. A command with an epoch not newer than the last
+    /// applied one is refused, never re-run: an update pass rebuilding the
+    /// view for an unrelated reason must not restart a snap the user has
+    /// since interrupted. A settle is deferred to the next layout pass so it
+    /// reads where the header shows once the scroll's last step has laid out,
+    /// and returns `RenderUpdateImpact::LAYOUT` to request that layout; a
+    /// stop halts an in-flight snap and drops any settle owed to that layout.
+    pub fn apply_snap_command(
+        &mut self,
+        command: SnapCommand,
+    ) -> flui_rendering::RenderUpdateImpact {
         match self.floating.admit(command) {
             Some(SnapAction::Settle(direction)) => {
-                self.update_scroll_start_direction(direction);
-                self.maybe_start_snap_animation(direction);
+                self.floating.owe_settle(direction);
+                flui_rendering::RenderUpdateImpact::LAYOUT
             }
-            Some(SnapAction::Stop) => self.floating.stop_snap(),
-            None => {}
+            Some(SnapAction::Stop) => {
+                self.floating.stop_snap();
+                flui_rendering::RenderUpdateImpact::NONE
+            }
+            None => flui_rendering::RenderUpdateImpact::NONE,
         }
     }
 
@@ -1032,6 +1050,9 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
     ) -> flui_rendering::RenderResult<SliverGeometry> {
         let constraints = *ctx.constraints();
         let effective_scroll_offset = self.floating.advance(&constraints, self.core.max_extent);
+        if let Some(direction) = self.floating.take_owed_settle() {
+            self.maybe_start_snap_animation(direction);
+        }
         let overlaps_content = effective_scroll_offset < constraints.scroll_offset;
 
         let child_extent = self.core.layout_child(
@@ -1086,5 +1107,37 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
     /// remove and insert that attaches again.
     fn detach(&mut self) {
         self.floating.detach();
+    }
+}
+
+#[cfg(test)]
+mod extent_sanitization_tests {
+    use super::*;
+
+    #[test]
+    fn persistent_header_core_sanitizes_negative_nan_and_inverted_extents() {
+        let mut core = PersistentHeaderCore::new(-10.0, f64::NAN, None);
+        assert_eq!(core.min_extent, 0.0);
+        assert_eq!(core.max_extent, 0.0);
+
+        assert!(core.set_min_extent(60.0));
+        assert_eq!(core.min_extent, 60.0);
+        assert_eq!(core.max_extent, 60.0);
+
+        assert!(!core.set_max_extent(20.0));
+        assert_eq!(core.max_extent, 60.0);
+
+        assert!(core.set_max_extent(120.0));
+        assert_eq!(core.max_extent, 120.0);
+
+        let view = PersistentHeaderCoreView { core: &core };
+        let constraints = SliverConstraints {
+            remaining_paint_extent: -5.0,
+            scroll_offset: 10.0,
+            ..Default::default()
+        };
+        let (geom, _) = FloatingPinnedMode::update_geometry(&view, &constraints, 200.0, 60.0);
+        assert!(geom.paint_extent.is_finite() && geom.paint_extent >= 0.0);
+        assert!(geom.layout_extent.is_finite() && geom.layout_extent >= 0.0);
     }
 }

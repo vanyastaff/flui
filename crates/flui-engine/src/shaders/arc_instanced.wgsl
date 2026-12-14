@@ -18,7 +18,7 @@
 // For the baked fast path (axis-aligned SrcOver arcs):
 //   center_radius       = [0, 0, radius, 0]
 //   transform           = diag(sx, sy)
-//   transform_translate = [cx_dev, cy_dev, 0, 0]
+//   transform_translate = [cx_dev, cy_dev]
 //   → device = diag(sx,sy) * (unit*radius) + center_dev
 //
 // For the affine path (rotated SrcOver arcs):
@@ -96,7 +96,8 @@ struct InstanceInput {
     @location(3) angles: vec4<f32>,             // [start_angle, sweep_angle, 0, 0]
     @location(4) color: vec4<f32>,              // [r, g, b, a] in 0-1 range
     @location(5) transform: vec4<f32>,          // 2×2 linear affine col-major: [a, b, c, d]
-    @location(6) transform_translate: vec4<f32>,// [tx, ty, 0, 0] — device center
+    @location(6) transform_translate: vec2<f32>,// [tx, ty]: device center
+    @location(7) clip_id: u32,                  // index into @group(2) clip_table (0 = unclipped)
 }
 
 struct VertexOutput {
@@ -108,6 +109,8 @@ struct VertexOutput {
     @location(1) unit_pos: vec2<f32>,
     @location(2) start_angle: f32,
     @location(3) sweep_angle: f32,
+    @location(4) world_pos: vec2<f32>,
+    @location(5) @interpolate(flat) clip_id: u32,
 }
 
 struct Viewport {
@@ -173,6 +176,8 @@ fn vs_main(
     out.unit_pos    = exp_unit;
     out.start_angle = instance.angles.x;
     out.sweep_angle = instance.angles.y;
+    out.world_pos   = device_pos;
+    out.clip_id     = instance.clip_id;
 
     return out;
 }
@@ -196,7 +201,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The L2 gradient of `d` gives ~1 device-px AA at ANY radius, rotation, or scale.
     let d_radial = length(unit_pos) - 1.0;
     // L2 gradient magnitude: ~1-device-px AA at any angle/scale (no L1 overestimate).
-    let aa_radial = length(vec2<f32>(dpdx(d_radial), dpdy(d_radial))) * 0.5;
+    let aa_radial = max(length(vec2<f32>(dpdx(d_radial), dpdy(d_radial))) * 0.5, 1e-6);
     let radial_alpha = 1.0 - smoothstep(-aa_radial, aa_radial, d_radial);
 
     // Every derivative in this shader is taken HERE, before the first
@@ -259,13 +264,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     );
 
     // Screen-space AA width for the angular edge: ~1 device-px via L2 gradient.
-    let aa_angular = length(vec2<f32>(dpdx(angular_sdf), dpdy(angular_sdf))) * 0.5;
+    let aa_angular = max(length(vec2<f32>(dpdx(angular_sdf), dpdy(angular_sdf))) * 0.5, 1e-6);
     // Full circle (|sweep| ≥ 2π): no angular cut, pure circle.
     let angular_alpha = select(
         smoothstep(-aa_angular, aa_angular, angular_sdf),
         1.0,
         abs_sweep >= tau,
     );
+    // The clip takes derivatives too, so it is resolved here, before the
+    // first discard; with a coverage mask bound it returns the mask.
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
 
     // Discard pixels fully outside the circle (fringe expansion safety) or
     // fully outside the angular sector. `discard` demotes the invocation to
@@ -279,7 +287,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // ── Combine ───────────────────────────────────────────────────────────
-    let alpha = radial_alpha * angular_alpha * finalClipCoverage(in.position.xy);
+    let alpha = radial_alpha * angular_alpha * clip_alpha;
     if alpha < 0.001 {
         discard;
     }

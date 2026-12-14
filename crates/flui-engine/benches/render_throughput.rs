@@ -228,7 +228,7 @@ fn render_throughput(c: &mut Criterion) {
         painter
             .render_to_view(&view, &mut enc)
             .expect("warm frame encodes");
-        queue.submit([enc.finish()]);
+        queue.submit(enc.finish());
         painter.finish_frame();
         // wait_indefinitely() blocks until the most recent submission completes.
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
@@ -246,7 +246,7 @@ fn render_throughput(c: &mut Criterion) {
             painter
                 .render_to_view(&view, &mut enc)
                 .expect("benchmark frame encodes");
-            queue.submit([enc.finish()]);
+            queue.submit(enc.finish());
             painter.finish_frame();
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             // black_box the result so the compiler cannot prove the render
@@ -444,7 +444,7 @@ fn damage_scissor(c: &mut Criterion) {
                 painter
                     .render_to_view(&view, &mut enc)
                     .expect("warm frame encodes");
-                queue.submit([enc.finish()]);
+                queue.submit(enc.finish());
                 painter.finish_frame();
                 let _ = device.poll(wgpu::PollType::wait_indefinitely());
             }
@@ -458,7 +458,7 @@ fn damage_scissor(c: &mut Criterion) {
                     painter
                         .render_to_view(&view, &mut enc)
                         .expect("benchmark frame encodes");
-                    queue.submit([enc.finish()]);
+                    queue.submit(enc.finish());
                     painter.finish_frame();
                     let _ = device.poll(wgpu::PollType::wait_indefinitely());
                 });
@@ -553,7 +553,7 @@ fn damage_retained_target(c: &mut Criterion) {
         painter.restore();
     }
     let finish = |encoder: FrameEncoder| {
-        queue.submit([encoder.finish()]);
+        queue.submit(encoder.finish());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     };
     let encoder = |label: &str| FrameEncoder::new(&device, Some(label));
@@ -645,7 +645,7 @@ fn damage_retained_target(c: &mut Criterion) {
                 painter
                     .render_to_view(&retained_view, &mut enc)
                     .expect("matched partial frame encodes");
-                queue.submit([enc.finish()]);
+                queue.submit(enc.finish());
                 painter.finish_frame();
                 offscreen
                     .blit_to_surface(&retained, &surface_view, format)
@@ -689,7 +689,7 @@ fn damage_retained_target(c: &mut Criterion) {
                     },
                 );
                 // Same queue ordering as candidate seeding before partial work.
-                queue.submit([copy.finish()]);
+                queue.submit(copy.finish());
                 record(
                     &mut painter,
                     layers,
@@ -701,7 +701,7 @@ fn damage_retained_target(c: &mut Criterion) {
                 painter
                     .render_to_view(&candidate_view, &mut enc)
                     .expect("benchmark frame encodes");
-                queue.submit([enc.finish()]);
+                queue.submit(enc.finish());
                 painter.finish_frame();
                 offscreen
                     .blit_to_surface(&candidate, &surface_view, format)
@@ -749,7 +749,7 @@ fn damage_retained_target(c: &mut Criterion) {
                         },
                     );
                     // Same queue ordering as candidate seeding before partial work.
-                    queue.submit([copy.finish()]);
+                    queue.submit(copy.finish());
                     record(
                         &mut painter,
                         layers,
@@ -761,7 +761,7 @@ fn damage_retained_target(c: &mut Criterion) {
                     painter
                         .render_to_view(&candidate_view, &mut enc)
                         .expect("benchmark frame encodes");
-                    queue.submit([enc.finish()]);
+                    queue.submit(enc.finish());
                     painter.finish_frame();
                     offscreen
                         .blit_to_surface(&candidate, &surface_view, format)
@@ -857,7 +857,7 @@ fn ordered_primitives(c: &mut Criterion) {
             painter
                 .render_to_view(&view, &mut encoder)
                 .expect("warm ordered scene must encode");
-            queue.submit([encoder.finish()]);
+            queue.submit(encoder.finish());
             device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("warm GPU completion must succeed");
@@ -878,7 +878,7 @@ fn ordered_primitives(c: &mut Criterion) {
                         painter
                             .render_to_view(&view, &mut encoder)
                             .expect("record benchmark scene must drain");
-                        queue.submit([encoder.finish()]);
+                        queue.submit(encoder.finish());
                         device
                             .poll(wgpu::PollType::wait_indefinitely())
                             .expect("record benchmark completion must succeed");
@@ -897,7 +897,7 @@ fn ordered_primitives(c: &mut Criterion) {
                         painter
                             .render_to_view(&view, &mut encoder)
                             .expect("ordered benchmark scene must encode");
-                        queue.submit([encoder.finish()]);
+                        queue.submit(encoder.finish());
                         device
                             .poll(wgpu::PollType::wait_indefinitely())
                             .expect("GPU completion must succeed");
@@ -999,7 +999,7 @@ fn external_bindings(c: &mut Criterion) {
                                 .expect("benchmark encode");
                             measured += started.elapsed();
                             // Trusted raw-submit path keeps the baseline and new lifecycle identical.
-                            queue.submit([encoder.finish()]);
+                            queue.submit(encoder.finish());
                             painter.finish_frame();
                             device
                                 .poll(wgpu::PollType::wait_indefinitely())

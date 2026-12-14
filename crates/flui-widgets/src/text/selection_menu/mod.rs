@@ -15,6 +15,7 @@ mod magnifier;
 mod placement;
 mod toolbar;
 mod toolbar_items;
+mod toolbar_pages;
 
 pub(crate) use self::host::{MenuHost, MenuSettings, ShowSelectionMenu, show_menu_action};
 pub(crate) use self::magnifier::MagnifierChoice;
@@ -23,6 +24,7 @@ pub use self::magnifier::{MagnifierInfo, PlainMagnifier, SelectionMagnifier};
 pub use self::placement::{ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide};
 pub(crate) use self::toolbar::{ToolbarAnchors, toolbar};
 pub use self::toolbar_items::{ToolbarItems, ToolbarItemsController, ToolbarItemsState};
+pub use self::toolbar_pages::{ToolbarPageStep, ToolbarPages, ToolbarPagesState};
 
 use std::fmt;
 use std::rc::Rc;

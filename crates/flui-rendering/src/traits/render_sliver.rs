@@ -118,36 +118,18 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     /// * `from` - Start of the range in sliver coordinates
     /// * `to` - End of the range in sliver coordinates
     fn calculate_paint_offset(&self, constraints: &SliverConstraints, from: f64, to: f64) -> f64 {
-        debug_assert!(from <= to);
-        let remaining_painted_extent = constraints.remaining_paint_extent;
-        let scroll_offset = constraints.scroll_offset;
-
-        let a = scroll_offset;
-        let b = scroll_offset + remaining_painted_extent;
-
-        (to.min(b) - from.max(a)).max(0.0)
+        constraints.calculate_paint_offset(from, to)
     }
 
-    /// Computes the portion of this sliver that is in the cache area.
-    ///
-    /// Similar to `calculate_paint_offset` but includes the cache extent.
+    /// Computes how much of the `[from, to]` range lies inside the cache
+    /// window `[scroll_offset + cache_origin, scroll_offset + cache_origin + remaining_cache_extent]`.
     ///
     /// # Arguments
     ///
     /// * `from` - Start of the range in sliver coordinates
     /// * `to` - End of the range in sliver coordinates
     fn calculate_cache_offset(&self, constraints: &SliverConstraints, from: f64, to: f64) -> f64 {
-        debug_assert!(from <= to);
-        let remaining_cache_extent = constraints.remaining_cache_extent;
-        let cache_origin = constraints.cache_origin;
-        let scroll_offset = constraints.scroll_offset;
-
-        let a = scroll_offset + cache_origin;
-        let b = scroll_offset + remaining_cache_extent;
-
-        (to.min(b) - from.max(a))
-            .max(0.0)
-            .min(remaining_cache_extent)
+        constraints.calculate_cache_offset(from, to)
     }
 
     /// Returns the position of a child along the main axis.
@@ -284,6 +266,9 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     /// Dispatches children first, then [`Self::hit_test_self`]. The pipeline owns
     /// the geometry/cross-axis gate and appends the sliver's hit entry
     /// when this method returns `true`.
+    ///
+    /// As with [`RenderBox::hit_test`](crate::traits::RenderBox::hit_test), it reads
+    /// state kept outside the tree only if a change to it marks layout or paint.
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Self::Arity, Self::ParentData>) -> bool {
         self.hit_test_children(ctx) || self.hit_test_self(ctx.main_axis(), ctx.cross_axis())
     }
@@ -350,8 +335,9 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        let _ = size;
+        let _ = (size, at);
         None
     }
 
@@ -626,8 +612,9 @@ where
     fn hit_test_transform(
         &self,
         size: flui_foundation::geometry::Size,
+        at: flui_layer::TrackTime,
     ) -> Option<flui_foundation::geometry::Matrix4> {
-        <T as RenderSliver>::hit_test_transform(self, size)
+        <T as RenderSliver>::hit_test_transform(self, size, at)
     }
 
     fn reports_input_regions(&self) -> bool {
@@ -710,5 +697,61 @@ where
 
     fn child_parent_data_type_id(&self) -> std::any::TypeId {
         std::any::TypeId::of::<T::ParentData>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parent_data::SliverPhysicalParentData;
+    use flui_foundation::Leaf;
+    use flui_foundation::inspect::{Fields, Inspect};
+
+    #[derive(Debug, Default)]
+    struct DummySliver;
+
+    impl Inspect for DummySliver {
+        fn kind(&self) -> &'static str {
+            "DummySliver"
+        }
+
+        fn inspect(&self, _: &mut Fields<'_>) {}
+    }
+
+    impl RenderSliver for DummySliver {
+        type Arity = Leaf;
+        type ParentData = SliverPhysicalParentData;
+
+        fn perform_layout(
+            &mut self,
+            _ctx: &mut SliverLayoutContext<'_, Leaf, SliverPhysicalParentData>,
+        ) -> crate::RenderResult<SliverGeometry> {
+            Ok(SliverGeometry::ZERO)
+        }
+    }
+
+    #[test]
+    fn calculate_cache_offset_ends_at_cache_origin_plus_remaining_cache_extent() {
+        let sliver = DummySliver;
+        // Viewport 100 px at scroll 150 px with 250 px cache extent:
+        // cache_origin = -150, remaining_cache_extent = 500 -> window [0, 500].
+        let constraints = SliverConstraints {
+            scroll_offset: 150.0,
+            remaining_paint_extent: 100.0,
+            cache_origin: -150.0,
+            remaining_cache_extent: 500.0,
+            ..SliverConstraints::default()
+        };
+
+        // Range [480, 530] straddles the window end 500: only [480, 500] = 20 px is cached.
+        assert_eq!(
+            sliver.calculate_cache_offset(&constraints, 480.0, 530.0),
+            20.0
+        );
+        // Range [500, 620] lies completely past the window end 500: 0 px is cached.
+        assert_eq!(
+            sliver.calculate_cache_offset(&constraints, 500.0, 620.0),
+            0.0
+        );
     }
 }

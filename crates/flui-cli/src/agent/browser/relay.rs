@@ -10,11 +10,13 @@
 //!
 //! What the relay holds of each connection in the page, and what letting its client go must do
 //! there, is one value, the client's [`Page`]: every transition is a change of it, and
-//! [`Turns::leave`] reads it alone. What the relay owes the page for connect calls it did not
-//! answer in time is owed to the page rather than to a client, and is kept apart
-//! ([`Abandons`]).
+//! [`Turns::leave`] reads it alone. What letting go owes the page (a close, a release) waits in
+//! a queue that no client waits on ([`Upkeep`]), and what the relay owes the page for connect
+//! calls it did not answer in time is kept apart ([`Abandons`]): both are owed to the page
+//! rather than to a client, and each turn ends with one short wait for both.
 
 mod abandons;
+mod upkeep;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read as _};
@@ -31,11 +33,12 @@ use interprocess::local_socket::{Listener, Stream};
 #[cfg(test)]
 pub(super) use self::abandons::ABANDON_TRIES;
 use self::abandons::Abandons;
+use self::upkeep::Upkeep;
 use super::super::listener::{bind, polled};
 use super::super::unwritten::Unwritten;
 use super::{
-    ABANDON_FUNCTION, BrowserLink, CLOSE_FUNCTION, COMMAND_TIMEOUT, HOUSEKEEPING_TIMEOUT,
-    LinkError, LinkEvent, Remote, SEND_FUNCTION, connect_function, read_report,
+    ABANDON_FUNCTION, BrowserLink, COMMAND_TIMEOUT, HOUSEKEEPING_TIMEOUT, LinkError, LinkEvent,
+    Remote, SEND_FUNCTION, connect_function, read_report,
 };
 
 /// The longest pause between two turns of the relay.
@@ -46,6 +49,12 @@ const CONNECT_RETRY: Duration = Duration::from_millis(100);
 
 /// How long a client waits for the page's export before it is closed.
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
+
+/// The most clients the relay holds at once; one past them is closed as it connects.
+pub(super) const MAX_CLIENTS: usize = 8;
+
+/// Maximum `accept` attempts in a single turn so a reconnect storm cannot starve active turns.
+const MAX_ACCEPTS_PER_TURN: usize = MAX_CLIENTS * 2;
 
 /// The most lines a client sends before its page connection is open.
 const MAX_QUEUED: usize = 16;
@@ -100,6 +109,7 @@ impl Relay {
                     next_id: 0,
                     drains: 0,
                     abandons: Abandons::new(abandon_backoff),
+                    upkeep: Upkeep::default(),
                 };
                 if let Err(error) = relay.run(&listener, &stopped) {
                     let _ = crate::ui::warning(format!("the agent's page link ended: {error}"));
@@ -141,6 +151,8 @@ struct Turns {
     /// one past ([`Connection::Refused`]).
     drains: u64,
     abandons: Abandons,
+    /// The closes and releases owed for the page connections the relay let go of.
+    upkeep: Upkeep,
 }
 
 /// One client's connection and the page connection it is carried to.
@@ -189,16 +201,31 @@ enum Outcome {
 }
 
 impl Turns {
+    /// Snapshots active client IDs on the stack without heap allocation.
+    fn snapshot_ids(&self, mut keep: impl FnMut(&Client) -> bool) -> ([u64; MAX_CLIENTS], usize) {
+        let mut ids = [0_u64; MAX_CLIENTS];
+        let mut len = 0;
+        for (&id, client) in &self.clients {
+            if len < MAX_CLIENTS && keep(client) {
+                ids[len] = id;
+                len += 1;
+            }
+        }
+        (ids, len)
+    }
+
     fn run(&mut self, listener: &Listener, stop: &AtomicBool) -> Result<(), LinkError> {
         while !stop.load(Ordering::SeqCst) {
             self.accept(listener);
-            let ids = self.clients.keys().copied().collect::<Vec<u64>>();
-            for id in ids {
+            let (ids, len) = self.snapshot_ids(|_| true);
+            for &id in &ids[..len] {
                 if let Outcome::Leave = self.turn(id)? {
                     self.leave(id);
                 }
             }
-            self.abandon()?;
+            let upkeep_by = Instant::now() + HOUSEKEEPING_TIMEOUT;
+            self.abandon(upkeep_by)?;
+            self.upkeep.run(&mut *self.link, upkeep_by)?;
             let deadline = Instant::now() + TICK;
             while let Some(event) = self.link.next_event(deadline)? {
                 self.deliver(event);
@@ -208,9 +235,9 @@ impl Turns {
         Ok(())
     }
 
-    /// Takes every client waiting on the listener.
+    /// Takes waiting clients from the listener, bounded per turn.
     fn accept(&mut self, listener: &Listener) {
-        loop {
+        for _ in 0..MAX_ACCEPTS_PER_TURN {
             let stream = match listener.accept() {
                 Ok(stream) => stream,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
@@ -220,6 +247,11 @@ impl Turns {
                     return;
                 }
             };
+            if self.clients.len() >= MAX_CLIENTS {
+                // Dropped: the client reads the end of its connection.
+                crate::ui::debug("the agent relay closed a client past MAX_CLIENTS");
+                continue;
+            }
             let stream = match polled(stream) {
                 Ok(stream) => stream,
                 Err(error) => {
@@ -230,7 +262,7 @@ impl Turns {
             };
             let Some(next) = self.next_id.checked_add(1) else {
                 // Refused: an ID is never used twice.
-                return;
+                continue;
             };
             let id = self.next_id;
             self.next_id = next;
@@ -286,9 +318,12 @@ impl Turns {
                 }
                 Err(LinkError::Gone(why)) => return Err(LinkError::Gone(why)),
                 // Unanswered is not unopened: the page may still run the call.
+                // The abandon is tried at once, so every ID the bound of the abandons owed gives
+                // up has had a try.
                 Err(LinkError::Timeout) => {
                     crate::ui::debug("the page did not answer a connection in time");
                     self.abandons.owe(id, Instant::now());
+                    self.abandon(Instant::now() + HOUSEKEEPING_TIMEOUT)?;
                     return Ok(Outcome::Leave);
                 }
                 // The page answered: the call opened nothing.
@@ -303,7 +338,12 @@ impl Turns {
         };
         if *state == Connection::Open {
             while let Some(line) = client.queued.pop_front() {
-                match self.link.call_on(remote, SEND_FUNCTION, &[&line]) {
+                match self.link.call_on(
+                    remote,
+                    SEND_FUNCTION,
+                    &[&line],
+                    Instant::now() + COMMAND_TIMEOUT,
+                ) {
                     Ok(()) => {}
                     Err(LinkError::Gone(why)) => return Err(LinkError::Gone(why)),
                     Err(LinkError::Threw(_)) => {
@@ -321,7 +361,7 @@ impl Turns {
             && self.drains > drain
         {
             // The drain after the refusal brought no end: the connection broke in the page.
-            let _ = self.link.call_on(remote, CLOSE_FUNCTION, &[&connection]);
+            self.upkeep.close(remote.clone(), id);
             *state = Connection::Ended;
         }
         if *state == Connection::Ended {
@@ -330,7 +370,9 @@ impl Turns {
                 Ok(false) => Outcome::Keep,
             });
         }
-        if !read {
+        // A client that stopped is let go of once nothing more is owed it: a refused connection
+        // owes it what the page sent before it broke, which the next drain delivers.
+        if !read && !matches!(*state, Connection::Refused { .. }) {
             return Ok(Outcome::Leave);
         }
         Ok(match client.write() {
@@ -340,23 +382,28 @@ impl Turns {
     }
 
     /// Makes the abandon owed, if one is due: one call for every ID owed, whatever their count,
-    /// waiting no longer than [`HOUSEKEEPING_TIMEOUT`] for the page. An answer, an error the page
-    /// threw included, settles every ID ([`ABANDON_FUNCTION`]).
-    fn abandon(&mut self) -> Result<(), LinkError> {
-        let now = Instant::now();
-        let Some(ids) = self.abandons.due(now) else {
+    /// waiting for the page no later than `deadline`. The page's answer, an error it threw
+    /// included, settles every ID ([`ABANDON_FUNCTION`]); no answer, or the browser's refusal of
+    /// the command, which never ran the function, counts as a try.
+    fn abandon(&mut self, deadline: Instant) -> Result<(), LinkError> {
+        let Some(ids) = self.abandons.due(Instant::now()) else {
             return Ok(());
         };
-        match self
-            .link
-            .call(ABANDON_FUNCTION, &[&ids], now + HOUSEKEEPING_TIMEOUT)
-        {
+        match self.link.call(ABANDON_FUNCTION, &[&ids], deadline) {
             // The link is unusable: the stop has no try left to make.
             Err(LinkError::Gone(why)) => {
                 self.abandons.clear();
                 return Err(LinkError::Gone(why));
             }
-            Err(LinkError::Timeout) => self.abandons.unanswered(Instant::now()),
+            Err(
+                error @ (LinkError::Timeout | LinkError::Refused(_) | LinkError::Unsupported(_)),
+            ) => {
+                if error != LinkError::Timeout {
+                    crate::ui::debug(format!("the browser refused the relay's abandons: {error}"));
+                }
+                self.abandons
+                    .unanswered(Instant::now(), error == LinkError::Timeout);
+            }
             answered => {
                 if let Err(error) = answered {
                     crate::ui::debug(format!("the page refused the relay's abandons: {error}"));
@@ -403,36 +450,31 @@ impl Turns {
             // Each is closed in the page all the same, and released: one opened while the event
             // was on its way belongs to the next document, and would hold its place in the
             // app's agent. A connection the page ended is left to finish writing its client, and
-            // a client still waiting for the export connects to the next document. The abandons
-            // owed are dropped: each ID was tried in the iteration it was owed in, before this
-            // delivery, so a try naming it is on the link behind its connect call, and the page
-            // runs the two in order, in whichever document the late call lands. What the drop
-            // ends is only the tries after it.
+            // a client still waiting for the export connects to the next document. An abandon
+            // owed is settled when a try naming its ID reached the link: the ID was tried as it
+            // was owed, before this delivery, so that try is on the link behind its connect call,
+            // and the page runs the two in order, in whichever document the late call lands. One
+            // whose every try the browser refused stays owed ([`Abandons::clear_sent`]).
             LinkEvent::Navigated => {
-                self.abandons.clear();
-                let open = self
-                    .clients
-                    .iter()
-                    .filter(|(_, client)| {
-                        matches!(
-                            client.page,
-                            Page::Connected {
-                                state: Connection::Open | Connection::Refused { .. },
-                                ..
-                            }
-                        )
-                    })
-                    .map(|(id, _)| *id)
-                    .collect::<Vec<u64>>();
-                for id in open {
+                self.abandons.clear_sent();
+                let (ids, len) = self.snapshot_ids(|client| {
+                    matches!(
+                        client.page,
+                        Page::Connected {
+                            state: Connection::Open | Connection::Refused { .. },
+                            ..
+                        }
+                    )
+                });
+                for &id in &ids[..len] {
                     self.leave(id);
                 }
             }
         }
     }
 
-    /// Lets go of the client `id`, doing in the page what its [`Page`] says: a connection open
-    /// there, or refused, is closed and released, an ended one released.
+    /// Lets go of the client `id`, owing the page what its [`Page`] says ([`Upkeep`]): a
+    /// connection open there, or refused, is closed and released, an ended one released.
     fn leave(&mut self, id: u64) {
         let Some(client) = self.clients.remove(&id) else {
             return;
@@ -441,19 +483,17 @@ impl Turns {
             return;
         };
         if state != Connection::Ended {
-            let _ = self
-                .link
-                .call_on(&remote, CLOSE_FUNCTION, &[&id.to_string()]);
+            self.upkeep.close(remote.clone(), id);
         }
-        self.link.release(remote);
+        self.upkeep.release(remote);
     }
 
     /// Ends every connection: the relay stops, and what it owes its clients is dropped. The
-    /// abandons owed get one try in all, the last the relay can make, waiting no longer than
-    /// [`HOUSEKEEPING_TIMEOUT`].
+    /// abandons owed get one try in all, and the closes and releases owed what fits, the last
+    /// the relay can make, each waiting no longer than [`HOUSEKEEPING_TIMEOUT`].
     fn end(&mut self) {
-        let ids = self.clients.keys().copied().collect::<Vec<u64>>();
-        for id in ids {
+        let (ids, len) = self.snapshot_ids(|_| true);
+        for &id in &ids[..len] {
             self.leave(id);
         }
         if !self.abandons.is_empty() {
@@ -464,6 +504,9 @@ impl Turns {
             );
             self.abandons.clear();
         }
+        let _ = self
+            .upkeep
+            .run(&mut *self.link, Instant::now() + HOUSEKEEPING_TIMEOUT);
     }
 }
 

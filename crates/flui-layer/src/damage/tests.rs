@@ -38,7 +38,7 @@ struct Frame {
 
 impl Frame {
     fn new(dpr: f64, root_token: &ContentToken) -> Self {
-        let root = LayerNode::new(Layer::from(TransformLayer::new(Matrix4::scaling(
+        let root = LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::scaling(
             dpr, dpr, 1.0,
         ))))
         .with_boundary(id(ROOT), root_token.clone());
@@ -547,7 +547,7 @@ fn a_shrunk_blurs_footprint_reaches_the_renderers_kernel() {
     let build = |moving: &ContentToken, at: Offset<f64>| {
         let mut frame = Frame::new(1.0, &root);
         let parent = frame.root();
-        let node = LayerNode::new(Layer::from(TransformLayer::new(Matrix4::scaling(
+        let node = LayerNode::new(Layer::from(TransformLayer::at_rest(Matrix4::scaling(
             0.25, 0.25, 1.0,
         ))))
         .with_boundary(id(3), blurred.clone());
@@ -684,7 +684,7 @@ fn a_shadow_under_a_non_uniform_scale_damages_its_blur_on_both_axes() {
     let with_shadow = |shadow: bool, card: &ContentToken| {
         let mut frame = Frame::new(1.0, &root);
         let parent = frame.root();
-        let node = LayerNode::new(Layer::from(TransformLayer::new(
+        let node = LayerNode::new(Layer::from(TransformLayer::at_rest(
             Matrix4::translation(100.0, 200.0, 0.0) * Matrix4::scaling(4.0, 0.25, 1.0),
         )))
         .with_boundary(id(2), card.clone());
@@ -998,7 +998,7 @@ fn a_sheared_transform_backdrop_reads_on_the_surface() {
         );
         let sheared = frame.tree.push_child(
             parent,
-            LayerNode::new(Layer::from(TransformLayer::new(shear))),
+            LayerNode::new(Layer::from(TransformLayer::at_rest(shear))),
         );
         frame.push(
             sheared,

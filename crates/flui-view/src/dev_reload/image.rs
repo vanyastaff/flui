@@ -27,11 +27,15 @@ impl CodeAddress {
 
     /// An address inside the code monomorphized for `T`, in the image that compiled `T`'s
     /// code: one generic function's instance, which every image instantiates for its own types.
-    #[cfg(any(flui_dev_reload, feature = "testing"))]
+    #[cfg(any(test, flui_dev_reload, feature = "testing"))]
     pub(crate) fn of<T: ?Sized + 'static>() -> Self {
-        /// Never called: only its address is taken.
-        fn marker<T: ?Sized>() {}
-        let marker: fn() = marker::<T>;
+        /// Never called: only its address is taken. Returning `TypeId::of::<T>()` keeps
+        /// identical-COMDAT folding (`/OPT:ICF`, `--icf=all`) from merging distinct types'
+        /// markers onto one address within an image.
+        fn marker<T: ?Sized + 'static>() -> std::any::TypeId {
+            std::any::TypeId::of::<T>()
+        }
+        let marker: fn() -> std::any::TypeId = marker::<T>;
         Self(marker as usize)
     }
 }
@@ -155,5 +159,26 @@ impl fmt::Debug for ReassembleImage {
             Self::Lent(_) => "Lent(..)",
             Self::Without => "Without",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeAddress;
+
+    struct ViewAlpha;
+    struct ViewBeta;
+    struct ElementGamma<T>(std::marker::PhantomData<T>);
+
+    #[test]
+    fn code_address_distinguishes_distinct_types() {
+        let alpha = CodeAddress::of::<ViewAlpha>();
+        let beta = CodeAddress::of::<ViewBeta>();
+        let gamma_alpha = CodeAddress::of::<ElementGamma<ViewAlpha>>();
+        let gamma_beta = CodeAddress::of::<ElementGamma<ViewBeta>>();
+        assert_ne!(alpha, beta);
+        assert_ne!(alpha, gamma_alpha);
+        assert_ne!(beta, gamma_beta);
+        assert_ne!(gamma_alpha, gamma_beta);
     }
 }

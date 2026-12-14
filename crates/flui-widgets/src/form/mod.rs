@@ -77,6 +77,7 @@ pub(crate) trait FormFieldEntry {
     fn reset(&self, ctx: &mut EventContext<'_>) -> Result<(), EventContextError>;
     fn has_interacted_by_user(&self) -> bool;
     fn has_error(&self) -> bool;
+    fn is_enabled(&self) -> bool;
 }
 
 /// The form's shared state; fields hold it weakly.
@@ -352,7 +353,7 @@ impl FormHandle {
         self.autovalidate(&fields);
     }
 
-    /// The form-level autovalidation: every field, when the form's mode asks.
+    /// The form-level autovalidation: every enabled field, when the form's mode asks.
     fn autovalidate(&self, fields: &[Rc<dyn FormFieldEntry>]) {
         let interacted = self.inner.interacted.get();
         let validate = match self.inner.mode.get() {
@@ -365,7 +366,9 @@ impl FormHandle {
         };
         if validate {
             for field in fields {
-                field.validate();
+                if field.is_enabled() {
+                    field.validate();
+                }
             }
         }
     }

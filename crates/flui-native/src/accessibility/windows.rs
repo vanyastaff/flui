@@ -128,6 +128,10 @@ impl crate::host::WindowAccessibility for WindowsAccessibility {
     /// UI Automation places the nodes from the window's client area, which it
     /// reads through the HWND.
     fn bounds_changed(&self, _: crate::host::ScreenBounds) {}
+
+    fn setting_changed(&self) {
+        Self::setting_changed(self);
+    }
 }
 
 /// Each Win32 window subclasses its own procedure for UIA, on the thread
@@ -207,6 +211,32 @@ impl PlatformAccessibility for WindowsAccessibility {
 }
 
 impl WindowsAccessibility {
+    /// Called from `WM_SETTINGCHANGE`: if the bridge is currently active and
+    /// Windows reports neither an active screen reader (`SPI_GETSCREENREADER`)
+    /// nor any listening UI Automation clients (`UiaClientsAreListening`),
+    /// deactivate the bridge so the composition root stops assembling
+    /// semantics on every frame.
+    pub(crate) fn setting_changed(&self) {
+        if !self.shared.is_active() {
+            return;
+        }
+        let (screen_reader, uia_listening) = query_windows_assistive_listening();
+        Self::deactivate_if_unheard(&self.shared, screen_reader, uia_listening);
+    }
+
+    /// Pure deactivation rule tested independently of live OS state:
+    /// deactivate only when both `SPI_GETSCREENREADER` and
+    /// `UiaClientsAreListening` report nobody listening.
+    pub(crate) fn deactivate_if_unheard(
+        shared: &Arc<BridgeShared>,
+        screen_reader: bool,
+        uia_listening: bool,
+    ) {
+        if !screen_reader && !uia_listening {
+            shared.deactivate();
+        }
+    }
+
     /// UI Automation tells an application nothing of the screen reader's cursor
     /// ([docs/gaps.md, "Accessibility bridge fidelity"](https://github.com/vanyastaff/flui/blob/main/docs/gaps.md#accessibility-bridge-fidelity-properties-and-announcements)).
     pub(crate) const ASSISTIVE_FOCUS: flui_semantics::platform::AssistiveFocusSupport =
@@ -216,6 +246,36 @@ impl WindowsAccessibility {
     /// change is spoken as an announcement.
     pub(crate) const ROUTE_CHANGE: flui_semantics::platform::RouteChangeSupport =
         flui_semantics::platform::RouteChangeSupport::Announced;
+}
+
+/// Query Windows for whether a screen reader (`SPI_GETSCREENREADER`) or any
+/// UI Automation client (`UiaClientsAreListening`) is currently listening.
+#[expect(
+    unsafe_code,
+    reason = "calls Win32 SystemParametersInfoW and UiaClientsAreListening directly"
+)]
+fn query_windows_assistive_listening() -> (bool, bool) {
+    use windows::Win32::UI::Accessibility::UiaClientsAreListening;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETSCREENREADER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+
+    let mut screen_reader: i32 = 0;
+    // SAFETY: `screen_reader` is a valid stack `BOOL` (`i32`) out-parameter for
+    // `SPI_GETSCREENREADER`; if the query fails, treat it conservatively as
+    // active so we do not deactivate spuriously.
+    let sr_ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSCREENREADER,
+            0,
+            Some((&raw mut screen_reader).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    let screen_reader_active = sr_ok.is_err() || screen_reader != 0;
+    // SAFETY: `UiaClientsAreListening` takes no arguments and returns `BOOL`.
+    let uia_listening = unsafe { UiaClientsAreListening() }.as_bool();
+    (screen_reader_active, uia_listening)
 }
 
 #[cfg(test)]
@@ -254,6 +314,48 @@ mod tests {
         assert!(
             !shared.is_active(),
             "the root never heard of the activation whose listener failed"
+        );
+    }
+
+    #[test]
+    fn deactivate_if_unheard_stays_active_while_either_signal_is_true() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let shared = Arc::new(BridgeShared::new());
+        let events = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&events);
+        shared.set_activation_listener(Arc::new(move |active| {
+            if active {
+                counter.fetch_add(1, Ordering::Relaxed);
+            } else {
+                counter.fetch_add(10, Ordering::Relaxed);
+            }
+        }));
+
+        let _ = Activation(Arc::clone(&shared)).request_initial_tree();
+        assert!(shared.is_active(), "precondition: activation turns it on");
+
+        super::WindowsAccessibility::deactivate_if_unheard(&shared, true, false);
+        assert!(
+            shared.is_active(),
+            "active screen reader keeps the bridge active"
+        );
+
+        super::WindowsAccessibility::deactivate_if_unheard(&shared, false, true);
+        assert!(
+            shared.is_active(),
+            "listening UIA client keeps the bridge active"
+        );
+
+        super::WindowsAccessibility::deactivate_if_unheard(&shared, false, false);
+        assert!(
+            !shared.is_active(),
+            "bridge deactivates once neither screen reader nor UIA client listens"
+        );
+        assert_eq!(
+            events.load(Ordering::Relaxed),
+            11,
+            "listener observes one activation (+1) and one deactivation (+10)"
         );
     }
 }

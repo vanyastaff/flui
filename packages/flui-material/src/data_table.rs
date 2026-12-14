@@ -514,35 +514,67 @@ struct ResolvedDataTableStyle {
 fn resolve_style(widget: &DataTable, theme: &ThemeData) -> ResolvedDataTableStyle {
     let table_theme = theme.data_table_theme.as_ref();
 
-    let horizontal_margin = widget
-        .horizontal_margin
-        .or_else(|| table_theme.and_then(|t| t.horizontal_margin))
-        .unwrap_or(DEFAULT_HORIZONTAL_MARGIN);
+    let sanitize = |raw: f64, fallback: f64| {
+        if raw.is_finite() && raw >= 0.0 {
+            raw
+        } else {
+            fallback
+        }
+    };
+    let horizontal_margin = sanitize(
+        widget
+            .horizontal_margin
+            .or_else(|| table_theme.and_then(|t| t.horizontal_margin))
+            .unwrap_or(DEFAULT_HORIZONTAL_MARGIN),
+        DEFAULT_HORIZONTAL_MARGIN,
+    );
     let checkbox_horizontal_margin = widget
         .checkbox_horizontal_margin
-        .or_else(|| table_theme.and_then(|t| t.checkbox_horizontal_margin));
+        .or_else(|| table_theme.and_then(|t| t.checkbox_horizontal_margin))
+        .filter(|v| v.is_finite() && *v >= 0.0);
     let checkbox_margin_start = checkbox_horizontal_margin.unwrap_or(horizontal_margin);
     let checkbox_margin_end = checkbox_horizontal_margin.unwrap_or(horizontal_margin / 2.0);
-    let column_spacing = widget
-        .column_spacing
-        .or_else(|| table_theme.and_then(|t| t.column_spacing))
-        .unwrap_or(DEFAULT_COLUMN_SPACING);
-    let divider_thickness = widget
-        .divider_thickness
-        .or_else(|| table_theme.and_then(|t| t.divider_thickness))
-        .unwrap_or(DEFAULT_DIVIDER_THICKNESS);
-    let heading_row_height = widget
+    let column_spacing = sanitize(
+        widget
+            .column_spacing
+            .or_else(|| table_theme.and_then(|t| t.column_spacing))
+            .unwrap_or(DEFAULT_COLUMN_SPACING),
+        DEFAULT_COLUMN_SPACING,
+    );
+    let divider_thickness = sanitize(
+        widget
+            .divider_thickness
+            .or_else(|| table_theme.and_then(|t| t.divider_thickness))
+            .unwrap_or(DEFAULT_DIVIDER_THICKNESS),
+        DEFAULT_DIVIDER_THICKNESS,
+    );
+    let raw_heading_height = widget
         .heading_row_height
         .or_else(|| table_theme.and_then(|t| t.heading_row_height))
         .unwrap_or(DEFAULT_HEADING_ROW_HEIGHT);
-    let data_row_min_height = widget
+    let heading_row_height = if raw_heading_height.is_finite() && raw_heading_height >= 0.0 {
+        raw_heading_height
+    } else {
+        DEFAULT_HEADING_ROW_HEIGHT
+    };
+    let raw_min_height = widget
         .data_row_min_height
         .or_else(|| table_theme.and_then(|t| t.data_row_min_height))
         .unwrap_or(DEFAULT_DATA_ROW_HEIGHT);
-    let data_row_max_height = widget
+    let data_row_min_height = if raw_min_height.is_finite() && raw_min_height >= 0.0 {
+        raw_min_height
+    } else {
+        DEFAULT_DATA_ROW_HEIGHT
+    };
+    let raw_max_height = widget
         .data_row_max_height
         .or_else(|| table_theme.and_then(|t| t.data_row_max_height))
         .unwrap_or(DEFAULT_DATA_ROW_HEIGHT);
+    let data_row_max_height = if !raw_max_height.is_nan() && raw_max_height >= 0.0 {
+        raw_max_height.max(data_row_min_height)
+    } else {
+        DEFAULT_DATA_ROW_HEIGHT.max(data_row_min_height)
+    };
     let heading_text_style = widget
         .heading_text_style
         .clone()
@@ -966,11 +998,18 @@ impl StatelessView for DataTable {
             } else {
                 Some(all_checked)
             };
-            let rows_snapshot: Vec<(bool, Option<RowSelectCallback>)> = self
-                .rows
-                .iter()
-                .map(|row| (row.selected, row.on_select_changed.clone()))
-                .collect();
+            let rows_snapshot: Vec<(bool, RowSelectCallback)> = if self.on_select_all.is_some() {
+                Vec::new()
+            } else {
+                self.rows
+                    .iter()
+                    .filter_map(|row| {
+                        row.on_select_changed
+                            .as_ref()
+                            .map(|handler| (row.selected, handler.clone()))
+                    })
+                    .collect()
+            };
             let on_select_all = self.on_select_all.clone();
             heading_cells.push(header_checkbox_cell(
                 checked,
@@ -980,9 +1019,7 @@ impl StatelessView for DataTable {
                         handler(ctx, effective);
                     } else {
                         for (selected, handler) in &rows_snapshot {
-                            if let Some(handler) = handler
-                                && *selected != effective
-                            {
+                            if *selected != effective {
                                 handler(ctx, effective);
                             }
                         }
@@ -1019,7 +1056,10 @@ impl StatelessView for DataTable {
             style.heading_row_color,
             border_side,
         );
-        let mut table_rows = vec![TableRow::new(heading_cells).decoration(heading_decoration)];
+        let mut table_rows = Vec::with_capacity(self.rows.len() + 1);
+        table_rows.push(TableRow::new(heading_cells).decoration(heading_decoration));
+        let row_localizations = display_checkbox_column
+            .then(|| flui_sdk::widgets::BoxedWidgetsLocalizations::maybe_of(ctx));
 
         // ---- data rows ----
         for (row_index, row) in self.rows.iter().enumerate() {
@@ -1034,13 +1074,18 @@ impl StatelessView for DataTable {
 
             let mut cells: Vec<BoxedView> = Vec::with_capacity(column_count);
             if display_checkbox_column {
+                let row_label = match row_localizations.as_ref().and_then(Option::as_ref) {
+                    Some(strings) => strings.select_row_label(row_index + 1),
+                    None => flui_sdk::widgets::DefaultWidgetsLocalizations
+                        .select_row_label(row_index + 1),
+                };
                 cells.push(row_checkbox_cell(
                     row.selected,
                     row.on_select_changed.clone(),
                     style.checkbox_margin_start,
                     style.checkbox_margin_end,
                     direction,
-                    localized(ctx, |strings| strings.select_row_label(row_index + 1)),
+                    row_label,
                     overlay.clone(),
                 ));
             }
@@ -1093,5 +1138,31 @@ impl StatelessView for DataTable {
             container = container.decoration(decoration);
         }
         container.child(material)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_style_sanitizes_negative_and_non_finite_metrics() {
+        let theme = ThemeData::light();
+        for bad in [-8.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let table = DataTable::new(
+                vec![DataColumn::new(flui_sdk::widgets::Text::new("Col"))],
+                vec![],
+            )
+            .horizontal_margin(bad)
+            .checkbox_horizontal_margin(bad)
+            .column_spacing(bad)
+            .divider_thickness(bad);
+            let style = resolve_style(&table, &theme);
+            assert_eq!(style.horizontal_margin, DEFAULT_HORIZONTAL_MARGIN);
+            assert_eq!(style.checkbox_margin_start, DEFAULT_HORIZONTAL_MARGIN);
+            assert_eq!(style.checkbox_margin_end, DEFAULT_HORIZONTAL_MARGIN / 2.0);
+            assert_eq!(style.column_spacing, DEFAULT_COLUMN_SPACING);
+            assert_eq!(style.divider_thickness, DEFAULT_DIVIDER_THICKNESS);
+        }
     }
 }

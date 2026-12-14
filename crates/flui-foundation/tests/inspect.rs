@@ -349,6 +349,30 @@ enum Fit {
 }
 
 #[derive(Inspect)]
+enum Singleton {
+    Only,
+}
+
+#[derive(Inspect)]
+enum PaletteRole {
+    Primary,
+    #[expect(
+        non_camel_case_types,
+        reason = "tests that a raw-keyword variant reports its stripped identifier"
+    )]
+    r#type,
+    Café,
+    Surface,
+}
+
+#[derive(Inspect)]
+enum Stage<const N: usize> {
+    Warmup,
+    Active,
+    Cooldown,
+}
+
+#[derive(Inspect)]
 struct Card {
     #[inspect(unit = logical_px)]
     padding: EdgeInsets,
@@ -521,6 +545,71 @@ fn the_derive_describes_every_shape_with_its_attributes() {
         },
         "a fieldless enum is also a value"
     );
+
+    assert_eq!(
+        (
+            Singleton::Only.kind(),
+            names_and_values(&Singleton::Only),
+            Singleton::Only.to_value(),
+        ),
+        (
+            "Singleton",
+            vec![("variant".to_owned(), "Only".to_owned())],
+            Value::Variant {
+                ty: "Singleton",
+                name: "Only",
+            },
+        ),
+        "a single-variant fieldless enum describes its one variant"
+    );
+
+    for (role, expected) in [
+        (PaletteRole::Primary, "Primary"),
+        (PaletteRole::r#type, "type"),
+        (PaletteRole::Café, "Café"),
+        (PaletteRole::Surface, "Surface"),
+    ] {
+        assert_eq!(
+            names_and_values(&role),
+            vec![("variant".to_owned(), expected.to_owned())],
+            "Inspect on {expected}"
+        );
+        assert_eq!(
+            role.to_value(),
+            Value::Variant {
+                ty: "PaletteRole",
+                name: expected,
+            },
+            "ToValue on {expected}"
+        );
+    }
+
+    for (stage, expected) in [
+        (Stage::<3>::Warmup, "Warmup"),
+        (Stage::<3>::Active, "Active"),
+        (Stage::<3>::Cooldown, "Cooldown"),
+    ] {
+        let mut stage_args = Vec::new();
+        stage.kind_args(&mut |arg| stage_args.push(arg));
+        assert_eq!(
+            (
+                stage.kind(),
+                stage_args,
+                names_and_values(&stage),
+                stage.to_value(),
+            ),
+            (
+                "Stage",
+                vec!["3"],
+                vec![("variant".to_owned(), expected.to_owned())],
+                Value::Variant {
+                    ty: "Stage",
+                    name: expected,
+                },
+            ),
+            "a const-generic fieldless enum delegates `Inspect` to `ToValue` and keeps its const arg"
+        );
+    }
 }
 
 #[test]

@@ -180,6 +180,8 @@ mod foreign_image;
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
+#[path = "golden_store.rs"]
+mod golden_store;
 #[path = "host_faces_oracle.rs"]
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
@@ -188,6 +190,8 @@ mod hue_lerp;
 mod image_decode;
 #[path = "image_placement.rs"]
 mod image_placement;
+#[path = "ktx2_decode.rs"]
+mod ktx2_decode;
 #[path = "parley_metrics_oracle.rs"]
 mod parley_metrics_oracle;
 #[path = "parley_oracle.rs"]
@@ -218,10 +222,40 @@ mod text_overflow_unit;
 mod text_paint_attributes;
 #[path = "text_painter_unit.rs"]
 mod text_painter_unit;
+#[path = "text_rewrap.rs"]
+mod text_rewrap;
 #[path = "values.rs"]
 mod values;
 
 use cases::run_cases;
+
+/// A painter laid out again at another width breaks the text it shaped into
+/// new lines, and lays out what a fresh shaping at that width does.
+#[test]
+fn text_rewrap_contract() {
+    use text_rewrap as tr;
+    run_cases(
+        "text_rewrap",
+        &[
+            (
+                "a_new_width_breaks_the_shaped_text_again_without_shaping",
+                tr::a_new_width_breaks_the_shaped_text_again_without_shaping,
+            ),
+            (
+                "new_text_at_a_new_width_is_shaped",
+                tr::new_text_at_a_new_width_is_shaped,
+            ),
+            (
+                "a_layout_broken_again_lays_out_what_a_fresh_one_does",
+                tr::a_layout_broken_again_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "a_recoloured_layout_broken_again_paints_its_new_colours",
+                tr::a_recoloured_layout_broken_again_paints_its_new_colours,
+            ),
+        ],
+    );
+}
 
 #[test]
 fn path_geometry_contract() {
@@ -263,6 +297,10 @@ fn path_geometry_contract() {
             (
                 "a_shape_reads_alike_before_and_after_its_curves_are_built",
                 path_geometry::a_shape_reads_alike_before_and_after_its_curves_are_built,
+            ),
+            (
+                "boolean_union_of_dense_comb_keeps_its_crossings_and_gaps",
+                path_geometry::boolean_union_of_dense_comb_keeps_its_crossings_and_gaps,
             ),
         ],
     );
@@ -604,6 +642,10 @@ fn recording_contract() {
                 recording::isolated_append_scopes_only_a_run_that_changes_replay_state,
             ),
             (
+                "an_isolated_first_run_of_one_command_spills_once",
+                recording::an_isolated_first_run_of_one_command_spills_once,
+            ),
+            (
                 "ops_under_one_transform_share_its_entry",
                 recording::ops_under_one_transform_share_its_entry,
             ),
@@ -614,6 +656,10 @@ fn recording_contract() {
             (
                 "interning_shares_arc_for_identical_paints",
                 recording::interning_shares_arc_for_identical_paints,
+            ),
+            (
+                "interning_many_paints_deduplicates_across_signed_zero_and_shaders",
+                recording::interning_many_paints_deduplicates_across_signed_zero_and_shaders,
             ),
             (
                 "a_taken_recording_shares_its_plain_paints_with_the_next",
@@ -650,6 +696,14 @@ fn recording_contract() {
             (
                 "a_canvas_reports_that_its_placement_was_used_until_its_recording_ends",
                 recording::a_canvas_reports_that_its_placement_was_used_until_its_recording_ends,
+            ),
+            (
+                "a_list_draws_as_another_that_holds_the_same_values",
+                recording::a_list_draws_as_another_that_holds_the_same_values,
+            ),
+            (
+                "a_comparison_allocates_only_for_the_room_its_values_take",
+                recording::a_comparison_allocates_only_for_the_room_its_values_take,
             ),
             (
                 "a_finished_display_list_is_sendable_to_another_thread",
@@ -1052,6 +1106,58 @@ fn text_paint_attributes_contract() {
     );
 }
 
+/// A golden is held against its reference on the adapter its record names,
+/// within the record's tolerance, and blessed only there (ADR-0400 §6).
+#[test]
+fn golden_store_contract() {
+    use golden_store as gs;
+    run_cases(
+        "golden_store",
+        &[
+            (
+                "a_frame_within_the_tolerance_matches_and_one_beyond_differs",
+                gs::a_frame_within_the_tolerance_matches_and_one_beyond_differs,
+            ),
+            (
+                "an_exact_record_refuses_a_change_of_one",
+                gs::an_exact_record_refuses_a_change_of_one,
+            ),
+            (
+                "a_mismatch_writes_the_actual_expected_and_diff_images",
+                gs::a_mismatch_writes_the_actual_expected_and_diff_images,
+            ),
+            (
+                "a_missing_reference_differs_and_writes_only_the_actual",
+                gs::a_missing_reference_differs_and_writes_only_the_actual,
+            ),
+            (
+                "a_reference_of_another_size_differs",
+                gs::a_reference_of_another_size_differs,
+            ),
+            (
+                "another_adapter_cannot_verify_and_blesses_nothing",
+                gs::another_adapter_cannot_verify_and_blesses_nothing,
+            ),
+            (
+                "a_bless_rewrites_only_a_changed_reference",
+                gs::a_bless_rewrites_only_a_changed_reference,
+            ),
+            (
+                "a_name_or_size_outside_the_rules_is_refused",
+                gs::a_name_or_size_outside_the_rules_is_refused,
+            ),
+            (
+                "a_record_that_is_missing_or_misspelled_is_refused",
+                gs::a_record_that_is_missing_or_misspelled_is_refused,
+            ),
+            (
+                "a_reference_that_does_not_decode_is_an_error",
+                gs::a_reference_that_does_not_decode_is_an_error,
+            ),
+        ],
+    );
+}
+
 /// Encoded bytes nobody vouches for decode within the limit or fail typed
 /// (`Image::decode`, `Image::decode_at`).
 #[test]
@@ -1189,6 +1295,10 @@ fn shape_cache_contract() {
                 sc::a_paragraph_back_after_forty_others_is_kept,
             ),
             (
+                "a_page_of_labels_shown_again_is_not_shaped",
+                sc::a_page_of_labels_shown_again_is_not_shaped,
+            ),
+            (
                 "an_evicted_layout_is_built_into",
                 sc::an_evicted_layout_is_built_into,
             ),
@@ -1199,6 +1309,14 @@ fn shape_cache_contract() {
             (
                 "a_kept_paragraph_under_another_root_colour_is_painted_apart",
                 sc::a_kept_paragraph_under_another_root_colour_is_painted_apart,
+            ),
+            (
+                "same_text_with_distinct_styles_coexists_in_shape_cache",
+                sc::same_text_with_distinct_styles_coexists_in_shape_cache,
+            ),
+            (
+                "oversized_offer_does_not_evict_live_entries",
+                sc::oversized_offer_does_not_evict_live_entries,
             ),
         ],
     );
@@ -1221,6 +1339,10 @@ fn scene3d_contract() {
             (
                 "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
                 s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
+            ),
+            (
+                "punctual_lights_and_radiance_reach_equality_and_fingerprint",
+                s3d::punctual_lights_and_radiance_reach_equality_and_fingerprint,
             ),
             (
                 "security_and_validator_hardening",

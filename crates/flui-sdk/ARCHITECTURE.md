@@ -64,7 +64,8 @@ crate.
   (observation in `foundation::observe`, `RebuildReason`, the typed `Inspect` model of
   ADR-0242) arrive through them.
 - **Curated modules**, at the facade's paths, each item the same type as the facade's:
-  - `painting`: the `paint`, `styling` and `typography` modules whole, and the root items
+  - `painting`: the `paint`, `styling`, `typography` and `scene3d` modules whole (`scene3d` for
+    a package that builds a `Scene3d` for a `Scene3dView`, ADR-0436 §4), and the root items
     `Alignment`, `AlignmentDirectional`, `Canvas`, `DrawOp` (packages' paint tests),
     `BlurSigma`, `TextSizing`, `CustomPainter` with the `CustomPaintContext` its `paint` takes,
     and the semantics regions that `CustomPainter::semantics_regions` returns (ADR-0223); the

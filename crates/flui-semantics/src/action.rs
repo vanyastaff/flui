@@ -196,6 +196,9 @@ pub struct Reveal {
     /// The receiving ancestor's scroll position when this geometry was
     /// published. Absent for a receiver without scroll-position semantics.
     pub scroll_position: Option<f64>,
+    /// The render node of the target being revealed, when known, so the
+    /// receiving scrollable can read any leading obstruction in front of it.
+    pub target_render_object: Option<flui_foundation::RenderId>,
 }
 
 /// A text selection in a field's value, in UTF-8 bytes on `char` boundaries:

@@ -332,12 +332,16 @@ impl WindowSlot {
         display: DisplayColor,
     ) -> Result<()> {
         self.color.display = Some(display);
-        if self
-            .configured
-            .as_ref()
-            .is_some_and(|configured| configured.color.request() == self.color)
-        {
-            return Ok(());
+        if let Some(configured) = self.configured.as_mut() {
+            if configured.color.request() == self.color {
+                return Ok(());
+            }
+            if self.color.requested == SurfaceColor::Srgb8
+                && configured.color.requested() == SurfaceColor::Srgb8
+            {
+                configured.color.set_display(Some(display));
+                return Ok(());
+            }
         }
         self.configure(gpu)
     }
@@ -345,10 +349,14 @@ impl WindowSlot {
     /// Hold `latency` frames ahead of the display from the next configuration,
     /// which happens now for a configured surface.
     pub(crate) fn set_frame_latency(&mut self, gpu: &SlotDevice<'_>, latency: FrameLatency) {
-        self.latency = latency;
         let Some(configured) = self.configured.as_ref() else {
+            self.latency = latency;
             return;
         };
+        if configured.config.desired_maximum_frame_latency == latency.frames() {
+            self.latency = latency;
+            return;
+        }
         let mut config = configured.config.clone();
         config.desired_maximum_frame_latency = latency.frames();
         if let Some(surface) = self.lease.surface() {
@@ -358,6 +366,7 @@ impl WindowSlot {
         // Committed once the surface took it, as a resize is. A reconfigured
         // swapchain may hold none of the pixels shown, so the next frame
         // repaints in full, as after a resize.
+        self.latency = latency;
         if let Some(configured) = self.configured.as_mut() {
             configured.config = config;
         }
@@ -412,13 +421,19 @@ impl WindowSlot {
         scene: &Scene,
         font_reset: crate::executor::FontReset,
     ) -> Result<PresentOutcome> {
+        struct UnmanagedGuard<'a>(&'a mut WindowSlot);
+        impl Drop for UnmanagedGuard<'_> {
+            fn drop(&mut self) {
+                self.0.frame.end_unmanaged();
+            }
+        }
+
         self.frame
             .select_font_source(painter, FontSource::Plugin, font_reset.should_reset());
         self.frame.begin_frame();
         self.frame.begin_unmanaged();
-        let presented = self.present(gpu, painter, offscreen, scene, None, None);
-        self.frame.end_unmanaged();
-        presented
+        let guard = UnmanagedGuard(self);
+        guard.0.present(gpu, painter, offscreen, scene, None, None)
     }
 
     /// Present `scene`, the frame `frame` names (`None` for a scene lent
@@ -437,7 +452,9 @@ impl WindowSlot {
         let Some((working_format, size)) = self.target_format() else {
             return Ok(PresentOutcome::NotShown);
         };
-        self.frame.include_backdrop_dependencies(scene, size);
+        if self.frame.can_be_partial() {
+            self.frame.include_backdrop_dependencies(scene, size);
+        }
         if self.frame.plan(self.needs_intermediate()) == crate::frame::damage::FramePlan::Skip {
             return Ok(classify_frame(false, false));
         }

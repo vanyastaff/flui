@@ -584,27 +584,67 @@ impl DrawSegment {
     }
 }
 
-/// Whether `glyph` is placed on the device grid (an identity linear part
-/// and no origin), the only placement the scissor culls.
-pub(super) fn on_grid(glyph: &GlyphInstance) -> bool {
-    glyph.transform == [1.0, 0.0, 0.0, 1.0] && glyph.origin[0] == 0.0 && glyph.origin[1] == 0.0
+/// Device-pixel bounding box `(left, top, right, bottom)` of `glyph`, matching
+/// `batches/text.rs`, or `None` when the mapped corners are not finite or fall
+/// outside the exact `f32` integer range (forcing per-glyph culling on splice).
+fn glyph_extent_bounds(glyph: &GlyphInstance) -> Option<(i64, i64, i64, i64)> {
+    const MAX_EXACT_COORD: i64 = 1 << 23;
+    const MAX_EXACT_ORIGIN: f32 = (1_u32 << 22) as f32;
+    let on_grid =
+        glyph.transform == [1.0, 0.0, 0.0, 1.0] && glyph.origin[0] == 0.0 && glyph.origin[1] == 0.0;
+    if !on_grid
+        && (!glyph.origin[0].is_finite()
+            || !glyph.origin[1].is_finite()
+            || glyph.origin[0].abs() >= MAX_EXACT_ORIGIN
+            || glyph.origin[1].abs() >= MAX_EXACT_ORIGIN)
+    {
+        return None;
+    }
+    let (x, y, w, h) = crate::record::batches::field_quad_bounds(
+        glyph.transform,
+        [glyph.origin[0], glyph.origin[1]],
+        glyph.dst_rect,
+    )?;
+    let right = x.checked_add(w)?;
+    let bottom = y.checked_add(h)?;
+    // Pad affine glyphs by 1 px so 0.5-ulp `f32` rounding of `origin + shift`
+    // on splice can never push a glyph past the cached extent.
+    let pad = i64::from(!on_grid);
+    let (left, top, right, bottom) = (
+        x.checked_sub(pad)?,
+        y.checked_sub(pad)?,
+        right.checked_add(pad)?,
+        bottom.checked_add(pad)?,
+    );
+    let in_range = |v: i64| (-MAX_EXACT_COORD..=MAX_EXACT_COORD).contains(&v);
+    (in_range(left) && in_range(top) && in_range(right) && in_range(bottom))
+        .then_some((left, top, right, bottom))
 }
 
-/// What the grid glyphs of `glyphs` cover; `None` when there are none.
+/// What all glyphs of `glyphs` cover; `None` when empty or when any glyph's
+/// bounds cannot be represented exactly in `GridExtent` (forcing per-glyph
+/// culling on splice).
 fn grid_extent(glyphs: &[GlyphInstance]) -> Option<GridExtent> {
-    let (left, top, right, bottom) = glyphs.iter().filter(|glyph| on_grid(glyph)).fold(
-        None,
-        |extent: Option<(f32, f32, f32, f32)>, glyph| {
-            let [x, y, w, h] = glyph.dst_rect;
-            Some(match extent {
-                None => (x, y, x + w, y + h),
-                Some((left, top, right, bottom)) => {
-                    (left.min(x), top.min(y), right.max(x + w), bottom.max(y + h))
-                }
-            })
-        },
-    )?;
-    Some(GridExtent([left, top, right - left, bottom - top]))
+    const MAX_EXACT_SPAN: i64 = 1 << 24;
+    let mut extent: Option<(i64, i64, i64, i64)> = None;
+    for glyph in glyphs {
+        let (x, y, r, b) = glyph_extent_bounds(glyph)?;
+        extent = Some(match extent {
+            None => (x, y, r, b),
+            Some((left, top, right, bottom)) => {
+                (left.min(x), top.min(y), right.max(r), bottom.max(b))
+            }
+        });
+    }
+    let (left, top, right, bottom) = extent?;
+    let w = right.checked_sub(left)?;
+    let h = bottom.checked_sub(top)?;
+    (w <= MAX_EXACT_SPAN && h <= MAX_EXACT_SPAN).then_some(GridExtent([
+        left as f32,
+        top as f32,
+        w as f32,
+        h as f32,
+    ]))
 }
 
 /// What a recording holds, in bytes, for the cache's budget.

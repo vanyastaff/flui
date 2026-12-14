@@ -57,17 +57,27 @@ impl RasterHost {
 
     /// Tell the executor whether `address`'s window can be seen: a slot
     /// that cannot is not drawn, and draws in full when it shows again.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "a hidden tab runs no frames, so the page's slot stays shown"
-        )
-    )]
+    ///
+    /// A hide turns the executor at once, so the hidden configuration reaches
+    /// the GPU context now and not at a frame that a window nobody sees never
+    /// asks for: when it leaves no shown slot, the context releases its
+    /// transient pools and keeps its warm caches for the uncover
+    /// (`GpuContext::set_visibility`, ADR-0305).
     pub(crate) fn set_visibility(
         &mut self,
         address: PresentationAddress,
         visibility: SlotVisibility,
+    ) {
+        let mut caught = FirstPanic::new();
+        self.set_visibility_held(address, visibility, &mut caught);
+        resume_unless_unwinding(caught);
+    }
+
+    pub(super) fn set_visibility_held(
+        &mut self,
+        address: PresentationAddress,
+        visibility: SlotVisibility,
+        caught: &mut FirstPanic,
     ) {
         let Some(placed) = self.placed.as_mut() else {
             return;
@@ -93,6 +103,10 @@ impl RasterHost {
         // no longer holds, draws nothing whatever the window's visibility.
         if let Err(error) = placed.sender.send(command) {
             tracing::warn!(%error, "raster host: a visibility change was refused");
+            return;
+        }
+        if !visibility.is_shown() {
+            let _turned = caught.contain(|| placed.executor.turn());
         }
     }
 
@@ -405,13 +419,6 @@ impl RasterHost {
     /// its own frame serves its surface, so its deadline would wake the loop
     /// for a past instant no wake moves; the device's next rebuild is still
     /// counted through every window whose frames run.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the browser's animation frames wake the page; no deadline does"
-        )
-    )]
     pub(crate) fn wake_deadline(
         &self,
         frames_run: impl Fn(PresentationAddress) -> bool,
@@ -428,13 +435,6 @@ impl RasterHost {
 
     /// When `address`'s own window may try for the surface it is owed: the
     /// deadline only that window's frame serves.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the browser's animation frames wake the page; no deadline does"
-        )
-    )]
     fn surface_retry_at_for(&self, address: PresentationAddress) -> Option<Instant> {
         let placed = self.placed.as_ref()?;
         let slot = placed.slots.get(&address)?;
@@ -446,27 +446,26 @@ impl RasterHost {
 
     /// The deadline `address`'s own frame serves, which its frame's dirty
     /// gate counts and the loop wakes for while its frames run
-    /// ([`wake_deadline`](Self::wake_deadline)): the device's next turn,
+    /// ([`wake_deadline`](Self::wake_deadline)): the device's next turn and
+    /// an inline executor's next tick ([`track_tick_at`](Self::track_tick_at)),
     /// which any window's turn runs, and the next attempt at the surface
     /// this window is owed. Another window's surface deadline is that
     /// window's: counted here, it would render this window on every wake
     /// while the other's frames are off, and never move.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the browser's animation frames wake the page; no deadline does"
-        )
-    )]
     pub(crate) fn window_deadline(&self, address: PresentationAddress) -> Option<Instant> {
         // A dead executor rebuilds nothing and restores nothing: a deadline it
         // left in its record would wake the loop at a past instant for good.
         if self.executor_died() {
             return None;
         }
+        // An inline executor's next tick is the executor's, as its device's rebuild is: any
+        // window's turn draws it.
         super::super::host::merge_wake_deadlines(
-            self.device_retry_at(),
-            self.surface_retry_at_for(address),
+            super::super::host::merge_wake_deadlines(
+                self.device_retry_at(),
+                self.surface_retry_at_for(address),
+            ),
+            self.track_tick_at(),
         )
     }
 

@@ -79,11 +79,9 @@ impl DirtyQueue {
         self.heap = BinaryHeap::from(entries);
     }
 
-    /// Remove every entry, keeping the order counter.
-    pub(crate) fn take_entries(&mut self) -> impl Iterator<Item = DirtyElement> + use<> {
-        std::mem::take(&mut self.heap)
-            .into_iter()
-            .map(|Reverse(dirty)| dirty)
+    /// Remove every entry, keeping the order counter and heap capacity.
+    pub(crate) fn drain_entries(&mut self) -> impl Iterator<Item = DirtyElement> + '_ {
+        self.heap.drain().map(|Reverse(dirty)| dirty)
     }
 
     /// Move every entry of `other` into this queue.

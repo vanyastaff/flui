@@ -30,6 +30,7 @@
 //! ```
 
 mod box_protocol;
+mod child_rects;
 mod context_api;
 mod into_render_object;
 #[expect(
@@ -43,11 +44,14 @@ pub use box_protocol::{
     ActualBaselineChildCallback, BoxChildIntrinsicCallback, BoxConstraintsCacheKey,
     BoxHitTestEntry, BoxHitTestResult, BoxProtocol, ChildState, DegradationProbe,
     DriverBoxLayoutContext, ErasedBoxLayoutContext, ErasedChildState, HitTestChildCallback,
-    RawBoxHitTestContext, RawBoxLayoutContext,
+    ProvisionalProbe, RawBoxHitTestContext, RawBoxLayoutContext,
 };
+#[doc(hidden)]
+pub use child_rects::ChildRects;
 pub use context_api::{HitTestContextApi, LayoutContextApi};
 pub use into_render_object::IntoRenderObject;
 pub use protocol::{Protocol, UsageByParent};
+pub(crate) use sliver_protocol::DriverSliverChildLayoutCallback;
 pub(crate) use sliver_protocol::ErasedBoxChildLayoutCallback;
 pub use sliver_protocol::{
     BoxChildLayoutCallback, BoxChildSize, ChildLayout, DriverSliverLayoutContext,

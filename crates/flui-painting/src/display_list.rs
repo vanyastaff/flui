@@ -26,11 +26,15 @@ mod payload;
 pub use blur::BlurSigma;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
+pub use fingerprint::CommandValues;
 pub use finite::NonFiniteOps;
 use finite::{NonFinite, Refused, payload_finite};
 pub(crate) use finite::{matrix_finite, paint_finite};
 pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
+pub(crate) use paragraph::{
+    INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_LINES, INLINE_RUNS, INLINE_SPANS,
+};
 use payload::StoredPayload;
 pub use payload::{
     ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
@@ -78,6 +82,9 @@ struct RecordedOp {
 static IDENTITY_MATRIX: Matrix4 = Matrix4::IDENTITY;
 const IDENTITY: &Matrix4 = &IDENTITY_MATRIX;
 
+/// The capacity a command list takes when it leaves its inline command.
+const FIRST_SPILL: usize = 4;
+
 // A stored command is its op and one word for its transform, and an op that
 // carries a payload larger than the others holds its id (ADR-0333).
 const _: () = assert!(size_of::<TransformId>() == size_of::<usize>());
@@ -102,8 +109,9 @@ pub struct DisplayList {
     /// allocates no table.
     transforms: SmallVec<[Matrix4; 1]>,
 
-    /// Drawing commands in order.
-    commands: Vec<RecordedOp>,
+    /// Drawing commands in order. The first is held inline, so a run of one
+    /// command allocates no buffer.
+    commands: SmallVec<[RecordedOp; 1]>,
 
     /// The payloads the commands name by [`PayloadId`], in the order they
     /// were recorded (ADR-0333).
@@ -184,7 +192,7 @@ impl DisplayList {
     pub fn new() -> Self {
         Self {
             transforms: SmallVec::new(),
-            commands: Vec::new(),
+            commands: SmallVec::new(),
             payloads: Vec::new(),
             bounds: None,
             damage: None,
@@ -197,7 +205,9 @@ impl DisplayList {
     /// recorded into again without allocating. The payloads, which run no
     /// user code, drop first and the commands last, once the empty state is
     /// committed, so a destructor that panics leaves an empty list
-    /// (ADR-0306 §7).
+    /// (ADR-0306 §7). The commands are emptied outside the list: a panic
+    /// there leaves the list its fresh empty buffer and drops the commands
+    /// still standing as the taken buffer unwinds.
     pub fn clear(&mut self) {
         self.bounds = None;
         self.damage = None;
@@ -205,7 +215,9 @@ impl DisplayList {
         self.non_finite = NonFiniteOps::default();
         self.transforms.clear();
         self.payloads.clear();
-        self.commands.clear();
+        let mut commands = std::mem::take(&mut self.commands);
+        commands.clear();
+        self.commands = commands;
     }
 
     /// The commands the list holds room for without allocating.
@@ -428,7 +440,20 @@ impl DisplayList {
                 payloads: &self.payloads,
             },
         );
+        self.make_room(1);
         self.commands.push(RecordedOp { transform, op });
+    }
+
+    /// Leaves room for `additional` more commands. A list that outgrows its
+    /// inline command moves straight to a buffer of at least
+    /// [`FIRST_SPILL`], the first capacity a `Vec` takes, rather than
+    /// doubling from one; a list already on the heap grows as it would.
+    fn make_room(&mut self, additional: usize) {
+        let len = self.commands.len();
+        let wanted = len.saturating_add(additional);
+        if !self.commands.spilled() && wanted > self.commands.inline_size() {
+            self.commands.reserve_exact(wanted.max(FIRST_SPILL) - len);
+        }
     }
 
     /// Moves every command of `other` onto the end of this list, unioning
@@ -453,6 +478,7 @@ impl DisplayList {
             let payload_offset = self.payloads.len();
             self.transforms.append(&mut other.transforms);
             self.payloads.append(&mut other.payloads);
+            self.make_room(other.commands.len());
             if offset == 0 && payload_offset == 0 {
                 self.commands.append(&mut other.commands);
             } else {
@@ -504,6 +530,7 @@ impl DisplayList {
             // list's: splicing it allocates nothing while the run has room
             // for the two scope commands. The markers hold no geometry, so
             // they move no cached extent.
+            other.make_room(2);
             other.commands.insert(
                 0,
                 RecordedOp {
@@ -627,7 +654,7 @@ impl<'a> IntoIterator for &'a DisplayList {
 
 #[cfg(test)]
 mod tests {
-    use super::DisplayList;
+    use super::{DisplayList, IDENTITY};
     use flui_foundation::geometry::Matrix4;
 
     use crate::DrawOp;
@@ -647,6 +674,37 @@ mod tests {
                 list.transforms.len(),
                 8,
                 "frame {frame} keeps an earlier frame's transforms"
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_keeps_one_command_inline_and_then_grows_as_a_vec_does() {
+        for (commands, room) in [(0, 1), (1, 1), (2, 4), (4, 4), (5, 8), (9, 16)] {
+            let mut list = DisplayList::new();
+            for _ in 0..commands {
+                list.push(IDENTITY, DrawOp::Save);
+            }
+            assert_eq!(list.room(), room, "{commands} commands");
+        }
+    }
+
+    #[test]
+    fn an_append_that_leaves_the_inline_command_takes_a_vecs_first_room() {
+        let filled = |commands: usize| {
+            let mut list = DisplayList::new();
+            for _ in 0..commands {
+                list.push(IDENTITY, DrawOp::Save);
+            }
+            list
+        };
+        for (held, appended, room) in [(1, 1, 4), (1, 3, 4), (1, 5, 6), (2, 2, 4)] {
+            let mut list = filled(held);
+            list.append(filled(appended));
+            assert_eq!(
+                (list.len(), list.room()),
+                (held + appended, room),
+                "{held} commands and {appended} appended"
             );
         }
     }

@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [hover_3000_rows]
-allocated_bytes = 103904
-allocations = 424
+allocated_bytes = 110432
+allocations = 416
 builds_run = 64
 damage_full = 0
 damage_rects = 1
@@ -19,7 +19,7 @@ layers_reused = 232
 layout_passes = 0
 layout_roots = 0
 nodes_laid_out = 0
-nodes_painted = 784
+nodes_painted = 760
 paragraphs_shaped = 0
 reallocations = 16
 render_objects_created = 0

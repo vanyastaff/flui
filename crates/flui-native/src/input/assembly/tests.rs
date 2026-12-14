@@ -761,6 +761,7 @@ fn gesture(component: GestureComponent, phase: GesturePhase, delta: GestureDelta
         component,
         phase,
         delta,
+        with_next: false,
     })
 }
 
@@ -1070,6 +1071,100 @@ fn pan_zoom_carries_only_scale_and_rotation() {
             (PanZoomPhase::Update(identity), 25.0),
             (PanZoomPhase::End, 25.0)
         ]
+    );
+}
+
+fn joined(component: GestureComponent, phase: GesturePhase, delta: GestureDelta) -> ReadingAction {
+    ReadingAction::Gesture(GestureReading {
+        component,
+        phase,
+        delta,
+        with_next: true,
+    })
+}
+
+/// A reading joined to the next one holds its change, so a pinch update's
+/// scale and rotation reach the window as one update; the last component's end
+/// publishes a held change, and a cancel drops it.
+fn joined_readings_publish_one_update() {
+    use GestureComponent::{Rotation, Scale};
+    use GesturePhase::{Began, Cancelled, Changed, Ended};
+    let mut contacts = registry();
+    assert_eq!(
+        pan_zoom_phases(&mut contacts, joined(Scale, Began, GestureDelta::None)),
+        [PanZoomPhase::Start]
+    );
+    assert_eq!(
+        pan_zoom_phases(&mut contacts, gesture(Rotation, Began, GestureDelta::None)),
+        [] as [PanZoomPhase; 0]
+    );
+    assert_eq!(
+        pan_zoom_phases(
+            &mut contacts,
+            joined(Scale, Changed, GestureDelta::Scale(1.5))
+        ),
+        [] as [PanZoomPhase; 0],
+        "the scale waits for the rotation reported with it"
+    );
+    let phases = pan_zoom_phases(
+        &mut contacts,
+        gesture(Rotation, Changed, GestureDelta::Rotation(0.25)),
+    );
+    assert!(
+        matches!(
+            phases.as_slice(),
+            [PanZoomPhase::Update(t)] if t.scale() == 1.5 && t.rotation() == 0.25
+        ),
+        "one update carries both, got {phases:?}"
+    );
+    assert_eq!(
+        pan_zoom_phases(
+            &mut contacts,
+            joined(Scale, Changed, GestureDelta::Scale(2.0))
+        ),
+        [] as [PanZoomPhase; 0]
+    );
+    assert_eq!(
+        pan_zoom_phases(
+            &mut contacts,
+            gesture(Rotation, Changed, GestureDelta::Rotation(0.0))
+        ),
+        [PanZoomPhase::Update(
+            flui_platform::input::pointer::PanZoomTransform::try_new(3.0, 0.25).expect("finite")
+        )],
+        "a held scale is published by the reading after it, though that one changed nothing"
+    );
+    assert_eq!(
+        pan_zoom_phases(&mut contacts, joined(Rotation, Ended, GestureDelta::None)),
+        [] as [PanZoomPhase; 0]
+    );
+    assert_eq!(
+        pan_zoom_phases(
+            &mut contacts,
+            joined(Scale, Ended, GestureDelta::Scale(2.0))
+        )
+        .iter()
+        .map(|phase| match phase {
+            PanZoomPhase::Update(t) => format!("update {}", t.scale()),
+            other => format!("{other:?}"),
+        })
+        .collect::<Vec<_>>(),
+        ["update 6", "End"],
+        "the last component's end publishes what it holds"
+    );
+
+    pan_zoom_phases(&mut contacts, joined(Scale, Began, GestureDelta::None));
+    assert_eq!(
+        pan_zoom_phases(
+            &mut contacts,
+            joined(Scale, Changed, GestureDelta::Scale(2.0))
+        ),
+        [] as [PanZoomPhase; 0]
+    );
+    assert_eq!(
+        pan_zoom_phases(&mut contacts, gesture(Scale, Cancelled, GestureDelta::None)),
+        [PanZoomPhase::Cancelled],
+        "a cancel drops the held change"
     );
 }
 
@@ -1476,6 +1571,10 @@ fn pointer_assembly_contracts() {
             (
                 "pan_zoom_carries_only_scale_and_rotation",
                 pan_zoom_carries_only_scale_and_rotation,
+            ),
+            (
+                "joined_readings_publish_one_update",
+                joined_readings_publish_one_update,
             ),
             (
                 "two_finger_pan_is_phased_scroll_on_every_backend",

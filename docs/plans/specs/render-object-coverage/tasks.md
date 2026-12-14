@@ -87,8 +87,8 @@
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | done |
 | RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | none | | done |
-| RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; its acceptance supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | proposed, awaiting acceptance |
-| RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen (two read-only predicates of `flui-rendering`, decision 21), `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | yes | not started |
+| RC14 | ADR-0424: a tap is classified against the regions on the path of its down, by the binding; its acceptance supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | none | | done |
+| RC15 | Tap regions, the pointer route: event, registry, the record of a contact, every end of a contact, hold, capability, liveness from the frame on screen (two read-only predicates of `flui-rendering`, decision 21), `RenderTapRegion`, `RenderTapRegionScope`, `TapRegion`, the popup route's two forms, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | exception, decision 21 (`pipeline/owner/hit_test.rs`, `pipeline/owner/placement.rs`) | done in part (§5 rest in gaps) |
 | RC16 | ADR: a subtree's filter and its group blend are paint effects | R11, R26 | `docs/adr`, `docs/gaps.md` | — | with RC17 | not started |
 | RC17 | The filter effect and the records of the effect order, `RenderColorFiltered`, `RenderImageFiltered` and their widgets | R11 | `flui-rendering`, `flui-engine` (tests), `flui-objects`, `flui-widgets` | RC16, RC0 | yes | not started |
 | RC18 | `RenderImage` inversion and filter quality | R10 | `flui-painting`, `flui-engine`, `flui-objects`, `flui-widgets` | RC7, RC16 | yes | not started |
@@ -105,7 +105,7 @@
 | RC29 | ADR: a native view is a scene node the host places | R17 | `docs/adr`, `docs/gaps.md` | owner decision | with RC30 | not started |
 | RC30 | Native views, broken into tasks when RC29 is accepted | R17 | set by RC29 | RC29 | yes | not started |
 | RC31 | The sliver per-child transform seam: the hook, the hit-test transform, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | not started |
-| RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, regions told and no action stopped, the hand resolve-and-invoke form removed from the tests | R12 | `flui-protocol`, `flui-semantics`, `flui-interaction`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
+| RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, regions told and no action stopped, the hand resolve-and-invoke form removed from the tests | R12 | `flui-protocol`, `flui-semantics`, `flui-interaction`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | done |
 | RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | none | | done |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
@@ -137,7 +137,7 @@ ADR for a frozen pipeline, written when that code task may start ("Execution rul
 5. **Gated, once the freeze lifts or an exception is written,** each ADR first and its code
    after it is accepted: RC16, then RC17, then RC18 and RC40; RC19, then RC20, then RC21 and
    RC22; RC23, then RC24, then RC25; RC26 after RC23, then RC31, then RC27 and RC28, and RC39
-   after RC31 and RC38; RC44 after RC37; RC15 after RC14 and the exception of decision 21,
+   after RC31 and RC38; RC44 after RC37; RC15 after RC14 (its exception, decision 21, is written),
    then RC32, which is not gated. RC15, RC17, RC24, RC31, RC40 and RC44 each edit
    `flui-rendering`, and no two of them run at once unless their files in it differ (RC17 and
    RC40 share `traits/paint_effects.rs` and the same paragraphs of its `ARCHITECTURE.md`;
@@ -604,28 +604,25 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   read at delivery; a down that stops a fling. It also decides which of a barrier and a region
   dismisses a popup route. It names ADR-0208 §2 rule 4 (who admits a
   hold) as the section its acceptance supersedes, and states the ownership row "consuming
-  region, outside contact" itself. ADR-0208 is not edited in this task. Its first step settles the W12 points of
+  region, outside contact" itself. ADR-0208 is edited only at acceptance. Its first step settles the W12 points of
   [design.md](design.md), "Unverified", by reading
   `crates/flui-interaction/src/gesture/arena/` and the binding's teardown paths.
-- **On acceptance** (the owner's change, or this task's last commit once the owner says
-  so): the owner answers the six points of the ADR's "Open at acceptance", the first of
-  which is decision 21 of [design.md](design.md). ADR-0208 gets `Superseded-by:` for §2 rule
-  4 only and keeps its text, unless the fifth point is answered with one record for the
-  whole ownership table. ADR-0020 gets `Superseded-by:` for the one sentence of its §6 that
-  gives every `ModalRoute` a barrier, and ADR-0330 §2's "the barrier" is rewritten as the
-  route's pointer dismissal. `docs/gaps.md` gets one bullet per unbuilt section of the new
-  ADR, the ownership row among them. RC15 and RC32 remove them.
+- **On acceptance** (2026-12-09): the owner accepted the record and granted decision 21 of
+  [design.md](design.md); the other five points of its "Open questions" stay open. ADR-0424
+  carries `Supersedes:` and ADR-0208 `Superseded-by:` for §2 rule 4 only, and keeps its text.
+  `docs/gaps.md` has one bullet per unbuilt section of the ADR, the ownership row among them;
+  RC15 and RC32 remove them. ADR-0424 also supersedes, and ADR-0020 names it for, the one sentence of its §6
+  that gives every `ModalRoute` a barrier. ADR-0330 §2's "the barrier" is rewritten as the
+  route's pointer dismissal, in the change that builds the route's second form (RC15).
 - **Owns:** one new file in `docs/adr/`; the header line of
-  `docs/adr/ADR-0208-gesture-ownership-table-and-composition.md` and of
-  `docs/adr/ADR-0020-transition-modal-route-seam.md`, and that sentence of
-  `docs/adr/ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md`; its bullets
-  in `docs/gaps.md`.
+  `docs/adr/ADR-0208-gesture-ownership-table-and-composition.md`; its bullets in
+  `docs/gaps.md`.
 - **Checks:** the `checks` job's document steps, the ADR-number step; a design read.
 - **Depends:** — **Size:** M
 
 ## Tier A, gated or waiting on a gated task
 
-### RC15. Tap regions, the pointer route (gated)
+### RC15. Tap regions, the pointer route (gated, with the owner's exception)
 
 - **What:** W12 as RC14 decides it, without the accessibility route (ADR-0424 §1 to §5).
   - The event and the registry: `TapRegionEvent` with its `TapContactId` and latched
@@ -684,8 +681,9 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   (`is_shown_box` becomes the public `PipelineOwner::shows`) and
   `crates/flui-rendering/src/pipeline/owner/placement.rs` (`PipelineOwner::painted_before`,
   a new read of `last_child_paint_orders`). Both read the records of the last frame and
-  change no behaviour. The task does not start until the owner grants decision 21 of
-  [design.md](design.md) here, or the freeze lifts.
+  change no behaviour. The owner granted these two files an exception on 2026-12-09 (decision
+  21 of [design.md](design.md)): the task may start while ADR-0304 or ADR-0305 has a bullet.
+  The exception covers the two predicates and no other edit of a frozen crate.
 - **Owns:** a new module `crates/flui-interaction/src/pointer/tap_region.rs`, the collection,
   the hold and the removers' callers in `crates/flui-interaction/src/binding/mod.rs`, the
   removers in `binding/pointer_sequences.rs`, the hold question in
@@ -703,7 +701,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   overlay entries in `crates/flui-widgets/src/text/editable_text/handles.rs`,
   `text/selection_area/handles.rs` and `text/selection_menu/toolbar.rs`; the re-export lines
   of `crates/flui-sdk/src/lib.rs` and its surface test; the new row in
-  `crates/flui-testing/src/ownership.rs`; the perf scenarios in `flui-widgets`. The records
+  `crates/flui-testing/src/ownership.rs`; the perf scenarios in `flui-widgets`; the sentence of ADR-0330 §2 named under RC14. The records
   the task makes untrue, each rewritten in it: the section "`ContextMenuArea` shows its menu
   as a popup route" of `crates/flui-widgets/ARCHITECTURE.md` (a barrier-dismissible route, a
   tap outside that hits the barrier, the dismiss node as the barrier's); the section "Tap
@@ -1352,10 +1350,9 @@ record keeps no earlier pass for that band, since the failed pass may have moved
 laid out; R2 states the error and the panic apart, and the failed-layout row reads the frame of
 the panic and a later pass.
 
-A pass in which a child's layout fails and is handed a stand-in still commits, and the sliver is
-hit and published before it is painted again: the layout context cannot tell that pass from one
-that serves a poisoned child its stand-in, so the fix waits on `flui-rendering`
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+A pass in which a child's layout fails and is handed a stand-in still commits, and while the child
+remains unpoisoned `flui-rendering` keeps the sliver unsettled (`RenderFlags::LAYOUT_UNSETTLED`) so
+paint, hit testing and semantics all skip it until the child poisons or recovers.
 
 The rows, in `tests/harness/shown.rs` and the `family_shown` table: the shared row
 `harness_<object>_hits_and_publishes_a_child_only_where_it_paints` for `sliver_list`,
@@ -1507,9 +1504,9 @@ bounded by the width. `harness_overflow_bar_intrinsic_heights_decide_by_intrinsi
 the case where the two part (a line of words that breaks narrower than its maximum intrinsic
 width: layout 20, intrinsics 40). The spread alignments' gaps are qualified rather than clamped:
 a clamp of the free width at zero changed no row past the tolerance. A baseline-aligned parent
-above a bar that is a relayout boundary keeps the old baseline when the bar's moves at an
-unchanged size, a pipeline gap recorded in `docs/gaps.md` ("A baseline that moves below a
-relayout boundary leaves its reader where it was").
+above a bar that is a relayout boundary lays out again when the bar's baseline moves at an
+unchanged size, since the parent's read is a layout dependency (ADR-0433,
+`baseline_reads::a_baseline_moved_below_a_relayout_boundary_moves_its_reader`).
 
 cargo-gamma was not available, so mutations were applied by hand, one at a time, and the rows
 run. The first round applied 28 to the render object and 9 to the widget and its update path,
@@ -1781,10 +1778,6 @@ states which those are). The fraction of
 `SliverFractionalPadding` is not capped at 0.5: above it, the two insets together are longer
 than the viewport.
 
-Not built: a scroll offset set before the first frame is lost under a sliver builder, as under a
-box `LayoutBuilder` in a `SliverToBoxAdapter`; [gaps](../../../gaps.md#a-layout-builder-in-a-scroll-view-loses-the-scroll-offset-set-before-the-first-frame)
-holds it with what a fix needs.
-
 Tests. Harness (`crates/flui-objects/tests/harness/sliver_layout_builder.rs`, the family
 `family_sliver_layout_builder`): `harness_sliver_layout_builder_passes_its_dimensions_to_its_cell`
 (four axes, both inputs, a scroll and a resize),
@@ -1893,16 +1886,14 @@ over, or size a last alternative whose layout the walk refused.
 Two consequences of the frozen pipeline are recorded in `docs/gaps.md` rather than fixed here,
 since a box layout context answers only whether some layout of the pass was degraded and tells
 no stand-in of this pass from an old degraded cache or a poisoned child's stand-in. An
-alternative that recovers below a relayout boundary keeps serving the degraded cache, so the
-object passes over it until it is marked itself
-([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
-A pass whose probe fails commits the last alternative while the walk keeps the object needing
-layout, so hit testing and semantics reach the last alternative before paint does
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
-Under tight constraints the object is a relayout boundary of one size whatever it shows, so a
-new choice that moves the baseline does not reach a baseline-aligned parent: the
-[gaps](../../../gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)
-entry for that names it beside `RenderOverflowBar`.
+alternative that recovers below a relayout boundary is probed again in the frame it recovers
+in, since the pipeline lays out every degraded node above a recovered relayout root.
+A pass whose probe fails commits the last alternative while the walk keeps the object unsettled
+(`RenderFlags::LAYOUT_UNSETTLED`), so paint, hit testing and semantics all skip it until the probe
+poisons or recovers.
+Under tight constraints the object is a relayout boundary of one size whatever it shows; a new
+choice that moves the baseline still lays out a baseline-aligned parent that read it, since the
+read is a layout dependency (ADR-0433).
 
 The pipeline accepts a mounted child that a layout skips, so no frozen crate changed. A dirty
 child marks its parent, which skips it again, and keeps its flag; `flush_layout` drops a queued
@@ -2043,14 +2034,10 @@ group rows passed over the existing groups, so `sliver_main_axis_group.rs` and
 The child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge` is built with RC3,
 in its table (see RC3 below). The refusal of a child count states it only up to three (R7 asks
 for both numbers): `RenderError::ContractViolation` carries a static message, and an owned one is a
-change to `flui-rendering`. A defect found here that predates this task is in `docs/gaps.md`: a
-sliver under a pinned header in a main-axis group publishes the part the header covers
-([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)).
-A poisoned node answers an intrinsic query without degrading the pass, and only a change to
-`flui-rendering` can tell a parent so. The resizing header covers a poisoned child and a
-descendant that stays poisoned; a descendant of the child that recovers in the pass its poison
-answered is in `docs/gaps.md`
-([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+change to `flui-rendering`.
+A poisoned node now counts a degradation on intrinsic queries and ancestors skip caching degraded
+intrinsic results (`box_intrinsic_query_borrowed_impl`), so a descendant that recovers on resize
+does not leave a stale zero-based intrinsic answer cached.
 
 Tests. Harness (`crates/flui-objects/tests/harness/child_sized_header.rs`, the family
 `family_child_sized_header`): `harness_pinned_header_takes_its_extent_from_its_child` (four
@@ -2555,18 +2542,10 @@ No frozen crate changed. Recorded in `docs/gaps.md`: a `Wrap` with `max_runs` an
 stays stateless and never reads the split, so its hidden children stay in the focus order and
 their tickers run (a Tab reached a hidden button, which keeps the offset (0, 0) and sorts first)
 ([gaps](../../../gaps.md#a-wrap-that-stops-without-an-indicator-leaves-its-hidden-children-in-the-focus-order));
-a dry answer cached between a wrap's mark and its layout, or under an earlier layout's
-constraints, keeps the room it was computed from, since `flui-rendering` clears a node's layout
-cache only when the node is marked
-([gaps](../../../gaps.md#a-wraps-dry-query-answered-before-its-layout-keeps-the-room-that-layout-replaced));
-a wrap whose child recovers below a relayout boundary keeps the split of the pass before the
-failure
-([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded));
-and a wrap commits what it shows from a pass whose child failed, which the hit and semantics
-walks reach before paint, and while a child its runs read stays poisoned what it shows follows
+and while a child its runs read stays poisoned what it shows follows
 each layout while the split, and the focus and ticker exclusion the widget builds from it, keep
 the last measured pass
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+([gaps](../../../gaps.md#a-wrap-whose-child-stays-poisoned-keeps-the-older-split-for-its-indicator-focus-and-tickers)).
 
 Decisions the spec left open: the wake runs on a change of either count, not the hidden count
 alone, since the rebuild also decides each child's focus and ticker exclusion, which follows the
@@ -3248,13 +3227,7 @@ the entries on a lazy sliver's corrections restated for the settlement's rule, a
 about a correction carried over a stopped pass removed, since the viewport applies it in that
 pass; the refusal of an authored extent names no index in its error, for
 the tree as for the varied-extent list
-([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)); a tree sliver
-builds the rows a reveal hides, and a block of more than a thousand rows cuts the band while it
-animates ([gaps](../../../gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)); the list
-publishes an unknown size, not a tree, no row publishes its set size, and the development
-agent's outline carries a level only on a heading
-([gaps](../../../gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)); the tree
-has no keyboard traversal ([gaps](../../../gaps.md#a-tree-sliver-has-no-keyboard-traversal)).
+([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
 
 Decisions the spec left open: the correction an edit, a reveal's progress or a walk's answers
 owe is one owner's, the `AnswerSettlement` the list already had. A layout takes the row its own
@@ -3868,10 +3841,9 @@ Decisions the spec left open, taken here:
 - `covers_anchor` is computed: the child's rectangle overlaps the anchor's interior, a
   zero-size anchor (the menu's pointer) included. A child with room on no side that ends in the
   gap covers nothing and says so.
-- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `position_for_child` too,
-  which writes the memory; the delegate cannot tell it from a layout without a hook in the frozen
-  `flui-rendering`, so it is the `docs/gaps.md` entry "A dry baseline query of an anchored
-  placement writes the side it remembers".
+- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `dry_position_for_child`,
+  so `AnchoredLayout` and `WatchedLayout` compute the offset without writing `PlacementMemory`
+  or `ToolbarPlacementWatch`.
 - `NoFit::Shrink` is the default of `AnchoredPlacement::new`, so a caller asks for a covered
   anchor by name.
 - The tests are integration tests (`crates/flui-widgets/tests/anchored_placement.rs`), as the
@@ -4434,3 +4406,278 @@ Checks: `tools/prose-check.sh` against the merge base prints nothing. The ADR-nu
 the specs out. Every relative link of the ADR and of the lines added to the spec resolves to
 a file (checked with `test -e`; lychee is not installed in this session). The design read of
 the pull request (`review-before-merge`, `mode: "design"`) is recorded in the pull request.
+
+### RC15
+
+Built, by ADR-0424 section:
+
+- §1 and §2: `TapRegionEvent`, `TapContactId`, `TapPhase`, `TapOrigin`, `TapSide`,
+  `TapRegionGroup`, `TapRegionId`, `TapRegionRegistry` with `mint_group`, `TapRegionCell` and
+  `TapRegionRegistration` in `crates/flui-interaction/src/pointer/tap_region.rs`. The
+  `GestureBinding` creates the registry; both constructors of `PresentationState`
+  (`crates/flui-runtime/src/presentation/assembly.rs`) hand it to the `BuildOwner` through
+  `WidgetsBinding::with_focus_manager`, and `LifecycleContext::tap_regions` reaches it.
+- §3: `DownHit` is the answer of the hit closure of `dispatch_pointer_on` (`Unanswered`, a
+  path cut by a hit-test panic, and an embedded surface's marked render ancestors, read by
+  `enclosing_marks` in `renderer_binding.rs` and `embedded_surfaces.rs`); `TapContact`
+  (`binding/tap_contact.rs`) is built from it and shared from `CachedPointerRoute`; the arm of a
+  down (`binding/down_arm.rs`) runs admit, the hold, the route's dispatch, the hold latch and the
+  regions' `Down`; `PointerSequences`'s removers answer a `#[must_use]` `Removed` reached through
+  `Removed::end`, and a close tells regions in one step of `retire_closed`, after the arena's
+  drain and in its mode. Liveness asks each member's `is_live`, which reads
+  `PipelineOwner::shows` and `PipelineOwner::painted_before`, the two predicates decision 21
+  grants; nothing else in `flui-rendering` changed. The rustdoc of
+  `cancel_all_pointer_sequences`, `cancel_active_pointers` and `handle_lifecycle_pause` is
+  rewritten.
+- §4: the arena answers, to its crate, whether another member holds a contact on its down; the
+  binding latches it before the arena closes and admits its own hold for a live consuming
+  region. "A hold is an admission kind" of `crates/flui-interaction/docs/ARCHITECTURE.md` names
+  the three producers, and a new section "Tap regions" there states the mechanism. The
+  ownership table has the row "widget: consuming region / outside contact"
+  (`crates/flui-testing/src/ownership.rs`).
+- §5, in part: `RenderTapRegion` and `RenderTapRegionScope`
+  (`crates/flui-objects/src/interaction/tap_region.rs`) with their harness rows; `TapRegion`,
+  `TapRegionScope` and `TapRegionState` (`crates/flui-widgets/src/interaction/tap_region.rs`);
+  a modal popup route wraps its barrier and page in a `TapRegionScope`
+  (`navigator/modal_route.rs`). The names of the event are re-exported from
+  `flui::interaction` and `flui_sdk::interaction`; the gallery has a `TapRegion` page and
+  `TapRegionState` is under `support` in `examples/gallery/coverage.toml`.
+- The section "Tap regions have no surface object" of `crates/flui-objects/ARCHITECTURE.md` is
+  rewritten. The `docs/gaps.md` bullets of §1 to §4 and the ownership row are removed, and the
+  entry "No tap regions" with them; the §5 bullet now names what is left, and the §6 and §7
+  bullets stay for RC32.
+
+Deviations:
+
+- **The route dismissed outside is not built** (`PopupRoute::dismiss_outside`,
+  `OutsideDismissal`, Escape for that form in `route_keys.rs`, its dismiss node), and with it
+  `ContextMenuArea`'s move, its close on an ancestor scroll and ADR-0330 §2's sentence, which
+  the block rewrites in the change that builds the second form. The ADR holds no design for
+  the region's box: §2 puts a region on the path wherever a press lands in its box, and a
+  route's page fills its overlay (`ContextMenuArea`'s page is a `CustomSingleChildLayout` the
+  size of the overlay), so a region around the page would hear every press inside and no outside
+  tap would close the menu. Recorded in the §5 bullet of `docs/gaps.md`. The section
+  "`ContextMenuArea` shows its menu as a popup route" of `crates/flui-widgets/ARCHITECTURE.md`
+  stays true and is unchanged.
+- **The field's group is not built**: the field mints no group, drops no focus on an outside
+  tap, and its handles and toolbar (`editable_text/handles.rs`, `selection_area/handles.rs`,
+  `selection_menu/toolbar.rs`) join no group. The ADR holds its design; it was left to keep the
+  change bounded, since the focus drop moves every editable-text scenario. Recorded in the same
+  bullet.
+- `TapRegion::maybe_group_of(ctx)` stands in for the block's `TapRegionGroup::maybe_of`: the
+  group is a `flui-interaction` id, and the inherited value it reads is a `flui-widgets` type,
+  so the reader sits on the widget.
+- A region's callbacks take `&mut EventContext<'_>` as every other widget callback does, so a
+  callback writes its state's signals; the cell opens one write per delivery from the
+  `WriterSource` its state took in `create_state`.
+- `crates/flui-runtime/src/ui_runtime/frame.rs` and `agent.rs` are unchanged: neither calls
+  `dispatch_pointer_on`.
+- The perf scenarios of a down and an up with no region, one and a thousand are not written,
+  and `gh workflow run Perf` was not run: blessing their files needs the workspace features of
+  `flui_testing::perf::BLESS_COMMAND`. `a_move_allocates_nothing_for_the_regions_of_its_contact`
+  holds the move.
+- A finding of `a_close_tells_regions_as_it_tells_arena_members`: for a close asked from inside
+  a dispatch (the rows asked during a terminal and turned preserving), the up's sweep accepts a
+  member before the close retires the contact ("member accepted"). The behaviour is the arena's
+  and predates this change; the rows pin it as observed.
+
+Tests not written, owed to the deviations: `an_open_menu_absorbs_no_pointer_beneath_it`,
+`a_press_outside_a_menu_closes_it_at_release_whatever_its_length`,
+`a_popup_route_keeps_the_dismissal_set_last`, `escape_closes_a_route_dismissed_outside`,
+`the_dismiss_node_of_a_route_dismissed_outside_pops_it_once`,
+`a_tap_outside_two_stacked_menus_closes_both`, `a_context_menu_swallows_the_press_that_closes_it`,
+`a_context_menu_closes_when_an_ancestor_scrolls`, `a_menu_over_a_dialog_closes_on_a_tap_in_the_dialog`,
+`a_tap_on_a_second_field_is_outside_the_first`,
+`pressing_a_selection_handle_is_inside_the_fields_region`,
+`tapping_the_selection_toolbar_is_inside_the_fields_region`,
+`a_field_under_its_own_popup_still_hears_a_tap_outside_both`,
+`a_covered_field_hears_nothing_through_its_overlays`. Two more need a down delivered before the
+frame that a tree change asks for, which the scenario tester does not offer:
+`a_region_marked_for_layout_at_the_down_still_hears` and
+`a_down_before_a_pushed_route_is_built_is_classified_by_the_frame_on_screen`. The activation
+tests are RC32's.
+
+Tests written:
+
+- `crates/flui-interaction/tests/tap_regions.rs`: `a_drag_that_starts_outside_reports_down_and_up_but_no_tap`,
+  `a_contact_that_leaves_its_slop_and_returns_is_no_tap`,
+  `a_secondary_button_outside_is_reported_with_its_button`,
+  `two_contacts_outside_a_region_end_with_their_own_ids`,
+  `a_wheel_a_pan_zoom_and_a_swipe_reach_no_region`,
+  `a_region_hears_its_events_in_order_with_the_route`,
+  `a_tap_inside_a_group_member_is_inside_every_member`,
+  `an_up_is_classified_against_the_path_of_its_down`,
+  `a_consumed_outside_tap_reaches_no_detector`,
+  `a_drag_that_starts_outside_a_consuming_region_still_scrolls`,
+  `a_consumed_outside_tap_cancels_no_listener`,
+  `a_contact_held_on_its_down_reports_down_and_up_but_no_tap`,
+  `a_first_click_inside_a_region_is_inside_it`,
+  `a_click_that_only_activates_its_window_reaches_no_region`,
+  `a_down_refused_for_identities_or_the_cap_reaches_no_region`,
+  `a_down_the_tree_could_not_answer_reaches_no_region`,
+  `a_down_whose_hit_test_panicked_is_outside_no_region`,
+  `a_press_on_an_embedded_view_is_inside_the_region_around_it` (the pointer row),
+  `a_scope_on_the_path_hides_the_regions_drawn_under_it`,
+  `a_contact_that_ends_without_an_up_reports_cancel_once` (eleven rows),
+  `a_close_tells_regions_as_it_tells_arena_members`, `a_claimed_hand_off_tells_no_region`,
+  `a_contact_ended_from_a_down_callback_reports_its_terminal_once`,
+  `a_second_down_from_a_region_callback_leaves_the_new_contact_whole`,
+  `a_cancel_caused_by_a_down_callback_arrives_after_that_callback`,
+  `a_region_mounted_during_a_contact_hears_nothing_of_it`,
+  `a_region_whose_group_changes_during_a_contact_keeps_its_answer`,
+  `a_panicking_outside_callback_leaves_the_registry_usable`; and
+  `a_move_allocates_nothing_for_the_regions_of_its_contact` in `tests/pointer_route_hot_path.rs`.
+- `crates/flui-objects/tests/harness/tap_region.rs`:
+  `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below`,
+  `harness_tap_region_scope_marks_its_hit_entry`.
+- `crates/flui-widgets/tests/tap_region.rs`: `a_tap_on_an_empty_part_of_a_region_is_inside_it`,
+  `a_tap_on_an_overlay_above_a_region_is_outside_it`, `a_tap_inside_a_popup_is_inside_its_opener`,
+  `a_press_on_the_opener_of_an_open_menu_is_inside_the_menu` (a popup that is a positioned
+  region of the opener's group, since no route dismissed outside exists),
+  `a_region_under_an_offstage_parent_hears_no_outside_tap`,
+  `a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap`,
+  `a_region_attached_again_is_live_again` (moved by a `GlobalKey`; a `TapRegion` always builds
+  the same render view, so its render object is never replaced while its state lives),
+  `a_rebuilt_region_uses_its_new_callback_and_consume_flag`,
+  `a_tap_in_a_dialog_reaches_no_region_beneath_it` (the same navigator, with and without a
+  consuming region beneath; not a dialog of an enclosing navigator),
+  `a_region_above_the_navigator_hears_a_tap_on_every_route` (a page and a dialog),
+  `a_region_on_a_covered_page_hears_no_outside_tap`,
+  `a_region_callback_writes_a_signal_through_its_context`.
+- The ownership row "widget: consuming region / outside contact", run by
+  `ownership_table_holds_for_touch_and_mouse`.
+
+Lines broken by hand, each then restored: the modal route's content without its
+`TapRegionScope` fails `a_tap_in_a_dialog_reaches_no_region_beneath_it` and
+`a_region_above_the_navigator_hears_a_tap_on_every_route`; `owner.shows(id)` dropped from
+`RegionCell::is_live` fails the offstage, branch and covered-page tests; the consume flag left
+out of `apply_view` fails `a_rebuilt_region_uses_its_new_callback_and_consume_flag`;
+`RenderTapRegion::hit_test` registering no entry of its own fails
+`a_tap_on_an_empty_part_of_a_region_is_inside_it`; the ownership row's region built with
+`consume_outside(false)` fails the row for both devices ("motion None").
+
+Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`, one crate
+at a time: `cargo fmt --all --check` clean; `cargo clippy -p <crate> --all-targets -- -D
+warnings` clean for `flui-interaction`, `flui-rendering`, `flui-objects`, `flui-view`,
+`flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing`, `flui-material`, `flui-gallery` and
+`flui`. `cargo test --no-fail-fast` passes for `flui-objects`, `flui-view`, `flui-runtime`,
+`flui-widgets`, `flui-sdk`, `flui-testing`, `flui-material` and `flui-gallery`; for
+`flui-interaction`, `flui-rendering` and `flui` every target passes but the trybuild suites,
+whose mismatches are the diagnostics of `std` this session cannot print without `rust-src`:
+`recognizer_stays_on_its_thread`, `builder_stays_on_its_thread`,
+`recognizer_set_stays_on_its_thread` and `focus_identity_cannot_be_minted` (flui-interaction),
+`box_child_layout_callback_stays_on_its_thread` (flui-rendering), and in `flui`'s
+`thread_boundary_ui` `registering_a_bare_controller_does_not_compile`,
+`owner_state_stays_on_its_thread`, `signal_stays_on_its_thread` and
+`text_editing_controller_stays_on_its_thread`. `flui`'s `facade_consumer` rows failed once on a
+full disk and pass on a rerun (11 passed). `tools/prose-check.sh` against the merge base prints
+nothing. `tools/preflight.sh --no-mutants` (cargo-gamma is not installed): no edited
+expectation; the one removed name still named is `is_shown_box`, in ADR-0424's context table and
+"Decision" wording, design.md and this file, each of which records the private gate as it stood
+when the exception was granted. Typos, taplo and lychee are not installed in this session.
+
+### RC32
+
+Built, by ADR-0424 section:
+
+- §6: `SemanticsAction::is_activation` (`crates/flui-protocol/src/semantics.rs`), a match that
+  names every variant under `#[deny(clippy::wildcard_enum_match_arm)]`: `Click` and
+  `ShowContextMenu` are activations. `SemanticsActionInvocation::render_object`
+  (`crates/flui-semantics/src/owner.rs`): the render object that formed the node, the host of a
+  region node, `None` for an unbound node. `TapRegionRegistry::tell_activation`
+  (`crates/flui-interaction/src/pointer/tap_region.rs`) classifies the live regions once, mints a
+  contact and tells each region `Down`, `Up` and `Tap` from `TapOrigin::Semantics`, each callback
+  under one `FirstPanic` it returns. The door, `PresentationState::dispatch_semantics_action`
+  (`crates/flui-runtime/src/presentation/accessibility.rs`), runs the closing check, the resolve,
+  the regions told for the requested action (primary for a click, secondary for a context menu),
+  the closing check again (the invocation dropped under containment and
+  `PresentationClosed` answered), then the handler under the same `FirstPanic`, resumed after it.
+  Inside is the render ancestry in both directions: the regions on the target's ancestry, the
+  target included, and a region the target is an ancestor of; the scopes on the ancestry hide
+  what was drawn under them. `render_metadata` in `renderer_binding.rs` reads a box or sliver
+  node's hit metadata for that walk and for `enclosing_marks`. `SemanticsActionInvocation::invoke`
+  is a disallowed method in `clippy.toml`, with its one `#[expect]` in the door. The rustdoc of
+  `AgentError::HandlerPanicked` names a region's callback beside the handler.
+- §7: `UiRuntime::dispatch_semantics_action_for_test` (`ui_runtime/presentations.rs`, behind
+  `cfg(any(test, feature = "testing"))`) answers `PresentationClosed` for an id that is not
+  resident. `flui_testing::a11y::invoke_semantics_action` decodes and calls it;
+  `LaidOut::invoke_semantics_action` and `Harness::invoke_semantics_action` reach it through
+  their UI runtime, and `gesture_alternatives.rs` follows through them unchanged.
+- Records: the section "Tap regions" of `crates/flui-interaction/docs/ARCHITECTURE.md` gains the
+  activation; the sentence of `crates/flui-widgets/ARCHITECTURE.md` names the door. The
+  `docs/gaps.md` bullet of §6 is removed and the bullet of §7 now lists the cases left; the §5
+  bullet names `the_dismiss_node_of_a_route_dismissed_outside_pops_it_once`. Changelog fragment
+  `changelog.d/render-coverage-tap-activations.md`.
+
+Deviations:
+
+- **No hand site of the four `flui-widgets` files moved.** Each holds a resolved invocation
+  across something a single `Tester::semantics_action` call cannot place between the resolve and
+  the invoke: `catalog_disclosure.rs` (an Expand and a Collapse kept across the owner's update,
+  an Expand kept past an unmount), `catalog_slider.rs` (setters and increments kept across a
+  narrowed range, a disablement and an unmount), `scroll.rs` (a pending reveal invoked from a
+  scroll listener while another runs), `semantics.rs` (an invocation outside its UI runtime; its
+  other site only resolves). Two rows of `crates/flui-objects/tests/render_object_harness.rs`
+  invoke a region's click on a `RenderTester`, which has no door. Recorded in the §7 bullet of
+  `docs/gaps.md`, so the block's search finds those sites as well as `flui-semantics`.
+- `the_dismiss_node_of_a_route_dismissed_outside_pops_it_once` is not written: the route
+  dismissed outside is RC15's unbuilt part. Recorded in the §5 bullet.
+- `the_kit_door_tells_regions_as_the_runtime_door_does` compares the regions a kit tree hears
+  through both doors; its closing row is not written, since no callback in a kit tree reaches a
+  close carried out before the handler. `a_presentation_closed_by_a_region_callback_runs_no_handler`
+  holds that check at the runtime's door. Recorded in the §7 bullet.
+- The activation row of `a_press_on_an_embedded_view_is_inside_the_region_around_it` is a unit
+  test of `flui-runtime` (`src/ui_runtime/tests/tap_region_activation.rs`) under the same name,
+  beside the closing tests: it needs the runtime's embedding of a render object. The pointer row
+  stays in `flui-interaction`.
+- An action routed to another handler is classified by the action requested: an Expand that a
+  node answers with its click handler tells no region.
+- The rows of `platform-parity.toml` owed on devices are not added; the file is outside the
+  block's Owns list.
+- Workspace clippy was not run (the session's disk); a search for `resolve_semantics_action` and
+  `resolve_action` finds one production caller, the door, and test roots that allow
+  `disallowed_methods` (`flui-semantics`, `flui-objects`'s `render_object_harness`).
+
+Tests written:
+
+- `crates/flui-protocol/tests/activation_class.rs`: `every_semantics_action_has_a_tap_class`.
+- `crates/flui-interaction/tests/tap_regions.rs`: the activation row of
+  `two_contacts_outside_a_region_end_with_their_own_ids`.
+- `crates/flui-runtime/src/ui_runtime/tests/tap_region_activation.rs`:
+  `a_presentation_closed_by_a_region_callback_runs_no_handler`,
+  `a_region_callback_that_closes_nothing_lets_the_handler_run`,
+  `a_press_on_an_embedded_view_is_inside_the_region_around_it` (the activation row).
+- `crates/flui-widgets/tests/tap_region.rs`: `a_screen_reader_activation_is_classified_by_ancestry`
+  (a click and a context menu), `an_activation_of_a_merged_node_above_a_region_is_inside_it`,
+  `an_activation_of_a_link_in_a_paragraph_is_inside_the_region_around_it` (a region node's host),
+  `a_screen_reader_activation_is_classified_once`,
+  `a_region_that_acts_on_down_closes_on_an_activation`,
+  `an_activation_outside_a_consuming_region_still_runs_its_action`,
+  `a_panicking_region_callback_still_runs_the_handler`,
+  `an_action_that_is_no_activation_reaches_no_region_and_runs` (focus, set value, expand, scroll
+  into view), `the_kit_door_tells_regions_as_the_runtime_door_does`.
+
+Lines broken by hand, each then restored: the second closing check skipped fails
+`a_presentation_closed_by_a_region_callback_runs_no_handler`; the regions not told fails the
+three runtime tests and the widget tests of ancestry, merged node, once, acts on down, consuming
+region and panicking callback; the descendant direction of `is_inside` dropped
+fails `an_activation_of_a_merged_node_above_a_region_is_inside_it`; `is_activation` true for
+every action fails `every_semantics_action_has_a_tap_class` and
+`an_action_that_is_no_activation_reaches_no_region_and_runs`; the kit's door resolving and
+invoking by hand fails `the_kit_door_tells_regions_as_the_runtime_door_does`; the host of a region
+node left out of `render_object` fails
+`an_activation_of_a_link_in_a_paragraph_is_inside_the_region_around_it`.
+
+Checks, with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`, one crate
+at a time: `cargo fmt --all` leaves no change; `cargo clippy -p <crate> --all-targets -- -D
+warnings` clean for `flui-protocol`, `flui-semantics`, `flui-interaction`, `flui-runtime`,
+`flui-testing` and `flui-widgets`. `cargo test` passes for `flui-protocol`, `flui-semantics`,
+`flui-runtime`, `flui-testing` and `flui-widgets` (`widgets_it` 426 passed); for
+`flui-interaction` every target passes but `compile_fail`, whose mismatches
+(`recognizer_stays_on_its_thread`, `builder_stays_on_its_thread`,
+`recognizer_set_stays_on_its_thread`, `focus_identity_cannot_be_minted`) are the diagnostics of
+`std` this session cannot print without `rust-src`, as in RC15's evidence; for `flui` the lib and
+`facade_it` pass with `facade_consumer` skipped, whose separate workspace build filled the disk,
+and `thread_boundary_ui`, `wasm_consumer` and `perf` were not run. `tools/prose-check.sh` against
+the merge base prints nothing. `tools/preflight.sh --no-mutants` at `109476ea`: no removed name
+still named, no edited expectation. Typos, taplo and lychee are not installed in this session.

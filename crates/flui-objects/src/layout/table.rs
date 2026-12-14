@@ -37,6 +37,7 @@ use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::styling::DecorationPaintOptions;
 use flui_painting::styling::{BoxDecoration, TableBorder};
 use flui_rendering::parent_data::TableCellVerticalAlignment;
+use smallvec::SmallVec;
 
 use super::tracks::{self, IntrinsicQuery, TrackSize};
 
@@ -76,11 +77,11 @@ pub struct RenderTable {
     /// Row top offsets, length `row_count + 1` (the last entry is the
     /// table's total content height).
     row_tops: Vec<f64>,
-    /// Column left offsets, indexed BY COLUMN, length `column_count`.
-    ///
-    /// Ascending under `Ltr` and descending under `Rtl`, because column 0 is
-    /// the rightmost column there. Cell offsets index this directly.
-    column_lefts: Vec<f64>,
+    /// Spare buffer filled during `perform_layout` and swapped into `row_tops`
+    /// only after every cell layout succeeds, keeping `row_tops`,
+    /// `interior_column_lefts`, `table_width`, and `baseline_distance`
+    /// consistent if a child returns an error or unwinds.
+    spare_row_tops: Vec<f64>,
     /// The x of each INTERIOR vertical divider, length `column_count - 1`.
     ///
     /// Kept separately rather than sliced off `column_lefts` at paint time: the
@@ -99,6 +100,11 @@ pub struct RenderTable {
     /// Latches the irregular-grid warning, cleared by a child count that
     /// divides evenly again.
     irregular_grid_warned: bool,
+    /// Whether every cell placed by the last layout stayed inside its row's
+    /// `[row_tops[y], row_tops[y + 1])` interval. Cleared when a `Baseline`
+    /// cell without a baseline shifts past `row_tops[y + 1]`, so `hit_test`
+    /// falls back to scanning.
+    rows_disjoint: bool,
 }
 
 impl RenderTable {
@@ -119,12 +125,13 @@ impl RenderTable {
             border: None,
             row_decorations: Vec::new(),
             row_tops: vec![0.0],
-            column_lefts: Vec::new(),
+            spare_row_tops: Vec::new(),
             interior_column_lefts: Vec::new(),
             text_direction: TextDirection::Ltr,
             table_width: 0.0,
             baseline_distance: None,
             irregular_grid_warned: false,
+            rows_disjoint: true,
         }
     }
 
@@ -332,15 +339,23 @@ impl RenderTable {
         min_width_constraint: f64,
         max_width_constraint: f64,
         mut cell_width: impl FnMut(usize, f64, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
-    ) -> flui_rendering::RenderResult<Vec<f64>> {
+    ) -> flui_rendering::RenderResult<tracks::TrackExtents> {
         let column_count = self.column_count;
-        tracks::resolve(
+        let widths = tracks::resolve(
             (0..column_count).map(|x| self.column_width_for(x)),
             0.0,
             min_width_constraint,
             max_width_constraint,
             |x, kind| widest_cell(x, column_count, row_count, kind, &mut cell_width),
-        )
+        )?;
+        let total: f64 = widths.iter().sum();
+        if !total.is_finite() {
+            return Err(flui_rendering::error::RenderError::contract_violation(
+                "RenderTable",
+                "its columns sum past the largest finite length",
+            ));
+        }
+        Ok(widths)
     }
 
     /// The table's intrinsic width for `kind`: the sum of its columns' widths
@@ -407,6 +422,7 @@ impl flui_foundation::inspect::Inspect for RenderTable {
 impl RenderBox for RenderTable {
     type Arity = Variable;
     type ParentData = TableCellParentData;
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn perform_layout(
         &mut self,
@@ -417,11 +433,12 @@ impl RenderBox for RenderTable {
         let column_count = self.column_count;
 
         if column_count == 0 || child_count == 0 {
-            self.row_tops = vec![0.0];
-            self.column_lefts = Vec::new();
-            self.interior_column_lefts = Vec::new();
+            self.row_tops.clear();
+            self.row_tops.push(0.0);
+            self.interior_column_lefts.clear();
             self.table_width = 0.0;
             self.baseline_distance = None;
+            self.rows_disjoint = true;
             return Ok(constraints.constrain(Size::ZERO));
         }
 
@@ -459,7 +476,7 @@ impl RenderBox for RenderTable {
         // Column positions, indexed BY COLUMN. Two
         // branches: `Ltr` fills forward from the left edge, `Rtl` fills
         // BACKWARD from the right, so column 0 ends up rightmost.
-        let mut column_lefts = vec![0.0; column_count];
+        let mut column_lefts: SmallVec<[f64; 16]> = smallvec::smallvec![0.0; column_count];
         let table_width = match self.text_direction {
             TextDirection::Ltr => {
                 for x in 1..column_count {
@@ -477,22 +494,28 @@ impl RenderBox for RenderTable {
 
         // Interior dividers: every column edge EXCEPT the table's own left
         // edge, which is index 0 under `Ltr` and the last index under `Rtl`.
-        let interior_column_lefts: Vec<f64> = match self.text_direction {
-            TextDirection::Ltr => column_lefts[1..].to_vec(),
-            TextDirection::Rtl => column_lefts[..column_count - 1].to_vec(),
+        let next_interior = match self.text_direction {
+            TextDirection::Ltr => &column_lefts[1..],
+            TextDirection::Rtl => &column_lefts[..column_count - 1],
         };
 
-        let mut row_tops = Vec::with_capacity(row_count + 1);
-        self.baseline_distance = None;
+        self.spare_row_tops.clear();
+        self.spare_row_tops.reserve(row_count + 1);
+        let mut next_baseline_distance = None;
+        let mut next_rows_disjoint = true;
         let mut row_top = 0.0_f64;
+        let mut alignments: SmallVec<[TableCellVerticalAlignment; 16]> =
+            SmallVec::with_capacity(column_count);
+        let mut baselines: SmallVec<[f64; 16]> = SmallVec::with_capacity(column_count);
+        let mut cell_sizes: SmallVec<[Size; 16]> = SmallVec::with_capacity(column_count);
 
         for y in 0..row_count {
-            row_tops.push(row_top);
+            self.spare_row_tops.push(row_top);
 
             // Resolve each cell's effective alignment once, and stamp `x`/`y`
             // onto its parent data for API/diagnostics —
             // RenderTable's own layout logic never reads them back.
-            let mut alignments = Vec::with_capacity(column_count);
+            alignments.clear();
             for x in 0..column_count {
                 let idx = x + y * column_count;
                 let alignment = ctx
@@ -511,8 +534,10 @@ impl RenderBox for RenderTable {
             let mut have_baseline = false;
             let mut before_baseline = 0.0_f64;
             let mut after_baseline = 0.0_f64;
-            let mut baselines = vec![0.0; column_count];
-            let mut cell_sizes = vec![Size::ZERO; column_count];
+            baselines.clear();
+            baselines.resize(column_count, 0.0);
+            cell_sizes.clear();
+            cell_sizes.resize(column_count, Size::ZERO);
 
             for x in 0..column_count {
                 let idx = x + y * column_count;
@@ -565,7 +590,7 @@ impl RenderBox for RenderTable {
 
             if have_baseline {
                 if y == 0 {
-                    self.baseline_distance = Some(before_baseline);
+                    next_baseline_distance = Some(before_baseline);
                 }
                 row_height = row_height.max(before_baseline + after_baseline);
             }
@@ -573,17 +598,27 @@ impl RenderBox for RenderTable {
             // ---- Position pass ----------------------------------------------
             for x in 0..column_count {
                 let idx = x + y * column_count;
+                let left = column_lefts[x];
                 let offset = match alignments[x] {
                     TableCellVerticalAlignment::Baseline => {
-                        Offset::new(column_lefts[x], row_top + before_baseline - baselines[x])
+                        let delta = before_baseline - baselines[x];
+                        let dy = if delta.is_finite() { delta } else { 0.0 };
+                        if dy + cell_sizes[x].height > row_height {
+                            next_rows_disjoint = false;
+                        }
+                        Offset::new(left, row_top + dy)
                     }
-                    TableCellVerticalAlignment::Top => Offset::new(column_lefts[x], row_top),
-                    TableCellVerticalAlignment::Middle => Offset::new(
-                        column_lefts[x],
-                        row_top + (row_height - cell_sizes[x].height) / 2.0,
-                    ),
+                    TableCellVerticalAlignment::Top => Offset::new(left, row_top),
+                    TableCellVerticalAlignment::Middle => {
+                        let delta = row_height - cell_sizes[x].height;
+                        Offset::new(
+                            left,
+                            row_top + if delta.is_finite() { delta / 2.0 } else { 0.0 },
+                        )
+                    }
                     TableCellVerticalAlignment::Bottom => {
-                        Offset::new(column_lefts[x], row_top + row_height - cell_sizes[x].height)
+                        let delta = row_height - cell_sizes[x].height;
+                        Offset::new(left, row_top + if delta.is_finite() { delta } else { 0.0 })
                     }
                     // Both are re-laid-out tight to the settled row height;
                     // they differ only in whether the measure pass above saw
@@ -592,7 +627,7 @@ impl RenderBox for RenderTable {
                     | TableCellVerticalAlignment::IntrinsicHeight => {
                         let cc = BoxConstraints::tight_for(Some(widths[x]), Some(row_height));
                         ctx.layout_child(idx, cc)?;
-                        Offset::new(column_lefts[x], row_top)
+                        Offset::new(left, row_top)
                     }
                 };
                 ctx.position_child(idx, offset);
@@ -600,12 +635,13 @@ impl RenderBox for RenderTable {
 
             row_top += row_height;
         }
-        row_tops.push(row_top);
-
-        self.row_tops = row_tops;
-        self.column_lefts = column_lefts;
-        self.interior_column_lefts = interior_column_lefts;
+        self.spare_row_tops.push(row_top);
+        std::mem::swap(&mut self.row_tops, &mut self.spare_row_tops);
+        self.interior_column_lefts.clear();
+        self.interior_column_lefts.extend_from_slice(next_interior);
         self.table_width = table_width;
+        self.baseline_distance = next_baseline_distance;
+        self.rows_disjoint = next_rows_disjoint;
 
         Ok(constraints.constrain(Size::new(table_width, row_top)))
     }
@@ -864,7 +900,8 @@ impl RenderBox for RenderTable {
                     self.table_width,
                     self.row_tops[y + 1],
                 );
-                decoration.paint(ctx.canvas(), rect, DecorationPaintOptions::default());
+                let ratio = ctx.device_pixel_ratio();
+                decoration.paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
             }
         }
 
@@ -890,7 +927,8 @@ impl RenderBox for RenderTable {
             // depends on the reading direction, so slicing here would be wrong
             // under `Rtl` (see `interior_column_lefts`).
             let interior_columns: &[f64] = &self.interior_column_lefts;
-            border.paint(ctx.canvas(), rect, interior_rows, interior_columns);
+            let ratio = ctx.device_pixel_ratio();
+            border.paint(ctx.canvas(), rect, interior_rows, interior_columns, ratio);
         }
     }
 
@@ -900,11 +938,58 @@ impl RenderBox for RenderTable {
         }
         let row_count = self.row_tops.len().saturating_sub(1);
         let child_count = row_count * self.column_count;
+        if child_count == 0 {
+            return false;
+        }
+        if self.rows_disjoint
+            && let Some(hit) = self.hit_test_rows_in_sequence(ctx, row_count)
+        {
+            return hit;
+        }
         for i in (0..child_count).rev() {
             if ctx.hit_test_child_at_layout_offset(i) {
                 return true;
             }
         }
         false
+    }
+}
+
+impl RenderTable {
+    /// Searches the row tops for the rows that can hold `ctx.position().dy`
+    /// and binary-searches each candidate row's cells along the horizontal
+    /// axis when the walk lent their laid-out rects (ADR-0440). Returns
+    /// `None` when rects are not lent or a cell has no rect, telling
+    /// `hit_test` to fall back to the linear scan.
+    fn hit_test_rows_in_sequence(
+        &self,
+        ctx: &mut BoxHitTestContext<'_, Variable, TableCellParentData>,
+        row_count: usize,
+    ) -> Option<bool> {
+        let dy = ctx.position().dy;
+        let first_after = self.row_tops[..row_count].partition_point(|&top| top <= dy);
+        if first_after == 0 {
+            return ctx.try_hit_test_children_in_sequence(
+                0..0,
+                flui_foundation::geometry::Axis::Horizontal,
+            );
+        }
+        let mut row = first_after;
+        let mut non_empty_rows = 0;
+        while row > 0 && non_empty_rows < 2 {
+            row -= 1;
+            let row_start = row * self.column_count;
+            let row_end = row_start + self.column_count;
+            if self.row_tops[row + 1] > self.row_tops[row] {
+                non_empty_rows += 1;
+            }
+            if ctx.try_hit_test_children_in_sequence(
+                row_start..row_end,
+                flui_foundation::geometry::Axis::Horizontal,
+            )? {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 }

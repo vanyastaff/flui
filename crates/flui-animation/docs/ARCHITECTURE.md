@@ -145,6 +145,21 @@ run continuation or waker, and the `Drop` of anything retired.
   committed, so a listener removed before its turn is silent, a listener added later is not
   caught up, and a disposed controller delivers nothing queued. Accepted transitions do not
   coalesce.
+- **Value listeners hear the value and run ownership** (ADR-0425 §2). A transition notifies
+  value listeners when it changes `value` or the answer of `Animation::is_animating`:
+  every value notification records the answer it carries (`heard_animating`), and
+  `enqueue_delivery` marks `ownership_unheard` when the run it commits differs from it. Every
+  exit of `drain_delivery`, the yield to a pending settle included, notifies value listeners
+  while the mark is set, with the latch still held, so a round never ends with a listener
+  holding a stale answer. A run's start from rest, `stop`, a settle at the call that displaced
+  a run, completion, `set_value` and `reset` each notify once; a run that displaces a run
+  notifies nothing, and a run that starts and settles inside one round notifies once at most.
+  A listener that reacts to every
+  notification compares what it reads with what it last saw. Disposal ends the answer and calls
+  no listener (ADR-0177). Wrappers relay their
+  parent's notifications unconditionally, so they need no rule of their own; an `Animation`
+  that owns runs of its own notifies its `Listenable` when its answer changes, as the anchored
+  drag's offset does from its position's activity.
 - **First failure wins** (ADR-0178, ADR-0281). A panic in user code is caught, the queue and
   the remaining retirements still run, each destructor under containment, and the first
   failure resumes after the queue is empty and the delivery latch is released. A destructor
@@ -198,8 +213,8 @@ completer and its settle policy, installed and retired together so they cannot d
   authoritative.
 - **Zero distance or zero duration settles at the call** through one chokepoint,
   `settle_at_target`. Differences are compared exactly, never against a physical tolerance: a
-  tiny distance keeps its authored duration, and value listeners are notified only if the value
-  at method entry differs from the value after the settle.
+  tiny distance keeps its authored duration, and value listeners are notified when the value
+  at method entry differs from the value after the settle or when the settle ends a run.
 - **Playback rate** changes apply after the old rate has sampled the current frame, so local
   time stays continuous.
 

@@ -156,7 +156,7 @@ impl HeadlessHost {
         }
         let settled = self
             .ui_runtime
-            .as_ref()
+            .as_deref()
             .map_or_else(Default::default, UiRuntime::settle_close_guards);
         let session_end = Rc::clone(&self.session_end);
         for step in settled_steps(settled, self.ui_runtime_id, &session_end) {

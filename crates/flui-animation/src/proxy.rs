@@ -134,27 +134,66 @@ where
         let mut retirement = Retirement::new();
         self.inner.channels.inherit_failure(&mut retirement.scope());
         let new_parent = Terminal::new(new_parent);
-        let previous_parent = Terminal::new(self.parent());
-        let old_status = previous_parent.status();
         // Subscribe to the new parent first, then swap; replacing the stored
         // subscriptions drops the old ones, which removes the value listener
         // and status forwarder from the previous parent.
-        let new_sub = link_parent(&new_parent, self.inner.channels.values());
-        let new_status_sub = crate::animation::link_parent_status(
-            &new_parent,
-            self.inner.channels.statuses(),
-            |status| status,
-        );
-        let new_status = new_parent.status();
+        let mut new_sub = None;
+        retirement.scope().run(|| {
+            new_sub = Some(Terminal::new(link_parent(
+                &new_parent,
+                self.inner.channels.values(),
+            )));
+        });
+        let mut new_status_sub = None;
+        if new_sub.is_some() {
+            retirement.scope().run(|| {
+                new_status_sub = Some(Terminal::new(crate::animation::link_parent_status(
+                    &new_parent,
+                    self.inner.channels.statuses(),
+                    |status| status,
+                )));
+            });
+        }
+        let mut new_status = None;
+        if new_status_sub.is_some() {
+            retirement.scope().run(|| {
+                new_status = Some(new_parent.status());
+            });
+        }
+        let (new_sub, new_status_sub, new_status) = match (new_sub, new_status_sub, new_status) {
+            (Some(sub), Some(status_sub), Some(status)) => (sub, status_sub, status),
+            (sub, status_sub, _) => {
+                let scope = &mut retirement.scope();
+                if let Some(sub) = sub {
+                    sub.detach(scope);
+                    scope.retire(sub);
+                }
+                if let Some(sub) = status_sub {
+                    sub.into_inner().detach_with_recovery(scope);
+                }
+                scope.retire(new_parent);
+                retirement.finish();
+                return;
+            }
+        };
+        // Re-read the active parent after new-parent setup so a re-entrant
+        // `set_parent` inside `link_parent` or `status()` does not compare
+        // against a stale pre-reentry status.
+        let previous_parent = Terminal::new(self.parent());
+        let mut old_status = None;
+        retirement.scope().run(|| {
+            old_status = Some(previous_parent.status());
+        });
+        // If `previous_parent.status()` re-entrantly swapped the parent,
+        // `old_status` belongs to the pre-reentry parent rather than the
+        // currently active one; clear it so listeners receive `new_status`.
+        if !Rc::ptr_eq(&*self.inner.parent.borrow(), &previous_parent) {
+            old_status = None;
+        }
         let old_parent = std::mem::replace(&mut *self.inner.parent.borrow_mut(), new_parent);
-        let old_parent_sub = std::mem::replace(
-            &mut *self.inner.parent_sub.borrow_mut(),
-            Terminal::new(new_sub),
-        );
-        let old_status_sub = std::mem::replace(
-            &mut *self.inner.status_sub.borrow_mut(),
-            Terminal::new(new_status_sub),
-        );
+        let old_parent_sub = std::mem::replace(&mut *self.inner.parent_sub.borrow_mut(), new_sub);
+        let old_status_sub =
+            std::mem::replace(&mut *self.inner.status_sub.borrow_mut(), new_status_sub);
         // Admission includes outgoing ownership before any parent teardown can
         // re-enter. Nested swaps append after this commit's notifications.
         let mut pending = self.inner.pending.borrow_mut();
@@ -165,7 +204,7 @@ where
             status_sub: old_status_sub,
         });
         pending.push_back(ProxyDelivery::Value);
-        if new_status != old_status {
+        if old_status != Some(new_status) {
             let snapshot = self.inner.channels.statuses().listener_ids();
             pending.push_back(ProxyDelivery::Status(new_status, snapshot));
         }
@@ -175,9 +214,16 @@ where
     }
 
     fn drain(&self, retirement: &mut RecoveryScope<'_>) {
+        struct DeliveringGuard<'a>(&'a Cell<bool>);
+        impl Drop for DeliveringGuard<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
         if self.inner.delivering.replace(true) {
             return;
         }
+        let _guard = DeliveringGuard(&self.inner.delivering);
         loop {
             let delivery = self.inner.pending.borrow_mut().pop_front();
             let Some(delivery) = delivery else { break };
@@ -214,7 +260,6 @@ where
                 retirement.retire(callback);
             }
         }
-        self.inner.delivering.set(false);
     }
 }
 

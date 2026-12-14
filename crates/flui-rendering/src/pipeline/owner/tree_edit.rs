@@ -6,7 +6,7 @@
 //! creation site change only through these operations, so no edit can be made
 //! without its dirty marks.
 
-use flui_foundation::{CreationSite, RenderId, SlotSet};
+use flui_foundation::{CreationSite, RenderId};
 
 use crate::{
     RenderUpdateImpact,
@@ -56,28 +56,28 @@ impl PipelineOwner {
         &mut self,
         edit: impl FnOnce(&mut RenderChildrenEdit<'_>) -> T,
     ) -> T {
+        // Taken out for the batch, so an `edit` that panics drops its marks
+        // with it rather than leaving them for the next batch to make.
+        let mut marks = std::mem::take(&mut self.child_edit_marks);
         let mut batch = RenderChildrenEdit {
             tree: &mut self.render_tree,
-            changed: SlotSet::new(),
-            membership_changed: SlotSet::new(),
+            marks: &mut marks,
         };
         let output = edit(&mut batch);
-        let RenderChildrenEdit {
-            changed,
-            membership_changed,
-            ..
-        } = batch;
-        for &parent in changed.as_slice() {
+        marks.merge();
+        for &(parent, membership) in &marks.parents {
             if !self.render_tree.contains(parent) {
                 continue;
             }
-            let impact = if membership_changed.contains(parent) {
+            let impact = if membership {
                 MEMBERSHIP_IMPACT
             } else {
                 RenderUpdateImpact::LAYOUT
             };
             self.apply_render_update_impact(parent, impact);
         }
+        marks.reset();
+        self.child_edit_marks = marks;
         output
     }
 
@@ -176,6 +176,22 @@ impl PipelineOwner {
     /// parent's removal takes it. Must not run mid-phase — the layout/paint
     /// walks hold raw borrows into the slab.
     pub fn remove_render_object(&mut self, id: RenderId) -> usize {
+        let mut removed_nodes = self.take_removed_render_object(id);
+        let count = removed_nodes.len();
+        // Destructors run last, against a committed tree and owner (ADR-0252,
+        // ADR-0287): one that panics leaves nothing half-removed; in a batch,
+        // the stale list stays recorded for the compaction.
+        // `clear` drops every node even when one panics; the buffer is kept
+        // only when none did.
+        removed_nodes.clear();
+        self.restore_removed_nodes_buffer(removed_nodes);
+        count
+    }
+
+    pub(super) fn take_removed_render_object(
+        &mut self,
+        id: RenderId,
+    ) -> Vec<crate::storage::RenderNode> {
         debug_assert!(
             !self.scheduler.is_laying_out() && !self.scheduler.is_painting(),
             "remove_render_object during an active layout/paint phase — \
@@ -183,7 +199,7 @@ impl PipelineOwner {
              between-frame work",
         );
         if self.teardown_takes(id) {
-            return 0;
+            return Vec::new();
         }
         let former_parent = self.render_tree.parent(id);
         let batched = former_parent.is_some() && former_parent == self.removal_batch.parent;
@@ -203,14 +219,16 @@ impl PipelineOwner {
         }
         let count = removed_nodes.len();
         tracing::debug!(?id, count, "remove_render_object: subtree disposed");
-        // Destructors run last, against a committed tree and owner (ADR-0252,
-        // ADR-0287): one that panics leaves nothing half-removed; in a batch,
-        // the stale list stays recorded for the compaction.
-        // `clear` drops every node even when one panics; the buffer is kept
-        // only when none did.
-        removed_nodes.clear();
-        self.removed_nodes = removed_nodes;
-        count
+        removed_nodes
+    }
+
+    pub(super) fn restore_removed_nodes_buffer(
+        &mut self,
+        removed_nodes: Vec<crate::storage::RenderNode>,
+    ) {
+        if removed_nodes.capacity() > self.removed_nodes.capacity() {
+            self.removed_nodes = removed_nodes;
+        }
     }
 
     /// Opens a removal batch for the children of `parent`: until the
@@ -307,6 +325,10 @@ impl PipelineOwner {
         // the map does not accumulate entries for nodes that no longer
         // exist.
         self.layout_poison.evict(subtree.members());
+        self.baseline_reads.evict(subtree.members());
+        for &subtree_id in subtree.ids() {
+            self.last_child_paint_orders.remove(&subtree_id);
+        }
         // So do boundary records. A stale entry can never be SERVED to a
         // different node — `RenderId` is generational, so a recycled slab slot
         // misses the map — but without this the map grows for the lifetime of
@@ -366,8 +388,53 @@ impl PipelineOwner {
 #[derive(Debug)]
 pub struct RenderChildrenEdit<'a> {
     tree: &'a mut RenderTree,
-    changed: SlotSet<RenderId>,
-    membership_changed: SlotSet<RenderId>,
+    marks: &'a mut ChildEditMarks,
+}
+
+/// The parents one batch of child-list edits changed, each with whether it
+/// gained or lost a child. Empty between batches.
+///
+/// A list, not a table addressed by slot: such a table grows to the slot of
+/// the highest parent it records, so a batch that changed one parent paid for
+/// the whole tree, and kept, it would hold four bytes per slot.
+#[derive(Debug, Default)]
+pub(super) struct ChildEditMarks {
+    /// While the batch runs, one entry per mark, repeats included; after
+    /// [`Self::merge`], one per parent in id order.
+    parents: Vec<(RenderId, bool)>,
+}
+
+/// The entries [`ChildEditMarks`] keeps room for between batches. A larger
+/// batch (a mount, which changes every parent it builds) gives back what it
+/// grew past this, so the room kept follows a frame's edits, not the tree.
+const KEPT_MARKS: usize = 256;
+
+impl ChildEditMarks {
+    /// Records that `parent` changed; `membership` when a child arrived or
+    /// left.
+    fn mark(&mut self, parent: RenderId, membership: bool) {
+        self.parents.push((parent, membership));
+    }
+
+    /// Leaves one entry per parent, which gained or lost a child when any of
+    /// its marks says so.
+    fn merge(&mut self) {
+        self.parents.sort_unstable_by_key(|&(parent, _)| parent);
+        self.parents.dedup_by(|later, kept| {
+            let same = later.0 == kept.0;
+            if same {
+                kept.1 |= later.1;
+            }
+            same
+        });
+    }
+
+    /// Empties the marks for the next batch, keeping at most
+    /// [`KEPT_MARKS`] entries of room.
+    fn reset(&mut self) {
+        self.parents.clear();
+        self.parents.shrink_to(KEPT_MARKS);
+    }
 }
 
 impl RenderChildrenEdit<'_> {
@@ -384,14 +451,10 @@ impl RenderChildrenEdit<'_> {
     pub fn set_children(&mut self, parent: RenderId, children: &[RenderId]) -> bool {
         let update = self.tree.set_children(parent, children);
         if update.changed {
-            self.changed.insert(parent);
-        }
-        if update.membership_changed {
-            self.membership_changed.insert(parent);
+            self.marks.mark(parent, update.membership_changed);
         }
         for donor in update.donors {
-            self.changed.insert(donor);
-            self.membership_changed.insert(donor);
+            self.marks.mark(donor, true);
         }
         update.changed
     }
@@ -409,8 +472,7 @@ impl RenderChildrenEdit<'_> {
             return;
         }
         self.tree.drop_child(parent, child);
-        self.changed.insert(parent);
-        self.membership_changed.insert(parent);
+        self.marks.mark(parent, true);
     }
 }
 
@@ -470,4 +532,55 @@ pub(super) struct RemovalBatch {
     depth: u32,
     /// Whether `parent`'s list names a child removed in the batch.
     stale: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::RenderId;
+
+    use super::{ChildEditMarks, KEPT_MARKS};
+
+    /// A parent marked more than once is listed once, in id order, and gained
+    /// or lost a child when any of its marks says so; one parent's change of
+    /// membership does not carry to the next.
+    #[test]
+    fn merged_marks_list_each_parent_once_with_any_membership_change() {
+        let [first, second, third, fourth] = [1, 2, 3, 4].map(RenderId::new);
+        let mut marks = ChildEditMarks::default();
+        marks.mark(fourth, true);
+        marks.mark(third, false);
+        marks.mark(second, false);
+        marks.mark(first, false);
+        marks.mark(second, true);
+        marks.mark(third, false);
+        marks.mark(first, false);
+        marks.merge();
+        assert_eq!(
+            marks.parents,
+            [
+                (first, false),
+                (second, true),
+                (third, false),
+                (fourth, true)
+            ]
+        );
+    }
+
+    /// A batch that marked more parents than the room kept gives the rest
+    /// back, so the room left follows a frame's edits, not the largest batch.
+    #[test]
+    fn a_reset_after_a_large_batch_keeps_only_the_room_for_a_frame() {
+        let mut marks = ChildEditMarks::default();
+        for slot in 1..=16 * KEPT_MARKS {
+            marks.mark(RenderId::new(slot), true);
+        }
+        marks.merge();
+        marks.reset();
+        assert_eq!(marks.parents, Vec::new());
+        assert!(
+            marks.parents.capacity() <= KEPT_MARKS,
+            "the marks keep room for {} entries after a reset",
+            marks.parents.capacity()
+        );
+    }
 }

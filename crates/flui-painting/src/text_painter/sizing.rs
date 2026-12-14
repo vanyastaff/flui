@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::{TextSize, TextSizeRequest};
 use lru::LruCache;
+use smallvec::SmallVec;
 
 /// Identity of the retained answer store for one native sizing capture.
 /// Cloning this identity grants no admission authority.
@@ -224,6 +225,27 @@ impl TextResolvedSize {
             answer_lease: None,
         }
     }
+}
+
+/// The size requests one paragraph makes without a heap list: its default
+/// style and three spans. A paragraph with more spans spills.
+pub(super) const INLINE_REQUESTS: usize = 4;
+
+/// The sizes one measurement resolves, one for each request in order.
+pub(super) type ResolvedSizes = SmallVec<[TextResolvedSize; INLINE_REQUESTS]>;
+
+/// The sizes of `resolved` that retain an exact answer, the only ones a
+/// committed layout keeps; a fixed or linear layout keeps none and asks the
+/// heap for nothing. When every size holds one, as an exact layout's do, a
+/// spilled list hands over its own block.
+pub(super) fn leased(resolved: ResolvedSizes) -> Box<[TextResolvedSize]> {
+    if resolved.iter().all(|size| size.answer_lease.is_some()) {
+        return resolved.into_boxed_slice();
+    }
+    resolved
+        .into_iter()
+        .filter(|size| size.answer_lease.is_some())
+        .collect()
 }
 
 /// Conflicting answers cannot describe the same retained native capture.
@@ -522,12 +544,15 @@ impl TextSizing {
     pub(super) fn resolve_requests(
         &self,
         requests: &[TextSizeRequest],
-    ) -> Result<Vec<TextResolvedSize>, TextMeasurementError> {
+    ) -> Result<ResolvedSizes, TextMeasurementError> {
         match &self.0 {
-            Policy::Fixed => Ok(requests
-                .iter()
-                .map(|request| TextResolvedSize::fixed(request.size))
-                .collect()),
+            Policy::Fixed => {
+                let sizes: ResolvedSizes = requests
+                    .iter()
+                    .map(|request| TextResolvedSize::fixed(request.size))
+                    .collect();
+                Ok(sizes)
+            }
             Policy::Linear(factor) => {
                 if !factor.is_finite() || *factor <= 0.0 {
                     return Err(crate::TextLayoutError::InvalidScale { factor: *factor }.into());
@@ -551,8 +576,11 @@ impl TextSizing {
                     .map(|attempt| (attempt.pins(source), attempt));
                 let (resolved, retained, missing) = {
                     let state = store.state.borrow();
-                    let mut resolved = Vec::with_capacity(requests.len());
-                    let mut retained = Vec::new();
+                    let mut resolved = ResolvedSizes::with_capacity(requests.len());
+                    // The answers found, kept warm below: one for each request at
+                    // most, so a paragraph whose requests sit inline keeps them inline.
+                    let mut retained: SmallVec<[(TextSizeRequest, Rc<Answer>); INLINE_REQUESTS]> =
+                        SmallVec::new();
                     let mut missing = Vec::new();
                     let mut missing_keys = HashSet::new();
                     for request in requests {

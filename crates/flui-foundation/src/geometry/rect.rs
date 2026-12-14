@@ -363,8 +363,8 @@ where
     #[must_use]
     pub fn center(&self) -> Point<T> {
         Point::new(
-            (self.min.x + self.max.x) / 2.0,
-            (self.min.y + self.max.y) / 2.0,
+            self.min.x / 2.0 + self.max.x / 2.0,
+            self.min.y / 2.0 + self.max.y / 2.0,
         )
     }
 }
@@ -432,7 +432,7 @@ where
     pub fn is_empty(&self) -> bool {
         let w: f64 = self.width().into();
         let h: f64 = self.height().into();
-        w <= 0.0 || h <= 0.0
+        !(w > 0.0 && h > 0.0)
     }
 }
 
@@ -532,6 +532,13 @@ where
     #[must_use]
     #[inline]
     pub fn intersect(&self, other: &Self) -> Option<Self> {
+        if !(self.min.x <= self.max.x
+            && self.min.y <= self.max.y
+            && other.min.x <= other.max.x
+            && other.min.y <= other.max.y)
+        {
+            return None;
+        }
         let min_x = if self.min.x > other.min.x {
             self.min.x
         } else {
@@ -913,6 +920,37 @@ mod tests {
         assert!(r1.intersect(&r3).is_none());
     }
 
+    fn nan_and_large_coords_are_handled_soundly() {
+        let ok_rect = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+        for bad in [
+            Rect::from_ltrb(f64::NAN, 0.0, 10.0, 10.0),
+            Rect::from_ltrb(0.0, f64::NAN, 10.0, 10.0),
+            Rect::from_ltrb(0.0, 0.0, f64::NAN, 10.0),
+            Rect::from_ltrb(0.0, 0.0, 10.0, f64::NAN),
+            Rect::from_ltrb(10.0, 0.0, 0.0, 10.0),
+            Rect::from_ltrb(0.0, 10.0, 10.0, 0.0),
+        ] {
+            assert!(bad.is_empty(), "non-finite or inverted rect must be empty");
+            assert!(
+                bad.intersect(&ok_rect).is_none(),
+                "bad lhs must be rejected by intersect"
+            );
+            assert!(
+                ok_rect.intersect(&bad).is_none(),
+                "bad rhs must be rejected symmetrically by intersect"
+            );
+        }
+
+        let large = Rect::from_ltrb(1e308, 1e308, 1e308, 1e308);
+        let center = large.center();
+        assert!(center.x.is_finite() && center.y.is_finite());
+        assert_eq!(center.x, 1e308);
+        assert_eq!(center.y, 1e308);
+
+        assert!(crate::geometry::Size::new(f64::NAN, 10.0).is_zero_area());
+        assert!(crate::geometry::Size::new(10.0, f64::NAN).is_zero_area());
+    }
+
     #[test]
     fn rect_contract() {
         crate::test_cases::run_cases(&[
@@ -921,6 +959,10 @@ mod tests {
                 an_empty_rect_never_overlaps_itself,
             ),
             ("test intersect", test_intersect),
+            (
+                "nan and large coords are handled soundly",
+                nan_and_large_coords_are_handled_soundly,
+            ),
         ]);
     }
 }

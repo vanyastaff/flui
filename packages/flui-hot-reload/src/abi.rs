@@ -32,7 +32,7 @@ use flui_sdk::hooks::Scene;
 /// The revision of the generated symbol families' signatures. It changes
 /// with every change to a `flui_*` symbol a plugin macro emits or a loader
 /// calls, such as an argument a build entry gains.
-const SYMBOL_REVISION: u32 = 2;
+const SYMBOL_REVISION: u32 = 3;
 
 /// The ABI-compatibility token for THIS compilation of the plugin boundary.
 ///

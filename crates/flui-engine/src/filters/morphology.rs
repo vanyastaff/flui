@@ -8,11 +8,11 @@
 //!
 //! A separable morphological filter is O(N) per pixel rather than O(N²):
 //!
-//! 1. **H pass** (`direction = 0`): read `source_tex`, write `h_tex` — horizontal scan.
-//! 2. **V pass** (`direction = 1`): read `h_tex`,     write `v_tex` — vertical scan.
+//! 1. **H pass** (`direction = 0`): read the source, write the first target (horizontal scan).
+//! 2. **V pass** (`direction = 1`): read the first target, write the second (vertical scan).
 //!
-//! At most **two** pooled textures are live simultaneously (source is caller-owned,
-//! `h_tex` lives only between the two sub-passes and is dropped before returning).
+//! The two sub-passes write the targets the caller binds; the frame graph
+//! aliases the first with every texture whose life it does not overlap.
 //!
 //! ## Premultiplied-direct invariant
 //!
@@ -21,12 +21,13 @@
 //!
 //! ## Decal semantics
 //!
-//! wgpu has no `AddressMode::Decal`.  The shader implements decal in-shader:
-//! samples outside `content_bounds_uv` return the neutral element (transparent
-//! black for dilate, opaque white for erode) rather than clamping the UV.
+//! wgpu has no `AddressMode::Decal`. The shader implements decal in-shader:
+//! samples outside `content_bounds_uv` return transparent black (`vec4(0)`) for
+//! both dilate and erode rather than clamping the UV, while `erode` initializes
+//! its accumulator to `vec4(65504, 65504, 65504, 1)` so HDR `Rgba16Float`
+//! channels above `1.0` survive `min`.
 
 use crate::pixel_space::AttachmentOrigin;
-use std::sync::Arc;
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
@@ -34,7 +35,9 @@ use flui_foundation::geometry::Rect;
 pub(crate) use pipeline::MorphologyPipeline;
 
 use crate::{
-    record::command_ir::MorphOp, resources::GpuResources, resources::texture_pool::PooledTexture,
+    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
+    graph::PassTarget,
+    record::command_ir::MorphOp,
     resources::uniform_pool::UniformPool,
 };
 
@@ -43,37 +46,16 @@ mod pipeline;
 
 use generated::morphology;
 
-/// Apply a morphological filter (dilate or erode) to `source_tex` via two
-/// separable sub-passes (H then V), returning the filtered texture.
-///
-/// The caller composites (or otherwise uses) the returned texture, then hands
-/// it back with `TexturePool::release`: a texture dropped instead is freed,
-/// not pooled, and one never composited leaves the layer invisible.
-///
-/// ## Parameters
+/// Apply a morphological filter (dilate or erode) to `source` via two
+/// separable sub-passes (H then V) into `targets`; the second holds the
+/// result.
 ///
 /// - `radius` — kernel half-radius in physical pixels; the shader samples
 ///   `[-ceil(radius) ..= ceil(radius)]` texels in each direction.
-/// - `morph_op` — `Dilate` (max) or `Erode` (min).
-/// - `source_tex` — premultiplied RGBA offscreen from `render_filter_input`.
 /// - `content_bounds` — the AABB of the actual content in **full-frame** physical pixels;
 ///   rebased to fb-local UV by subtracting `fb_origin` before dividing by `fb_dim`.
-/// - `fb_origin` — integer-aligned top-left of the offscreen frame in device pixels.
-///   Used to rebase `content_bounds` to fb-local UV.
-/// - `fb_dim` — integer dimensions `(width, height)` of the source texture and all
-///   intermediate textures. The shader's `texture_size` uniform is set to `fb_dim`
-///   (the denominator is integer fb_dim, not viewport_size).
-/// - `surface_format` — texture format of the render target.
-/// - `pipeline` — the morphology pipeline (render pipeline + generated bind-group helpers).
-/// - `resources` — mutable GPU resource manager (texture pool).
-/// - `device` — wgpu device for buffer and bind-group creation.
-/// - `encoder` — command encoder that both sub-passes are recorded into.
-///
-/// ## Pool discipline (≤ 2 live textures)
-///
-/// - `h_tex` is acquired before the H pass and dropped immediately after the V
-///   pass starts reading it, so only `h_tex` + `v_tex` are simultaneously live.
-/// - `source_tex` is a caller-owned borrow — not counted against this limit.
+/// - `fb_dim`: integer dimensions `(width, height)` of the source texture and both
+///   targets. The shader's `texture_size` uniform is set to `fb_dim`.
 #[expect(
     clippy::too_many_arguments,
     reason = "GPU pass functions require device/encoder/pipeline/resources plus the operation inputs"
@@ -81,16 +63,16 @@ use generated::morphology;
 pub(crate) fn apply_morphology(
     radius: f32,
     morph_op: MorphOp,
-    source_tex: &PooledTexture,
+    source: &wgpu::TextureView,
     content_bounds: Rect<f64>,
     fb_origin: AttachmentOrigin,
     fb_dim: (u32, u32),
-    surface_format: wgpu::TextureFormat,
     pipeline: &MorphologyPipeline,
-    resources: &mut GpuResources,
-    device: &Arc<wgpu::Device>,
+    targets: [&PassTarget; 2],
+    uniform_pool: &mut UniformPool,
+    device: &wgpu::Device,
     encoder: &mut crate::frame::encoder::FrameEncoder,
-) -> PooledTexture {
+) {
     let (fb_w, fb_h) = fb_dim;
     let AttachmentOrigin {
         x: fb_origin_x,
@@ -122,123 +104,45 @@ pub(crate) fn apply_morphology(
         MorphOp::Erode => 1.0_f32,
     };
 
-    // ── H pass: source_tex → h_tex ──────────────────────────────────────────
-    //
-    // texture_size = fb_dim: the shader uses texture_size to
-    // convert kernel offsets to UV deltas. Using viewport_size for a smaller
-    // fb_dim texture over-shrinks the UV step → effectively widens the kernel.
-    let h_tex = resources
-        .layer_texture_pool_mut()
-        .acquire(fb_w, fb_h, surface_format);
-    run_morph_sub_pass(
-        morphology::MorphUniforms::new(
-            [fb_w as f32, fb_h as f32],
-            radius,
-            0.0, // horizontal
-            (content_rect_uv_h).map(|v| v as f32),
-            op_selector,
+    let [h_target, v_target] = targets;
+    let passes = [
+        (
+            0.0,
+            content_rect_uv_h.map(|v| v as f32),
+            source,
+            h_target,
+            "Morphology H Pass",
         ),
-        source_tex.view(),
-        h_tex.view(),
-        pipeline,
-        resources.uniform_pool_mut(),
-        device,
-        encoder,
-        "Morphology H Pass",
-    );
-
-    // ── V pass: h_tex → v_tex ───────────────────────────────────────────────
-    let v_tex = resources
-        .layer_texture_pool_mut()
-        .acquire(fb_w, fb_h, surface_format);
-    run_morph_sub_pass(
-        morphology::MorphUniforms::new(
-            [fb_w as f32, fb_h as f32],
-            radius,
-            1.0, // vertical
+        (
+            1.0,
             content_rect_uv_v,
-            op_selector,
+            &h_target.view,
+            v_target,
+            "Morphology V Pass",
         ),
-        h_tex.view(),
-        v_tex.view(),
-        pipeline,
-        resources.uniform_pool_mut(),
-        device,
-        encoder,
-        "Morphology V Pass",
-    );
-    resources.layer_texture_pool_mut().release(h_tex);
-
-    v_tex
-}
-
-// ── Sub-pass helper ───────────────────────────────────────────────────────────
-
-/// Record one H or V morphology render pass into `encoder`.
-///
-/// Writes into `dst_view` using `LoadOp::Clear(TRANSPARENT)` so pixels outside
-/// the viewport are transparent (R3 invariant). `REPLACE` blend prevents the
-/// GPU from re-blending the premultiplied output.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "GPU sub-pass needs the uniform, src/dst views, pipeline, pool, device, encoder, and label"
-)]
-fn run_morph_sub_pass(
-    uniform: morphology::MorphUniforms,
-    src_view: &wgpu::TextureView,
-    dst_view: &wgpu::TextureView,
-    pipeline: &MorphologyPipeline,
-    uniform_pool: &mut UniformPool,
-    device: &Arc<wgpu::Device>,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
-    pass_label: &str,
-) {
-    // Uniform (48 bytes) written into a frame-distinct buffer from the reusable
-    // pool — no per-pass allocation; each pass still binds its own buffer.
-    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
-
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(pass_label),
-        layout: &pipeline.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
+    ];
+    for (direction, content_rect_uv, src_view, dst, label) in passes {
+        let uniform = morphology::MorphUniforms::new(
+            [fb_w as f32, fb_h as f32],
+            radius,
+            direction,
+            content_rect_uv,
+            op_selector,
+        );
+        encode_single_source_filter(
+            SingleSourceFilterPass {
+                label,
+                pipeline: &pipeline.pipeline,
+                bind_group_layout: &pipeline.bind_group_layout,
+                sampler: &pipeline.sampler,
+                uniform_bytes: cast_slice(&[uniform]),
+                source: src_view,
+                target: dst,
+                timestamp_writes: None,
             },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(src_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-            },
-        ],
-    });
-
-    {
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(pass_label),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: dst_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    // R3: clear to TRANSPARENT so pixels outside the content
-                    // area are transparent — matching the offscreen invariant.
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, &bind_group, &[]);
-        // 6 vertices synthesised in the VS — no vertex buffer.
-        render_pass.draw(0..6, 0..1);
+            uniform_pool,
+            device,
+            encoder,
+        );
     }
 }

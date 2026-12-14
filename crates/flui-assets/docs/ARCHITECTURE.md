@@ -15,12 +15,14 @@ is the crate root:
 | `ImageCacheCapability` | The cache of the acquiring widget's UI runtime; `per_runtime` is the provider every host registers. |
 | `ImageSource` | What a load reads: an asset key with the bundle that reads it (ADR-0384 §6), a URL with the HTTP client that fetches it (ADR-0386), encoded bytes the application holds, or a local file by its path. |
 | `EncodedImage` | Encoded bytes in memory, hashed once and compared by allocation, then by hash, length and content. |
-| `LoadServices` | The caller's lanes a load runs on. |
+| `LoadServices` | The caller's lanes a load runs on, and the priority it waits at. |
+| `LoadPriority`, `SharedPriority` | The level a load waits at for its slots (`Visible`, `Prefetch`), and the handle a caller keeps to change it while its loads wait (ADR-0431). |
 | `ImageLoad` | The future one request awaits, answering a `DecodedImage` (the pixels and the source's size); dropping the last one cancels the load. |
 | `ImageLoadError`, `ImageLoadErrorKind` | The source a load failed for, and why. |
 
-The crate has five private modules: `capability`, `error`, `image_cache` (the public types),
-`image_cache::encoded` (where `EncodedImage` is defined) and `image_cache::loads` (the LRU, the
+The crate has six private modules: `capability`, `error`, `image_cache` (the public types),
+`image_cache::encoded` (where `EncodedImage` is defined), `image_cache::priority` (the levels and
+the votes) and `image_cache::loads` (the LRU, the
 pending map, the load and decode slots and the load's run), with `image_cache::ordered_slots`
 beneath it.
 
@@ -86,6 +88,32 @@ through `flui_platform::file::read_bounded`, the reader `DirectoryAssets` uses t
 file only, opened without blocking, refused past `MAX_ENCODED_IMAGE_BYTES` before it is read
 whole, one chunk per poll (`a_file_the_reader_refuses_keeps_its_kind`). A file is kept under its
 path as given, so one that changes on disk keeps the image decoded first until it is evicted.
+
+## Viewport priority
+
+Load and decode slots are handed out by level, then by admission (ADR-0431): a load one or more of
+whose subscribers vote `LoadPriority::Visible` waits ahead of every `Prefetch` load. Each
+subscriber casts one vote, as the `SharedPriority` its `LoadServices` named says, or visible
+without one, so a cache whose callers name no priority serves in admission order. A
+`SharedPriority::set` moves every load still waiting under it, in both queues; a load shared with
+a caller that still votes visible stays visible. A slot already held is never taken back, so up to
+`LOADS_PER_DECODE_THREAD` prefetch loads holding load slots can finish before a visible load
+admitted after them. The `Image` widget starts its priority at `Prefetch` and raises it once its
+`RenderImage` is painted (ADR-0431 §2).
+
+`visible_rows_decode_first_after_a_fling_over_ten_thousand_rows` flings over 10 000 rows, a
+viewport a frame with a cache extent on each side, and pins the decode order when it stops: the
+rows shown, then the rows behind and ahead by admission.
+`a_load_waits_at_the_highest_level_its_subscribers_ask_for` pins a demotion another subscriber
+outvotes and a promotion of a load already queued.
+
+## KTX2 containers
+
+A `KTX 2.0` container decodes like any encoded image (`Image::decode_at`, ADR-0431 §3): at its own
+size whatever its requests ask, with its blocks and mip levels kept for the GPU upload, and its
+first level as RGBA8 where its format decodes on the CPU. The `ktx2-software-decode` feature
+forwards to `flui-painting`'s, which decodes `BC7`, `ETC2` and `ASTC 4x4` too.
+`ktx2_assets_decode_on_the_lanes_at_their_own_size` loads one of each through an asset bundle.
 
 ## One entry per source, at the size its requests need
 
@@ -196,8 +224,10 @@ already in memory are read by nothing, and their decode is bounded by `MAX_DECOD
 The bundle and a file source read only a regular file and open it without blocking (ADR-0384
 §2), so a FIFO or a
 device cannot hold the shared IO lane. Once its bytes are read it asks for a decode
-slot. Load slots are granted in admission order. A decode slot goes to the
-earliest-admitted load whose bytes are ready; a load still fetching holds none,
+slot. Both slot queues serve by the load's level, then by admission ("Viewport
+priority"): a load slot goes to the earliest-admitted waiter of the higher level, and
+a decode slot to the earliest-admitted load of the higher level
+whose bytes are ready; a load still fetching holds none,
 so a ready load admitted later decodes first rather than leaving the decoder idle
 behind a slow response. Strict admission order would be head-of-line blocking:
 one stalled request would stop every visible image behind it. A load abandoned

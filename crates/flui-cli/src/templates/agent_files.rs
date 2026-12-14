@@ -104,6 +104,7 @@ fn guide(name: &str, is_library: bool, skills: &[Skill]) -> String {
          {run}\
          - `flui test`: run the tests.\n\
          - `flui analyze`: check the agent skills below, then run clippy.\n\
+         - `flui skills sync`: copy the skills the FLUI dependencies ship into `.agents/skills`.\n\
          - `cargo fmt`: format the code before a commit.\n\
          \n\
          ## Skills\n\

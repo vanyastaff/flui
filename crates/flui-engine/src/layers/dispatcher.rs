@@ -4,6 +4,7 @@
 //! GPU target and effects are chosen later, at replay.
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_layer::TransformLayer;
 use flui_painting::{paint::BlendMode, paint::Paint, paint::PointMode};
 use flui_painting::{
     paint::{Image, Path},
@@ -39,6 +40,11 @@ pub(crate) struct LayerDispatcher<'frame> {
     /// the open and records it in the same call, so a push cannot open a layer
     /// it did not record or record one it did not open.
     clip_frames: Vec<ClipFrame>,
+    /// One entry per offset or transform push that is open, innermost last:
+    /// what [`LayerStateStack::pop_transform`], which takes no argument,
+    /// closes. A transform layer with a perspective row opens an image-filter
+    /// group beside its save (ADR-0437), so the pop cannot be a bare restore.
+    transform_scopes: Vec<crate::painter::TransformScope>,
     /// How many times a command's transform was compared with the installed
     /// one by value, which a test reads to see the address test answer first.
     #[cfg(test)]
@@ -55,7 +61,9 @@ struct CommandTransform {
     /// `restore_state`, which flush the installed transform, and so does the
     /// scene walk at every node it enters and leaves.
     source: *const Matrix4,
-    parent: Matrix4,
+    /// The transform and grid the command replaced, which a flush reinstalls
+    /// whole: the grid is not derived from the matrix alone (ADR-0425 §3).
+    parent: crate::record::ctm::Ctm,
 }
 
 /// What one `push_clip_*` did to the painter, and therefore what the matching
@@ -81,6 +89,7 @@ impl<'frame> LayerDispatcher<'frame> {
             painter,
             active_transform: None,
             clip_frames: Vec::new(),
+            transform_scopes: Vec::new(),
             #[cfg(test)]
             value_comparisons: std::cell::Cell::new(0),
         }
@@ -168,7 +177,7 @@ impl<'frame> LayerDispatcher<'frame> {
         }
 
         self.flush_active_transform();
-        let parent = self.painter.current_transform_matrix();
+        let parent = self.painter.ctm();
         self.painter.transform(transform);
         self.active_transform = Some(CommandTransform {
             matrix: *transform,
@@ -203,7 +212,7 @@ impl<'frame> LayerDispatcher<'frame> {
     /// Return to the ambient layer CTM without restoring captured clips.
     pub(crate) fn flush_active_transform(&mut self) {
         if let Some(active) = self.active_transform.take() {
-            self.painter.restore_transform(&active.parent);
+            self.painter.set_ctm(active.parent);
         }
     }
 }
@@ -566,21 +575,44 @@ impl CommandRenderer for LayerDispatcher<'_> {
         });
     }
 
-    fn render_color(&mut self, color: Color, blend_mode: BlendMode, transform: &Matrix4) {
-        self.with_transform(transform, |painter| {
-            let viewport_bounds = painter.viewport_bounds();
-            // Carry the command's blend mode so the full-viewport fill composites
-            // correctly (e.g. `DrawColor` with `Clear` punches out the layer).
-            let paint = Paint::fill(color).with_blend_mode(blend_mode);
-            painter.draw_rect(viewport_bounds, &paint);
-        });
+    fn render_color(&mut self, color: Color, blend_mode: BlendMode, _transform: &Matrix4) {
+        let viewport_bounds = self.painter.viewport_bounds();
+        // `DrawOp::Color` fills the entire active clip/viewport regardless
+        // of the current transform; carry the command's blend mode so
+        // destructive modes (e.g. `Clear`) punch out the full clipped area.
+        let paint = Paint::fill(color).with_blend_mode(blend_mode);
+        let saved = self.painter.ctm();
+        self.painter.set_ctm(crate::record::ctm::Ctm::IDENTITY);
+        self.painter.draw_rect(viewport_bounds, &paint);
+        self.painter.set_ctm(saved);
     }
 
     fn render_paint(&mut self, paint: &Paint, transform: &Matrix4) {
-        self.with_transform(transform, |painter| {
-            let viewport_bounds = painter.viewport_bounds();
-            painter.draw_rect(viewport_bounds, paint);
-        });
+        if paint.shader.is_none() {
+            let viewport_bounds = self.painter.viewport_bounds();
+            let saved = self.painter.ctm();
+            self.painter.set_ctm(crate::record::ctm::Ctm::IDENTITY);
+            self.painter.draw_rect(viewport_bounds, paint);
+            self.painter.set_ctm(saved);
+        } else {
+            self.with_transform(transform, |painter| {
+                let viewport_bounds = painter.viewport_bounds();
+                // Keep the CTM so local-space shaders evaluate at their authored
+                // coordinates while covering the full viewport.
+                let ctm = painter.current_transform_matrix();
+                let rect = ctm
+                    .try_inverse()
+                    .map(|inv| inv.transform_rect(&viewport_bounds))
+                    .filter(|r| {
+                        r.left().is_finite()
+                            && r.top().is_finite()
+                            && r.right().is_finite()
+                            && r.bottom().is_finite()
+                    })
+                    .unwrap_or(viewport_bounds);
+                painter.draw_rect(rect, paint);
+            });
+        }
     }
 
     fn render_vertices(
@@ -847,17 +879,30 @@ impl LayerStateStack for LayerDispatcher<'_> {
         self.flush_active_transform();
         self.painter.save();
         self.painter.translate(offset);
+        self.transform_scopes
+            .push(crate::painter::TransformScope::Saved);
     }
 
-    fn push_transform(&mut self, transform: &Matrix4) {
+    fn push_transform(&mut self, transform: &TransformLayer) {
         self.flush_active_transform();
-        self.painter.save();
-        self.painter.transform(transform);
+        let scope = self.painter.open_transform_layer(transform);
+        self.transform_scopes.push(scope);
+    }
+
+    fn track_time(&self) -> flui_layer::TrackTime {
+        self.painter.track_time()
     }
 
     fn pop_transform(&mut self) {
         self.flush_active_transform();
-        self.painter.restore();
+        match self.transform_scopes.pop() {
+            Some(scope) => self.painter.close_transform_layer(scope),
+            None => {
+                // Without a matching push the painter's own restore reports
+                // the underflow and leaves its state as it is.
+                self.painter.restore();
+            }
+        }
     }
 
     fn push_opacity(&mut self, alpha: f32) {

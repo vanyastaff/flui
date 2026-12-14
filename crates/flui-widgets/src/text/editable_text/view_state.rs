@@ -113,6 +113,11 @@ impl ViewState<EditableText> for EditableTextState {
             }
         }));
 
+        // 4b. Rebuild when the node's eligibility changes with no focus edge:
+        //     an ancestor that bars or reopens focus (a route a popup covers)
+        //     changes what the field's semantics publish.
+        self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
+
         // 5. Attach/detach the IME client on this field's own focus
         //    transitions, through the handle acquired in 1b.
         //    `post_frame_handle()` is acquired here for the same
@@ -268,7 +273,7 @@ impl ViewState<EditableText> for EditableTextState {
             controller: Rc::clone(&self.controller),
             obscure: Rc::clone(&self.obscure),
             obscuring_character: Rc::clone(&self.obscuring_character),
-            repaint: self.rebuild_notifier.clone(),
+            repaint: (*self.rebuild_notifier).clone(),
             commit: self.composition_commit(),
             post_frame: self.post_frame_handle.clone(),
             platform_selection: Rc::clone(&self.platform_selection),
@@ -446,6 +451,7 @@ impl ViewState<EditableText> for EditableTextState {
                 self.rect_provider_registration.take();
                 self.action_chain_registration.take();
                 self.focus_node = replacement;
+                self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
                 self.key_handler_registration = Some(replacement_key_handler_registration);
                 self.rect_provider_registration = replacement_rect_provider_registration;
                 self.action_chain_registration = replacement_action_chain_registration;
@@ -602,20 +608,23 @@ impl ViewState<EditableText> for EditableTextState {
             .recognizer_when(&self.long_press.attachment, move |_down| gestures)
             .child(crate::__private::AnchoredBox::new(
                 self.anchor.clone(),
-                AnimatedBuilder::new(std::rc::Rc::new(self.rebuild_notifier.clone()), move || {
-                    build_field_view(
-                        &controller.borrow(),
-                        &focus_node,
-                        enabled,
-                        &appearance,
-                        FieldMount {
-                            inner_anchor: inner_anchor.clone(),
-                            press_probe: Rc::clone(&press_probe),
-                        },
-                        &semantics_actions,
-                        &touch_handles,
-                    )
-                }),
+                AnimatedBuilder::new(
+                    Rc::clone(&self.rebuild_notifier) as Rc<dyn flui_foundation::Listenable>,
+                    move || {
+                        build_field_view(
+                            &controller.borrow(),
+                            &focus_node,
+                            enabled,
+                            &appearance,
+                            FieldMount {
+                                inner_anchor: inner_anchor.clone(),
+                                press_probe: Rc::clone(&press_probe),
+                            },
+                            &semantics_actions,
+                            &touch_handles,
+                        )
+                    },
+                ),
             ));
 
         // Shared with `wrap_double_tap_word_select` below: a double-tap that
@@ -692,6 +701,7 @@ impl ViewState<EditableText> for EditableTextState {
         // Withdraw the focus-change listener registered in init_state: the
         // owned subscription detaches on its drop.
         drop(self.focus_listening.take());
+        drop(self.eligibility_listening.take());
         // Withdraw the IME focus-change listener registered in init_state.
         drop(self.ime_focus_listening.take());
         self.ime_focus_transition = None;
@@ -740,21 +750,12 @@ impl ViewState<EditableText> for EditableTextState {
         calls.resume();
 
         // Deliberately NOT disposed here: `self.rebuild_notifier` is also
-        // held by the `AnimatedBuilder` this state's own `build()` output
-        // wraps around (`Arc::new(self.rebuild_notifier.clone())`), and that
-        // child element's own `on_unmount` calls `remove_listener` on its
-        // clone as part of the SAME unmount sweep. `ViewState::dispose`
-        // (this method) runs before that child unmounts.
-        //
-        // `ChangeNotifier::remove_listener` is a safe no-op after dispose
-        // (see its doc), so
-        // calling `dispose()` here first would no longer panic against the
-        // child's later `remove_listener` call. It is still left undone: an
-        // explicit `dispose()` would mark the shared notifier disposed while
-        // the child's subscription is still live, which is unnecessary
-        // churn for no behavioral gain here — letting the notifier's `Arc`
-        // refcount reach zero naturally (once every clone — this state's
-        // and the child element's — is gone) is sufficient, since nothing
-        // reads its disposed-flag on this path.
+        // shared by the `AnimatedBuilder` this state's own `build()` output
+        // wraps around (`Rc::clone(&self.rebuild_notifier)`), and that child
+        // element drops its `Subscription` as part of the same unmount sweep.
+        // `ViewState::dispose` (this method) runs before that child unmounts;
+        // letting the `Rc` refcount reach zero naturally once both handles
+        // drop avoids marking the shared notifier disposed while the child's
+        // subscription is still live.
     }
 }

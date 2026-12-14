@@ -9,6 +9,7 @@ use flui_sdk::animation::{
     Animatable, Animation, Cubic, Curve, CurvedAnimation, Interval, Tween, curves,
 };
 use flui_sdk::platform::TargetPlatform;
+use flui_sdk::rendering::Motion;
 use flui_sdk::rendering::objects::TranslationFraction;
 use flui_sdk::view::prelude::BuildContext;
 use flui_sdk::view::{BoxedView, ViewExt};
@@ -327,13 +328,24 @@ impl PageTransitionBuilder for SharedAxisTransition {
         );
         let entering = curves::FAST_OUT_SLOW_IN.transform(primary.value());
         let leaving = curves::FAST_OUT_SLOW_IN.transform(secondary.value());
+        // Each transform states the motion of the animations its matrix reads
+        // (ADR-0425 §2). The route rebuilds this on either animation's
+        // notification, a change of `is_animating()` included, so the frame
+        // after a run ends reads at rest.
+        let entering_motion = Motion::when(primary.is_animating());
+        let leaving_motion = Motion::when(secondary.is_animating());
         let page = FadeTransition::new(fade_in).child(child);
         let moved = match self.0 {
             SharedAxis::Scaled => {
                 let scale_in = 0.8 + 0.2 * entering;
                 let scale_away = 1.0 + 0.1 * leaving;
                 Transform::scale(scale_away, scale_away)
-                    .child(Transform::scale(scale_in, scale_in).child(page))
+                    .motion(leaving_motion)
+                    .child(
+                        Transform::scale(scale_in, scale_in)
+                            .motion(entering_motion)
+                            .child(page),
+                    )
                     .boxed()
             }
             axis => {
@@ -344,7 +356,11 @@ impl PageTransitionBuilder for SharedAxisTransition {
                 } else {
                     (offset, 0.0)
                 };
-                Transform::translate(dx, dy).child(page).boxed()
+                let motion = Motion::when(primary.is_animating() || secondary.is_animating());
+                Transform::translate(dx, dy)
+                    .motion(motion)
+                    .child(page)
+                    .boxed()
             }
         };
         FadeTransition::new(fade_out).child(moved).boxed()

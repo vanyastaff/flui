@@ -62,6 +62,8 @@ pub(super) struct Deferred {
     detach: RefCell<Vec<PresentationAddress>>,
     /// Surfaces the platform released or gave back, in the order it did.
     surfaces: RefCell<Vec<(PresentationAddress, bool)>>,
+    /// Slot visibility changes that arrived while the host was turning.
+    visibilities: RefCell<Vec<(PresentationAddress, flui_engine::executor::SlotVisibility)>>,
     trim: std::cell::Cell<Option<flui_foundation::memory::MemoryPressureLevel>>,
     /// The first panic of that work, held until a window's wake resumes it
     /// ([`SharedRasterHost::take_deferred_panic`]) instead of in place of
@@ -268,12 +270,28 @@ impl SharedRasterHost {
         available
     }
 
+    /// Update `address`'s slot visibility now, or when the turn that holds the
+    /// host ends.
+    pub(crate) fn set_visibility(
+        &self,
+        address: PresentationAddress,
+        visibility: flui_engine::executor::SlotVisibility,
+    ) {
+        if self
+            .try_with(|host| host.set_visibility(address, visibility))
+            .is_some()
+        {
+            resume_unless_unwinding(self.take_deferred_panic());
+            return;
+        }
+        self.deferred
+            .visibilities
+            .borrow_mut()
+            .push((address, visibility));
+    }
+
     /// Trim the GPU memory behind every slot now, or when the turn that
     /// holds the host ends; the strongest of the trims asked meanwhile.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "no browser reports memory pressure to the page")
-    )]
     pub(crate) fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) {
         if self.try_with(|host| host.reclaim(level)).is_none() {
             let strongest = self
@@ -305,13 +323,18 @@ impl SharedRasterHost {
         let mut caught = FirstPanic::new();
         loop {
             let surfaces = std::mem::take(&mut *self.deferred.surfaces.borrow_mut());
+            let visibilities = std::mem::take(&mut *self.deferred.visibilities.borrow_mut());
             let detach = std::mem::take(&mut *self.deferred.detach.borrow_mut());
             let trim = self.deferred.trim.take();
-            if surfaces.is_empty() && detach.is_empty() && trim.is_none() {
+            if surfaces.is_empty() && visibilities.is_empty() && detach.is_empty() && trim.is_none()
+            {
                 break;
             }
             for (address, available) in surfaces {
                 let _restoring = host.set_surface_held(address, available, &mut caught);
+            }
+            for (address, visibility) in visibilities {
+                host.set_visibility_held(address, visibility, &mut caught);
             }
             for address in detach {
                 host.detach_held(address, &mut caught);

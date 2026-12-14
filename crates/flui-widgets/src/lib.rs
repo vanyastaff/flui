@@ -129,6 +129,7 @@ mod popup_menu;
 mod reorderable;
 // The typed `Router` (ADR-0330).
 mod router;
+mod scene3d_view;
 mod scroll;
 mod semantics;
 mod stack;
@@ -149,6 +150,7 @@ pub use app::{AppBuilder, InheritedTheme, SafeArea, WidgetsApp, WidgetsAppState,
 pub use magnifier::{
     InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
 };
+pub use scene3d_view::Scene3dView;
 // Ambient direction + localized-resource infrastructure — see
 // `localization`'s module docs for the sync-only-v1 limits.
 pub use localization::{
@@ -212,9 +214,9 @@ pub use interaction::{
     PanClaimRegion, PasteTextIntent, PreviousFocusAction, PreviousFocusIntent, RawButton,
     RawGestureDetector, RawGestureDetectorState, RecognizerContext, SelectAllTextIntent,
     ShortcutCallback, Shortcuts, ShortcutsState, ShowContextMenuIntent, SingleActivator,
-    SystemGestureExclusion, TransformationController, Visibility, VisibilityGate,
-    WindowCaptionButton, WindowChromeState, WindowMovePassThrough, WindowResizeArea,
-    WindowTitleBar,
+    SystemGestureExclusion, TapRegion, TapRegionScope, TapRegionState, TransformationController,
+    Visibility, VisibilityGate, WindowCaptionButton, WindowChromeState, WindowMovePassThrough,
+    WindowResizeArea, WindowTitleBar,
 };
 pub use interaction::{DragSlot, ForcePressSlot, TransformSlot};
 pub use layout::{
@@ -223,7 +225,7 @@ pub use layout::{
     FractionallySizedBox, Grid, GridCell, IgnoreBaseline, IntrinsicHeight, IntrinsicWidth,
     LayoutBuilder, LayoutId, LimitedBox, ListBody, OverflowBar, OverflowBox, Padding,
     PreferredSize, PreferredSizeView, RotatedBox, SizedBox, SizedOverflowBox, Table, TableCell,
-    TableRow, Transform, UnconstrainedBox,
+    TableRow, Transform, Transform3d, UnconstrainedBox,
 };
 pub use motion::{
     Animate, AnimateExt, AnimateState, AnimatedSwitcher, AnimatedSwitcherLayoutBuilder,
@@ -338,8 +340,8 @@ pub use text::{
     SelectionChangeCause, SelectionContainer, SelectionController, SelectionHandles,
     SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy, SelectionPopup,
     SelectionStyle, SubmitCallback, Text, TextEditingController, ToolbarItems,
-    ToolbarItemsController, ToolbarItemsState, ToolbarPlacement, ToolbarPlacementWatch,
-    ToolbarSide,
+    ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
+    ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide,
 };
 pub use transitions::{
     AlignTransition, AlignTransitionState, AnimatedBuilder, AnimatedBuilderState,
@@ -395,8 +397,8 @@ pub mod prelude {
         PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,
         PreferredSizeView, PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField,
         RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable,
-        Router, RouterHandle, Row, SafeArea, ScrollController, ScrollListener, ScrollView,
-        Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer,
+        Router, RouterHandle, Row, SafeArea, Scene3dView, ScrollController, ScrollListener,
+        ScrollView, Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer,
         SelectionController, SelectionHandles, SelectionStyle, Semantics, Shortcuts,
         ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox,
         Slider, SliderState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
@@ -404,10 +406,10 @@ pub mod prelude {
         SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
         SliverIgnorePointer, SliverList, SliverOffstage, SliverOpacity, SliverPadding,
         SliverToBoxAdapter, SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table,
-        TableCell, TableRow, Text, TextEditingController, TickerMode, Transform, UnconstrainedBox,
-        ValueListenableBuilder, Viewport, Visibility, VisibilityGate, WidgetState,
-        WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
-        WidgetsApp, WidgetsLocalizations, Wrap,
+        TableCell, TableRow, Text, TextEditingController, TickerMode, Transform, Transform3d,
+        UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility, VisibilityGate,
+        WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
+        WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.

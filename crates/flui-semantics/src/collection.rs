@@ -254,6 +254,8 @@ pub enum SemanticsCollectionKind {
     List,
     /// A collection laid out in rows and columns.
     Grid,
+    /// A hierarchical tree of rows.
+    Tree,
 }
 
 /// Collection metadata independent of the number of materialized children.

@@ -35,7 +35,7 @@ use crate::watch::SourceWatcher;
 use console::style;
 use flui_protocol::build::Diagnostics;
 use flui_protocol::reload::{
-    KeptBody, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
+    KeptBody, ProcessFallback, ReloadReason, ReloadReport, ReloadTier, Reloaded, ViewsBehind,
 };
 use std::io::BufRead;
 use std::num::NonZeroU64;
@@ -921,6 +921,9 @@ struct Reload {
     /// Why the strategy placed the edit where it did; `None` for a strategy that places no
     /// edit, whose reason is what started the reload (`Cause::reason`).
     placed: Option<ReloadReason>,
+    /// Why the strategy replaced the process after it handed the running app a build to apply in
+    /// that process; `None` when it did not.
+    fallback: Option<ProcessFallback>,
 }
 
 impl From<Reloaded> for Reload {
@@ -929,6 +932,7 @@ impl From<Reloaded> for Reload {
         Self {
             outcome,
             placed: None,
+            fallback: None,
         }
     }
 }
@@ -939,7 +943,15 @@ impl Reload {
         Self {
             outcome,
             placed: reason,
+            fallback: None,
         }
+    }
+
+    /// The reload, which replaced the process because the running app did not apply the build
+    /// it was handed: `fallback` says why.
+    fn fell_back(mut self, fallback: ProcessFallback) -> Self {
+        self.fallback = Some(fallback);
+        self
     }
 }
 
@@ -1178,7 +1190,10 @@ fn report_reload(reload: Reload, cause: &Cause<'_>, started: Instant) -> ReloadR
     {
         let _ = ui::warning(warning);
     }
-    let report = ReloadReport::new(reload.outcome, elapsed_ms).reason(reason);
+    let mut report = ReloadReport::new(reload.outcome, elapsed_ms).reason(reason);
+    if let Some(fallback) = reload.fallback {
+        report = report.fallback(fallback);
+    }
     ui::emit("run.reload", &report);
     report
 }
@@ -2319,21 +2334,24 @@ impl Outcomes {
     }
 
     /// What the running app did with the build at `version`, waiting up to
-    /// [`OUTCOME_DEADLINE`] for it. A watch that ended meanwhile (the app exited, its agent
-    /// went) restarts the process.
-    fn settle(&mut self, version: placement::Version) -> Settled {
+    /// [`OUTCOME_DEADLINE`] for it; `None` when the app's outcomes are not watched, and its
+    /// build is taken as handed. A watch that ended meanwhile (the app exited, its agent went)
+    /// restarts the process.
+    fn settle(&mut self, version: placement::Version) -> Option<Settled> {
         let Self::Watching(watch) = self else {
-            return Settled::RestartProcess("the app's outcomes are not watched".to_owned());
+            return None;
         };
         let revision =
             NonZeroU64::new(version.revision).expect("BUG: the placer mints revisions from 1");
-        match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
-            Ok(answer) => Settled::of(answer.as_ref()),
-            Err(why) => {
-                *self = Self::Unavailable;
-                Settled::RestartProcess(format!("its agent's connection ended ({why})"))
-            }
-        }
+        Some(
+            match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
+                Ok(answer) => Settled::of(answer.as_ref()),
+                Err(why) => {
+                    *self = Self::Unavailable;
+                    Settled::RestartProcess(ProcessFallback::AgentGone { message: why })
+                }
+            },
+        )
     }
 
     /// The outcomes of an app started with `agent`'s session, watched from its start.
@@ -2783,6 +2801,34 @@ mod tests {
     use super::env;
 
     /// The views a reassemble left behind are named in the order the app gave them, with how many
+    /// A watch that ended before the app reported an outcome restarts the process for the
+    /// connection's end, and the outcomes are no longer watched: the next build is taken as
+    /// handed. Fails if a watch that ended reads as an unknown outcome or keeps waiting.
+    #[test]
+    fn an_ended_watch_restarts_the_process_for_the_agents_connection() {
+        use flui_protocol::reload::ProcessFallback;
+
+        use crate::agent::reload_outcome::{OutcomeWatch, Settled};
+
+        let mut outcomes = super::Outcomes::Watching(OutcomeWatch::ended("the app exited"));
+        let version = super::placement::Version {
+            layout: 1,
+            revision: 2,
+        };
+        assert_eq!(
+            outcomes.settle(version),
+            Some(Settled::RestartProcess(ProcessFallback::AgentGone {
+                message: "the app exited".to_owned()
+            }))
+        );
+        assert!(matches!(outcomes, super::Outcomes::Unavailable));
+        assert_eq!(
+            outcomes.settle(version),
+            None,
+            "the next build is taken as handed"
+        );
+    }
+
     /// more there were and the restart that brings them onto the build; none is no warning.
     #[test]
     fn the_views_left_behind_are_named_with_the_restart_offered() {

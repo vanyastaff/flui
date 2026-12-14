@@ -14,6 +14,9 @@
 //! and paints it onto the [`Canvas`] or draws a [`ShapedParagraph`] with
 //! [`Canvas::draw_paragraph`].
 
+/// 3D scenes a `Scene3dView` paints and picks from (ADR-0436): meshes, PBR materials, lights,
+/// cameras, the `.glb` loader and the raycast a pick answers with.
+pub use flui_painting::scene3d;
 pub use flui_painting::{
     Alignment, AlignmentDirectional, AlignmentGeometry, BoxFit, BoxShape, FittedSizes, TextSizing,
 };

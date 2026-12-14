@@ -155,6 +155,8 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
     path.close();
     let mut builder = SceneBuilder::new();
     let mut canvas = Canvas::new();
+    // A path no analytic shadow fits takes the path shadow's mask and blur.
+    canvas.draw_shadow(&path, Color::BLACK, 2.0);
     for mode in PORTER_DUFF_MODES {
         let fill = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(mode);
         canvas.draw_vertices(triangle(), None, None, vec![0, 1, 2], &fill);
@@ -202,8 +204,9 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
     }
     let clips: [fn(&mut Canvas); 3] = [
         |canvas| {
+            // Thinner than a device pixel, the clip keeps its analytic edge (ADR-0425 §4).
             canvas.clip_rect_with(
-                Rect::from_xywh(8.5, 8.5, 40.0, 40.0),
+                Rect::from_xywh(8.25, 8.5, 0.5, 40.0),
                 ClipOp::Intersect,
                 Clip::AntiAlias,
             );
@@ -276,7 +279,13 @@ fn context_and_slot() -> Option<(GpuContext, SlotId, SlotMint)> {
 
 fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
     context
-        .render(slot, drawn_frame(), scene, full())
+        .render(
+            slot,
+            drawn_frame(),
+            scene,
+            full(),
+            flui_layer::TrackTime::REST,
+        )
         .expect("the slot draws");
     context.slot_counters(slot).pipeline_builds
 }
@@ -286,8 +295,8 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
 /// first frame draws with,
 /// the pipelines it leaves to first use, and the twelve of those a 3D scene
 /// draws with.
-const FIRST_SET_PIPELINES: u32 = 33;
-const DEFERRED_PIPELINES: u32 = 111;
+const FIRST_SET_PIPELINES: u32 = 36;
+const DEFERRED_PIPELINES: u32 = 114;
 const SCENE3D_PIPELINES: u32 = 12;
 /// The pipelines a set leaves to first use on a device that blends from one
 /// source: the 21 gradient pipelines of the seven replacing and masking
@@ -484,7 +493,15 @@ fn lose_the_library(context: &mut GpuContext, slot: SlotId) {
     context.panic_in_next_frame();
     context.panic_in_next_cleanup();
     let mut caught = flui_foundation::panic::FirstPanic::new();
-    caught.contain(|| context.render(slot, drawn_frame(), &plain_scene(), full()));
+    caught.contain(|| {
+        context.render(
+            slot,
+            drawn_frame(),
+            &plain_scene(),
+            full(),
+            flui_layer::TrackTime::REST,
+        )
+    });
     flui_foundation::panic::discard_payload(
         caught.into_payload().expect("the frame's panic is resumed"),
     );

@@ -15,9 +15,10 @@ use crate::input::regions::InputRegion;
 use crate::transfer::drag::PlatformDragSource;
 use crate::{
     AdmittedCommand, ApplyError, CapabilityAbsence, Cursor, CursorError, DisplayId, FrameRateHint,
-    GestureGeometry, PlatformSystemChrome, PlatformTextInput, PlatformWindow, PreferenceQueryError,
-    RedrawRequester, SurfaceTarget, Unsupported, WindowAt, WindowCapabilities, WindowCommand,
-    WindowExtent, WindowFocus, WindowGeometry, WindowId, WindowIdMint, WindowState,
+    GestureGeometry, PlatformSystemChrome, PlatformSystemNavigation, PlatformTextInput,
+    PlatformWindow, PreferenceQueryError, RedrawRequester, SurfaceTarget, Unsupported, WindowAt,
+    WindowCapabilities, WindowCommand, WindowExtent, WindowFocus, WindowGeometry, WindowId,
+    WindowIdMint, WindowState,
 };
 use crate::{PortalParent, PortalParentAnswer};
 
@@ -71,9 +72,9 @@ enum DisplayReport {
 mod base {
     use super::{
         AdmittedCommand, ApplyError, Cursor, CursorError, FrameRateHint, GeometryAnswer,
-        InputRegion, PlatformDragSource, PlatformHaptics, PlatformSystemChrome, PlatformTextInput,
-        Point, PortalParentAnswer, RedrawRequester, SurfaceTarget, Unsupported, WindowAt,
-        WindowCommand, WindowId, WindowState,
+        InputRegion, PlatformDragSource, PlatformHaptics, PlatformSystemChrome,
+        PlatformSystemNavigation, PlatformTextInput, Point, PortalParentAnswer, RedrawRequester,
+        SurfaceTarget, Unsupported, WindowAt, WindowCommand, WindowId, WindowState,
     };
     use std::rc::Rc;
     use std::sync::Arc;
@@ -98,6 +99,7 @@ mod base {
         fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>>;
         fn haptics(&self) -> Option<Rc<dyn PlatformHaptics>>;
         fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>>;
+        fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>>;
         fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>>;
         fn window_at(&self, position: Point<f64>) -> WindowAt;
         /// Take `regions`; `taking` is whether the double was built
@@ -202,6 +204,10 @@ impl Base for Standalone {
         None
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> {
+        None
+    }
+
     fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>> {
         None
     }
@@ -299,6 +305,10 @@ impl Base for Over {
         self.0.system_chrome()
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> {
+        self.0.system_navigation()
+    }
+
     fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>> {
         self.0.drag_source()
     }
@@ -361,6 +371,7 @@ pub struct MockWindow<B = Standalone> {
     text_input: Option<Rc<dyn PlatformTextInput>>,
     haptics: Option<Rc<dyn PlatformHaptics>>,
     system_chrome: Option<Rc<dyn PlatformSystemChrome>>,
+    system_navigation: Option<Rc<dyn PlatformSystemNavigation>>,
     drag_source: Option<Rc<dyn PlatformDragSource>>,
     surface_target: Option<Arc<dyn SurfaceTarget>>,
     portal_parent: Option<Box<dyn Fn() -> PortalParent>>,
@@ -486,6 +497,7 @@ impl<B: Base> MockWindow<B> {
             text_input: None,
             haptics: None,
             system_chrome: None,
+            system_navigation: None,
             drag_source: None,
             surface_target: None,
             portal_parent: None,
@@ -525,6 +537,16 @@ impl<B: Base> MockWindow<B> {
     #[must_use]
     pub fn with_system_chrome(mut self, system_chrome: Rc<dyn PlatformSystemChrome>) -> Self {
         self.system_chrome = Some(system_chrome);
+        self
+    }
+
+    /// Offer `system_navigation` from [`PlatformWindow::system_navigation`].
+    #[must_use]
+    pub fn with_system_navigation(
+        mut self,
+        system_navigation: Rc<dyn PlatformSystemNavigation>,
+    ) -> Self {
+        self.system_navigation = Some(system_navigation);
         self
     }
 
@@ -732,6 +754,12 @@ impl<B: Base> PlatformWindow for MockWindow<B> {
         self.system_chrome
             .clone()
             .or_else(|| self.base.system_chrome())
+    }
+
+    fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> {
+        self.system_navigation
+            .clone()
+            .or_else(|| self.base.system_navigation())
     }
 
     fn drag_source(&self) -> Option<Rc<dyn PlatformDragSource>> {

@@ -237,6 +237,11 @@ pub(crate) trait InputMethod: std::any::Any + Send + Sync {
     /// `nativeImeCursorUpdates`: `requestCursorUpdates` with this mode.
     fn cursor_updates(&self, mode: i32) -> InputMethodReply;
 
+    /// `nativeImeEditCommand`: the keyboard's context-menu Cut/Copy/Paste/SelectAll
+    /// routed to the focused field's `TextStore::perform_edit_command` in order
+    /// after any preceding mirror edits (ADR-0348 §5).
+    fn edit_command(&self, command: i32) -> Option<InputMethodReply>;
+
     /// A pen tip touched `window` down at `at` (logical pixels), on the owner
     /// thread: inside the focused field, the input method's handwriting may
     /// take the stroke. Android's own initiation sees only the stylus events
@@ -820,6 +825,11 @@ fn register_natives(env: &mut Env<'_>, class: &JClass<'_>) -> jni::errors::Resul
                 native_ime_cursor_updates as *mut std::ffi::c_void,
             ),
             NativeMethod::from_raw_parts(
+                jni_str!("nativeImeEditCommand"),
+                jni_str!("(JI)V"),
+                native_ime_edit_command as *mut std::ffi::c_void,
+            ),
+            NativeMethod::from_raw_parts(
                 jni_str!("nativeSettingsChanged"),
                 jni_str!("(J)V"),
                 native_settings_changed as *mut std::ffi::c_void,
@@ -1078,6 +1088,27 @@ extern "system" fn native_ime_cursor_updates<'local>(
         |_| {
             if let Some(view) = bridge(handle) {
                 view.reply(view.input_method.cursor_updates(mode));
+            }
+            Ok(())
+        },
+    );
+}
+
+extern "system" fn native_ime_edit_command<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    command: jint,
+) {
+    jni_native(
+        "nativeImeEditCommand",
+        &mut env,
+        |()| (),
+        |_| {
+            if let Some(view) = bridge(handle)
+                && let Some(reply) = view.input_method.edit_command(command)
+            {
+                view.reply(reply);
             }
             Ok(())
         },

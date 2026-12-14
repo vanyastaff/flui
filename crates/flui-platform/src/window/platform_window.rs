@@ -138,7 +138,8 @@ impl PreferenceQueryError {
 /// use flui_platform::input::regions::InputRegion;
 /// use flui_platform::{
 ///     AdmissionError, AdmittedCommand, ApplyError, Cursor, CursorError, EventTime, FrameRateHint,
-///     GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome, PlatformTextInput, PlatformWindow,
+///     GestureGeometry, haptics::PlatformHaptics, PlatformSystemChrome, PlatformSystemNavigation,
+///     PlatformTextInput, PlatformWindow,
 ///     PreferenceQueryError, RedrawRequester, SurfaceTarget, SwapChainStatistics, Unsupported,
 ///     UnsupportedReason, WindowAt, WindowCapabilities, WindowCommand, WindowExtent,
 ///     WindowGeometry, WindowId, WindowIdMint, WindowMaterial, WindowMode, WindowState,
@@ -213,6 +214,9 @@ impl PreferenceQueryError {
 ///         None
 ///     }
 ///     fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> {
+///         None
+///     }
+///     fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> {
 ///         None
 ///     }
 ///     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
@@ -434,6 +438,13 @@ pub trait PlatformWindow {
     /// (ADR-0151 §5), as a window built outside the hosts may not. Every
     /// implementation says which; there is no default.
     fn system_chrome(&self) -> Option<Rc<dyn crate::PlatformSystemChrome>>;
+
+    /// Get this window's system-navigation bridge, if the platform shell owns
+    /// a system Back gesture or browser history stack (Android and Web;
+    /// ADR-0255, ADR-0330 §5). `None` on platforms where Back is only an
+    /// ordinary key or mouse button. Every implementation says which; there is
+    /// no default.
+    fn system_navigation(&self) -> Option<Rc<dyn crate::PlatformSystemNavigation>>;
 
     /// Get this window's OS drag source, if the backend can start OS drag
     /// sessions (ADR-0211). `None` for backends without one; their

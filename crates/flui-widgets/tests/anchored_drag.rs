@@ -1043,3 +1043,49 @@ pub(crate) fn anchored_drag_stays_bounded_under_every_platform_convention() {
         assert_eq!(anchors.offset(), 120.0, "{platform:?}");
     }
 }
+
+/// A contact released on an anchor writes no offset and still brings the drag to rest
+/// (ADR-0425 §2): its transform states `Moving` while the contact holds it and `AtRest` once
+/// released, through the drag's activity alone.
+pub(crate) fn a_drag_released_on_its_anchor_comes_to_rest_with_no_write() {
+    use flui_rendering::traits::Motion;
+
+    let anchors = controller(three());
+    let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(100.0, 150.0));
+    let mut x = 100.0;
+    for _ in 0..10 {
+        x += 12.0;
+        t.pump_for(Duration::from_millis(16));
+        finger.move_to(&mut t, LogicalPoint::new(x, 150.0));
+    }
+    // The slop the contact crossed is not the drag's: the last move puts the drag on its anchor.
+    x += 120.0 - anchors.offset();
+    finger.move_to(&mut t, LogicalPoint::new(x, 150.0));
+    assert_eq!(
+        anchors.offset(),
+        120.0,
+        "premise: the contact holds the drag on its anchor"
+    );
+    assert!(
+        crate::transform_motion::stated_motions(&mut t).contains(&Motion::Moving),
+        "the held contact states the drag moving: {:?}",
+        crate::transform_motion::stated_motions(&mut t)
+    );
+    t.pump_for(Duration::from_millis(300));
+    finger.release(&mut t);
+    t.pump();
+    assert_eq!(
+        (anchors.offset(), anchors.current(), anchors.is_moving()),
+        (120.0, Stop::Open, false),
+        "the release on the anchor writes nothing and rests"
+    );
+    let rested = crate::transform_motion::stated_motions(&mut t);
+    assert!(
+        !rested.contains(&Motion::Moving),
+        "the drag's transform comes to rest with no write: {rested:?}"
+    );
+    t.settle();
+    t.finish();
+}

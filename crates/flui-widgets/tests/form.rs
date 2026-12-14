@@ -595,3 +595,230 @@ pub(crate) fn a_form_handle_refuses_a_second_simultaneous_mount_before_mutating_
         .expect("disposing the refused form cannot detach the original form");
     assert_eq!(first_changes.get(), 2);
 }
+
+/// A disabled field skips form-level autovalidation on mount, on sibling edits,
+/// on form reconfiguration, and on focus loss, while an explicit `validate()`
+/// still runs on it.
+pub(crate) fn disabled_fields_skip_form_autovalidation_across_modes_and_rebuilds() {
+    use flui_testing::scenario::Tester;
+    use flui_view::prelude::*;
+    use flui_widgets::{Column, Focus, FormField, Semantics, Text};
+
+    // 1. Form with AutovalidateMode::Always on mount: enabled validates, disabled does not.
+    let always_form = FormHandle::new();
+    let enabled_always = FormFieldHandle::new();
+    let disabled_always = FormFieldHandle::new();
+    let t = Tester::mount(
+        Form::new(Column::new(vec![
+            Semantics::new()
+                .label("Enabled field")
+                .child(
+                    RawTextFormField::with_initial_value("")
+                        .handle(enabled_always.clone())
+                        .validator(required("Enabled required")),
+                )
+                .boxed(),
+            Semantics::new()
+                .label("Disabled field")
+                .child(
+                    RawTextFormField::with_initial_value("")
+                        .handle(disabled_always.clone())
+                        .enabled(false)
+                        .validator(required("Disabled required")),
+                )
+                .boxed(),
+        ]))
+        .handle(always_form.clone())
+        .autovalidate_mode(AutovalidateMode::Always),
+    );
+    assert_eq!(
+        enabled_always.error_text().as_deref(),
+        Some("Enabled required"),
+        "enabled field autovalidates on mount under Form::Always"
+    );
+    assert_eq!(
+        disabled_always.error_text(),
+        None,
+        "disabled field must not autovalidate on mount under Form::Always"
+    );
+    assert!(
+        !always_form.validate(),
+        "explicit FormHandle::validate() still validates disabled fields"
+    );
+    assert_eq!(
+        disabled_always.error_text().as_deref(),
+        Some("Disabled required"),
+        "explicit validate() surfaces the disabled field's error"
+    );
+    t.finish();
+
+    // 2. Form with OnUserInteraction, OnUserInteractionIfError, and reconfiguration to Always.
+    let edit_form = FormHandle::new();
+    let active_field = FormFieldHandle::new();
+    let disabled_field = FormFieldHandle::new();
+
+    type ModeSlot =
+        Rc<std::cell::RefCell<Option<(Signal<AutovalidateMode>, flui_view::WriterSource)>>>;
+
+    // Use a lightweight StatefulView so we can switch the form's AutovalidateMode cleanly.
+    #[derive(Clone)]
+    struct SwitchableForm {
+        form: FormHandle,
+        active: FormFieldHandle<String>,
+        disabled: FormFieldHandle<String>,
+        mode: ModeSlot,
+    }
+    struct SwitchableFormState {
+        mode: Signal<AutovalidateMode>,
+        writer: flui_view::WriterSource,
+    }
+    impl View for SwitchableForm {
+        fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+            flui_view::element::ElementKind::stateful(self)
+        }
+    }
+    impl StatefulView for SwitchableForm {
+        type State = SwitchableFormState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            let mode = ctx.signal(AutovalidateMode::OnUserInteraction);
+            let writer = ctx.writer_source();
+            *self.mode.borrow_mut() = Some((mode, writer.clone()));
+            SwitchableFormState { mode, writer }
+        }
+    }
+    impl ViewState<SwitchableForm> for SwitchableFormState {
+        fn build(&self, view: &SwitchableForm, ctx: &dyn BuildContext) -> impl IntoView {
+            let _ = &self.writer;
+            Form::new(Column::new(vec![
+                Semantics::new()
+                    .label("Active field")
+                    .child(
+                        RawTextFormField::with_initial_value("ok")
+                            .handle(view.active.clone())
+                            .validator(required("Active required")),
+                    )
+                    .boxed(),
+                Semantics::new()
+                    .label("Disabled sibling")
+                    .child(
+                        RawTextFormField::with_initial_value("")
+                            .handle(view.disabled.clone())
+                            .enabled(false)
+                            .validator(required("Disabled required")),
+                    )
+                    .boxed(),
+            ]))
+            .handle(view.form.clone())
+            .autovalidate_mode(self.mode.get(ctx))
+        }
+    }
+
+    let switch_slot = Rc::new(std::cell::RefCell::new(None));
+    let mut t = Tester::mount(SwitchableForm {
+        form: edit_form,
+        active: active_field.clone(),
+        disabled: disabled_field.clone(),
+        mode: Rc::clone(&switch_slot),
+    });
+    let (mode_sig, writer) = switch_slot.borrow().clone().expect("mounted");
+
+    // Edit the active sibling under Form::OnUserInteraction.
+    writer
+        .write(|ctx| active_field.did_change(ctx, String::new()))
+        .expect("attached");
+    t.pump();
+    assert_eq!(
+        active_field.error_text().as_deref(),
+        Some("Active required"),
+        "active field autovalidates on edit"
+    );
+    assert_eq!(
+        disabled_field.error_text(),
+        None,
+        "disabled sibling must not autovalidate when another field changes under OnUserInteraction"
+    );
+
+    // Switch form to OnUserInteractionIfError (active already has an error) and edit again.
+    writer
+        .write(|ctx| mode_sig.set(ctx, AutovalidateMode::OnUserInteractionIfError))
+        .expect("write");
+    t.pump();
+    assert_eq!(
+        disabled_field.error_text(),
+        None,
+        "disabled sibling must not autovalidate when form reconfigures to OnUserInteractionIfError"
+    );
+    writer
+        .write(|ctx| active_field.did_change(ctx, String::new()))
+        .expect("attached");
+    t.pump();
+    assert_eq!(
+        disabled_field.error_text(),
+        None,
+        "disabled sibling must not autovalidate on edit under OnUserInteractionIfError"
+    );
+
+    // Reconfigure form to AutovalidateMode::Always.
+    writer
+        .write(|ctx| mode_sig.set(ctx, AutovalidateMode::Always))
+        .expect("write");
+    t.pump();
+    assert_eq!(
+        disabled_field.error_text(),
+        None,
+        "disabled sibling must not autovalidate when form reconfigures to Always"
+    );
+    t.finish();
+
+    // 3. OnUnfocus on both field and form: disabled field must not validate on blur.
+    let disabled_node = FocusNode::with_debug_label("disabled-unfocus");
+    let enabled_node = FocusNode::with_debug_label("enabled-unfocus");
+    let disabled_unfocus = FormFieldHandle::new();
+    let enabled_unfocus = FormFieldHandle::new();
+    let dn = Rc::clone(&disabled_node);
+    let en = Rc::clone(&enabled_node);
+    let mut t = Tester::mount(
+        Form::new(Column::new(vec![
+            FormField::new(String::new(), move |_ctx, field| {
+                Focus::new(Text::new(
+                    field.error_text().unwrap_or_else(|| "clean".to_owned()),
+                ))
+                .focus_node(Rc::clone(&dn))
+                .boxed()
+            })
+            .handle(disabled_unfocus.clone())
+            .enabled(false)
+            .autovalidate_mode(AutovalidateMode::OnUnfocus)
+            .validator(required("Disabled blur error"))
+            .boxed(),
+            FormField::new(String::new(), move |_ctx, field| {
+                Focus::new(Text::new(
+                    field.error_text().unwrap_or_else(|| "clean".to_owned()),
+                ))
+                .focus_node(Rc::clone(&en))
+                .boxed()
+            })
+            .handle(enabled_unfocus.clone())
+            .validator(required("Enabled blur error"))
+            .boxed(),
+        ]))
+        .autovalidate_mode(AutovalidateMode::OnUnfocus),
+    );
+    let _ = disabled_node.request_focus();
+    t.pump();
+    let _ = enabled_node.request_focus();
+    t.pump();
+    assert_eq!(
+        disabled_unfocus.error_text(),
+        None,
+        "disabled field must not autovalidate on unfocus"
+    );
+    enabled_node.unfocus();
+    t.pump();
+    assert_eq!(
+        enabled_unfocus.error_text().as_deref(),
+        Some("Enabled blur error"),
+        "enabled field still autovalidates on unfocus under Form::OnUnfocus"
+    );
+    t.finish();
+}

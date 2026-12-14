@@ -259,7 +259,7 @@ fn tools() -> Value {
         },
         {
             "name": "flui_reload",
-            "description": "Rebuild the app from its sources and apply the build, through the `flui run --agent` that started it. Absent `at_least`, the run places the reload; `restart` and `process_restart` start the app again, losing its state. The reply is the outcome, `applied` with the tier, `unchanged` when the build is the one the app already runs (the app keeps running and its handles stay valid), or `failed` with the compiler's errors, `elapsed_ms`, and `reason`: what the reload built, `edited` with the first `file` saved (relative to the run) or `requested`. A failed build leaves the running app as it was, unless the reload stopped it first: a restart does. Read the app again after it: handles from before a restart are gone.",
+            "description": "Rebuild the app from its sources and apply the build, through the `flui run --agent` that started it. Absent `at_least`, the run places the reload; `restart` and `process_restart` start the app again, losing its state. The reply is the outcome, `applied` with the tier, `unchanged` when the build is the one the app already runs (the app keeps running and its handles stay valid), or `failed` with the compiler's errors, `elapsed_ms`, and `reason`: what the reload built, `edited` with the first `file` saved (relative to the run) or `requested`, and `fallback` when the run replaced the process because the app did not apply the build: `no_outcome`, `unapplied` settings, `restart_failed` with its `reason`, `agent_gone` or `unrecognized_outcome`. A failed build leaves the running app as it was, unless the reload stopped it first: a restart does. Read the app again after it: handles from before a restart are gone.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -728,7 +728,7 @@ mod tests {
     #[test]
     fn a_reload_goes_to_the_run_the_session_file_names() {
         use crate::agent::supervisor::RunEndpoint;
-        use flui_protocol::reload::{ReloadReport, ReloadTier, Reloaded};
+        use flui_protocol::reload::{ProcessFallback, ReloadReport, ReloadTier, Reloaded};
 
         let dir = tempfile::tempdir().expect("a temporary directory");
         let token = "0123456789abcdef0123456789abcdef".to_owned();
@@ -749,7 +749,9 @@ mod tests {
         };
         std::fs::write(&session, serde_json::to_vec(&credentials).expect("json"))
             .expect("the session file");
-        let report = ReloadReport::new(Reloaded::applied(ReloadTier::Reassemble), 7);
+        // The run's report reaches the agent whole, the cause of a fallback restart included.
+        let report = ReloadReport::new(Reloaded::applied(ReloadTier::ProcessRestart), 7)
+            .fallback(ProcessFallback::NoOutcome { waited_ms: 10_000 });
         let answered = report.clone();
         let run = std::thread::spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);

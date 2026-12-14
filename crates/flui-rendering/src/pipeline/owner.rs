@@ -4,6 +4,7 @@
 //! phase-specific impls. Calling `run_paint` on `<Idle>` is a compile error:
 //! `tests/compile_fail/paint_from_idle.rs` pins the diagnostic.
 
+mod baseline_reads;
 mod subtree_arena;
 
 mod actions;
@@ -14,6 +15,7 @@ mod construction;
 mod counters;
 mod dirty_marks;
 mod geometry;
+mod hit_query;
 mod hit_slop;
 mod hit_test;
 mod input_regions;
@@ -40,6 +42,7 @@ mod tree_edit;
 
 pub use cell::{PipelineCell, WeakPipelineCell};
 pub use counters::PipelineCounters;
+pub use hit_query::HitQuery;
 pub(crate) use leader_watch::LeaderWatches;
 pub use leader_watch::{LeaderGeometry, LeaderWatch};
 pub use pass::FramePass;
@@ -51,6 +54,8 @@ pub use relocation::{
     DetachedRenderSubtrees, ReleaseDetachedRenderSubtreesError,
     ReleaseDetachedRenderSubtreesFailure,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use semantics::{SemanticsAssembly, SemanticsAssemblyKind};
 pub use tree_edit::{ParentDataSlot, RenderChildrenEdit};
 
 use std::cell::Cell;
@@ -145,7 +150,12 @@ pub struct PipelineOwner {
 
     /// The nodes that measured through `text` since the font collection
     /// last changed: the ones [`Self::apply_font_change`] lays out again.
-    text_measurers: crate::pipeline::TextMeasurers,
+    text_measurers: crate::pipeline::NodeRecord,
+
+    /// The nodes whose layout, dry layout or intrinsics read the device pixel
+    /// ratio (ADR-0425 §5): the ones [`Self::set_device_pixel_ratio`] marks for
+    /// layout when the ratio changes. A node stays recorded while it lives.
+    ratio_readers: crate::pipeline::NodeRecord,
     text_sizing: flui_painting::TextSizing,
 
     /// The font collection's generation this pipeline last applied; a
@@ -162,6 +172,9 @@ pub struct PipelineOwner {
     /// Ancestry buffers checked out by read-only transform queries. A pool
     /// allows reentrant queries without borrowing across authored transforms.
     transform_paths: buffer_pool::BufferPool<RenderId>,
+    /// The parents a batch of child-list edits changed, kept with their room
+    /// between batches.
+    child_edit_marks: tree_edit::ChildEditMarks,
 
     /// The root render object ID of this pipeline.
     root_id: Option<RenderId>,
@@ -188,6 +201,11 @@ pub struct PipelineOwner {
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
 
+    /// The baselines parents' layouts read across a relayout boundary, which
+    /// a relayout root's walk compares to mark the reader of a moved line
+    /// (ADR-0433 §2). See [`baseline_reads::BaselineReads`].
+    baseline_reads: baseline_reads::BaselineReads,
+
     /// Child-list buffers every layout walk checks out per node and gives
     /// back, so a settled frame lays out without allocating them.
     layout_buffers: subtree_arena::LayoutBuffers,
@@ -208,6 +226,10 @@ pub struct PipelineOwner {
     /// assembles the tree afresh and empties it: the removed subtree leaves no mark behind.
     /// The pass clears it.
     semantics_root_vacated: bool,
+
+    /// What the last semantics pass assembled and committed, for a test that holds its cost.
+    #[cfg(any(test, feature = "testing"))]
+    last_semantics_assembly: Option<semantics::SemanticsAssembly>,
 
     /// Whether semantics are enabled.
     semantics_enabled: bool,
@@ -284,6 +306,15 @@ pub struct PipelineOwner {
     /// reported after it and a child left out is not reported.
     last_child_paint_orders: FxHashMap<RenderId, paint::ChildPaintOrder>,
 
+    /// How many times what the hit-test walk reads beside the tree changed: the root slot,
+    /// the child paint orders a paint pass committed, and the follower tables an applied
+    /// scene refilled. Joined with the tree's own revision in [`Self::hit_revision`].
+    hit_records_revision: u64,
+
+    /// When the last track of the scene last applied comes to rest, `None` when it states
+    /// none (ADR-0439 §4): until then a hit test's answer depends on the time it asks about.
+    tracks_settle_at: Option<flui_layer::TrackTime>,
+
     /// The live [`LeaderWatch`]es of this pipeline, checked against each
     /// layer tree paint commits. Shared with the [`PipelineCell`], which
     /// registers them without checking the owner out.
@@ -315,8 +346,9 @@ pub struct PipelineOwner {
 
     /// Nodes of a scene the owner dropped its records of while keeping the
     /// lineage (a new pixel ratio, a staged patch never applied, a pass with
-    /// no root to walk): the next
-    /// patch retires each one still in the version it patches.
+    /// no root to walk): the next patch that publishes a frame, or the pass
+    /// with no root that retires the scene, retires each one still in the
+    /// version it patches, and its report clears the list.
     abandoned_nodes: Vec<flui_layer::SceneNodeId>,
     /// Nodes of removed boundaries, retired by the paint that republishes
     /// the parent that named them; a removal after a paint pass, and the
@@ -616,6 +648,71 @@ mod tests {
 
         fn excludes_semantics_subtree(&self) -> bool {
             self.exclude_descendants
+        }
+    }
+
+    /// A fixed-size leaf that is its own repaint boundary.
+    #[derive(Debug)]
+    struct BoundaryLeaf;
+
+    impl flui_foundation::inspect::Inspect for BoundaryLeaf {
+        fn kind(&self) -> &'static str {
+            "BoundaryLeaf"
+        }
+
+        fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+    }
+
+    impl RenderBox for BoundaryLeaf {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> crate::RenderResult<Size> {
+            Ok(ctx.constraints().constrain(Size::new(10.0, 10.0)))
+        }
+
+        fn is_repaint_boundary(&self) -> bool {
+            true
+        }
+    }
+
+    /// A layout walk records the repaint boundaries it laid out into the list
+    /// the owner keeps, and the owner gives the list back empty once it has
+    /// marked them for paint, so a steady relayout allocates none.
+    #[test]
+    fn a_relayout_records_its_boundaries_into_the_list_the_owner_keeps() {
+        let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(SemanticBox::empty()));
+        owner.set_root_constraints(Some(crate::constraints::BoxConstraints::tight(Size::new(
+            100.0, 100.0,
+        ))));
+        let leaf = owner
+            .insert_child_render_object(root, Box::new(BoundaryLeaf))
+            .expect("BUG: the root is live");
+        let mut scene = crate::testing::SceneHost::new();
+        let mut frame = |owner: &mut PipelineOwner| {
+            scene
+                .run_frame(owner)
+                .expect("BUG: the leaf lays out and paints");
+        };
+        frame(&mut owner);
+
+        owner.mark_needs_layout(leaf);
+        frame(&mut owner);
+        let kept = owner.layout_buffers.laid_out_list();
+        assert!(kept.1 > 0, "the walk handed back the list it recorded into");
+
+        for _ in 0..3 {
+            owner.mark_needs_layout(leaf);
+            frame(&mut owner);
+            assert_eq!(
+                owner.layout_buffers.laid_out_list(),
+                (kept.0, kept.1, 0),
+                "a relayout records into the same list and leaves it empty"
+            );
         }
     }
 

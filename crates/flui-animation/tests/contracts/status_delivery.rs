@@ -1118,9 +1118,12 @@ fn removed_value_capture_custody(mode: &str) {
     let peer = peer_owner.controller().clone();
     let mut driven = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
     let controller = driven.controller().clone();
-    let initial_peer_tick = std::cell::Cell::new(true);
+    // Each listener that fails does so once the value has moved: the start of
+    // a run notifies value listeners at the rest value (ADR-0425 §2), and the
+    // failure under test is the round of a frame.
+    let peer_reader = peer.clone();
     let peer_failing = peer.listen(std::rc::Rc::new(move || {
-        if !initial_peer_tick.replace(false) {
+        if peer_reader.value() > 0.0 {
             panic_any("first peer failure");
         }
     }));
@@ -1159,8 +1162,12 @@ fn removed_value_capture_custody(mode: &str) {
             .forget();
         (Subscription::Status(id), None)
     } else {
-        let failure_subscription =
-            controller.listen(std::rc::Rc::new(|| panic_any("first value failure")));
+        let reader = controller.clone();
+        let failure_subscription = controller.listen(std::rc::Rc::new(move || {
+            if reader.value() > 0.0 {
+                panic_any("first value failure");
+            }
+        }));
         // `peer` withdraws the failing listener now; other modes hold its
         // withdrawal in the enum, released after the failed round.
         let failure_held = if mode == "peer" {
@@ -1216,12 +1223,13 @@ fn removed_value_capture_custody(mode: &str) {
     drop(peer_failing);
     controller.tick_at(std::time::Duration::from_secs_f64(1.0));
     assert_eq!(controller.status(), ForwardSettled);
+    // The first call is the run's start, which changed `is_animating()`.
     assert_eq!(
         calls.get(),
         match mode {
-            "status" => 1,
-            "peer" => 3,
-            _ => 2,
+            "status" => 2,
+            "peer" => 4,
+            _ => 3,
         },
         "next frame still delivers"
     );

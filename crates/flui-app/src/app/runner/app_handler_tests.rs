@@ -135,6 +135,10 @@ fn app_handler_routes() {
                 "a bootstrap that panics refuses what launched the application",
                 a_bootstrap_that_panics_refuses_what_launched_the_application as fn(),
             ),
+            (
+                "a bootstrap panic that is not text is held as its description",
+                a_bootstrap_panic_that_is_not_text_is_held_as_its_description as fn(),
+            ),
         ],
     );
 }
@@ -210,6 +214,23 @@ fn a_bootstrap_that_panics_refuses_what_launched_the_application() {
     assert_eq!(
         flui_foundation::panic::payload_text(held.as_ref()),
         Some(BOOTSTRAP_PANIC)
+    );
+    assert_launch_refused(&log);
+}
+
+/// The terminal slot keeps text: a payload that is not text is held as its description, the
+/// payload itself discarded (ADR-0281 §2).
+fn a_bootstrap_panic_that_is_not_text_is_held_as_its_description() {
+    let (_, log) = launch_refused_by(|_| std::panic::panic_any(7_u32));
+    let held = crate::app::runner::terminal::take_terminal()
+        .expect("the bootstrap's panic is held as the loop's terminal failure");
+    assert!(
+        held.downcast_ref::<u32>().is_none(),
+        "the payload is not held"
+    );
+    assert_eq!(
+        flui_foundation::panic::payload_text(held.as_ref()),
+        Some("a panic whose payload is not text")
     );
     assert_launch_refused(&log);
 }

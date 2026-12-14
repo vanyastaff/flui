@@ -833,7 +833,8 @@ fn a_burst_keeps_the_spacing_of_the_servers_times() {
 }
 
 /// A touchpad pinch is one pan-zoom: each update's own factor, compounding
-/// to the scale the server says, about the cursor.
+/// to the scale the server says, about the cursor; one update event reaches
+/// the window as one update, its scale and rotation together.
 #[test]
 fn a_touchpad_pinch_is_one_pan_zoom() {
     use flui_platform::input::pointer::PanZoomPhase;
@@ -856,26 +857,26 @@ fn a_touchpad_pinch_is_one_pan_zoom() {
         )),
         "the touchpad's gestures are a device: {events:?}"
     );
-    let mut scale = 0.0;
-    let mut phases = Vec::new();
-    for event in &events {
-        if let PointerEvent::PanZoom(gesture) = event {
-            match gesture.phase {
-                PanZoomPhase::Start => phases.push("start"),
-                PanZoomPhase::Update(transform) => {
-                    scale = transform.scale();
-                    phases.push("update");
-                }
-                PanZoomPhase::End => phases.push("end"),
-                _ => phases.push("other"),
-            }
-        }
-    }
-    assert_eq!(phases.first(), Some(&"start"), "{events:?}");
-    assert_eq!(phases.last(), Some(&"end"), "{events:?}");
-    assert!(
-        (scale - 3.0).abs() < 1e-9,
-        "the last update is the scale since the pinch began: {scale}"
+    let phases: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            PointerEvent::PanZoom(gesture) => Some(match gesture.phase {
+                PanZoomPhase::Start => "start".to_owned(),
+                PanZoomPhase::Update(transform) => format!(
+                    "update {:.3} {:.3}",
+                    transform.scale(),
+                    transform.rotation()
+                ),
+                PanZoomPhase::End => "end".to_owned(),
+                other => format!("{other:?}"),
+            }),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        phases,
+        ["start", "update 1.500 0.000", "update 3.000 1.571", "end"],
+        "{events:?}"
     );
 }
 

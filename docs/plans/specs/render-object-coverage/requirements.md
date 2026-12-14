@@ -147,8 +147,8 @@ bullets and ADR-0306 has none, so the four crates are frozen.
 
 Ungated: R1–R5, R7–R9, R18, R20–R24, the geometry observer of R19 and the first half of
 R10. Gated in part: R11, R12 (two read-only predicates of `flui-rendering` that its liveness
-reads; [design.md](design.md), "Decisions for the owner", 21), R13–R17, R25, R26, the
-visibility observer of R19 (two fields on the
+reads; the owner granted them to RC15 as an exception,
+[design.md](design.md), "Decisions for the owner", 21), R13–R17, R25, R26, the visibility observer of R19 (two fields on the
 leader watch) and the second half of R10. R6 waits on one defect fix in `flui-rendering`
 (`Virtualizer::splice`, which ADR-0003 decided and the code lacked; RC42); the freeze admits a defect
 fix, and the owner confirms that reading ([design.md](design.md), "Decisions for the owner",
@@ -1284,10 +1284,9 @@ observer: [design-beyond.md](design-beyond.md), W19.
 - One rule lays a stuck header out in a pass: inside the band the walk lays it out and measures
   it, and the sticky step only places and shows it; outside the band the sticky step lays it out,
   measures it, places and shows it, also when it is held (it has focus).
-- The list reports the stuck header's extent as its scroll obstruction. A focusable
-  varied-extent list reveals a row below the header through
-  `RenderSliverVariedExtentList::reveal_offset`; the other reveals do not yet
-  ([gaps.md](../../../gaps.md#a-reveal-inside-a-list-lands-a-row-behind-its-stuck-header)).
+- The list reports the stuck header's extent as its scroll obstruction, and reveals stop below it
+  across `RenderSliverVariedExtentList::reveal_offset`, `RenderSliverList::reveal_offset`,
+  semantics `ScrollIntoView`, and `ScrollReveal`.
 - Finding the header for an offset costs O(log n) in the number of headers.
 
 Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section` (the header

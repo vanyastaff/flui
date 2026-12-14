@@ -67,7 +67,8 @@ impl RenderAnimatedDecoratedBox {
 
     fn paint_decoration(ctx: &mut PaintContext<'_, Single>, decoration: &BoxDecoration) {
         let rect = Rect::from_origin_size(Point::ZERO, ctx.size());
-        decoration.paint(ctx.canvas(), rect, DecorationPaintOptions::default());
+        let ratio = ctx.device_pixel_ratio();
+        decoration.paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
     }
 }
 

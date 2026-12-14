@@ -27,7 +27,7 @@ impl Inspect for Layer {
                 out.field("offset", &layer.offset()).unit(Unit::LogicalPx);
             }
             Layer::Transform(layer) => {
-                out.field("transform", layer.transform());
+                out.field("transform", &layer.transform());
             }
             Layer::Opacity(layer) => {
                 out.field("alpha", &layer.alpha()).unit(Unit::Fraction);
@@ -120,6 +120,12 @@ impl Inspect for Layer {
                     Value::Shared(Shared::arc(value.type_name(), value.erased())),
                 );
                 out.field("sized_by_parent", &layer.is_sized_by_parent());
+            }
+            Layer::MeshSurface(layer) => {
+                out.field("surface", &layer.id().get().get());
+                out.field("bounds", &layer.bounds()).unit(Unit::LogicalPx);
+                out.field("viewport", &layer.viewport())
+                    .unit(Unit::LogicalPx);
             }
         }
     }

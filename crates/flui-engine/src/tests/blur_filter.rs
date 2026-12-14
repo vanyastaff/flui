@@ -406,7 +406,7 @@ mod gpu_tests {
                 &mut encoder,
             )
             .expect("B3 oracle-match blur render must succeed");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
 
         let gpu_pixels = readback_pixels(&device, &queue, &surface_tex);
 

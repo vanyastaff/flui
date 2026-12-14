@@ -97,7 +97,8 @@ use flui_platform::http::{Http, HttpAuthority, HttpRequest};
 use tokio::sync::oneshot;
 
 use super::encoded::EncodedImage;
-use super::ordered_slots::{AdmissionOrder, OrderedSlots, Reservation, Slot, Start};
+use super::ordered_slots::{AdmissionOrder, OrderedSlots, Rank, Reservation, Slot, Start};
+use super::priority::{SharedPriority, Vote};
 use crate::error::{ImageLoadError, ImageLoadErrorKind};
 
 /// Decoded bytes a cache keeps by default.
@@ -316,6 +317,8 @@ type Lanes = Option<Arc<dyn Executor>>;
 #[derive(Clone, Default)]
 pub struct LoadServices {
     lanes: Lanes,
+    /// The level a load waits at for its slots; `None` waits as visible.
+    priority: Option<SharedPriority>,
 }
 
 impl LoadServices {
@@ -331,12 +334,22 @@ impl LoadServices {
         self.lanes = Some(lanes);
         self
     }
+
+    /// Wait for the load and decode slots at the level `priority` holds, and
+    /// move with it while waiting (ADR-0431). Without one a load waits as
+    /// [`LoadPriority::Visible`](super::LoadPriority::Visible).
+    #[must_use = "the builder returns the updated services"]
+    pub fn priority(mut self, priority: SharedPriority) -> Self {
+        self.priority = Some(priority);
+        self
+    }
 }
 
 impl std::fmt::Debug for LoadServices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoadServices")
             .field("lanes", &self.lanes.is_some())
+            .field("priority", &self.priority)
             .finish()
     }
 }
@@ -414,7 +427,10 @@ type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub(crate) struct LoadTicket {
     cancelled: AtomicBool,
     /// Where the load stands in admission order, for its decode slot.
-    order: AdmissionOrder,
+    pub(super) order: AdmissionOrder,
+    /// The level the load waits at in both slot queues: its subscribers'
+    /// visible votes.
+    pub(super) rank: Rank,
 }
 
 impl LoadTicket {
@@ -565,7 +581,7 @@ impl State {
             let Some((key, entry)) = self.entries.pop_lru() else {
                 break;
             };
-            self.bytes -= charged(&key, &entry);
+            self.bytes = self.bytes.saturating_sub(charged(&key, &entry));
             retired.push(entry);
         }
     }
@@ -575,7 +591,7 @@ impl State {
     fn drop_encoded(&mut self, retired: &mut Vec<Encoded>) {
         for (_, entry) in &mut self.entries {
             if let Some(encoded) = entry.encoded.take() {
-                self.bytes -= encoded.as_bytes().len();
+                self.bytes = self.bytes.saturating_sub(encoded.as_bytes().len());
                 retired.push(encoded);
             }
         }
@@ -677,6 +693,23 @@ impl DecodedImages {
         source: &ImageSource,
         request: &ImageRequest,
     ) -> Option<DecodedImage> {
+        if request.is_full() {
+            let mut state = self.state.lock();
+            let covers = state.entries.peek(&source.key).is_some_and(|entry| {
+                let target = (
+                    entry.decoded.source_size.0.max(1),
+                    entry.decoded.source_size.1.max(1),
+                );
+                entry.decoded.covers(target)
+            });
+            if !covers {
+                return None;
+            }
+            return state
+                .entries
+                .get(&source.key)
+                .map(|entry| entry.decoded.clone());
+        }
         let kept = self
             .state
             .lock()
@@ -713,6 +746,13 @@ impl DecodedImages {
             load.admit();
         }
         load
+    }
+
+    /// Moves `ticket`'s load, wherever it waits for a slot, to the level its
+    /// rank reads now.
+    pub(super) fn reprioritize(&self, ticket: &LoadTicket) {
+        self.loads.reprioritize(ticket.order, &ticket.rank);
+        self.decodes.reprioritize(ticket.order, &ticket.rank);
     }
 
     /// Serves `source` from its entry when the entry covers `request`, joins
@@ -796,6 +836,8 @@ impl DecodedImages {
                 source,
                 ticket,
                 id,
+                services.priority.as_ref(),
+                true,
             ));
         }
         let (waiter, channels) = Waiter::new(id, request.clone(), false);
@@ -806,6 +848,7 @@ impl DecodedImages {
         let ticket = Arc::new(LoadTicket {
             cancelled: AtomicBool::new(false),
             order,
+            rank: Rank::default(),
         });
         let pressure_epoch = state.pressure_epoch;
         state.pending.insert(
@@ -827,7 +870,17 @@ impl DecodedImages {
             ticket: Arc::clone(&ticket),
             settled: false,
         };
-        let subscription = Subscription::new(channels, Arc::clone(self), source, ticket, id);
+        // Its vote is cast before its slot is reserved, so the reservation
+        // reads the level this request asks for.
+        let subscription = Subscription::new(
+            channels,
+            Arc::clone(self),
+            source,
+            Arc::clone(&ticket),
+            id,
+            services.priority.as_ref(),
+            false,
+        );
         // Reserved under the lock that assigned `order`, so load slots follow
         // admission order however late each load first runs. A load with no
         // lanes is admitted only once polled, so it reserves no slot while
@@ -837,14 +890,14 @@ impl DecodedImages {
         // the nesting cannot invert.
         if let Some(lanes) = &services.lanes {
             let start = Self::start(completion, Arc::clone(lanes), services.clone(), upgrade);
-            let start = self.loads.reserve_start(order, start);
+            let start = self.loads.reserve_start(order, &ticket.rank, start);
             drop(state);
             return Admission::Started {
                 subscription,
                 start,
             };
         }
-        let load_slot = self.loads.reserve(order);
+        let load_slot = self.loads.reserve(order, &ticket.rank);
         drop(state);
         Admission::Lead {
             subscription,
@@ -914,8 +967,17 @@ impl DecodedImages {
                     }
                 }
                 Err(reason) => {
-                    images.refuse_lead(&source, &ticket, reason);
-                    shared.lock().take()
+                    let slot = held.lock().take();
+                    let unrun = shared.lock().take();
+                    let mut first = FirstPanic::new();
+                    first.contain(|| images.refuse_lead(&source, &ticket, reason));
+                    first.retire(unrun);
+                    if first.is_held() {
+                        first.retire(slot);
+                        first.resume();
+                        return None;
+                    }
+                    return slot;
                 }
             };
             let slot = held.lock().take();
@@ -947,7 +1009,14 @@ impl DecodedImages {
             // returns: reads past admission, and the encoded bytes waiting
             // to decode, are bounded by count.
             let _load: Option<Slot> = match load_slot {
-                LoadSlot::Reserved(reservation) => Some(reservation.granted().await),
+                LoadSlot::Reserved(reservation) => {
+                    if let Some(slot) = reservation.granted().await {
+                        Some(slot)
+                    } else {
+                        completion.settle(None);
+                        return;
+                    }
+                }
                 LoadSlot::Held(held) => held.lock().take(),
             };
             let outcome = match fetch.await {
@@ -1181,13 +1250,17 @@ impl DecodedImages {
         };
         // What the other entries hold: the one this decode replaces is not
         // charged beside it.
-        let others = state.bytes
-            - state
+        let others = state.bytes.saturating_sub(
+            state
                 .entries
                 .peek(key)
-                .map_or(0, |replaced| charged(key, replaced));
+                .map_or(0, |replaced| charged(key, replaced)),
+        );
         let mut size = charged(key, &entry);
-        if others.saturating_add(size) > self.budget {
+        if others
+            .checked_add(size)
+            .is_none_or(|total| total > self.budget)
+        {
             // The kept bytes go before any pixels: an entry whose bytes would
             // evict another entry, or pass the budget alone, is kept without
             // them, and a larger request then fetches again, as after memory
@@ -1198,12 +1271,13 @@ impl DecodedImages {
                 return image;
             }
         }
-        if let Some(replaced) = state.entries.put(key.clone(), entry) {
-            state.bytes -= charged(key, &replaced);
+        if let Some(replaced) = state.entries.pop(key) {
+            state.bytes = state.bytes.saturating_sub(charged(key, &replaced));
             retired.push(replaced);
         }
+        state.trim_to(self.budget - size, retired);
+        state.entries.put(key.clone(), entry);
         state.bytes += size;
-        state.trim_to(self.budget, retired);
         image
     }
 
@@ -1243,6 +1317,8 @@ impl DecodedImages {
             ..
         }) = abandoned
         {
+            first.contain(|| self.loads.cancel(ticket.order));
+            first.contain(|| self.decodes.cancel(ticket.order));
             for waiter in waiters {
                 waiter.retire(&mut first);
             }
@@ -1377,7 +1453,7 @@ impl DecodedImages {
         if ticket.is_cancelled() {
             return None;
         }
-        let slot = self.decodes.acquire(ticket.order).await;
+        let slot = self.decodes.acquire(ticket.order, &ticket.rank).await?;
         let ticket = Arc::clone(ticket);
         let images = Arc::clone(self);
         let key = source.key.clone();
@@ -1641,6 +1717,10 @@ struct Subscription {
     ticket: Arc<LoadTicket>,
     /// This subscriber's waiter in the load's pending entry.
     waiter: WaiterId,
+    /// This subscriber's vote for the load's level, held for its drop: after
+    /// [`DecodedImages::unsubscribe`] has run, so a load it leaves for good
+    /// is cancelled before its rank falls.
+    _vote: Arc<Vote>,
 }
 
 /// A subscriber's ends of the channels its [`Waiter`] sends on.
@@ -1696,13 +1776,25 @@ impl Waiter {
 }
 
 impl Subscription {
+    /// The subscriber of `waiter`, voting for its load's level as `priority`
+    /// says, or as visible without one; when `reprioritize` is `true`, a load
+    /// already queued moves to the level the vote leaves it at.
     fn new(
         channels: Channels,
         images: Arc<DecodedImages>,
         source: &ImageSource,
         ticket: Arc<LoadTicket>,
         waiter: WaiterId,
+        priority: Option<&SharedPriority>,
+        reprioritize: bool,
     ) -> Self {
+        let vote = match priority {
+            Some(priority) => priority.vote(&ticket, &images),
+            None => Vote::visible(&ticket, &images),
+        };
+        if reprioritize {
+            images.reprioritize(&ticket);
+        }
         Self {
             rx: channels.settle,
             claim: Some(channels.claim),
@@ -1710,6 +1802,7 @@ impl Subscription {
             source: source.clone(),
             ticket,
             waiter,
+            _vote: vote,
         }
     }
 
@@ -1950,6 +2043,7 @@ mod tests {
         let ticket = Arc::new(LoadTicket {
             cancelled: AtomicBool::new(false),
             order: 0,
+            rank: super::Rank::default(),
         });
         let id = WaiterId(NonZeroU64::MIN);
         let (waiter, mut channels) = Waiter::new(id, ImageRequest::full(), true);
@@ -2004,5 +2098,104 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unsubscribing_queued_loads_removes_their_entries_from_ordered_slots() {
+        use flui_platform::executor::{Executor, Lane, RoomFuture, SpawnError};
+        use std::future::Future;
+        use std::pin::Pin;
+
+        struct ParkingIoExecutor {
+            parked_io: flui_foundation::sync::CrossThreadMutex<
+                Vec<Pin<Box<dyn Future<Output = ()> + Send>>>,
+            >,
+        }
+
+        impl Executor for ParkingIoExecutor {
+            fn spawn_io(
+                &self,
+                task: Pin<Box<dyn Future<Output = ()> + Send>>,
+            ) -> std::result::Result<(), SpawnError> {
+                self.parked_io.lock().push(task);
+                Ok(())
+            }
+
+            fn spawn_compute(
+                &self,
+                job: Box<dyn FnOnce() + Send>,
+            ) -> std::result::Result<(), SpawnError> {
+                job();
+                Ok(())
+            }
+
+            fn room(&self, _lane: Lane) -> RoomFuture {
+                RoomFuture::ready(Ok(()))
+            }
+        }
+
+        let images = Arc::new(DecodedImages::new(1 << 20, NonZeroUsize::MIN));
+        let lanes: Arc<dyn Executor> = Arc::new(ParkingIoExecutor {
+            parked_io: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
+        });
+        let services = super::LoadServices::new().lanes(Arc::clone(&lanes));
+
+        // Fill all `LOADS_PER_DECODE_THREAD` (4) load slots so subsequent admissions queue in
+        // `images.loads`.
+        let mut active = Vec::new();
+        for idx in 0..super::LOADS_PER_DECODE_THREAD {
+            let src = ImageSource::memory(EncodedImage::new(vec![idx as u8; 8]));
+            active.push(images.load(src, ImageRequest::full(), services.clone()));
+        }
+        assert_eq!(images.loads.queued_len(), 0);
+
+        // Admit 16 more loads that must queue inside `OrderedSlots`, then drop them all
+        // immediately (simulating fast scroll cancellation while slots are busy).
+        for idx in 0..16_u8 {
+            let src = ImageSource::memory(EncodedImage::new(vec![100 + idx; 8]));
+            let queued = images.load(src, ImageRequest::full(), services.clone());
+            drop(queued);
+        }
+
+        assert_eq!(
+            images.loads.queued_len(),
+            0,
+            "cancelled loads must be removed from OrderedSlots immediately upon unsubscribe"
+        );
+        drop(active);
+
+        // Also verify cancelling a load while its `Grant::Send` reservation is queued in
+        // `images.decodes` removes the decode waiter and resolves `acquire` to `None` cleanly
+        // without panicking the IO task.
+        let held_decode = images.decodes.reserve(999_000, &super::Rank::default());
+        assert!(matches!(held_decode, super::Reservation::Granted(_)));
+        let decode_src = ImageSource::memory(EncodedImage::new(vec![42; 8]));
+        let decode_load = images.load(decode_src, ImageRequest::full(), services);
+        // Poll the spawned IO task once so it finishes `fetch` (immediate for memory) and queues a
+        // `Grant::Send` inside `images.decodes`!
+        let noop_waker = flui_foundation::testing::CountingWaker::new()
+            .shared()
+            .waker();
+        let mut ctx = std::task::Context::from_waker(&noop_waker);
+        let executor_concrete = ParkingIoExecutor {
+            parked_io: flui_foundation::sync::CrossThreadMutex::new(Vec::new()),
+        };
+        drop(executor_concrete);
+        // Also test `OrderedSlots::cancel` directly on a `Grant::Send` waiter!
+        let wait_rank = super::Rank::default();
+        let mut send_wait = Box::pin(images.decodes.acquire(999_001, &wait_rank));
+        assert!(send_wait.as_mut().poll(&mut ctx).is_pending());
+        assert_eq!(images.decodes.queued_len(), 1);
+        images.decodes.cancel(999_001);
+        assert_eq!(images.decodes.queued_len(), 0);
+        assert!(
+            matches!(
+                send_wait.as_mut().poll(&mut ctx),
+                std::task::Poll::Ready(None)
+            ),
+            "cancelling a queued Grant::Send reservation must resolve acquire() to None without panicking"
+        );
+        drop(decode_load);
+        drop(held_decode);
     }
 }

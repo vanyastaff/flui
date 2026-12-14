@@ -97,6 +97,11 @@ fn write_replacing(path: &Path, contents: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
+    if let Some(ref metadata) = replaced
+        && metadata.is_file()
+    {
+        ensure_regular_target_writable(&target, metadata)?;
+    }
     if replaced.as_ref().is_none_or(Metadata::is_file) {
         match write_beside(&target, contents, replaced.as_ref()) {
             Ok(()) => return Ok(()),
@@ -105,6 +110,53 @@ fn write_replacing(path: &Path, contents: &[u8]) -> io::Result<()> {
         }
     }
     write_into(&target, contents)
+}
+
+/// Refuses replacing an existing read-only or unwritable regular file before
+/// `write_beside` can unlink it through `rename` (which on Unix checks the
+/// parent directory's permissions rather than the target file's).
+fn ensure_regular_target_writable(target: &Path, metadata: &Metadata) -> io::Result<()> {
+    if metadata.permissions().readonly() {
+        #[cfg(unix)]
+        return Err(io::Error::from_raw_os_error(13)); // EACCES on Linux, macOS, iOS, Android, BSDs
+        #[cfg(windows)]
+        return Err(io::Error::from_raw_os_error(5)); // ERROR_ACCESS_DENIED
+        #[cfg(not(any(unix, windows)))]
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        match OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(target)
+        {
+            Ok(writable) => {
+                if !writable.metadata()?.is_file() {
+                    return Err(io::Error::from_raw_os_error(libc::EINVAL));
+                }
+            }
+            // Kernel VFS checks `MAY_WRITE` before `deny_write_access` (`ETXTBSY`),
+            // so `ETXTBSY` proves write permission on a running executable that
+            // `write_beside` can replace atomically.
+            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+    )))]
+    let _ = target;
+    Ok(())
 }
 
 /// The file a save to `path` writes: `path` itself, or, when it is a
@@ -255,11 +307,19 @@ fn not_renamed(error: io::Error) -> NotReplaced {
 /// Write `contents` into `target` itself, emptied first, and sync it when
 /// it is a regular file (a device or a pipe has nothing to sync).
 fn write_into(target: &Path, contents: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(target)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOCTTY | libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(target)?;
     file.write_all(contents)?;
     if file.metadata().is_ok_and(|metadata| metadata.is_file()) {
         file.sync_all()?;

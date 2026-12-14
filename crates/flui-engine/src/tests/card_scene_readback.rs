@@ -13,7 +13,7 @@ use flui_painting::{
     styling::Color,
 };
 
-use super::pixel_diff::compare_rgba8;
+use flui_painting::pixels::compare_rgba8;
 
 fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
