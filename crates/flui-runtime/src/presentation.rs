@@ -973,11 +973,13 @@ impl PresentationState {
     pub(crate) fn has_pending_work_snapshot(&self) -> bool {
         self.widgets.has_pending_builds()
             || self.has_pending_layout_builder_work()
+            || self.semantics.has_full_republish_request()
             || self
                 .renderer
                 .root_pipeline_owner()
                 .try_with(|owner| {
-                    owner.has_pending_invalidations()
+                    owner.semantics_enabled() != self.semantics.semantics_enabled()
+                        || owner.has_pending_invalidations()
                         || (owner.has_dirty_nodes() || owner.has_stale_semantics())
                             && !owner.layout_waits_for_input()
                         || owner.has_pending_announcements()

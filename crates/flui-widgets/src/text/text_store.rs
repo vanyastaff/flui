@@ -1071,8 +1071,8 @@ impl TextStoreRead for Session<'_> {
         let rendered = self.store.with_layout(&self.doc, |editable, to_root| {
             let (x, y) = to_root
                 .try_inverse()
-                .ok_or(TextStoreError::NoLayout)?
-                .transform_point(point.x, point.y);
+                .and_then(|inv| inv.unproject_to_plane(point.x, point.y))
+                .ok_or(TextStoreError::NoLayout)?;
             let visible = viewport.contains(Point::new(x, y));
             rendered_offset_at(editable, Offset::new(x, y), visible, mode)
         })?;

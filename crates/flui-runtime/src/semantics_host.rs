@@ -121,6 +121,20 @@ impl SemanticsHost {
             || self.handle_count.load(Ordering::Relaxed) > 0
     }
 
+    /// Returns whether the platform accessibility bridge currently requests
+    /// semantics for this presentation.
+    #[must_use]
+    pub(crate) fn platform_semantics_enabled(&self) -> bool {
+        self.platform_semantics_enabled.load(Ordering::Relaxed)
+    }
+
+    /// Returns whether a full semantics republish has been requested by the
+    /// platform bridge and not yet consumed.
+    #[must_use]
+    pub(crate) fn has_full_republish_request(&self) -> bool {
+        self.full_republish_requested.load(Ordering::Relaxed)
+    }
+
     /// Creates a new `SemanticsHandle` and enables semantics collection.
     ///
     /// The returned handle keeps semantics enabled until it is dropped.

@@ -734,9 +734,15 @@ impl UiRuntime {
     #[must_use]
     pub fn owed_frame_requests(&self) -> Vec<super::OwedFrameRequest> {
         let epoch = flui_foundation::MonotonicClock::epoch(&self.clock);
+        let session = self.session.get();
         self.presentations
             .iter()
-            .filter_map(|presentation| presentation.owed_frame_request(epoch))
+            .filter_map(|presentation| {
+                if presentation.clock().is_hidden() {
+                    presentation.follow_sight(session, presentation.clock().now());
+                }
+                presentation.owed_frame_request(epoch)
+            })
             .collect::<Vec<_>>()
     }
 

@@ -594,9 +594,10 @@ impl GpuResources {
         (&*cached, &mut self.uniform_pool, &mut self.pass_profiler)
     }
 
-    /// Advance frame recency clocks and sweep idle 3D attachments.
+    /// Advance frame recency clocks and sweep idle attachments.
     pub(crate) fn end_frame_caches(&mut self) {
         self.lut_frame = self.lut_frame.saturating_add(1);
+        self.layer_texture_pool.end_frame();
         self.scene3d.end_frame();
     }
 

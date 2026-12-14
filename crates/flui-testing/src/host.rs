@@ -118,8 +118,9 @@ use window_control::{install_window_control, register_close_requests};
 pub struct HeadlessHost {
     /// The UI runtime, until the host's last window closes: a real host
     /// retires its UI runtime then, and so does this one
-    /// ([`close_presentation`](Self::close_presentation)).
-    ui_runtime: Option<UiRuntime>,
+    /// ([`close_presentation`](Self::close_presentation)). Boxed so
+    /// `HeadlessHost` stays small on worker-thread debug stacks.
+    ui_runtime: Option<Box<UiRuntime>>,
     clock: ManualClock,
     sink: HeadlessSink,
     /// The window the UI runtime was built on, kept after it closed so a
@@ -458,7 +459,7 @@ impl HeadlessHost {
         };
         Self {
             ui_runtime_id: ui_runtime.id(),
-            ui_runtime: Some(ui_runtime),
+            ui_runtime: Some(Box::new(ui_runtime)),
             clock,
             sink: HeadlessSink::new(surface.0, surface.1),
             open: vec![primary.clone()],
@@ -489,7 +490,7 @@ impl HeadlessHost {
     /// Once the host's last window closed, which retired it.
     fn ui_runtime_mut(&mut self) -> &mut UiRuntime {
         self.ui_runtime
-            .as_mut()
+            .as_deref_mut()
             .expect("a host whose last window closed has retired its UI runtime; `try_ui_runtime` answers None then")
     }
 
@@ -826,7 +827,7 @@ impl HeadlessHost {
 
     /// The hosted UI runtime, `None` once the host's last window closed.
     pub(crate) fn try_ui_runtime(&self) -> Option<&UiRuntime> {
-        self.ui_runtime.as_ref()
+        self.ui_runtime.as_deref()
     }
 
     /// The owner-local post-frame handle the UI runtime installed on its build
@@ -1132,5 +1133,20 @@ mod tests {
             .collect();
         ids.sort_unstable();
         assert_eq!(ids, [NodeId(1), NodeId(3)]);
+    }
+
+    #[test]
+    fn headless_host_runs_on_two_mib_stack_thread() {
+        let handle = std::thread::Builder::new()
+            .name("flui-2mib-stack".into())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let mut host = HeadlessHost::new(HeadlessWindow::new(80, 40));
+                let _ = host.pump(Duration::from_millis(16));
+            })
+            .expect("spawn 2 MiB stack thread");
+        handle
+            .join()
+            .expect("headless host completes within 2 MiB stack");
     }
 }

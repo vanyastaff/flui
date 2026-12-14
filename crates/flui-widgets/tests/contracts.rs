@@ -306,6 +306,7 @@ fn text_editing() {
             ("keyboard_modifiers::locks_release_repeat_and_next_operation_preserve_existing_behavior", crate::keyboard_modifiers::locks_release_repeat_and_next_operation_preserve_existing_behavior),
             ("keyboard_modifiers::altgraph_word_aliases_preserve_character_movement", crate::keyboard_modifiers::altgraph_word_aliases_preserve_character_movement),
             ("keyboard_modifiers::source_composition_preserves_editing_and_submit", crate::keyboard_modifiers::source_composition_preserves_editing_and_submit),
+            ("keyboard_modifiers::extra_command_modifiers_are_ignored_on_text_editing_keys", crate::keyboard_modifiers::extra_command_modifiers_are_ignored_on_text_editing_keys),
             ("editable_text::a_tap_on_the_focused_field_asks_for_the_keyboard", crate::editable_text::a_tap_on_the_focused_field_asks_for_the_keyboard),
             ("editable_text::a_fields_bounds_are_its_box", crate::editable_text::a_fields_bounds_are_its_box),
             ("editable_text::inherited_text_sizing_updates_editable_glyphs_and_caret", crate::editable_text::inherited_text_sizing_updates_editable_glyphs_and_caret),
@@ -1002,6 +1003,7 @@ fn selection_area_input() {
             ("selection_area_input::the_nearest_text_is_nearest_on_screen", crate::selection_area_input::the_nearest_text_is_nearest_on_screen),
             ("selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss", crate::selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss),
             ("selection_area_input::a_panicking_listener_keeps_what_the_keys_remember", crate::selection_area_input::a_panicking_listener_keeps_what_the_keys_remember),
+            ("selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled", crate::selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled),
         ],
     );
 }
