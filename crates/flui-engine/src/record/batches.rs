@@ -7,12 +7,10 @@
 //! - `segment: &mut DrawSegment`      — current accumulation buffer
 //! - `draw_order: &mut Vec<DrawItem>` — ordered list of sealed segments
 //! - `state: &GpuStateStack`          — read-only transform/scissor queries
-//! - `opacity: f32`                   — current opacity, read before the call
 //!
 //! This borrow seam lets the painter borrow its batcher, segment, draw order
-//! and state stack at once; reading `opacity` into an `f32` local before the
-//! call keeps the layer compositor from being borrowed across the batcher
-//! invocation.
+//! and state stack at once. Layer opacity never reaches the batcher: a
+//! translucent layer records into its own group and is composited at replay.
 //!
 //! # Shader dispatch
 //!

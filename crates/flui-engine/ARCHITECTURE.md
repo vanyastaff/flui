@@ -243,10 +243,10 @@ Ok under a finite affine transform whose translation is below 2^23.
 `RecordingKey` holds the chunk's `ContentVersion`, the transform's bits
 (`RasterKey`: the linear part and the fraction of the translation, so a chunk
 moved by a fraction of a pixel records again), what the IR bakes from outside
-the chunk (`AmbientKey`: the inherited opacity and the target's size, which a
-fill of the whole target records) and the painter's `ResourceEpoch`. The
-scissor, SDF clip and clip chain the chunk is entered under are not in it
-(ADR-0306 §2). The whole pixels of
+the chunk (`AmbientKey`: the target's size, which a fill of the whole target
+records) and the painter's `ResourceEpoch`. The scissor, SDF clip, clip chain
+and opacity the chunk is entered under are not in it (ADR-0306 §2; a
+translucent layer records into its own group and is composited at replay). The whole pixels of
 the translation are the `PixelOrigin` a recording keeps: a chunk moved by whole
 device pixels hits when the fraction of its translation keeps its bits, as a
 translation on a dyadic grid (whole or quarter pixels) does at every magnitude

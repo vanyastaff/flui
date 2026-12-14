@@ -110,8 +110,6 @@ impl DrawBatcher {
     /// superellipses take the analytic instance (`shadow.wgsl`); any other
     /// path is tessellated once into a [`DrawItem::PathShadow`], whose replay
     /// blurs its silhouette on the GPU with the same Gaussian (ADR-0428).
-    ///
-    /// `draw_shadow` does not read the layer opacity.
     pub(crate) fn draw_shadow(
         &mut self,
         segment: &mut DrawSegment,
@@ -491,14 +489,9 @@ impl DrawBatcher {
     }
 
     /// Record an analytical single-pass inner shadow clipped to `silhouette` (`shadow.wgsl`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/state/opacity are disjoint FramePainter fields"
-    )]
     pub(crate) fn draw_inset_shadow(
         segment: &mut DrawSegment,
         state: &GpuStateStack,
-        opacity: f32,
         silhouette: flui_foundation::geometry::RRect,
         offset: Offset<f64>,
         sigma: flui_painting::BlurSigma,
@@ -561,12 +554,7 @@ impl DrawBatcher {
             return;
         }
 
-        let tinted = if opacity < 1.0 {
-            color.with_opacity(f64::from(color.opacity() * opacity))
-        } else {
-            color
-        };
-        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, tinted);
+        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
@@ -850,9 +838,6 @@ impl DrawBatcher {
     ///    positions with the *current* `paint.color`, then submit.
     /// 4. **Cache miss** — tessellate fill or stroke, extract untransformed
     ///    positions, store in cache, then submit.
-    ///
-    /// `draw_path` does not read opacity — no opacity baking is performed,
-    /// consistent with the other record methods in this module.
     pub(crate) fn draw_path(
         &mut self,
         segment: &mut DrawSegment,
@@ -1205,9 +1190,6 @@ impl DrawBatcher {
     /// shader but the fragment shader has no texture to sample.  A textured
     /// pipeline-key variant is a follow-up audit item; until then `tex_coords`
     /// callers pre-populate the vertex stream for forward-compat.
-    ///
-    /// `draw_vertices` does not read opacity — no opacity baking is performed,
-    /// consistent with the other record methods in this module.
     #[expect(
         clippy::too_many_arguments,
         reason = "borrow-seam design: segment/draw_order/state are disjoint FramePainter fields \

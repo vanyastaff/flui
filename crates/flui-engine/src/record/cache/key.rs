@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{canonical_bits, canonical_bits_f64};
+use flui_foundation::geometry::canonical_bits_f64;
 use flui_layer::{BoundaryContent, ContentVersion, SceneNodeId};
 
 use crate::record::ctm::{Ctm, GridKind};
@@ -109,28 +109,23 @@ impl RasterKey {
     }
 }
 
-/// What a chunk's IR bakes from outside it, beyond its transform: the opacity
-/// bits it is entered under and the size of the target, which a fill of the
-/// whole target (`DrawOp::Color`, `DrawOp::Paint`) records. The scissor, the
-/// SDF clip and the clip chain it is entered under are not in it: a chunk is
+/// What a chunk's IR bakes from outside it, beyond its transform: the size
+/// of the target, which a fill of the whole target (`DrawOp::Color`,
+/// `DrawOp::Paint`) records. The scissor, the SDF clip, the clip chain and
+/// the opacity it is entered under are not in it: a chunk is
 /// recorded in its own pixel frame, culled by none of them, and the splice
 /// applies the entry's (ADR-0306 §2), as Flutter's raster cache keys an entry
 /// on its matrix and picture and the parent clip layer applies when the entry
 /// is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct AmbientKey {
-    opacity: u32,
     viewport: (u32, u32),
 }
 
 impl AmbientKey {
-    /// The ambient of a chunk entered at `opacity` on a target of `viewport`
-    /// pixels.
-    pub(crate) fn new(opacity: f32, viewport: (u32, u32)) -> Self {
-        Self {
-            opacity: canonical_bits(opacity),
-            viewport,
-        }
+    /// The ambient of a chunk entered on a target of `viewport` pixels.
+    pub(crate) fn new(viewport: (u32, u32)) -> Self {
+        Self { viewport }
     }
 }
 

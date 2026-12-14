@@ -95,7 +95,7 @@ pub struct FramePainter {
     state: GpuStateStack,
 
     // ===== Opacity/Layer Compositing =====
-    /// Owns the opacity/layer save-state: `current_opacity` and `layer_stack`.
+    /// Owns the layer save-state: `layer_stack`.
     /// All save-layer book-keeping delegates here; GPU emission and draw-record
     /// mutation stay on `FramePainter`.
     compositor: LayerCompositor,
@@ -933,7 +933,6 @@ impl FramePainter {
             }
         });
         op.attachment_to_root = attachment_to_root;
-        op.opacity *= self.compositor.current_opacity();
         self.draw_order
             .push(crate::record::command_ir::DrawItem::Spatial(op));
     }
@@ -1071,7 +1070,7 @@ impl FramePainter {
         let key = RecordingKey {
             content: chunk.version(),
             raster,
-            ambient: AmbientKey::new(self.compositor.current_opacity(), self.size),
+            ambient: AmbientKey::new(self.size),
             epoch,
         };
         if let Some(recording) = self.recording_cache.get(&key) {
