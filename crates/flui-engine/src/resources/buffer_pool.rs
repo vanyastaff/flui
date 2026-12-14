@@ -358,6 +358,7 @@ impl BufferPool {
             self.staging_belt.recall();
             self.staging_belt =
                 wgpu::util::StagingBelt::new((*self.device).clone(), STAGING_BELT_CHUNK_BYTES);
+            self.needs_recall_before_write = false;
         }
         if self.total_capacity_bytes() > budget_bytes {
             // Sort each bucket's free tail (`entries[next_free..]`) by descending
@@ -398,6 +399,16 @@ impl BufferPool {
                         }
                     }
                     None => break,
+                }
+            }
+        }
+
+        if budget_bytes == 0 {
+            for pool in [&mut self.vertex_buffers, &mut self.index_buffers] {
+                for bucket in &mut pool.buckets {
+                    if bucket.entries.is_empty() {
+                        bucket.entries.shrink_to_fit();
+                    }
                 }
             }
         }
@@ -443,4 +454,52 @@ enum BufferKind {
 pub(crate) struct BufferPoolStats {
     /// Reuse rate (0.0 to 1.0)
     pub reuse_rate: f32,
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    fn noop_device_and_queue() -> (Arc<Device>, wgpu::Queue) {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("noop adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("noop device");
+        (Arc::new(device), queue)
+    }
+
+    #[test]
+    fn evict_over_budget_zero_resets_recall_flag_and_shrinks_empty_buckets() {
+        let (device, queue) = noop_device_and_queue();
+        let mut pool = BufferPool::new(Arc::clone(&device));
+        let _ = pool.acquire_vertex_buffer(&device, &queue, "v0", &[0u8; 256]);
+        let _ = pool.acquire_vertex_buffer(&device, &queue, "v1", &[0u8; 256]);
+        pool.reset();
+        assert!(pool.needs_recall_before_write);
+        assert!(pool.total_capacity_bytes() >= 512);
+
+        pool.evict_over_budget(0);
+        assert_eq!(pool.total_capacity_bytes(), 0);
+        assert!(
+            !pool.needs_recall_before_write,
+            "fresh StagingBelt after budget=0 eviction does not need recall before write"
+        );
+        assert!(
+            pool.vertex_buffers
+                .buckets
+                .iter()
+                .all(|b| b.entries.capacity() == 0),
+            "empty buckets must shrink to zero capacity on zero-budget eviction"
+        );
+    }
 }
