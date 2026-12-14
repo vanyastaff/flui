@@ -283,7 +283,7 @@ type RedrawRequesters =
     Arc<CrossThreadMutex<Vec<(flui_platform::WindowId, Arc<dyn RedrawRequester>)>>>;
 
 /// Window and requester handles displaced or removed from [`RedrawRegistry`],
-/// returned so callers drop them only after releasing [`APP_RUNTIME`] and mutex
+/// returned so callers drop them only after releasing `APP_RUNTIME` and mutex
 /// borrows (ADR-0287).
 #[must_use = "drop released redraw handles only after releasing TLS borrows"]
 #[derive(Default)]
@@ -293,7 +293,13 @@ pub(super) struct ReleasedRedraw {
 }
 
 impl ReleasedRedraw {
-    #[cfg(test)]
+    /// Only the desktop host's delivery tests read this.
+    #[cfg(all(
+        test,
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
     pub(super) fn has_window(&self) -> bool {
         !self.windows.is_empty()
     }
@@ -1484,7 +1490,7 @@ impl AppRuntime {
     /// Register or replace an open window in the loop's redraw registry.
     ///
     /// Returns any displaced handles so the caller drops them outside the
-    /// [`APP_RUNTIME`] borrow (ADR-0287).
+    /// `APP_RUNTIME` borrow (ADR-0287).
     pub(super) fn register_redraw_window(&self, window: Rc<dyn PlatformWindow>) -> ReleasedRedraw {
         self.redraw_registry.upsert(window)
     }
@@ -1519,10 +1525,11 @@ impl AppRuntime {
     /// close, keeping every other open window registered for loop wakes and
     /// returning the removed handles for drop outside any TLS borrow.
     #[cfg_attr(
-        all(any(target_os = "android", target_arch = "wasm32"), not(test)),
+        any(target_os = "android", target_arch = "wasm32"),
         expect(
             dead_code,
-            reason = "single-window Android/Web hosts tear down through clear_redraw_windows"
+            reason = "single-window Android/Web hosts tear down through clear_redraw_windows, \
+                      and the tests that close one window of several are desktop-only"
         )
     )]
     pub(super) fn release_redraw_window_for(&self, id: flui_platform::WindowId) -> ReleasedRedraw {
