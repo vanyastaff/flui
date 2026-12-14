@@ -138,6 +138,25 @@ impl<K: SlotKey> SlotIndex<K> {
         }
     }
 
+    /// Gives back the room past the highest slot still listed, and any spare
+    /// capacity: the list it indexes shrank after a burst (memory pressure).
+    /// Every key still listed stays findable; a later insert regrows it.
+    pub fn shrink(&mut self) {
+        let listed = self
+            .positions
+            .iter()
+            .rposition(|&stored| stored != 0)
+            .map_or(0, |slot| slot + 1);
+        self.positions.truncate(listed);
+        self.positions.shrink_to_fit();
+    }
+
+    /// The slots this index has room for without growing.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.positions.capacity()
+    }
+
     /// Removes the entry that carries `key` and returns it, moving the last
     /// entry into its place and keeping this index in step; `None` when
     /// `key` is not listed. Costs O(1), and changes the list's order, which

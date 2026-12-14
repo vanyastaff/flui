@@ -172,6 +172,18 @@ impl PipelineCell {
         self.0.owner.try_borrow().ok().map(|owner| f(&owner))
     }
 
+    /// [`PipelineOwner::reclaim`] for `level`, unless the owner is checked
+    /// out: a notice that lands mid-frame frees nothing, and the next one
+    /// reclaims. Returns whether the owner reclaimed.
+    #[must_use = "whether the owner reclaimed, or was checked out"]
+    pub fn reclaim(&self, level: flui_foundation::memory::MemoryPressureLevel) -> bool {
+        self.0
+            .owner
+            .try_borrow_mut()
+            .map(|mut owner| owner.reclaim(level))
+            .is_ok()
+    }
+
     /// A typed snapshot of the render tree ([`PipelineOwner::inspect`]).
     ///
     /// A render object's description that panics, a reentrant

@@ -5,6 +5,8 @@
 - **Amended:** 2026-10-19 — decision 9's image cache is the renderer's image textures; decoded
   images belong to each UI runtime's image cache, which the runtime trims itself
   ([ADR-0387](ADR-0387-each-ui-runtime-keeps-one-image-cache.md)).
+- **Amended:** 2026-12-14. Under decision 9 each UI runtime also asks every presentation's render
+  pipeline to give back the room its dirty queues grew (`PipelineOwner::reclaim`).
 - **Superseded-by:** [ADR-0254](ADR-0254-window-contract.md), in part: the window-scoped getters
   and per-fact callbacks that sit beside the snapshot (decision 1 keeps `PlatformWindow` as the
   one window trait, but it no longer carries them); decision 3's refusal inside `apply` (it moves
@@ -104,8 +106,8 @@ Web ignored page freeze and GPU context loss.
    later block is refused (`SessionEndBlockError::Answered`), and dropping the last block after a
    "wait" answer reaches the platform through `OwnerPlatform::release_session_end`.
 9. **The framework reclaims its own caches first.** On memory pressure the host reclaims the image
-   cache, the text service's buffers and the renderer's pools (on the raster thread) according to the
-   level, then notifies subscribers. Repeated notices of one level within one owner turn coalesce.
+   cache, the text service's buffers, the render pipelines' dirty-queue room and the renderer's pools
+   (on the raster thread) according to the level, then notifies subscribers. Repeated notices of one level within one owner turn coalesce.
 10. **GPU context loss is a platform event.** Where the platform reports loss (WebGL context lost,
     WebGPU device lost), it marks the renderer lost and wakes the owner so recovery starts at once
     rather than after the next frame.
