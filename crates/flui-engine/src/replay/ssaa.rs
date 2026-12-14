@@ -434,7 +434,7 @@ impl GpuReplay {
         // ── Step 3: clear + render into the 2× tile ───────────────────────────
 
         // The first geometry pass clears the entire pooled attachment to
-        // transparent, including bucket padding (R3 opacity-layer invariant).
+        // transparent, including bucket padding, as an opacity layer's offscreen is.
 
         // Remap vertices from full-frame device-pixel space into the coordinate
         // system the shape shader expects for the 2× tile render.

@@ -1,0 +1,3 @@
+### Changed
+
+- **Flat heap scaling on large trees (`FrameArena`, `SlotSet`):** `FrameArena::reset` now sizes `next_chunk` from the second-largest recent peak so a single startup spike no longer forces the next light interaction to allocate a multi-megabyte chunk, `SlotSet` scans linearly up to 32 keys before allocating a dense `SlotIndex`, and `ElementTree::synchronize_render_children` allocates `parent_slices` before `flat_children` so `flat_children` grows in place. On the 3 000-row dashboard, `click_compare` drops from 5 995 432 B to 1 465 404 B and `click_menu` from 5 868 306 B to 696 618 B, matching their 300-row heap counts to the byte.

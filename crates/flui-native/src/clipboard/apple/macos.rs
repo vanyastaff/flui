@@ -2,14 +2,14 @@
 //!
 //! # Thread model
 //!
-//! Every `NSPasteboard` IPC operation runs serially on a dedicated background
-//! worker thread ([`AppleClipboardWorker`]) rather than on the owner/main
+//! Every `NSPasteboard` IPC operation runs serially on the process's one background
+//! pasteboard lane ([`AppleClipboardWorker`]) rather than on the owner or main
 //! thread. A lazy `NSPasteboardItemDataProvider` or Universal Clipboard handoff
 //! from another process therefore never blocks the UI loop, while reads,
 //! writes, and conditional clears stay strictly FIFO-ordered.
 //!
 //! No raw Objective-C object crosses threads: the pasteboard is resolved inside
-//! `autoreleasepool` on the worker thread for each operation.
+//! `autoreleasepool` on the lane for each operation.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,8 +31,8 @@ use crate::owner::apple::MacOSLoop;
 
 use super::worker::{AppleClipboardWorker, ApplePasteboardOps, uti_for_format, uti_for_mime};
 
-/// macOS `NSPasteboard`-backed clipboard driven on a dedicated background
-/// worker thread.
+/// macOS `NSPasteboard`-backed clipboard driven on the process's
+/// pasteboard lane.
 pub struct MacOSClipboard {
     worker: AppleClipboardWorker,
     #[cfg(test)]
@@ -50,7 +50,7 @@ fn string_type() -> Retained<NSPasteboardType> {
     NSPasteboardType::from_str("public.utf8-plain-text")
 }
 
-/// Resolve the pasteboard object for a board name on the worker thread.
+/// Resolve the pasteboard object for a board name on the lane.
 fn resolve(name: Option<&str>) -> Retained<NSPasteboard> {
     match name {
         None => NSPasteboard::generalPasteboard(),
@@ -215,18 +215,15 @@ impl ApplePasteboardOps for MacOSPasteboard {
 }
 
 impl MacOSClipboard {
-    /// Create a new clipboard instance backed by the general pasteboard on a
-    /// dedicated background worker thread.
+    /// Create a new clipboard instance backed by the general pasteboard on the
+    /// process's pasteboard lane.
     pub fn new() -> Self {
-        tracing::debug!("Created macOS clipboard (NSPasteboard worker)");
+        tracing::debug!("Created macOS clipboard (NSPasteboard lane)");
         Self {
-            worker: AppleClipboardWorker::spawn(
-                "flui-macos-clipboard",
-                MacOSPasteboard {
-                    pasteboard: None,
-                    expiring: ExpiringRecord::default(),
-                },
-            ),
+            worker: AppleClipboardWorker::new(MacOSPasteboard {
+                pasteboard: None,
+                expiring: ExpiringRecord::default(),
+            }),
             #[cfg(test)]
             pasteboard: None,
         }
@@ -236,13 +233,10 @@ impl MacOSClipboard {
     fn for_test(name: impl Into<String>) -> Self {
         let name = name.into();
         Self {
-            worker: AppleClipboardWorker::spawn(
-                "flui-macos-clipboard-test",
-                MacOSPasteboard {
-                    pasteboard: Some(name.clone()),
-                    expiring: ExpiringRecord::default(),
-                },
-            ),
+            worker: AppleClipboardWorker::new(MacOSPasteboard {
+                pasteboard: Some(name.clone()),
+                expiring: ExpiringRecord::default(),
+            }),
             pasteboard: Some(name),
         }
     }
@@ -364,7 +358,7 @@ mod tests {
                     crate::testing::clipboard::read_within(Duration::from_secs(2))(&clipboard);
                 assert!(
                     read.is_some(),
-                    "Read must never be None on the serialized worker"
+                    "Read must never be None on the serialized pasteboard lane"
                 );
                 assert!(
                     known_payloads

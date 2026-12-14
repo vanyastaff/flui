@@ -3,7 +3,7 @@
 //! Holds ordered `flush_segment` and every typed-arena replay helper it
 //! drives (instanced batches, gradients, tessellated geometry, cached and
 //! external images, and the texture-batch blend variants). The dispatch core
-//! (`new` / `submit` / `reintegrate_offscreen_content`) stays in the parent
+//! (`new` / `submit` / `replay_items`) stays in the parent
 //! `replay` module.
 //!
 //! These are inherent `impl GpuReplay` methods on a descendant module of
@@ -1341,6 +1341,7 @@ mod image_cache_tests {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 

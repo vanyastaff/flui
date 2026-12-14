@@ -65,7 +65,7 @@ pub struct FramePainter {
     /// Owns the five static GPU plumbing fields (`viewport_buffer`,
     /// `viewport_bind_group`, `unit_quad_buffer`, `unit_quad_index_buffer`,
     /// `default_sampler`), the per-frame texture-instance scratch batch, all
-    /// six segment-flush methods, the top-level `submit` dispatch loop, and
+    /// six segment-flush methods, the frame's `submit` and its item loop, and
     /// opacity-layer recursion (`flush_opacity_layer`).  Separated so the
     /// flush path can borrow `&mut replay` independently of the remaining
     /// painter fields.
@@ -95,7 +95,7 @@ pub struct FramePainter {
     state: GpuStateStack,
 
     // ===== Opacity/Layer Compositing =====
-    /// Owns the opacity/layer save-state: `current_opacity` and `layer_stack`.
+    /// Owns the layer save-state: `layer_stack`.
     /// All save-layer book-keeping delegates here; GPU emission and draw-record
     /// mutation stay on `FramePainter`.
     compositor: LayerCompositor,
@@ -590,8 +590,8 @@ impl FramePainter {
     /// replayed in the order they were recorded, with offscreen textures
     /// interleaved at the correct Z-position.
     ///
-    /// The dispatch loop and opacity-layer recursion live in
-    /// `GpuReplay::submit` (see `replay.rs`); `render` is responsible only for
+    /// The item loop and opacity-layer recursion live in
+    /// `GpuReplay::submit` (see `replay/items.rs`); `render` is responsible only for
     /// the record-finish steps (cache advance, stats trace,
     /// `finish_current_segment`). Buffer-pool reuse waits for `finish_frame`.
     ///
@@ -917,11 +917,7 @@ impl FramePainter {
         std::mem::replace(&mut self.current_segment, replacement)
     }
 
-    pub(super) fn park_empty_segment(&mut self, segment: Box<DrawSegment>) {
-        self.batcher.pool.park_segment(segment);
-    }
-
-    fn finish_current_segment(&mut self) {
+    pub(super) fn finish_current_segment(&mut self) {
         self.batcher
             .pool
             .finish_boxed_segment(&mut self.current_segment, &mut self.draw_order);
@@ -937,7 +933,6 @@ impl FramePainter {
             }
         });
         op.attachment_to_root = attachment_to_root;
-        op.opacity *= self.compositor.current_opacity();
         self.draw_order
             .push(crate::record::command_ir::DrawItem::Spatial(op));
     }
@@ -1075,7 +1070,7 @@ impl FramePainter {
         let key = RecordingKey {
             content: chunk.version(),
             raster,
-            ambient: AmbientKey::new(self.compositor.current_opacity(), self.size),
+            ambient: AmbientKey::new(self.size),
             epoch,
         };
         if let Some(recording) = self.recording_cache.get(&key) {
@@ -1337,7 +1332,7 @@ impl FramePainter {
     pub(crate) fn submit_encoder(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
-    ) -> crate::error::Result<wgpu::SubmissionIndex> {
+    ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
         self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
     }
 
@@ -1345,7 +1340,7 @@ impl FramePainter {
         &mut self,
         mut encoder: crate::frame::encoder::FrameEncoder,
         mut permits: crate::device::domain::SubmissionPermits,
-    ) -> crate::error::Result<wgpu::SubmissionIndex> {
+    ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
         self.domain.poll()?;
         self.resources
             .pass_profiler_mut()
@@ -1387,11 +1382,15 @@ impl FramePainter {
 // ===== Submodule declarations =====
 mod backdrop;
 pub(crate) use backdrop::{BackdropGeometry, BackdropPlan, backdrop_backing};
+mod bounds;
 mod draw;
+mod image_filter;
 mod layer;
 mod mesh_surface;
+mod opacity_elision;
 mod projective;
 pub(crate) use projective::TransformScope;
+mod shader_mask;
 mod transform_clip;
 
 // ─── Shared growth helper ─────────────────────────────────────────────────────

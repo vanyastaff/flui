@@ -1,7 +1,7 @@
 //! iOS clipboard (`UIPasteboard`).
 //!
-//! Every `UIPasteboard` operation runs serially on a dedicated background
-//! worker thread ([`AppleClipboardWorker`]) rather than on the UIKit main
+//! Every `UIPasteboard` operation runs serially on the process's one background
+//! pasteboard lane ([`AppleClipboardWorker`]) rather than on the UIKit main
 //! thread. Lazily loaded `NSItemProvider` items and Universal Clipboard
 //! handoffs therefore never stall the UI loop while reads, writes, and
 //! conditional clears remain strictly FIFO-ordered.
@@ -34,8 +34,8 @@ use crate::owner::apple::IOSLoop;
 
 use super::worker::{AppleClipboardWorker, ApplePasteboardOps, uti_for_format, uti_for_mime};
 
-/// iOS clipboard backed by `UIPasteboard.generalPasteboard` on a dedicated
-/// background worker thread.
+/// iOS clipboard backed by `UIPasteboard.generalPasteboard` on the process's
+/// pasteboard lane.
 pub struct IOSClipboard {
     worker: AppleClipboardWorker,
 }
@@ -229,16 +229,13 @@ impl ApplePasteboardOps for IOSPasteboard {
 }
 
 impl IOSClipboard {
-    /// Create the clipboard handle backed by a dedicated background worker
-    /// thread.
+    /// Create the clipboard handle backed by the process's pasteboard lane
+    /// thread, which every Apple clipboard of the process shares.
     pub fn new() -> Self {
         Self {
-            worker: AppleClipboardWorker::spawn(
-                "flui-ios-clipboard",
-                IOSPasteboard {
-                    expiring: ExpiringRecord::default(),
-                },
-            ),
+            worker: AppleClipboardWorker::new(IOSPasteboard {
+                expiring: ExpiringRecord::default(),
+            }),
         }
     }
 }

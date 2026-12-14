@@ -1,6 +1,6 @@
 # ADR-0427: A rounded box and its concentric border are one analytic instance, and early-Z reorders runs that do not overlap
 
-- **Status:** Accepted (owner-approved roadmap step P1.2, 2026-12-09)
+- **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-09
 - **Related:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (every pipeline
   here is built with the set, none on the frame path),

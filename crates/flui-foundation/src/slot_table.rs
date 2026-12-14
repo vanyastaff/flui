@@ -138,6 +138,25 @@ impl<K: SlotKey> SlotIndex<K> {
         }
     }
 
+    /// Gives back the room past the highest slot still listed, and any spare
+    /// capacity: the list it indexes shrank after a burst (memory pressure).
+    /// Every key still listed stays findable; a later insert regrows it.
+    pub fn shrink(&mut self) {
+        let listed = self
+            .positions
+            .iter()
+            .rposition(|&stored| stored != 0)
+            .map_or(0, |slot| slot + 1);
+        self.positions.truncate(listed);
+        self.positions.shrink_to_fit();
+    }
+
+    /// The slots this index has room for without growing.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.positions.capacity()
+    }
+
     /// Removes the entry that carries `key` and returns it, moving the last
     /// entry into its place and keeping this index in step; `None` when
     /// `key` is not listed. Costs O(1), and changes the list's order, which
@@ -202,9 +221,22 @@ impl<K: SlotKey> SlotIndex<K> {
             drop(entries.pop());
         }
     }
+
+    /// Whether no dense slot table has been allocated yet.
+    #[inline]
+    pub(crate) fn is_unallocated(&self) -> bool {
+        self.positions.is_empty()
+    }
 }
 
-/// An insertion-ordered set of keys: O(1) insert and membership, and a
+/// Maximum number of keys [`SlotSet`] scans linearly before allocating a dense
+/// [`SlotIndex`]. Keeps sparse sets holding a handful of high-slot keys (for
+/// example, a single newly mounted element in a large tree) from allocating a
+/// `Vec<u32>` sized to the whole tree.
+const SLOT_SET_LINEAR_LIMIT: usize = 32;
+
+/// An insertion-ordered set of keys: O(1) insert and membership once indexed,
+/// linear scan below [`SLOT_SET_LINEAR_LIMIT`] with no dense slot table, and a
 /// `clear` that costs the keys it holds.
 #[derive(Debug)]
 pub struct SlotSet<K> {
@@ -234,6 +266,21 @@ impl<K: SlotKey> SlotSet<K> {
     /// arena reused the slot, so that key is stale.
     #[inline]
     pub fn insert(&mut self, key: K) -> bool {
+        if self.index.is_unallocated() {
+            let slot = key.slot();
+            if let Some(existing) = self.keys.iter_mut().find(|k| k.slot() == slot) {
+                if *existing == key {
+                    return false;
+                }
+                *existing = key;
+                return true;
+            }
+            self.keys.push(key);
+            if self.keys.len() > SLOT_SET_LINEAR_LIMIT {
+                self.index.reindex(self.keys.iter().copied());
+            }
+            return true;
+        }
         match self.index.occupant(&self.keys, key, |k| *k) {
             Some(position) if self.keys[position] == key => false,
             Some(position) => {
@@ -252,11 +299,21 @@ impl<K: SlotKey> SlotSet<K> {
     #[inline]
     #[must_use]
     pub fn contains(&self, key: K) -> bool {
+        if self.index.is_unallocated() {
+            return self.keys.contains(&key);
+        }
         self.index.find(&self.keys, key, |k| *k).is_some()
     }
 
     /// Removes `key`; `true` when it was a member.
     pub fn remove(&mut self, key: K) -> bool {
+        if self.index.is_unallocated() {
+            let Some(position) = self.keys.iter().position(|&k| k == key) else {
+                return false;
+            };
+            self.keys.swap_remove(position);
+            return true;
+        }
         self.index
             .swap_remove(&mut self.keys, key, |k| *k)
             .is_some()
@@ -287,7 +344,41 @@ impl<K: SlotKey> SlotSet<K> {
     /// Removes every member, keeping capacity. Costs the members it held.
     #[inline]
     pub fn clear(&mut self) {
-        self.index.remove_all(self.keys.iter().copied());
+        if !self.index.is_unallocated() {
+            self.index.remove_all(self.keys.iter().copied());
+        }
         self.keys.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SLOT_SET_LINEAR_LIMIT, SlotSet};
+    use crate::id::ElementId;
+
+    #[test]
+    fn sparse_high_slot_inserts_stay_linear_until_threshold() {
+        let mut set = SlotSet::<ElementId>::new();
+        for offset in 0..SLOT_SET_LINEAR_LIMIT {
+            let id = ElementId::new(100_000 + offset);
+            assert!(set.insert(id));
+            assert!(!set.insert(id));
+            assert!(set.contains(id));
+        }
+        assert!(
+            set.index.is_unallocated(),
+            "a sparse set up to SLOT_SET_LINEAR_LIMIT must not allocate a dense slot table"
+        );
+        let promoted = ElementId::new(100_000 + SLOT_SET_LINEAR_LIMIT);
+        assert!(set.insert(promoted));
+        assert!(
+            !set.index.is_unallocated(),
+            "crossing SLOT_SET_LINEAR_LIMIT promotes to the dense slot index"
+        );
+        assert!(set.contains(promoted));
+        assert!(set.remove(ElementId::new(100_000)));
+        assert!(!set.contains(ElementId::new(100_000)));
+        set.clear();
+        assert!(set.is_empty());
     }
 }

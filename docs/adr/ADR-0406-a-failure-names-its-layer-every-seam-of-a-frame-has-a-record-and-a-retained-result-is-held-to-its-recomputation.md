@@ -61,8 +61,8 @@ returning?
   ([`AGENTS.md`](../../AGENTS.md), "Rules a reader holds").
 - A release binary, and a scenario a perf file holds, pay nothing for a diagnostic.
 - One kit per layer; the tester composes the kits and owns no layer's knowledge.
-- A change to the pipeline crates builds a render-scaling task, closes an item of
-  `docs/gaps.md`, fixes a defect or carries an ADR ([`AGENTS.md`](../../AGENTS.md), "Working
+- A change to the pipeline crates closes an item of `docs/gaps.md`, fixes a defect,
+  restructures inside accepted decisions or carries an ADR ([`AGENTS.md`](../../AGENTS.md), "Working
   here"): what this record adds to them is test support, one defect fix (§3) and one rule moved
   to its seam (§5).
 

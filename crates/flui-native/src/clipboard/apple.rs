@@ -1,5 +1,5 @@
 //! The Apple clipboards: AppKit's `NSPasteboard` and UIKit's `UIPasteboard`,
-//! each driven on a dedicated background worker thread so lazy pasteboard
+//! each driven on the process's one background pasteboard lane so lazy pasteboard
 //! providers (`NSPasteboardItemDataProvider`, `NSItemProvider`, Universal
 //! Clipboard) never block the owner thread.
 

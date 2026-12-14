@@ -130,11 +130,12 @@ whether it is blocked on this spec.
 
 ## The frozen crates
 
-AGENTS.md, "Build what is accepted before designing further": while ADR-0304, ADR-0305 or
-ADR-0306 has a bullet in [gaps.md](../../../gaps.md#accepted-adr-sections-not-built-yet), a change
-to `flui-layer`, `flui-rendering`, `flui-painting` or `flui-engine` builds a task of
-`docs/plans/specs/render-scaling/` or fixes a defect. At `fcab477` ADR-0304 and ADR-0305 have
-bullets and ADR-0306 has none, so the four crates are frozen.
+AGENTS.md, "Build what is accepted before designing further": a change to `flui-layer`,
+`flui-rendering`, `flui-painting` or `flui-engine` closes an item of
+[gaps.md](../../../gaps.md#accepted-adr-sections-not-built-yet), fixes a defect, restructures
+inside the accepted decisions or carries an ADR. This spec was planned while the four crates took
+only render-scaling tasks and defect fixes, and it still calls them the frozen crates: its gates
+below hold a task of this spec to that narrower rule until the spec is restated.
 
 - **G1.** A task of this spec that edits a frozen crate does not start while a bullet stands,
   unless the owner grants that task an exception in `tasks.md`. Such a task is marked *gated*

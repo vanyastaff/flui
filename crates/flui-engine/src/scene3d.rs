@@ -368,7 +368,6 @@ impl GpuReplay {
             items: sub.items,
             final_segment: sub.final_segment,
             opacity: 1.0,
-            tint_rgb: [1.0; 3],
             bounds: Rect::from_xywh(0.0, 0.0, f64::from(dim.0), f64::from(dim.1)),
             blend: BlendMode::SrcOver,
             filters: LayerFilterChain::default(),
