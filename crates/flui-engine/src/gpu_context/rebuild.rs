@@ -115,9 +115,11 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
 ///
 /// wgpu calls both closures from inside its own calls (a submit, a poll,
 /// `Device::destroy`), so each is an entry from outside the crate: the log (a
-/// subscriber is user code) and the owner's `loss_wake` run contained, and the
-/// domain is marked lost before either of them, so a panic in one still
-/// leaves the loss recorded and never unwinds through wgpu's frames.
+/// subscriber is user code), the owner's `loss_wake` and the release of the
+/// domain run contained, and the domain is marked lost before any
+/// of them, so a panic in one still leaves the loss recorded and never unwinds
+/// through wgpu's frames. A loss reported for a domain already dropped wakes
+/// nobody.
 pub(super) fn install_device_diagnostics(
     domain: &Arc<DeviceDomain>,
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -133,15 +135,20 @@ pub(super) fn install_device_diagnostics(
     }));
     let lost = Arc::downgrade(domain);
     device.set_device_lost_callback(move |reason, message| {
-        if let Some(domain) = lost.upgrade() {
+        let domain = lost.upgrade();
+        if let Some(domain) = &domain {
             domain.mark_lost();
         }
         contain_os_entry("wgpu device lost", || {
             tracing::error!(?reason, %message, "wgpu device lost: the GPU context is gone");
         });
-        if let Some(wake) = &loss_wake {
+        // A context already retired has no owner waiting on this loss.
+        if let (Some(_), Some(wake)) = (&domain, &loss_wake) {
             contain_os_entry("wgpu device lost wake", || wake());
         }
+        // This may be the last reference to the domain, whose `Drop` polls the
+        // device once more.
+        contain_os_entry("wgpu device lost release", move || drop(domain));
     });
 }
 
@@ -413,6 +420,82 @@ mod tests {
             woken.load(Ordering::SeqCst),
             1,
             "the wake ran after the log panicked"
+        );
+    }
+
+    #[test]
+    fn the_loss_wake_finds_the_domain_already_marked_lost() {
+        let domain = domain();
+        let seen_lost = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let seen_lost = Arc::clone(&seen_lost);
+            let domain = Arc::downgrade(&domain);
+            Arc::new(move || {
+                let lost = domain.upgrade().is_some_and(|domain| domain.is_lost());
+                seen_lost.store(1 + usize::from(lost), Ordering::SeqCst);
+            })
+        };
+        install_device_diagnostics(&domain, Some(wake));
+
+        lose(&domain);
+
+        assert_eq!(
+            seen_lost.load(Ordering::SeqCst),
+            2,
+            "the wake ran (1) and read the domain as lost (2)"
+        );
+    }
+
+    #[test]
+    fn a_loss_of_a_dropped_domain_wakes_nobody() {
+        let domain = domain();
+        let device = domain.device().clone();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        install_device_diagnostics(&domain, Some(wake));
+        drop(domain);
+
+        device.destroy();
+        let _polled = device.poll(wgpu::PollType::Poll);
+
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_panicking_subscriber_stays_inside_the_uncaptured_error_callback() {
+        let domain = domain();
+        install_device_diagnostics(&domain, None);
+        let device = domain.device();
+
+        // A texture of no extent fails validation with no error scope open,
+        // so wgpu reports it to the uncaptured-error callback.
+        let reported = tracing::subscriber::with_default(PanickingSubscriber, || {
+            flui_foundation::panic::catch(|| {
+                let _texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: 0,
+                        height: 0,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+            })
+        });
+
+        assert!(
+            reported.is_ok(),
+            "the subscriber's panic left wgpu's callback"
         );
     }
 }
