@@ -428,9 +428,8 @@ impl DrawSegment {
     pub(crate) fn new() -> Self {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
     }
-    /// An empty segment that takes this one's place: it carries this
-    /// segment's budget on, so the caller replaces this segment with it
-    /// (sealing) and records nothing more here.
+    /// An empty segment on this one's budget, left in this one's place once
+    /// its content is taken (a filter op's input after its replay).
     pub(crate) fn empty_successor(&self) -> Self {
         Self::with_budget(self.budget.clone())
     }

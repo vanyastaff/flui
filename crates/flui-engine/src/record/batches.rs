@@ -181,21 +181,19 @@ impl RecordTarget<'_> {
     /// Seals the open segment into the order and opens its successor from the
     /// pool, on the same budget.
     ///
-    /// An empty segment that holds no recording error stays open. An empty
-    /// one that holds an error is replaced, so its successor carries the
-    /// error on, and is parked rather than pushed: an empty segment never
-    /// reaches the order, which would cost an empty GPU pass.
+    /// A segment that records nothing stays open, since an empty segment in
+    /// the order would cost an empty GPU pass; its clip table starts over,
+    /// because no draw names an entry of it, so a seal always leaves a table
+    /// with room. A segment that holds only a recording error is not empty:
+    /// it is pushed, and replay reports its error.
     pub(crate) fn seal(&mut self) {
-        if self.segment.is_empty() && self.segment.recording_result().is_ok() {
+        if self.segment.is_empty() {
+            self.segment.clip_table.clear();
             return;
         }
         let successor = self.pool.successor(self.segment.budget.clone());
         let completed = std::mem::replace(self.segment, successor);
-        if completed.is_empty() {
-            self.pool.park_segment(completed);
-        } else {
-            self.order.push(DrawItem::Segment(completed.seal_boxed()));
-        }
+        self.order.push(DrawItem::Segment(completed.seal_boxed()));
     }
 }
 
@@ -649,5 +647,40 @@ mod tests {
             (vertices.len(), indices.len()),
             "the replay draws the whole path"
         );
+    }
+
+    /// Draws that intern a clip and then record nothing (a paragraph of
+    /// spaces, a paragraph culled glyph by glyph) fill the clip table of a
+    /// segment that stays empty. The next clip seals, and the seal leaves a
+    /// table with room.
+    ///
+    /// Red-check: return from `RecordTarget::seal` for an empty segment
+    /// without clearing its clip table, and the last intern panics.
+    #[test]
+    fn a_full_clip_table_of_an_empty_segment_takes_the_next_clip() {
+        let clip = |x: f32| crate::record::state_stack::ResolvedClip {
+            rrect: [x, 0.0, 10.0, 10.0, 2.0, 2.0, 2.0, 2.0],
+            kind: [1, 0, 0, 0],
+            device_to_local: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        };
+        let mut segment = Box::new(DrawSegment::new());
+        let mut order = Vec::new();
+        let mut pool = SegmentPool::new();
+        let mut target = RecordTarget {
+            segment: &mut segment,
+            order: &mut order,
+            pool: &mut pool,
+        };
+        let mut x = 0.0_f32;
+        while target.segment.clip_table.can_intern(clip(x)) {
+            DrawBatcher::intern_clip(&mut target, clip(x));
+            x += 1.0;
+        }
+        assert!(target.segment.is_empty(), "no draw was recorded");
+
+        let id = DrawBatcher::intern_clip(&mut target, clip(x));
+
+        assert_ne!(id, 0, "the clip has an entry of its own");
+        assert!(order.is_empty(), "an empty segment is not pushed");
     }
 }
