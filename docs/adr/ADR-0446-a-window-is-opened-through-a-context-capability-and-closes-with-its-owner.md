@@ -74,12 +74,14 @@ window, who owns it, and how does it learn the window failed to open?
 
 Chosen option: 2, because it is the only one that holds every driver.
 
-- **Where the types and the rules live.** `flui-view` holds the capability types: `Windows`,
-  `OpenWindow`, its state `OpenState`, `OpenError` and the description `NewWindow`. `flui-runtime`
-  holds the loop's window table and every rule below (the state, the drop, the bound, the hand-off
-  to the loop), behind one trait a host implements to create and destroy a native window and mount
-  a root in a new UI runtime. `flui-app`'s runner and `flui-testing`'s headless host each implement
-  that trait and nothing more, so the rules exist once.
+- **Where the types and the rules live.** `flui-view` holds the capability types (`Windows`,
+  `OpenWindow`, its state `OpenState`, `OpenError` and the description `NewWindow`) and, beside
+  them, the loop's window table (`WindowTable`) with every rule below (the state, the drop, the
+  bound, the hand-off to the loop), behind one trait, `WindowHost`, that a host implements to
+  create and destroy a native window and mount a root in a new UI runtime. The rules are
+  owner-thread state that names no host, and `flui-view` is below both hosts, while
+  `flui-testing`'s headless host does not depend on `flui-app`. `flui-app`'s runner and `flui-testing`'s headless host each implement that trait and
+  nothing more, so the rules exist once.
 - **Reaching it.** `LifecycleContext::windows(&self) -> Option<Windows>`; `BuildContext` has no
   such method. The launch callbacks that run on the owner thread with the loop up (`on_ready`,
   `on_open_files`, which a later instance's launch also reaches) receive the same
@@ -144,7 +146,7 @@ Chosen option: 2, because it is the only one that holds every driver.
   another thread or from `build` does not compile, and `APP_RUNTIME` loses two of its readers.
 - Good, because a failure to open has one place to show, the guard's state, instead of a future
   the caller may drop.
-- Good, because the window table's rules are written once, in `flui-runtime`, for every host.
+- Good, because the window table's rules are written once, in `flui-view`, for every host.
 - Bad, because a window opened by a state is asked to close when that state is disposed: a window
   meant to outlive the page that opened it is held higher, or detached.
 - Bad, because a second view of the same widget tree (a detached inspector over the same state)
@@ -154,7 +156,7 @@ Chosen option: 2, because it is the only one that holds every driver.
 
 ### Confirmation
 
-- `flui-runtime` tests of the window table, over a host that creates no native window: an open
+- `flui-view` tests of the window table, over a host that creates no native window: an open
   reaches `Open` with a handle; a root that panics reaches `Failed` with its cause; a quit cancels
   a pending open as `Failed(Quitting)`; a guard dropped before installation leaves no window and
   releases its reservation; one dropped while the root mounts closes the window once it is open;
