@@ -60,7 +60,7 @@ pub use command::{
 pub use device_health::DeviceHealth;
 pub use device_request::{DeviceRequestId, DeviceWaker};
 pub use inbox::{SlotFailure, SlotPhase, SlotStatus};
-pub use sender::{DeviceRetryStats, PainterEpoch, RasterSender};
+pub use sender::{DeviceRetryStats, DeviceSnapshot, PainterEpoch, RasterSender};
 pub(crate) use slot::SlotMint;
 pub use slot::{SlotDomain, SlotId};
 use surface::SurfaceEvent;
@@ -614,14 +614,14 @@ impl<B: RasterBackend> RasterExecutor<B> {
             self.after_rebuild(refused, first);
         }
         let now = self.now(first);
-        let _published = self.publish_device(None, now, first);
-        // Counted after the health is published, which an owner reading the
-        // count first then reads (`RasterSender::device_retry_stats`).
-        {
-            let mut record = self.shared.device();
-            record.retries.served += 1;
-            record.retries.unadopted += u64::from(!was_adopted);
-        }
+        let _published = self.publish_device(
+            None,
+            Some(ServedRetry {
+                adopted: was_adopted,
+            }),
+            now,
+            first,
+        );
         if was_adopted {
             report(Report::DeviceRebuilt, first);
         }
@@ -732,7 +732,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 rebuilt = true;
             }
         }
-        let after = self.publish_device(failure, now, first);
+        let after = self.publish_device(failure, None, now, first);
         if lost && !before.is_lost() {
             report(Report::DeviceLost, first);
         }
@@ -753,7 +753,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         }
         self.rebuilds.note_lost();
         let now = self.now(first);
-        let _published = self.publish_device(None, now, first);
+        let _published = self.publish_device(None, None, now, first);
         report(Report::DeviceLost, first);
         true
     }
@@ -772,21 +772,28 @@ impl<B: RasterBackend> RasterExecutor<B> {
         }
     }
 
-    /// Write the device's health, its next attempt and a new failure into the
-    /// record the owner reads; answers the health written. The failure it
-    /// replaces is dropped outside the lock and contained.
+    /// Write the device's health, its next attempt, a new failure and a
+    /// retry this turn served into the record the owner reads, in one
+    /// critical section; answers the health written. The failure it replaces
+    /// is dropped outside the lock and contained.
     fn publish_device(
         &self,
         failure: Option<Error>,
+        served: Option<ServedRetry>,
         now: web_time::Instant,
         first: &mut FirstPanic,
     ) -> DeviceHealth {
         let health = self.rebuilds.health();
-        let next_attempt_at = self.rebuilds.next_attempt_at(now);
+        let retry_at = self.rebuilds.next_attempt_at(now);
         let replaced = {
             let mut record = self.shared.device();
-            record.health = health;
-            record.next_attempt_at = next_attempt_at;
+            record.snapshot.health = health;
+            record.snapshot.retry_at = retry_at;
+            if let Some(ServedRetry { adopted }) = served {
+                let retries = &mut record.snapshot.retries;
+                retries.served = retries.served.saturating_add(1);
+                retries.unadopted = retries.unadopted.saturating_add(u64::from(!adopted));
+            }
             let replaced = match failure {
                 Some(error) => record.failure.replace(error),
                 None => None,
@@ -1544,6 +1551,14 @@ fn report_each<const N: usize>(reports: [Option<Report>; N], first: &mut FirstPa
     for each in reports.into_iter().flatten() {
         report(each, first);
     }
+}
+
+/// A `RetryDevice` command a turn served, counted in the record in the same
+/// write as the health its adoption left.
+#[derive(Clone, Copy)]
+struct ServedRetry {
+    /// The executor adopted the device the retry carried.
+    adopted: bool,
 }
 
 /// What a frame did to its slot's surface.

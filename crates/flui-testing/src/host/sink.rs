@@ -236,6 +236,7 @@ impl FrameSink for HeadlessSink {
         // presentation that produced it, as the raster host takes them; a
         // lineage renewed during this pump is claimed after it.
         self.textures.frames.clear();
+        self.textures.surfaces.clear();
         self.textures.retired.clear();
         let lineage = publication.scene.id().lineage();
         self.unclaimed = None;

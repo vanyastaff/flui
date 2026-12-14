@@ -3,7 +3,9 @@
 //!
 //! A [`TextureRegistry`] belongs to one presentation. [`TextureRegistry::register`]
 //! issues a [`TextureRegistration`]: an owned handle whose [`TextureId`] is never
-//! issued again, which accepts frames until it is dropped. Each frame is held as
+//! issued again, which accepts frames until it is dropped. A frame is a CPU image
+//! ([`TextureRegistration::submit_frame`]) or a GPU surface its producer lends
+//! ([`TextureRegistration::submit_surface`], ADR-0444). Each is held as
 //! its id's pending frame and wakes the presentation, as Flutter's
 //! `markTextureFrameAvailable` schedules a frame: the runtime's next frame,
 //! finding the registry holding updates its held version draws
@@ -17,10 +19,11 @@
 
 use std::{fmt, num::NonZeroU64, sync::Arc};
 
+use crate::external_surface::{ExternalSurface, SurfaceAccess};
 use flui_foundation::IdMint;
 use flui_painting::paint::{Image, TextureId};
 use parking_lot::Mutex;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A presentation's external textures. Cloning shares the registry.
 #[derive(Clone)]
@@ -33,13 +36,21 @@ struct Shared {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+/// A texture's frame not yet taken. Dropping a surface ends its access, which
+/// runs its producer's callback, so one is never dropped under the registry's
+/// lock.
+enum Pending {
+    Image(Image),
+    Surface(SurfaceAccess),
+}
+
 #[derive(Default)]
 struct State {
     /// Texture ids, never reissued: a stale layer or draw may still name
     /// a retired one.
     ids: IdMint<NonZeroU64>,
     /// Each live texture's frame not yet taken.
-    live: FxHashMap<TextureId, Option<Image>>,
+    live: FxHashMap<TextureId, Option<Pending>>,
     retired: Vec<TextureId>,
     /// How many entries of `live` hold a frame.
     pending: usize,
@@ -52,12 +63,17 @@ struct State {
 pub struct TextureIdsExhaustedError;
 
 /// What the raster backend applies before rendering: the newest frame of each
-/// texture that received one, and the ids to release.
+/// texture that received one, as an image or as a surface, and the ids to
+/// release. A texture has at most one entry in `frames` and `surfaces`
+/// together.
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct TextureUpdates {
-    /// The newest frame per texture since the previous update.
+    /// The newest CPU frame per texture since the previous update.
     pub frames: Vec<(TextureId, Image)>,
+    /// The newest GPU surface per texture since the previous update
+    /// (ADR-0444).
+    pub surfaces: Vec<(TextureId, SurfaceAccess)>,
     /// Textures whose registration was dropped.
     pub retired: Vec<TextureId>,
 }
@@ -69,6 +85,7 @@ impl TextureUpdates {
     pub fn from_frames(frames: Vec<(TextureId, Image)>) -> Self {
         Self {
             frames,
+            surfaces: Vec::new(),
             retired: Vec::new(),
         }
     }
@@ -76,40 +93,164 @@ impl TextureUpdates {
     /// Whether there is nothing to apply.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.frames.is_empty() && self.retired.is_empty()
+        self.frames.is_empty() && self.surfaces.is_empty() && self.retired.is_empty()
+    }
+
+    /// Every texture these updates change the pixels of: one with a new
+    /// frame or surface, and one retired.
+    pub fn changed(&self) -> impl Iterator<Item = TextureId> + '_ {
+        let frames = self.frames.iter().map(|(id, _)| *id);
+        let surfaces = self.surfaces.iter().map(|(id, _)| *id);
+        frames.chain(surfaces).chain(self.retired.iter().copied())
     }
 
     /// Fold `newer`, taken after these, into these, as one update that
-    /// applies both: a texture's frame in `newer` replaces its frame here, a
-    /// texture `newer` retires loses its frame here, and the retirements of
+    /// applies both: a texture's frame or surface in `newer` replaces what it
+    /// has here, a texture `newer` retires loses it, and the retirements of
     /// both are kept. An id is never issued again, so no frame follows its
     /// retirement.
     pub fn merge(&mut self, newer: Self) {
-        let Self { frames, retired } = newer;
+        let Self {
+            frames,
+            surfaces,
+            retired,
+        } = newer;
         if self.is_empty() {
-            *self = Self { frames, retired };
+            *self = Self {
+                frames,
+                surfaces,
+                retired,
+            };
             return;
         }
-        if self
-            .frames
-            .len()
-            .saturating_mul(retired.len() + frames.len())
-            > 64
-        {
-            let superseded: rustc_hash::FxHashSet<TextureId> = retired
+        let newer = retired.len() + frames.len() + surfaces.len();
+        if self.held().saturating_mul(newer) > 64 {
+            let superseded: FxHashSet<TextureId> = retired
                 .iter()
                 .copied()
                 .chain(frames.iter().map(|(id, _)| *id))
+                .chain(surfaces.iter().map(|(id, _)| *id))
                 .collect();
             self.frames.retain(|(id, _)| !superseded.contains(id));
+            self.surfaces.retain(|(id, _)| !superseded.contains(id));
         } else {
-            self.frames.retain(|(id, _)| {
-                !retired.contains(id) && !frames.iter().any(|(newer_id, _)| newer_id == id)
-            });
+            let superseded = |id: &TextureId| {
+                retired.contains(id)
+                    || frames.iter().any(|(newer_id, _)| newer_id == id)
+                    || surfaces.iter().any(|(newer_id, _)| newer_id == id)
+            };
+            self.frames.retain(|(id, _)| !superseded(id));
+            self.surfaces.retain(|(id, _)| !superseded(id));
         }
         self.frames.extend(frames);
+        self.surfaces.extend(surfaces);
         self.retired.extend(retired);
     }
+
+    /// The entries held in `frames` and `surfaces` together.
+    fn held(&self) -> usize {
+        self.frames.len() + self.surfaces.len()
+    }
+
+    /// Where `id`'s entry is held, by a scan of both lists.
+    fn find(&self, id: TextureId) -> Option<Held> {
+        if let Some(at) = self.frames.iter().position(|(held, _)| *held == id) {
+            return Some(Held::Frame(at));
+        }
+        self.surfaces
+            .iter()
+            .position(|(held, _)| *held == id)
+            .map(Held::Surface)
+    }
+
+    /// Puts each of `newer` in as its texture's entry and hands the entries
+    /// they replace, of either kind, to `replaced`, for the caller to drop
+    /// where it holds no lock. An entry of the same kind is replaced in
+    /// place. Past eight held entries both lists are indexed once, so the
+    /// fold stays linear in the number of textures. `newer` names an id at
+    /// most once.
+    fn replace_each(
+        &mut self,
+        newer: impl Iterator<Item = (TextureId, Pending)>,
+        replaced: &mut Vec<Pending>,
+    ) {
+        let index: Option<FxHashMap<TextureId, Held>> = (self.held() > 8).then(|| {
+            let frames = self.frames.iter().enumerate();
+            let surfaces = self.surfaces.iter().enumerate();
+            frames
+                .map(|(at, (id, _))| (*id, Held::Frame(at)))
+                .chain(surfaces.map(|(at, (id, _))| (*id, Held::Surface(at))))
+                .collect()
+        });
+        // Ids whose held entry is of the other kind than their new one: taken
+        // out after the loop, so that the positions the loop reads hold.
+        let mut left_frames = FxHashSet::<TextureId>::default();
+        let mut left_surfaces = FxHashSet::<TextureId>::default();
+        for (id, pending) in newer {
+            let held = match &index {
+                Some(index) => index.get(&id).copied(),
+                None => self.find(id),
+            };
+            match (held, pending) {
+                (Some(Held::Frame(at)), Pending::Image(image)) => {
+                    let older = std::mem::replace(&mut self.frames[at].1, image);
+                    replaced.push(Pending::Image(older));
+                }
+                (Some(Held::Surface(at)), Pending::Surface(surface)) => {
+                    let older = std::mem::replace(&mut self.surfaces[at].1, surface);
+                    replaced.push(Pending::Surface(older));
+                }
+                (held, Pending::Image(image)) => {
+                    if held.is_some() {
+                        left_surfaces.insert(id);
+                    }
+                    self.frames.push((id, image));
+                }
+                (held, Pending::Surface(surface)) => {
+                    if held.is_some() {
+                        left_frames.insert(id);
+                    }
+                    self.surfaces.push((id, surface));
+                }
+            }
+        }
+        if !left_frames.is_empty() {
+            replaced.extend(
+                self.frames
+                    .extract_if(.., |(id, _)| left_frames.contains(id))
+                    .map(|(_, image)| Pending::Image(image)),
+            );
+        }
+        if !left_surfaces.is_empty() {
+            replaced.extend(
+                self.surfaces
+                    .extract_if(.., |(id, _)| left_surfaces.contains(id))
+                    .map(|(_, surface)| Pending::Surface(surface)),
+            );
+        }
+    }
+
+    /// Takes every entry, of either kind, whose id `gone` answers for, into
+    /// `taken`.
+    fn take_where(&mut self, gone: impl Fn(&TextureId) -> bool, taken: &mut Vec<Pending>) {
+        taken.extend(
+            self.frames
+                .extract_if(.., |(id, _)| gone(id))
+                .map(|(_, image)| Pending::Image(image)),
+        );
+        taken.extend(
+            self.surfaces
+                .extract_if(.., |(id, _)| gone(id))
+                .map(|(_, surface)| Pending::Surface(surface)),
+        );
+    }
+}
+
+/// Where a texture's entry sits in a [`TextureUpdates`].
+#[derive(Clone, Copy)]
+enum Held {
+    Frame(usize),
+    Surface(usize),
 }
 
 impl TextureRegistry {
@@ -182,8 +323,8 @@ impl TextureRegistry {
 
     /// Takes the pending updates into `into`, folded as
     /// [`TextureUpdates::merge`] folds a newer update. Small working sets
-    /// (`<= 8` live frames) scan in place without allocating once `into` has
-    /// grown; larger sets index `into.frames` with `FxHashMap`/`FxHashSet` to
+    /// (`<= 8` held frames and surfaces) scan in place without allocating once
+    /// `into` has grown; larger sets index `into` with `FxHashMap`/`FxHashSet` to
     /// stay linear in the number of textures.
     pub fn take_updates_into(&self, into: &mut TextureUpdates) {
         // The frames newer ones replace, and the frames of retired ids, drop
@@ -198,50 +339,18 @@ impl TextureRegistry {
                 ..
             } = &mut *state;
             if *pending > 0 {
-                if into.frames.len() > 8 {
-                    let mut index: rustc_hash::FxHashMap<TextureId, usize> = into
-                        .frames
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (id, _))| (*id, i))
-                        .collect();
-                    for (id, frame) in live.iter_mut() {
-                        let Some(frame) = frame.take() else { continue };
-                        if let Some(&at) = index.get(id) {
-                            replaced.push(std::mem::replace(&mut into.frames[at].1, frame));
-                        } else {
-                            let at = into.frames.len();
-                            into.frames.push((*id, frame));
-                            index.insert(*id, at);
-                        }
-                    }
-                } else {
-                    for (id, frame) in live.iter_mut() {
-                        let Some(frame) = frame.take() else { continue };
-                        if let Some(at) = into.frames.iter().position(|(held, _)| held == id) {
-                            replaced.push(std::mem::replace(&mut into.frames[at].1, frame));
-                        } else {
-                            into.frames.push((*id, frame));
-                        }
-                    }
-                }
+                let newer = live
+                    .iter_mut()
+                    .filter_map(|(id, frame)| Some((*id, frame.take()?)));
+                into.replace_each(newer, &mut replaced);
                 *pending = 0;
             }
             if !retired.is_empty() {
-                if into.frames.len().saturating_mul(retired.len()) > 64 {
-                    let retired_set: rustc_hash::FxHashSet<TextureId> =
-                        retired.iter().copied().collect();
-                    replaced.extend(
-                        into.frames
-                            .extract_if(.., |(id, _)| retired_set.contains(id))
-                            .map(|(_, frame)| frame),
-                    );
+                if into.held().saturating_mul(retired.len()) > 64 {
+                    let retired_set: FxHashSet<TextureId> = retired.iter().copied().collect();
+                    into.take_where(|id| retired_set.contains(id), &mut replaced);
                 } else {
-                    replaced.extend(
-                        into.frames
-                            .extract_if(.., |(id, _)| retired.contains(id))
-                            .map(|(_, frame)| frame),
-                    );
+                    into.take_where(|id| retired.contains(id), &mut replaced);
                 }
                 into.retired.append(retired);
             }
@@ -249,19 +358,29 @@ impl TextureRegistry {
         drop(replaced);
     }
 
-    fn submit(&self, id: TextureId, frame: Image) {
-        // The frame a newer one replaces drops after the lock.
+    fn submit(&self, id: TextureId, frame: Pending) {
+        // The frame a newer one replaces, or this one when its texture is
+        // gone, drops after the lock.
         let replaced = {
             let mut state = self.shared.state.lock();
             let State { live, pending, .. } = &mut *state;
-            let Some(slot) = live.get_mut(&id) else {
-                return;
-            };
-            let replaced = slot.replace(frame);
-            if replaced.is_none() {
-                *pending += 1;
+            match live.get_mut(&id) {
+                Some(slot) => {
+                    let replaced = slot.replace(frame);
+                    if replaced.is_none() {
+                        *pending += 1;
+                    }
+                    Ok(replaced)
+                }
+                None => Err(frame),
             }
-            replaced
+        };
+        let replaced = match replaced {
+            Ok(replaced) => replaced,
+            Err(unplaced) => {
+                drop(unplaced);
+                return;
+            }
         };
         // Outside the lock: the wake is the host's, and may reach this
         // registry again. The frame is already pending, so a wake that panics
@@ -316,7 +435,18 @@ impl TextureRegistration {
     /// Hands over the texture's next frame, from any thread. A frame not yet
     /// drawn is replaced, and the presentation wakes to draw it.
     pub fn submit_frame(&self, frame: Image) {
-        self.registry.submit(self.id, frame);
+        self.registry.submit(self.id, Pending::Image(frame));
+    }
+
+    /// Lends the texture a GPU surface as its next frame, from any thread,
+    /// and wakes the presentation to draw it (ADR-0444). The raster side
+    /// samples the surface's memory in place: no texel is copied on the CPU
+    /// or uploaded. A surface not yet drawn is replaced like a frame, and
+    /// every surface's [`ExternalSurface::ended`] callback runs once, when no
+    /// frame reads it any more or none ever did.
+    pub fn submit_surface(&self, surface: ExternalSurface) {
+        self.registry
+            .submit(self.id, Pending::Surface(SurfaceAccess::begin(surface)));
     }
 }
 

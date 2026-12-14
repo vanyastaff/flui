@@ -11,8 +11,9 @@
 //! there is logged and the thread goes on. [`post`] hands one to the Java
 //! main thread; every closure the Android host posts there goes through it.
 //! Java receives nothing from a
-//! posted closure, and an exception its JNI calls leave pending is caught by
-//! android-activity's attachment of the thread, so the Activity goes on.
+//! posted closure; the thread is already attached, so an exception its JNI
+//! calls leave pending is cleared by the attachment helper it calls through
+//! (`JavaView::attached`, `activity::with_activity`), not by the attachment.
 //!
 //! android-activity keeps a closure it cannot deliver (its callback state is
 //! leaked, not dropped), so on Android the report for work dropped unrun may

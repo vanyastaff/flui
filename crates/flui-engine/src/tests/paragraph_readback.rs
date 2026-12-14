@@ -46,10 +46,17 @@ fn the_engine_does_not_shape() {
             "layers/dispatcher.rs",
             include_str!("../layers/dispatcher.rs"),
         ),
-        ("layers/render.rs", include_str!("../layers/render.rs")),
         (
-            "layers/command_renderer.rs",
-            include_str!("../layers/command_renderer.rs"),
+            "layers/dispatcher/commands.rs",
+            include_str!("../layers/dispatcher/commands.rs"),
+        ),
+        (
+            "layers/dispatcher/state_stack.rs",
+            include_str!("../layers/dispatcher/state_stack.rs"),
+        ),
+        (
+            "layers/dispatcher/layer_scope.rs",
+            include_str!("../layers/dispatcher/layer_scope.rs"),
         ),
         ("layers/routing.rs", include_str!("../layers/routing.rs")),
         ("painter/draw.rs", include_str!("../painter/draw.rs")),
