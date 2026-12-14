@@ -1659,6 +1659,22 @@ fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
         refused[0]["error"]["code"], "invalid_argument",
         "{refused:?}"
     );
+    // The app's event naming a window, alone, is refused too: it is no window's event.
+    elsewhere.receive(
+        &line(
+            &json!({ "id": 2, "method": "events.subscribe", "params": { "events": [
+            { "event": "app.reloaded", "window": "w1" },
+        ] } }),
+        ),
+        now,
+    );
+    elsewhere.poll(now, &elsewhere_waker);
+    let refused = transmitted(&mut elsewhere);
+    assert_eq!(
+        (&refused[0]["id"], &refused[0]["error"]["code"]),
+        (&json!(2), &json!("invalid_argument")),
+        "{refused:?}"
+    );
     observer.poll(now, &waker);
     assert_eq!(
         transmitted(&mut observer),

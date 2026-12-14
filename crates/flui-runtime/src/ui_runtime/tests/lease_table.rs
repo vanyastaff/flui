@@ -482,6 +482,10 @@ fn a_subscription_is_one_hold_of_one_lease() {
     let refused =
         subscribe(subscribe_frames(elsewhere)).expect_err("a filter naming another window");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+    let mut mixed = subscribe_frames(at);
+    mixed.events.extend(subscribe_frames(elsewhere).events);
+    let refused = subscribe(mixed).expect_err("its own window's filter, then another's");
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
 
     let made: Vec<Subscription> = (0..16)
         .map(|n| {
@@ -1224,5 +1228,100 @@ fn a_holders_end_answers_every_request_it_parked_gone() {
     assert!(
         state.agent_layer_reads.borrow().is_empty(),
         "no layer read stays parked"
+    );
+}
+
+/// A runtime admits 32 observers' leases over all its windows: with seven in each of four
+/// windows and four in a fifth, the next observer is refused `busy` in a window that has room,
+/// and a driver is still admitted there.
+///
+/// Fails if the runtime's bound is not held, or if it refuses a driver.
+#[test]
+fn a_runtime_admits_thirty_two_observers_and_a_driver_past_them() {
+    use crate::ui_runtime::agent_lease::{MAX_RUNTIME_OBSERVERS, MAX_WINDOW_OBSERVERS};
+
+    let (mut ui_runtime, window) = shown();
+    let mut windows = vec![window];
+    for _ in 0..MAX_RUNTIME_OBSERVERS / MAX_WINDOW_OBSERVERS {
+        let id = ui_runtime.install_second_presentation_for_test();
+        windows.push(ui_runtime.dev_agent_window(id).expect("vended"));
+    }
+    let observers: Vec<WindowLease> = (0..MAX_RUNTIME_OBSERVERS)
+        .map(|n| {
+            open(
+                &ui_runtime,
+                &windows[n / MAX_WINDOW_OBSERVERS],
+                ClientRole::Observer,
+            )
+            .unwrap_or_else(|refused| panic!("observer {n}: {refused:?}"))
+        })
+        .collect();
+    let last = windows.last().expect("windows");
+    let refused = open(&ui_runtime, last, ClientRole::Observer)
+        .expect_err("an observer past the runtime's bound");
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+    assert_eq!(
+        refused.retry,
+        flui_protocol::error::Retry::Soon,
+        "{refused:?}"
+    );
+    open(&ui_runtime, last, ClientRole::Driver).expect("a driver is not an observer");
+    assert_eq!(observers.len(), MAX_RUNTIME_OBSERVERS);
+}
+
+/// Two leases in one window are given different recording numbers, so a stop names one
+/// recording of the window by its number.
+///
+/// Fails if each lease numbers its holds on its own.
+#[test]
+fn two_leases_in_one_window_are_given_different_numbers() {
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let first = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    let second = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let start = |lease: &WindowLease| -> Recording {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+                .expect("room"),
+        )
+        .expect("the recording starts")
+    };
+    let (one, two) = (start(&first), start(&second));
+    assert_ne!(one.recording, two.recording, "{one:?} {two:?}");
+}
+
+/// A recording whose start's answer was dropped unread still writes its rows into the lease's
+/// stream: the start is served, and the lease holds the recording until it ends.
+///
+/// Fails if a start whose asker went away holds a recording that writes nowhere.
+#[test]
+fn a_recording_whose_start_answer_was_dropped_writes_to_the_stream() {
+    use flui_protocol::events::Event;
+
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let asked = lease
+        .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+        .expect("room");
+    drop(asked);
+    let _report = ui_runtime.drain_commands();
+    ui_runtime.record_preferences(
+        1,
+        std::sync::Arc::new(flui_platform::SystemPreferences::default()),
+    );
+    let _report = ui_runtime.drain_commands();
+    let mut rows = Vec::new();
+    while let Some(event) = lease.stream().try_next() {
+        if let Event::RecordingRow(row) = event {
+            rows.push(row.row);
+        }
+    }
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, flui_protocol::input_recording::Row::Preferences(_))),
+        "{rows:?}"
     );
 }
