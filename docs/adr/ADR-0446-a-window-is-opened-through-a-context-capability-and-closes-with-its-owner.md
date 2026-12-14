@@ -135,9 +135,10 @@ Chosen option: 2, because it is the only one that holds every driver.
   `AppHandle::request_show_main_window` hands out an address, which only they turn into a window.
   A declarative `Window` view is not part of it: replacing another runtime's root from the
   opener's rebuild is an operation no record defines yet.
-- **Order of the changes.** ADR-0091's Verification lands first. `docs/gaps.md` ties stabilizing
-  to it; the change that lands `Windows` deletes `unstable-windows` and rewrites that bullet,
-  since the three names it would stabilize are removed instead.
+- **Order of the changes.** ADR-0091's Verification lands first. `Windows` and its table land
+  next in `flui-view`, with no host. The change that gives the runner and the headless host the
+  table deletes `unstable-windows` and rewrites the `docs/gaps.md` bullet that ties stabilizing
+  to ADR-0091, since the three names it would stabilize are removed instead.
 
 ### Consequences
 
@@ -171,8 +172,10 @@ Chosen option: 2, because it is the only one that holds every driver.
   quit; `close_now` closes past the guard. A `flui-app` test opens a window from a widget and one
   from `on_ready`, and finds each open; `LifecycleContext::windows` returns `None` on the web
   host.
-- trybuild: `BuildContext` has no `windows`; `Windows` and `OpenWindow` are not `Send`.
-- `rg` finds no `unstable-windows`, `WindowPolicy`, `open_window` or `open_secondary_window`
+- `static_assertions` in `crates/flui-view/src/windows.rs`, with the table: `Windows`,
+  `OpenWindow` and `OpenChanged` are neither `Send` nor `Sync`. With the hosts, trybuild:
+  `BuildContext` has no `windows`.
+- With the hosts, `rg` finds no `unstable-windows`, `WindowPolicy`, `open_window` or `open_secondary_window`
   outside `docs/plans`, its trybuild cases and `compile_fail` doctest included.
 
 ## Pros and cons of the options

@@ -175,11 +175,11 @@ impl Release {
 /// while its window is opening or open, at most [`Self::MAX_OPEN`] of them,
 /// whether the opener keeps the window or let it go; a window that failed or
 /// closed leaves the table at once. A window the host reports that no record
-/// keeps (a second installation of one open, one installed before the host
-/// refused or panicked, one whose open failed after it was installed) is
-/// closed without asking. Dropping the table, when the loop shuts down, ends
-/// every record: an open still pending fails with [`OpenError::LoopGone`]
-/// and an open window reads as closed.
+/// keeps (a second installation of one open at another address, one installed
+/// before the host refused or panicked, one whose open failed after it was
+/// installed) is closed without asking. Dropping the table, when the loop
+/// shuts down, ends every record: an open still pending fails with
+/// [`OpenError::LoopGone`] and an open window reads as closed.
 pub struct WindowTable {
     host: Rc<dyn WindowHost>,
     tickets: IdMint<NonZeroU64>,

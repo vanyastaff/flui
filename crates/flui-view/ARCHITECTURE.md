@@ -1277,9 +1277,9 @@ state it finds afterwards, since the host may install or fail the window from
 inside the call; a host that cancelled hands the root back and drops no user
 value itself. A drop asks the window to close, at once or once it is open;
 `close_now` closes it without asking. A window the host reports that no
-record keeps (a second installation of one open, one installed before the
-host refused or panicked in `open`, one whose open failed once installed, one
-whose open was cancelled) is closed without asking. Every transition commits
+record keeps (a second installation of one open at another address, one
+installed before the host refused or panicked in `open`, one whose open
+failed once installed, one whose open was cancelled) is closed without asking. Every transition commits
 the record through `flui_foundation::panic::commit`; host calls, wakers and
 the destructors of replaced values and of a root handed back run from its
 outbox after the borrow is released, so a host that closes a window from

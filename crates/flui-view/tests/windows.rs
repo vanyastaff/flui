@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::rc::{Rc, Weak};
 use std::task::{Context, Poll};
 
@@ -21,7 +21,7 @@ use flui_view::__runtime::{
 use flui_view::RebuildReason;
 use flui_view::prelude::*;
 use flui_view::testing::windows::{HostCall, SCRIPTED_PANIC, ScriptedWindowHost, window_source};
-use flui_view::{NewWindow, OpenError, OpenState, OpenWindow, Windows};
+use flui_view::{NewWindow, OpenChanged, OpenError, OpenState, OpenWindow, Windows};
 
 /// The content every opened window gets; the scripted host never mounts it.
 #[derive(Clone)]
@@ -103,8 +103,9 @@ fn install(table: &WindowTable, ticket: OpenTicket, at: PresentationAddress) -> 
     source
 }
 
-/// A root whose last copy, when it drops, sets its flag and opens a window,
-/// as user code in a destructor may.
+/// A root whose last copy, when it drops, sets its flag, stops waiting on the
+/// window it was opened in and opens a window, as user code in a destructor
+/// may.
 #[derive(Clone)]
 struct Reopening {
     _reopens: Rc<ReopenOnDrop>,
@@ -112,6 +113,7 @@ struct Reopening {
 
 struct ReopenOnDrop {
     dropped: Rc<Cell<bool>>,
+    waiting: Rc<RefCell<Option<Pin<Box<OpenChanged>>>>>,
     windows: Windows,
     opened: Rc<RefCell<Vec<OpenWindow>>>,
 }
@@ -119,6 +121,10 @@ struct ReopenOnDrop {
 impl Drop for ReopenOnDrop {
     fn drop(&mut self) {
         self.dropped.set(true);
+        // A registered wait leaves its window's record when it drops, so
+        // this destructor reaches the record of the open being cancelled.
+        let waiting = self.waiting.borrow_mut().take();
+        drop(waiting);
         let reopened = self
             .windows
             .open(NewWindow::new().title("Reopened"), Leaf)
@@ -253,6 +259,7 @@ fn a_root_the_host_hands_back_on_cancel_drops_with_the_table_unborrowed() {
     let app = start();
     app.host.answer_cancel(true);
     let dropped = Rc::new(Cell::new(false));
+    let waiting: Rc<RefCell<Option<Pin<Box<OpenChanged>>>>> = Rc::default();
     let opened: Rc<RefCell<Vec<OpenWindow>>> = Rc::default();
     let window = app
         .windows
@@ -261,12 +268,21 @@ fn a_root_the_host_hands_back_on_cancel_drops_with_the_table_unborrowed() {
             Reopening {
                 _reopens: Rc::new(ReopenOnDrop {
                     dropped: Rc::clone(&dropped),
+                    waiting: Rc::clone(&waiting),
                     windows: app.windows.clone(),
                     opened: Rc::clone(&opened),
                 }),
             },
         )
         .expect("the open is admitted");
+    let counter = CountingWaker::new().shared();
+    let waker = counter.waker();
+    let mut changed = Box::pin(window.changed());
+    assert_eq!(
+        changed.as_mut().poll(&mut Context::from_waker(&waker)),
+        Poll::Pending
+    );
+    *waiting.borrow_mut() = Some(changed);
     drop(window);
     assert!(
         dropped.get(),

@@ -98,7 +98,8 @@ impl Default for NewWindow {
     }
 }
 
-/// Why a window did not open, at admission or later.
+/// Why a window did not open, or why it ended while open, at admission or
+/// later.
 ///
 /// Owner-thread state: a cause is shared as an `Rc`, so the error is cheap to
 /// clone into every read of [`OpenWindow::state`] and stays on the owner
@@ -139,7 +140,8 @@ pub enum OpenState {
     Opening,
     /// The window is on screen with its root mounted.
     Open,
-    /// The window did not open, for this cause.
+    /// The window did not open, or its host reported a failure after it was
+    /// installed, for this cause; the host is then told to close it.
     Failed(OpenError),
     /// The window opened and has closed, or its open was cancelled.
     Closed,
@@ -183,7 +185,8 @@ pub trait WindowHost {
     ///
     /// The refusals the host decides at admission:
     /// [`OpenError::LoopGone`] once its loop shut down and
-    /// [`OpenError::Quitting`] while the application quits. The table then
+    /// [`OpenError::Quitting`] while the application quits, and any error the
+    /// host refuses the open with. The table then
     /// keeps no record of `ticket`, and a window the host installed from
     /// inside this call is closed without asking, as after a panic here.
     fn open(&self, ticket: OpenTicket, window: NewWindow, root: BoxedView)
@@ -244,7 +247,8 @@ impl Windows {
     ///
     /// [`OpenError::LoopGone`] once the loop has shut down,
     /// [`OpenError::TooMany`] while 64 windows are open or opening, and
-    /// [`OpenError::Quitting`] while the application quits.
+    /// [`OpenError::Quitting`] while the application quits; any other error is
+    /// the host's refusal of the open.
     ///
     /// # Panics
     ///
