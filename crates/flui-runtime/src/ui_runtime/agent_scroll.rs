@@ -1,4 +1,4 @@
-//! `element.scroll_until` answered in the application (ADR-0400 §2; Flutter's
+//! `element.scroll_until_visible` answered in the application (ADR-0400 §2; Flutter's
 //! `scrollUntilVisible`): the agent scrolls the scrollable a viewport at a time, at frame
 //! boundaries, until the locator resolves to an element under it that shows, or the content stops
 //! moving.
@@ -24,7 +24,7 @@ use flui_protocol::input::gestures;
 use flui_protocol::method::{self, Method};
 use flui_protocol::{
     act::ActOutcome, act::ActionabilityParams, act::Effect, act::EffectKind, act::JournalSpan,
-    input::Direction, input::InputPath, input::ScrollUntilParams, locator::LocateParams,
+    input::Direction, input::InputPath, input::ScrollUntilVisibleParams, locator::LocateParams,
     locator::Locator, locator::Match, locator::Pick, locator::Target, locator::resolve_strict,
     snapshot::Snapshot, tree::ElementId, tree::ElementRef, tree::Node, tree::ReadQuery, tree::Rect,
 };
@@ -76,7 +76,7 @@ impl Content {
     }
 }
 
-/// `element.scroll_until`, held while it scrolls.
+/// `element.scroll_until_visible`, held while it scrolls.
 pub(super) struct ScrollSearch {
     scrollable: Aimed,
     until: Locator,
@@ -226,7 +226,7 @@ impl ScrollSearch {
         let mut params = LocateParams::new(every);
         params.max_matches = Some(MAX_MATCHES);
         let matches = agent::locate(ctx.state, ctx.window, &params)?;
-        if matches.truncated > 0 {
+        if matches.omitted > 0 {
             // A match left out may be the one under the scrollable, or a second one there.
             return Err(AgentError::InvalidArgument {
                 reason: "the locator matches more elements in the window than a scroll looks \
@@ -300,7 +300,7 @@ fn content_of(ctx: &AttemptContext<'_>, scrollable: ElementRef) -> Result<Conten
     if tree.truncated {
         // Neither whether a match is under it nor whether it moved can be told from a part.
         return Err(AgentError::NotSupported {
-            capability: method::ElementScrollUntil::NAME,
+            capability: method::ElementScrollUntilVisible::NAME,
             reason: "the scrollable holds more descendants than a scroll reads (4096)",
         });
     }
@@ -317,14 +317,14 @@ fn names_no_scrollable() -> AgentError {
     }
 }
 
-impl Serve for method::ElementScrollUntil {
+impl Serve for method::ElementScrollUntilVisible {
     fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
         record_issued_outcome(outcome, issued);
     }
 
     fn serve(
         ctx: &mut ServeContext<'_, ActOutcome>,
-        params: ScrollUntilParams,
+        params: ScrollUntilVisibleParams,
     ) -> Answer<ActOutcome> {
         if matches!(params.target, Target::Point { .. }) {
             return Answer::Now(Err(names_no_scrollable()));

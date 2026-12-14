@@ -179,7 +179,7 @@ fn an_idle_presentation_speaks_an_announcement() {
         .dev_agent_window(runtime.presentation_id())
         .expect("the runtime hosts its primary presentation");
     let mut reply = agent
-        .call::<flui_protocol::method::SemanticsAnnouncements>(
+        .call::<flui_protocol::method::WindowAnnouncements>(
             flui_protocol::events::AnnouncementsParams::new(agent.id()),
         )
         .expect("the inbox has room");

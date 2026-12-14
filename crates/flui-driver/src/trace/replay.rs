@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flui_protocol::error::Retry;
-use flui_protocol::method;
+use flui_protocol::method::{self, Method as _};
 use flui_protocol::version::ProtocolVersion;
 use serde_json::Value;
 
@@ -137,11 +137,21 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             });
             continue;
         };
-        if row.name.starts_with("session.") {
+        if crate::compose::begins_or_ends_session(row.name) {
             report.skipped.push(Skipped {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "it begins or ends a session, which the replay holds".into(),
+            });
+            continue;
+        }
+        if row.name == method::SessionCapabilities::NAME {
+            report.skipped.push(Skipped {
+                seq: command.seq,
+                method: command.method.clone(),
+                reason: "it reports the host the trace ran on, which another host answers \
+                         differently"
+                    .into(),
             });
             continue;
         }

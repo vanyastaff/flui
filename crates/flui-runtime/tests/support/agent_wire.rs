@@ -161,7 +161,7 @@ fn listed_window(
     waker: &Waker,
 ) -> String {
     session.receive(
-        &line(&json!({ "id": "window", "method": "windows.list", "params": {} })),
+        &line(&json!({ "id": "window", "method": "window.list", "params": {} })),
         now,
     );
     session.poll(now, waker);
@@ -171,7 +171,7 @@ fn listed_window(
     listed
         .first()
         .and_then(|answer| answer["result"]["windows"][0].as_str())
-        .unwrap_or_else(|| panic!("windows.list names the window: {listed:?}"))
+        .unwrap_or_else(|| panic!("window.list names the window: {listed:?}"))
         .to_owned()
 }
 

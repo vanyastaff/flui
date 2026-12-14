@@ -561,7 +561,7 @@ impl InputSource {
     }
 }
 
-/// `input.inject` (synthetic, in the app) and `input.perform` (the driver chooses the path).
+/// `input.inject` (synthetic, in the app) and `input.perform_actions` (the driver chooses the path).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -571,7 +571,7 @@ pub struct InputParams {
     pub window: WindowId,
     /// The input.
     pub actions: ActionSequence,
-    /// Which path, for `input.perform`; the session's preference when absent. `input.inject` is
+    /// Which path, for `input.perform_actions`; the session's preference when absent. `input.inject` is
     /// always synthetic.
     #[cfg_attr(
         feature = "serde",
@@ -855,13 +855,13 @@ impl ScrollIntoViewParams {
     }
 }
 
-/// `element.scroll_until`: scroll a scrollable a viewport at a time, at frame boundaries, until a
+/// `element.scroll_until_visible`: scroll a scrollable a viewport at a time, at frame boundaries, until a
 /// locator resolves inside it or its scroll extent ends (Flutter's `scrollUntilVisible`).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct ScrollUntilParams {
+pub struct ScrollUntilVisibleParams {
     /// The scrollable; a point is refused.
     pub target: Target,
     /// What to scroll to: the element it names must resolve, strictly, under the scrollable.
@@ -880,7 +880,7 @@ pub struct ScrollUntilParams {
     pub options: GestureOptions,
 }
 
-impl ScrollUntilParams {
+impl ScrollUntilVisibleParams {
     /// Scroll `target` until `until` resolves inside it.
     #[must_use]
     pub fn new(target: impl Into<Target>, until: Locator) -> Self {
@@ -1156,7 +1156,7 @@ impl Journal {
     }
 }
 
-/// What `input.release` answers: the contacts, gestures and keys the agent had held and let go.
+/// What `input.release_actions` answers: the contacts, gestures and keys the agent had held and let go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

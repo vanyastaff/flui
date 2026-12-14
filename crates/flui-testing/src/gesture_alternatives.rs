@@ -865,7 +865,7 @@ fn node_bounds<M>(
 /// The minimum target a control and its companions are held to: the default
 /// gesture settings' extent, the neutral platform's touch preset. Every path
 /// presses with a finger as well as a mouse and a virtual pointer, so the check
-/// holds each target to what a finger needs. `audit.a11y` judges another
+/// holds each target to what a finger needs. `audit.accessibility` judges another
 /// minimum, its window's for the platform's primary pointer (a mouse on a
 /// desktop platform, whose presets ask less than a finger's); both compare
 /// through [`MinimumTarget::admits`].

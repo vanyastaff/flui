@@ -100,7 +100,7 @@ pub(crate) fn starting_an_idle_presentation_animation_requests_its_first_frame()
 
 pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_frame() {
     use flui_animation::{Animation as _, AnimationController};
-    use flui_protocol::{method, motion::MotionParams, motion::MotionRequest};
+    use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
     use std::time::Duration;
 
     let mut runtime = mount_root_here();
@@ -113,7 +113,7 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
     let b_window = runtime.dev_agent_window(b).expect("B agent");
     let edit = |window: &flui_view::dev_agent::AgentWindow, request| {
         let mut answer = window
-            .call::<method::MotionSet>(MotionParams::new(window.id(), request))
+            .call::<method::ClockSet>(ClockParams::new(window.id(), request))
             .expect("admitted");
         assert_eq!(runtime.drain_commands().invoked, 1);
         answer.try_take().expect("answered").expect("valid request")
@@ -124,8 +124,8 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
         .build_on(Some(&runtime.presentations.get(b).expect("B").vsync()));
     a_owner.controller().forward().expect("A run");
     b_owner.controller().forward().expect("B run");
-    edit(&a_window, MotionRequest::new().rate(2.0));
-    edit(&b_window, MotionRequest::new().rate(0.5));
+    edit(&a_window, ClockRequest::new().rate(2.0));
+    edit(&b_window, ClockRequest::new().rate(0.5));
     let mut sink = ScriptedSink::always_presents();
     runtime.set_now_secs_for_test(0.0);
     let _ = runtime.render_frame(&mut sink);
@@ -134,12 +134,12 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
     assert!((a_owner.controller().value() - 0.5).abs() < 1e-9);
     assert!((b_owner.controller().value() - 0.125).abs() < 1e-9);
 
-    edit(&a_window, MotionRequest::new().rate(0.0));
+    edit(&a_window, ClockRequest::new().rate(0.0));
     runtime.set_now_secs_for_test(10.0);
     let _ = runtime.render_frame(&mut sink);
     assert_eq!(a_owner.controller().value(), 0.5);
     assert_eq!(b_owner.controller().value(), 1.0);
-    edit(&b_window, MotionRequest::new().rate(0.0));
+    edit(&b_window, ClockRequest::new().rate(0.0));
     runtime.set_now_secs_for_test(11.0);
     let _ = runtime.render_frame(&mut sink);
     let a_frames = runtime
@@ -154,7 +154,7 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
         .expect("B")
         .clock()
         .produced_count();
-    edit(&a_window, MotionRequest::new().step_ms(100));
+    edit(&a_window, ClockRequest::new().step_ms(100));
     let _ = runtime.render_frame(&mut sink);
     assert!((a_owner.controller().value() - 0.6).abs() < 1e-9);
     assert_eq!(
@@ -187,7 +187,7 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
         a_frames + 1,
         "a paused run cannot keep producing after its explicit step"
     );
-    edit(&b_window, MotionRequest::new().step_ms(50));
+    edit(&b_window, ClockRequest::new().step_ms(50));
     let _ = runtime.render_frame(&mut sink);
     assert_eq!(
         runtime
@@ -240,7 +240,7 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
 /// where the step left it, at the raw time that passed since the resume.
 pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
     use flui_animation::{Animation as _, AnimationController};
-    use flui_protocol::{method, motion::MotionParams, motion::MotionRequest};
+    use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
     use std::time::Duration;
 
     let mut runtime = mount_root_here();
@@ -248,7 +248,7 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
     let window = runtime.dev_agent_window(a).expect("agent");
     let edit = |runtime: &mut UiRuntime, request| {
         let mut answer = window
-            .call::<method::MotionSet>(MotionParams::new(window.id(), request))
+            .call::<method::ClockSet>(ClockParams::new(window.id(), request))
             .expect("admitted");
         assert_eq!(runtime.drain_commands().invoked, 1);
         answer.try_take().expect("answered").expect("valid request")
@@ -271,8 +271,8 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
     let _ = runtime.render_frame(&mut sink);
     assert!((owner.controller().value() - 0.1).abs() < 1e-9);
 
-    edit(&mut runtime, MotionRequest::new().rate(0.0));
-    edit(&mut runtime, MotionRequest::new().step_ms(100));
+    edit(&mut runtime, ClockRequest::new().rate(0.0));
+    edit(&mut runtime, ClockRequest::new().step_ms(100));
     let _ = runtime.render_frame(&mut sink);
     assert!((owner.controller().value() - 0.2).abs() < 1e-9);
     runtime.set_now_secs_for_test(2.0);
@@ -284,7 +284,7 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
         "the paused run, its step delivered, asks for no frame"
     );
 
-    let resumed = edit(&mut runtime, MotionRequest::new().rate(1.0));
+    let resumed = edit(&mut runtime, ClockRequest::new().rate(1.0));
     assert_eq!(resumed.rate, 1.0);
     assert!(
         runtime.needs_redraw(),

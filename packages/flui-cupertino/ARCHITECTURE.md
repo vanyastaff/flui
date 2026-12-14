@@ -158,7 +158,7 @@ pattern by role and state, whatever the node handles, and the agent lists what
 it offers. Its activation is refused as an action the item does not take.
 
 `each_item_is_one_node_its_click_reaches_on_tap` reads the roles and the
-selection and activates an item through `semantics.act`.
+selection and activates an item through `element.perform_action`.
 
 ### A button's fill keeps its resolved alpha
 

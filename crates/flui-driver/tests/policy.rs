@@ -543,14 +543,14 @@ fn serving_taps(delay: Duration) -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<Str
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
-            method::SemanticsLocate::NAME,
+            method::WindowList::NAME,
+            method::ElementLocate::NAME,
             method::ElementTap::NAME,
         ],
         Box::new(move |name, _| {
             log.lock().push(name.to_owned());
             match name {
-                "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 "element.tap" => {
                     std::thread::sleep(delay);
                     Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } }))
@@ -665,7 +665,7 @@ fn a_handles_gesture_on_the_synthetic_path_is_sent_to_the_agent_not_composed() {
     );
     assert!(
         asked.iter().all(|name| {
-            name.as_str() != method::SemanticsLocate::NAME
+            name.as_str() != method::ElementLocate::NAME
                 && name.as_str() != method::ElementActionability::NAME
                 && name.as_str() != method::InputInject::NAME
         }),
@@ -680,7 +680,7 @@ fn serving_every_gesture() -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<String>>>
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::ElementTap::NAME,
             method::ElementDoubleTap::NAME,
             method::ElementLongPress::NAME,
@@ -695,7 +695,7 @@ fn serving_every_gesture() -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<String>>>
         Box::new(move |name, _| {
             log.lock().push(name.to_owned());
             match name {
-                "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 _ => Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } })),
             }
         }),
@@ -741,7 +741,7 @@ fn each_gesture_the_agent_serves_reaches_it_as_its_own_method() {
     let gestures: Vec<&str> = asked
         .iter()
         .map(String::as_str)
-        .filter(|name| *name != method::WindowsList::NAME)
+        .filter(|name| *name != method::WindowList::NAME)
         .collect::<Vec<&str>>();
     let sent: Vec<&str> = calls.iter().map(|(name, _)| *name).collect::<Vec<&str>>();
     assert_eq!(
@@ -780,7 +780,7 @@ fn a_composed_scroll_into_view_refuses_a_path_it_has_no_form_on() {
     assert!(
         asked
             .iter()
-            .all(|name| name.as_str() == method::WindowsList::NAME),
+            .all(|name| name.as_str() == method::WindowList::NAME),
         "nothing was located or acted on: {asked:?}"
     );
 }
@@ -789,17 +789,17 @@ fn a_composed_scroll_into_view_refuses_a_path_it_has_no_form_on() {
 type Asked = (String, Option<InputPolicy>);
 
 /// A scripted agent whose hello serves `element.tap`, `element.long_press` and
-/// `element.scroll_until`, answering each that it ran synthetically, and each method it was asked
+/// `element.scroll_until_visible`, answering each that it ran synthetically, and each method it was asked
 /// with the `via` it was asked with.
 fn recording_via() -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<Asked>>>) {
     let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
-            method::WindowsList::NAME,
+            method::WindowList::NAME,
             method::ElementTap::NAME,
             method::ElementLongPress::NAME,
-            method::ElementScrollUntil::NAME,
+            method::ElementScrollUntilVisible::NAME,
         ],
         Box::new(move |name, params| {
             let via = params
@@ -807,7 +807,7 @@ fn recording_via() -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<Asked>>>) {
                 .map(|via| serde_json::from_value::<InputPolicy>(via.clone()).expect("a policy"));
             log.lock().push((name.to_owned(), via));
             match name {
-                "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
+                "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 _ => Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } })),
             }
         }),
@@ -821,7 +821,7 @@ fn a_long_press() -> flui_driver::protocol::input::LongPressParams {
         .expect("a long press reads")
 }
 
-fn a_scroll_until() -> flui_driver::protocol::input::ScrollUntilParams {
+fn a_scroll_until() -> flui_driver::protocol::input::ScrollUntilVisibleParams {
     serde_json::from_value(json!({
         "target": { "locator": { "identifier": "list" } },
         "until": { "identifier": "row" },
@@ -866,7 +866,7 @@ fn a_session_that_requires_a_path_has_it_required_by_the_agent() {
     let before = asked.lock().len();
     let pressed = driver.call::<method::ElementLongPress>(a_long_press());
     assert!(refused_semantic(&pressed), "{pressed:?}");
-    let scrolled = driver.call::<method::ElementScrollUntil>(a_scroll_until());
+    let scrolled = driver.call::<method::ElementScrollUntilVisible>(a_scroll_until());
     assert!(refused_semantic(&scrolled), "{scrolled:?}");
     assert_eq!(
         asked.lock().len(),
@@ -894,11 +894,14 @@ fn a_session_that_prefers_os_with_no_lane_has_the_agent_play_its_gestures() {
         Some((method::ElementLongPress::NAME.to_owned(), synthetic)),
     );
     driver
-        .call::<method::ElementScrollUntil>(a_scroll_until())
+        .call::<method::ElementScrollUntilVisible>(a_scroll_until())
         .expect("the agent answers the scroll");
     assert_eq!(
         last_asked(&asked),
-        Some((method::ElementScrollUntil::NAME.to_owned(), synthetic))
+        Some((
+            method::ElementScrollUntilVisible::NAME.to_owned(),
+            synthetic
+        ))
     );
 }
 
@@ -1006,7 +1009,7 @@ fn a_session_takes_the_pointers_its_agent_says_it_delivers() {
         ]
     );
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME, method::InputInject::NAME],
+        &[method::WindowList::NAME, method::InputInject::NAME],
         Box::new(|_, _| Reply::Result(json!({ "windows": ["w1"] }))),
     )
     .expect("the stand-in binds its endpoint");
@@ -1032,10 +1035,10 @@ fn a_session_takes_the_pointers_its_agent_says_it_delivers() {
 fn a_composed_gesture_refuses_a_strict_locator_with_its_true_count() {
     const MATCHED: u64 = 120_000;
     let agent = ScriptedAgent::start(
-        &[method::WindowsList::NAME, method::SemanticsLocate::NAME],
+        &[method::WindowList::NAME, method::ElementLocate::NAME],
         Box::new(move |name, params| match name {
-            "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
-            "semantics.locate" => {
+            "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
+            "element.locate" => {
                 // As the agent does: at most `max_matches` reported, the rest counted.
                 let reported = params
                     .get("max_matches")
@@ -1049,7 +1052,7 @@ fn a_composed_gesture_refuses_a_strict_locator_with_its_true_count() {
                         } })
                     })
                     .collect();
-                Reply::Result(json!({ "matches": matches, "truncated": MATCHED - reported }))
+                Reply::Result(json!({ "matches": matches, "omitted": MATCHED - reported }))
             }
             _ => Reply::Close,
         }),

@@ -57,7 +57,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   `choose_path` says and is the agent's too. The driver composes a gesture only on the `os` path
   or for an app that does not serve it, and the sequence it performs is
   `flui_protocol::input::gestures`'s, the one the agent plays. `scroll_into_view` is a semantics
-  action alone and `scroll_until` the agent's synthetic input alone, so a call that requires
+  action alone and `scroll_until_visible` the agent's synthetic input alone, so a call that requires
   another path is refused by the same rule. A gesture composed here reads its
   target over the wire, so it takes its extent from the element's whole bounds and what the call
   leaves unnamed from `gestures::Defaults::WINDOWLESS`; the agent aims at the part the window shows
@@ -461,8 +461,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   `finish_trace` answers it; a session that ends unfinished leaves no `end`, which readers report
   as incomplete, and so does a last line torn mid-write.
 - **The app records only while a trace holds its recording.** `start_trace` makes the trace's
-  files before it sends `record.start`, and every way out after it (a recording file that cannot
-  be made, a panic) sends `record.stop` and removes what it made, never what was there: each
+  files before it sends `recording.start`, and every way out after it (a recording file that cannot
+  be made, a panic) sends `recording.stop` and removes what it made, never what was there: each
   file is made new (`create_new`), and the directory goes only if the trace made it.
   `finish_trace` takes the trace out of the session before its own stop, so the stop is no row.
 - **One writer of native recordings.** `trace::native::NativeFiles` writes a recording's native
