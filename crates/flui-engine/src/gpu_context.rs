@@ -367,14 +367,14 @@ impl GpuContext {
             gpu_timer,
             unread_counters,
         } = record;
-        // The surface is released before any step that can unwind, because
-        // the executor reports the slot detached even when this call panics,
-        // and the host may then destroy the window the surface presents to.
-        drop(target);
-        // Each later step runs even when one before it unwound, so a slot
-        // that is gone leaves no lineage or bind group behind; the first
-        // panic resumes once all of them ran.
+        // The executor reports the slot detached even when this call panics,
+        // and the host may then destroy the slot's window. So the target,
+        // whose surface presents to that window, goes first, and each step
+        // runs even when one before it unwound: a slot that is gone leaves
+        // no surface, lineage or bind group behind. The first panic resumes
+        // once all of them ran.
         let mut first = FirstPanic::new();
+        first.contain(|| drop(target));
         first.contain(|| {
             #[cfg(test)]
             assert!(
@@ -388,11 +388,11 @@ impl GpuContext {
         {
             first.contain(|| painter.drop_recordings_of(dead));
         }
+        if let Some(blit) = self.blit.as_mut() {
+            first.contain(|| blit.clear_bind_group_cache());
+        }
+        first.contain(|| self.reclaim_if_all_windows_hidden());
         first.contain(|| {
-            if let Some(blit) = self.blit.as_mut() {
-                blit.clear_bind_group_cache();
-            }
-            self.reclaim_if_all_windows_hidden();
             let _ = self.domain.poll();
         });
         first.resume();
