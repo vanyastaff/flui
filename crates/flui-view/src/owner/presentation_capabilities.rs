@@ -52,6 +52,11 @@ pub struct PresentationCapabilities {
     /// `Router` registers into. Runtime wiring, not widget surface.
     #[doc(hidden)]
     pub url_owner: Option<crate::__runtime::UrlOwnerSlot>,
+    /// The loop's window capability (ADR-0446), handed out by
+    /// `LifecycleContext::windows`. Installed with
+    /// [`BuildOwner::set_windows`]; absent on a bare owner and on a host that
+    /// opens no second window.
+    pub(crate) windows: Option<crate::Windows>,
 }
 
 impl BuildOwner {
@@ -89,6 +94,7 @@ impl std::fmt::Debug for PresentationCapabilities {
             .field("error_view_builder", &self.error_view_builder.is_some())
             .field("close_guard", &self.close_guard.is_some())
             .field("url_owner", &self.url_owner.is_some())
+            .field("windows", &self.windows.is_some())
             .finish()
     }
 }
@@ -99,6 +105,14 @@ impl BuildOwner {
     /// Called once, at presentation assembly.
     pub fn set_flush_registry(&mut self, registry: crate::flush_registry::FlushRegistry) {
         self.flush_registry = Some(registry);
+    }
+
+    /// Give this owner's elements the capability to open windows, so
+    /// `LifecycleContext::windows` answers. Called once, at presentation
+    /// assembly, on a host that opens windows beyond the first.
+    #[doc(hidden)]
+    pub fn set_windows(&mut self, windows: crate::Windows) {
+        self.capabilities.windows = Some(windows);
     }
 }
 
