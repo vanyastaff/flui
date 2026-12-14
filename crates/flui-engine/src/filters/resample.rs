@@ -56,6 +56,19 @@ pub(crate) fn apply_resample(
         ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
         ResampleFilter::Cubic(cubic) => (1_u32, [cubic.b(), cubic.c()]),
     };
+    // `resample.wgsl` tests `all(source >= decal.xy) && all(source <= decal.zw)`
+    // inclusively; emit inverted bounds for an empty decal so even `(0, 0)`
+    // decals to transparent black.
+    let decal_bounds = if decal.is_empty() {
+        [1.0_f32, 1.0, -1.0, -1.0]
+    } else {
+        [
+            decal.left() as f32,
+            decal.top() as f32,
+            decal.right() as f32,
+            decal.bottom() as f32,
+        ]
+    };
     let uniform = resample::ResampleUniforms::new(
         [
             x_axis.x as f32,
@@ -65,12 +78,7 @@ pub(crate) fn apply_resample(
         ],
         [origin.x as f32, origin.y as f32],
         [source_size.0 as f32, source_size.1 as f32],
-        [
-            decal.left() as f32,
-            decal.top() as f32,
-            decal.right() as f32,
-            decal.bottom() as f32,
-        ],
+        decal_bounds,
         cubic_bc,
         mode,
         0,

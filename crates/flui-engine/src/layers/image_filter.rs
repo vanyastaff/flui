@@ -138,7 +138,7 @@ impl GpuReplay {
         let previous_binding = self.viewport_bind_group.clone();
         let destination = RenderTarget::sampleable(&input.view, &input.texture);
         let result = if op.items.is_empty() {
-            self.render_segment_to_offscreen(
+            let res = self.render_segment_to_offscreen(
                 &op.input,
                 destination,
                 op.fb_dim,
@@ -148,7 +148,13 @@ impl GpuReplay {
                 pipelines,
                 resources,
                 encoder,
-            )
+            );
+            if let Some(pool) = segment_pool {
+                let replacement = op.input.empty_successor();
+                let used = std::mem::replace(&mut op.input, replacement.seal());
+                pool.park_segment(used.into_boxed());
+            }
+            res
         } else {
             let mut layer = PendingOpacityLayer {
                 items: std::mem::take(&mut op.items),
@@ -293,12 +299,16 @@ impl GpuReplay {
                     let dst_origin =
                         glam::DVec2::new(next_fb.origin.x as f64, next_fb.origin.y as f64);
                     let reach = pass.filter.reach();
-                    let decal = Rect::from_ltrb(
-                        support.left() - src_origin.x - reach,
-                        support.top() - src_origin.y - reach,
-                        support.right() - src_origin.x + reach,
-                        support.bottom() - src_origin.y + reach,
-                    );
+                    let decal = if support.is_empty() {
+                        Rect::ZERO
+                    } else {
+                        Rect::from_ltrb(
+                            support.left() - src_origin.x - reach,
+                            support.top() - src_origin.y - reach,
+                            support.right() - src_origin.x + reach,
+                            support.bottom() - src_origin.y + reach,
+                        )
+                    };
                     apply_resample(
                         pass.map.texel_map(src_origin, dst_origin),
                         pass.filter,
@@ -320,12 +330,16 @@ impl GpuReplay {
                         * *map
                         * glam::DAffine2::from_translation(dst_origin);
                     let reach = filter.reach();
-                    let decal = Rect::from_ltrb(
-                        support.left() - src_origin.x - reach,
-                        support.top() - src_origin.y - reach,
-                        support.right() - src_origin.x + reach,
-                        support.bottom() - src_origin.y + reach,
-                    );
+                    let decal = if support.is_empty() {
+                        Rect::ZERO
+                    } else {
+                        Rect::from_ltrb(
+                            support.left() - src_origin.x - reach,
+                            support.top() - src_origin.y - reach,
+                            support.right() - src_origin.x + reach,
+                            support.bottom() - src_origin.y + reach,
+                        )
+                    };
                     apply_resample(
                         glam::DMat3::from(texel_map),
                         *filter,

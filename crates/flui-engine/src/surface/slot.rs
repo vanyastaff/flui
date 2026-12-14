@@ -332,12 +332,16 @@ impl WindowSlot {
         display: DisplayColor,
     ) -> Result<()> {
         self.color.display = Some(display);
-        if self
-            .configured
-            .as_ref()
-            .is_some_and(|configured| configured.color.request() == self.color)
-        {
-            return Ok(());
+        if let Some(configured) = self.configured.as_mut() {
+            if configured.color.request() == self.color {
+                return Ok(());
+            }
+            if self.color.requested == SurfaceColor::Srgb8
+                && configured.color.requested() == SurfaceColor::Srgb8
+            {
+                configured.color.set_display(Some(display));
+                return Ok(());
+            }
         }
         self.configure(gpu)
     }

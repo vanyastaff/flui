@@ -118,6 +118,12 @@ impl ResolvedSurfaceColor {
         self.request.requested
     }
 
+    /// Updates the recorded display colour without re-resolving an `Srgb8`
+    /// surface whose format and encoding are independent of the display.
+    pub(crate) const fn set_display(&mut self, display: Option<DisplayColor>) {
+        self.request.display = display;
+    }
+
     /// What the surface delivers. Differs from [`requested`](Self::requested)
     /// when the surface could not meet it.
     #[must_use]
