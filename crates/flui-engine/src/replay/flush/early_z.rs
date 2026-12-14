@@ -122,6 +122,14 @@ enum RunClip {
     Table,
 }
 
+/// Spatial grid dimension for `BatchOrder` overlap lookup (`8x8 = 64` cells).
+const GRID_DIM: usize = 8;
+const GRID_CELLS: usize = GRID_DIM * GRID_DIM;
+const NONE_LINK: u16 = u16::MAX;
+/// Runs spanning at most this many cells are indexed per cell; wider runs go
+/// to the per-family `large_heads` list.
+const MAX_CELLS_PER_RUN: usize = 4;
+
 /// The batches of one pass and the runs they admitted.
 ///
 /// A run that meets an earlier run of another family must draw after it, so
@@ -129,6 +137,10 @@ enum RunClip {
 /// edge between two families. The batches draw in a topological order of
 /// those edges, ties broken by first appearance, and a cycle refuses the
 /// pass: no order of whole batches keeps the recorded paint order then.
+///
+/// Earlier runs are indexed in an `8x8` viewport grid (plus a per-family
+/// overflow list for wide runs) backed by a reusable `links` arena so overlap
+/// checks run in `O(1)` expected time per run with zero warm allocations.
 struct BatchOrder<'a> {
     /// The first-appearance rank of each family that has a run.
     rank: [Option<u8>; FAMILY_COUNT],
@@ -136,19 +148,79 @@ struct BatchOrder<'a> {
     /// Bit `g` of `before[f]`: a batch of family `g` draws before family `f`'s.
     before: [u8; FAMILY_COUNT],
     unions: [Option<[f32; 4]>; FAMILY_COUNT],
+    inv_w: f32,
+    inv_h: f32,
+    cell_heads: [[u16; GRID_CELLS]; FAMILY_COUNT],
+    large_heads: [u16; FAMILY_COUNT],
     runs: &'a mut Vec<(u8, [f32; 4])>,
+    links: &'a mut Vec<(u16, u16)>,
 }
 
 impl<'a> BatchOrder<'a> {
-    fn new(runs: &'a mut Vec<(u8, [f32; 4])>) -> Self {
+    fn new(
+        runs: &'a mut Vec<(u8, [f32; 4])>,
+        links: &'a mut Vec<(u16, u16)>,
+        viewport_size: (u32, u32),
+    ) -> Self {
         runs.clear();
+        links.clear();
+        let inv_w = (GRID_DIM as f32) / (viewport_size.0.max(1) as f32);
+        let inv_h = (GRID_DIM as f32) / (viewport_size.1.max(1) as f32);
         Self {
             rank: [None; FAMILY_COUNT],
             count: 0,
             before: [0; FAMILY_COUNT],
             unions: [None; FAMILY_COUNT],
+            inv_w,
+            inv_h,
+            cell_heads: [[NONE_LINK; GRID_CELLS]; FAMILY_COUNT],
+            large_heads: [NONE_LINK; FAMILY_COUNT],
             runs,
+            links,
         }
+    }
+
+    #[inline]
+    fn cell_range(&self, bounds: [f32; 4]) -> (usize, usize, usize, usize) {
+        let [l, t, r, b] = bounds;
+        if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) {
+            return (0, GRID_DIM - 1, 0, GRID_DIM - 1);
+        }
+        let max_cell = (GRID_DIM - 1) as f32;
+        let x0 = (l * self.inv_w).floor().clamp(0.0, max_cell) as usize;
+        let x1 = (r * self.inv_w).floor().clamp(0.0, max_cell) as usize;
+        let y0 = (t * self.inv_h).floor().clamp(0.0, max_cell) as usize;
+        let y1 = (b * self.inv_h).floor().clamp(0.0, max_cell) as usize;
+        (x0.min(x1), x0.max(x1), y0.min(y1), y0.max(y1))
+    }
+
+    #[inline]
+    fn list_meets(&self, mut head: u16, bounds: [f32; 4]) -> bool {
+        while head != NONE_LINK {
+            let (run_idx, next) = self.links[usize::from(head)];
+            if meet(self.runs[usize::from(run_idx)].1, bounds) {
+                return true;
+            }
+            head = next;
+        }
+        false
+    }
+
+    fn family_meets(&self, earlier: usize, bounds: [f32; 4], range: (usize, usize, usize, usize)) -> bool {
+        if self.list_meets(self.large_heads[earlier], bounds) {
+            return true;
+        }
+        let (x0, x1, y0, y1) = range;
+        let heads = &self.cell_heads[earlier];
+        for cy in y0..=y1 {
+            let row = cy * GRID_DIM;
+            for cx in x0..=x1 {
+                if self.list_meets(heads[row + cx], bounds) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Admits a run of `family` whose device bounds are `bounds`, recording
@@ -163,20 +235,40 @@ impl<'a> BatchOrder<'a> {
             self.rank[index] = Some(self.count as u8);
             self.count += 1;
         }
+        let range = self.cell_range(bounds);
         for earlier in 0..FAMILY_COUNT {
             let bit = 1u8 << earlier;
             if earlier != index
                 && self.before[index] & bit == 0
                 && self.unions[earlier].is_some_and(|union| meet(union, bounds))
-                && self
-                    .runs
-                    .iter()
-                    .any(|&(other, run)| usize::from(other) == earlier && meet(run, bounds))
+                && self.family_meets(earlier, bounds, range)
             {
                 self.before[index] |= bit;
             }
         }
+        let run_idx = self.runs.len() as u16;
         self.runs.push((family, bounds));
+        let (x0, x1, y0, y1) = range;
+        let cell_count = (x1 - x0 + 1) * (y1 - y0 + 1);
+        if cell_count <= MAX_CELLS_PER_RUN {
+            for cy in y0..=y1 {
+                let row = cy * GRID_DIM;
+                for cx in x0..=x1 {
+                    let cell = row + cx;
+                    if let Ok(link_idx) = u16::try_from(self.links.len())
+                        && link_idx < NONE_LINK
+                    {
+                        self.links.push((run_idx, self.cell_heads[index][cell]));
+                        self.cell_heads[index][cell] = link_idx;
+                    }
+                }
+            }
+        } else if let Ok(link_idx) = u16::try_from(self.links.len())
+            && link_idx < NONE_LINK
+        {
+            self.links.push((run_idx, self.large_heads[index]));
+            self.large_heads[index] = link_idx;
+        }
         self.unions[index] = Some(union(self.unions[index], bounds));
         true
     }
@@ -284,7 +376,8 @@ impl super::GpuReplay {
         }
 
         let mut run_bounds = std::mem::take(&mut self.z_run_bounds);
-        let mut batches = BatchOrder::new(&mut run_bounds);
+        let mut run_links = std::mem::take(&mut self.z_run_links);
+        let mut batches = BatchOrder::new(&mut run_bounds, &mut run_links, viewport_size);
         let admitted = (|| {
             for run in &segment.runs {
                 if super::coverage::run_needs_portable(device, segment, run) {
@@ -408,6 +501,7 @@ impl super::GpuReplay {
         })();
         let family_order = admitted.then(|| batches.order()).flatten();
         self.z_run_bounds = run_bounds;
+        self.z_run_links = run_links;
         let Some((family_order, family_count)) = family_order else {
             return Ok(false);
         };
@@ -738,5 +832,84 @@ impl super::GpuReplay {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brute_force_order(items: &[(u8, [f32; 4])]) -> Option<([u8; FAMILY_COUNT], usize)> {
+        let mut rank = [None; FAMILY_COUNT];
+        let mut count = 0usize;
+        let mut before = [0u8; FAMILY_COUNT];
+        for (i, &(fam, b)) in items.iter().enumerate() {
+            let idx = usize::from(fam);
+            if rank[idx].is_none() {
+                rank[idx] = Some(count as u8);
+                count += 1;
+            }
+            for &(other_fam, other_b) in &items[..i] {
+                let other = usize::from(other_fam);
+                if other != idx && meet(other_b, b) {
+                    before[idx] |= 1u8 << other;
+                }
+            }
+        }
+        let mut order = [0u8; FAMILY_COUNT];
+        let mut placed = 0u8;
+        for slot in order.iter_mut().take(count) {
+            let next = (0..FAMILY_COUNT)
+                .filter(|&family| {
+                    placed & (1 << family) == 0
+                        && rank[family].is_some()
+                        && before[family] & !placed == 0
+                })
+                .min_by_key(|&family| rank[family])?;
+            *slot = next as u8;
+            placed |= 1 << next;
+        }
+        Some((order, count))
+    }
+
+    #[test]
+    fn spatial_grid_batch_order_matches_brute_force_reference() {
+        let mut state: u64 = 0x5EED_CAFE_BABE_1234;
+        let mut next_u32 = || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (state >> 32) as u32
+        };
+
+        let mut runs = Vec::new();
+        let mut links = Vec::new();
+        for trial in 0..64 {
+            let count = 8 + (trial % 48);
+            let mut items = Vec::with_capacity(count);
+            for idx in 0..count {
+                let fam = (next_u32() as u8) % (FAMILY_COUNT as u8);
+                let bounds = if idx % 11 == 0 {
+                    // Wide run spanning > 4 cells (goes to large_heads).
+                    [-20.0, -10.0, 1400.0, 900.0]
+                } else if idx % 13 == 0 {
+                    // Off-screen negative coordinates.
+                    [-200.0, -150.0, -50.0, -20.0]
+                } else {
+                    let x = ((next_u32() % 1920) as f32) - 40.0;
+                    let y = ((next_u32() % 1080) as f32) - 40.0;
+                    let w = 10.0 + ((next_u32() % 180) as f32);
+                    let h = 10.0 + ((next_u32() % 180) as f32);
+                    [x, y, x + w, y + h]
+                };
+                items.push((fam, bounds));
+            }
+
+            let mut grid = BatchOrder::new(&mut runs, &mut links, (1920, 1080));
+            for &(fam, b) in &items {
+                assert!(grid.admit(fam, b));
+            }
+            let got = grid.order();
+            let expected = brute_force_order(&items);
+            assert_eq!(got, expected, "trial {trial} mismatch");
+        }
     }
 }

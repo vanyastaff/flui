@@ -143,6 +143,10 @@ pub(super) struct GpuReplay {
     /// The family and device bounds of each translucent run an early-Z pass
     /// admitted, which each later run of another family is tested against.
     pub(super) z_run_bounds: Vec<(u8, [f32; 4])>,
+    /// Intrusive spatial-grid link list `(run_index, next_link)` reused by
+    /// `early_z::BatchOrder` so overlap checks stay `O(N)` with zero warm
+    /// allocations.
+    pub(super) z_run_links: Vec<(u16, u16)>,
     // Every cached mask is produced earlier in the same submit encoder. One
     // clip can hold masks over different crops, and crops its interior holds
     // whole; a request reuses any whose crop contains its own and answers it
@@ -359,6 +363,7 @@ impl GpuReplay {
             z_linear_gradients: Vec::new(),
             z_shadows: Vec::new(),
             z_run_bounds: Vec::new(),
+            z_run_links: Vec::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),
             clip_tape: crate::record::clip_chain::ClipTape::default(),
             segment_clip_bindings: Vec::new(),
@@ -420,6 +425,10 @@ impl GpuReplay {
             self.gradient_stop_pool.clear();
             self.gradient_stop_pool.shrink_to_fit();
             self.unclipped_bindings.clear();
+            self.z_run_bounds.clear();
+            self.z_run_bounds.shrink_to_fit();
+            self.z_run_links.clear();
+            self.z_run_links.shrink_to_fit();
             self.identity_tess_clip_bind_group = None;
         }
     }
