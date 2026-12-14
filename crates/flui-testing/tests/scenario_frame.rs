@@ -548,7 +548,9 @@ fn measure_unobserved_matches_pump_report() {
     t.finish();
 }
 
-/// A paragraph laid out at the width a test sets.
+/// A paragraph laid out at the width a test sets, whose text names that width: a painter laid
+/// out again at a new width with the same text breaks its shaping into lines again instead of
+/// shaping, so each width here has its own text, and shapes.
 #[derive(Clone, StatefulView)]
 struct Wrapped {
     width: SharedSignal<u32>,
@@ -570,10 +572,11 @@ impl StatefulView for Wrapped {
 
 impl ViewState<Wrapped> for WrappedState {
     fn build(&self, _view: &Wrapped, ctx: &dyn BuildContext) -> impl IntoView {
+        let width = self.width.get(ctx);
         Center::new().child(
-            SizedBox::new(f64::from(self.width.get(ctx)), 200.0).child(Text::new(
-                "A paragraph long enough to wrap at either width it is laid out at.",
-            )),
+            SizedBox::new(f64::from(width), 200.0).child(Text::new(format!(
+                "A paragraph long enough to wrap at the width it is laid out at, {width}."
+            ))),
         )
     }
 }
