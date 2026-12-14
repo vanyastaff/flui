@@ -48,33 +48,24 @@
 //! applied on the main thread like a publish (ADR-0255 decision 3). The
 //! published adapter keeps where TalkBack's cursor is to itself, so this
 //! bridge reports no assistive focus.
-//!
-//! # Two jni releases
-//!
-//! `accesskit_android` is built on jni 0.21 beside FLUI's 0.22, until it
-//! moves to 0.22. The two meet only through raw pointers: the environment
-//! and the view go in, the node info comes back as a local reference.
-
-#![expect(
-    unsafe_code,
-    reason = "calls the operating system directly, which has no safe wrapper"
-)]
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use accesskit::TreeUpdate;
-use accesskit_android::jni::JNIEnv;
-use accesskit_android::jni::objects::JObject;
-use accesskit_android::jni::sys as jni021;
 use accesskit_android::{Adapter, PlatformAction, QueuedEvents};
+use jni::Env;
+use jni::objects::JObject;
 
 use crate::accessibility::bridge::BridgeShared;
 use crate::accessibility::provided_tree::{Provided, ProvidedAdapter, ProvidedTree};
+use crate::android_sdk::android::content::Context;
+use crate::android_sdk::android::view::View;
+use crate::android_sdk::android::view::accessibility::{AccessibilityEvent, AccessibilityRecord};
+use crate::android_sdk::java::util::Collection;
 use crate::owner::android::ActivityRef;
 use crate::owner::android::java_view::{JavaView, ViewAccessibility};
-use crate::owner::android::native_call::{ClearsPending, EnvSlot};
 use flui_semantics::platform::{
     AccessibilityActionListener, AccessibilityActivationListener, PlatformAccessibility,
     RouteChange, RouteChangeSupport,
@@ -125,7 +116,7 @@ impl NodeProvider {
     /// events `f` made. Java main thread.
     fn raising<R>(
         &self,
-        env: &mut JNIEnv<'_>,
+        env: &mut Env<'_>,
         host: &JObject<'_>,
         f: impl FnOnce(&mut Provided<Adapter>) -> (Option<QueuedEvents>, R),
     ) -> Option<R> {
@@ -136,7 +127,7 @@ impl NodeProvider {
 
     /// Apply `update`, which an adapter whose tree ended drops. Java main
     /// thread.
-    fn apply(&self, env: &mut JNIEnv<'_>, host: &JObject<'_>, update: TreeUpdate) {
+    fn apply(&self, env: &mut Env<'_>, host: &JObject<'_>, update: TreeUpdate) {
         let Some(tree) = self.tree() else {
             return;
         };
@@ -151,7 +142,7 @@ impl NodeProvider {
     }
 
     /// Hand the adapter one touch-exploration hover. Java main thread.
-    fn hover(&self, env: &mut JNIEnv<'_>, host: &JObject<'_>, action: i32, x: f32, y: f32) {
+    fn hover(&self, env: &mut Env<'_>, host: &JObject<'_>, action: i32, x: f32, y: f32) {
         self.raising(env, host, |provided| {
             let events = provided
                 .adapter
@@ -162,179 +153,113 @@ impl NodeProvider {
 }
 
 /// Raise `events` against `host`, after the adapter's lock was released.
-fn raise(env: &mut JNIEnv<'_>, host: &JObject<'_>, events: Option<QueuedEvents>) {
-    if let Some(events) = events {
-        events.raise(env, host);
+///
+/// The work they report is already done, so a failed raise changes no
+/// answer: it is logged, and the exception it left is cleared so the next
+/// call on this environment runs.
+fn raise(env: &mut Env<'_>, host: &JObject<'_>, events: Option<QueuedEvents>) {
+    let Some(events) = events else {
+        return;
+    };
+    if let Err(error) = events.raise(env, host) {
+        if env.exception_check() {
+            env.exception_describe();
+            env.exception_clear();
+        }
+        tracing::warn!(
+            target: "flui_native::android",
+            %error,
+            "TalkBack's accessibility events were not raised"
+        );
     }
 }
-
-/// Run `f` with the 0.21 environment and view behind the raw pointers of a
-/// JNI call (see the module doc), clearing what it leaves pending, also when
-/// it panics: the adapter's JNI calls `unwrap`, and the provider's caller
-/// must see the answer, not a throw ([`ClearsPending`]).
-///
-/// # Safety
-///
-/// `env` is the environment of a JNI call running on this thread, and `host`
-/// a reference to the view valid for that call, which `f` does not outlive.
-unsafe fn with_env<R>(
-    env: *mut jni::sys::JNIEnv,
-    host: jni::sys::jobject,
-    f: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> R,
-) -> Option<R> {
-    // SAFETY: the caller's contract: the environment of a JNI call on this
-    // thread, which the guard, dropped at the end of this function, does not
-    // outlive.
-    let _clears = ClearsPending::new(unsafe { EnvSlot::new(env) });
-    // jni 0.21 and 0.22 bind the same JNI types, each through its own jni-sys.
-    let env = env.cast::<jni021::JNIEnv>();
-    // SAFETY: the caller's contract; the environment is borrowed, not
-    // attached or detached.
-    let mut env = unsafe { JNIEnv::from_raw(env) }.ok()?;
-    // SAFETY: the caller's contract; a `JObject` deletes no reference when
-    // dropped.
-    let host = unsafe { JObject::from_raw(host.cast()) };
-    Some(f(&mut env, &host))
-}
-
-/// `AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED`.
-const TYPE_WINDOW_STATE_CHANGED: jni021::jint = 0x20;
 
 /// Raise a window state change from `host`, carrying `name` as its text, as
 /// a native screen does when it opens.
 fn send_window_state_changed(
-    env: &mut JNIEnv<'_>,
+    env: &mut Env<'_>,
     host: &JObject<'_>,
     name: Option<&str>,
-) -> accesskit_android::jni::errors::Result<()> {
-    let parent = env
-        .call_method(host, "getParent", "()Landroid/view/ViewParent;", &[])?
-        .l()?;
+) -> jni::errors::Result<()> {
+    let view = env.as_cast::<View<'_>>(host)?;
+    let parent = view.get_parent(env)?;
     // A view detached since the change was posted has no window to tell.
     if parent.is_null() {
         return Ok(());
     }
-    let event = env
-        .call_static_method(
-            "android/view/accessibility/AccessibilityEvent",
-            "obtain",
-            "(I)Landroid/view/accessibility/AccessibilityEvent;",
-            &[TYPE_WINDOW_STATE_CHANGED.into()],
-        )?
-        .l()?;
-    let context = env
-        .call_method(host, "getContext", "()Landroid/content/Context;", &[])?
-        .l()?;
+    let kind = AccessibilityEvent::TYPE_WINDOW_STATE_CHANGED(env)?;
+    let event = AccessibilityEvent::obtain(env, kind)?;
+    let context = view.get_context(env)?;
     let package = env
-        .call_method(&context, "getPackageName", "()Ljava/lang/String;", &[])?
-        .l()?;
-    env.call_method(
-        &event,
-        "setPackageName",
-        "(Ljava/lang/CharSequence;)V",
-        &[(&package).into()],
-    )?;
-    env.call_method(
-        &event,
-        "setSource",
-        "(Landroid/view/View;)V",
-        &[host.into()],
-    )?;
+        .as_cast::<Context<'_>>(&context)?
+        .get_package_name(env)?;
+    event.set_package_name(env, &package)?;
+    let record = env.as_cast::<AccessibilityRecord<'_>>(&event)?;
+    record.set_source(env, host)?;
     if let Some(name) = name {
-        let text = env
-            .call_method(&event, "getText", "()Ljava/util/List;", &[])?
-            .l()?;
+        let text = record.get_text(env)?;
         let name = env.new_string(name)?;
-        env.call_method(&text, "add", "(Ljava/lang/Object;)Z", &[(&name).into()])?;
+        env.as_cast::<Collection<'_>>(&text)?.add(env, &name)?;
     }
-    env.call_method(
-        &parent,
-        "requestSendAccessibilityEvent",
-        "(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z",
-        &[host.into(), (&event).into()],
-    )?;
+    parent.request_send_accessibility_event(env, host, &event)?;
     Ok(())
 }
 
 impl ViewAccessibility for NodeProvider {
-    unsafe fn node_info(
+    fn node_info<'local>(
         &self,
-        env: *mut jni::sys::JNIEnv,
-        host: jni::sys::jobject,
-        virtual_view_id: jni::sys::jint,
-    ) -> jni::sys::jobject {
-        // SAFETY: the contract of `ViewAccessibility`, which this call keeps:
-        // the closure ends with it.
-        unsafe {
-            with_env(env, host, |env, host| {
-                self.with(|provided| {
-                    provided.adapter.create_accessibility_node_info(
-                        &mut provided.activation,
-                        env,
-                        host,
-                        virtual_view_id,
-                    )
-                })
-                .map_or(std::ptr::null_mut(), JObject::into_raw)
-            })
-            .map_or(std::ptr::null_mut(), <*mut _>::cast)
-        }
+        env: &mut Env<'local>,
+        host: &JObject<'_>,
+        virtual_view_id: i32,
+    ) -> jni::errors::Result<JObject<'local>> {
+        self.with(|provided| {
+            provided.adapter.create_accessibility_node_info(
+                &mut provided.activation,
+                env,
+                host,
+                virtual_view_id,
+            )
+        })
+        .unwrap_or_else(|| Ok(JObject::null()))
     }
 
-    unsafe fn find_focus(
+    fn find_focus<'local>(
         &self,
-        env: *mut jni::sys::JNIEnv,
-        host: jni::sys::jobject,
-        focus_type: jni::sys::jint,
-    ) -> jni::sys::jobject {
-        // SAFETY: the contract of `ViewAccessibility`, which this call keeps:
-        // the closure ends with it.
-        unsafe {
-            with_env(env, host, |env, host| {
-                self.with(|provided| {
+        env: &mut Env<'local>,
+        host: &JObject<'_>,
+        focus_type: i32,
+    ) -> jni::errors::Result<JObject<'local>> {
+        self.with(|provided| {
+            provided
+                .adapter
+                .find_focus(&mut provided.activation, env, host, focus_type)
+        })
+        .unwrap_or_else(|| Ok(JObject::null()))
+    }
+
+    fn perform_action(
+        &self,
+        env: &mut Env<'_>,
+        host: &JObject<'_>,
+        virtual_view_id: i32,
+        action: i32,
+        arguments: &JObject<'_>,
+    ) -> jni::errors::Result<bool> {
+        // The bundle is read before the adapter is taken.
+        let Some(action) = PlatformAction::from_java(env, action, arguments)? else {
+            return Ok(false);
+        };
+        // Taken means answered `true`, with the events raised.
+        Ok(self
+            .raising(env, host, |provided| {
+                let events =
                     provided
                         .adapter
-                        .find_focus(&mut provided.activation, env, host, focus_type)
-                })
-                .map_or(std::ptr::null_mut(), JObject::into_raw)
+                        .perform_action(&mut provided.action, virtual_view_id, &action);
+                let taken = events.is_some();
+                (events, taken)
             })
-            .map_or(std::ptr::null_mut(), <*mut _>::cast)
-        }
-    }
-
-    unsafe fn perform_action(
-        &self,
-        env: *mut jni::sys::JNIEnv,
-        host: jni::sys::jobject,
-        virtual_view_id: jni::sys::jint,
-        action: jni::sys::jint,
-        arguments: jni::sys::jobject,
-    ) -> bool {
-        // SAFETY: the contract of `ViewAccessibility`, which this call keeps:
-        // the closure ends with it.
-        unsafe {
-            with_env(env, host, |env, host| {
-                // `arguments` is the call's local reference to the bundle, or
-                // null, under the same contract as `host`.
-                let arguments = JObject::from_raw(arguments.cast());
-                // The bundle is read before the adapter is taken.
-                let Some(action) = PlatformAction::from_java(env, action, &arguments) else {
-                    return false;
-                };
-                // Taken means answered `true`, with the events raised.
-                self.raising(env, host, |provided| {
-                    let events = provided.adapter.perform_action(
-                        &mut provided.action,
-                        virtual_view_id,
-                        &action,
-                    );
-                    let taken = events.is_some();
-                    (events, taken)
-                })
-                .unwrap_or(false)
-            })
-            .unwrap_or(false)
-        }
+            .unwrap_or(false))
     }
 
     fn services_changed(&self, enabled: bool) {
@@ -350,14 +275,7 @@ impl ViewAccessibility for NodeProvider {
             return false;
         }
         view.post(move |env, view| {
-            // SAFETY: the posted call runs attached on the Java main thread
-            // with this environment, and `view` is the installed view's
-            // reference, held for the call, which the closure ends with.
-            unsafe {
-                with_env(env.get_raw(), view.as_raw(), |env, host| {
-                    self.hover(env, host, action, x, y);
-                });
-            }
+            self.hover(env, view, action, x, y);
             Ok(())
         });
         true
@@ -425,14 +343,7 @@ impl PlatformAccessibility for AndroidAccessibility {
         }
         let provider = Arc::clone(&self.provider);
         self.view.post(move |env, view| {
-            // SAFETY: the posted call runs attached on the Java main thread
-            // with this environment, and `view` is the installed view's
-            // reference, held for the call, which the closure ends with.
-            unsafe {
-                with_env(env.get_raw(), view.as_raw(), |env, host| {
-                    provider.apply(env, host, update);
-                });
-            }
+            provider.apply(env, view, update);
             Ok(())
         });
     }
@@ -464,20 +375,10 @@ impl PlatformAccessibility for AndroidAccessibility {
             return;
         }
         let name = change.name().map(str::to_owned);
-        self.view.post(move |env, view| {
-            // SAFETY: the posted call runs attached on the Java main thread
-            // with this environment, and `view` is the installed view's
-            // reference, held for the call, which the closure ends with.
-            unsafe {
-                with_env(env.get_raw(), view.as_raw(), |env, host| {
-                    // A failed call leaves the screen unannounced; the
-                    // pending exception is cleared as the environment is
-                    // given back.
-                    let _ = send_window_state_changed(env, host, name.as_deref());
-                });
-            }
-            Ok(())
-        });
+        // A failed call leaves the screen unannounced; the view's post logs
+        // it and clears the exception it left.
+        self.view
+            .post(move |env, view| send_window_state_changed(env, view, name.as_deref()));
     }
 }
 
