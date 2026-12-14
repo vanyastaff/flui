@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-14)
 - **Date:** 2026-12-14
-- **Related:** [ADR-0097](ADR-0097-no-process-global-state-gate.md) (§1 and §2 grant the thread-local state they name), [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) and [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (how a panic is contained and reported), [ADR-0402](ADR-0402-a-release-binary-links-the-development-agent-only-through-agent-side.md) (the agent's code is reached only through `AgentSide`), [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md) (`window.log` is a journal of the `window` subject)
+- **Related:** [ADR-0097](ADR-0097-no-process-global-state-gate.md) (§1 and §2 grant the thread-local state they name), [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) and [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) (how a panic is contained and reported), [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md) (the agent's code is reached only through `AgentSide`), [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md) (`window.log` is a journal of the `window` subject)
 
 ## Context and problem statement
 
