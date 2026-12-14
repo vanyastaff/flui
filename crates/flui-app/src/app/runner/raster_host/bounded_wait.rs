@@ -34,6 +34,7 @@ impl Wake for Unpark {
 /// Poll `future` on this thread until it completes or `bound` has passed;
 /// `None` past the bound, with the future dropped.
 pub(super) fn wait_within<F: Future>(future: F, bound: Duration) -> Option<F::Output> {
+    // wall clock: bounds a wait on the device's future.
     let deadline = Instant::now().checked_add(bound);
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut ctx = Context::from_waker(&waker);
@@ -42,6 +43,7 @@ pub(super) fn wait_within<F: Future>(future: F, bound: Duration) -> Option<F::Ou
         if let Poll::Ready(output) = future.as_mut().poll(&mut ctx) {
             return Some(output);
         }
+        // wall clock: the same bound.
         match deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
             Some(Duration::ZERO) => return None,
             Some(left) => std::thread::park_timeout(left),
