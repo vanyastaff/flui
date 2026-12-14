@@ -542,7 +542,7 @@ fn the_system_hit_test_answers_from_the_chrome_regions() {
     use flui_platform::input::regions::{CaptionButton, InputRegion, InputRegionKind};
     use flui_platform::{AppTitleBar, SystemControls};
     use windows::Win32::UI::WindowsAndMessaging::{
-        HTCAPTION, HTCLIENT, HTMAXBUTTON, HTTOP, WM_NCHITTEST,
+        HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTTOP, WM_NCHITTEST,
     };
 
     let platform = platform();
@@ -560,6 +560,10 @@ fn the_system_hit_test_answers_from_the_chrome_regions() {
             InputRegion::new(
                 InputRegionKind::CaptionButton(CaptionButton::Maximize),
                 logical(560.0, 0.0, 600.0, 32.0),
+            ),
+            InputRegion::new(
+                InputRegionKind::CaptionButton(CaptionButton::Close),
+                logical(600.0, 0.0, 640.0, 32.0),
             ),
         ])
         .expect("a Win32 window honours the chrome regions");
@@ -587,6 +591,16 @@ fn the_system_hit_test_answers_from_the_chrome_regions() {
         hit(580.0, 20.0),
         HTMAXBUTTON,
         "the maximize button shows the snap layouts"
+    );
+    assert_eq!(
+        hit(580.0, 1.0),
+        HTMAXBUTTON,
+        "the maximize button stays clickable at the top resize edge"
+    );
+    assert_eq!(
+        hit(638.0, 1.0),
+        HTCLOSE,
+        "the close button stays clickable at the top-right resize corner"
     );
     assert_eq!(hit(50.0, 1.0), HTTOP, "the top band resizes the window");
     assert_eq!(hit(50.0, 200.0), HTCLIENT, "below the bar is content");
