@@ -438,13 +438,13 @@ impl GpuReplay {
         for mask in self.frame_clip_masks.drain(..) {
             pool.release(mask);
         }
-        self.glyph_bind_group = None;
         self.cached_standalone_bind_groups.clear();
         self.external_bindings.clear();
         self.clip_bindings.clear();
         self.segment_clip_bindings.clear();
         self.segment_clip_uses.clear();
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
+            self.glyph_bind_group = None;
             self.cached_standalone_bind_groups.shrink_to_fit();
             self.cached_atlas_bind_groups.clear();
             self.cached_atlas_bind_groups.shrink_to_fit();
