@@ -372,9 +372,9 @@ impl RememberedPlacement {
         });
         let weak = Rc::downgrade(&recorder);
         // Weak: the recorder, in the shared lists, holds this subscription.
-        let clock = Rc::downgrade(&shared);
+        let shared_weak = Rc::downgrade(&shared);
         let Ok((state, subscription)) = handle.subscribe(move |state| {
-            if let (Some(recorder), Some(shared)) = (weak.upgrade(), clock.upgrade()) {
+            if let (Some(recorder), Some(shared)) = (weak.upgrade(), shared_weak.upgrade()) {
                 recorder.observe(state, &current_displays(), super::run_now());
                 shared.announce_turn_deadline();
             }

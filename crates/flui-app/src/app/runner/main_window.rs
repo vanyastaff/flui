@@ -1002,6 +1002,9 @@ pub(crate) struct StartedLoop {
     result: Result<(), flui_native::PlatformError>,
     /// Whether the driver agent quit the loop because its driver went.
     disconnect: Arc<Disconnect>,
+    /// The clock `start_loop` installed, given back once the teardown above ran.
+    #[cfg(any(test, feature = "testing"))]
+    installed_clock: Option<super::run_clock::InstalledClock>,
 }
 
 impl StartedLoop {
@@ -1024,6 +1027,7 @@ impl StartedLoop {
             fatal,
             result,
             disconnect,
+            ..
         } = self;
         drop(teardown);
         drop(owner_guard);
@@ -1063,14 +1067,16 @@ where
     V: View + Clone + 'static,
     F: FnMut(&AppHandle) -> V + 'static,
 {
-    super::run_clock::install(clock);
+    let installed_clock = super::run_clock::install(clock);
     let started = start_or_forward(
         application,
         || platform().map(|platform| Some((platform, RasterPlacement::Inline))),
         teardown_log,
         renderers,
     )?;
-    Ok(started.expect("BUG: a platform the factory made starts a loop"))
+    let mut started = started.expect("BUG: a platform the factory made starts a loop");
+    started.installed_clock = Some(installed_clock);
+    Ok(started)
 }
 
 /// `start_loop` on the host `platform` starts, its executor placed as the
@@ -1226,6 +1232,8 @@ where
         fatal,
         result,
         disconnect,
+        #[cfg(any(test, feature = "testing"))]
+        installed_clock: None,
     }))
 }
 

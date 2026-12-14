@@ -512,9 +512,11 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
         super::window_system()
     }
 
-    /// The run's clock, the system's outside a headless test.
+    /// The system clock: the session end bounds flushes and writes that wait on other threads,
+    /// which a manual clock would not bound.
     fn clock(&self) -> Rc<dyn flui_foundation::MonotonicClock> {
-        Rc::new(super::run_clock())
+        // wall clock: bounds the session end's flushes and background writes.
+        Rc::new(flui_foundation::SystemClock)
     }
 
     fn router(&self) -> Option<Rc<flui_runtime::owner_turn::CloseRequestRouter>> {

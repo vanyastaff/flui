@@ -129,6 +129,24 @@ impl HeadlessRun {
         )
     }
 
+    /// [`start_resident`](Self::start_resident) on a fresh platform, reading time from `clock`.
+    #[cfg(test)]
+    pub(crate) fn start_resident_on_clock<V, F>(
+        application: Application,
+        factory: F,
+        clock: flui_foundation::ManualClock,
+    ) -> HeadlessRunHandle
+    where
+        V: View + Clone + 'static,
+        F: FnMut(&AppHandle) -> V + 'static,
+    {
+        Self::start_run(
+            application.into_run(factory, StartupWindow::None),
+            HeadlessPlatform::new(),
+            flui_scheduler::ClockSource::Manual(clock),
+        )
+    }
+
     /// Run the application `hook`'s entry hands over, as a development
     /// launcher's `main` does (ADR-0394 §1), on a fresh [`HeadlessPlatform`],
     /// until it is up, with `hook` installed as its reload hook.

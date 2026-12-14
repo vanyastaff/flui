@@ -47,12 +47,15 @@ fn remembering(storage: &MemoryStorage) -> Application {
         })
 }
 
-/// Start `application` with no window, turn the run's placement clock into
-/// a manual one, and ask for the main window.
+/// Start `application` with no window on a manual clock,
+/// and ask for the main window.
 fn start_on_manual_clock(application: Application) -> (HeadlessRunHandle, ManualClock) {
-    let run = HeadlessRun::start_resident(application, |_| flui_widgets::SizedBox::shrink());
     let clock = ManualClock::new();
-    crate::app::runner::run_clock::install(flui_scheduler::ClockSource::Manual(clock.clone()));
+    let run = HeadlessRun::start_resident_on_clock(
+        application,
+        |_| flui_widgets::SizedBox::shrink(),
+        clock.clone(),
+    );
     let ingress = APP_RUNTIME
         .with(|slot| slot.borrow().application.main_ingress.clone())
         .expect("a running loop has its main window's ingress");

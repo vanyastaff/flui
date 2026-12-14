@@ -28,11 +28,32 @@ pub(crate) fn now() -> Instant {
     run_clock().now()
 }
 
-/// Read time from `clock` for the run this thread starts. Called before anything of the run
-/// reads the time.
+/// Read time from `clock` for the run this thread starts, until the returned guard drops. Called
+/// before anything of the run reads the time.
 #[cfg(any(test, feature = "testing"))]
-pub(super) fn install(clock: ClockSource) {
+pub(super) fn install(clock: ClockSource) -> InstalledClock {
     APP_RUNTIME.with(|slot| slot.borrow_mut().clock = clock);
+    InstalledClock(())
+}
+
+/// A run's clock installed on this thread: its drop gives the thread the system's clock back,
+/// so a later run or runtime of the thread does not read a manual clock nobody advances.
+#[cfg(any(test, feature = "testing"))]
+#[must_use = "the thread reads the installed clock only until this guard drops"]
+pub(crate) struct InstalledClock(());
+
+#[cfg(any(test, feature = "testing"))]
+impl Drop for InstalledClock {
+    fn drop(&mut self) {
+        // The thread's runtime is gone in its own teardown, and nothing reads a clock then; a
+        // runtime still borrowed is a drop inside a runtime call, which keeps the run's clock.
+        let _ = APP_RUNTIME.try_with(|slot| {
+            if let Ok(mut runtime) = slot.try_borrow_mut() {
+                // wall clock: the thread's clock outside a run.
+                runtime.clock = ClockSource::Platform;
+            }
+        });
+    }
 }
 
 #[cfg(test)]
