@@ -910,11 +910,12 @@ impl TextContext {
     /// same, which the caller no longer reads.
     ///
     /// A width changes only where the lines break, so when `before` still
-    /// holds the whole text it shaped (no ellipsis replaced its last line)
-    /// and nothing else holds its shaping, that shaping is broken into lines
-    /// at the new width instead of the spans being shaped again, as Skia's
-    /// paragraph breaks its shaped runs again at a new width. Otherwise its
-    /// buffers are kept for the shaping ([`recycle`](Self::recycle)).
+    /// holds the whole text it shaped (no ellipsis replaced its last line),
+    /// that shaping is broken into lines at the new width instead of the
+    /// spans being shaped again, as Skia's paragraph breaks its shaped runs
+    /// again at a new width; a shaping the shape cache still holds is copied
+    /// first, which costs far less than shaping it. Otherwise its buffers are
+    /// kept for the shaping ([`recycle`](Self::recycle)).
     pub(crate) fn relayout_measured(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
@@ -1007,8 +1008,8 @@ impl TextContext {
     }
 
     /// `before`'s shaping, when it holds the whole of `paragraph`'s spans,
-    /// span by span, and nothing else holds it; its buffers are recycled
-    /// otherwise. The colours its runs paint with are the ones it paints
+    /// span by span: a copy where the cache shares it. Its buffers are
+    /// recycled otherwise. The colours its runs paint with are the ones it paints
     /// now, a recolour's included.
     fn shaped_whole(
         &mut self,
@@ -1038,7 +1039,7 @@ impl TextContext {
             return None;
         }
         let recolored = before.recolored;
-        let shaping = before.shaping.into_own()?;
+        let shaping = before.shaping.into_copy();
         Some(Shaped {
             layout: shaping.layout,
             text: shaping.text,
@@ -2159,10 +2160,11 @@ mod relayout_tests {
         assert_eq!(laid_out(&after), fresh(&fonts, &wide));
     }
 
-    /// A `before` the shape cache still holds is shaped again, and its
-    /// shaping stays the cache's.
+    /// A `before` the shape cache still holds is broken again from a copy of
+    /// its shaping, not shaped again, and the cache's shaping stays as it
+    /// was.
     #[test]
-    fn a_layout_the_cache_holds_is_shaped_again() {
+    fn a_layout_the_cache_holds_is_broken_from_a_copy() {
         let fonts = FontCollection::new();
         let text = spans(&["Kept twice, shared on the third layout"]);
         let mut ctx = TextContext::new(&fonts);
@@ -2174,7 +2176,7 @@ mod relayout_tests {
         let (after, _) = ctx
             .relayout_measured(&spec(&text, 90.0), Some(held))
             .expect("the fixture shapes");
-        assert_eq!(ctx.shaped - shaped, 1);
+        assert_eq!(ctx.shaped, shaped);
         assert_eq!(laid_out(&after), fresh(&fonts, &spec(&text, 90.0)));
         let again = ctx.shape(&spec(&text, 300.0)).expect("the fixture shapes");
         assert_eq!(laid_out(&again), fresh(&fonts, &spec(&text, 300.0)));
