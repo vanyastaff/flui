@@ -78,10 +78,11 @@ Chosen option: 2, because it is the only one that holds every driver.
   `OpenWindow`, its state `OpenState`, `OpenError` and the description `NewWindow`) and, beside
   them, the loop's window table (`WindowTable`) with every rule below (the state, the drop, the
   bound, the hand-off to the loop), behind one trait, `WindowHost`, that a host implements to
-  create and destroy a native window and mount a root in a new UI runtime. The rules are
-  owner-thread state that names no host, and `flui-view` is below both hosts, while
-  `flui-testing`'s headless host does not depend on `flui-app`. `flui-app`'s runner and `flui-testing`'s headless host each implement that trait and
-  nothing more, so the rules exist once.
+  create and destroy a native window and mount a root in a new UI runtime. The table and the
+  trait are the host seam, reached through `flui-view`'s `__runtime`. The rules are owner-thread
+  state that names no host, and `flui-view` is below both hosts, while `flui-testing`'s headless
+  host does not depend on `flui-app`. `flui-app`'s runner and `flui-testing`'s headless host each
+  implement that trait and nothing more, so the rules exist once.
 - **Reaching it.** `LifecycleContext::windows(&self) -> Option<Windows>`; `BuildContext` has no
   such method. The launch callbacks that run on the owner thread with the loop up (`on_ready`,
   `on_open_files`, which a later instance's launch also reaches) receive the same
@@ -156,16 +157,20 @@ Chosen option: 2, because it is the only one that holds every driver.
 
 ### Confirmation
 
-- `flui-view` tests of the window table, over a host that creates no native window: an open
-  reaches `Open` with a handle; a root that panics reaches `Failed` with its cause; a quit cancels
-  a pending open as `Failed(Quitting)`; a guard dropped before installation leaves no window and
-  releases its reservation; one dropped while the root mounts closes the window once it is open;
-  one dropped while `Open` closes the window; a window whose content holds its close guard stays
-  open and owned by the loop, and closes when its `PendingClose` is discarded; a drop's record
-  and a quit's record stay apart, and keeping the window after a drop does not cancel a quit;
-  `close_now` closes past the guard; a detached window stays; the 65th open is `TooMany`.
-- A `flui-app` test opens a window from a widget and one from `on_ready`, and finds each open.
-- `LifecycleContext::windows` returns `None` on the web host and for a bare owner.
+- `flui-view` tests of the window table over a scripted host that creates no native window
+  (`crates/flui-view/tests/windows.rs`), which the change that adds the table holds: an open
+  reaches `Open` with a handle; a failure reaches `Failed` with its cause; a guard dropped before
+  installation leaves no window and releases its reservation; one dropped while the root mounts
+  asks the window to close once it is open; one dropped while `Open` asks the window to close;
+  `close_now` closes without asking; a detached window stays; the 65th open is `TooMany`;
+  `LifecycleContext::windows` returns `None` for a bare owner.
+- With the hosts, over the headless host: a root that panics reaches `Failed` with its cause; a
+  quit cancels a pending open as `Failed(Quitting)`; a window whose content holds its close guard
+  stays open and owned by the loop, and closes when its `PendingClose` is discarded; a drop's
+  record and a quit's record stay apart, and keeping the window after a drop does not cancel a
+  quit; `close_now` closes past the guard. A `flui-app` test opens a window from a widget and one
+  from `on_ready`, and finds each open; `LifecycleContext::windows` returns `None` on the web
+  host.
 - trybuild: `BuildContext` has no `windows`; `Windows` and `OpenWindow` are not `Send`.
 - `rg` finds no `unstable-windows`, `WindowPolicy`, `open_window` or `open_secondary_window`
   outside `docs/plans`, its trybuild cases and `compile_fail` doctest included.
