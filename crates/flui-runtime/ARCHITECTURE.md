@@ -1115,28 +1115,34 @@ presentation; a server that spans windows keeps its own table over them (ADR-009
 **Leases.** A lease is one client's standing in one window (`agent_lease.rs`, ADR-0421 §1, §2),
 and the window's `Leases` table on the owner thread is the one record of what each client holds:
 a `Lease<DriverHolds>` in the driver's seat and up to `MAX_WINDOW_OBSERVERS` (7)
-`Lease<ObserverHolds>`, at most `MAX_RUNTIME_OBSERVERS` observers' leases over the runtime. A
-lease holds its perf span, its recordings (at most 4, and observers at most 6 of a runtime's 8, so
-a driver's start finds a place) and its subscriptions (at most 16); the driver's also holds the
-clock rate it set, and its synthetic input, held acts and queued injections are kept by
+`Lease<ObserverHolds>`, at most `MAX_RUNTIME_OBSERVERS` (32) observers' leases over the runtime,
+and at most `MAX_RUNTIME_LEASES` (256) leases of any role, the 257th open refused `busy`. A
+lease holds its perf span, its recordings (at most 4, and observers at most 6 of a runtime's 8,
+so a driver's start finds a place) and its subscriptions (at most 16); the driver's also holds
+the clock rate it set, and its synthetic input, held acts and queued injections are kept by
 `AgentInput` and `HeldActs` under its `LeaseId`. `Leases::overlay` names the lease whose build
 status the window draws. A role a method needs is the protocol's (`ClientRole::may_call`), read
 when the call is served. A lease is admitted by delivery: `AgentSide::open_lease` puts it in the
-table and hands it to the asker, and one whose asker went is taken out in the same turn with no end
-queued; the driver's seat is read from the table in the order the inbox gives, so a second driver
-is refused `not_driver` until the first one's end is served. Ending a lease (`WindowLease::end` or its
-drop, which never unwinds) sends `UiCommand::AgentLeaseEnd` with the lease's `EndPlace`, a place
-outside the inbox's bound that the inbox keeps for each lease in a table, so an end always has room,
-follows every call the lease sent and costs the bound nothing. `AgentSide::end_lease` takes the
-lease out of the table first, then releases each item contained (`FirstPanic`): the clock's own
-rate, the overlay it set, its input, its span, its recordings and subscriptions, then the end of
-its stream; a release that redraws marks frame demand. A close and the runtime's drop, as it withdraws each window,
-(`AgentSide::end_leases_of`) end every lease of the window the same way, before the jobs parked
-on it are answered `gone`: each recording's `end` row and the `window.closed` event its subscriptions select are pushed past
-the stream's bound first, and a recording's end runs no tap of the application, so a reader sees the last line before
-its stream finishes. Each lease's stream (`LeaseLines`) holds 1024 lines: one that falls behind
-has the overflow counted and the next line that fits is preceded by `events.gap { missed }`.
-Pinned by `a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait` (`src/ui_runtime/tests/lease_table.rs`) and `tests/contracts/agent_service.rs`.
+table and hands it to the asker, and one whose asker went is taken out in the same turn with no
+end queued; the driver's seat is read from the table in the order the inbox gives, so a second
+driver is refused `not_driver` until the first one's end is served. A lease is admitted only
+with an `EndPlace` kept (`UiCommandSender::keep_end_place`), one of `MAX_RUNTIME_LEASES` places
+beside the inbox's capacity, and the inbox is a channel of both, so a lease's end always has
+room and a command's send allocates nothing. Ending a lease (`WindowLease::end` or its drop,
+which never unwinds) sends `UiCommand::AgentLeaseEnd` with that place, which follows every call
+the lease sent; the drain gives the place back when it takes the end. `AgentSide::end_lease`
+takes the lease out of the table first, then releases each item contained (`FirstPanic`): the
+clock's own rate, the overlay it set, its input, its parked requests answered `gone`, its span,
+its recordings and subscriptions, then the end of its stream; a release that redraws marks frame
+demand. A close, and the runtime's drop as it withdraws each window, end every lease through
+`AgentSide::end_leases_of` before the jobs parked on it are answered `gone`: each recording's
+`end` row and the `window.closed` event its subscriptions select are pushed past the stream's
+bound first, and a recording's end runs no tap of the application, so a reader sees the last
+line before its stream finishes. Each lease's stream (`LeaseLines`) holds 1024 lines: one that
+falls behind has the overflow counted and the next line that fits is preceded by
+`events.gap { missed }`. Pinned by
+`a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait`
+(`src/ui_runtime/tests/lease_table.rs`) and `tests/contracts/agent_service.rs`.
 **Locate and actionability.** `element.locate` and `element.actionability` are served like
 `window.snapshot`. A locate resolves the locator over the committed tree
 (`SemanticsOwner::locate_wire`) and records the handles it reports like a read. A

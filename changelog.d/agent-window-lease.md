@@ -5,8 +5,10 @@
   ([ADR-0421](/docs/adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §1, §2). `AgentWindow::lease(ClientRole)` answers the lease once the window's owner admits it:
   one driver lease a window and up to seven observers' leases, a second driver refused
-  `not_driver` until the first ends. `WindowLease::call::<M>` takes every window method, and
-  `WindowLease::stream` reads the lease's one bounded stream (`LeaseStream`, 1024 lines with an
+  `not_driver` until the first ends. A runtime admits at most 32 observers' leases and at most
+  256 leases of any role over its windows; one more is refused `busy`. `WindowLease::call::<M>`
+  takes every window method, and `WindowLease::stream` reads the
+  lease's one bounded stream (`LeaseStream`, 1024 lines with an
   `events.gap` for what had no room), where its subscriptions' events and its recordings' rows
   go. `WindowLease::end`, or its drop, ends the lease after every call it sent, never fails for
   room in the inbox and never unwinds; the owner then lets go of everything the lease held in

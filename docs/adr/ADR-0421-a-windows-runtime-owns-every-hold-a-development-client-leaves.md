@@ -106,7 +106,7 @@ The targets, each held by a test of "Confirmation":
 | Target | Bar | Held by |
 |---|---|---|
 | What a lease's end leaves in its window | nothing, after one owner turn | `a_lease_end_releases_every_hold_in_one_owner_turn` |
-| Places of the 256 a lease keeps; places its end can find taken | 0; 0, with every window of the runtime leased | `a_driver_leasing_three_hundred_windows_leaves_the_inbox_its_places`; `a_lease_end_is_admitted_into_a_full_inbox` |
+| Inbox places a lease takes; places its end can find taken; leases a runtime admits | 0; 0; 256, the 257th refused `busy` | `a_runtime_admits_as_many_leases_as_it_keeps_end_places_for`; `a_lease_end_is_admitted_into_a_full_inbox`; `a_steady_stream_of_commands_allocates_nothing_in_the_inbox` |
 | What a command's place costs its sender | one atomic compare-and-swap, no allocation | `sending_a_command_allocates_nothing_for_its_place` (`CountingAllocator`) |
 | Lines a front end holds between its socket and its sink | 1, the line in the sink's hands: a sink that blocks stops the reading, and the app closes the conversation at its bound of 1024 | `a_blocked_sink_stops_the_reading_until_the_app_closes_at_its_bound` |
 | Dead entries a conversation keeps for windows that closed | 0 after its next open or `session.holds` | `a_conversation_drops_the_lease_of_a_closed_window` |
@@ -276,7 +276,10 @@ lease, so they have one holder, and the release names them beside the fields of 
   what is left.
 - **Bounds.** A window admits one driver lease and at most 7 observers' leases, and a runtime
   at most 32 observers' leases; one more observer is refused `busy`, retry `soon`, and a window's
-  driver always finds its place. A lease holds one span, 4 recordings and 16 subscriptions, and
+  driver finds its place past them. A runtime keeps an end place for at most 256 leases of any
+  role (`MAX_RUNTIME_LEASES`), the drivers' among them, and the 257th open is refused `busy`,
+  retry `soon`: the inbox is a channel of its 256 command places and those 256 end places. A
+  lease holds one span, 4 recordings and 16 subscriptions, and
   its stream 1024 lines; a window keeps 64 subscriptions and 8 spans, and a runtime 8
   recordings, of which observers' leases hold at most 6, so a driver's `recording.start` finds
   a place. The runtime counts them from the lease tables when it admits one, since the lease
@@ -309,18 +312,28 @@ lease, so they have one holder, and the release names them beside the fields of 
 /// frees the place when it takes the command, and a permit dropped unsent frees its own.
 pub(crate) struct InboxPermit { /* the inbox's count of free places */ }
 
-/// The place a lease keeps for its end, outside the 256: the inbox holds 256 commands and one
-/// end for each lease in a table, so a lease costs the bound nothing and its end always has
-/// room. Two may spend it, the lease's end and the window's close; the first `take` gets it,
-/// every later one `None`.
-pub(crate) struct EndPlace { spent: AtomicBool }
+/// The most leases one runtime keeps an end place for, over all its windows.
+pub(crate) const MAX_RUNTIME_LEASES: usize = 256;
+
+/// The place a lease keeps for its end, outside the inbox's 256, counted in `kept` among the
+/// runtime's `MAX_RUNTIME_LEASES` until the owner takes the end or spends the place unsent.
+/// The first of the lease's end (`take`) and the owner's `spend` (a close, a lease refused or
+/// undelivered, the place's drop) gets it; every later one gets nothing.
+pub(crate) struct EndPlace { spent: AtomicBool, kept: Arc<AtomicUsize> }
 /// The right to send one `AgentLeaseEnd`. Not `Clone`.
-pub(crate) struct EndPermit { /* the lease it ends */ }
-impl EndPlace { pub(crate) fn take(&self) -> Option<EndPermit>; }
+pub(crate) struct EndPermit(/* private */);
+impl EndPlace {
+    pub(crate) fn take(&self) -> Option<EndPermit>;
+    /// Spends the place unsent and gives it back to `kept`; a place taken already is given
+    /// back when the owner takes its end.
+    pub(crate) fn spend(&self);
+}
 
 impl UiCommandSender {
-    /// `ChannelFull` when every one of the 256 places is taken.
-    pub(super) fn reserve(&self) -> Result<InboxPermit, CommandSendError>;
+    /// `None` when every one of the 256 places is taken.
+    pub(super) fn reserve(&self) -> Option<InboxPermit<'_>>;
+    /// An end place among the runtime's `MAX_RUNTIME_LEASES`; `None` when every one is kept.
+    pub(super) fn keep_end_place(&self) -> Option<EndPlace>;
     /// Cannot be refused for room. `OwnerGone` when the runtime has dropped.
     pub(super) fn send_reserved(&self, place: InboxPermit, command: UiCommand)
         -> Result<(), CommandSendError>;
@@ -347,8 +360,9 @@ pub fn withdraw_lease(lease: WindowLease);
 ```
 
 Every command enters the inbox with a place: `send` is `reserve` then `send_reserved`, one
-compare-and-swap on the count and no allocation, and the channel has room for every permit and
-every unspent end place, so a command sent with either always has room.
+compare-and-swap on the count and no allocation. The channel holds 256 commands and
+`MAX_RUNTIME_LEASES` ends, and a lease is admitted only with an end place kept, so a command
+sent with a permit or an end place always has room.
 
 - **Open.** `AgentWindow::lease` reserves the open's place and is refused `busy`, retry `soon`,
   when it cannot. The owner mints the lease's id from an `IdMint` of the window, never reused,
@@ -382,26 +396,29 @@ every unspent end place, so a command sent with either always has room.
   compiler does not tie to the lease, held by
   `a_lease_end_releases_every_hold_in_one_owner_turn`. Then, each item under one `FirstPanic`:
   contacts cancelled and keys lifted, the latest first, and the gesture under way taken back,
-  the queued injections and held acts answered `gone`; the span; each recording's tap, with no
-  `end` row, since its reader went with the holder; each subscription; and the lease's stream.
-  Each item is released contact by contact, key by key, tap by tap, so a handler of the app that
-  panics on one cancelled contact keeps neither the next contact nor any other kind held, and
-  the first panic continues after the last release. A request of the lease still parked (a wait, a
-  read parked for the next scene) is answered `gone`; its asker went with the holder, so the
-  send finds nobody and costs nothing.
-- **A window that closes.** The close ends every lease in it, and its readers may still be
-  alive, so it answers them first: each recording ends with its `end` row, and each parked
-  request and held act is answered `gone`, as the window's close answers them today
-  (`ui_runtime/agent_record.rs:10`, `agent_wait.rs:63`). Then it takes the leases out, releases
-  the rest as above and takes each lease's end place, so `is_ended` reads true and a later
-  `end` sends nothing. An end the holder sent before the close took the place names a
-  presentation that is gone when the owner takes it, and is dropped. A runtime that dropped
-  answers an end `OwnerGone`: in every case, nothing is held.
+  the queued injections and held acts answered `gone`; its parked requests answered `gone` (a
+  wait, a layer read parked for the next scene or staged in a pending frame), and a reading an
+  act of it owes answered without the reading, since the act ran; the span; each recording's
+  tap, with no `end` row, since its reader went with the holder; each subscription; and the
+  lease's stream. Each item is released contact by contact, key by key, tap by tap, so a
+  handler of the app that panics on one cancelled contact keeps neither the next contact nor
+  any other kind held, and the first panic continues after the last release. The askers of the
+  parked requests went with the holder, so each send finds nobody and costs nothing.
+- **A window that closes.** The close ends every lease in it before it answers any parked job.
+  Each lease is taken out and its end place spent, so `is_ended` reads true and a later `end`
+  sends nothing; each recording ends with its `end` row, each stream that selects it gets
+  `window.closed`, and the stream ends. No code of the application runs in this step, so a
+  recording's end calls no tap of the application. Then each job an agent parked on the window
+  is answered `gone`, so a reader finds a stream's last lines ahead of those answers. The
+  runtime's drop does the same as it withdraws each window. An end the holder sent before the
+  close took the place names a presentation that is gone when the owner takes it, and is
+  dropped. A runtime that dropped answers an end `OwnerGone`: in every case, nothing is held.
 - **The seam.** Every transition of the table is a method of
   `ui_runtime::agent_side::AgentSide` (ADR-0402 §1) that returns its `FirstPanic`:
-  `open_lease`, `serve_lease_call`, `end_lease` and `end_leases_of`, which a close and the
-  runtime's drop, as it withdraws each window, call; the drain, the close and the drop reach the table
-  through them alone. The frame reads the clock's rate from the presentation's `MotionClock`
+  `open_lease`, `serve_lease_call`, `end_lease` and `end_leases_of`. A close, and the runtime's
+  drop as it withdraws each window, end every lease of the window through
+  `AgentSide::end_leases_of` before the jobs parked on it are answered `gone`; the drain, the
+  close and the drop reach the table through these methods alone. The frame reads the clock's rate from the presentation's `MotionClock`
   and the build status from its `BuildBanner`, and the rows that set them write them
   (`clock.set`, `build.report`) while a lease's release puts them back
   (`restore_own_motion_rate`, `BuildBanner::clear`), so a row's write reaches the frame in the
@@ -1170,7 +1187,7 @@ names one that exists.
 | An observer holds no input and no clock rate | the compiler (`ObserverHolds`), and `flui-protocol`'s `const` assertion that a row whose hold is `input` or `clock` changes the app |
 | A lease's end releases everything in one owner turn | `flui-runtime`'s `a_lease_end_releases_every_hold_in_one_owner_turn`, a lease holding one of each kind, the overlay it set included, and another lease's overlay left drawn |
 | The end follows the lease's calls and precedes the next driver's | `a_lease_end_runs_after_every_call_the_lease_sent`; `a_new_driver_finds_nothing_the_last_one_held`, with the second driver's open and call enqueued before the owner's next turn |
-| A lease keeps none of the 256, and its end always has room | `a_driver_leasing_three_hundred_windows_leaves_the_inbox_its_places`: 300 windows open, each leased by one driver, and the inbox still admits 256 commands; `a_lease_end_is_admitted_into_a_full_inbox`; `sending_a_command_allocates_nothing_for_its_place` |
+| A lease takes none of the inbox's 256 places, a runtime keeps an end place for each of at most 256 leases, and an end always has room | `a_runtime_admits_as_many_leases_as_it_keeps_end_places_for`: 257 windows open, 256 leased by drivers, the 257th open refused `busy`, the inbox still admits 256 commands and refuses the next, and an ended lease's place admits the open again; `a_lease_end_is_admitted_into_a_full_inbox`; `a_steady_stream_of_commands_allocates_nothing_in_the_inbox`; `sending_a_command_allocates_nothing_for_its_place` |
 | A conversation keeps no lease of a closed window | `a_conversation_drops_the_lease_of_a_closed_window`: 300 windows opened, called and closed through one conversation, and its map holds at most one entry; `session_holds_leaves_out_a_window_that_closed_while_it_was_asked` |
 | An open whose asker went is not admitted | `an_open_whose_asker_went_is_not_admitted`, with the next driver's open already behind it in the inbox |
 | One driver lease for each window, read by the owner, and observers cannot take its place | `a_second_driver_lease_is_refused_until_the_first_ends`, a wire driver against an in-process connection; `a_window_full_of_observers_still_admits_its_driver` |
