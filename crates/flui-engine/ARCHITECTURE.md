@@ -21,9 +21,9 @@ The repository's rules are in [AGENTS.md](../../AGENTS.md); these are the engine
    a tick and a lent scene ask the backend through one `draw` (`executor/draw.rs`); each trigger
    that gives memory back has one reclaim call.
 3. **Data flows down without forwarding.** `Scene` → `layers::walk` → `LayerDispatcher` →
-   `FramePainter` → Command IR → `GpuReplay` → wgpu, each stage handing the next a narrow borrow
-   bundle (`RecordBorrows`, `RecordTarget`, `ReplayContext`, `RenderTarget`, `FrameTarget`) rather
-   than a long argument list. A trait marks a seam with more than one implementation
+   `FramePainter` → Command IR → `GpuReplay` → wgpu, each stage handing the next a narrow
+   borrow bundle (`RecordBorrows`, `RecordTarget`, `ReplayContext`, `RenderTarget`,
+   `FrameTarget`) rather than a long argument list. A trait marks a seam with more than one implementation
    (`RasterBackend`, `SurfaceAcquireBackend`, `FrameSteps`, `SceneVisitor`); `SideRecording`,
    implemented only by `Scene3dRecording`, is the encode worker's job type.
 4. **The executor owns time, not frames.** Rebuild backoff, track ticks and the idle release
@@ -174,23 +174,19 @@ worker records 3D scenes (ADR-0432).
 | `GpuContext::pipeline_store` | `Option<PipelineStore>` | Every pipeline is created through `PipelineDevice::create_render_pipeline`, the one caller of wgpu's method (ADR-0420 §1). The worker saves the cache after each set it hands over; a rebuild starts a cold cache on the new device; `Storage::publish` writes on the store's threads, so no save waits on disk on the frame path |
 | `RasterExecutor` shared state | a mutex per `SlotInbox`; in `SharedState` a mutex for the device record, atomics, and the bounded `crossbeam_channel` lifecycle queue (`LIFECYCLE_CAPACITY`) | The mutexes are held only to swap values and nothing that can run user code runs under them; the executor only `try_recv`s the queue |
 
-- **Three production `unsafe` sites, each with its own `expect`.** `lib.rs` sets
-  `#![cfg_attr(not(test), deny(unsafe_code))]`. `pipelines::store::create_cache` builds the
-  driver's pipeline cache from stored bytes, reached only through the store's envelope, which
-  names the adapter's `pipeline_cache_key` and carries an `FxHasher` digest, so a torn or foreign
-  value is refused before wgpu sees it; `GpuContext::load_pipeline_cache` passes that contract on
-  as an `unsafe fn`. `surface::present::dxgi_frame_statistics` (Windows) reads DXGI statistics
-  through `Surface::as_hal`, destroys nothing and drops the guard before the call.
-  `resources::external_textures::import` imports a producer's memory through wgpu's hal
-  (ADR-0444). Surfaces come from wgpu's safe `create_surface` over an owned target
-  ([ADR-0063](../../docs/adr/ADR-0063-the-renderer-owns-its-surface-target.md)); there is no
-  manual `Send` or `Sync` impl. `deny`, not `forbid`, because `wgsl_bindgen`'s wrappers declare
-  an `unsafe fn from_raw` the crate never calls.
-- **The crate is flat.** No `wgpu` module and no backend feature: `flui_engine::wgpu` lets an
-  embedder name the linked version. `RasterBackend` is the executor's GPU-free seam:
-  `GpuContext` implements it, `ScriptedSlots` drives the executor and flui-app's raster host
-  without a GPU, and its `Box<dyn RasterBackend>` impl is the one `dyn` on the frame path,
-  called once per slot operation.
+- **Three production `unsafe` sites under `deny(unsafe_code)`, each with its own `expect`.**
+  `pipelines::store::create_cache` builds the driver's pipeline cache only from the store's
+  envelope, which names the adapter's `pipeline_cache_key` and carries an `FxHasher` digest, so a
+  torn or foreign value never reaches wgpu (`GpuContext::load_pipeline_cache` passes the contract
+  on as an `unsafe fn`); `surface::present::dxgi_frame_statistics` (Windows) reads DXGI
+  statistics through `Surface::as_hal` and destroys nothing; `resources::external_textures::import`
+  imports a producer's memory through wgpu's hal (ADR-0444). There is no manual `Send` or `Sync`
+  impl. `deny`, not `forbid`, because `wgsl_bindgen`'s wrappers declare an unused
+  `unsafe fn from_raw`.
+- **The crate is flat**: no `wgpu` module and no feature that selects a backend. `RasterBackend`
+  is the executor's GPU-free seam: `GpuContext` implements it, `ScriptedSlots` drives the
+  executor and flui-app's raster host without a GPU, and its `Box<dyn RasterBackend>` impl is the
+  one `dyn` on the frame path, called once per slot operation.
 
 ## The raster executor and its slots
 
@@ -222,18 +218,17 @@ worker records 3D scenes (ADR-0432).
   unshown re-present and a lent scene report nothing. A painter an unwound frame tears down hands
   its counts over first, and a rebuild starts the record again. A re-present after a suboptimal
   present is a second pass of the same frame (`FrameProtocol::begin_frame`).
-- **GPU time and work.** Where the device has `TIMESTAMP_QUERY`, `FrameGpuTimer` brackets a
-  frame's encoder with two empty timestamp passes from a ring of three pairs and reads them back
-  at the slot's next frame (ADR-0388; `a_slot_frame_is_timed_on_the_gpu_under_its_epoch`); a
-  frame that never submits returns its entries
-  (`frames_that_never_submit_give_their_entries_back`). `RasterSender::drain_gpu_times` hands the
-  times to the owner. Every render pass, pipeline bind, bind group bind, draw, copy and clip mask
-  is tallied into `GpuWork` through `FrameEncoder` and `CountedPass`;
-  `wgpu::CommandEncoder::begin_render_pass` and `copy_texture_to_texture` are disallowed methods
-  (`clippy.toml`), so no pass escapes the count, and the timer's passes go through
-  `FrameEncoder::untallied`. `GpuPassProfiler` times each render pass only once
-  `HeadlessRenderer::set_pass_profiling` arms it; disarmed it creates no query set and maps
-  nothing (`disabled_profiler_allocates_no_queries_and_issues_zero_map_async_calls`).
+- **GPU time.** Where the device has `TIMESTAMP_QUERY`, `FrameGpuTimer` brackets a frame's
+  encoder with two empty timestamp passes from a ring of three pairs, read back at the slot's next
+  frame and handed over by `RasterSender::drain_gpu_times` (ADR-0388;
+  `a_slot_frame_is_timed_on_the_gpu_under_its_epoch`); a frame that never submits returns its
+  entries (`frames_that_never_submit_give_their_entries_back`). `GpuPassProfiler` runs only once
+  `HeadlessRenderer::set_pass_profiling` arms it
+  (`disabled_profiler_allocates_no_queries_and_issues_zero_map_async_calls`).
+- **GPU work is counted at one seam.** Every render pass, bind, draw, copy and clip mask is
+  tallied into `GpuWork` through `FrameEncoder` and `CountedPass`; `begin_render_pass` and
+  `copy_texture_to_texture` are disallowed methods (`clippy.toml`), and the timer's passes go
+  through `FrameEncoder::untallied`.
 
 ### Ticks of a moving scene
 
@@ -286,7 +281,8 @@ Three triggers release memory between frames, each on the executor's mutator:
   no clock. `RasterExecutor::idle_release_at` answers the deadline: a raster thread waits for it
   with its rebuild and next tick, and an inline owner folds it into its turn deadline
   (`AppRuntime::turn_deadline`, `RasterHost::release_idle` in flui-app) without asking a window
-  for a frame. Tests: `a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once`,
+  for a frame. Tests:
+  `a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once`,
   `a_tick_drawn_holds_the_idle_release_off`,
   `a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle`,
   `an_inline_executors_idle_release_is_the_owners_turns_and_no_frames`,
@@ -624,8 +620,8 @@ Readback families: `clip_layers_read_back_as_the_clip_contract_specifies`,
   `exact_perimeter_closed_dash_uses_miter_join`, `wrapped_closed_dash_uses_miter_join`,
   `closed_dash_gap_keeps_seam_open`). A non-finite segment length, or a step that cannot advance
   the `f64` offset, refuses the whole stroke (`invalid_dashed_contour_recovers`,
-  `dashed_intervals_that_cannot_advance_refuse_the_whole_stroke`); `MAX_DASH_SEGMENTS` bounds
-  the walk.
+  `dashed_intervals_that_cannot_advance_refuse_the_whole_stroke`); a stroke past
+  `MAX_DASH_SEGMENTS` dash subpaths is drawn solid.
 
 ### Images
 
@@ -690,7 +686,8 @@ and a glyph run is a primitive family of the segment.
   the atlas lives and rasterisation shares no font state with a UI runtime.
 - **A font source owns its namespace.** A lent render selects a plugin font source; switching
   between ordinary and plugin sources replaces the whole `TextAtlas` between frames and forces a
-  full repaint, because blob ids are local to an image (`ordinary_to_plugin_repaints_with_the_new_font`,
+  full repaint, because blob ids are local to an image
+  (`ordinary_to_plugin_repaints_with_the_new_font`,
   `a_reloaded_plugin_repaints_with_the_new_font`, `plugin_to_ordinary_repaints_with_the_new_font`).
   Plugin atlases copy admitted fonts into owned bytes (`FontRasterizer::with_owned_fonts`). A
   replaced painter builds its atlas from the current source
@@ -780,7 +777,8 @@ and a glyph run is a primitive family of the segment.
   `Unchanged`, a `Region` of up to `Region::MAX` disjoint rects, or `Full` with its `FullReason`,
   matched with no wildcard.
 - **A region is drawn rect by rect or under its box**, whichever `frame/region_cost.rs` predicts
-  cheaper from a culled walk (`PIXEL_COST`, `PASS_COST`; `a_region_is_redrawn_the_way_predicted_cheaper`,
+  cheaper from a culled walk (`PIXEL_COST`, `PASS_COST`;
+  `a_region_is_redrawn_the_way_predicted_cheaper`,
   `a_heavy_chunk_redraws_a_region_under_its_bounding_box`). Each pass clears its own rect under
   its own scissor and walks the scene culled by it; no pixel outside the rects is written and
   every chunk meeting a written pixel draws there once, in paint order
