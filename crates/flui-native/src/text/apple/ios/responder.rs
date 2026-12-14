@@ -7,9 +7,10 @@
 //! it serves and what the application changed ([`ResponderContext`]).
 //!
 //! UIKit asks a `UITextInput` for positions and ranges as objects of its own
-//! making: [`TextPosition`] and [`TextRange`] carry an offset into the
-//! field's document, in UTF-16 units, as the store counts, and
-//! [`TextSelectionRect`] one line of a range's selection.
+//! making: they are the accessibility adapter's ([`positions`]), offsets into
+//! the field's document in UTF-16 units, as the store counts, so VoiceOver
+//! can pass them between this view and the adapter's stand-in for the field;
+//! [`TextSelectionRect`] is one line of a range's selection.
 //!
 //! While a field is served, a `UITextInteraction` in editable mode on the
 //! window's view gives it UIKit's selection gestures, handles, loupe and edit
@@ -48,6 +49,7 @@ use objc2_ui_kit::{
 use super::super::client::{DocumentChange, InputContext, MarkedText, TextClient, Typed};
 use super::super::selection_rects::{SelectionRect, gesture_begins};
 use super::super::traits::{KeyboardTraits, keyboard_traits};
+use super::positions;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::owner::window_delivery::WindowDelivery;
 use crate::version::gate::apple::AppleVersion;
@@ -73,81 +75,6 @@ const LOG: &str = "flui.text.ios";
 /// still reaches the handle. Only around the handles: a band around the whole
 /// field would take a tap on a control beside it.
 const HANDLE_REACH: f64 = 22.0;
-
-define_class!(
-    /// An offset into a [`TextInputView`]'s document.
-    #[unsafe(super(UITextPosition, NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "FluiTextPosition"]
-    #[ivars = ContainedIvars<Utf16Offset>]
-    pub(super) struct TextPosition;
-);
-
-impl TextPosition {
-    fn new(mtm: MainThreadMarker, offset: Utf16Offset) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(ContainedIvars::new(offset));
-        // SAFETY: NSObject's designated initializer, on a fresh allocation.
-        unsafe { msg_send![super(this), init] }
-    }
-
-    fn offset(&self) -> Utf16Offset {
-        **self.ivars()
-    }
-}
-
-/// The ends of a [`TextRange`].
-pub(super) struct Ends {
-    start: Retained<TextPosition>,
-    end: Retained<TextPosition>,
-}
-
-define_class!(
-    /// A range of a [`TextInputView`]'s document.
-    #[unsafe(super(UITextRange, NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "FluiTextRange"]
-    #[ivars = ContainedIvars<Ends>]
-    pub(super) struct TextRange;
-
-    impl TextRange {
-        #[unsafe(method(isEmpty))]
-        fn is_empty(&self) -> bool {
-            os_entry("FluiTextRange isEmpty", (), AfterPanic::Answer(|()| true), || {
-                self.ivars().start.offset() == self.ivars().end.offset()
-            })
-        }
-
-        #[unsafe(method_id(start))]
-        fn start(&self) -> Retained<UITextPosition> {
-            os_entry("FluiTextRange start", (), AfterPanic::Abort, || {
-                Retained::into_super(self.ivars().start.clone())
-            })
-        }
-
-        #[unsafe(method_id(end))]
-        fn end(&self) -> Retained<UITextPosition> {
-            os_entry("FluiTextRange end", (), AfterPanic::Abort, || {
-                Retained::into_super(self.ivars().end.clone())
-            })
-        }
-    }
-);
-
-impl TextRange {
-    fn new(mtm: MainThreadMarker, range: Utf16Range) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(ContainedIvars::new(Ends {
-            start: TextPosition::new(mtm, range.start()),
-            end: TextPosition::new(mtm, range.end()),
-        }));
-        // SAFETY: NSObject's designated initializer, on a fresh allocation.
-        unsafe { msg_send![super(this), init] }
-    }
-
-    fn range(&self) -> Utf16Range {
-        Utf16Range::try_new(self.ivars().start.offset(), self.ivars().end.offset())
-            .expect("BUG: a range this view made starts first")
-    }
-}
 
 define_class!(
     /// One line of a range of a [`TextInputView`]'s document: UIKit draws
@@ -438,7 +365,7 @@ define_class!(
         #[unsafe(method_id(textInRange:))]
         fn text_in_range(&self, range: &UITextRange) -> Option<Retained<NSString>> {
             os_entry("FluiTextInputView textInRange:", (), AfterPanic::Answer(|()| None), || {
-                let (text, _) = self.client().substring(ours(range)?)?;
+                let (text, _) = self.client().substring(positions::covered(range)?)?;
                 Some(NSString::from_str(&text))
             })
         }
@@ -446,7 +373,7 @@ define_class!(
         #[unsafe(method(replaceRange:withText:))]
         fn replace_range(&self, range: &UITextRange, text: &NSString) {
             os_entry("FluiTextInputView replaceRange:withText:", (), AfterPanic::Answer(|()| ()), || {
-                if let Some(range) = ours(range) {
+                if let Some(range) = positions::covered(range) {
                     self.client().replace(range, text.to_string());
                 }
             });
@@ -456,14 +383,14 @@ define_class!(
         fn selected_text_range(&self) -> Option<Retained<UITextRange>> {
             os_entry("FluiTextInputView selectedTextRange", (), AfterPanic::Answer(|()| None), || {
                 let selection = self.client().selected_range()?;
-                Some(Retained::into_super(TextRange::new(self.mtm(), selection)))
+                Some(positions::range(self.mtm(), selection))
             })
         }
 
         #[unsafe(method(setSelectedTextRange:))]
         fn set_selected_text_range(&self, range: Option<&UITextRange>) {
             os_entry("FluiTextInputView setSelectedTextRange:", (), AfterPanic::Answer(|()| ()), || {
-                if let Some(range) = range.and_then(ours) {
+                if let Some(range) = range.and_then(positions::covered) {
                     self.client().select(range);
                 }
             });
@@ -473,7 +400,7 @@ define_class!(
         fn marked_text_range(&self) -> Option<Retained<UITextRange>> {
             os_entry("FluiTextInputView markedTextRange", (), AfterPanic::Answer(|()| None), || {
                 let marked = self.client().marked_range()?;
-                Some(Retained::into_super(TextRange::new(self.mtm(), marked)))
+                Some(positions::range(self.mtm(), marked))
             })
         }
 
@@ -510,29 +437,29 @@ define_class!(
         #[unsafe(method_id(beginningOfDocument))]
         fn beginning_of_document(&self) -> Retained<UITextPosition> {
             os_entry("FluiTextInputView beginningOfDocument", (), AfterPanic::Abort, || {
-                Retained::into_super(TextPosition::new(self.mtm(), Utf16Offset::ZERO))
+                positions::position(self.mtm(), Utf16Offset::ZERO)
             })
         }
 
         #[unsafe(method_id(endOfDocument))]
         fn end_of_document(&self) -> Retained<UITextPosition> {
             os_entry("FluiTextInputView endOfDocument", (), AfterPanic::Abort, || {
-                Retained::into_super(TextPosition::new(self.mtm(), self.end()))
+                positions::position(self.mtm(), self.end())
             })
         }
 
         #[unsafe(method_id(textRangeFromPosition:toPosition:))]
         fn text_range_from_position(&self, from: &UITextPosition, to: &UITextPosition) -> Option<Retained<UITextRange>> {
             os_entry("FluiTextInputView textRangeFromPosition:toPosition:", (), AfterPanic::Answer(|()| None), || {
-                let range = self.range(offset(from)?, offset(to)?);
-                Some(Retained::into_super(TextRange::new(self.mtm(), range)))
+                let range = self.range(positions::offset(from)?, positions::offset(to)?);
+                Some(positions::range(self.mtm(), range))
             })
         }
 
         #[unsafe(method_id(positionFromPosition:offset:))]
         fn position_from_position(&self, position: &UITextPosition, by: NSInteger) -> Option<Retained<UITextPosition>> {
             os_entry("FluiTextInputView positionFromPosition:offset:", (), AfterPanic::Answer(|()| None), || {
-                self.moved(offset(position)?, by)
+                self.moved(positions::offset(position)?, by)
             })
         }
 
@@ -540,14 +467,14 @@ define_class!(
         fn position_in_direction(&self, position: &UITextPosition, direction: UITextLayoutDirection, by: NSInteger) -> Option<Retained<UITextPosition>> {
             os_entry("FluiTextInputView positionFromPosition:inDirection:offset:", (), AfterPanic::Answer(|()| None), || {
                 let by = if backward(direction) { by.checked_neg()? } else { by };
-                self.moved(offset(position)?, by)
+                self.moved(positions::offset(position)?, by)
             })
         }
 
         #[unsafe(method(comparePosition:toPosition:))]
         fn compare_position(&self, position: &UITextPosition, other: &UITextPosition) -> NSComparisonResult {
             os_entry("FluiTextInputView comparePosition:toPosition:", (), AfterPanic::Answer(|()| NSComparisonResult::Same), || {
-                match offset(position).cmp(&offset(other)) {
+                match positions::offset(position).cmp(&positions::offset(other)) {
                     std::cmp::Ordering::Less => NSComparisonResult::Ascending,
                     std::cmp::Ordering::Equal => NSComparisonResult::Same,
                     std::cmp::Ordering::Greater => NSComparisonResult::Descending,
@@ -558,7 +485,7 @@ define_class!(
         #[unsafe(method(offsetFromPosition:toPosition:))]
         fn offset_from_position(&self, from: &UITextPosition, to: &UITextPosition) -> NSInteger {
             os_entry("FluiTextInputView offsetFromPosition:toPosition:", (), AfterPanic::Answer(|()| 0), || {
-                let (Some(from), Some(to)) = (offset(from), offset(to)) else { return 0 };
+                let (Some(from), Some(to)) = (positions::offset(from), positions::offset(to)) else { return 0 };
                 let distance = |a: Utf16Offset, b: Utf16Offset| {
                     NSInteger::try_from(a.get() - b.get()).unwrap_or(NSInteger::MAX)
                 };
@@ -608,9 +535,9 @@ define_class!(
         #[unsafe(method_id(positionWithinRange:farthestInDirection:))]
         fn position_within_range(&self, range: &UITextRange, direction: UITextLayoutDirection) -> Option<Retained<UITextPosition>> {
             os_entry("FluiTextInputView positionWithinRange:farthestInDirection:", (), AfterPanic::Answer(|()| None), || {
-                let range = ours(range)?;
+                let range = positions::covered(range)?;
                 let at = if backward(direction) { range.start() } else { range.end() };
-                Some(Retained::into_super(TextPosition::new(self.mtm(), at)))
+                Some(positions::position(self.mtm(), at))
             })
         }
 
@@ -618,8 +545,8 @@ define_class!(
         #[unsafe(method_id(characterRangeByExtendingPosition:inDirection:))]
         fn character_range_by_extending(&self, position: &UITextPosition, direction: UITextLayoutDirection) -> Option<Retained<UITextRange>> {
             os_entry("FluiTextInputView characterRangeByExtendingPosition:inDirection:", (), AfterPanic::Answer(|()| None), || {
-                let range = self.extended(offset(position)?, backward(direction))?;
-                Some(Retained::into_super(TextRange::new(self.mtm(), range)))
+                let range = self.extended(positions::offset(position)?, backward(direction))?;
+                Some(positions::range(self.mtm(), range))
             })
         }
 
@@ -636,7 +563,7 @@ define_class!(
         #[unsafe(method(firstRectForRange:))]
         fn first_rect_for_range(&self, range: &UITextRange) -> CGRect {
             os_entry("FluiTextInputView firstRectForRange:", (), AfterPanic::Answer(|()| CGRect::ZERO), || {
-                self.rect(ours(range))
+                self.rect(positions::covered(range))
             })
         }
 
@@ -647,7 +574,7 @@ define_class!(
         #[unsafe(method(caretRectForPosition:))]
         fn caret_rect_for_position(&self, position: &UITextPosition) -> CGRect {
             os_entry("FluiTextInputView caretRectForPosition:", (), AfterPanic::Answer(|()| CGRect::ZERO), || {
-                offset(position)
+                positions::offset(position)
                     .and_then(|at| self.client().caret_rect(at))
                     .map_or(CGRect::ZERO, cg_rect)
             })
@@ -659,7 +586,7 @@ define_class!(
         #[unsafe(method_id(selectionRectsForRange:))]
         fn selection_rects_for_range(&self, range: &UITextRange) -> Retained<NSArray<UITextSelectionRect>> {
             os_entry("FluiTextInputView selectionRectsForRange:", (), AfterPanic::Answer(|()| NSArray::new()), || {
-                let Some(range) = ours(range) else {
+                let Some(range) = positions::covered(range) else {
                     return NSArray::new();
                 };
                 let rects: Vec<Retained<UITextSelectionRect>> = self
@@ -676,20 +603,20 @@ define_class!(
         fn closest_position_to_point(&self, point: CGPoint) -> Option<Retained<UITextPosition>> {
             os_entry("FluiTextInputView closestPositionToPoint:", (), AfterPanic::Answer(|()| None), || {
                 let at = self.client().character_index(Point::new(point.x, point.y))?;
-                Some(Retained::into_super(TextPosition::new(self.mtm(), at)))
+                Some(positions::position(self.mtm(), at))
             })
         }
 
         #[unsafe(method_id(closestPositionToPoint:withinRange:))]
         fn closest_position_within_range(&self, point: CGPoint, range: &UITextRange) -> Option<Retained<UITextPosition>> {
             os_entry("FluiTextInputView closestPositionToPoint:withinRange:", (), AfterPanic::Answer(|()| None), || {
-                let range = ours(range)?;
+                let range = positions::covered(range)?;
                 let at = self
                     .client()
                     .character_index(Point::new(point.x, point.y))
                     .unwrap_or(range.end())
                     .clamp(range.start(), range.end());
-                Some(Retained::into_super(TextPosition::new(self.mtm(), at)))
+                Some(positions::position(self.mtm(), at))
             })
         }
 
@@ -697,7 +624,7 @@ define_class!(
         fn character_range_at_point(&self, point: CGPoint) -> Option<Retained<UITextRange>> {
             os_entry("FluiTextInputView characterRangeAtPoint:", (), AfterPanic::Answer(|()| None), || {
                 let range = self.client().character_range_at_point(Point::new(point.x, point.y))?;
-                Some(Retained::into_super(TextRange::new(self.mtm(), range)))
+                Some(positions::range(self.mtm(), range))
             })
         }
 
@@ -851,7 +778,7 @@ impl TextInputView {
     /// The position `by` units from `from`, if it lies in the document.
     fn moved(&self, from: Utf16Offset, by: NSInteger) -> Option<Retained<UITextPosition>> {
         let to = Utf16Offset::new(from.get().checked_add_signed(by)?);
-        (to <= self.end()).then(|| Retained::into_super(TextPosition::new(self.mtm(), to)))
+        (to <= self.end()).then(|| positions::position(self.mtm(), to))
     }
 
     /// The scalar before or after `at`, read from the field's store.
@@ -1156,18 +1083,6 @@ fn pasteboard_has_text() -> bool {
     // SAFETY: a getter of the general pasteboard on the main thread, which
     // `canPerformAction:withSender:` runs on; it takes no argument.
     unsafe { pasteboard.hasStrings() }
-}
-
-/// The range of one of this view's ranges; `None` for one UIKit made.
-fn ours(range: &UITextRange) -> Option<Utf16Range> {
-    range.downcast_ref::<TextRange>().map(TextRange::range)
-}
-
-/// The offset of one of this view's positions; `None` for one UIKit made.
-fn offset(position: &UITextPosition) -> Option<Utf16Offset> {
-    position
-        .downcast_ref::<TextPosition>()
-        .map(TextPosition::offset)
 }
 
 /// Whether `direction` runs toward the document's start.

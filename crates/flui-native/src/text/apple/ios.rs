@@ -12,6 +12,7 @@
     reason = "UIKit's font and text-style constants are extern statics, and the responder's classes are defined through objc2, which has no safe wrapper"
 )]
 
+mod positions;
 mod responder;
 
 use std::cell::RefCell;
