@@ -1350,9 +1350,11 @@ the first member that writes, as a full frame does
 `a_backdrop_group_outside_the_damage_still_captures_at_its_first_member`,
 ADR-0230). Snapshots stay keyed by pass, so no pass reads a capture another
 pass took before it cleared its rect. The raster executor hands each frame's region to the
-slot's backend; a frame rejected on a stale generation or hidden, and a failed
-render, make the slot owe a full repaint, a superseded frame's region is folded into
-the frame that replaced it, and the debt is forgotten only after a present.
+slot's backend. Every draw it asks for (a frame, a tick of a tracked scene, a lent scene) goes
+through `executor/draw.rs`, which contains the call, leaves the slot owing a full repaint unless
+the draw was shown, and counts a draw that panicked as a painter reset; a frame rejected on a
+stale generation or hidden owes one too, a superseded frame's region is folded into the frame
+that replaced it, and the debt is forgotten only once a frame or a tick is presented.
 
 wgpu does not expose a swapchain image's age, so pixels outside a scissor on
 a freshly acquired image come from an arbitrary older frame. A partial frame

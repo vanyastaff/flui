@@ -10,8 +10,9 @@ use flui_foundation::{MonotonicClock, panic::FirstPanic};
 use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackCadence, TrackSettled, TrackTime};
 
 use super::{
-    ExecutorHealth, ExecutorSlot, PresentOutcome, RESET, RasterBackend, RasterExecutor,
-    SlotFailure, classify, hold_panic, retire, surface_lost,
+    ExecutorHealth, ExecutorSlot, RESET, RasterBackend, RasterExecutor, SlotFailure,
+    draw::{Drawn, draw},
+    hold, retire, surface_lost,
 };
 
 /// A frame whose tracks still move, with the tick the slot last drew it at.
@@ -127,48 +128,45 @@ impl<B: RasterBackend> RasterExecutor<B> {
             clock,
             ..
         } = self;
-        let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
-            return Ticked::default();
-        };
-        let Some(tracked) = slot.tracked.as_ref() else {
-            return Ticked::default();
-        };
         if shared.health() == ExecutorHealth::Died {
             return Ticked::default();
         }
+        let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
+            return Ticked::default();
+        };
+        // The scene is the tick's while it draws, and goes back to the slot only while a track
+        // still moves in what the slot shows.
+        let Some(tracked) = slot.tracked.take() else {
+            return Ticked::default();
+        };
         // A slot hidden or configured again since the frame no longer shows it: the owner's
         // next frame, which a hidden or resized slot owes in full, takes the tracks up.
         if !slot.visibility.is_shown() || tracked.frame.stamp.surface_generation != slot.applied {
             slot.owe_full(RESET);
-            let frame = slot.forget_tracks();
-            retire(frame, None, first);
+            retire(Some(tracked.frame), None, first);
             return Ticked::default();
         }
         let Some(at) = track_now(&**clock, first).and_then(|now| tracked.due(now)) else {
+            slot.tracked = Some(tracked);
             return Ticked::default();
         };
-        let settles = tracked.settles;
-        let stamp = tracked.frame.stamp;
         let damage = DamageRegion::Full(slot.full_redraw.unwrap_or(FullReason::TrackSampled));
-        let mut caught = FirstPanic::new();
-        let rendered = caught.contain(|| {
-            backend.render(
-                slot.id,
-                tracked.frame.stamp,
-                &tracked.frame.scene,
-                damage,
-                at,
-            )
+        let drawn = draw(backend, slot, shared, |backend, id| {
+            let outcome =
+                backend.render(id, tracked.frame.stamp, &tracked.frame.scene, damage, at)?;
+            // A tick settles nothing, so no record takes its counters.
+            Ok((outcome, None))
         });
-        match rendered {
-            Some(Ok(outcome @ (PresentOutcome::Presented | PresentOutcome::NoDamage))) => {
-                if outcome.is_presented() {
+        match drawn {
+            Drawn::Shown { presented, .. } => {
+                if presented {
                     slot.full_redraw = None;
                 }
-                if at < settles {
-                    if let Some(tracked) = slot.tracked.as_mut() {
-                        tracked.shown = at;
-                    }
+                if at < tracked.settles {
+                    slot.tracked = Some(TrackedScene {
+                        shown: at,
+                        ..tracked
+                    });
                     return Ticked {
                         drawn: true,
                         rendered: true,
@@ -177,44 +175,38 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 }
                 // The last track rests in what the slot shows now: the ticks end, and the
                 // record says so.
-                let frame = slot.forget_tracks();
-                slot.inbox.lock().track_settled = Some(TrackSettled { frame: stamp, at });
-                retire(frame, None, first);
+                slot.inbox.lock().track_settled = Some(TrackSettled {
+                    frame: tracked.frame.stamp,
+                    at,
+                });
+                retire(Some(tracked.frame), None, first);
                 Ticked {
                     drawn: true,
                     rendered: true,
                     told: true,
                 }
             }
-            Some(Ok(PresentOutcome::NotShown)) => {
-                slot.owe_full(RESET);
-                let frame = slot.forget_tracks();
-                retire(frame, None, first);
+            Drawn::NotShown => {
+                retire(Some(tracked.frame), None, first);
                 Ticked::default()
             }
-            Some(Err(error)) => {
-                slot.owe_full(RESET);
-                let (_verdict, loss) = classify(&error);
-                let frame = slot.forget_tracks();
+            // The failure that ended the ticks waits in the slot's record for the owner.
+            Drawn::Refused { error, loss, .. } => {
                 let extra = {
                     let mut state = slot.inbox.lock();
                     surface_lost(&mut state, &mut slot.applied, loss);
                     state.hold_failure(SlotFailure::Refused(error))
                 };
-                retire(frame, extra, first);
+                retire(Some(tracked.frame), extra, first);
                 Ticked {
                     drawn: false,
                     rendered: true,
                     told: true,
                 }
             }
-            None => {
-                // A render that panicked dropped the painter every slot shares (ADR-0305 §7).
-                slot.owe_full(RESET);
-                shared.note_painter_reset();
-                let frame = slot.forget_tracks();
-                hold_panic(&slot.inbox, caught, first);
-                retire(frame, None, first);
+            Drawn::Panicked(payload) => {
+                hold(&slot.inbox, SlotFailure::Panicked(payload), first);
+                retire(Some(tracked.frame), None, first);
                 Ticked {
                     drawn: false,
                     rendered: true,

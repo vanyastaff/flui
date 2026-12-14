@@ -30,6 +30,7 @@ mod backend;
 mod command;
 mod device_health;
 mod device_request;
+mod draw;
 mod idle;
 mod inbox;
 mod sender;
@@ -126,10 +127,11 @@ impl RasterPlacement {
 
 use self::{
     device_health::{DeviceRebuilds, FailedRebuild},
+    draw::Drawn,
     inbox::{InboxState, SlotInbox},
     shared::{Lifecycle, SharedState},
 };
-use crate::error::{Error, Recoverability};
+use crate::error::Error;
 
 /// What one [`RasterExecutor::step`] did.
 #[non_exhaustive]
@@ -344,26 +346,36 @@ impl<B: RasterBackend> RasterExecutor<B> {
         if !held.visibility.is_shown() || held.applied == SurfaceGeneration::ZERO {
             return Ok(PresentOutcome::NotShown);
         }
-        let mut caught = FirstPanic::new();
-        let rendered = caught.contain(|| backend.render_immediate(slot, scene, font_reset));
+        let drawn = draw::draw(backend, held, shared, |backend, id| {
+            let outcome = backend.render_immediate(id, scene, font_reset)?;
+            // A lent scene settles nothing, so no record takes its counters.
+            Ok((outcome, None))
+        });
         // The draw filled the pools whatever came of it, so the idle release
         // counts from it.
         let mut first = FirstPanic::new();
         idle.drew(read_clock(&**clock, read_at, &mut first));
-        let Some(rendered) = rendered else {
-            // The draw unwound in the painter, which is dropped (§7).
-            shared.note_painter_reset();
-            hold_panic(&held.inbox, caught, &mut first);
-            first.resume();
-            return Ok(PresentOutcome::NotShown);
+        // The slot owes a full repaint for every outcome, a shown one included:
+        // the screen shows a scene the slot's frames never described.
+        let answer = match drawn {
+            Drawn::Shown {
+                presented: true, ..
+            } => Ok(PresentOutcome::Presented),
+            Drawn::Shown {
+                presented: false, ..
+            } => Ok(PresentOutcome::NoDamage),
+            Drawn::NotShown => Ok(PresentOutcome::NotShown),
+            Drawn::Refused { error, loss, .. } => {
+                surface_lost(&mut held.inbox.lock(), &mut held.applied, loss);
+                Err(error)
+            }
+            Drawn::Panicked(payload) => {
+                hold(&held.inbox, SlotFailure::Panicked(payload), &mut first);
+                Ok(PresentOutcome::NotShown)
+            }
         };
-        if let Err(error) = &rendered {
-            let (_, loss) = classify(error);
-            let mut state = held.inbox.lock();
-            surface_lost(&mut state, &mut held.applied, loss);
-        }
         first.resume();
-        rendered
+        answer
     }
 
     /// Apply everything sent since the last turn: the trim, then the
@@ -1232,22 +1244,72 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let sampling = tracks::Sampling::of(&frame, &**clock, first);
         let previous = slot.forget_tracks();
         let sampled = previous.is_some() || sampling.moving.is_some();
-        let rendered = !died();
-        let (verdict, render_failure, surface_loss, render_report, counters) = if rendered {
-            render(backend, slot, &frame, inbox_wait_us, sampling.at, sampled)
+        let drawn = if died() {
+            Err(Undrawn::Died)
         } else {
-            (FrameStatus::Failed, None, SurfaceLoss::Kept, None, None)
+            render(
+                backend,
+                slot,
+                shared,
+                &frame,
+                inbox_wait_us,
+                sampling.at,
+                sampled,
+            )
         };
-        // A slot not shown, or a frame stamped for another surface, asked the
-        // backend for nothing.
-        let rendered =
-            rendered && !matches!(verdict, FrameStatus::NotShown | FrameStatus::SurfaceStale);
-        // A render that panicked dropped the painter every slot shares (ADR-0305 §7): counted
-        // before the settlement is written, so an owner that drains it reads the count too.
-        if matches!(render_failure, Some(SlotFailure::Panicked(_))) {
-            shared.note_painter_reset();
-        }
-        let discarded_render = join(&mut failure, render_failure);
+        // A frame counts as a draw once the backend was asked for it, unless
+        // the backend answered that the slot showed nothing or refused the
+        // frame at its surface, as stale or dropped.
+        let rendered = match &drawn {
+            Ok(Drawn::Shown { .. } | Drawn::Panicked(_)) => true,
+            Ok(Drawn::Refused { verdict, .. }) => {
+                !matches!(verdict, FrameStatus::NotShown | FrameStatus::SurfaceStale)
+            }
+            Ok(Drawn::NotShown) | Err(_) => false,
+        };
+        let mut render_report = None;
+        let mut discarded_render = None;
+        let (verdict, counters, surface_loss) = match drawn {
+            Ok(Drawn::Shown {
+                presented: true,
+                counters,
+            }) => {
+                slot.full_redraw = None;
+                (FrameStatus::Presented, counters, SurfaceLoss::Kept)
+            }
+            Ok(Drawn::Shown {
+                presented: false,
+                counters,
+            }) => (FrameStatus::NoPresent, counters, SurfaceLoss::Kept),
+            Ok(Drawn::NotShown) | Err(Undrawn::Hidden) => {
+                (FrameStatus::NotShown, None, SurfaceLoss::Kept)
+            }
+            Ok(Drawn::Refused {
+                error,
+                verdict,
+                loss,
+            }) => {
+                render_report = Some(Report::FrameFailed {
+                    slot: slot.id,
+                    error,
+                    verdict,
+                });
+                (verdict, None, loss)
+            }
+            Ok(Drawn::Panicked(payload)) => {
+                discarded_render = join(&mut failure, Some(SlotFailure::Panicked(payload)));
+                (FrameStatus::Retry, None, SurfaceLoss::Kept)
+            }
+            Err(Undrawn::Stale { stamped }) => {
+                render_report = Some(Report::Stale {
+                    slot: slot.id,
+                    stamped,
+                    applied: slot.applied,
+                });
+                (FrameStatus::SurfaceStale, None, SurfaceLoss::Kept)
+            }
+            Err(Undrawn::Died) => (FrameStatus::Failed, None, SurfaceLoss::Kept),
+        };
         let presented = matches!(verdict, FrameStatus::Presented | FrameStatus::NoPresent);
         // The GPU times this frame's render read back for earlier frames,
         // taken before the lock, since a backend is not called under it. The
@@ -1408,110 +1470,57 @@ impl<B: RasterBackend> Drop for RasterExecutor<B> {
     }
 }
 
+/// Why a frame settles without the backend being asked to draw it.
+enum Undrawn {
+    /// The executor died during a call before the render (ADR-0305 §9).
+    Died,
+    /// The slot is not shown.
+    Hidden,
+    /// The frame was stamped for another surface than the one the backend has.
+    Stale { stamped: SurfaceGeneration },
+}
+
 /// Render `frame` into `slot` with its tracks sampled at `at`, in full when `sampled` says a
-/// track moved since the slot's last draw: its verdict, the slot failure it raised,
-/// what it did to the surface, and what to report once the frame settled.
+/// track moved since the slot's last draw, and read the draw's counters; `Err` for a frame the
+/// backend is not asked for, which owes the slot a full repaint all the same.
 fn render<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
+    shared: &SharedState,
     frame: &SceneSnapshot,
     inbox_wait_us: u64,
     at: TrackTime,
     sampled: bool,
-) -> (
-    FrameStatus,
-    Option<SlotFailure>,
-    SurfaceLoss,
-    Option<Report>,
-    Option<RasterCounters>,
-) {
+) -> Result<Drawn, Undrawn> {
     let stamped = frame.stamp.surface_generation;
     if !slot.visibility.is_shown() {
         slot.owe_full(RESET);
-        return (FrameStatus::NotShown, None, SurfaceLoss::Kept, None, None);
+        return Err(Undrawn::Hidden);
     }
     if stamped == SurfaceGeneration::ZERO || stamped != slot.applied {
         slot.owe_full(FullReason::SurfaceChanged);
-        let report = Report::Stale {
-            slot: slot.id,
-            stamped,
-            applied: slot.applied,
-        };
-        return (
-            FrameStatus::SurfaceStale,
-            None,
-            SurfaceLoss::Kept,
-            Some(report),
-            None,
-        );
+        return Err(Undrawn::Stale { stamped });
     }
     let damage = match (slot.full_redraw, sampled) {
         (Some(reason), _) => DamageRegion::Full(reason),
         (None, true) => DamageRegion::Full(FullReason::TrackSampled),
         (None, false) => frame.damage,
     };
-    let mut caught = FirstPanic::new();
-    let rendered = caught.contain(|| {
+    Ok(draw::draw(backend, slot, shared, |backend, id| {
         let render_start = web_time::Instant::now();
-        let outcome = backend.render(slot.id, frame.stamp, &frame.scene, damage, at)?;
+        let outcome = backend.render(id, frame.stamp, &frame.scene, damage, at)?;
         let raster_cpu_us = u64::try_from(render_start.elapsed().as_micros()).unwrap_or(u64::MAX);
         let counters = outcome
             .delivers_counters()
-            .then(|| backend.take_last_counters(slot.id))
+            .then(|| backend.take_last_counters(id))
             .flatten()
             .map(|mut counters| {
                 counters.inbox_wait_us = inbox_wait_us;
                 counters.raster_cpu_us = raster_cpu_us;
                 counters
             });
-        Ok::<_, Error>((outcome, counters))
-    });
-    let Some(rendered) = rendered else {
-        slot.owe_full(RESET);
-        let payload = caught
-            .into_payload()
-            .expect("BUG: a contained call that did not return holds its panic");
-        return (
-            FrameStatus::Retry,
-            Some(SlotFailure::Panicked(payload)),
-            SurfaceLoss::Kept,
-            None,
-            None,
-        );
-    };
-    match rendered {
-        Ok((PresentOutcome::Presented, counters)) => {
-            slot.full_redraw = None;
-            (
-                FrameStatus::Presented,
-                None,
-                SurfaceLoss::Kept,
-                None,
-                counters,
-            )
-        }
-        Ok((PresentOutcome::NoDamage, counters)) => (
-            FrameStatus::NoPresent,
-            None,
-            SurfaceLoss::Kept,
-            None,
-            counters,
-        ),
-        Ok((PresentOutcome::NotShown, _)) => {
-            slot.owe_full(RESET);
-            (FrameStatus::NotShown, None, SurfaceLoss::Kept, None, None)
-        }
-        Err(error) => {
-            slot.owe_full(RESET);
-            let (verdict, surface_loss) = classify(&error);
-            let report = Report::FrameFailed {
-                slot: slot.id,
-                error,
-                verdict,
-            };
-            (verdict, None, surface_loss, Some(report), None)
-        }
-    }
+        Ok((outcome, counters))
+    }))
 }
 
 /// A tracing event about a command, emitted once the command committed:
@@ -1648,23 +1657,6 @@ enum SurfaceLoss {
     Dropped,
 }
 
-/// A render error's verdict, and what it did to the surface.
-fn classify(error: &Error) -> (FrameStatus, SurfaceLoss) {
-    match error {
-        Error::SurfaceReplacementNeeded => (FrameStatus::NotShown, SurfaceLoss::Dropped),
-        Error::DeviceLost | Error::GpuUnavailable | Error::GpuProgress { .. } => {
-            (FrameStatus::DeviceLost, SurfaceLoss::Kept)
-        }
-        Error::SurfaceLost | Error::SurfaceValidation => {
-            (FrameStatus::SurfaceStale, SurfaceLoss::Lost)
-        }
-        other if other.recoverability() == Recoverability::Recoverable => {
-            (FrameStatus::Retry, SurfaceLoss::Kept)
-        }
-        _ => (FrameStatus::Failed, SurfaceLoss::Kept),
-    }
-}
-
 /// Take `inbox` down for good, settling its pending frame `Failed`; answers
 /// how many settlements it wrote.
 fn close(inbox: &SlotInbox, first: &mut FirstPanic) -> usize {
@@ -1701,10 +1693,15 @@ fn retire(frame: Option<SceneSnapshot>, extra: Option<SlotFailure>, first: &mut 
 /// Hold the panic `caught` contained in `inbox`'s record, or discard it when
 /// the record holds a failure already.
 fn hold_panic(inbox: &SlotInbox, caught: FirstPanic, first: &mut FirstPanic) {
-    let Some(payload) = caught.into_payload() else {
-        return;
-    };
-    let extra = inbox.lock().hold_failure(SlotFailure::Panicked(payload));
+    if let Some(payload) = caught.into_payload() {
+        hold(inbox, SlotFailure::Panicked(payload), first);
+    }
+}
+
+/// Hold `failure` in `inbox`'s record, or discard it when the record holds a
+/// failure already.
+fn hold(inbox: &SlotInbox, failure: SlotFailure, first: &mut FirstPanic) {
+    let extra = inbox.lock().hold_failure(failure);
     retire(None, extra, first);
 }
 
