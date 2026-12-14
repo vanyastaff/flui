@@ -752,7 +752,7 @@ fn a_project_without_a_local_checkout_depends_on_the_release_tag() {
         .expect("manifest")
         .parse()
         .expect("TOML");
-    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let tag = format!("v{}", flui_protocol::TRAIN_VERSION);
     for table in ["dependencies", "dev-dependencies"] {
         let flui = &manifest[table]["flui"];
         assert_eq!(
