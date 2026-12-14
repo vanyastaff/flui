@@ -485,7 +485,6 @@ impl GpuReplay {
             uv,
             wgpu::FilterMode::Nearest,
             layer.opacity,
-            layer.tint_rgb,
             layer.blend,
             layer.composite_clip.as_ref(),
             &layer.final_segment,

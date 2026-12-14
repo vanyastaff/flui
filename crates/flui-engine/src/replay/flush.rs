@@ -3,7 +3,7 @@
 //! Holds ordered `flush_segment` and every typed-arena replay helper it
 //! drives (instanced batches, gradients, tessellated geometry, cached and
 //! external images, and the texture-batch blend variants). The dispatch core
-//! (`new` / `submit` / `reintegrate_offscreen_content`) stays in the parent
+//! (`new` / `submit` / `replay_items`) stays in the parent
 //! `replay` module.
 //!
 //! These are inherent `impl GpuReplay` methods on a descendant module of

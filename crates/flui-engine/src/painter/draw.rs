@@ -39,12 +39,10 @@ impl super::FramePainter {
             paint
         );
 
-        let opacity = self.compositor.current_opacity();
         self.batcher.draw_rect(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
-            opacity,
             rect,
             paint,
         );
@@ -62,12 +60,10 @@ impl super::FramePainter {
         rrect: flui_foundation::geometry::RRect,
         paint: &flui_painting::paint::Paint,
     ) {
-        let opacity = self.compositor.current_opacity();
         self.batcher.draw_rrect(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
-            opacity,
             rrect,
             paint,
         );
@@ -79,12 +75,10 @@ impl super::FramePainter {
         rsuperellipse: flui_foundation::geometry::RSuperellipse,
         paint: &flui_painting::paint::Paint,
     ) {
-        let opacity = self.compositor.current_opacity();
         self.batcher.draw_rsuperellipse(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
-            opacity,
             rsuperellipse,
             paint,
         );
@@ -111,12 +105,10 @@ impl super::FramePainter {
             paint
         );
 
-        let opacity = self.compositor.current_opacity();
         self.batcher.draw_circle(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
-            opacity,
             center,
             radius,
             paint,
@@ -141,12 +133,10 @@ impl super::FramePainter {
             paint
         );
 
-        let opacity = self.compositor.current_opacity();
         self.batcher.draw_oval(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
-            opacity,
             rect,
             paint,
         );
@@ -178,12 +168,10 @@ impl super::FramePainter {
             paint
         );
 
-        let opacity = self.compositor.current_opacity();
         self.batcher.draw_arc(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
-            opacity,
             rect,
             start_angle,
             sweep_angle,
@@ -271,14 +259,12 @@ impl super::FramePainter {
             ?color,
             "FramePainter::draw_paragraph"
         );
-        let opacity = self.compositor.current_opacity();
         let cull = self.glyph_cull();
         crate::record::batches::DrawBatcher::draw_paragraph(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
             &mut self.glyph_atlas,
-            opacity,
             paragraph,
             position,
             color,
@@ -315,14 +301,12 @@ impl super::FramePainter {
         if let Some(spec) = blur.clone() {
             self.save_layer_with_image_filter(spec);
         }
-        let opacity = self.compositor.current_opacity();
         let cull = self.glyph_cull();
         crate::record::batches::DrawBatcher::draw_paragraph(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
             &mut self.glyph_atlas,
-            opacity,
             paragraph,
             position,
             color,
@@ -594,11 +578,9 @@ impl super::FramePainter {
         spread: f64,
         color: flui_painting::styling::Color,
     ) {
-        let opacity = self.compositor.current_opacity();
         crate::record::batches::DrawBatcher::draw_inset_shadow(
             &mut self.current_segment,
             &self.state,
-            opacity,
             silhouette,
             offset,
             sigma,
