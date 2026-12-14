@@ -256,7 +256,7 @@ mod tree {
             fs::write(
                 &parent,
                 format!(
-                    "@echo off\r\nstart \"\" /b cmd /c \"%~dp0grandchild.cmd\" \"%~1\"\r\n{tail}\r\n"
+                    "@echo off\r\nstart \"\" /b cmd /c \"\"%~dp0grandchild.cmd\" \"%~1\"\"\r\n{tail}\r\n"
                 ),
             )
             .expect("parent script");
