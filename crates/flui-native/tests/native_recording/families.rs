@@ -2019,7 +2019,7 @@ fn captured_streams_replay_to_what_the_session_delivered() {
         "the typed character's press and release, the preedit and the commit lost their text"
     );
     let [shifted, accent, repeated, _] = session_keys();
-    let mut hidden = shifted.clone();
+    let mut hidden = shifted;
     hidden.key = flui_platform::input::keyboard::Key::character("\u{fffd}");
     assert_eq!(
         window.rows[0],

@@ -61,7 +61,9 @@ window stream's order, and replays anywhere.
   marked redacted, which a replay refuses (ADR-0215 §5); a named or dead key, the code, the
   modifiers and the time are kept, as the input recording keeps them.
 - The format's major version stays: a reader that predates the row refuses it as an unknown
-  variant (ADR-0215 §3), never skips it.
+  variant (ADR-0215 §3), never skips it. The agent protocol carries native lines to a driver
+  (`flui_protocol::record`), so the row is a break of it: protocol 0.44 is listed in `BREAKING`,
+  and an app speaking it refuses an older client (`ProtocolVersion::serves`).
 - The tests that inject keys hold their journal against a checked-in recording: XTest on X11
   (`x11_xtest_keys`) and the scripted compositor's `wl_keyboard` on Wayland
   (`wayland_scripted_keys`), each compared without its times.
