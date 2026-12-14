@@ -79,12 +79,12 @@ pub(crate) enum RestoreOutcome {
         offscreen_final_segment: Box<DrawSegment>,
         /// The clip to apply to the filtered composite.
         composite_clip: Option<crate::record::command_ir::GroupClip>,
-        /// Parent segment saved before `save_layer` — splice back into `current_segment`.
+        /// Parent segment saved before `save_layer`: spliced back into `current_segment`.
         saved_segment: Box<DrawSegment>,
-        /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
+        /// Parent draw order saved before `save_layer`: spliced back into `draw_order`.
         saved_draw_order: Vec<DrawItem>,
     },
-    /// The layer had content and composites nothing of its own — no offscreen
+    /// The layer had content and composites nothing of its own: no offscreen
     /// composite needed; the painter should re-integrate the offscreen items.
     Reintegrate {
         /// Offscreen draw items to merge back into the parent draw order.

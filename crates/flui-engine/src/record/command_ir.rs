@@ -210,8 +210,8 @@ pub(crate) struct SavedLayer {
     ///
     /// When `Some`, `restore_layer` emits a `DrawItem::Filter` carrying the
     /// isolated offscreen content and the pass chain derived from this spec.
-    /// The `Reintegrate` fast-path is gated on `image_filter.is_none()` — a
-    /// filter layer always routes through the offscreen composite path (G3).
+    /// A filter layer never reintegrates: `pop_layer` answers
+    /// `RestoreOutcome::ImageFiltered` for it.
     pub(crate) image_filter: Option<ImageFilterSpec>,
     /// The clip a layer applies to its COMPOSITE rather than to the draws
     /// inside it: a `Clip::AntiAliasWithSaveLayer` layer's own clip, or, for a

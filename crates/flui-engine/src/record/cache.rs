@@ -953,8 +953,9 @@ mod tests {
         }
     }
 
-    /// The ambient key holds the target's size, and no scissor, clip or
-    /// opacity: the splice applies the entry's (ADR-0306 §2).
+    /// The ambient key holds the target's size and nothing else: the splice
+    /// applies the entry's scissor and clip (ADR-0306 §2), and a layer's
+    /// composite its opacity.
     #[test]
     fn an_ambient_key_holds_the_target_size() {
         assert_eq!(AmbientKey::new((64, 64)), AmbientKey::new((64, 64)));
