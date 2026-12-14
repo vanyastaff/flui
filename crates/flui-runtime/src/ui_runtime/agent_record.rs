@@ -17,9 +17,8 @@
 //! without one.
 //!
 //! A runtime holds at most [`MAX_RECORDINGS`] recordings, its observers' leases at most
-//! [`MAX_OBSERVER_RECORDINGS`](super::agent_lease::MAX_OBSERVER_RECORDINGS) of them, so a driver
-//! always finds a place; one lease holds at most
-//! [`MAX_LEASE_RECORDINGS`](super::agent_lease::MAX_LEASE_RECORDINGS).
+//! [`MAX_OBSERVER_RECORDINGS`] of them, so a driver always finds a place; one lease holds at most
+//! [`MAX_LEASE_RECORDINGS`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Weak};
