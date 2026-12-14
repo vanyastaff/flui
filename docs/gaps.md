@@ -881,13 +881,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - ADR-0209 §4 offers a fling residual to the participants above the leaf that ran it (`crates/flui-widgets/src/scroll/nested/chain.rs`), never to a scrollable below it, so the "and back" half of R18's fling behaviour has no path and no row. `a_fling_handed_across_the_boundary_keeps_its_speed` flings from the inner list outward only.
 - The entry closes when ADR-0209 decides whether a residual may go down the chain, with a row in `flui-widgets` that hands a fling from the outer scrollable to the inner one at its speed.
 
-### A floating persistent header starts its snap from the layout before the scroll's last step
-
-> **Environments:** all · **Who it hurts:** Apps with a floating `SliverPersistentHeader` that snaps: when a drag's last move and its lift reach the app in one frame, the snap starts from where the header showed before that move, so the header jumps back by that move's distance as the snap begins, and a settle that should snap it can start none · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- `RenderSliverFloatingExtentHeader::apply_snap_command` (`crates/flui-objects/src/sliver/sliver_persistent_header.rs`) starts its snap as the update path delivers the settle, from the effective offset of the last layout, before the layout that applies the scroll's last step. `RenderSliverFloatingHeader` leaves its settle to that layout (`FloatingHeaderState::owe_settle`), and its settle asks for that layout. The persistent family's command reaches it through `PersistentHeaderRenderObject::deliver_snap` in `crates/flui-view/src/element/sliver_persistent_header.rs`, which returns no impact to ask for it.
-- The entry closes when the persistent family's settle is decided by the layout after it, as the child-sized header's is, with a row of `family_persistent_header` that delivers a settle before the layout of the scroll's last step.
-
 ### A controller fling rests within a fixed fraction of its value
 
 > **Environments:** all · **Who it hurts:** Apps that fling an `AnimationController` whose value is a length (a drawer's `fling_across`), which rests at a precision unrelated to the display · **Parity:** none (animation has no row)
