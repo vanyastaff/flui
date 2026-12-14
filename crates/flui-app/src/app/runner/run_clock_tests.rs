@@ -15,11 +15,14 @@ const SYSTEM_CLOCK_READS: [&str; 4] = [
     "ClockSource::Platform",
 ];
 
-/// A source line split into its code, string and char literals and comments left out, and
-/// whether it carries the wall-clock mark.
+/// A source line: its code, with string and char literals and comments left out, and where its
+/// wall-clock mark applies.
 struct Line {
     code: String,
-    marked: bool,
+    /// A mark at the end of the line, after its code.
+    marks_itself: bool,
+    /// A mark alone on the line, for the line below.
+    marks_below: bool,
 }
 
 /// The lines of `source`, a string literal running on across lines.
@@ -57,20 +60,37 @@ fn lines(source: &str) -> Vec<Line> {
                 }
                 index += 1;
             }
+            let alone = line.trim_start().starts_with(WALL_CLOCK_MARK);
             Line {
                 code,
-                marked: line.trim_start().starts_with(WALL_CLOCK_MARK)
-                    || line.contains(&format!(" {WALL_CLOCK_MARK}")),
+                marks_itself: !alone && line.contains(&format!(" {WALL_CLOCK_MARK}")),
+                marks_below: alone,
             }
         })
         .collect()
 }
 
-/// Whether the attribute `text` compiles its item into tests only: `#[cfg(test)]`,
-/// `#[cfg(all(test, …))]`.
+/// Whether the attribute `text` compiles its item into tests only: `#[cfg(test)]`, or an `all`
+/// that names `test` among its predicates (`#[cfg(all(not(windows), test))]`).
 fn is_test_only(text: &str) -> bool {
     let text: String = text.chars().filter(|char| !char.is_whitespace()).collect();
-    text.starts_with("#[cfg(test)]") || text.starts_with("#[cfg(all(test,")
+    let Some(predicates) = text
+        .strip_prefix("#[cfg(all(")
+        .and_then(|rest| rest.strip_suffix("))]"))
+    else {
+        return text == "#[cfg(test)]";
+    };
+    let mut depth = 0_i64;
+    predicates
+        .split(|char| {
+            match char {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            char == ',' && depth == 0
+        })
+        .any(|predicate| predicate == "test")
 }
 
 /// Opening braces minus closing ones in `code`.
@@ -87,66 +107,102 @@ enum State {
     Production,
     /// Inside an attribute that may continue on the next lines.
     Attribute(String),
-    /// After a test-only attribute, before its item opens a brace or ends with `;`.
+    /// After a test-only attribute, before its item's first line.
     TestItemAhead,
+    /// Inside a test-only item's signature, before it opens a brace or ends with `;`.
+    TestItemOpening,
     /// Inside a test-only item, at this brace depth.
     TestItem(i64),
 }
 
 /// The 1-based lines of `source` that read the system clock outside test code and carry no
-/// wall-clock mark on their line or the line above. An item under a test-only `cfg` is test
-/// code; comments and string literals are not code.
+/// wall-clock mark, at the end of their line or alone on the line above. An item under a
+/// test-only `cfg` is test code; comments and string literals are not code.
 fn unmarked_reads(source: &str) -> Vec<usize> {
     let lines = lines(source);
     let mut unmarked = Vec::new();
     let mut state = State::Production;
     for (index, line) in lines.iter().enumerate() {
-        let code = line.code.trim();
-        state = match state {
-            State::TestItem(depth) => {
-                let depth = depth + brace_balance(code);
-                if depth > 0 {
-                    State::TestItem(depth)
-                } else {
-                    State::Production
-                }
-            }
-            State::TestItemAhead if code.starts_with("#[") || code.is_empty() => {
-                State::TestItemAhead
-            }
-            State::TestItemAhead => {
-                let depth = brace_balance(code);
-                if depth > 0 {
-                    State::TestItem(depth)
-                } else if code.contains('{') || code.ends_with(';') {
-                    State::Production
-                } else {
-                    State::TestItemAhead
-                }
-            }
-            State::Attribute(text) => attribute_state(text + code),
-            State::Production if code.starts_with("#[") => attribute_state(code.to_owned()),
-            State::Production => {
-                let reads = SYSTEM_CLOCK_READS.iter().any(|read| code.contains(read));
-                let above = index.checked_sub(1).map(|above| &lines[above]);
-                if reads && !line.marked && !above.is_some_and(|above| above.marked) {
-                    unmarked.push(index + 1);
-                }
-                State::Production
-            }
-        };
+        let (next, production) = step(state, line.code.trim());
+        state = next;
+        let reads = SYSTEM_CLOCK_READS
+            .iter()
+            .any(|read| production.contains(read));
+        let above = index.checked_sub(1).map(|above| &lines[above]);
+        if reads && !line.marks_itself && !above.is_some_and(|above| above.marks_below) {
+            unmarked.push(index + 1);
+        }
     }
     unmarked
 }
 
-/// The state after the attribute text read so far.
-fn attribute_state(text: String) -> State {
-    if text.matches('[').count() > text.matches(']').count() {
-        State::Attribute(text)
-    } else if is_test_only(&text) {
+/// The state after the line of code `code` read in `state`, and the part of it that is
+/// production code.
+fn step(state: State, code: &str) -> (State, &str) {
+    match state {
+        State::TestItem(depth) => {
+            let depth = depth + brace_balance(code);
+            let next = if depth > 0 {
+                State::TestItem(depth)
+            } else {
+                State::Production
+            };
+            (next, "")
+        }
+        State::TestItemAhead => (item_ahead(code), ""),
+        State::TestItemOpening => (item_opening(code), ""),
+        State::Attribute(text) => attribute(text, code),
+        State::Production if code.starts_with("#[") => attribute(String::new(), code),
+        State::Production => (State::Production, code),
+    }
+}
+
+/// An attribute read so far as `text`, continued by `code`: the state after it, and the code
+/// after its closing bracket when the item starts on the same line.
+fn attribute(mut text: String, code: &str) -> (State, &str) {
+    let mut depth = text.matches('[').count() as i64 - text.matches(']').count() as i64;
+    for (at, char) in code.char_indices() {
+        text.push(char);
+        match char {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && char == ']' {
+            let rest = code[at + 1..].trim();
+            return if !is_test_only(&text) {
+                step(State::Production, rest)
+            } else if rest.is_empty() {
+                (State::TestItemAhead, "")
+            } else {
+                (item_ahead(rest), "")
+            };
+        }
+    }
+    (State::Attribute(text), "")
+}
+
+/// The state after `code`, the first line of a test-only item or of what the attribute is on.
+fn item_ahead(code: &str) -> State {
+    if code.is_empty() || code.starts_with("#[") {
         State::TestItemAhead
-    } else {
+    } else if brace_balance(code) < 0 || code.ends_with(',') {
+        // A field, variant or arm the attribute was on, or the end of its parent.
         State::Production
+    } else {
+        item_opening(code)
+    }
+}
+
+/// The state after `code`, a line of a test-only item's signature.
+fn item_opening(code: &str) -> State {
+    let depth = brace_balance(code);
+    if depth > 0 {
+        State::TestItem(depth)
+    } else if code.contains('{') || code.ends_with(';') {
+        State::Production
+    } else {
+        State::TestItemOpening
     }
 }
 
@@ -206,8 +262,8 @@ fn the_scan_refuses_an_unmarked_read_and_takes_marked_and_test_ones() {
     // wall clock: bounds the join.
     let bound = Instant::now() + JOIN;
     let other = Instant::now(); // wall clock: the same join.
+    let next = Instant::now();
     // Instant::now() named in a comment is no read.
-    let late = web_time::Instant::now();
     let url = "http://host"; let at = Instant::now();
     let read = deadline.unwrap_or_else(Instant::now);
     let clock = Rc::new(flui_foundation::SystemClock);
@@ -225,8 +281,8 @@ mod frame_tests {
 }
 
 #[cfg(all(
-    test,
-    not(target_os = "android")
+    not(target_os = "android"),
+    test
 ))]
 pub(crate) mod pacing_tests
 {
@@ -240,17 +296,33 @@ fn helper() -> Instant {
     Instant::now()
 }
 
-#[cfg(test)]
-mod declared_tests;
+#[cfg(test)] mod declared_tests;
 
 #[cfg(any(test, feature = "testing"))]
 fn kit() -> Instant {
     Instant::now()
 }
 
+struct Sizing {
+    #[cfg(test)]
+    sampler: Option<Sampler>,
+}
+
+impl Sizing {
+    fn at(&self) -> Instant {
+        match self {
+            #[cfg(test)]
+            Self::Probe => Instant::now(),
+            _ => Instant::now(),
+        }
+    }
+}
+
+#[inline] fn inline_at() -> Instant { Instant::now() }
+
 fn after() {
     let _ = Instant::now();
 }
 "#;
-    assert_eq!(unmarked_reads(source), [2, 7, 8, 9, 10, 11, 45, 49]);
+    assert_eq!(unmarked_reads(source), [2, 6, 8, 9, 10, 11, 44, 57, 62, 65]);
 }
