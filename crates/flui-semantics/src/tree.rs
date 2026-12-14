@@ -822,10 +822,10 @@ impl SemanticsTree {
 
     /// Marks all nodes as clean.
     ///
-    /// The dirty set keeps its room while it is at most [`KEPT_DIRTY_ROOM`]
-    /// ids, so a frame that changes a few nodes marks them without asking the
-    /// heap for a new set; a set grown past that, by a full republish, is let
-    /// go rather than pinned for the tree's life.
+    /// The dirty set keeps its room while it is at most 256 ids
+    /// (`KEPT_DIRTY_ROOM`), so a frame that changes a few nodes marks them
+    /// without asking the heap for a new set; a set grown past that, by a full
+    /// republish, is let go rather than pinned for the tree's life.
     pub fn mark_all_clean(&mut self) {
         // Bits are cleared through the set, not a full-arena sweep: only
         // members can have a set bit (every bit-setting seam also inserts),
