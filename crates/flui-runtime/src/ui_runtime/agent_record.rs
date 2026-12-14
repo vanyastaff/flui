@@ -626,28 +626,6 @@ impl Serve for method::RecordingStart {
         {
             return Answer::Now(Err(AgentError::TooManyRecordings));
         }
-        let lease = ctx.lease;
-        let admitted = UiRuntime::with_leases(ctx.state, |leases| {
-            let Some((holds, _)) = leases.observed_mut(lease) else {
-                return Err(AgentError::LeaseEnded);
-            };
-            if holds.recordings.len() >= MAX_LEASE_RECORDINGS {
-                return Err(AgentError::TooManyRecordings);
-            }
-            // Minted once nothing refuses the request, so a refusal spends no number.
-            let number = leases
-                .next_number()
-                .ok_or(AgentError::NumbersSpent { kind: "recording" })?;
-            let (_, lines) = leases
-                .observed_mut(lease)
-                .expect("BUG: the lease was found in the table above");
-            Ok((number, Arc::clone(lines)))
-        });
-        let (number, lines) = match admitted {
-            Some(Ok(admitted)) => admitted,
-            Some(Err(error)) => return Answer::Now(Err(error)),
-            None => return Answer::Now(Err(AgentError::PresentationGone)),
-        };
         let privacy = if params.keep_text {
             Privacy::KeepText
         } else {
@@ -663,14 +641,43 @@ impl Serve for method::RecordingStart {
                          format does not",
             }));
         };
+        let tap_refused = || {
+            Answer::Now(Err(AgentError::RecordingRefused {
+                reason: "the runtime has registered every input tap it can",
+            }))
+        };
+        if !runtime.input_taps.admits_install() {
+            return tap_refused();
+        }
+        let lease = ctx.lease;
+        let admitted = UiRuntime::with_leases(ctx.state, |leases| {
+            let Some((holds, _)) = leases.observed_mut(lease) else {
+                return Err(AgentError::LeaseEnded);
+            };
+            if holds.recordings.len() >= MAX_LEASE_RECORDINGS {
+                return Err(AgentError::TooManyRecordings);
+            }
+            // Minted after every refusal above, so a refusal spends no number.
+            let number = leases
+                .next_number()
+                .ok_or(AgentError::NumbersSpent { kind: "recording" })?;
+            let (_, lines) = leases
+                .observed_mut(lease)
+                .expect("BUG: the lease was found in the table above");
+            Ok((number, Arc::clone(lines)))
+        });
+        let (number, lines) = match admitted {
+            Some(Ok(admitted)) => admitted,
+            Some(Err(error)) => return Answer::Now(Err(error)),
+            None => return Answer::Now(Err(AgentError::PresentationGone)),
+        };
         let queue = Arc::new(RecordQueue::new(lines, ctx.window, number));
+        // `admits_install` answered above on this thread, and nothing between installs a tap.
         let Ok(tap) = runtime.input_taps.install(RecordingTap {
             queue: Arc::clone(&queue),
             privacy,
         }) else {
-            return Answer::Now(Err(AgentError::RecordingRefused {
-                reason: "the runtime has registered every input tap it can",
-            }));
+            return tap_refused();
         };
         if let Some(native) = &native_lines {
             native.join(&queue, privacy);

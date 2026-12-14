@@ -206,9 +206,14 @@ pub(crate) enum AgentError {
     #[error("the window's driver lease is held by another client")]
     DriverSeatTaken,
     /// The window holds as many observers' leases as it admits, or its runtime as many
-    /// observers' leases or as many leases over all its windows.
-    #[error("the window holds as many leases as it admits")]
+    /// observers' leases over all its windows (ADR-0421 §1).
+    #[error("the window or its runtime holds as many observers' leases as it admits")]
     TooManyLeases,
+    /// The runtime keeps an end place for as many leases as it admits over all its windows,
+    /// [`MAX_RUNTIME_LEASES`](super::agent_lease::MAX_RUNTIME_LEASES); one is admitted once
+    /// another lease of the runtime ends (ADR-0421 §1).
+    #[error("the runtime holds as many leases as it admits over all its windows")]
+    RuntimeLeasesFull,
     /// The window has given every number of `kind` it gives in its life (a lease id, a
     /// recording's or a subscription's number): no later request of that kind is admitted there.
     #[error("the window has given every {kind} number it has")]
@@ -285,6 +290,7 @@ impl AgentError {
             | Self::InputQueueFull
             | Self::TooManyActs
             | Self::TooManyLeases
+            | Self::RuntimeLeasesFull
             | Self::NumbersSpent { .. }
             | Self::TreeBusy(_) => ErrorCode::Busy,
             Self::InputPartial { failure, .. } => failure.code(),
@@ -330,6 +336,7 @@ impl AgentError {
             | Self::TooManyActs
             | Self::InputTimedOut
             | Self::TooManyLeases
+            | Self::RuntimeLeasesFull
             | Self::DriverSeatTaken
             | Self::TreeBusy(_) => Retry::Soon,
             Self::NoMatch | Self::NotActionable { .. } => Retry::WhenAppears,

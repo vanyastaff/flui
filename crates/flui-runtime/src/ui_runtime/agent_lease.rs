@@ -64,8 +64,9 @@ pub(crate) const MAX_RUNTIME_LEASES: usize = 256;
 
 /// The place a lease keeps for its end, outside the inbox's capacity, counted among the
 /// runtime's [`MAX_RUNTIME_LEASES`] places until the owner takes the end or spends the place
-/// unsent. Two may spend it, the lease's end and the window's close; the first
-/// [`take`](Self::take) gets it, every later one `None`.
+/// unsent. The first of the lease's end ([`take`](Self::take)) and the owner's
+/// [`spend`](Self::spend) (a close, a lease refused or undelivered, the place's drop) gets it;
+/// every later one gets nothing.
 #[derive(Debug)]
 pub(crate) struct EndPlace {
     spent: AtomicBool,
@@ -444,7 +445,7 @@ impl UiRuntime {
         let end = slot
             .sender()
             .keep_end_place()
-            .ok_or(AgentError::TooManyLeases)?;
+            .ok_or(AgentError::RuntimeLeasesFull)?;
         let Ok(id) = leases.ids.next().map(LeaseId::new) else {
             end.spend();
             return Err(AgentError::NumbersSpent { kind: "lease" });

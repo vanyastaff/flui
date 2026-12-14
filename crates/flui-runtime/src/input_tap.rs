@@ -227,6 +227,17 @@ impl InputTaps {
         })
     }
 
+    /// Whether [`install`](Self::install) admits a tap: a registration generation is left.
+    pub(crate) fn admits_install(&self) -> bool {
+        !self.state.generations.is_exhausted()
+    }
+
+    /// Spend every registration generation, so the next install is refused.
+    #[cfg(test)]
+    pub(crate) fn exhaust_registrations(&self) {
+        self.state.generations.reserve_through(u64::MAX);
+    }
+
     /// Whether any tap is registered, so the runtime records.
     #[must_use]
     pub fn is_recording(&self) -> bool {
