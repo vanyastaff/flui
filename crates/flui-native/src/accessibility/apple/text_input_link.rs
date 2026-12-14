@@ -7,8 +7,8 @@
 //! named again whenever an applied update moves the focus to another such
 //! field while the view edits: a field focused before or after the keyboard
 //! comes up ends up named either way. A focus on anything else (the root
-//! when nothing claims focus, a button) names nothing, since the adapter
-//! would move VoiceOver to it.
+//! when nothing claims focus, a button) names nothing, so the adapter never
+//! moves VoiceOver to it, and clears a field named before.
 //!
 //! A password field is not named: the adapter reads the live view's text
 //! unit for unit, while the field publishes one mask character per
@@ -33,9 +33,11 @@ pub(crate) enum LinkChange<V> {
 #[derive(Debug)]
 pub(crate) struct TextInputLink<V> {
     editing: Option<V>,
-    /// Bounded by the most nodes the tree held at once: node ids are slab
-    /// slots the semantics owner reuses, and a reused id is published again
-    /// as its new node, which settles its entry.
+    /// The fields of the updates since the last self-contained one. Ids are
+    /// generational and a removed node is never published again, so a field
+    /// that left the tree stays here until the next self-contained update
+    /// (each activation publishes one) or until the set reaches
+    /// [`MAX_FIELDS`] and starts over, whichever comes first.
     fields: FxHashSet<NodeId>,
     focus: Option<NodeId>,
     named: Option<NodeId>,
@@ -73,6 +75,9 @@ impl<V: Clone> TextInputLink<V> {
         if update.tree_id != TreeId::ROOT {
             return None;
         }
+        if update.tree.is_some() || self.fields.len() >= MAX_FIELDS {
+            self.fields.clear();
+        }
         for (id, node) in &update.nodes {
             if is_nameable_field(node) {
                 self.fields.insert(*id);
@@ -85,10 +90,15 @@ impl<V: Clone> TextInputLink<V> {
     }
 
     /// The editing view named for the focus, when the focus is a field and
-    /// the adapter was told another node or none.
+    /// the adapter was told another node or none; cleared when the focus
+    /// left the named field for anything the view may not be named for (a
+    /// password field, a button), which would otherwise keep reading the
+    /// live view's text as the old field's.
     fn name(&mut self) -> Option<LinkChange<V>> {
         let view = self.editing.clone()?;
-        let focus = self.focus?;
+        let Some(focus) = self.focus else {
+            return self.named.take().map(|_| LinkChange::Clear);
+        };
         if self.named == Some(focus) {
             return None;
         }
@@ -96,6 +106,10 @@ impl<V: Clone> TextInputLink<V> {
         Some(LinkChange::Name(view, focus))
     }
 }
+
+/// The most fields the link keeps before it starts over; a field forgotten so
+/// is found again when an update publishes it.
+const MAX_FIELDS: usize = 1024;
 
 /// An editable text field other than a password, the nodes the adapter
 /// follows through a live view (`TextInputNode::is_needed_for` in
@@ -226,6 +240,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_focus_that_leaves_the_named_field_for_one_it_may_not_name_clears() {
+        for other in [PASSWORD, BUTTON, ROOT] {
+            let mut link = Link::default();
+            link.applied(&update(FIELD));
+            link.began("view");
+            assert_eq!(
+                link.applied(&focus_only(other)),
+                Some(LinkChange::Clear),
+                "{other:?}"
+            );
+            assert_eq!(link.applied(&focus_only(other)), None, "cleared once");
+            assert_eq!(
+                link.applied(&focus_only(FIELD)),
+                Some(LinkChange::Name("view", FIELD)),
+                "back on a field it is named again"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_shown_as_a_password_while_edited_is_named_no_more() {
+        let mut link = Link::default();
+        link.applied(&update(FIELD));
+        link.began("view");
+        let shown_as_password = TreeUpdate {
+            nodes: vec![(FIELD, Node::new(Role::PasswordInput))],
+            ..focus_only(FIELD)
+        };
+        assert_eq!(link.applied(&shown_as_password), Some(LinkChange::Clear));
+    }
+
+    #[test]
+    fn a_self_contained_update_forgets_the_fields_it_does_not_hold() {
+        let mut link = Link::default();
+        link.applied(&update(BUTTON));
+        let whole = TreeUpdate {
+            nodes: vec![(ROOT, Node::new(Role::Window))],
+            tree: Some(accesskit::TreeInfo::new(ROOT)),
+            ..focus_only(ROOT)
+        };
+        link.applied(&whole);
+        link.began("view");
+        assert_eq!(
+            link.applied(&focus_only(FIELD)),
+            None,
+            "a field the whole tree no longer holds is not named"
+        );
+    }
     #[test]
     fn ending_clears_once_and_a_new_session_names_again() {
         let mut link = Link::default();
