@@ -345,16 +345,15 @@ impl GpuReplay {
         content_result?;
 
         if self.filter_attachment_depth != 0 && !layer.filters.is_empty() {
+            let passes = crate::filters::color_chain::fused_pass_count(layer.filters.len());
             let work = (tight_dim.0 as usize)
                 .checked_mul(tight_dim.1 as usize)
                 .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
                 .ok_or(crate::error::Error::PreparedResourceOverflow)?;
             resources.admit_effect_work(work)?;
-            resources.admit_foreground_target(tight_dim, layer.filters.len())?;
+            resources.admit_foreground_target(tight_dim, passes)?;
             resources.reserve_prepared(crate::device::domain::PreparedCost::objects(
-                layer
-                    .filters
-                    .len()
+                passes
                     .checked_mul(6)
                     .ok_or(crate::error::Error::PreparedResourceOverflow)?,
             ))?;
@@ -420,10 +419,13 @@ impl GpuReplay {
 
 // ─── Color-filter chain fold ──────────────────────────────────────────────────
 
-/// Folds a [`LayerFilterChain`] over `content` left to right, each filter
-/// into the target the frame graph bound to its step of the layer lowered as
-/// `stage`, and returns the last target: `content` itself for an empty chain.
+/// Folds a [`LayerFilterChain`] over `content` left to right, each single
+/// filter or fused chunk into the target the frame graph bound to its step of
+/// the layer lowered as `stage`, and returns the last target: `content` itself
+/// for an empty chain.
 ///
+/// Chains of two or more stages execute in chunks of up to
+/// [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`] stages per pass.
 /// The frame graph aliases the steps, so a chain of any length binds at most
 /// two textures of the layer's size beside the content.
 ///
@@ -439,6 +441,26 @@ fn fold_layer_filter_chain(
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PassTarget {
     let mut acc = content;
+    if filters.len() > 1 {
+        for (index, chunk) in filters
+            .chunks(crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS)
+            .enumerate()
+        {
+            let frame_graph = resources.frame_graph();
+            let next = frame_graph.target(frame_graph.layer(stage).1[index]);
+            crate::filters::color_chain::apply_color_chain(
+                chunk,
+                &acc.view,
+                &next,
+                &pipelines.filters().color_chain,
+                resources.uniform_pool_mut(),
+                device,
+                encoder,
+            );
+            acc = next;
+        }
+        return acc;
+    }
     for (index, filter) in filters.iter().enumerate() {
         let frame_graph = resources.frame_graph();
         let next = frame_graph.target(frame_graph.layer(stage).1[index]);

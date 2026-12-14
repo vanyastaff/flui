@@ -153,6 +153,7 @@ const SHADER_CONFIGS: &[ShaderConfig] = &[
 /// and `wgsl_bindgen` reads it too.
 const WESL_ENTRIES: &[&str] = &[
     "advanced_blend",
+    "effects/color_chain",
     "effects/color_matrix",
     "effects/gamma",
     "effects/mode",

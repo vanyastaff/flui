@@ -571,8 +571,10 @@ impl FrameGraphBuilder<'_> {
         layer.stage = Some(self.layer_chain(content, &layer.filters, size, context.attachment));
     }
 
-    /// Declares one filter step per entry of `filters` over `content` and the
-    /// composite of the last texture into `attachment`.
+    /// Declares one filter step for a single entry of `filters`, or one fused
+    /// step per chunk of [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`]
+    /// entries for multi-stage chains, over `content` and the composite of the
+    /// last texture into `attachment`.
     pub(crate) fn layer_chain(
         &mut self,
         content: Step,
@@ -582,13 +584,18 @@ impl FrameGraphBuilder<'_> {
     ) -> StageId {
         let first = self.frame.steps.len() as u32;
         let mut current = content.texture;
-        for filter in filters {
-            let label = match filter {
+        if filters.len() == 1 {
+            let label = match filters[0] {
                 LayerFilter::ColorMatrix(_) => "Layer Color Matrix",
                 LayerFilter::Mode { .. } => "Layer Mode Filter",
                 LayerFilter::Gamma(_) => "Layer Gamma",
             };
             current = self.filter_step(label, current, size).texture;
+        } else if filters.len() > 1 {
+            let passes = crate::filters::color_chain::fused_pass_count(filters.len());
+            for _ in 0..passes {
+                current = self.filter_step("Layer Color Chain", current, size).texture;
+            }
         }
         self.frame
             .graph

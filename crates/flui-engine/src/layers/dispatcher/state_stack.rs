@@ -401,6 +401,25 @@ impl LayerDispatcher<'_> {
                     tracing::trace!(
                         "push_image_filter(Compose): empty Compose — opened plain group"
                     );
+                } else if passes
+                    .iter()
+                    .all(|pass| matches!(pass, ImageFilterPass::ColorMatrix(_)))
+                {
+                    let chain: crate::record::command_ir::LayerFilterChain = passes
+                        .into_iter()
+                        .map(|pass| match pass {
+                            ImageFilterPass::ColorMatrix(values) => {
+                                LayerFilter::ColorMatrix(values)
+                            }
+                            _ => unreachable!("checked all passes are ColorMatrix"),
+                        })
+                        .collect();
+                    let count = chain.len();
+                    self.painter.save_layer_with_filter_chain(None, chain);
+                    tracing::trace!(
+                        "push_image_filter(Compose): {} colour-matrix passes routed to fused LayerFilterChain",
+                        count,
+                    );
                 } else {
                     self.painter
                         .save_layer_with_image_filter(ImageFilterSpec::Chain(passes));

@@ -409,13 +409,15 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     painter.resources.release_frame_graph();
 }
 
-/// A layer's filter chain ping-pongs on the frame graph: the content and
-/// three filters of one size declare four textures and bind two.
+/// A layer's filter chain fuses up to `MAX_FUSED_COLOR_FILTERS` stages into
+/// one pass, and multi-chunk chains ping-pong on the frame graph in two slots.
 #[test]
 fn a_layer_filter_chain_binds_two_textures_of_its_size() {
     let (device, queue) = crate::tests::support::test_device_and_queue("Layer filter chain");
     let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIZE, SIZE));
     let pool = painter.resources.layer_texture_pool_mut();
+
+    // 3 filters (<= MAX_FUSED_COLOR_FILTERS) collapse into a single fused pass.
     let mut frame = crate::graph::FrameGraph::default();
     let mut builder = frame.begin(FORMAT, 8192, pool);
     let attachment = builder.import_attachment("Frame Attachment");
@@ -429,7 +431,26 @@ fn a_layer_filter_chain_binds_two_textures_of_its_size() {
         LayerFilter::Gamma(GammaDirection::LinearToSrgb),
     ];
     let stage = builder.layer_chain(content, &filters, (40, 40), attachment);
-    frame.finish(pool).expect("the layer chain compiles");
+    frame.finish(pool).expect("the fused layer chain compiles");
+    let (_, steps) = frame.layer(Some(stage));
+    assert_eq!(steps.len(), 1, "3 filters must fuse into 1 pass");
+    assert_stored_only_for_later_readers(frame.graph());
+    frame.release(pool);
+
+    // 17 filters (> 2 * MAX_FUSED_COLOR_FILTERS) emit 3 fused passes that
+    // ping-pong four textures of one size in two physical slots.
+    let mut frame = crate::graph::FrameGraph::default();
+    let mut builder = frame.begin(FORMAT, 8192, pool);
+    let attachment = builder.import_attachment("Frame Attachment");
+    let content = builder.filter_input((40, 40));
+    let mut long_filters: crate::record::command_ir::LayerFilterChain = smallvec::SmallVec::new();
+    for _ in 0..17 {
+        long_filters.push(LayerFilter::ColorMatrix(identity_matrix()));
+    }
+    let stage = builder.layer_chain(content, &long_filters, (40, 40), attachment);
+    frame
+        .finish(pool)
+        .expect("the chunked layer chain compiles");
     let (_, steps) = frame.layer(Some(stage));
     assert_eq!(steps.len(), 3);
     let (declared, bound) = transient_bytes(frame.graph());

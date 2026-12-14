@@ -142,7 +142,7 @@ Targets, each held by a test:
 Chosen: option 3, with option 1's count (§5), option 7 (§2), the declared form of option 4 for an
 application's programs (§1), a first set cut to what a plain frame draws (§3), and the same lists
 built between frames where no thread exists (§4). Together they meet the first, second and tenth
-drivers: the first frame waits for 24 pipelines, the other 173 of a format on a device that
+drivers: the first frame waits for 24 pipelines, the other 174 of a format on a device that
 isolates and filters are built while the application builds and shows its first frames, and a
 draw that outruns the worker is still drawn, by a build the frame makes and reports. Option 10
 stays open for the 24 ([gaps](../gaps.md#a-frame-can-still-build-a-pipeline)).
@@ -480,7 +480,7 @@ Failure paths:
 
 - Good, because a window's frames build no pipeline once its format is warmed, for the price of
   one background thread's work at launch.
-- Good, because a first frame waits for 24 pipelines instead of 36, and a format's list holds 173
+- Good, because a first frame waits for 24 pipelines instead of 36, and a format's list holds 174
   pipelines on a device that isolates and filters, with one blend source or two, where it held 203
   with two.
 - Good, because a pipeline built by a frame is counted at the one place it can be created, so
