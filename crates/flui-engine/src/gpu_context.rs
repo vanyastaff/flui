@@ -938,6 +938,15 @@ impl RasterBackend for GpuContext {
         let _ = self.domain.poll();
     }
 
+    fn reclaim_transient(&mut self) {
+        if let Some(painter) = self.painter.as_mut() {
+            painter.reclaim_transient_pools();
+        }
+        // The pools' buffers and textures are destroyed once the device is
+        // polled, not when the pools drop them.
+        let _ = self.domain.poll();
+    }
+
     fn is_device_lost(&self) -> bool {
         self.rebuilding || self.domain.is_lost()
     }

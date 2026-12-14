@@ -472,3 +472,28 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
     }
     panic!("no attempt of {ATTEMPTS} drew 9 or 10 frames one refresh apart: {gaps:?}");
 }
+
+/// A tick the executor draws with no frame from the owner holds the idle
+/// release off as a frame does: the release is owed from the last tick drawn,
+/// not from the owner's last frame.
+///
+/// Red-check: with `ticked.drawn` left out of the turn's draws the deadline
+/// stays at the frame's time while the ticks keep drawing.
+#[test]
+fn a_tick_drawn_holds_the_idle_release_off() {
+    use flui_foundation::MonotonicClock;
+
+    let mut rig = rig();
+    let framed = rig.clock.now();
+    let _ = rig.send_spring();
+    let idle = rig.executor.step();
+    let deadline = idle
+        .idle_release_at
+        .expect("a frame drawn owes the release");
+    let after = deadline.saturating_duration_since(framed);
+
+    rig.clock.advance(INTERVAL * 2);
+    let ticked = rig.executor.step();
+    assert_eq!(ticked.ticks, 1);
+    assert_eq!(ticked.idle_release_at, Some(rig.clock.now() + after));
+}

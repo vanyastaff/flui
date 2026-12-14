@@ -454,6 +454,10 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
         self.inner.reclaim(level);
     }
 
+    fn reclaim_transient(&mut self) {
+        self.inner.reclaim_transient();
+    }
+
     fn is_device_lost(&self) -> bool {
         self.inner.is_device_lost()
     }

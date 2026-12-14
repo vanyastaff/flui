@@ -1627,6 +1627,8 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
 
     fn reclaim(&mut self, _: MemoryPressureLevel) {}
 
+    fn reclaim_transient(&mut self) {}
+
     fn is_device_lost(&self) -> bool {
         false
     }
@@ -2798,4 +2800,159 @@ fn a_backend_that_panics_handing_out_a_gpu_time_leaves_its_frame_settled() {
     times.clear();
     assert_eq!(rig.sender.drain_gpu_times(at.slot, &mut times), 1);
     assert_eq!(times[0].epoch.get(), 2);
+}
+
+/// How many transient reclaims the backend was asked for.
+fn transient_reclaims(backend: &ScriptedSlots) -> usize {
+    backend
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, SlotCall::ReclaimTransient))
+        .count()
+}
+
+/// Send `at`'s frame `epoch` and turn: answers the turn's idle release, after
+/// checking the frame was drawn.
+fn draw(rig: &mut Rig, at: Attached, epoch: u64) -> Option<web_time::Instant> {
+    let _ = rig.sender.send(frame(at, epoch)).expect("accepted");
+    let turn = rig.executor.step();
+    assert_eq!(
+        verdicts(&rig.sender, at.slot),
+        [(epoch, FrameStatus::Presented)]
+    );
+    turn.idle_release_at
+}
+
+/// An executor whose slot drew gives its transient pools back once, after no
+/// slot has drawn for the idle time: the turns before the deadline report it
+/// and release nothing, the turn at the deadline releases and reports none,
+/// later turns release nothing more, and the next frame owes the release
+/// again from its own time. The release is the transient one, never a
+/// pressure reclaim, which would make the next frame re-record.
+///
+/// Red-check: without `follow_idle` in `RasterExecutor::step` nothing is
+/// released and no deadline is reported; without `take_due` marking the
+/// release taken it repeats on every turn; with `drew` left out of the frame's
+/// service the deadline never moves past the first frame.
+#[test]
+fn a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let drew = rig.clock.now();
+    let deadline = draw(&mut rig, at, 1).expect("a frame drawn owes the idle release");
+    let idle = deadline.saturating_duration_since(drew);
+    assert!(idle > Duration::ZERO, "the release waits after the draw");
+
+    rig.clock.advance(
+        idle.checked_sub(Duration::from_nanos(1))
+            .expect("an idle time"),
+    );
+    let before = rig.executor.step();
+    assert_eq!(before.idle_release_at, Some(deadline));
+    assert_eq!(transient_reclaims(&rig.backend), 0, "not due yet");
+
+    rig.clock.advance(Duration::from_nanos(1));
+    let due = rig.executor.step();
+    assert_eq!(due.idle_release_at, None, "a release taken owes no wake");
+    assert_eq!(transient_reclaims(&rig.backend), 1);
+    assert!(
+        !rig.backend
+            .calls()
+            .iter()
+            .any(|call| matches!(call, SlotCall::Reclaim(_))),
+        "the idle release is no pressure reclaim"
+    );
+
+    for _ in 0..2 {
+        rig.clock.advance(idle * 2);
+        let later = rig.executor.step();
+        assert_eq!(later.idle_release_at, None);
+    }
+    assert_eq!(transient_reclaims(&rig.backend), 1, "released once");
+
+    let drew_again = rig.clock.now();
+    assert_eq!(
+        draw(&mut rig, at, 2),
+        Some(drew_again + idle),
+        "the next frame owes the release from its own time"
+    );
+}
+
+/// A frame drawn before the deadline moves it to the frame's time; a frame
+/// the slot does not draw, being hidden, does not.
+///
+/// Red-check: with the deadline kept from the first draw the release comes
+/// while the slot still draws; with a hidden frame counted as a draw the
+/// deadline moves for a frame nothing drew.
+#[test]
+fn a_frame_drawn_before_the_idle_deadline_moves_it_and_a_frame_not_drawn_does_not() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let first = draw(&mut rig, at, 1).expect("a deadline");
+    let idle = first.saturating_duration_since(rig.clock.now());
+    rig.clock.advance(idle / 2);
+    let moved = draw(&mut rig, at, 2).expect("a deadline");
+    assert_eq!(moved, rig.clock.now() + idle);
+    rig.clock
+        .advance(first.saturating_duration_since(rig.clock.now()));
+    assert_eq!(rig.executor.step().idle_release_at, Some(moved));
+    assert_eq!(transient_reclaims(&rig.backend), 0, "the slot drew since");
+
+    let _ = rig
+        .sender
+        .send(RasterCommand::Configure {
+            slot: at.slot,
+            change: SlotChange::Visibility(SlotVisibility::Hidden),
+        })
+        .expect("accepted");
+    let _ = rig.sender.send(frame(at, 3)).expect("accepted");
+    let hidden = rig.executor.step();
+    assert_eq!(verdicts(&rig.sender, at.slot), [(3, FrameStatus::NotShown)]);
+    assert_eq!(
+        hidden.idle_release_at,
+        Some(moved),
+        "a frame not drawn holds no release off"
+    );
+}
+
+/// An executor whose slots never drew owes no release and asks for none,
+/// however long it stands.
+///
+/// Red-check: with the executor starting `Idle::Since` its first turns report
+/// a deadline and release pools no frame filled.
+#[test]
+fn an_executor_that_never_drew_owes_no_idle_release() {
+    let mut rig = rig();
+    let _at = attached(&mut rig, 1);
+    assert_eq!(rig.executor.step().idle_release_at, None);
+    rig.clock.advance(Duration::from_secs(3600));
+    assert_eq!(rig.executor.step().idle_release_at, None);
+    assert_eq!(transient_reclaims(&rig.backend), 0);
+}
+
+/// A release that panics resumes from the turn that asked for it and is not
+/// asked again: the release counts as taken, so no later turn retries it.
+///
+/// Red-check: with the release marked taken only after it returned, every
+/// later turn panics again.
+#[test]
+fn an_idle_release_that_panics_resumes_from_its_turn_and_is_not_retried() {
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let deadline = draw(&mut rig, at, 1).expect("a deadline");
+    rig.backend.script_reclaim(ScriptedAnswer::Panic);
+    rig.clock
+        .advance(deadline.saturating_duration_since(rig.clock.now()));
+    let mut caught = FirstPanic::new();
+    let turn = caught.contain(|| rig.executor.step());
+    assert!(
+        turn.is_none() && caught.into_payload().is_some(),
+        "the release's panic is resumed from the turn"
+    );
+    assert_eq!(transient_reclaims(&rig.backend), 1);
+
+    rig.clock.advance(Duration::from_secs(3600));
+    let after = rig.executor.step();
+    assert_eq!(after.idle_release_at, None);
+    assert_eq!(transient_reclaims(&rig.backend), 1, "not retried");
 }
