@@ -31,6 +31,7 @@ mod command;
 mod device_health;
 mod device_request;
 mod idle;
+pub use idle::IDLE_RECLAIM_AFTER;
 mod inbox;
 mod sender;
 mod shared;

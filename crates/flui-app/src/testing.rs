@@ -36,6 +36,9 @@ use crate::app::runner::{
 use crate::app::{AppHandle, Application, LaunchError};
 
 pub use crate::app::runner::{StandInRenderer, TeardownStep};
+/// How long after its last frame an application's loop wakes once, with nothing to draw, so
+/// that its raster executor gives the transient GPU pools back.
+pub use flui_engine::executor::IDLE_RECLAIM_AFTER;
 
 mod reload;
 pub use reload::{RestartReason, ScriptedOutcome, ScriptedReload};

@@ -473,9 +473,9 @@ impl RasterHost {
     /// When the owner turns an inline executor again so that it gives its transient pools back
     /// after no slot drew for a while: an instant on the executor's clock, the system clock its
     /// placement gives it. `None` once they were given back, before any slot drew, and for a
-    /// raster thread, which waits for it itself. The loop wakes for it and the wake's dirty
-    /// gate counts it, as it does a tick; the frame's turn releases, and the frame finds nothing
-    /// dirty to build, lay out or paint.
+    /// raster thread, which waits for it itself. The loop wakes for it, and the wake's dirty
+    /// gate counts it once it is due ([`gate_deadline`](Self::gate_deadline)); the frame's turn
+    /// releases, and the frame finds nothing dirty to build, lay out or paint.
     pub(crate) fn idle_release_at(&self) -> Option<Instant> {
         self.placed.as_ref()?.idle_release_at
     }

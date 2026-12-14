@@ -265,13 +265,14 @@ impl RasterSlot {
             .unwrap_or(false)
     }
 
-    /// The deadline this window's own frame serves, for its wake's dirty
-    /// gate: [`RasterHost::window_deadline`](super::RasterHost::window_deadline), which the loop also wakes for
-    /// while the window's frames run.
+    /// The deadline this window's wake counts in its dirty gate:
+    /// [`RasterHost::gate_deadline`](super::RasterHost::gate_deadline) at
+    /// the time of the call.
     pub(crate) fn frame_deadline(&self) -> Option<Instant> {
         let address = self.address;
+        let now = Instant::now();
         self.host
-            .try_read(|host| host.window_deadline(address))
+            .try_read(|host| host.gate_deadline(address, now))
             .flatten()
     }
 

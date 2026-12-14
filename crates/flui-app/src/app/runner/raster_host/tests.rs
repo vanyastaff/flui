@@ -1687,11 +1687,12 @@ fn a_surface_deadline_is_only_its_own_windows() {
         .try_read(RasterHost::idle_release_at)
         .expect("the host is idle");
     assert!(idle.is_some(), "the frame drawn owes the idle release");
-    assert!(
-        own.frame_deadline().is_some_and(|at| Some(at) != idle),
-        "its own frame serves it"
+    assert!(own.frame_deadline().is_some(), "its own frame serves it");
+    assert_eq!(
+        others.frame_deadline(),
+        None,
+        "no frame of this one does, and the idle release is not due"
     );
-    assert_eq!(others.frame_deadline(), idle, "no frame of this one does");
     shared
         .try_read(|host| {
             assert_eq!(host.window_deadline(other), idle);
@@ -3478,6 +3479,16 @@ fn an_inline_executors_idle_release_is_owed_to_the_loop_like_its_next_tick() {
     );
     assert_eq!(host.window_deadline(address()), Some(release));
     assert_eq!(host.wake_deadline(|_| true), Some(release));
+    assert_eq!(
+        host.gate_deadline(address(), framed_at),
+        None,
+        "a release not due is no work for a wake's frame"
+    );
+    assert_eq!(
+        host.gate_deadline(address(), release),
+        Some(release),
+        "the wake at the release runs the frame whose turn releases"
+    );
 
     scene.apply_empty_patch();
     let publication = scene.publication();
