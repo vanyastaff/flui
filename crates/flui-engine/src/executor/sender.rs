@@ -64,8 +64,9 @@ impl std::fmt::Display for PainterEpoch {
     }
 }
 
-/// The context's device as the executor's last turn left it, read under one
-/// lock by [`RasterSender::device`]: its fields never straddle a turn.
+/// The context's device as the executor last published it, read under one lock
+/// by [`RasterSender::device`]. The executor writes `health`, `retry_at` and
+/// `retries` together, so those three are of one turn.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeviceSnapshot {
@@ -81,7 +82,8 @@ pub struct DeviceSnapshot {
     pub retries: DeviceRetryStats,
     /// How many times the executor let its painter go (ADR-0305 §7, §8). A
     /// window whose last frame was drawn before the count moved repaints in
-    /// full ([`PainterEpoch`]).
+    /// full ([`PainterEpoch`]). It moves when the painter is let go, which is
+    /// before the turn publishes the health that reset left.
     pub painter_epoch: PainterEpoch,
 }
 
