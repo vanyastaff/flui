@@ -1257,16 +1257,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 sampled,
             )
         };
-        // A frame counts as a draw once the backend was asked for it, unless
-        // the backend answered that the slot showed nothing or refused the
-        // frame at its surface, as stale or dropped.
-        let rendered = match &drawn {
-            Ok(Drawn::Shown { .. } | Drawn::Panicked(_)) => true,
-            Ok(Drawn::Refused { verdict, .. }) => {
-                !matches!(verdict, FrameStatus::NotShown | FrameStatus::SurfaceStale)
-            }
-            Ok(Drawn::NotShown) | Err(_) => false,
-        };
+        // A frame is a draw once the backend was asked for it, whatever came of
+        // it.
+        let rendered = drawn.is_ok();
         let mut render_report = None;
         let mut discarded_render = None;
         let (verdict, counters, surface_loss) = match drawn {

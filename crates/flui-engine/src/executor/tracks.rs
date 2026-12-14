@@ -188,7 +188,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
             }
             Drawn::NotShown => {
                 retire(Some(tracked.frame), None, first);
-                Ticked::default()
+                Ticked {
+                    drawn: false,
+                    rendered: true,
+                    told: false,
+                }
             }
             // The failure that ended the ticks waits in the slot's record for the owner.
             Drawn::Refused { error, loss, .. } => {
