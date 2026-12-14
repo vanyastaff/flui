@@ -1,0 +1,334 @@
+//! Cupertino's selection toolbar: the commands of a touch selection on a
+//! rounded bar with an arrow pointing at the selection, in pages a chevron
+//! steps between.
+//!
+//! Flutter 3.50.2 builds it in `CupertinoTextSelectionToolbar`
+//! (`cupertino/text_selection_toolbar.dart:22-58` for the sizes and colours,
+//! 133-149 for the shadow, 236-500 for the shape, 694-746 for the chevrons)
+//! and `CupertinoTextSelectionToolbarButton`
+//! (`cupertino/text_selection_toolbar_button.dart:14-32` for the style and
+//! the padding). The bar is `0xFFF6F6F6`, `0xFF222222` in the dark, with
+//! corners of radius 8, a 14 x 7 arrow and, in the light only, a black
+//! shadow at 20 % blurred over 15 px; the labels are 15 pt, spaced by −0.15,
+//! black or white; the dividers between commands are one device pixel of
+//! `0xFFD6D6D6`, `0xFF424242` in the dark.
+//!
+//! The arrow takes its side and its x from the [`ToolbarPlacementWatch`]
+//! the host writes when it places the bar, so it points the way the toolbar
+//! was placed. Flutter's shape instead reads its own global position at
+//! layout and decides the side again (`_isAbove`, line 276), against a rule
+//! of its own that can disagree with where the layout delegate put the bar.
+//! The bar reserves the arrow's 7 px on both sides and draws the arrow on
+//! the placed side, so its size does not depend on the side; the far band
+//! stays empty and takes no touch. Flutter's back chevron points left and
+//! sits at the left under a right-to-left direction too; here the pages
+//! mirror and each chevron points the way its button steps.
+//!
+//! Flutter shows this toolbar on iOS and Android
+//! (`CupertinoAdaptiveTextSelectionToolbar.build`,
+//! `cupertino/adaptive_text_selection_toolbar.dart:211-225`); under any other
+//! [`PlatformConvention`] the menu shows the plain toolbar, which the macOS
+//! and desktop looks are still to replace. The popup a secondary click opens
+//! stays the plain one. The pressed highlight of a button, the fade and size
+//! transition between pages and the swipe that steps them are not drawn yet
+//! (issue #3960).
+
+use std::rc::Rc;
+
+use flui_sdk::foundation::{Listenable, TextDirection};
+use flui_sdk::geometry::{EdgeInsets, Offset, Point, Radius, Size};
+use flui_sdk::painting::paint::{Paint, Path, StrokeCap, StrokeJoin};
+use flui_sdk::painting::styling::{BorderRadius, BoxDecoration, BoxShadow, Color};
+use flui_sdk::painting::typography::{FontWeight, TextStyle};
+use flui_sdk::painting::{CustomPaintContext, CustomPainter};
+use flui_sdk::platform::{Brightness, TargetPlatform};
+use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
+use flui_sdk::semantics::SemanticsRole;
+use flui_sdk::view::BoxedView;
+use flui_sdk::view::EventContext;
+use flui_sdk::view::environment::{MediaQuery, PlatformConvention};
+use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::{
+    Center, ConstrainedBox, CustomPaint, DecoratedBox, DefaultTextStyle, Directionality,
+    ExcludeSemantics, GestureDetector, MenuItem, Padding, PlainSelectionMenu, SelectionMenu,
+    SelectionPopup, Semantics, Text, ToolbarPageStep, ToolbarPages, ToolbarPlacementWatch,
+    ToolbarSide,
+};
+
+use crate::colors::CupertinoDynamicColor;
+use crate::theme::CupertinoTheme;
+
+/// The bar's corner radius, Flutter's `_kToolbarBorderRadius`.
+const CORNER_RADIUS: f64 = 8.0;
+
+/// The arrow's base width and height, Flutter's `_kToolbarArrowSize`.
+const ARROW_WIDTH: f64 = 14.0;
+const ARROW_HEIGHT: f64 = 7.0;
+
+/// The chevron's side and stroke, Flutter's `_kToolbarChevronSize` and
+/// `_kToolbarChevronThickness`.
+const CHEVRON_SIZE: f64 = 10.0;
+const CHEVRON_THICKNESS: f64 = 2.0;
+
+/// A button's padding inside the bar. Flutter pads a button by 18 px above
+/// and below and lets the shape cut the arrow's 7 px off each side, which
+/// leaves 11 px in the bar; here the arrow's band lies outside the button.
+const BUTTON_PADDING_X: f64 = 16.0;
+const BUTTON_PADDING_Y: f64 = 18.0 - ARROW_HEIGHT;
+
+/// A button's least width, `CupertinoButton`'s `kCupertinoButtonMinSize`.
+const MIN_TARGET: f64 = 44.0;
+
+/// The label's size and spacing, Flutter's `_kToolbarButtonFontStyle`.
+const FONT_SIZE: f64 = 15.0;
+const LETTER_SPACING: f64 = -0.15;
+
+/// The shadow's opacity and blur, in the light only.
+const SHADOW_OPACITY: f64 = 0.2;
+const SHADOW_BLUR: f64 = 15.0;
+
+const BACKGROUND: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness(
+    Color::rgb(0xF6, 0xF6, 0xF6),
+    Color::rgb(0x22, 0x22, 0x22),
+);
+const DIVIDER: CupertinoDynamicColor = CupertinoDynamicColor::with_brightness(
+    Color::rgb(0xD6, 0xD6, 0xD6),
+    Color::rgb(0x42, 0x42, 0x42),
+);
+const LABEL: CupertinoDynamicColor =
+    CupertinoDynamicColor::with_brightness(Color::BLACK, Color::WHITE);
+
+/// The selection menu [`CupertinoApp`](crate::CupertinoApp) gives the
+/// selection areas and text fields beneath it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CupertinoSelectionMenu;
+
+/// One button of the toolbar: `child` centred in its padding, `label` heard,
+/// `tap` run on a tap. It never takes the focus, so the field keeps it and
+/// its input session.
+fn toolbar_button(
+    child: BoxedView,
+    label: String,
+    tap: impl Fn(&mut EventContext<'_>) + 'static,
+) -> BoxedView {
+    Semantics::new()
+        .container(true)
+        .role(SemanticsRole::Button)
+        .label(label)
+        .child(
+            GestureDetector::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_tap(move |ctx| tap(ctx))
+                .child(toolbar_button_box(child)),
+        )
+        .boxed()
+}
+
+/// A button's box without its role and tap: what the toolbar's page buttons
+/// draw, since [`ToolbarPages`] gives those their own.
+fn toolbar_button_box(child: BoxedView) -> BoxedView {
+    ConstrainedBox::new(BoxConstraints::new(
+        MIN_TARGET,
+        f64::INFINITY,
+        0.0,
+        f64::INFINITY,
+    ))
+    .child(
+        Padding::new(EdgeInsets::symmetric(BUTTON_PADDING_Y, BUTTON_PADDING_X)).child(
+            Center::new()
+                .width_factor(1.0)
+                .height_factor(1.0)
+                .child(ExcludeSemantics::new().child(child)),
+        ),
+    )
+    .boxed()
+}
+
+/// The chevron of a page button: half a square turned by 45 degrees, its
+/// point toward the way the button steps on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ChevronPainter {
+    color: Color,
+    points_left: bool,
+}
+
+impl CustomPainter for ChevronPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size().width.min(ctx.size().height);
+        // Flutter's `_CupertinoChevronPainter`: a quarter of the side off
+        // the centre centres the half square.
+        let (shift, tip_x) = if self.points_left {
+            (size / 4.0, 0.0)
+        } else {
+            (-size / 4.0, size)
+        };
+        let top = Point::new(size / 2.0 + shift, 0.0);
+        let tip = Point::new(tip_x + shift, size / 2.0);
+        let bottom = Point::new(size / 2.0 + shift, size);
+        let paint = Paint::stroke(self.color, CHEVRON_THICKNESS)
+            .with_stroke_cap(StrokeCap::Round)
+            .with_stroke_join(StrokeJoin::Round);
+        let canvas = ctx.canvas();
+        canvas.draw_line(top, tip, &paint);
+        canvas.draw_line(tip, bottom, &paint);
+    }
+
+    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
+        (old as &dyn std::any::Any)
+            .downcast_ref::<Self>()
+            .is_none_or(|old| old != self)
+    }
+}
+
+/// The arrow under or over the bar, toward the selection, at the side and
+/// x of the toolbar's last placement.
+#[derive(Debug)]
+struct ArrowPainter {
+    placement: ToolbarPlacementWatch,
+    color: Color,
+}
+
+impl ArrowPainter {
+    /// The arrow's three corners in the toolbar's coordinates, base first,
+    /// for a toolbar of `size`: none before the first placement or on a bar
+    /// too narrow for the arrow between its corners.
+    fn triangle(&self, size: Size) -> Option<[Point<f64>; 3]> {
+        let placement = self.placement.get()?;
+        let half = ARROW_WIDTH / 2.0;
+        let (low, high) = (CORNER_RADIUS + half, size.width - CORNER_RADIUS - half);
+        if low > high || low.is_nan() || high.is_nan() {
+            return None;
+        }
+        let x = placement.anchor().dx;
+        let x = if x.is_finite() {
+            x.clamp(low, high)
+        } else {
+            low
+        };
+        // The base runs a pixel into the bar, so no seam shows between them.
+        let (base, tip) = match placement.side() {
+            ToolbarSide::Above => (size.height - ARROW_HEIGHT - 1.0, size.height),
+            ToolbarSide::Below => (ARROW_HEIGHT + 1.0, 0.0),
+        };
+        Some([
+            Point::new(x - half, base),
+            Point::new(x + half, base),
+            Point::new(x, tip),
+        ])
+    }
+}
+
+impl CustomPainter for ArrowPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let Some([left, right, tip]) = self.triangle(ctx.size()) else {
+            return;
+        };
+        let mut path = Path::new();
+        path.move_to(left);
+        path.line_to(tip);
+        path.line_to(right);
+        path.close();
+        ctx.canvas().draw_path(&path, &Paint::fill(self.color));
+    }
+
+    /// A rebuilt toolbar may bring another watch, whose placement this
+    /// painter cannot compare with the old one's, so every rebuild repaints:
+    /// the toolbar rebuilds when its items or its theme change, not per
+    /// frame.
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        true
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::new(self.placement.clone()))
+    }
+}
+
+impl SelectionMenu for CupertinoSelectionMenu {
+    fn toolbar(
+        &self,
+        items: &[MenuItem],
+        placement: &ToolbarPlacementWatch,
+        ctx: &dyn BuildContext,
+    ) -> BoxedView {
+        if !matches!(
+            PlatformConvention::of(ctx),
+            TargetPlatform::iOS | TargetPlatform::Android
+        ) {
+            return PlainSelectionMenu.toolbar(items, placement, ctx);
+        }
+        let background = BACKGROUND.resolve_from(ctx);
+        let label_color = LABEL.resolve_from(ctx);
+        let divider = DIVIDER.resolve_from(ctx);
+        let ratio = MediaQuery::device_pixel_ratio_of(ctx)
+            .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+            .unwrap_or(1.0);
+        let style = TextStyle::default()
+            .with_color(label_color)
+            .with_font_size(FONT_SIZE)
+            .with_letter_spacing(LETTER_SPACING)
+            .with_font_weight(FontWeight::W400);
+        let buttons: Vec<BoxedView> = items
+            .iter()
+            .map(|item| {
+                let chosen = item.clone();
+                toolbar_button(
+                    DefaultTextStyle::new(
+                        style.clone(),
+                        Text::new(item.label().to_owned()).max_lines(1),
+                    )
+                    .boxed(),
+                    item.label().to_owned(),
+                    move |ctx| {
+                        let _ = chosen.perform(ctx);
+                    },
+                )
+            })
+            .collect();
+        let pages = ToolbarPages::new(buttons)
+            .divider(divider, 1.0 / ratio)
+            .page_button(move |step, ctx| {
+                let rtl = Directionality::maybe_of(ctx) == Some(TextDirection::Rtl);
+                let points_left = (step == ToolbarPageStep::Back) != rtl;
+                toolbar_button_box(
+                    CustomPaint::new()
+                        .size(Size::new(CHEVRON_SIZE, CHEVRON_SIZE))
+                        .painter(ChevronPainter {
+                            color: label_color,
+                            points_left,
+                        })
+                        .boxed(),
+                )
+            });
+        let shadow = (CupertinoTheme::brightness_of(ctx) == Brightness::Light).then(|| {
+            vec![BoxShadow::new(
+                Color::BLACK.with_opacity(SHADOW_OPACITY),
+                Offset::ZERO,
+                SHADOW_BLUR,
+                0.0,
+            )]
+        });
+        let bar = DecoratedBox::new(
+            BoxDecoration::with_color(background)
+                .set_border_radius(Some(BorderRadius::all(Radius::circular(CORNER_RADIUS))))
+                .set_box_shadow(shadow),
+        )
+        .child(pages);
+        Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Toolbar)
+            .child(
+                CustomPaint::new()
+                    .foreground_painter(ArrowPainter {
+                        placement: placement.clone(),
+                        color: background,
+                    })
+                    .child(Padding::new(EdgeInsets::symmetric(ARROW_HEIGHT, 0.0)).child(bar)),
+            )
+            .boxed()
+    }
+
+    fn popup(&self) -> Rc<dyn SelectionPopup> {
+        PlainSelectionMenu.popup()
+    }
+}

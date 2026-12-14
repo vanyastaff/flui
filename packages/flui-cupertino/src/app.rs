@@ -23,11 +23,12 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     AppBuilder, BoxedLocalizationsDelegate, DefaultFocusRingStyle, DefaultSelectionControls,
     DefaultSelectionStyle, Opacity, PageTransitions, ParallaxPageTransition, RefreshIndicatorPhase,
-    RefreshIndicatorStyle, Routable, Router, SelectionStyle, WidgetsApp,
+    RefreshIndicatorStyle, Routable, Router, SelectionStyle, SizedBox, WidgetsApp,
 };
 
 use crate::activity_indicator::CupertinoActivityIndicator;
 use crate::selection_handles::CupertinoHandles;
+use crate::selection_toolbar::CupertinoSelectionMenu;
 use crate::theme::{CupertinoTheme, CupertinoThemeData};
 
 /// The dim under a page while the next one slides over it
@@ -99,6 +100,10 @@ const FOCUS_WIDTH: f64 = 3.5;
 /// above it at the left end and below it at the right, in
 /// `CupertinoColors::SYSTEM_BLUE`, and an invisible box over a caret's line,
 /// reaching 5.25 px above and below it, that a drag of the caret starts on.
+/// On iOS and Android its commands show on Flutter's Cupertino toolbar: a
+/// bar with corners of radius 8 and an arrow pointing at the selection,
+/// one-pixel dividers between the commands, and chevrons stepping between
+/// pages when they do not fit; on other platforms the plain toolbar.
 ///
 /// # Not implemented
 ///
@@ -368,13 +373,19 @@ impl CupertinoApp {
         app: WidgetsApp,
         text_style: flui_sdk::painting::typography::TextStyle,
     ) -> WidgetsApp {
-        let app = match &self.builder {
-            Some(builder) => {
-                let builder = Rc::clone(builder);
-                app.builder(move |ctx, child| builder(ctx, child))
-            }
-            None => app,
-        };
+        // Every selection below takes Cupertino's toolbar. WidgetsApp's own
+        // selection scope installs the plain menu above its builder, so the
+        // menu is installed here, around what the builder returns.
+        let user_builder = self.builder.clone();
+        let app = app.builder(move |ctx, child| {
+            let content = match &user_builder {
+                Some(builder) => builder(ctx, child),
+                None => child.unwrap_or_else(|| SizedBox::shrink().boxed()),
+            };
+            DefaultSelectionControls::new(content)
+                .menu(CupertinoSelectionMenu)
+                .boxed()
+        });
         let app = app
             .supported_locales(self.supported_locales.clone())
             .localizations_delegates(self.localizations_delegates.clone())
