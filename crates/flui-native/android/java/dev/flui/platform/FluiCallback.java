@@ -104,8 +104,14 @@ public final class FluiCallback implements InvocationHandler {
         return null;
     }
 
-    /** The interface method {@code method} was called on the proxy of {@code handle}. */
-    private static native void called(long handle, String method, int argument);
+    /**
+     * The interface method {@code method} was called on the proxy of {@code handle}.
+     *
+     * <p>An instance method, so the call holds this callback, and with it {@code handle}, for as
+     * long as the native code runs: a static call would leave nothing referring to this callback
+     * once {@code handle} is read, and the collector could release the handle mid-call.
+     */
+    private native void called(long handle, String method, int argument);
 
     /** The callback holding {@code handle} was collected and will not be called again. */
     private static native void released(long handle);

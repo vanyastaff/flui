@@ -62,7 +62,7 @@ impl CallbackTarget {
 )]
 extern "system" fn called<'local>(
     mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
+    _callback: JObject<'local>,
     handle: jlong,
     method: JString<'local>,
     _argument: jint,
@@ -78,7 +78,9 @@ extern "system" fn called<'local>(
                     // SAFETY: `handle` came from `Arc::into_raw` when constructing
                     // the `FluiCallback` invoking this native method, and remains
                     // live until `FluiCallback`'s phantom reference fires `released`
-                    // after this instance becomes unreachable.
+                    // after that instance becomes unreachable. `called` is an
+                    // instance method, so this call holds the instance
+                    // (`_callback`, a local reference) until it returns.
                     let target = unsafe { &*(handle as *const CallbackTarget) };
                     target.invoked();
                 }
@@ -127,7 +129,8 @@ fn build_proxy(
         .get_class_loader(env)?;
     let binary_name = env.new_string(CALLBACK_CLASS)?;
     let callback_cls = loader.load_class(env, &binary_name)?;
-    // SAFETY: `called` and `released` are `extern "system"` static JNI
+    // SAFETY: `called` (an instance method, its receiver the callback) and
+    // `released` (static, its receiver the class) are `extern "system"` JNI
     // entrypoints matching the exact descriptors declared in `FluiCallback.java`;
     // `RegisterNatives` is idempotent across re-registrations on the same class.
     let natives = unsafe {
