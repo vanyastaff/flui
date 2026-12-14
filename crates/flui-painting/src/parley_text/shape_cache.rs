@@ -54,9 +54,10 @@ const MAX_ENTRIES: usize = 16 * 1024;
 /// first and this bounds one of paragraphs.
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
-/// The largest paragraph kept, by [`held_bytes`]: about 400 characters of
-/// text on a few lines, with the painting it keeps. A longer one is rarely
-/// laid out twice the same, and would push out many short ones.
+/// The largest entry kept, counted as [`held_bytes`] plus [`key_bytes`]: about
+/// 400 characters of text on a few lines, with the painting and key it keeps.
+/// A longer one is rarely laid out twice the same, and would push out many
+/// short ones.
 const MAX_ENTRY_BYTES: usize = 32 * 1024;
 
 /// How many paragraphs laid out once are remembered by hash, waiting for the
@@ -278,22 +279,59 @@ impl ShapeKey {
             && self.direction == direction
             && self.max_lines == max_lines
             && self.ellipsis.as_deref() == ellipsis
-            && self.default_style.as_ref() == default_style
-            && *self.spans == *spans
-    }
-
-    /// The heap and inline bytes the key holds, styles counted by their size
-    /// alone.
-    fn bytes(&self) -> usize {
-        let span = size_of::<(String, Option<TextStyle>)>();
-        size_of::<Self>()
-            + self
+            && style_matches_for_shape(self.default_style.as_ref(), default_style)
+            && self.spans.len() == spans.len()
+            && self
                 .spans
                 .iter()
-                .map(|(text, _)| span + text.len())
-                .sum::<usize>()
-            + self.ellipsis.as_deref().map_or(0, str::len)
+                .zip(spans)
+                .all(|((a_text, a_style), (b_text, b_style))| {
+                    a_text == b_text && style_matches_for_shape(a_style.as_ref(), b_style.as_ref())
+                })
     }
+}
+
+/// Compares the style fields hashed by [`hash_text_style`] (layout-affecting
+/// fields plus glyph colour), allowing paint-only differences (`background_color`,
+/// `shadows`, `decoration`) to share a cached shaped layout without thrashing.
+fn style_matches_for_shape(a: Option<&TextStyle>, b: Option<&TextStyle>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.layout_affecting_eq(b) && a.color == b.color,
+        _ => false,
+    }
+}
+
+fn style_heap_bytes(style: Option<&TextStyle>) -> usize {
+    let Some(style) = style else {
+        return 0;
+    };
+    style.font_family.as_deref().map_or(0, str::len)
+        + style
+            .font_family_fallback
+            .iter()
+            .map(|family| size_of::<String>() + family.len())
+            .sum::<usize>()
+        + style.font_features.len() * size_of::<crate::typography::FontFeature>()
+        + style.font_variations.len() * size_of::<crate::typography::FontVariation>()
+        + style.shadows.as_ref().map_or(0, |shadows| {
+            shadows.len() * size_of::<crate::styling::Shadow>()
+        })
+}
+
+fn key_bytes(
+    spans: &[(String, Option<TextStyle>)],
+    default_style: Option<&TextStyle>,
+    ellipsis: Option<&str>,
+) -> usize {
+    let span = size_of::<(String, Option<TextStyle>)>();
+    size_of::<ShapeKey>()
+        + style_heap_bytes(default_style)
+        + spans
+            .iter()
+            .map(|(text, style)| span + text.len() + style_heap_bytes(style.as_ref()))
+            .sum::<usize>()
+        + ellipsis.map_or(0, str::len)
 }
 
 /// Hashes a canonical `f64` option so `-0.0` and `+0.0` hash identically,
@@ -332,7 +370,7 @@ fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>)
         font_family_fallback,
         font_features,
         font_variations,
-        // Paint-only fields; `ShapeKey::matches` still compares full equality.
+        // Paint-only fields; excluded from both the hash and `ShapeKey::matches`.
         background_color: _,
         shadows: _,
         decoration: _,
@@ -379,7 +417,7 @@ fn hash_text_style(hasher: &mut rustc_hash::FxHasher, style: Option<&TextStyle>)
 }
 
 /// A hash of the spec's text, sizes, alignment, direction, and layout styles.
-/// [`ShapeKey::matches`] still performs full equality on lookup.
+/// [`ShapeKey::matches`] verifies equality on the same fields on lookup.
 fn spec_hash(spec: &ParagraphSpec<'_>) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write_usize(spec.spans.len());
@@ -560,14 +598,16 @@ impl ShapeCache {
             return;
         }
         let paragraph_bytes = held_bytes(paragraph);
-        if paragraph_bytes > MAX_ENTRY_BYTES {
+        let entry_cap = MAX_ENTRY_BYTES.min(self.bounds.bytes);
+        if paragraph_bytes > entry_cap {
+            return;
+        }
+        let estimated_key_bytes = key_bytes(spec.spans, spec.default_style, spec.ellipsis);
+        let bytes = paragraph_bytes.saturating_add(estimated_key_bytes);
+        if bytes > entry_cap {
             return;
         }
         let key = ShapeKey::of(spec);
-        let bytes = paragraph_bytes.saturating_add(key.bytes());
-        if bytes > self.bounds.bytes {
-            return;
-        }
         if let Some(replaced) = self.entries.pop(&miss.hash) {
             self.release(replaced, spare);
         }
