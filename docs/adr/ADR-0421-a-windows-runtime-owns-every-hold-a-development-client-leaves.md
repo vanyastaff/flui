@@ -399,8 +399,8 @@ every unspent end place, so a command sent with either always has room.
   answers an end `OwnerGone`: in every case, nothing is held.
 - **The seam.** Every transition of the table is a method of
   `ui_runtime::agent_side::AgentSide` (ADR-0402 §1) that returns its `FirstPanic`:
-  `open_lease`, `serve_lease_call`, `end_lease`, `end_leases_of` on a close and
-  `end_all_leases` on the runtime's drop; the drain, the close and the drop reach the table
+  `open_lease`, `serve_lease_call`, `end_lease` and `end_leases_of`, which a close and the
+  runtime's drop, as it withdraws each window, call; the drain, the close and the drop reach the table
   through them alone. The frame reads the clock's rate from the presentation's `MotionClock`
   and the build status from its `BuildBanner`, and the rows that set them write them
   (`clock.set`, `build.report`) while a lease's release puts them back
@@ -1023,7 +1023,7 @@ type, and stay.
 `sweep_agent_recordings`, `Recordings`, `Recorded`, `Subscriptions`, `Subscribed`, and
 `AgentSide`'s `count_released_leases`, `after_drain`, `serve_window_call`, `subscribe`,
 `record`, `end_recordings_of` and `end_all_recordings`, which become `open_lease`,
-`serve_lease_call`, `end_lease`, `end_leases_of` and `end_all_leases`), moved by §1 and §2:
+`serve_lease_call`, `end_lease` and `end_leases_of`), moved by §1 and §2:
 `flui-view`'s `src/dev_agent.rs` (with its test
 `an_input_lease_carries_its_calls_and_is_released_when_dropped`) and `src/__runtime.rs`;
 `flui-runtime`'s `src/agent/{dispatch,session}.rs`, `src/input_lowering.rs`,

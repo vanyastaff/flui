@@ -1130,10 +1130,10 @@ outside the inbox's bound that the inbox keeps for each lease in a table, so an 
 follows every call the lease sent and costs the bound nothing. `AgentSide::end_lease` takes the
 lease out of the table first, then releases each item contained (`FirstPanic`): the clock's own
 rate, the overlay it set, its input, its span, its recordings and subscriptions, then the end of
-its stream; a release that redraws marks frame demand. A close (`AgentSide::end_leases_of`) and the
-runtime's drop (`AgentSide::end_all_leases`) end every lease of the window the same way, after
-each recording's `end` row and the `window.closed` event its subscriptions select are pushed past
-the stream's bound and the parked waits are answered `gone`, so a reader sees the last line before
+its stream; a release that redraws marks frame demand. A close and the runtime's drop, as it withdraws each window,
+(`AgentSide::end_leases_of`) end every lease of the window the same way, before the jobs parked
+on it are answered `gone`: each recording's `end` row and the `window.closed` event its subscriptions select are pushed past
+the stream's bound first, and a recording's end runs no tap of the application, so a reader sees the last line before
 its stream finishes. Each lease's stream (`LeaseLines`) holds 1024 lines: one that falls behind
 has the overflow counted and the next line that fits is preceded by `events.gap { missed }`.
 Pinned by `a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait` (`src/ui_runtime/tests/lease_table.rs`) and `tests/contracts/agent_service.rs`.
