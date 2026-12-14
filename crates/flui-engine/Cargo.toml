@@ -153,6 +153,8 @@ flui-objects = { workspace = true }
 flui-foundation = { workspace = true, features = ["testing"] }
 flui-rendering = { workspace = true, features = ["testing"] }
 flui-painting = { workspace = true, features = ["testing", "material-icons", "pixels"] }
+# `SurfaceMemory::Unbacked`, an external surface whose planes a test supplies.
+flui-layer = { workspace = true, features = ["testing"] }
 pollster = { workspace = true }
 criterion = { workspace = true }
 # PNG encoding for GPU readback frame dumps (`wgpu::readback_dump` test

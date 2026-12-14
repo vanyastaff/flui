@@ -167,8 +167,10 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
     return tex_color;
 }
 
-fn folded_image(in: VertexOutput) -> vec4<f32> {
-    var tex_color = sampledImage(in);
+// The clip's coverage folded into a tinted source colour, shared by every
+// fragment entry over this vertex stage.
+fn fold_clip(source: vec4<f32>, in: VertexOutput) -> vec4<f32> {
+    var tex_color = source;
 
     let clip_alpha = clipAlphaFromTable(
         in.position.xy,
@@ -188,6 +190,10 @@ fn folded_image(in: VertexOutput) -> vec4<f32> {
     }
 
     return tex_color;
+}
+
+fn folded_image(in: VertexOutput) -> vec4<f32> {
+    return fold_clip(sampledImage(in), in);
 }
 
 @vertex

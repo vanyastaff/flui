@@ -13,6 +13,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 
 #[path = "annotations.rs"]
 mod annotations;
+#[path = "external_surface.rs"]
+mod external_surface;
 #[path = "follower.rs"]
 mod follower;
 #[path = "inspect.rs"]
@@ -151,6 +153,42 @@ fn follower_resolution() {
             (
                 "leader_inside_the_follower_subtree_falls_back_to_unlinked",
                 f::leader_inside_the_follower_subtree_falls_back_to_unlinked,
+            ),
+        ],
+    );
+}
+
+/// External surfaces: one pending frame per texture of either kind, and an
+/// access that ends once on every exit, outside the registry's lock.
+#[test]
+fn external_surface() {
+    use external_surface as t;
+    run_rows(
+        "external_surface",
+        &[
+            (
+                "a_surface_goes_out_once_and_ends_when_the_backend_lets_go",
+                t::a_surface_goes_out_once_and_ends_when_the_backend_lets_go,
+            ),
+            (
+                "a_newer_frame_of_either_kind_replaces_a_waiting_surface",
+                t::a_newer_frame_of_either_kind_replaces_a_waiting_surface,
+            ),
+            (
+                "held_updates_keep_one_entry_per_texture_across_kinds",
+                t::held_updates_keep_one_entry_per_texture_across_kinds,
+            ),
+            (
+                "dropping_the_registration_ends_its_waiting_surface",
+                t::dropping_the_registration_ends_its_waiting_surface,
+            ),
+            (
+                "the_end_reports_what_became_of_the_surface",
+                t::the_end_reports_what_became_of_the_surface,
+            ),
+            (
+                "an_end_callback_may_reach_the_registry_and_its_panic_is_contained",
+                t::an_end_callback_may_reach_the_registry_and_its_panic_is_contained,
             ),
         ],
     );

@@ -177,6 +177,9 @@ pub(super) struct GpuReplay {
         (usize, crate::resources::external_textures::ExternalSampling),
         CapturedExternalBinding,
     >,
+    /// The conversion rows of each Y'CbCr matrix and range a frame drew, in
+    /// a uniform buffer made once (ADR-0440).
+    yuv_conversions: rustc_hash::FxHashMap<flui_layer::YuvColor, wgpu::Buffer>,
 
     // ── Per-frame texture-instance scratch batch ─────────────────────────────
     /// Per-frame scratch batch for texture instances.
@@ -375,6 +378,7 @@ impl GpuReplay {
                 ..Default::default()
             }),
             external_bindings: rustc_hash::FxHashMap::default(),
+            yuv_conversions: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
             glyph_bind_group: None,
         }

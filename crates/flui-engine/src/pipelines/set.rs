@@ -285,6 +285,8 @@ pub(crate) struct PipelineSet {
     /// Surface format stored for on-demand composite pipeline creation.
     ssaa_tile_surface_format: wgpu::TextureFormat,
     portable_coverage: Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
+    /// The two-plane Y'CbCr pipeline of an external texture (ADR-0440).
+    external_yuv: Option<crate::pipelines::external_yuv::ExternalYuvPipeline>,
     /// The mask, blur and tile pipelines of a path shadow (ADR-0428).
     path_shadow: Option<crate::replay::path_shadow::PathShadowPipeline>,
     clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
@@ -488,6 +490,38 @@ impl PipelineSet {
         })
     }
 
+    /// The Y'CbCr pipeline of an external texture, built the first time a
+    /// frame draws one the warm-up has not reached.
+    pub(crate) fn external_yuv(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &crate::pipelines::external_yuv::ExternalYuvPipeline {
+        let Self {
+            external_yuv,
+            shape_cache,
+            clip_table_bind_group_layout,
+            driver_cache,
+            mid_frame_builds,
+            ssaa_tile_surface_format,
+            ..
+        } = self;
+        external_yuv.get_or_insert_with(|| {
+            crate::pipelines::external_yuv::ExternalYuvPipeline::new(
+                PipelineDevice::on_frame(device, driver_cache.as_ref(), mid_frame_builds),
+                *ssaa_tile_surface_format,
+                shape_cache.viewport_bind_group_layout(),
+                clip_table_bind_group_layout,
+            )
+        })
+    }
+
+    /// The Y'CbCr pipeline once [`Self::external_yuv`] has built it.
+    pub(crate) fn external_yuv_built(
+        &self,
+    ) -> Option<&crate::pipelines::external_yuv::ExternalYuvPipeline> {
+        self.external_yuv.as_ref()
+    }
+
     /// The path shadow's pipelines, built the first time a frame draws one
     /// the warm-up has not reached.
     pub(crate) fn path_shadow(
@@ -628,6 +662,7 @@ impl PipelineSet {
                 deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
             }
         }
+        deferred.push(DeferredPipeline::ExternalYuv);
         deferred.push(DeferredPipeline::Scene3d);
         // Last, the costliest of the set to compile and the rarest drawn: a
         // filtered image isolated, and one under another mode than `SrcOver`
@@ -715,6 +750,9 @@ impl PipelineSet {
                     let _ = programs.get_or_build_image_shader(gpu, mode, mesh);
                 }
             }
+            DeferredPipeline::ExternalYuv => {
+                let _ = self.external_yuv(device);
+            }
             DeferredPipeline::Scene3d => {
                 let _ = self.ensure_scene3d(device);
             }
@@ -733,6 +771,7 @@ impl PipelineSet {
             fragment_programs,
             scene3d,
             portable_coverage,
+            external_yuv,
             path_shadow,
             clip_mask,
             image_isolation,
@@ -801,6 +840,9 @@ impl PipelineSet {
         }
         if self.portable_coverage.is_none() {
             self.portable_coverage = portable_coverage;
+        }
+        if self.external_yuv.is_none() {
+            self.external_yuv = external_yuv;
         }
         if self.image_isolation.is_none() {
             self.image_isolation = image_isolation;
@@ -1266,6 +1308,7 @@ impl PipelineSet {
         };
 
         let portable_coverage = None;
+        let external_yuv = None;
         let path_shadow = None;
         let image_isolation = None;
         let filtered_image_isolation = None;
@@ -1314,6 +1357,7 @@ impl PipelineSet {
             ssaa_tile_composite_layout,
             ssaa_tile_surface_format: surface_format,
             portable_coverage,
+            external_yuv,
             path_shadow,
             clip_mask,
             image_isolation,
@@ -1509,6 +1553,8 @@ pub(crate) enum DeferredPipeline {
         /// Drawn over a mesh, not a quad.
         mesh: bool,
     },
+    /// The two-plane Y'CbCr pipeline of an external texture.
+    ExternalYuv,
     /// Every pipeline of a 3D scene.
     Scene3d,
 }
@@ -2143,7 +2189,7 @@ const REPLACES_DESTINATION_OVERRIDE: &str = "replaces_destination";
 /// edge. Mirrors how `pipelines::variants::CoverageBlendSelection` returns a blend state
 /// and its `destination_alpha_scale` together.
 #[derive(Clone, Copy, Debug)]
-enum TextureSourceAlpha {
+pub(super) enum TextureSourceAlpha {
     /// Decoded images: colour is independent of alpha, so a clip scales alpha
     /// alone.
     Straight,
@@ -2223,7 +2269,7 @@ fn create_instanced_texture_pipeline_for(
     )
 }
 
-fn create_instanced_texture_pipeline_from_module(
+pub(super) fn create_instanced_texture_pipeline_from_module(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
@@ -2294,8 +2340,8 @@ mod tests {
     /// first frame draws with, and the entries and pipelines of the list it
     /// leaves to first use.
     const FIRST_SET_PIPELINES: u32 = 36;
-    const DEFERRED_ENTRIES: usize = 98;
-    const DEFERRED_PIPELINES: u32 = 114;
+    const DEFERRED_ENTRIES: usize = 99;
+    const DEFERRED_PIPELINES: u32 = 115;
     /// The entries, of one pipeline each, a device that blends from one
     /// source does not have: under the seven replacing and masking modes its
     /// three gradients are drawn isolated.

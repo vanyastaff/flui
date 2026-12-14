@@ -219,6 +219,10 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
     // keeps between runs; wgpu offers it on Vulkan alone.
     features |= capabilities.features & wgpu::Features::PIPELINE_CACHE;
 
+    // The import of a DMA-BUF as a texture, for external surfaces sampled in
+    // place (ADR-0440); wgpu offers it on Vulkan with the modifier extension.
+    features |= capabilities.features & wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
+
     // Hardware block-compressed texture formats (`KTX2` zero-copy upload),
     // negotiated opportunistically wherever the adapter advertises them.
     if capabilities.supports_bc_compression() {
@@ -287,6 +291,7 @@ mod tests {
             wgpu::Features::TIMESTAMP_QUERY,
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
             wgpu::Features::PIPELINE_CACHE,
+            wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
             wgpu::Features::TEXTURE_COMPRESSION_BC,
             wgpu::Features::TEXTURE_COMPRESSION_ETC2,
             wgpu::Features::TEXTURE_COMPRESSION_ASTC,
@@ -300,12 +305,18 @@ mod tests {
                 features.contains(requested),
                 "device request {requested:?} exceeds adapter features {features:?}"
             );
-            // The pipeline cache is asked for wherever it is offered.
-            assert_eq!(
-                requested.contains(wgpu::Features::PIPELINE_CACHE),
-                features.contains(wgpu::Features::PIPELINE_CACHE),
-                "{features:?}"
-            );
+            // The pipeline cache and the DMA-BUF import are asked for
+            // wherever they are offered.
+            for offered in [
+                wgpu::Features::PIPELINE_CACHE,
+                wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+            ] {
+                assert_eq!(
+                    requested.contains(offered),
+                    features.contains(offered),
+                    "{features:?}"
+                );
+            }
         }
     }
 }

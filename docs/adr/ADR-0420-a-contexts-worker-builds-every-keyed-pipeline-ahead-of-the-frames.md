@@ -93,7 +93,7 @@ visible?
 
 Chosen option: 3, with option 1's count as its first section, because it is the only one that
 meets the first, second and eighth drivers together: the first frame waits for 36 pipelines as
-before, the other 114 are built while the application builds and shows its first frames, and a
+before, the other 115 are built while the application builds and shows its first frames, and a
 draw that outruns the worker is still drawn, by a build the frame makes and reports. The key
 space is small enough to build whole: 2.4 s of one background thread on lavapipe, where the first
 set takes 0.34 s (More information). Options 7 and 8 would shrink what option 3 builds or holds;
@@ -206,11 +206,12 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   clip masks, the path shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader cache, the shape, the
   texture composite and the gradients under each fixed-function blend mode (`PORTER_DUFF_MODES`,
   `Plus` first), an image shader under the modes whose partial coverage folds into the source
-  alpha, the 3D pipelines, and last the filtered image, isolated and under the twelve modes other
+  alpha, the Y'CbCr pipeline of an external surface (ADR-0440), the 3D pipelines, and last the
+  filtered image, isolated and under the twelve modes other
   than `SrcOver` and `Plus`, which costs more than half of the list's time and is the rarest
   drawn. A gradient under a mode that needs the portable compositor is drawn isolated, so the list
   holds no pipeline for it. On a device that can isolate, filter and blend from two sources the
-  list is 98 entries and 114 pipelines; where the device blends from one source it is 77 and 93.
+  list is 99 entries and 115 pipelines; where the device blends from one source it is 78 and 94.
   A frame and the worker build an entry through the same builder, so the two cannot disagree on a
   pipeline's state. The order of the list is a judgement: no run of an application has recorded
   which pipelines its first seconds draw (option 4).

@@ -106,11 +106,20 @@ pub enum ExternalTextureError {
     /// The allocation must be sampleable.
     #[error("external texture lacks TEXTURE_BINDING usage")]
     MissingBindingUsage,
-    /// Only encoded-SDR RGBA8/BGRA8 unorm views are supported.
+    /// Encoded-SDR RGBA8/BGRA8 unorm views, and R8 luma for two-plane Y'CbCr.
     #[error("external texture format {format:?} is unsupported")]
     UnsupportedFormat {
         /// Actual format, without reinterpretation.
         format: wgpu::TextureFormat,
+    },
+    /// A two-plane format needs a chroma plane of half the luma plane's size
+    /// in each direction, rounded up, and a one-plane format takes none.
+    #[error("external texture chroma plane is {actual:?}; the format needs {expected:?}")]
+    InvalidChromaPlane {
+        /// The size the format's chroma plane has, `None` for one plane.
+        expected: Option<(u32, u32)>,
+        /// The size of the chroma plane given, `None` for none.
+        actual: Option<(u32, u32)>,
     },
     /// Dimensions exceed the receiving device's supported extent.
     #[error("external texture size {width}x{height} is invalid")]

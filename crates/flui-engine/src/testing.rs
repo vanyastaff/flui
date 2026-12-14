@@ -178,7 +178,8 @@ pub enum SlotCall {
 pub struct AppliedTextures {
     /// The slot the updates were for.
     pub slot: SlotId,
-    /// The textures that received a frame, in the order given.
+    /// The textures that received a frame, in the order given, then those
+    /// that received a surface.
     pub frames: Vec<TextureId>,
     /// The textures retired, in the order given.
     pub retired: Vec<TextureId>,
@@ -611,7 +612,12 @@ impl RasterBackend for ScriptedSlots {
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         let applied = AppliedTextures {
             slot,
-            frames: updates.frames.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            frames: updates
+                .frames
+                .iter()
+                .map(|(id, _)| *id)
+                .chain(updates.surfaces.iter().map(|(id, _)| *id))
+                .collect::<Vec<_>>(),
             retired: updates.retired.clone(),
         };
         self.script.lock().textures.push(applied);
@@ -623,7 +629,8 @@ impl RasterBackend for ScriptedSlots {
             script.kept.retain(|(kept_slot, id, _)| {
                 *kept_slot != slot
                     || !(updates.retired.contains(id)
-                        || updates.frames.iter().any(|(newer, _)| newer == id))
+                        || updates.frames.iter().any(|(newer, _)| newer == id)
+                        || updates.surfaces.iter().any(|(newer, _)| newer == id))
             });
             script.kept.extend(
                 updates

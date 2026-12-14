@@ -1,0 +1,120 @@
+//! The pipeline that draws a two-plane Y'CbCr external texture, sampling its
+//! planes in place and converting to R'G'B' in the fragment (ADR-0440).
+
+use flui_layer::YuvColor;
+
+use super::{
+    PipelineDevice,
+    set::{TextureSourceAlpha, create_instanced_texture_pipeline_from_module},
+};
+
+/// The byte size of the conversion uniform: three `vec4<f32>` rows.
+const CONVERSION_BYTES: u64 = 48;
+
+/// One format's Y'CbCr pipeline and the layout of the bind group a draw binds
+/// at group 1: the sampler, the luma plane, the chroma plane and the
+/// conversion rows.
+#[derive(Clone)]
+pub(crate) struct ExternalYuvPipeline {
+    pipeline: wgpu::RenderPipeline,
+    planes_layout: wgpu::BindGroupLayout,
+}
+
+impl ExternalYuvPipeline {
+    /// The pipeline drawing into `surface_format`, between `viewport_layout`
+    /// at group 0 and `clip_table_layout` at group 2, as the instanced
+    /// texture pipeline sits.
+    pub(crate) fn new(
+        gpu: PipelineDevice<'_>,
+        surface_format: wgpu::TextureFormat,
+        viewport_layout: &wgpu::BindGroupLayout,
+        clip_table_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let device = gpu.device();
+        let plane = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let planes_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("External YUV Planes Layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                plane(1),
+                plane(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(CONVERSION_BYTES),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("External YUV Pipeline Layout"),
+            bind_group_layouts: &[
+                Some(viewport_layout),
+                Some(&planes_layout),
+                Some(clip_table_layout),
+            ],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("External YUV Shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_YUV.into()),
+        });
+        let pipeline = create_instanced_texture_pipeline_from_module(
+            gpu,
+            surface_format,
+            &layout,
+            &shader,
+            "External YUV Pipeline",
+            TextureSourceAlpha::Straight,
+        );
+        Self {
+            pipeline,
+            planes_layout,
+        }
+    }
+
+    pub(crate) fn pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline
+    }
+
+    pub(crate) fn planes_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.planes_layout
+    }
+}
+
+/// The conversion rows of `color` in a uniform buffer, filled where it is
+/// created, so a draw writes nothing to the queue for them.
+pub(crate) fn conversion_buffer(device: &wgpu::Device, color: YuvColor) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("External YUV Conversion"),
+        size: CONVERSION_BYTES,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: true,
+    });
+    let rows: [[f32; 4]; 3] = color.rgb_rows();
+    buffer
+        .slice(..)
+        .get_mapped_range_mut()
+        .expect("BUG: a buffer created mapped is mapped over its whole size")
+        .copy_from_slice(bytemuck::cast_slice(&rows));
+    buffer.unmap();
+    buffer
+}
