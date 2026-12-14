@@ -128,10 +128,10 @@ Option 3.
    most `RESOLVE_ROUNDS` commits, so the record ends holding the colours of the states the
    controller holds; it schedules nothing, since a rebuild asked during a build joins the same
    frame's drain, where a resolver that never settles would never let the frame end. A write the
-   controller takes while a control that writes it disposes (`InteractiveNode` clearing its
-   states, marked by `WidgetStatesController::is_disposing`) resolves nothing: the listener
-   returns `Deferred` and schedules a rebuild, which runs only if the control still builds, so
-   removing a control runs none of its resolvers. No application code runs in paint.
+   controller takes while a control that writes it disposes (`InteractiveNode`'s whole teardown,
+   a cancelled contact included, marked by `WidgetStatesController::is_disposing`) resolves
+   nothing: the listener returns `Deferred` and schedules a rebuild, which runs only if the
+   control still builds, so removing a control runs none of its resolvers. No application code runs in paint.
 3. **The surface reads a field of the source.** `RenderPhysicalShape` takes `PaintValue<Color>`
    for its colour and shadow colour and `PaintValue<f64>` for its elevation, in `flui-painting`:
    `enum PaintValue<T> { Fixed(T), Live(LiveValue<T>) }`, where a `LiveValue<T>` holds the source

@@ -696,9 +696,10 @@ impl ResolveStyle for ButtonStyleSource {
     /// cannot drop the rebuild. A resolver that panics changes no field and
     /// asks for a rebuild, whose build resolves again and raises the panic at
     /// the control. A write a control makes as it disposes
-    /// ([`WidgetStatesController::is_disposing`]: the well's node clearing
-    /// the states it wrote) runs no resolver: it asks for a
-    /// rebuild, which runs only if the button still builds.
+    /// ([`WidgetStatesController::is_disposing`]: the well's node tearing
+    /// down, a cancelled contact and its last clear included) runs no
+    /// resolver: it asks for a rebuild, which runs only if the button still
+    /// builds.
     fn follow_states(
         &self,
         controller: &WidgetStatesController,

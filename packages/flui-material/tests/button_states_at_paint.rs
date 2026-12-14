@@ -350,42 +350,83 @@ pub fn a_style_or_theme_change_with_no_state_change_repaints() {
     t.finish();
 }
 
-/// A button removed while its well still holds `Pressed` after a tap runs
-/// none of its style's resolvers as it goes: the well's node clearing the
-/// states it wrote, `Pressed` included, reaches the button's listener as its
+/// A button removed while it holds a state runs none of its style's
+/// resolvers as it goes, whatever holds the state: the well's hold of
+/// `Pressed` after a tap, a pointer still down on it, or the focus. The
+/// node's teardown (a cancelled contact clearing `Pressed`, the last clear of
+/// what it wrote, `Focused` included) reaches the button's listener as its
 /// teardown, not as a state change, and the well's release of its hold after
-/// it changes nothing.
+/// it changes nothing. The focus host lets go of its node's listener before it
+/// detaches the node, so the focus edge writes nothing as it goes.
 ///
-/// Red-check: clear the states in the node's `dispose` outside
-/// `while_disposing`, and the removal resolves the style.
+/// Red-check: cancel the recognizers outside `while_disposing`, and the
+/// removal with the pointer down resolves the style.
 pub fn a_button_removed_while_pressed_resolves_nothing_as_it_goes() {
-    let resolves = Rc::new(Cell::new(0_u32));
-    let style = ButtonStyle {
-        background_color: Some(WidgetStateProperty::resolve_with({
-            let resolves = Rc::clone(&resolves);
-            move |states: &WidgetStates| {
-                resolves.set(resolves.get() + 1);
-                Some(by_state(states))
-            }
-        })),
-        ..colour_style()
-    };
-    let mut t = mount(style);
-    let mouse = HeldPointer::mouse();
-    mouse.move_to(&mut t, ON);
-    mouse.press(&mut t, ON);
-    // The tap fires on the release, and the well holds `Pressed` a short
-    // while after it.
-    mouse.release(&mut t);
-    assert_eq!(surface(&mut t), (PRESSED, 1.0), "the well holds the press");
+    struct Removal {
+        name: &'static str,
+        /// Brings the button to the state it is removed in.
+        hold: fn(&mut Tester, &HeldPointer),
+        /// What the controller holds at removal.
+        held: WidgetState,
+    }
+    let removals = [
+        Removal {
+            name: "the well holds the press after a tap",
+            hold: |t, mouse| {
+                mouse.move_to(t, ON);
+                mouse.press(t, ON);
+                // The tap fires on the release, and the well holds `Pressed` a
+                // short while after it.
+                mouse.release(t);
+            },
+            held: WidgetState::Pressed,
+        },
+        Removal {
+            name: "the pointer is still down",
+            hold: |t, mouse| {
+                mouse.move_to(t, ON);
+                mouse.press(t, ON);
+            },
+            held: WidgetState::Pressed,
+        },
+        Removal {
+            name: "the button holds the focus",
+            hold: |t, _mouse| t.press_keys(&["Tab"]),
+            held: WidgetState::Focused,
+        },
+    ];
+    for removal in removals {
+        let resolves = Rc::new(Cell::new(0_u32));
+        let seen = Rc::new(Cell::new(WidgetStates::NONE));
+        let style = ButtonStyle {
+            background_color: Some(WidgetStateProperty::resolve_with({
+                let (resolves, seen) = (Rc::clone(&resolves), Rc::clone(&seen));
+                move |states: &WidgetStates| {
+                    resolves.set(resolves.get() + 1);
+                    seen.set(*states);
+                    Some(by_state(states))
+                }
+            })),
+            ..colour_style()
+        };
+        let mut t = mount(style);
+        let mouse = HeldPointer::mouse();
+        (removal.hold)(&mut t, &mouse);
+        assert!(
+            seen.get().contains_state(removal.held),
+            "{}: the style resolved the held state",
+            removal.name
+        );
 
-    resolves.set(0);
-    t.replace_root(SizedBox::new(120.0, 48.0));
-    t.pump();
-    assert_eq!(
-        resolves.get(),
-        0,
-        "removing the button ran none of its resolvers"
-    );
-    t.finish();
+        resolves.set(0);
+        t.replace_root(SizedBox::new(120.0, 48.0));
+        t.pump();
+        assert_eq!(
+            resolves.get(),
+            0,
+            "{}: removing the button ran none of its resolvers",
+            removal.name
+        );
+        t.finish();
+    }
 }

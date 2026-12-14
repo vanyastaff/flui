@@ -426,10 +426,10 @@ impl WidgetStatesController {
     }
 
     /// Whether a control that writes here is disposing and the change being
-    /// delivered is its last write, clearing what it held: no interaction
-    /// moved the states, and the control around it may be going too. A
-    /// listener that resolves application code for a change (a style's
-    /// resolvers) leaves it to its next build.
+    /// delivered comes from its teardown (a cancelled contact, the last clear
+    /// of what it held): no interaction moved the states, and the control
+    /// around it may be going too. A listener that resolves application code
+    /// for a change (a style's resolvers) leaves it to its next build.
     #[must_use]
     pub fn is_disposing(&self) -> bool {
         self.shared.disposing.get() > 0
@@ -437,7 +437,7 @@ impl WidgetStatesController {
 
     /// Runs `writes`, the writes a control makes here as it disposes, with
     /// [`is_disposing`](Self::is_disposing) set for the listeners they run:
-    /// the interactive node clears what it wrote this way when it goes.
+    /// the interactive node runs its whole teardown this way when it goes.
     pub(crate) fn while_disposing<R>(&self, writes: impl FnOnce() -> R) -> R {
         /// Ends the scope on unwind too.
         struct Disposing<'a>(&'a Cell<u8>);

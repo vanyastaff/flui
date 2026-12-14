@@ -513,9 +513,9 @@ listener commits nothing and schedules a rebuild. A reader that moves the states
 listener's commit also schedules one; `build` reads the states again after its commit and
 resolves and commits again when they moved, up to `RESOLVE_ROUNDS` commits, and schedules nothing,
 since a rebuild asked during a build joins the same drain. A write the controller takes while a
-control under it disposes (`WidgetStatesController::is_disposing`, held by `InteractiveNode`'s
-dispose) runs no resolver: the listener returns `Followed::Deferred` and schedules a rebuild,
-which a button being removed never runs. A hover or a press builds nothing beyond `InkWell`'s
+control under it disposes (`WidgetStatesController::is_disposing`, held over the whole of
+`InteractiveNode`'s dispose, a cancelled contact included) runs no resolver: the listener returns
+`Followed::Deferred` and schedules a rebuild, which a button being removed never runs. A hover or a press builds nothing beyond `InkWell`'s
 attach and detach of its painter. The listener schedules a rebuild only when the padding, a size,
 the shape, the text style or `Disabled` resolves otherwise than at the last build, when the
 states moved as above, or when a resolver panics; it schedules before a panicking reader's panic

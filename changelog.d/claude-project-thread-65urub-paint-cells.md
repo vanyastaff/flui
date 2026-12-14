@@ -12,8 +12,8 @@
   paint through the sealed `PaintField`, so no application code runs at paint and the values one
   source paints share one subscription (ADR-0423 §3).
 - **`flui-widgets`**: `WidgetStatesController::is_disposing`, whether a control that writes the
-  controller is clearing what it wrote as it disposes, so a listener can skip work for a control
-  that is going.
+  controller is tearing down (a cancelled contact, the last clear of what it wrote), so a
+  listener can skip work for a control that is going.
 - **`flui-objects`**: `RenderPhysicalClip::shadow_elevation`, the elevation a physical model
   paints for a requested one, for an owner that writes a live elevation.
 
