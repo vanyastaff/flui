@@ -412,30 +412,25 @@ fn a_dumps_removal_takes_no_later_dumps_files() {
 /// A dump's line, run through the host's `sh` with a stand-in `uiautomator` that writes the dump
 /// it is told to, in a directory whose name holds a space, a quote and a command substitution:
 /// it prints the dump it wrote, and removes it after.
+///
+/// The stand-in is a shell function defined ahead of the line, not a script written to disk: a
+/// file this threaded test binary writes and then execs can fail with `ETXTBSY` while a process
+/// another test forks still holds it open for writing.
 #[cfg(unix)]
 #[test]
 fn a_dump_line_holds_its_directory_as_one_word() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let parent = tempfile::tempdir().expect("a temporary directory");
-    let bin = parent.path().join("bin");
-    std::fs::create_dir(&bin).expect("a directory");
-    let tool = bin.join("uiautomator");
-    // The stand-in notes the path it was told to dump to, then writes the dump there.
-    std::fs::write(
-        &tool,
-        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> \"$(dirname \"$0\")/told\"\nprintf '<hierarchy/>' > \"$2\"\n",
-    )
-    .expect("written");
-    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    let told = parent.path().join("told");
     let directory = parent.path().join("dumps a'b $(c)");
     std::fs::create_dir(&directory).expect("a directory with a quote");
     let root = directory.to_str().expect("a UTF-8 path");
     let files = flui_driver::lane::android::uiautomator::DumpFiles::in_directory(root, "0a1b");
-    let path = std::env::var("PATH").unwrap_or_default();
+    // The stand-in notes the path it was told to dump to, then writes the dump there.
+    let stand_in =
+        "uiautomator() { printf '%s\\n' \"$2\" >> \"$TOLD\"; printf '<hierarchy/>' > \"$2\"; }";
     let ran = std::process::Command::new("sh")
-        .args(["-c", &files.dump_line(4)])
-        .env("PATH", format!("{}:{path}", bin.display()))
+        .args(["-c", &format!("{stand_in}\n{}", files.dump_line(4))])
+        .env("TOLD", &told)
         .current_dir(parent.path())
         .output()
         .expect("sh runs");
@@ -451,13 +446,13 @@ fn a_dump_line_holds_its_directory_as_one_word() {
         "the dump is removed"
     );
     assert_eq!(
-        std::fs::read_to_string(bin.join("told")).expect("the tool ran"),
+        std::fs::read_to_string(&told).expect("the tool ran"),
         format!("{root}/flui-driver-0a1b-4.xml\n"),
         "the tool was told the whole path, as one word"
     );
     assert_eq!(
         names_in(parent.path()),
-        ["bin", "dumps a'b $(c)"],
+        ["dumps a'b $(c)", "told"],
         "nothing was written beside the directory"
     );
 }
