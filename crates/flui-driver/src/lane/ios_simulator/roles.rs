@@ -15,8 +15,8 @@
 //! container that is no element itself. Which trait picks which of them is read from those names;
 //! no Simulator run has pinned it yet, so a run that reads another role corrects this table.
 //!
-//! The traits keep few roles apart: every role `accesskit_ios` gives no trait (a text field, a
-//! list, a progress indicator) is a generic element, so VoiceOver on iOS reads it by its label and
+//! The traits keep few roles apart: every role `accesskit_ios` gives no trait (a list, a progress
+//! indicator) is a generic element, so VoiceOver on iOS reads it by its label and
 //! value alone. An editable text input is the exception the table cannot state: its element is
 //! the adapter's `AccessKitTextInputNode`, which adds the UIKit traits of a `UITextInput` view
 //! standing in for the field, and UIKit, not the adapter, decides those, so the table keeps the
