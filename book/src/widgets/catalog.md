@@ -1,9 +1,16 @@
 # Widget catalog
 
+To see every widget, run the gallery from a checkout: `cargo run -p flui-gallery`. It gives each
+widget of `flui::widgets`, `flui::material` and `flui::cupertino` a page of its own, with one
+story per state or variant, and its tests open every page on each pull request. The widgets that
+have no page yet are listed in
+[`examples/gallery/coverage.toml`](https://github.com/vanyastaff/flui/blob/main/examples/gallery/coverage.toml).
+
 The framework crates are not yet published to crates.io (only the `flui-cli` tool is), so there
-is no docs.rs page for the widgets to link to yet — until there is, this page points at the source
-tree instead of listing every widget by name here (a hand-maintained list would go stale the
-moment a widget is added; the source directories do not). This page has no screenshots yet.
+is no docs.rs page for the widgets yet. Until there is, `cargo doc -p flui --no-deps --open`
+builds the API reference of your checkout, and this page points at the source tree instead of
+listing every widget by name (a hand-maintained list would go stale the moment a widget is
+added; the source directories do not).
 
 ## Controlled values: Slider and Disclosure
 
