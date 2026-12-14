@@ -72,9 +72,9 @@ graph LR
 | R7 | `push_moves_focus_into_the_new_route` (+ строка поля с `autofocus`); строка приёмки | T10, T9; T13 | сделано (приёмка `a_note_route_takes_the_focus_and_gives_it_back`) |
 | R8 | `pop_restores_the_opening_element`, `late_autofocus_does_not_override_the_restored_focus` (+ строки списка); строка приёмки | T10, T11; T13 | сделано |
 | R9 | `back_keys_pop_only_the_current_page` (+ «Alt+Left из поля»), `keys_typed_in_a_field_stay_in_the_field`, `input_method_keys_never_reach_the_walk` | T10, T8, T3; T9 | сделано |
-| R10 | `window_reactivation_restores_focus`; шаг Alt+Tab | T13; T15 | сделано; шаг Alt+Tab — T15 |
+| R10 | `window_reactivation_restores_focus`; шаг Alt+Tab | T13; T15 | сделано; шаг Alt+Tab: T15 |
 | R11 | `keys_during_transition_reach_only_the_top_route` | T10 | сделано |
-| R12 | `key_repeats_follow_their_key_down`; `held_enter_activates_once`; удержание Enter | T3; T13; T15 | сделано; удержание на устройстве — T15 |
+| R12 | `key_repeats_follow_their_key_down`; `held_enter_activates_once`; удержание Enter | T3; T13; T15 | сделано; удержание на устройстве: T15 |
 | R13a | `reentrant_request_during_notification_is_applied_after_and_published_in_order` | T3 | сделано |
 | R13b | проверка `focused` после каждого шага R2 и R5 | T13; T11 | сделано: `AppRun::focused` сверяет узел `focused` с primary focus на каждом чтении |
 | R13c | `nested_replacement_publishes_no_stale_edge` | T3 | сделано |
