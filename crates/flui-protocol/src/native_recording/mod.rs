@@ -4,8 +4,8 @@
 //!
 //! A recording is JSON Lines: one [`Header`] object, which names the [`Stream`] it journals,
 //! then one [`Row`] object per call — a reading, a coalesced batch, a device hot-plug, a
-//! capture loss; a system notice, a session end, a reopen; an input method's event, a lock it
-//! held on a text store, a close request and a close; a read of
+//! capture loss; a system notice, a session end, a reopen; a key a window delivered, an input
+//! method's event, a lock it held on a text store, a close request and a close; a read of
 //! the system preferences or the displays; a window's snapshot. Rows hold the plain fields a
 //! backend copies out of its native event, so a Win32 or Apple recording replays through the
 //! shared decoder on any host. The header names the format's major version under
@@ -436,6 +436,18 @@ pub enum Row {
     Ime {
         /// What it did.
         ime: Ime,
+        /// Its text was replaced before writing (ADR-0215 §5): replay refuses the row.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "std::ops::Not::not")
+        )]
+        redacted: bool,
+    },
+    /// The window delivered a key event, whichever host translated it (a `window` recording,
+    /// ADR-0445).
+    Key {
+        /// The event, in the input recording's form.
+        event: crate::input_recording::KeyEvent,
         /// Its text was replaced before writing (ADR-0215 §5): replay refuses the row.
         #[cfg_attr(
             feature = "serde",

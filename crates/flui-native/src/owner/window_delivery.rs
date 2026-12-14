@@ -786,6 +786,19 @@ impl WindowDelivery {
                 }
             }
             Delivery::Input(event) => {
+                // The journal holds what the handler is handed, in that
+                // order: a follow-up recognized at dispatch, and an input
+                // queued behind a close, never reach here (ADR-0445).
+                #[cfg(all(debug_assertions, feature = "native-capture"))]
+                match &event {
+                    PlatformInput::Keyboard(key) => self
+                        .journal
+                        .record(crate::journal::capture::Captured::Key(key)),
+                    PlatformInput::Ime(ime) => self
+                        .journal
+                        .record(crate::journal::capture::Captured::Ime(ime)),
+                    _ => {}
+                }
                 let snapshot_failure = self.deliver_snapshot_if_due();
                 let called = call(&self.handler(), |handler| handler.input(event));
                 let Some(first) = snapshot_failure else {
@@ -926,11 +939,6 @@ impl WindowDelivery {
     /// [`PlatformInput::Capabilities`] is a capability change
     /// ([`Self::set_input_capabilities`]).
     pub(crate) fn dispatch_input(&self, event: PlatformInput) -> DispatchEventResult {
-        #[cfg(all(debug_assertions, feature = "native-capture"))]
-        if let PlatformInput::Ime(ime) = &event {
-            self.journal
-                .record(crate::journal::capture::Captured::Ime(ime));
-        }
         if let PlatformInput::Capabilities(capabilities) = event {
             self.set_input_capabilities(capabilities);
             return DispatchEventResult::DEFERRED;
