@@ -372,11 +372,16 @@ fn rects(widths: &[f64]) -> DisplayList {
 /// A run truncated out of the content a patch is building (the paint of a
 /// subtree a clip hides all of) goes back to the owner at once: the next run
 /// of the same patch is written into its chunk and hands its emptied buffer
-/// back. A chunk someone else holds, or one whose buffer holds room for more
-/// than 256 commands, is not taken.
+/// back, emptied. A chunk someone else holds, or one whose buffer holds room
+/// for more than 256 commands, is not taken.
 #[test]
 fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
-    for (widths, held, taken) in [(2, false, true), (2, true, false), (257, false, false)] {
+    for (widths, held, taken) in [
+        (2, false, true),
+        (2, true, false),
+        (256, false, true),
+        (257, false, false),
+    ] {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let version = writer.next_content_version().expect("a version");
@@ -406,6 +411,10 @@ fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
                 Arc::as_ptr(&next),
                 hidden_at,
                 "{case}: the left-out chunk is taken"
+            );
+            assert!(
+                left.is_empty(),
+                "{case}: the buffer handed back holds no left-out command"
             );
         }
         assert_eq!(
