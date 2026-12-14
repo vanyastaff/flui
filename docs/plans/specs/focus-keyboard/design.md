@@ -4,7 +4,7 @@
 - **Дата:** 2026-10-05, переписан 2026-10-29
 - **База:** `main` @ `015315508`
 - **Требования:** [requirements.md](requirements.md); уровень 0 —
-  [release/requirements.md](../release/requirements.md) R8; смежные — [text-ime](../text-ime/tasks.md)
+  [release/requirements.md](../release/requirements.md) R8; смежные: [text-ime](https://github.com/vanyastaff/flui/blob/ac1a6179b47a8918d42bff25382ba56f129c9532/docs/plans/specs/text-ime/tasks.md)
   (`editable_text.rs`), [send-flip](https://github.com/vanyastaff/flui/blob/642ac6e75484985d042e4c522f561f60e0575ff6/docs/plans/specs/send-flip/tasks.md) (T9: `TextEditingController`),
   [flui-driver](../flui-driver/tasks.md) (FD11: лейн Windows для нативного сценария)
 
