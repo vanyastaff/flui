@@ -1190,6 +1190,15 @@ impl ContentBuilder {
     /// content, as one taken from another builder is not: every effect kept holds its layer,
     /// so a mark whose layers are not those of the entries before it is refused.
     pub fn truncate(&mut self, mark: ContentMark) {
+        self.truncate_handing(mark, drop);
+    }
+
+    /// [`Self::truncate`], handing `dropped` each chunk it drops.
+    pub(crate) fn truncate_handing(
+        &mut self,
+        mark: ContentMark,
+        mut dropped: impl FnMut(Arc<Chunk>),
+    ) {
         assert!(
             self.open.len() == mark.open
                 && self
@@ -1210,7 +1219,11 @@ impl ContentBuilder {
                 == Some(mark.layers),
             "BUG: a content is truncated to a mark that is not a place of it"
         );
-        self.entries.truncate(mark.entries);
+        for entry in self.entries.drain(mark.entries..) {
+            if let Entry::Chunk { chunk, .. } = entry {
+                dropped(chunk);
+            }
+        }
         self.layers.truncate(mark.layers);
     }
 

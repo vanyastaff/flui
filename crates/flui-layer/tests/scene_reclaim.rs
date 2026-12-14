@@ -357,6 +357,104 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
     }
 }
 
+/// A canvas's recording of one rect per width, each at the origin.
+fn rects(widths: &[f64]) -> DisplayList {
+    let mut canvas = Canvas::new();
+    for &width in widths {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, width, 10.0),
+            &Paint::fill(Color::RED),
+        );
+    }
+    canvas.take_recording()
+}
+
+/// A run truncated out of the content a patch is building (the paint of a
+/// subtree a clip hides all of) goes back to the owner at once: the next run
+/// of the same patch is written into its chunk and hands its emptied buffer
+/// back, emptied. A chunk someone else holds, or one whose buffer holds room
+/// for more than 256 commands, is not taken.
+#[test]
+fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
+    for (widths, held, taken) in [
+        (2, false, true),
+        (2, true, false),
+        (256, false, true),
+        (257, false, false),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let version = writer.next_content_version().expect("a version");
+        let mut builder = writer.content_builder();
+        let (mark, there) = (builder.mark(), builder.mark());
+        let mut commands = rects(&vec![10.0; widths]);
+        let hidden = writer.chunk(RenderId::new(1), 0, version, &mut commands);
+        let (hidden_at, room) = (Arc::as_ptr(&hidden), hidden.commands().room());
+        let kept = held.then(|| Arc::clone(&hidden));
+        builder.chunk(hidden);
+        writer.truncate(&mut builder, mark);
+        assert_eq!(builder.mark(), there, "the run is truncated out");
+        let mut left = rects(&[30.0]);
+        let next = writer.chunk(RenderId::new(2), 3, version, &mut left);
+        let case = format!("{widths} rects, held {held}");
+        assert_eq!(
+            (next.owner(), next.ordinal(), next.bounds()),
+            (
+                RenderId::new(2),
+                3,
+                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0))
+            ),
+            "{case}: the chunk holds the next run"
+        );
+        if taken {
+            assert_eq!(
+                Arc::as_ptr(&next),
+                hidden_at,
+                "{case}: the left-out chunk is taken"
+            );
+            assert!(
+                left.is_empty(),
+                "{case}: the buffer handed back holds no left-out command"
+            );
+        }
+        assert_eq!(
+            left.room(),
+            if taken {
+                room
+            } else {
+                DisplayList::new().room()
+            },
+            "{case}: the canvas gets the left-out chunk's emptied buffer only when it was taken"
+        );
+        if let Some(kept) = kept {
+            assert_eq!(
+                kept.bounds(),
+                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
+                "{case}: a held chunk keeps what it recorded"
+            );
+        }
+    }
+}
+
+/// Runs left out of a content are kept up to the owner's 4096 spare chunks,
+/// as a released content's are.
+#[test]
+fn runs_left_out_of_a_content_are_kept_up_to_the_spare_chunks() {
+    let mut owner = SceneOwner::new();
+    let stocked = owner.spares_len();
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let mut builder = writer.content_builder();
+    let mark = builder.mark();
+    for run in 0..4097 {
+        let mut commands = rects(&[10.0, 10.0]);
+        builder.chunk(writer.chunk(RenderId::new(1), run, version, &mut commands));
+    }
+    writer.truncate(&mut builder, mark);
+    drop(builder);
+    assert_eq!(owner.spares_len() - stocked, 4096);
+}
+
 /// A reclaimed chunk is written again as the run the next repaint names, its
 /// owner's ordinal included, and the owner keeps a chunk whose buffer holds
 /// room for at most 256 commands: a run of 256 rects leaves a chunk that is

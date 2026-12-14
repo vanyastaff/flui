@@ -443,7 +443,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         // and its buffer serves the next one.
         build.open_run = None;
         build.open.clear();
-        build.builder.truncate(mark.content);
+        self.writer.truncate(&mut build.builder, mark.content);
         // An index a record made before the mark took since names an entry
         // the truncation dropped; a record made since goes whole below.
         for at in self.work.regrown.drain(mark.regrown..) {
