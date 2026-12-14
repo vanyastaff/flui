@@ -37,6 +37,25 @@ pub fn record<T>(backend: Backend, session: impl FnOnce() -> T) -> (T, Vec<Nativ
     (result, registries)
 }
 
+/// Run `session` with a capture installed on this thread, and return its
+/// result with the recording of every window stream opened during it, in
+/// opening order. The capture keeps text: an injected session types only
+/// what its test wrote, and a redacted key would not replay.
+pub fn record_windows<T>(
+    backend: Backend,
+    session: impl FnOnce() -> T,
+) -> (T, Vec<NativeRecording>) {
+    let recorder =
+        Recorder::with_privacy(backend, flui_native::journal::recorder::Privacy::KeepText);
+    let result = session();
+    let windows = recorder
+        .finish()
+        .into_iter()
+        .filter(|recording| recording.header.stream == Stream::Window)
+        .collect();
+    (result, windows)
+}
+
 /// Where the checked-in recordings live.
 const GOLDEN_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/native_recording");
 
@@ -212,7 +231,7 @@ pub fn hold_against_golden(name: &str, fresh: &NativeRecording) {
 }
 
 /// Hold `fresh` against the golden `<name>.jsonl` by `compare`.
-fn hold(name: &str, fresh: &NativeRecording, compare: fn(&NativeRecording) -> Vec<String>) {
+pub fn hold(name: &str, fresh: &NativeRecording, compare: fn(&NativeRecording) -> Vec<String>) {
     let file = format!("{name}.jsonl");
     let write = |directory: &std::path::Path| {
         let path = directory.join(&file);

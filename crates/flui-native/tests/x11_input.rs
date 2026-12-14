@@ -817,34 +817,50 @@ fn xtest_pointer_buttons_and_wheel_reach_the_window() {
 /// letter with Shift held, and the keys the default bindings name (Escape,
 /// F10, the menu key), with their physical keys; the layout is the server's.
 fn xtest_keys_reach_the_focused_window() {
-    let handler = RecordingWindowHandler::new();
-    let mut fixture = X11Fixture::open_with("xtest keys", Rc::clone(&handler));
-    fixture
-        .window
-        .admit_and_apply(WindowCommand::Activate)
-        .expect("the window activates");
-    fixture.settle();
-    assert!(
-        fixture.window.state().focus.is_focused(),
-        "the window has the focus"
-    );
-    handler.take_calls();
-    let xtest = Xtest::new(&fixture);
-    xtest.tap(keycode::A);
-    xtest.key(keycode::SHIFT_L, true);
-    xtest.tap(keycode::A);
-    xtest.key(keycode::SHIFT_L, false);
-    for key in [keycode::ESCAPE, keycode::F10, keycode::MENU] {
-        xtest.tap(key);
-    }
-    let keys: Vec<KeyEvent> = handler
-        .inputs()
-        .into_iter()
-        .filter_map(|input| match input {
-            PlatformInput::Keyboard(key) => Some(key),
-            _ => None,
-        })
-        .collect();
+    // The platform is built inside the capture, which journals the window
+    // stream its keys reach.
+    let session = || {
+        let handler = RecordingWindowHandler::new();
+        let mut fixture = X11Fixture::open_with("xtest keys", Rc::clone(&handler));
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::Activate)
+            .expect("the window activates");
+        fixture.settle();
+        assert!(
+            fixture.window.state().focus.is_focused(),
+            "the window has the focus"
+        );
+        handler.take_calls();
+        let xtest = Xtest::new(&fixture);
+        xtest.tap(keycode::A);
+        xtest.key(keycode::SHIFT_L, true);
+        xtest.tap(keycode::A);
+        xtest.key(keycode::SHIFT_L, false);
+        for key in [keycode::ESCAPE, keycode::F10, keycode::MENU] {
+            xtest.tap(key);
+        }
+        let layout = keyboard_layout::current(&fixture.platform);
+        let keys: Vec<KeyEvent> = handler
+            .inputs()
+            .into_iter()
+            .filter_map(|input| match input {
+                PlatformInput::Keyboard(key) => Some(key),
+                _ => None,
+            })
+            .collect();
+        drop(fixture);
+        (keys, layout)
+    };
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
+    let ((keys, layout), recordings) = {
+        use crate::native_recording::capture::record_windows;
+        use crate::native_recording::codec::Backend;
+        record_windows(Backend::X11, session)
+    };
+    #[cfg(not(all(debug_assertions, feature = "native-capture")))]
+    let (keys, layout) = session();
+
     let downs: Vec<(Key, Code, bool)> = keys
         .iter()
         .filter(|key| matches!(key.state, KeyState::Down(_)))
@@ -873,7 +889,52 @@ fn xtest_keys_reach_the_focused_window() {
         downs.len(),
         "every key is released"
     );
-    assert_eq!(keyboard_layout::current(&fixture.platform), "English (US)");
+    assert_eq!(layout, "English (US)");
+
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
+    {
+        use crate::native_recording::codec::Row;
+        let [recording] = recordings.as_slice() else {
+            panic!("one window, one window stream: {recordings:?}");
+        };
+        let journaled: Vec<KeyEvent> = recording
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Key { event, .. } => Some(event.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            journaled, keys,
+            "the window stream journals every key the window delivered, in order"
+        );
+        crate::native_recording::capture::hold("x11_xtest_keys", recording, key_shape);
+    }
+}
+
+/// What a rerun of an injected key session must reproduce: each key row as
+/// its state, key, code, location, modifiers and composition, its time left
+/// out, since the OS stamps each run anew.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+fn key_shape(recording: &crate::native_recording::codec::NativeRecording) -> Vec<String> {
+    use crate::native_recording::codec::Row;
+    recording
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Key { event, redacted } => Some(format!(
+                "{:?} {:?} {:?} {:?} {:?} {:?} redacted={redacted}",
+                event.state,
+                event.key,
+                event.code,
+                event.location,
+                event.modifiers,
+                event.composition
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A window shows the cursor it asks for, from the theme or the cursor

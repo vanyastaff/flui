@@ -34,7 +34,7 @@ use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 
 /// The checked-in recordings of the streams beside a registry's.
-pub(super) const FAMILY_RECORDINGS: [(&str, &str); 5] = [
+pub(super) const FAMILY_RECORDINGS: [(&str, &str); 6] = [
     (
         "headless_window_store_and_close",
         include_str!("headless_window_store_and_close.jsonl"),
@@ -55,6 +55,7 @@ pub(super) const FAMILY_RECORDINGS: [(&str, &str); 5] = [
         "headless_window_state",
         include_str!("headless_window_state.jsonl"),
     ),
+    ("x11_xtest_keys", include_str!("x11_xtest_keys.jsonl")),
 ];
 
 /// Asserts a replay reproduced every row: a cut recording is not a match.
@@ -500,6 +501,30 @@ fn window_recordings_replay_on_the_headless_host() {
             ImeEvent::Disabled,
         ]
     );
+}
+
+/// The keys XTest typed into an X11 window replay on a headless window to
+/// the events the X11 host delivered, in order and whole.
+fn x11_key_recordings_replay_on_the_headless_host() {
+    let recording = family("x11_xtest_keys");
+    let recorded: Vec<Delivered> = recording
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Key { event, .. } => Some(Delivered::Key(event.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded.len(), 12, "six keys pressed and released");
+    let log = AppLog::new();
+    let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &log);
+    let (window, handler) = headless_window(&owner);
+    whole(
+        recording
+            .replay_into(&mut WindowTarget::new(window))
+            .expect("an X11 window stream replays on a headless window"),
+    );
+    assert_eq!(window_inputs(&handler), recorded);
 }
 
 /// A handler that keeps its window at the first close request and grants
@@ -1550,7 +1575,7 @@ fn a_store_focus_keeps_every_field_of_its_status() {
 }
 
 /// The cases of the streams beside a registry's.
-pub(super) const CASES: [(&str, fn()); 16] = [
+pub(super) const CASES: [(&str, fn()); 17] = [
     (
         "a_store_focus_keeps_every_field_of_its_status",
         a_store_focus_keeps_every_field_of_its_status,
@@ -1594,6 +1619,10 @@ pub(super) const CASES: [(&str, fn()); 16] = [
     (
         "window_recordings_replay_on_the_headless_host",
         window_recordings_replay_on_the_headless_host,
+    ),
+    (
+        "x11_key_recordings_replay_on_the_headless_host",
+        x11_key_recordings_replay_on_the_headless_host,
     ),
     (
         "platform_recordings_replay_on_the_headless_host",
@@ -1745,7 +1774,6 @@ fn captured_session(privacy: flui_native::journal::recorder::Privacy) -> Capture
 }
 
 /// A key or an input method event a window delivered.
-#[cfg(all(debug_assertions, feature = "native-capture"))]
 #[derive(Debug, Clone, PartialEq)]
 enum Delivered {
     Key(KeyEvent),
@@ -1753,7 +1781,6 @@ enum Delivered {
 }
 
 /// The keys and input method events `handler` heard, in order.
-#[cfg(all(debug_assertions, feature = "native-capture"))]
 fn window_inputs(handler: &RecordingWindowHandler) -> Vec<Delivered> {
     handler
         .inputs()
@@ -3248,9 +3275,52 @@ fn a_live_row_past_the_line_bound_is_held_as_a_gap() {
     );
 }
 
+/// A capture that keeps text journals each key a window delivers as it was
+/// delivered, its text included, and the journal replays to those keys.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+fn a_capture_that_keeps_text_journals_each_key_as_delivered() {
+    use super::capture::record_windows;
+    use flui_native::journal::codec::Backend;
+
+    let (delivered, recordings) = record_windows(Backend::Headless, || {
+        let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+        let (window, handler) = headless_window(&owner);
+        for key in session_keys() {
+            window.inject_event(PlatformInput::Keyboard(key));
+        }
+        window_inputs(&handler)
+    });
+    let [recording] = recordings.as_slice() else {
+        panic!("one window, one window stream: {recordings:?}");
+    };
+    assert_eq!(
+        recording.rows,
+        session_keys()
+            .into_iter()
+            .map(|event| Row::Key {
+                event,
+                redacted: false
+            })
+            .collect::<Vec<Row>>(),
+        "every key, its text kept"
+    );
+    let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (window, handler) = headless_window(&owner);
+    whole(
+        recording
+            .replay_into(&mut WindowTarget::new(window))
+            .expect("the keys replay"),
+    );
+    assert_eq!(window_inputs(&handler), delivered);
+}
+
 /// The capture cases of the streams beside a registry's.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
-pub(super) const CAPTURE_CASES: [(&str, fn()); 12] = [
+pub(super) const CAPTURE_CASES: [(&str, fn()); 13] = [
+    (
+        "a_capture_that_keeps_text_journals_each_key_as_delivered",
+        a_capture_that_keeps_text_journals_each_key_as_delivered,
+    ),
     (
         "a_live_recording_past_its_bound_holds_one_cut_and_nothing_after",
         a_live_recording_past_its_bound_holds_one_cut_and_nothing_after,
