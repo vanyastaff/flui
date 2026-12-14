@@ -44,7 +44,7 @@ use crate::android_sdk::android::view::{ViewGroup, Window};
 use super::EditorState;
 use super::bridge_slot::BridgeSlot;
 use super::main_thread;
-use super::native_call::jni_native;
+use super::native_call::{ClearsPending, EnvSlot, jni_native};
 use super::view_install::{Installed, Released, ViewHost, ViewInstall};
 use crate::owner::signal::OwnerSignal;
 use crate::version::gate::android::AndroidApi;
@@ -254,48 +254,37 @@ pub(crate) trait InputMethod: std::any::Any + Send + Sync {
 ///
 /// Each call comes from a native method of the view, on the Java main thread
 /// under no lock of the view, and answers at once from the tree the bridge
-/// applied on that thread. The environment and the view cross as raw
-/// pointers, because the adapter behind them is built on another `jni`
-/// release than this module.
-///
-/// # Safety
-///
-/// A caller of each method passes the environment of the native method it
-/// runs in, on that method's thread, and the local references (`host`, the
-/// bundle) that method received, none of which the call outlives.
-#[expect(
-    unsafe_code,
-    reason = "the environment and the view cross as raw pointers"
-)]
+/// applied on that thread, with that method's environment and the local
+/// references (`host`, the bundle) it received.
 pub(crate) trait ViewAccessibility: Send + Sync {
     /// `createAccessibilityNodeInfo`: a local reference to the node info of
     /// `virtual_view_id` (`HOST_VIEW_ID` for the view itself), or null.
-    unsafe fn node_info(
+    fn node_info<'local>(
         &self,
-        env: *mut jni::sys::JNIEnv,
-        host: jni::sys::jobject,
+        env: &mut Env<'local>,
+        host: &JObject<'_>,
         virtual_view_id: jint,
-    ) -> jni::sys::jobject;
+    ) -> jni::errors::Result<JObject<'local>>;
 
     /// `findFocus`: a local reference to the node info of the virtual view
     /// holding the focus of `focus_type`, or null.
-    unsafe fn find_focus(
+    fn find_focus<'local>(
         &self,
-        env: *mut jni::sys::JNIEnv,
-        host: jni::sys::jobject,
+        env: &mut Env<'local>,
+        host: &JObject<'_>,
         focus_type: jint,
-    ) -> jni::sys::jobject;
+    ) -> jni::errors::Result<JObject<'local>>;
 
     /// `performAction`: whether the tree took `action` on `virtual_view_id`,
     /// with its `arguments` bundle (which may be null).
-    unsafe fn perform_action(
+    fn perform_action(
         &self,
-        env: *mut jni::sys::JNIEnv,
-        host: jni::sys::jobject,
+        env: &mut Env<'_>,
+        host: &JObject<'_>,
         virtual_view_id: jint,
         action: jint,
-        arguments: jni::sys::jobject,
-    ) -> bool;
+        arguments: &JObject<'_>,
+    ) -> jni::errors::Result<bool>;
 
     /// The accessibility manager reports whether any service is enabled, the
     /// only source of that fact: with none, the tree ends and the composition
@@ -664,8 +653,13 @@ impl JavaView {
         self.installation.view()
     }
 
-    /// Run `f` attached to the VM, clearing any exception it leaves.
-    #[expect(unsafe_code, reason = "AndroidApp lends the live VM pointer to JNI")]
+    /// Run `f` attached to the VM, clearing any exception it leaves on every
+    /// exit, a panic unwinding out of `f` included ([`ClearsPending`]): the
+    /// Java main thread is already attached, so nothing else clears it.
+    #[expect(
+        unsafe_code,
+        reason = "AndroidApp lends the live VM pointer to JNI, and the guard holds the raw environment"
+    )]
     pub(crate) fn attached<T>(
         &self,
         f: impl FnOnce(&mut Env<'_>) -> jni::errors::Result<T>,
@@ -674,12 +668,10 @@ impl JavaView {
         // every `AndroidApp`; `JavaVM` borrows it and destroys nothing.
         let vm = unsafe { JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
         vm.attach_current_thread(|env| {
-            let result = f(env);
-            if result.is_err() && env.exception_check() {
-                env.exception_describe();
-                env.exception_clear();
-            }
-            result
+            // SAFETY: the environment of this attachment, on this thread;
+            // the guard drops before the closure returns or unwinds out.
+            let _clears = ClearsPending::new(unsafe { EnvSlot::new(env.get_raw()) });
+            f(env)
         })
     }
 
@@ -1238,7 +1230,6 @@ extern "system" fn native_window_focus_changed<'local>(
     );
 }
 
-#[expect(unsafe_code, reason = "the bridge takes the call's raw JNI pointers")]
 extern "system" fn native_node_info<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -1250,22 +1241,15 @@ extern "system" fn native_node_info<'local>(
         "nativeNodeInfo",
         &mut env,
         |()| std::ptr::null_mut(),
-        |env| {
-            Ok(
-                view_accessibility(handle).map_or(std::ptr::null_mut(), |accessibility| {
-                    // SAFETY: this native method's own environment and local
-                    // references, on its thread, for a call that returns before
-                    // the method does.
-                    unsafe {
-                        accessibility.node_info(env.get_raw(), host.as_raw(), virtual_view_id)
-                    }
-                }),
-            )
+        |env| match view_accessibility(handle) {
+            Some(accessibility) => accessibility
+                .node_info(env, &host, virtual_view_id)
+                .map(JObject::into_raw),
+            None => Ok(std::ptr::null_mut()),
         },
     )
 }
 
-#[expect(unsafe_code, reason = "the bridge takes the call's raw JNI pointers")]
 extern "system" fn native_find_focus<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -1277,20 +1261,15 @@ extern "system" fn native_find_focus<'local>(
         "nativeFindFocus",
         &mut env,
         |()| std::ptr::null_mut(),
-        |env| {
-            Ok(
-                view_accessibility(handle).map_or(std::ptr::null_mut(), |accessibility| {
-                    // SAFETY: this native method's own environment and local
-                    // references, on its thread, for a call that returns before
-                    // the method does.
-                    unsafe { accessibility.find_focus(env.get_raw(), host.as_raw(), focus_type) }
-                }),
-            )
+        |env| match view_accessibility(handle) {
+            Some(accessibility) => accessibility
+                .find_focus(env, &host, focus_type)
+                .map(JObject::into_raw),
+            None => Ok(std::ptr::null_mut()),
         },
     )
 }
 
-#[expect(unsafe_code, reason = "the bridge takes the call's raw JNI pointers")]
 extern "system" fn native_perform_action<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -1304,21 +1283,11 @@ extern "system" fn native_perform_action<'local>(
         "nativePerformAction",
         &mut env,
         |()| false,
-        |env| {
-            Ok(view_accessibility(handle).is_some_and(|accessibility| {
-                // SAFETY: this native method's own environment and local
-                // references, on its thread, for a call that returns before the
-                // method does.
-                unsafe {
-                    accessibility.perform_action(
-                        env.get_raw(),
-                        host.as_raw(),
-                        virtual_view_id,
-                        action,
-                        arguments.as_raw(),
-                    )
-                }
-            }))
+        |env| match view_accessibility(handle) {
+            Some(accessibility) => {
+                accessibility.perform_action(env, &host, virtual_view_id, action, &arguments)
+            }
+            None => Ok(false),
         },
     )
 }

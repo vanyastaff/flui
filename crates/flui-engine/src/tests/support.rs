@@ -413,6 +413,33 @@ pub(crate) fn renderer_or_skip() -> Option<crate::headless::HeadlessRenderer> {
     }
 }
 
+/// A `tracing` subscriber whose every event panics: a subscriber is user
+/// code, so a log the engine writes from a callback or a cleanup must be
+/// contained.
+pub(crate) struct PanickingSubscriber;
+
+impl tracing::Subscriber for PanickingSubscriber {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, _event: &tracing::Event<'_>) {
+        panic!("the subscriber fails on purpose");
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
 #[cfg(test)]
 mod adapter_gate_tests {
     use super::resolve_unavailable_gpu;

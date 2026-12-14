@@ -148,12 +148,12 @@ intersected with the entry scissor, the entry SDF clip fills the instances that 
 chunk's own clip links are re-appended over the entry clip chain with their affines moved by the
 whole-pixel difference between the two origins (exact in `f64`), and the glyphs wholly outside
 the scissor that results are left out, by the rule recording culls them with. What the IR bakes
-from outside the chunk is then its device transform, the opacity it is entered at and the size of
-the target, and nothing of the clip: a chunk scrolled by whole pixels under a fixed clip, and a
+from outside the chunk is then its device transform and the size of the target, and nothing of
+the clip or of the opacity it is entered at (a translucent layer is a group composited at replay): a chunk scrolled by whole pixels under a fixed clip, and a
 chunk drawn under two clips, replay one recording.
 
 ```rust
-struct AmbientKey { opacity: u32, viewport: (u32, u32) }
+struct AmbientKey { viewport: (u32, u32) }
 
 struct SpliceAmbient<'a> {
     scissor: ScissorRect,

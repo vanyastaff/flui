@@ -205,7 +205,8 @@ slots stay distinct until the frame's encoders are submitted or discarded.
 
 `RecordingBudget` bounds requested arena capacity and live element count for a
 painter recording session. It is a value the recording segment owns: a sealed
-segment hands it to its successor (`DrawSegment::empty_successor`), and an
+segment hands it to its successor (`RecordTarget::seal`, the one seal of the
+open segment, which takes the successor from `SegmentPool::successor`), and an
 isolated segment hands its charges and first failure back to the parent on
 every exit: the batcher records one only through `DrawSegment::record_sibling`
 or `try_record_sibling` (a discarded sibling hands back only its failure), and
@@ -243,10 +244,10 @@ Ok under a finite affine transform whose translation is below 2^23.
 `RecordingKey` holds the chunk's `ContentVersion`, the transform's bits
 (`RasterKey`: the linear part and the fraction of the translation, so a chunk
 moved by a fraction of a pixel records again), what the IR bakes from outside
-the chunk (`AmbientKey`: the inherited opacity and the target's size, which a
-fill of the whole target records) and the painter's `ResourceEpoch`. The
-scissor, SDF clip and clip chain the chunk is entered under are not in it
-(ADR-0306 §2). The whole pixels of
+the chunk (`AmbientKey`: the target's size, which a fill of the whole target
+records) and the painter's `ResourceEpoch`. The scissor, SDF clip, clip chain
+and opacity the chunk is entered under are not in it (ADR-0306 §2; a
+translucent layer records into its own group and is composited at replay). The whole pixels of
 the translation are the `PixelOrigin` a recording keeps: a chunk moved by whole
 device pixels hits when the fraction of its translation keeps its bits, as a
 translation on a dyadic grid (whole or quarter pixels) does at every magnitude
@@ -344,11 +345,12 @@ a queue/callback/domain cycle and checks engine routing, not raw wgpu provenance
 
 `FramePainter` is a coordinator, not a recorder: it holds `GpuStateStack`
 (transform / scissor / SDF-clip stacks), `LayerCompositor` (save-layer
-state), `GpuResources`, `PipelineSet`, the open `DrawSegment` and
-`draw_order`, and `GpuReplay`. Its `draw_*` methods field-split `self` and
-hand `DrawBatcher` the narrowest disjoint borrows it needs (`&mut
-DrawSegment`, `&GpuStateStack`, …), never `&mut FramePainter`, so the
-borrow checker is what keeps record logic out of the coordinator.
+state), `GpuResources`, `PipelineSet`, the open `DrawSegment`, `draw_order`,
+the `SegmentPool` and `GpuReplay`. Its `draw_*` methods field-split `self`
+(`FramePainter::recording`) and hand `DrawBatcher` the narrowest disjoint
+borrows it needs (a `RecordTarget` of the open segment, the draw order and
+the pool, `&GpuStateStack`, …), never `&mut FramePainter`, so the borrow
+checker is what keeps record logic out of the coordinator.
 
 `GpuStateStack` stores transforms as `glam::Mat4`; the conversion from
 `flui_foundation::geometry::Matrix4` happens once, at `LayerDispatcher`'s `CommandRenderer`

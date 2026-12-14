@@ -39,7 +39,7 @@ use crate::{
     frame::RenderTarget,
     pipelines::set::PipelineSet,
     pixel_space::AttachmentOrigin,
-    record::command_ir::{DrawItem, DrawSegment},
+    record::command_ir::DrawItem,
     record::instancing::{InstanceBatch, TextureInstance},
     resources::GpuResources,
     resources::glyph_atlas::TextAtlas,
@@ -453,30 +453,6 @@ impl GpuReplay {
         resources.release_frame_graph();
         crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
         loop_res
-    }
-
-    /// Re-integrate offscreen draw content back into the parent draw order.
-    ///
-    /// Fallback path used when full offscreen render-to-texture compositing is
-    /// not needed (opacity ≈ 1.0, white tint).  Appends the offscreen segments
-    /// and draw items into the provided target collections.
-    ///
-    /// When `_opacity` < 1.0 this produces incorrect results for overlapping
-    /// children (each child gets independent alpha instead of the group being
-    /// composited as a unit), but it preserves existing behavior until the full
-    /// offscreen path is wired for all cases.
-    pub(super) fn reintegrate_offscreen_content(
-        offscreen_segment: Box<DrawSegment>,
-        offscreen_order: Vec<DrawItem>,
-        _opacity: f32,
-        draw_order: &mut Vec<DrawItem>,
-    ) {
-        for item in offscreen_order {
-            draw_order.push(item);
-        }
-        if !offscreen_segment.is_empty() {
-            draw_order.push(DrawItem::Segment(offscreen_segment.seal_boxed()));
-        }
     }
 
     pub(crate) fn replay_shader_fill(

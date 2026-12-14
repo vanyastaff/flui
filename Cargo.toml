@@ -217,10 +217,10 @@ web-time = "1.1"
 # the per-OS `accesskit_*` platform adapters are flui-native's target-specific
 # dependencies, and the `PlatformAccessibility` trait they implement is flui-semantics'.
 # One required dependency of its own (uuid), MIT OR Apache-2.0.
-accesskit = "0.25.1"
+accesskit = "0.25.2"
 # The tree model every AccessKit adapter reads through: flui-semantics' agent
 # read projects the published tree with the adapters' own predicates.
-accesskit_consumer = "0.39.1"
+accesskit_consumer = "0.39.3"
 
 # Win32 bindings: the Windows platform backend and hot-reload's library loader.
 # Each member names the API families it uses.
