@@ -465,7 +465,8 @@ cfg_aliases = "0.2"
 
 # === Engine build-script dependencies ===
 # wgsl_bindgen: WGSL → Rust binding codegen, used in flui-engine's build.rs only.
-# Pins naga ^30 (same as wgpu 30) and brings naga_oil ^0.23 for its own import
+# Pins naga ^30, so a second naga builds for the build script alone (wgpu 31 is
+# on naga 31), and brings naga_oil ^0.23 for its own import
 # resolution, which flui-engine no longer uses: it hands wgsl_bindgen shaders
 # already composed by `wesl`. The build-script context is separate from the
 # compiled output, so neither reaches the binary.
