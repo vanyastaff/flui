@@ -1,0 +1,190 @@
+//! What each layer kind records when the walk enters it and undoes when the
+//! walk leaves it. [`LayerDispatcher::enter_layer`] and
+//! [`LayerDispatcher::exit_layer`] are one exhaustive match each over
+//! [`Layer`], side by side, so a new variant is a compile error at both and
+//! the condition that guards a push is read beside the one that guards its
+//! pop.
+
+use flui_layer::{Layer, OffsetLayer, OpacityLayer};
+
+use super::LayerDispatcher;
+use crate::layers::routing::dispatch_commands;
+
+impl LayerDispatcher<'_> {
+    /// Record what `layer` opens before its children: its commands, or the
+    /// clip, transform or effect its subtree is drawn under.
+    pub(crate) fn enter_layer(&mut self, layer: &Layer) {
+        match layer {
+            Layer::Picture(layer) => dispatch_commands(layer.picture(), self),
+            Layer::ClipRect(layer) => {
+                if layer.is_clipping() {
+                    let rect = layer.clip_rect();
+                    self.push_clip_rect(&rect, layer.clip_behavior());
+                }
+            }
+            Layer::ClipRRect(layer) => {
+                if layer.is_clipping() {
+                    self.push_clip_rrect(layer.clip_rrect(), layer.clip_behavior());
+                }
+            }
+            Layer::ClipPath(layer) => {
+                if layer.is_clipping() {
+                    self.push_clip_path(layer.clip_path(), layer.clip_behavior());
+                }
+            }
+            Layer::ClipSuperellipse(layer) => {
+                // The squircle goes to the shaper of squircles, not through a
+                // tessellated path: `push_clip_path` clips to the path's
+                // bounding box, which for a squircle is its outer rect, not the
+                // shape, so this routing is what earns the corners.
+                if layer.is_clipping() {
+                    self.push_clip_rsuperellipse(layer.clip_superellipse(), layer.clip_behavior());
+                }
+            }
+            Layer::Offset(layer) => self.enter_offset(layer),
+            Layer::Transform(layer) => {
+                if !layer.is_identity() {
+                    self.push_transform(layer);
+                }
+            }
+            Layer::Opacity(layer) => {
+                // The layer's offset applies to its children whatever the
+                // alpha, and alpha 0 is a real opacity group, not a skip: the
+                // walk still descends, so the children composite at zero
+                // alpha. That keeps the pushed translation equal to
+                // `Layer::local_translation`, which the follower resolver sums.
+                if layer.has_offset() {
+                    self.push_offset(layer.offset());
+                }
+                // The alpha at this frame's tick: a tracked layer's sample, any
+                // other layer's own (ADR-0439 §2). Enter and exit of one frame
+                // read the same tick.
+                let alpha = layer.alpha_at(self.track_time());
+                if !opacity_is_identity(alpha, layer) {
+                    self.push_opacity_blend(alpha as f32, layer.blend());
+                }
+            }
+            Layer::ColorFilter(layer) => {
+                if !layer.is_identity() {
+                    // `color_filter()` returns `ColorFilter` by value (Copy).
+                    let filter = layer.color_filter();
+                    self.push_color_filter(&filter);
+                }
+            }
+            Layer::ImageFilter(layer) => {
+                if layer.has_offset() {
+                    self.push_offset(layer.offset());
+                }
+                self.push_image_filter(layer.filter());
+            }
+            Layer::Leader(layer) => {
+                if !layer.offset().is_zero() {
+                    self.push_offset(layer.offset());
+                }
+            }
+            // Nothing to open here. An annotation is metadata only, and
+            // `walk::record_scene` records the others itself: a follower's
+            // resolved transform, a backdrop filter's ordered operation, a
+            // shader mask's group and terminal draw, and a mesh surface's
+            // diverted subtree.
+            Layer::AnnotatedRegion(_)
+            | Layer::Follower(_)
+            | Layer::BackdropFilter(_)
+            | Layer::ShaderMask(_)
+            | Layer::MeshSurface(_) => {}
+        }
+    }
+
+    /// Undo what [`Self::enter_layer`] opened for `layer`, after its children:
+    /// each pop is guarded by the condition that guarded its push, in reverse
+    /// order.
+    pub(crate) fn exit_layer(&mut self, layer: &Layer) {
+        match layer {
+            Layer::ClipRect(layer) => {
+                if layer.is_clipping() {
+                    self.pop_clip();
+                }
+            }
+            Layer::ClipRRect(layer) => {
+                if layer.is_clipping() {
+                    self.pop_clip();
+                }
+            }
+            Layer::ClipPath(layer) => {
+                if layer.is_clipping() {
+                    self.pop_clip();
+                }
+            }
+            Layer::ClipSuperellipse(layer) => {
+                if layer.is_clipping() {
+                    self.pop_clip();
+                }
+            }
+            Layer::Offset(layer) => self.exit_offset(layer),
+            Layer::Transform(layer) => {
+                if !layer.is_identity() {
+                    self.pop_transform();
+                }
+            }
+            Layer::Opacity(layer) => {
+                let alpha = layer.alpha_at(self.track_time());
+                if !opacity_is_identity(alpha, layer) {
+                    self.pop_opacity();
+                }
+                if layer.has_offset() {
+                    self.pop_transform();
+                }
+            }
+            Layer::ColorFilter(layer) => {
+                if !layer.is_identity() {
+                    self.pop_color_filter();
+                }
+            }
+            Layer::ImageFilter(layer) => {
+                self.pop_image_filter();
+                if layer.has_offset() {
+                    self.pop_transform();
+                }
+            }
+            Layer::Leader(layer) => {
+                if !layer.offset().is_zero() {
+                    self.pop_transform();
+                }
+            }
+            // Nothing to close here: a picture records its commands inside a
+            // scope of their own (`dispatch_commands`), an annotation opens
+            // nothing, and `walk::record_scene` closes the others itself.
+            Layer::Picture(_)
+            | Layer::AnnotatedRegion(_)
+            | Layer::Follower(_)
+            | Layer::BackdropFilter(_)
+            | Layer::ShaderMask(_)
+            | Layer::MeshSurface(_) => {}
+        }
+    }
+
+    /// Push an offset layer's translation, if it has one. The walk places a
+    /// scene node's content through an `OffsetLayer` of its own, so this is
+    /// called for `Layer::Offset` and for that placement alike.
+    pub(crate) fn enter_offset(&mut self, layer: &OffsetLayer) {
+        if !layer.is_zero() {
+            self.push_offset(layer.offset());
+        }
+    }
+
+    /// Pop what [`Self::enter_offset`] pushed for `layer`.
+    pub(crate) fn exit_offset(&mut self, layer: &OffsetLayer) {
+        if !layer.is_zero() {
+            self.pop_transform();
+        }
+    }
+}
+
+/// Whether an opacity layer's composite is the identity (opaque, `SrcOver`),
+/// so no opacity group is pushed. An opaque layer in any other mode is still
+/// pushed: an advanced mode reads the backdrop, a Porter-Duff mode such as
+/// `Src` or `DstOver` composites its whole region with its own factors, and
+/// neither is what painting the children straight onto the parent does.
+fn opacity_is_identity(alpha: f64, layer: &OpacityLayer) -> bool {
+    alpha >= 1.0 && layer.blend() == flui_painting::paint::BlendMode::SrcOver
+}
