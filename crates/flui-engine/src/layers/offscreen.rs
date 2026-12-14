@@ -71,6 +71,9 @@ impl GpuReplay {
             && bounds.right().is_finite()
             && bounds.bottom().is_finite()
         {
+            if bounds.is_empty() {
+                return None;
+            }
             let att_left = attachment_origin.x;
             let att_top = attachment_origin.y;
             let att_right = att_left + i64::from(vp_w);
@@ -817,6 +820,38 @@ mod tests {
         assert!(
             can_merge_initial_clear(&[DrawItem::Segment(DrawSegment::new().seal())], &empty_seg),
             "layer starting with DrawItem::Segment merges its initial clear"
+        );
+    }
+
+    #[test]
+    fn tight_attachment_bounds_rejects_empty_and_inverted_fractional_rects() {
+        let origin = AttachmentOrigin::ROOT;
+        let viewport = (100, 100);
+        assert_eq!(
+            GpuReplay::tight_attachment_bounds(
+                flui_foundation::geometry::Rect::from_ltrb(10.6, 20.6, 10.4, 20.4),
+                origin,
+                viewport,
+            ),
+            None,
+            "inverted sub-pixel rect must not round outward to a 1x1 attachment"
+        );
+        assert_eq!(
+            GpuReplay::tight_attachment_bounds(
+                flui_foundation::geometry::Rect::from_ltrb(10.3, 20.3, 10.3, 30.0),
+                origin,
+                viewport,
+            ),
+            None,
+            "zero-width fractional rect must not round outward to a 1px-wide attachment"
+        );
+        assert_eq!(
+            GpuReplay::tight_attachment_bounds(
+                flui_foundation::geometry::Rect::from_ltrb(10.3, 20.3, 10.7, 20.7),
+                origin,
+                viewport,
+            ),
+            Some((AttachmentOrigin::new(10, 20), (1, 1))),
         );
     }
 }
