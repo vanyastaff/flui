@@ -416,6 +416,16 @@ impl BufferPool {
         self.current_frame += 1;
     }
 
+    /// Evict pooled vertex/index buffers according to memory pressure `level`.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        let budget = if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
+            DEFAULT_BUDGET_BYTES / 2
+        } else {
+            0
+        };
+        self.evict_over_budget(budget);
+    }
+
     /// Total byte capacity held across vertex and index pools (live + free).
     pub(crate) fn total_capacity_bytes(&self) -> usize {
         self.vertex_buffers.total_capacity + self.index_buffers.total_capacity
@@ -460,27 +470,9 @@ pub(crate) struct BufferPoolStats {
 mod tests {
     use super::*;
 
-    fn noop_device_and_queue() -> (Arc<Device>, wgpu::Queue) {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::NOOP,
-            backend_options: wgpu::BackendOptions {
-                noop: wgpu::NoopBackendOptions::enabled(),
-                ..Default::default()
-            },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("noop adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("noop device");
-        (Arc::new(device), queue)
-    }
-
     #[test]
     fn evict_over_budget_zero_resets_recall_flag_and_shrinks_empty_buckets() {
-        let (device, queue) = noop_device_and_queue();
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
         let mut pool = BufferPool::new(Arc::clone(&device));
         let _ = pool.acquire_vertex_buffer(&device, &queue, "v0", &[0u8; 256]);
         let _ = pool.acquire_vertex_buffer(&device, &queue, "v1", &[0u8; 256]);

@@ -327,27 +327,9 @@ impl TexturePool {
 mod tests {
     use super::*;
 
-    fn noop_device() -> Arc<wgpu::Device> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::NOOP,
-            backend_options: wgpu::BackendOptions {
-                noop: wgpu::NoopBackendOptions::enabled(),
-                ..Default::default()
-            },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("noop adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("noop device");
-        Arc::new(device)
-    }
-
     #[test]
     fn idle_budget_caps_retained_bytes_and_reclaim_releases_memory() {
-        let device = noop_device();
+        let device = crate::tests::support::noop_device();
         let mut pool = TexturePool::with_capacity(device, 32);
         // Each 2048x2048 RGBA8 texture is 16 MiB; 5 textures = 80 MiB > 64 MiB idle cap.
         let mut held = Vec::new();
@@ -374,7 +356,7 @@ mod tests {
 
     #[test]
     fn idle_textures_evict_after_idle_eviction_frames() {
-        let device = noop_device();
+        let device = crate::tests::support::noop_device();
         let mut pool = TexturePool::with_capacity(device, 8);
         let tex = pool.acquire(256, 256, wgpu::TextureFormat::Rgba8Unorm);
         pool.release(tex);

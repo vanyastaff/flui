@@ -414,55 +414,53 @@ impl super::GpuReplay {
 
         self.prepare_viewport_binding(device, pipelines, resources)?;
 
-        if self.depth_textures[0]
-            .as_ref()
-            .is_some_and(|slot| slot.size == viewport_size)
-        {
-            // Cache hit in MRU slot 0.
-        } else if self.depth_textures[1]
-            .as_ref()
-            .is_some_and(|slot| slot.size == viewport_size)
-        {
-            self.depth_textures.swap(0, 1);
-        } else {
-            let depth_bytes = (vp_w.max(1) as usize)
-                .saturating_mul(vp_h.max(1) as usize)
-                .saturating_mul(4);
-            if resources
-                .reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: depth_bytes,
-                    cpu_bytes: 0,
-                    objects: 2,
-                })
-                .is_err()
-            {
-                // Tight prepared budget cannot admit a depth attachment: fall
-                // back cleanly to the non-depth ordered path before reserving
-                // gradient stop slots or uploading any compact vertex buffers.
-                return Ok(false);
-            }
-            let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Early-Z Depth Buffer"),
-                size: wgpu::Extent3d {
-                    width: vp_w.max(1),
-                    height: vp_h.max(1),
-                    depth_or_array_layers: 1,
+        let Ok(depth_view) = self
+            .depth_textures
+            .try_get_or_insert_with(
+                &viewport_size,
+                || viewport_size,
+                || -> Result<crate::replay::DepthAttachment, ()> {
+                    let depth_bytes = (vp_w.max(1) as usize)
+                        .saturating_mul(vp_h.max(1) as usize)
+                        .saturating_mul(4);
+                    if resources
+                        .reserve_prepared(crate::device::domain::PreparedCost {
+                            gpu_bytes: depth_bytes,
+                            cpu_bytes: 0,
+                            objects: 2,
+                        })
+                        .is_err()
+                    {
+                        // Tight prepared budget cannot admit a depth attachment: fall
+                        // back cleanly to the non-depth ordered path before reserving
+                        // gradient stop slots or uploading any compact vertex buffers.
+                        return Err(());
+                    }
+                    let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Early-Z Depth Buffer"),
+                        size: wgpu::Extent3d {
+                            width: vp_w.max(1),
+                            height: vp_h.max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Depth32Float,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    });
+                    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    Ok(crate::replay::DepthAttachment {
+                        _texture: depth_tex,
+                        view: depth_view,
+                    })
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            self.depth_textures[1] = self.depth_textures[0].take();
-            self.depth_textures[0] = Some(crate::replay::DepthAttachment {
-                size: viewport_size,
-                _texture: depth_tex,
-                view: depth_view,
-            });
-        }
+            )
+            .map(|att| att.view.clone())
+        else {
+            return Ok(false);
+        };
 
         let stop_binding = if has_linear {
             let stops = bytemuck::cast_slice(&segment.current_gradient_stops);
@@ -634,10 +632,6 @@ impl super::GpuReplay {
             bytemuck::cast_slice(&self.z_linear_gradients),
         );
         let shadow_buffer = upload("Early-Z Shadows", bytemuck::cast_slice(&self.z_shadows));
-        let depth_view = &self.depth_textures[0]
-            .as_ref()
-            .expect("BUG: depth texture initialized above")
-            .view;
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Ordered Geometry Runs (Early-Z)"),
@@ -651,7 +645,7 @@ impl super::GpuReplay {
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth_view,
+                view: &depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Discard,

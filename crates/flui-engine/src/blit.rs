@@ -44,12 +44,12 @@ struct SharedQuad {
 }
 
 struct BlitPipeline {
-    pipeline: Arc<wgpu::RenderPipeline>,
-    bind_group_layout: Arc<wgpu::BindGroupLayout>,
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
     /// 2-slot LRU cache of `(intermediate_texture, bind_group)` matching the
     /// ping-pong pair of `RetainedTarget` (eliminates per-frame `create_view`
     /// and `create_bind_group` on presentation blits).
-    cached_bind_groups: [Option<(wgpu::Texture, wgpu::BindGroup)>; 2],
+    cached_bind_groups: crate::resources::small_lru::SmallLru<wgpu::Texture, wgpu::BindGroup, 2>,
 }
 
 impl SurfaceBlitter {
@@ -101,7 +101,7 @@ impl SurfaceBlitter {
     /// targets do not stay pinned in VRAM.
     pub(crate) fn clear_bind_group_cache(&mut self) {
         for entry in self.blit_pipelines.values_mut() {
-            entry.cached_bind_groups = [None, None];
+            entry.cached_bind_groups.clear();
         }
         for entry in self.transform_pipelines.values_mut() {
             entry.clear_bind_group_cache();
@@ -183,6 +183,28 @@ pub(crate) struct FullscreenVertex {
 }
 
 impl FullscreenVertex {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
+            shader_location: 1,
+        },
+    ];
+
+    /// Shared vertex buffer layout for [`FullscreenVertex`].
+    pub(crate) fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+
     /// Create fullscreen quad vertices
     ///
     /// Returns 6 vertices forming 2 triangles that cover the entire screen.

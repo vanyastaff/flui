@@ -39,6 +39,7 @@ pub(crate) mod buffer_pool;
 pub(crate) mod external_textures;
 pub(crate) mod glyph_atlas;
 pub(crate) mod mipmap;
+pub(crate) mod small_lru;
 pub(crate) mod texture_cache;
 pub(crate) mod texture_pool;
 pub(crate) mod uniform_pool;
@@ -53,7 +54,17 @@ use crate::{
     resources::uniform_pool::UniformPool,
 };
 
-/// Single owner of the four GPU resource managers used by [`crate::painter::FramePainter`].
+/// Policy driving [`GpuResources::reclaim`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReclaimMode {
+    /// OS memory-pressure callback (`Moderate` or `Critical`).
+    Pressure(flui_foundation::memory::MemoryPressureLevel),
+    /// All attached windows are hidden: drop transient pools while keeping
+    /// decoded image textures and glyph atlas warm for fast resume.
+    HiddenTransient,
+}
+
+/// Single owner of the GPU resource pools and caches used by [`crate::painter::FramePainter`].
 ///
 /// Provides `pub(crate)` accessors for each sub-pool so call sites reach them
 /// without coupling to the other pools.
@@ -601,20 +612,45 @@ impl GpuResources {
         self.scene3d.end_frame();
     }
 
-    /// Evict cached LUT and 3D GPU resources according to `level`.
-    pub(crate) fn reclaim_auxiliary(
+    /// Reclaim GPU resource pools in the required ownership order:
+    /// return filter transients and replay-held clip masks to
+    /// `layer_texture_pool` before trimming `layer_texture_pool`.
+    pub(crate) fn reclaim(
         &mut self,
-        level: flui_foundation::memory::MemoryPressureLevel,
+        mode: ReclaimMode,
+        release_replay: impl FnOnce(&mut TexturePool),
     ) {
-        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
-            let cutoff = self.lut_frame.saturating_sub(2);
-            self.lut_cache
-                .retain(|_, entry| entry.last_used_frame >= cutoff);
-        } else {
-            self.lut_cache.clear();
+        use flui_foundation::memory::MemoryPressureLevel;
+        match mode {
+            ReclaimMode::Pressure(level) => {
+                self.texture_cache.reclaim(level);
+                self.uniform_pool.reclaim(level);
+                if level == MemoryPressureLevel::Moderate {
+                    let cutoff = self.lut_frame.saturating_sub(2);
+                    self.lut_cache
+                        .retain(|_, entry| entry.last_used_frame >= cutoff);
+                } else {
+                    self.lut_cache.clear();
+                }
+                self.frame_graph.release(&mut self.layer_texture_pool);
+                self.scene3d.reclaim(level);
+                release_replay(&mut self.layer_texture_pool);
+                self.layer_texture_pool.reclaim(level);
+                self.buffer_pool.reclaim(level);
+            }
+            ReclaimMode::HiddenTransient => {
+                self.buffer_pool.reclaim(MemoryPressureLevel::Critical);
+                self.uniform_pool.reclaim(MemoryPressureLevel::Critical);
+                let cutoff = self.lut_frame.saturating_sub(2);
+                self.lut_cache
+                    .retain(|_, entry| entry.last_used_frame >= cutoff);
+                self.frame_graph.release(&mut self.layer_texture_pool);
+                self.scene3d.reclaim(MemoryPressureLevel::Moderate);
+                release_replay(&mut self.layer_texture_pool);
+                self.layer_texture_pool
+                    .reclaim(MemoryPressureLevel::Critical);
+            }
         }
-        self.frame_graph.release(&mut self.layer_texture_pool);
-        self.scene3d.reclaim(level);
     }
 
     /// Holds a texture of the layer pool as a filter transient, as a filter

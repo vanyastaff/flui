@@ -38,7 +38,6 @@ pub(super) struct AttachmentKey {
 const MAX_CACHED_ATTACHMENTS: usize = 4;
 
 pub(super) struct CachedAttachment {
-    key: AttachmentKey,
     _texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
     last_used_frame: u64,
@@ -49,7 +48,11 @@ pub(super) struct CachedAttachment {
 /// viewport's attachment resident instead of recreating GPU textures every frame.
 #[derive(Default)]
 pub(super) struct AttachmentCache {
-    entries: Vec<CachedAttachment>,
+    entries: crate::resources::small_lru::SmallLru<
+        AttachmentKey,
+        CachedAttachment,
+        MAX_CACHED_ATTACHMENTS,
+    >,
     #[cfg(all(test, feature = "testing"))]
     creations: u64,
 }
@@ -63,62 +66,49 @@ impl AttachmentCache {
         bindable: bool,
         frame: u64,
     ) -> &wgpu::TextureView {
-        if let Some(idx) = self.entries.iter().position(|c| c.key == key) {
-            self.entries[idx].last_used_frame = frame;
-            // Maintain strict LRU order (oldest at index 0, most recent at back).
-            let entry = self.entries.remove(idx);
-            self.entries.push(entry);
-            return &self
-                .entries
-                .last()
-                .expect("BUG: entry just moved to back of AttachmentCache")
-                .view;
-        }
-        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        if bindable {
-            usage |= wgpu::TextureUsages::TEXTURE_BINDING;
-        }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: key.width,
-                height: key.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: key.samples,
-            dimension: wgpu::TextureDimension::D2,
-            format: key.format,
-            usage,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         #[cfg(all(test, feature = "testing"))]
-        {
-            self.creations += 1;
-        }
-        let entry = CachedAttachment {
-            key,
-            _texture: texture,
-            view,
-            last_used_frame: frame,
-        };
-        if self.entries.len() == MAX_CACHED_ATTACHMENTS {
-            self.entries.remove(0);
-        }
-        self.entries.push(entry);
-        &self
-            .entries
-            .last()
-            .expect("BUG: entry just pushed to AttachmentCache")
-            .view
+        let creations = &mut self.creations;
+        let entry = self.entries.get_or_insert_with(
+            &key,
+            || key,
+            || {
+                let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+                if bindable {
+                    usage |= wgpu::TextureUsages::TEXTURE_BINDING;
+                }
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: key.width,
+                        height: key.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: key.samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: key.format,
+                    usage,
+                    view_formats: &[],
+                });
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                #[cfg(all(test, feature = "testing"))]
+                {
+                    *creations += 1;
+                }
+                CachedAttachment {
+                    _texture: texture,
+                    view,
+                    last_used_frame: frame,
+                }
+            },
+        );
+        entry.last_used_frame = frame;
+        &entry.view
     }
 
     pub(super) fn evict_idle(&mut self, frame: u64, max_idle: u64) -> bool {
-        let before = self.entries.len();
         self.entries
-            .retain(|att| frame.saturating_sub(att.last_used_frame) <= max_idle);
-        self.entries.len() < before
+            .retain(|_, att| frame.saturating_sub(att.last_used_frame) <= max_idle)
     }
 
     pub(super) fn clear(&mut self) {
