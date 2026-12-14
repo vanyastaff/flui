@@ -196,6 +196,104 @@ fn runtime_frame_wake_reaches_its_window_after_sibling_installation() {
                 (1, 0),
                 "a runtime wake must redraw its own window, without waking a sibling",
             );
+            let released = APP_RUNTIME.with(|slot| slot.borrow().clear_redraw_window());
+            drop(released);
+            Ok(())
+        }))
+        .expect("headless loop");
+}
+
+fn loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling() {
+    let _owner = OwnerHostClearGuard::arm();
+    let _teardown = LoopTeardown::default();
+    let a_calls = Arc::new(AtomicUsize::new(0));
+    let b_calls = Arc::new(AtomicUsize::new(0));
+    let a_seen = Arc::clone(&a_calls);
+    let b_seen = Arc::clone(&b_calls);
+    Box::new(HeadlessPlatform::new())
+        .run_raising(crate::app::runner::app_handler(move |owner| {
+            install_owner_platform(owner);
+            let a_host = with_owner_platform(|owner| {
+                owner.open_routed(flui_platform::WindowOptions::default())
+            })
+            .expect("owner")
+            .expect("open A")
+            .try_ready()
+            .expect("ready A");
+            let b_host = with_owner_platform(|owner| {
+                owner.open_routed(flui_platform::WindowOptions::default())
+            })
+            .expect("owner")
+            .expect("open B")
+            .try_ready()
+            .expect("ready B");
+            let a_window: Rc<dyn flui_platform::PlatformWindow> = a_host;
+            let b_window: Rc<dyn flui_platform::PlatformWindow> = b_host;
+            crate::app::runner::window_routes::WindowRoutes::of(&*a_window).route_frame_requested(
+                move |_| {
+                    a_seen.fetch_add(1, Ordering::SeqCst);
+                    flui_platform::FrameOutcome::Produced
+                },
+            );
+            crate::app::runner::window_routes::WindowRoutes::of(&*b_window).route_frame_requested(
+                move |_| {
+                    b_seen.fetch_add(1, Ordering::SeqCst);
+                    flui_platform::FrameOutcome::Produced
+                },
+            );
+
+            APP_RUNTIME.with(|slot| {
+                let state = slot.borrow();
+                state.set_redraw_window(Rc::clone(&a_window));
+                state.set_redraw_window(Rc::clone(&b_window));
+                // Re-registering an existing window id must stay idempotent.
+                state.set_redraw_window(Rc::clone(&a_window));
+            });
+
+            let cross_thread_wake = APP_RUNTIME.with(|slot| slot.borrow().frame_wake_callback());
+            a_calls.store(0, Ordering::SeqCst);
+            b_calls.store(0, Ordering::SeqCst);
+            cross_thread_wake();
+            assert_eq!(
+                (
+                    a_calls.load(Ordering::SeqCst),
+                    b_calls.load(Ordering::SeqCst)
+                ),
+                (1, 1),
+                "loop-level cross-thread wake must poke every open window",
+            );
+
+            APP_RUNTIME.with(|slot| slot.borrow().wake_frame());
+            assert_eq!(
+                (
+                    a_calls.load(Ordering::SeqCst),
+                    b_calls.load(Ordering::SeqCst)
+                ),
+                (2, 2),
+                "direct owner-thread wake_frame must poke every open window without duplicates",
+            );
+
+            // Closing window B must release only B and keep window A registered for wakes.
+            let released_b =
+                APP_RUNTIME.with(|slot| slot.borrow().release_redraw_window_for(b_window.id()));
+            assert!(released_b.is_some(), "closing B releases its redraw slot");
+            drop(released_b);
+
+            a_calls.store(0, Ordering::SeqCst);
+            b_calls.store(0, Ordering::SeqCst);
+            cross_thread_wake();
+            APP_RUNTIME.with(|slot| slot.borrow().wake_frame());
+            assert_eq!(
+                (
+                    a_calls.load(Ordering::SeqCst),
+                    b_calls.load(Ordering::SeqCst)
+                ),
+                (2, 0),
+                "surviving window A must keep receiving loop-level wakes after sibling B closes",
+            );
+
+            let released = APP_RUNTIME.with(|slot| slot.borrow().clear_redraw_window());
+            drop(released);
             Ok(())
         }))
         .expect("headless loop");
@@ -330,6 +428,10 @@ fn host_delivery_contract() {
             (
                 "runtime_frame_wake_reaches_its_window_after_sibling_installation",
                 runtime_frame_wake_reaches_its_window_after_sibling_installation as fn(),
+            ),
+            (
+                "loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling",
+                loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling as fn(),
             ),
         ],
     );
