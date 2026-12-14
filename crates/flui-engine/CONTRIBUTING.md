@@ -10,7 +10,7 @@ page is what you need beyond the workspace-wide
 | File | Answers |
 |---|---|
 | [`README.md`](README.md) | What are the entry points? Which one do I use? |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | How is it built inside — the module map, the record/replay split, ownership, the invariants of each stage? |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | How is it built inside: the module map, the record/replay split, ownership, the invariants of each stage? |
 | this file | How do I compile, test, and debug a change? |
 
 ## Build
