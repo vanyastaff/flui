@@ -887,16 +887,18 @@ jobs:
           cargo nextest run -p flui --no-default-features --run-ignored all \
             --test facade_it -E 'test(/^(composited_layer_update_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
 
-      # The engine's goldens on the canonical adapter of ADR-0400 §6: lavapipe
+      # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
-      # exactly against `crates/flui-engine/tests/goldens/`. A frame that
+      # exactly against `crates/flui-engine/tests/goldens/` (the engine's render
+      # domains) and `tests/goldens/` (frames a `Tester` holds through the
+      # facade's `golden` feature). A frame that
       # differs writes its actual, expected and diff images, and a frame drawn
       # on an adapter other than the one `goldens.toml` names fails
       # (`FLUI_REQUIRE_GOLDENS`) and writes its actual: the candidate a
       # re-bless commits when the image moves the rasteriser (docs/testing.md,
       # "Engine goldens"). It runs after a failed readback step too. CI never
       # sets `FLUI_BLESS`.
-      - name: Engine goldens on lavapipe
+      - name: Goldens on lavapipe
         if: ${{ !cancelled() && matrix.part == 'gpu' }}
         env:
           FLUI_REQUIRE_GOLDENS: "1"
@@ -906,6 +908,8 @@ jobs:
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/goldens
         run: |
           cargo nextest run -p flui-engine --features testing --test golden \
+            --locked --no-fail-fast --test-threads 1
+          cargo nextest run -p flui --features golden --test facade_it -E 'test(/^golden::/)' \
             --locked --no-fail-fast --test-threads 1
 
       - name: GPU readbacks on GL

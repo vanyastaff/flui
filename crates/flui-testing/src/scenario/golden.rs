@@ -18,8 +18,16 @@ where
     /// As [`Self::try_golden`] fails, with the actual, expected and diff images written.
     #[track_caller]
     pub fn golden(&mut self, goldens: &Goldens, name: &str) -> Held {
-        self.try_golden(goldens, name)
-            .unwrap_or_else(|failure| panic!("{failure}"))
+        let held = self
+            .try_golden(goldens, name)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        // A frame the run did not verify, or wrote, is said where the test's output is read.
+        match &held {
+            Held::Skipped(report) => eprintln!("golden not verified: {report}"),
+            Held::Blessed(path) => eprintln!("{name}: blessed {}", path.display()),
+            _ => {}
+        }
+        held
     }
 
     /// [`Self::golden`], returning its failure.
