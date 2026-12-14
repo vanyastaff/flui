@@ -7,7 +7,7 @@
 //! (`ScriptedSimulatorScreen`).
 //!
 //! The screens are written out by hand as the Mac's accessibility API would serve them, from
-//! what `accesskit_ios` 0.2.2 hands UIKit (`NodeWrapper`, `PlatformNode` and
+//! what `accesskit_ios` 0.3.0 hands UIKit (`NodeWrapper`, `PlatformNode` and
 //! `filter_for_is_accessibility_element`) and what the bridge's vocabulary names
 //! (`FBSimulatorBridgeProtocol/BridgeAXTranslatorRole.swift` in `idb`), never computed with the
 //! lane's own table: a role typed out per element, the label as `AXDescription`, a static text's
@@ -245,11 +245,11 @@ fn controls_screen(identifiers: bool) -> HostScreen {
     HostScreen::new(SCREEN, elements)
 }
 
-/// Every arm of `accesskit_ios` 0.2.2's `NodeWrapper::traits` that sets a role's trait, written
+/// Every arm of `accesskit_ios` 0.3.0's `NodeWrapper::traits` that sets a role's trait, written
 /// out from its source: the AccessKit roles of each arm and the trait it sets.
 #[test]
 fn each_accesskit_role_takes_the_trait_accesskit_ios_sets() {
-    assert_eq!(ADAPTER_CHECKED_AGAINST, "0.2.2");
+    assert_eq!(ADAPTER_CHECKED_AGAINST, "0.3.0");
     let arms: &[(&[&str], RoleTrait)] = &[
         (
             &[
@@ -2939,7 +2939,7 @@ enum Named {
 }
 
 /// The roles page's rows in vocabulary order: the role's name, the `AXRole` and `AXSubrole` the
-/// bridge serves for the trait `accesskit_ios` 0.2.2 gives its AccessKit role (a button's trait
+/// bridge serves for the trait `accesskit_ios` 0.3.0 gives its AccessKit role (a button's trait
 /// for the button-like roles, none for most, which the bridge serves as a generic element), and
 /// where its label goes.
 const ROLE_ROWS: &[(&str, &str, Option<&str>, Named)] = &[

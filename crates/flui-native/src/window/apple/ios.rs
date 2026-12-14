@@ -258,15 +258,17 @@ define_class!(
             })
         }
 
-        #[unsafe(method(accessibilityHitTest:))]
-        fn accessibility_hit_test(&self, point: NSPoint) -> *mut AnyObject {
-            os_entry("accessibilityHitTest:", (), AfterPanic::Answer(|()| std::ptr::null_mut()), || {
+        // VoiceOver asks the two-argument form; iOS 27 no longer asks the
+        // one-argument `accessibilityHitTest:` (AccessKit#888).
+        #[unsafe(method(accessibilityHitTest:withEvent:))]
+        fn accessibility_hit_test(&self, point: NSPoint, event: Option<&UIEvent>) -> *mut AnyObject {
+            os_entry("accessibilityHitTest:withEvent:", (), AfterPanic::Answer(|()| std::ptr::null_mut()), || {
                 let at = ViewPoint { x: point.x, y: point.y };
                 match self.ivars().accessibility.get().and_then(|bridge| bridge.hit_test(at)) {
                     Some(element) => element.cast::<AnyObject>(),
-                    // SAFETY: UIView declares this selector; its answer is
-                    // autoreleased, as the bridge's is.
-                    None => unsafe { msg_send![super(self), accessibilityHitTest: point] },
+                    // SAFETY: UIKit's `UIAccessibilityHitTest` category on NSObject
+                    // declares this selector; its answer is autoreleased, as the bridge's is.
+                    None => unsafe { msg_send![super(self), accessibilityHitTest: point, withEvent: event] },
                 }
             })
         }

@@ -339,7 +339,7 @@ text-input paths its platform requires.
     Japanese and Chinese on the iOS Simulator (Confirmation).
 
 12. **Accessibility is `accesskit_ios::Adapter`**, the low-level one, forwarded from `FluiView`'s
-    `isAccessibilityElement`, `accessibilityElements` and `accessibilityHitTest:`. All its methods run
+    `isAccessibilityElement`, `accessibilityElements` and `accessibilityHitTest:withEvent:`. All its methods run
     on the main thread, which is the owner thread on iOS, so the Android cross-thread problem does not
     arise ([AccessKit/accesskit@a39329d28 adapters/ios/src/adapter.rs:318](https://github.com/AccessKit/accesskit/blob/a39329d28/adapters/ios/src/adapter.rs#L318), "all adapter methods must
     be called on the main thread"). The adapter is on objc2 0.5 beside FLUI's 0.6

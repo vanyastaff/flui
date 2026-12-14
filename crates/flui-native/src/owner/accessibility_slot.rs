@@ -26,7 +26,7 @@ pub(crate) trait ViewAccessibility {
     /// `accessibilityElements`, an autoreleased array.
     fn accessibility_elements(&self) -> Option<*mut c_void>;
 
-    /// `accessibilityHitTest:` at `point`, an autoreleased element or null.
+    /// `accessibilityHitTest:withEvent:` at `point`, an autoreleased element or null.
     fn hit_test(&self, point: ViewPoint) -> Option<*mut c_void>;
 
     /// The view moved into a window: an assistive technology already running
