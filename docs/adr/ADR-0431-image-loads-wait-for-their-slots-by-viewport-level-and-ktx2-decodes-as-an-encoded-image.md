@@ -1,6 +1,6 @@
 # ADR-0431: Image loads wait for their slots by viewport level, and a KTX2 container decodes as an encoded image
 
-- **Status:** Accepted (owner-approved roadmap step P1.5, 2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Supersedes:** [ADR-0250](ADR-0250-asset-registry-keeps-decoded-images.md) §3, only its order:
   "Load slots are granted in admission order", the decode slot's "earliest-admitted" and "Priority

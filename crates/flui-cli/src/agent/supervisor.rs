@@ -616,11 +616,10 @@ mod tests {
     /// endpoint holds is closed as it connects.
     #[test]
     fn the_endpoint_bounds_its_clients() {
-        let endpoint = RunEndpoint::serve(TOKEN.to_owned(), Duration::from_millis(200))
-            .expect("the endpoint starts");
-        let connect = || Stream::connect(name(endpoint.address()).unwrap()).expect("connect");
-
-        let newer = connect();
+        // The refusal is read under the run's own greeting wait: under the short one below a
+        // test thread descheduled between its connect and its hello is closed as silent.
+        let endpoint = RunEndpoint::start(TOKEN.to_owned()).expect("the endpoint starts");
+        let newer = Stream::connect(name(endpoint.address()).unwrap()).expect("connect");
         let mut writer = &newer;
         writeln!(
             writer,
@@ -631,7 +630,10 @@ mod tests {
             serde_json::from_str(&BufReader::new(&newer).lines().next().unwrap().unwrap()).unwrap();
         assert_eq!(refused["error"]["code"], "version", "{refused}");
 
-        let silent = polled(connect()).expect("non-blocking");
+        let endpoint = RunEndpoint::serve(TOKEN.to_owned(), Duration::from_millis(200))
+            .expect("the endpoint starts");
+        let silent = polled(Stream::connect(name(endpoint.address()).unwrap()).expect("connect"))
+            .expect("non-blocking");
         assert!(
             closed_within(&silent, Duration::from_secs(5)),
             "a client that sends no hello is closed"

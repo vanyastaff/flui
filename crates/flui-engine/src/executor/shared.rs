@@ -544,38 +544,11 @@ mod tests {
 mod death_log {
     use std::time::Duration;
 
+    use crate::tests::support::PanickingSubscriber;
     use crossbeam_channel::bounded;
-    use tracing::{
-        Event, Metadata, Subscriber,
-        span::{Attributes, Id, Record},
-    };
 
     use super::SharedState;
     use crate::executor::{ExecutorFailure, LIFECYCLE_CAPACITY};
-
-    struct PanickingSubscriber;
-
-    impl Subscriber for PanickingSubscriber {
-        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _span: &Attributes<'_>) -> Id {
-            Id::from_u64(1)
-        }
-
-        fn record(&self, _span: &Id, _values: &Record<'_>) {}
-
-        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
-
-        fn event(&self, _event: &Event<'_>) {
-            panic!("the subscriber fails on purpose");
-        }
-
-        fn enter(&self, _span: &Id) {}
-
-        fn exit(&self, _span: &Id) {}
-    }
 
     #[test]
     fn a_subscriber_that_panics_on_the_deaths_log_is_held_for_the_owner() {

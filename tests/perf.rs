@@ -120,6 +120,8 @@ const SCENARIOS: &[&str] = &[
     "dashboard_page_overview_1000",
     "dashboard_page_overview_300",
     "dashboard_page_overview_3000",
+    "dashboard_reclaim_300",
+    "dashboard_reclaim_3000",
     "dashboard_resize_1000",
     "dashboard_resize_300",
     "dashboard_resize_3000",

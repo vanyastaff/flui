@@ -161,7 +161,6 @@ impl DrawBatcher {
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
-        opacity: f32,
         rect: Rect<f64>,
         paint: &Paint,
     ) {
@@ -189,13 +188,7 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver
             // (ALPHA_BLENDING) pipeline. Non-SrcOver blend modes must route
@@ -367,7 +360,6 @@ impl DrawBatcher {
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
-        opacity: f32,
         rrect: RRect,
         paint: &Paint,
     ) {
@@ -401,13 +393,7 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver pipeline.
             // A non-SrcOver blend mode must route through the tessellated path.
@@ -601,7 +587,6 @@ impl DrawBatcher {
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
-        opacity: f32,
         rsuperellipse: flui_foundation::geometry::RSuperellipse,
         paint: &Paint,
     ) {
@@ -624,13 +609,7 @@ impl DrawBatcher {
                 corners,
             )
         {
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
             let radii = [
                 corners[0].x as f32,
                 corners[1].x as f32,
@@ -651,15 +630,7 @@ impl DrawBatcher {
         }
 
         let path = flui_painting::paint::Path::from_rsuperellipse(rsuperellipse);
-        if opacity < 1.0 && !paint.has_shader() {
-            let mut modulated = paint.clone();
-            modulated.color = paint
-                .color
-                .with_opacity(f64::from(paint.color.opacity() * opacity));
-            self.draw_path(segment, draw_order, state, &path, &modulated);
-        } else {
-            self.draw_path(segment, draw_order, state, &path, paint);
-        }
+        self.draw_path(segment, draw_order, state, &path, paint);
     }
 
     /// Record a filled circle or a stroked circle.
@@ -668,18 +639,11 @@ impl DrawBatcher {
     /// `Fill` and `paint.has_shader()`, `dispatch_shader` is called with
     /// `[radius; 4]` corner radii and the center±radius bounding rect, then
     /// returns early. A gradient stroke paints its tessellated outline.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state/opacity are disjoint FramePainter \
-                  fields passed as separate borrows; merging them into a context struct defeats \
-                  the disjoint-field borrow split"
-    )]
     pub(crate) fn draw_circle(
         &mut self,
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
-        opacity: f32,
         center: Point<f64>,
         radius: f32,
         paint: &Paint,
@@ -722,13 +686,7 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver pipeline;
             // non-SrcOver blend modes route through tessellation (aliased unless the
@@ -941,7 +899,6 @@ impl DrawBatcher {
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
-        opacity: f32,
         rect: Rect<f64>,
         paint: &Paint,
     ) {
@@ -986,15 +943,7 @@ impl DrawBatcher {
             return;
         }
 
-        // Fold the compositor layer opacity into the color (the instanced pipeline
-        // has no opacity uniform), mirroring `rect`/`rrect`/`circle`.
-        let color = if opacity < 1.0 {
-            paint
-                .color
-                .with_opacity(f64::from(paint.color.opacity() * opacity))
-        } else {
-            paint.color
-        };
+        let color = paint.color;
 
         if paint.style == PaintStyle::Fill && paint.blend_mode == BlendMode::SrcOver {
             // Instanced affine SDF path: encode the ellipse as a unit circle under
@@ -1216,11 +1165,6 @@ impl DrawBatcher {
     /// Stroked arcs stay tessellated (aliased), as do non-SrcOver fills that are
     /// coverage-destructive or too small for the SSAA tile. A gradient paints the
     /// tessellated fill or stroke.
-    ///
-    /// # Opacity
-    ///
-    /// Compositor layer opacity is folded into the color alpha before submission
-    /// (the instanced pipeline has no opacity uniform), mirroring `oval`/`circle`.
     #[expect(
         clippy::too_many_arguments,
         reason = "borrow-seam design: segment/draw_order/state are disjoint FramePainter fields \
@@ -1231,7 +1175,6 @@ impl DrawBatcher {
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
-        opacity: f32,
         rect: Rect<f64>,
         start_angle: f32,
         sweep_angle: f32,
@@ -1290,15 +1233,7 @@ impl DrawBatcher {
         let ry = rect.max.y * 0.5 - rect.min.y * 0.5;
 
         if paint.style == PaintStyle::Fill {
-            // Fold compositor layer opacity into the color alpha (the instanced
-            // pipeline has no opacity uniform), mirroring `rect`/`circle`/`oval`.
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
 
             // Instanced affine SDF path conditions (else → tessellate, correct
             // shape, aliased unless the SSAA tile takes it):

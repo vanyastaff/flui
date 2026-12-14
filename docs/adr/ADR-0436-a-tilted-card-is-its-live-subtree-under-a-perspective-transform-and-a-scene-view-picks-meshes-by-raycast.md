@@ -1,6 +1,6 @@
 # ADR-0436: A tilted card is its live subtree under a perspective transform, and a scene view picks its meshes by raycast
 
-- **Status:** Accepted (owner-approved roadmap step P2.2, 2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Revised:** 2026-12-10: the GPU engine draws a transform layer with a perspective row (ADR-0437), so the Consequences no longer limit the card to the headless and test hosts; §3 is built, its seam decided by [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md), so §2's render object takes an optional surface child
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
@@ -34,8 +34,8 @@
 and `Canvas::draw_scene3d` records them, but no render object paints a scene and no widget builds
 one. Perspective hit testing already works for any `RenderTransform` subtree: the hit walk inverts
 `hit_test_transform` and intersects the pointer's ray with the child's `z = 0` plane
-(`Matrix4::unproject_to_plane`), and `PipelineOwner::global_to_local` does the same. The roadmap
-step asks for two widgets: a card of live 2D content tilted in 3D (a button and a text field that
+(`Matrix4::unproject_to_plane`), and `PipelineOwner::global_to_local` does the same. The targets
+are two widgets: a card of live 2D content tilted in 3D (a button and a text field that
 still work), and a view that draws a lit 3D scene and reports which mesh a tap lands on; and for
 the scene types at the SDK's paths. How is a tilted card drawn and hit, how does a scene view
 answer a pointer, and what form will live 2D content on a mesh take?

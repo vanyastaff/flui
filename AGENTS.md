@@ -158,11 +158,12 @@ conversation:
 - **Build what is accepted before designing further.** `docs/gaps.md` lists the accepted ADR
   sections the code does not follow yet
   ([Accepted ADR sections not built yet](docs/gaps.md#accepted-adr-sections-not-built-yet)).
-  While ADR-0304, ADR-0305 or ADR-0306 has a bullet there, a change to `flui-layer`,
-  `flui-rendering`, `flui-painting` or `flui-engine` builds a task of
-  `docs/plans/specs/render-scaling/`, closes an item of `docs/gaps.md`, fixes a defect, or
-  carries an ADR (writing a new one or superseding an outdated one and rewriting the documents
-  that taught it in the same change).
+  A change to the render pipeline (`flui-layer`, `flui-rendering`, `flui-painting`,
+  `flui-engine`) says in its body which it is: it closes an item of `docs/gaps.md`, fixes a
+  defect, restructures code inside the accepted decisions and names the targets it holds
+  ("The agent sets the bar"), or makes a decision and carries its ADR (a new one, or one that
+  supersedes an outdated record and rewrites the documents that taught it in the same change).
+  A change that needs a decision no accepted ADR makes does not land ahead of that ADR.
 - **A replacement finishes in its own change.** A PR that brings a form to replace another (a
   primitive, an API, a rule, an ADR decision) moves every user of the old form and deletes it, or
   marks it `#[deprecated(note = "use …")]` and adds a `docs/gaps.md` entry for what is left.

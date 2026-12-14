@@ -319,6 +319,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
     clear_texture(&device, &queue, &render_view, wgpu::Color::WHITE);
@@ -425,6 +426,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
     clear_texture(&device, &queue, &render_view, wgpu::Color::WHITE);

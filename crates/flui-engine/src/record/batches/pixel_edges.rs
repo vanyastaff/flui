@@ -111,8 +111,8 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
             for anti_alias in [true, false] {
                 let mut paint = Paint::fill(Color::RED);
                 paint.anti_alias = anti_alias;
-                batcher.draw_rect(&mut segment, &mut order, &state, 1.0, BOX, &paint);
-                batcher.draw_rect(&mut segment, &mut order, &state, 1.0, BESIDE, &paint);
+                batcher.draw_rect(&mut segment, &mut order, &state, BOX, &paint);
+                batcher.draw_rect(&mut segment, &mut order, &state, BESIDE, &paint);
                 let instances = &segment.rect_batch.instances;
                 let (fill, beside) = (
                     covered(&instances[instances.len() - 2]),
@@ -134,7 +134,6 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
                 &mut segment,
                 &mut order,
                 &state,
-                1.0,
                 rrect,
                 &Paint::fill(Color::RED),
             );
@@ -150,7 +149,6 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
                 &mut segment,
                 &mut order,
                 &state,
-                1.0,
                 rse,
                 &Paint::fill(Color::RED),
             );
@@ -186,7 +184,7 @@ fn every_axis_aligned_pipeline_lands_on_pixel_edges() {
 
             // A blended rectangle takes the four-vertex route, which seals the segment.
             let clear = Paint::fill(Color::RED).with_blend_mode(BlendMode::Clear);
-            batcher.draw_rect(&mut segment, &mut order, &state, 1.0, BOX, &clear);
+            batcher.draw_rect(&mut segment, &mut order, &state, BOX, &clear);
             let Some(DrawItem::Segment(sealed)) = order.last() else {
                 panic!("{at}: a blended rect seals its segment");
             };
@@ -289,7 +287,6 @@ fn sizes_under(ratio: f64, offset: f64, motion: Motion) -> Vec<(f64, f64)> {
             &mut segment,
             &mut order,
             &state,
-            1.0,
             rect,
             &Paint::fill(Color::RED),
         );
@@ -298,7 +295,6 @@ fn sizes_under(ratio: f64, offset: f64, motion: Motion) -> Vec<(f64, f64)> {
             &mut segment,
             &mut order,
             &state,
-            1.0,
             rrect,
             &Paint::fill(Color::RED),
         );

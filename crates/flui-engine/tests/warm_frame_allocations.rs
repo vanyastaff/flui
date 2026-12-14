@@ -70,6 +70,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut painter = FramePainter::with_shared_device(
@@ -253,6 +254,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut painter = FramePainter::with_shared_device(
@@ -539,6 +541,7 @@ fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut painter = FramePainter::with_shared_device(
