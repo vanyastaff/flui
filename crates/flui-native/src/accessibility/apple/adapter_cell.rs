@@ -26,12 +26,17 @@ impl<A> AdapterCell<A> {
     /// detach asked for during `body` takes effect once the outermost call
     /// returns.
     pub(crate) fn with<R>(&self, body: impl FnOnce(&A) -> R) -> Option<R> {
-        let answer = {
-            let adapter = self.adapter.try_borrow().ok()?;
-            adapter.as_ref().map(body)
-        };
-        self.finish_pending_detach();
-        answer
+        struct FinishDetach<'a, A>(&'a AdapterCell<A>);
+        impl<A> Drop for FinishDetach<'_, A> {
+            fn drop(&mut self) {
+                self.0.finish_pending_detach();
+            }
+        }
+        // Guard is created before borrowing `self.adapter` so the `Ref` drops
+        // first and `finish_pending_detach` runs on both normal return and unwind.
+        let _finish = FinishDetach(self);
+        let adapter = self.adapter.try_borrow().ok()?;
+        adapter.as_ref().map(body)
     }
 
     /// Drop the adapter now, or, while a call is inside it, as soon as the
@@ -100,6 +105,21 @@ mod tests {
         });
         assert_eq!(inner, Some("nested"));
         assert_eq!(drops.get(), 1, "gone once the outermost call returned");
+        assert_eq!(cell.with(|_| ()), None);
+    }
+
+    #[test]
+    fn a_detach_during_a_panicking_call_still_drops_the_adapter() {
+        let drops = Rc::new(Cell::new(0));
+        let cell = AdapterCell::new(Counted(Rc::clone(&drops)));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cell.with(|_| {
+                cell.detach();
+                panic!("boom");
+            });
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(drops.get(), 1, "detach completes on unwind");
         assert_eq!(cell.with(|_| ()), None);
     }
 }

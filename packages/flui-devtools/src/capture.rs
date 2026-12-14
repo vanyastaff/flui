@@ -319,6 +319,7 @@ fn deliver(capture: &Capture, sinks: Vec<FrameSink>, frame: &CapturedFrame) {
 struct Ring {
     spans: VecDeque<CapturedSpan>,
     frames: VecDeque<CapturedFrame>,
+    retained_frame_spans: usize,
     produced: VecDeque<ProducedFrame>,
 }
 
@@ -725,25 +726,28 @@ impl Capture {
             while ring.spans.len() > self.shared.max_spans {
                 ring.spans.pop_front();
             }
+            ring.retained_frame_spans += frame.spans.len();
             ring.frames.push_back(frame.clone());
             while ring.frames.len() > self.shared.max_frames {
-                ring.frames.pop_front();
+                if let Some(evicted) = ring.frames.pop_front() {
+                    ring.retained_frame_spans -= evicted.spans.len();
+                }
             }
             // The span budget bounds the retained frames' contents too, oldest first; the frame
             // records themselves stay up to `max_frames`, and sinks below get the whole frame.
             let mut excess = ring
-                .frames
-                .iter()
-                .map(|frame| frame.spans.len())
-                .sum::<usize>()
+                .retained_frame_spans
                 .saturating_sub(self.shared.max_spans);
             for retained in &mut ring.frames {
                 if excess == 0 {
                     break;
                 }
                 let dropped = excess.min(retained.spans.len());
-                retained.spans.drain(..dropped);
-                excess -= dropped;
+                if dropped > 0 {
+                    retained.spans.drain(..dropped);
+                    ring.retained_frame_spans -= dropped;
+                    excess -= dropped;
+                }
             }
         }
         // Cloned out so a sink that reads the capture, adds a sink or removes one does not
@@ -1369,6 +1373,35 @@ mod tests {
             capture.frames_of(Some(runtime(2))).len(),
             2,
             "its own ring is bounded"
+        );
+    }
+
+    #[test]
+    fn max_frames_eviction_updates_retained_frame_span_count() {
+        let capture = Capture::bounded(CaptureLimits {
+            frames: 2,
+            spans: 2,
+        });
+        let subscriber = tracing_subscriber::registry().with(capture.layer());
+        flui_testing::log_capture::disarm_interest_cache();
+        tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
+            for _ in 0..4 {
+                let _frame = tracing::debug_span!(
+                    target: "flui.frame",
+                    "frame",
+                    runtime = runtime(1).as_u64()
+                )
+                .entered();
+                let _paint = tracing::debug_span!(target: "flui.frame", "paint").entered();
+            }
+        });
+
+        let frames = capture.frames_of(Some(runtime(1)));
+        assert_eq!(frames.len(), 2);
+        let retained_spans: usize = frames.iter().map(|frame| frame.spans().len()).sum();
+        assert_eq!(
+            retained_spans, 2,
+            "evicted frames must decrement retained_frame_spans so newer frames keep their spans"
         );
     }
 
