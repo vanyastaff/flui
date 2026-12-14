@@ -146,7 +146,7 @@ frame waited: a frame that waits for the worker's first set (§2) reports none.
 // crates/flui-engine/src/pipelines.rs
 pub(crate) enum WarmupScope { FirstFrame, EveryKey }
 
-// crates/flui-engine/src/pipelines/set.rs
+// crates/flui-engine/src/pipelines/deferred.rs
 pub(crate) enum DeferredPipeline { ClipMasks, PortableCoverage, Shape(BlendMode), /* … */ Scene3d }
 
 impl PipelineSet {
@@ -342,7 +342,7 @@ Failure paths:
   `a_lost_device_is_ordered_no_pipelines` (nor one being installed),
   `a_frame_that_builds_its_own_library_reports_every_pipeline_of_it`,
   `the_worker_saves_the_pipeline_cache_again_once_the_key_space_is_built`.
-- `crates/flui-engine/src/pipelines/set.rs`:
+- `crates/flui-engine/src/pipelines/deferred.rs`:
   `building_every_deferred_pipeline_leaves_none_to_build` (the list's counts and its order),
   `a_set_absorbs_what_a_copy_of_it_built`,
   `a_library_adopts_a_grown_set_of_a_new_format_with_no_build_counted`,

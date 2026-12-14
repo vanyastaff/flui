@@ -44,7 +44,7 @@ use crate::{
     layers::dispatcher::LayerDispatcher,
     painter::FramePainter,
     pipelines::WarmupScope,
-    pipelines::set::PipelineLibrary,
+    pipelines::library::PipelineLibrary,
     resources::external_textures::{ExternalTextureRegistry, KeptTextures},
     surface::factory::{PendingSurface, SurfaceFactory},
     surface::slot::{SlotDevice, WindowSlot},

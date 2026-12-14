@@ -33,9 +33,8 @@ use flui_foundation::panic::{FirstPanic, discard_payload};
 use crate::{
     device::domain::DeviceDomain,
     pipelines::{
-        PipelineDevice, WarmupScope, discard_logged,
-        set::{DeferredPipeline, PipelineLibrary, PipelineSet},
-        store::PipelineStore,
+        PipelineDevice, WarmupScope, deferred::DeferredPipeline, discard_logged,
+        library::PipelineLibrary, set::PipelineSet, store::PipelineStore,
     },
 };
 

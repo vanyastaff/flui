@@ -14,7 +14,7 @@ use flui_foundation::memory::MemoryPressureLevel;
 
 use crate::{
     layers::compositor::LayerCompositor,
-    pipelines::set::PipelineLibrary,
+    pipelines::library::PipelineLibrary,
     record::command_ir::{DrawItem, DrawSegment},
     record::state_stack::GpuStateStack,
     replay::GpuReplay,
