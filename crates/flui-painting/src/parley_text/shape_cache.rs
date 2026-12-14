@@ -37,6 +37,7 @@ use std::sync::{Arc, OnceLock};
 use flui_foundation::TextDirection;
 use lru::LruCache;
 use parley::Layout;
+use smallvec::SmallVec;
 
 use super::shape::{ParagraphLayout, ParagraphSpec, ShapedSpan, SpanBrush};
 use crate::display_list::ShapedParagraph;
@@ -207,9 +208,14 @@ pub(super) struct Miss {
     hash: u64,
 }
 
-/// A kept paragraph's [`ParagraphSpec`], owned.
+/// A kept paragraph's [`ParagraphSpec`], owned: its spans' lengths and
+/// styles, and their text read from the kept shaping where that holds it as
+/// it is, so the text is held once.
 struct ShapeKey {
-    spans: Box<[(String, Option<TextStyle>)]>,
+    spans: SmallVec<[(usize, Option<TextStyle>); 1]>,
+    /// The spans' text where the kept shaping holds another (an ellipsis
+    /// replaced its end); `None` reads it from the shaping.
+    text: Option<Box<str>>,
     default_style: Option<TextStyle>,
     font_size: f32,
     font_weight_adjustment: i32,
@@ -224,8 +230,10 @@ struct ShapeKey {
 
 impl ShapeKey {
     /// The spec's fields, every one named, so that a field added to
-    /// [`ParagraphSpec`] does not compile until the key holds it.
-    fn of(spec: &ParagraphSpec<'_>) -> Self {
+    /// [`ParagraphSpec`] does not compile until the key holds it; the spans'
+    /// text is held only where `shaped_text`, the text the paragraph laid out
+    /// from `spec` holds, is not it.
+    fn of(spec: &ParagraphSpec<'_>, shaped_text: &str) -> Self {
         let ParagraphSpec {
             spans,
             default_style,
@@ -240,7 +248,12 @@ impl ShapeKey {
             ellipsis,
         } = *spec;
         Self {
-            spans: spans.into(),
+            spans: spans
+                .iter()
+                .map(|(text, style)| (text.len(), style.clone()))
+                .collect(),
+            text: (!spans_text_is(spans, shaped_text))
+                .then(|| spans.iter().map(|(text, _)| text.as_str()).collect()),
             default_style: default_style.cloned(),
             font_size,
             font_weight_adjustment,
@@ -254,7 +267,9 @@ impl ShapeKey {
         }
     }
 
-    fn matches(&self, spec: &ParagraphSpec<'_>) -> bool {
+    /// Whether `spec` is the spec the key was made from; `shaped_text` is the
+    /// text of the shaping kept with the key.
+    fn matches(&self, spec: &ParagraphSpec<'_>, shaped_text: &str) -> bool {
         let ParagraphSpec {
             spans,
             default_style,
@@ -285,10 +300,19 @@ impl ShapeKey {
                 .spans
                 .iter()
                 .zip(spans)
-                .all(|((a_text, a_style), (b_text, b_style))| {
-                    a_text == b_text && style_matches_for_shape(a_style.as_ref(), b_style.as_ref())
+                .all(|((len, style), (text, other))| {
+                    *len == text.len() && style_matches_for_shape(style.as_ref(), other.as_ref())
                 })
+            && spans_text_is(spans, self.text.as_deref().unwrap_or(shaped_text))
     }
+}
+
+/// Whether `spans`' texts, one after another, are `text`.
+fn spans_text_is(spans: &[(String, Option<TextStyle>)], text: &str) -> bool {
+    spans
+        .iter()
+        .try_fold(text, |rest, (span, _)| rest.strip_prefix(span.as_str()))
+        .is_some_and(str::is_empty)
 }
 
 /// Compares the style fields hashed by [`hash_text_style`] (layout-affecting
@@ -319,19 +343,30 @@ fn style_heap_bytes(style: Option<&TextStyle>) -> usize {
         })
 }
 
-fn key_bytes(
-    spans: &[(String, Option<TextStyle>)],
-    default_style: Option<&TextStyle>,
-    ellipsis: Option<&str>,
-) -> usize {
-    let span = size_of::<(String, Option<TextStyle>)>();
+/// The bytes the key [`ShapeKey::of`] makes from `spec` and `shaped_text`
+/// holds, counted before it is made: its spans' records past the one held
+/// inline, the text it holds of its own, its styles' heap and its ellipsis.
+fn key_bytes(spec: &ParagraphSpec<'_>, shaped_text: &str) -> usize {
+    let spans = spec.spans;
+    let spilled = if spans.len() > 1 {
+        spans.len() * size_of::<(usize, Option<TextStyle>)>()
+    } else {
+        0
+    };
+    let text = if spans_text_is(spans, shaped_text) {
+        0
+    } else {
+        spans.iter().map(|(text, _)| text.len()).sum()
+    };
     size_of::<ShapeKey>()
-        + style_heap_bytes(default_style)
+        + spilled
+        + text
+        + style_heap_bytes(spec.default_style)
         + spans
             .iter()
-            .map(|(text, style)| span + text.len() + style_heap_bytes(style.as_ref()))
+            .map(|(_, style)| style_heap_bytes(style.as_ref()))
             .sum::<usize>()
-        + ellipsis.map_or(0, str::len)
+        + spec.ellipsis.map_or(0, str::len)
 }
 
 /// Hashes a canonical `f64` option so `-0.0` and `+0.0` hash identically,
@@ -568,7 +603,7 @@ impl ShapeCache {
         let hash = spec_hash(spec);
         let miss = Miss { hash };
         match self.entries.get_mut(&hash) {
-            Some(entry) if entry.key.matches(spec) => {
+            Some(entry) if entry.key.matches(spec, &entry.paragraph.shaping.text) => {
                 Ok((entry.paragraph.share(), entry.metrics.clone()))
             }
             _ => Err(miss),
@@ -602,12 +637,12 @@ impl ShapeCache {
         if paragraph_bytes > entry_cap {
             return;
         }
-        let estimated_key_bytes = key_bytes(spec.spans, spec.default_style, spec.ellipsis);
-        let bytes = paragraph_bytes.saturating_add(estimated_key_bytes);
+        let shaped_text = &paragraph.shaping.text;
+        let bytes = paragraph_bytes.saturating_add(key_bytes(spec, shaped_text));
         if bytes > entry_cap {
             return;
         }
-        let key = ShapeKey::of(spec);
+        let key = ShapeKey::of(spec, shaped_text);
         if let Some(replaced) = self.entries.pop(&miss.hash) {
             self.release(replaced, spare);
         }
@@ -659,6 +694,130 @@ impl ShapeCache {
         self.bytes -= entry.bytes;
         if spare.is_none() {
             *spare = entry.paragraph.shaping.into_unshared();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::TextDirection;
+
+    use super::{ParagraphSpec, ShapeKey, key_bytes};
+    use crate::typography::{FontWeight, TextAlign, TextStyle};
+
+    fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
+        ParagraphSpec {
+            spans,
+            default_style: None,
+            font_size: 16.0,
+            font_weight_adjustment: 0,
+            max_width: Some(400.0),
+            min_width: 0.0,
+            text_align: TextAlign::Start,
+            line_height: None,
+            direction: TextDirection::Ltr,
+            max_lines: None,
+            ellipsis: None,
+        }
+    }
+
+    fn spans(texts: &[&str]) -> Vec<(String, Option<TextStyle>)> {
+        texts
+            .iter()
+            .map(|text| ((*text).to_owned(), None))
+            .collect()
+    }
+
+    /// A key over a shaping that holds its spans' text holds none of its
+    /// own, and matches its spec over that text and no other.
+    #[test]
+    fn a_key_reads_its_text_from_the_shaping_that_holds_it() {
+        let kept = spans(&["Some ", "words"]);
+        let key = ShapeKey::of(&spec(&kept), "Some words");
+        assert!(key.text.is_none(), "the text is read from the shaping");
+        let one = spans(&["Some words"]);
+        assert_eq!(
+            key_bytes(&spec(&one), "Some words"),
+            size_of::<ShapeKey>(),
+            "a key over the shaping's text counts none"
+        );
+        assert_eq!(
+            key_bytes(&spec(&kept), "Some words"),
+            size_of::<ShapeKey>() + 2 * size_of::<(usize, Option<TextStyle>)>(),
+            "a key counts the span records it cannot hold inline"
+        );
+        assert!(key.matches(&spec(&kept), "Some words"));
+        assert!(
+            !key.matches(&spec(&kept), "Some wordz"),
+            "over another text"
+        );
+    }
+
+    /// A key over a shaping that holds another text (an ellipsis replaced its
+    /// end) holds its spans' text, and matches its spec whatever the shaping
+    /// holds.
+    #[test]
+    fn a_key_holds_the_text_a_cut_shaping_does_not() {
+        let kept = spans(&["Some ", "words"]);
+        let key = ShapeKey::of(&spec(&kept), "Some w…");
+        assert_eq!(key.text.as_deref(), Some("Some words"));
+        let one = spans(&["Some words"]);
+        assert_eq!(
+            key_bytes(&spec(&one), "Some w…"),
+            size_of::<ShapeKey>() + "Some words".len(),
+            "a key that holds its text counts it"
+        );
+        assert!(key.matches(&spec(&kept), "Some w…"));
+        let other = spans(&["Some ", "wordz"]);
+        assert!(
+            !key.matches(&spec(&other), "Some wordz"),
+            "its own text decides"
+        );
+    }
+
+    /// A key counts the heap its styles hold and its ellipsis, beside its
+    /// own size.
+    #[test]
+    fn a_key_counts_its_styles_and_its_ellipsis() {
+        let family = |name: &str| TextStyle {
+            font_family: Some(name.into()),
+            ..TextStyle::default()
+        };
+        let default_style = family("Inter");
+        let kept = vec![("Some words".to_owned(), Some(family("Mono")))];
+        let spec = ParagraphSpec {
+            default_style: Some(&default_style),
+            ellipsis: Some("…"),
+            ..spec(&kept)
+        };
+        assert_eq!(
+            key_bytes(&spec, "Some words"),
+            size_of::<ShapeKey>() + "Inter".len() + "Mono".len() + "…".len()
+        );
+    }
+
+    /// A spec whose spans differ from the key's in their text, their
+    /// boundaries, their count or their style does not match it over the
+    /// key's shaping, though its text may be that shaping's.
+    #[test]
+    fn a_key_matches_only_its_own_spans() {
+        let kept = spans(&["Some ", "words"]);
+        let key = ShapeKey::of(&spec(&kept), "Some words");
+        let bold = TextStyle {
+            font_weight: Some(FontWeight::W700),
+            ..TextStyle::default()
+        };
+        let mut styled = kept;
+        styled[1].1 = Some(bold);
+        let others = [
+            ("text", spans(&["Same ", "words"])),
+            ("boundaries", spans(&["Some", " words"])),
+            ("one span", spans(&["Some words"])),
+            ("an empty span", spans(&["Some ", "words", ""])),
+            ("style", styled),
+        ];
+        for (what, other) in others {
+            assert!(!key.matches(&spec(&other), "Some words"), "{what}");
         }
     }
 }

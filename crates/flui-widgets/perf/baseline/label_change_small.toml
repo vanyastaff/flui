@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [label_change_small]
-allocated_bytes = 13282
-allocations = 80
+allocated_bytes = 13252
+allocations = 76
 builds_run = 12
 damage_full = 0
 damage_rects = 1
