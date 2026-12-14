@@ -20,6 +20,9 @@ pub struct SurfaceBlitter {
     /// different formats, and a pipeline bakes its target's.
     blit_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, BlitPipeline>,
     transform_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, transform::TransformPipeline>,
+    /// Shared nearest-neighbour sampler and fullscreen quad vertex buffer
+    /// reused across all swapchain formats and both blit pipeline kinds.
+    shared_quad: Option<SharedQuad>,
     /// The driver's pipeline cache both kinds of pipeline are created through.
     driver_cache: Option<wgpu::PipelineCache>,
     /// The pipelines a frame built because no attach had built them for its
@@ -35,13 +38,14 @@ impl std::fmt::Debug for SurfaceBlitter {
             .finish_non_exhaustive()
     }
 }
+struct SharedQuad {
+    sampler: wgpu::Sampler,
+    vertex_buffer: wgpu::Buffer,
+}
+
 struct BlitPipeline {
     pipeline: Arc<wgpu::RenderPipeline>,
     bind_group_layout: Arc<wgpu::BindGroupLayout>,
-    /// Nearest-neighbour sampler — cached because its parameters never change.
-    sampler: Arc<wgpu::Sampler>,
-    /// Fullscreen-quad vertex buffer — cached because its contents never change.
-    vertex_buffer: Arc<wgpu::Buffer>,
     /// 2-slot LRU cache of `(intermediate_texture, bind_group)` matching the
     /// ping-pong pair of `RetainedTarget` (eliminates per-frame `create_view`
     /// and `create_bind_group` on presentation blits).
@@ -67,6 +71,7 @@ impl SurfaceBlitter {
             device,
             blit_pipelines: rustc_hash::FxHashMap::default(),
             transform_pipelines: rustc_hash::FxHashMap::default(),
+            shared_quad: None,
             driver_cache,
             demanded: std::cell::Cell::new(0),
         }
@@ -103,12 +108,44 @@ impl SurfaceBlitter {
         }
     }
 
+    /// Lazily create and return the shared nearest sampler and fullscreen-quad
+    /// vertex buffer reused by both identity and color-transform blit paths.
+    fn shared_quad(&mut self) -> (wgpu::Sampler, wgpu::Buffer) {
+        use wgpu::util::DeviceExt;
+        let quad = self.shared_quad.get_or_insert_with(|| {
+            let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("SurfaceBlitter Nearest Sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Nearest,
+                min_filter: wgpu::FilterMode::Nearest,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                ..Default::default()
+            });
+            let vertices = FullscreenVertex::fullscreen_quad();
+            let vertex_buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("SurfaceBlitter Fullscreen Quad Vertex Buffer"),
+                    contents: bytemuck::cast_slice(&vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            SharedQuad {
+                sampler,
+                vertex_buffer,
+            }
+        });
+        (quad.sampler.clone(), quad.vertex_buffer.clone())
+    }
+
     /// Release cached intermediate-texture bind groups under memory pressure.
     pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
         self.clear_bind_group_cache();
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
             self.blit_pipelines.clear();
             self.transform_pipelines.clear();
+            self.shared_quad = None;
         }
     }
 }
@@ -178,5 +215,32 @@ impl FullscreenVertex {
                 tex_coords: [1.0, 0.0],
             },
         ]
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_quad_reused_across_calls_and_cleared_on_critical_reclaim() {
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("SurfaceBlitter shared quad")
+        else {
+            return;
+        };
+        let mut blitter = SurfaceBlitter::new(device, queue);
+        assert!(blitter.shared_quad.is_none());
+
+        let (s1, v1) = blitter.shared_quad();
+        let (s2, v2) = blitter.shared_quad();
+        assert_eq!(s1, s2, "shared nearest sampler must be reused");
+        assert_eq!(v1, v2, "shared fullscreen quad buffer must be reused");
+
+        blitter.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
+        assert!(blitter.shared_quad.is_some());
+
+        blitter.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+        assert!(blitter.shared_quad.is_none());
     }
 }

@@ -445,21 +445,24 @@ impl GpuReplay {
         // One answer for the work admission, the backdrop and the membership
         // plane, so the three cannot disagree.
         let isolates_coverage = crate::pipelines::variants::coverage_must_not_fold(op.blend);
+        let needs_downsample = isolates_coverage || op.blend.is_advanced();
 
         if self.filter_attachment_depth != 0 {
             resources.admit_foreground_target((bucket_w, bucket_h), surface_format, 1)?;
-            resources.admit_foreground_target((tile_w, tile_h), surface_format, 1)?;
-            let downsample_count = if isolates_coverage { 2 } else { 1 };
-            let work = (tile_w as usize)
-                .checked_mul(tile_h as usize)
-                .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
-                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            resources.admit_effect_work(work)?;
-            resources.reserve_prepared(crate::device::domain::PreparedCost {
-                gpu_bytes: 80 * downsample_count,
-                cpu_bytes: 80 * downsample_count,
-                objects: 6 * downsample_count,
-            })?;
+            if needs_downsample {
+                resources.admit_foreground_target((tile_w, tile_h), surface_format, 1)?;
+                let downsample_count = if isolates_coverage { 2 } else { 1 };
+                let work = (tile_w as usize)
+                    .checked_mul(tile_h as usize)
+                    .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
+                    .ok_or(crate::error::Error::PreparedResourceOverflow)?;
+                resources.admit_effect_work(work)?;
+                resources.reserve_prepared(crate::device::domain::PreparedCost {
+                    gpu_bytes: 80 * downsample_count,
+                    cpu_bytes: 80 * downsample_count,
+                    objects: 6 * downsample_count,
+                })?;
+            }
         }
 
         let coverage_backdrop = if isolates_coverage {

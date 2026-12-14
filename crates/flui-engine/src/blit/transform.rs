@@ -5,8 +5,6 @@
 
 use std::sync::Arc;
 
-use wgpu::util::DeviceExt;
-
 use super::{FullscreenVertex, PreparedCost, SurfaceBlitter};
 use crate::error::Result;
 use crate::surface::color::{OutputParams, OutputTransform};
@@ -16,8 +14,6 @@ use crate::surface::color::{OutputParams, OutputTransform};
 pub(super) struct TransformPipeline {
     pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    vertex_buffer: wgpu::Buffer,
     params: wgpu::Buffer,
     /// 2-slot LRU cache of `(working_texture, bind_group)` matching
     /// `RetainedTarget` ping-ponging (eliminates per-frame `create_view` and
@@ -127,21 +123,6 @@ impl SurfaceBlitter {
                 multiview_mask: None,
                 cache: None,
             });
-            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("Present Transform Nearest Sampler"),
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Nearest,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                ..Default::default()
-            });
-            let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Present Transform Vertex Buffer"),
-                contents: bytemuck::cast_slice(&FullscreenVertex::fullscreen_quad()),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
             let params = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Present Transform Params"),
                 size: std::mem::size_of::<OutputParams>() as wgpu::BufferAddress,
@@ -151,8 +132,6 @@ impl SurfaceBlitter {
             TransformPipeline {
                 pipeline,
                 bind_group_layout,
-                sampler,
-                vertex_buffer,
                 params,
                 cached_bind_groups: [None, None],
             }
@@ -174,6 +153,7 @@ impl SurfaceBlitter {
         })?;
         let queue = Arc::clone(self.domain.queue());
         let device = Arc::clone(&self.device);
+        let (sampler, vertex_buffer) = self.shared_quad();
         let blit = self.transform_pipeline(surface_format, super::Asked::ByFrame);
         // Written ahead of the frame's submission, and a frame has one blit.
         queue.write_buffer(
@@ -203,7 +183,7 @@ impl SurfaceBlitter {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&blit.sampler),
+                        resource: wgpu::BindingResource::Sampler(&sampler),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -233,7 +213,7 @@ impl SurfaceBlitter {
         });
         pass.set_pipeline(&blit.pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        pass.set_vertex_buffer(0, blit.vertex_buffer.slice(..));
+        pass.set_vertex_buffer(0, vertex_buffer.slice(..));
         pass.draw(0..6, 0..1);
         drop(pass);
         Ok(permit)
