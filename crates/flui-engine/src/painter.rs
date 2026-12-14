@@ -917,11 +917,7 @@ impl FramePainter {
         std::mem::replace(&mut self.current_segment, replacement)
     }
 
-    pub(super) fn park_empty_segment(&mut self, segment: Box<DrawSegment>) {
-        self.batcher.pool.park_segment(segment);
-    }
-
-    fn finish_current_segment(&mut self) {
+    pub(super) fn finish_current_segment(&mut self) {
         self.batcher
             .pool
             .finish_boxed_segment(&mut self.current_segment, &mut self.draw_order);
@@ -1387,11 +1383,15 @@ impl FramePainter {
 // ===== Submodule declarations =====
 mod backdrop;
 pub(crate) use backdrop::{BackdropGeometry, BackdropPlan, backdrop_backing};
+mod bounds;
 mod draw;
+mod image_filter;
 mod layer;
 mod mesh_surface;
+mod opacity_elision;
 mod projective;
 pub(crate) use projective::TransformScope;
+mod shader_mask;
 mod transform_clip;
 
 // ─── Shared growth helper ─────────────────────────────────────────────────────

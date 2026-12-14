@@ -647,7 +647,7 @@ mod gpu_tests {
 
     // ── B9: Circle content AABB — radius factor must be included ─────────────
 
-    // ── B10: Gradient fallback — content_aabb returns None for gradient kinds ──
+    // ── B10: Gradient fallback: segment_content_aabb returns None for gradient kinds ──
 
     // ── B11: Rect-only layer still fires optimization after gradient gate ─────
 
