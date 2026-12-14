@@ -15,16 +15,20 @@
 //! container that is no element itself. Which trait picks which of them is read from those names;
 //! no Simulator run has pinned it yet, so a run that reads another role corrects this table.
 //!
-//! The traits keep few roles apart: every role `accesskit_ios` gives no trait (a text field, a
-//! list, a progress indicator) is a generic element, so VoiceOver on iOS reads it by its label and
-//! value alone. [`ROLES`] composes FLUI's role mapping (ADR-0203), the AccessKit role FLUI
-//! publishes for each [`SemanticsRole`], with both halves.
+//! The traits keep few roles apart: every role `accesskit_ios` gives no trait (a list, a progress
+//! indicator) is a generic element, so VoiceOver on iOS reads it by its label and
+//! value alone. An editable text input is the exception the table cannot state: its element is
+//! the adapter's `AccessKitTextInputNode`, which adds the UIKit traits of a `UITextInput` view
+//! standing in for the field, and UIKit, not the adapter, decides those, so the table keeps the
+//! adapter's own (none) until a Simulator run reads the role the bridge gives it. [`ROLES`]
+//! composes FLUI's role mapping (ADR-0203), the AccessKit role FLUI publishes for each
+//! [`SemanticsRole`], with both halves.
 
 use flui_protocol::semantics::SemanticsRole;
 use flui_protocol::wire::Role;
 
 /// The `accesskit_ios` version [`role_trait`] was transcribed from.
-pub const ADAPTER_CHECKED_AGAINST: &str = "0.2.2";
+pub const ADAPTER_CHECKED_AGAINST: &str = "0.3.0";
 
 /// The subrole the bridge gives a toggle.
 pub const SWITCH_SUBROLE: &str = "AXSwitch";

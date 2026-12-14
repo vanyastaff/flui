@@ -465,7 +465,7 @@ wayland-cursor = { version = "0.31", optional = true }
 # host speaks the client half of, on their pure-Rust backend, so a test needs
 # no compositor installed.
 wayland-server = { workspace = true, optional = true }
-accesskit_unix = { version = "0.24", optional = true }
+accesskit_unix = { version = "0.24.2", optional = true }
 zbus = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 # `net`: the readiness of the XIM client's X connection (`AsyncFd`).
@@ -618,13 +618,13 @@ objc2-core-haptics = { workspace = true, features = [
 # Automation `ScrollPattern`
 # (docs/gaps.md#accessibility-bridge-fidelity-properties-and-announcements).
 [target.'cfg(target_os = "windows")'.dependencies.accesskit_windows]
-version = "0.35.2"
+version = "0.35.3"
 
 # NSAccessibility bridge for macOS, which every AppKit window builds, in the
 # same 0.25 accesskit cohort. Uses the same objc2 binding family as the
 # backend.
 [target.'cfg(target_os = "macos")'.dependencies.accesskit_macos]
-version = "0.27.2"
+version = "0.27.3"
 
 # UIAccessibility (ADR-0255 decision 12): the low-level adapter, which the
 # window's own view forwards to. Same 0.25 accesskit cohort; it is built on
@@ -633,19 +633,17 @@ version = "0.27.2"
 # no assistive focus
 # (docs/gaps.md#accessibility-bridge-fidelity-properties-and-announcements).
 [target.'cfg(target_os = "ios")'.dependencies.accesskit_ios]
-version = "0.2.2"
+version = "0.3.0"
 
 # TalkBack (docs/gaps.md#no-accessibility-on-mobile-and-the-web): the low-level
 # adapter, which `FluiView`'s
 # node provider forwards to on the Java main thread. Same 0.25 accesskit
-# cohort. It is built on jni 0.21 beside FLUI's 0.22, and the two meet only
-# through raw pointers (the environment and the view in, the node info out),
-# until accesskit_android moves to jni 0.22. The published adapter keeps
+# cohort, on the same jni 0.22 as the backend. The published adapter keeps
 # TalkBack's cursor to itself and sets no `viewIdResourceName`, so Android
 # reports no assistive focus and no identifier
 # (docs/gaps.md#accessibility-bridge-fidelity-properties-and-announcements).
 [target.'cfg(target_os = "android")'.dependencies.accesskit_android]
-version = "0.9.1"
+version = "0.10.0"
 
 [features]
 default = ["desktop"]
