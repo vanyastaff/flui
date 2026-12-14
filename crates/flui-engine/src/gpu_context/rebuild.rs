@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use flui_foundation::panic::contain_os_entry;
+
 use crate::{
     device::{backend::Attempt, domain::DeviceDomain, probe::GpuDevice},
     error::{Error, Result},
@@ -110,26 +112,35 @@ fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<
 /// Route the device's faults through `tracing`, and mark the domain lost when
 /// the driver reports the device gone, so the next window frame answers
 /// [`Error::DeviceLost`] instead of failing blind.
+///
+/// wgpu calls both closures from inside its own calls (a submit, a poll,
+/// `Device::destroy`), so each is an entry from outside the crate: the log (a
+/// subscriber is user code) and the owner's `loss_wake` run contained, and the
+/// domain is marked lost before either of them, so a panic in one still
+/// leaves the loss recorded and never unwinds through wgpu's frames.
 pub(super) fn install_device_diagnostics(
     domain: &Arc<DeviceDomain>,
     loss_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let device = domain.device();
     device.on_uncaptured_error(Arc::new(|error: wgpu::Error| {
-        tracing::error!(
-            %error,
-            "wgpu uncaptured error (validation / out-of-memory / internal)",
-        );
+        contain_os_entry("wgpu uncaptured error", || {
+            tracing::error!(
+                %error,
+                "wgpu uncaptured error (validation / out-of-memory / internal)",
+            );
+        });
     }));
     let lost = Arc::downgrade(domain);
     device.set_device_lost_callback(move |reason, message| {
-        tracing::error!(?reason, %message, "wgpu device lost: the GPU context is gone");
-        let Some(domain) = lost.upgrade() else {
-            return;
-        };
-        domain.mark_lost();
+        if let Some(domain) = lost.upgrade() {
+            domain.mark_lost();
+        }
+        contain_os_entry("wgpu device lost", || {
+            tracing::error!(?reason, %message, "wgpu device lost: the GPU context is gone");
+        });
         if let Some(wake) = &loss_wake {
-            wake();
+            contain_os_entry("wgpu device lost wake", || wake());
         }
     });
 }
@@ -331,5 +342,77 @@ impl GpuContext {
         }
         let slots = &self.slots;
         self.refusals.take(|id| slots.get(id).is_some())
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::install_device_diagnostics;
+    use crate::{device::domain::DeviceDomain, tests::support::PanickingSubscriber};
+
+    /// Destroy the device and poll it: wgpu reports the loss from inside the
+    /// poll, so a panic the callback let out unwinds out of this call.
+    fn lose(domain: &DeviceDomain) {
+        let device = domain.device();
+        device.destroy();
+        let _polled = device.poll(wgpu::PollType::Poll);
+    }
+
+    fn domain() -> Arc<DeviceDomain> {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        DeviceDomain::new(device, queue)
+    }
+
+    #[test]
+    fn a_panicking_loss_wake_stays_inside_the_device_lost_callback() {
+        let domain = domain();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+                panic!("the owner's wake panicked");
+            })
+        };
+        install_device_diagnostics(&domain, Some(wake));
+
+        let destroyed = flui_foundation::panic::catch(|| lose(&domain));
+
+        assert!(destroyed.is_ok(), "the wake's panic left wgpu's callback");
+        assert_eq!(woken.load(Ordering::SeqCst), 1, "the wake ran once");
+        assert!(domain.is_lost(), "the loss is recorded before the wake");
+    }
+
+    #[test]
+    fn a_panicking_subscriber_still_marks_the_device_lost_and_wakes_the_owner() {
+        let domain = domain();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        install_device_diagnostics(&domain, Some(wake));
+
+        let destroyed = tracing::subscriber::with_default(PanickingSubscriber, || {
+            flui_foundation::panic::catch(|| lose(&domain))
+        });
+
+        assert!(
+            destroyed.is_ok(),
+            "the subscriber's panic left wgpu's callback"
+        );
+        assert!(domain.is_lost());
+        assert_eq!(
+            woken.load(Ordering::SeqCst),
+            1,
+            "the wake ran after the log panicked"
+        );
     }
 }
