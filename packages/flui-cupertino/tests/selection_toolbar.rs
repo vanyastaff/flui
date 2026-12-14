@@ -14,7 +14,7 @@ use flui_painting::paint::{Path, PathCommand};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_sdk::foundation::TextDirection;
-use flui_sdk::geometry::{Point, RRect, Rect};
+use flui_sdk::geometry::{DevicePixelRatio, Point, RRect, Rect};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{Alignment, DrawOp};
 use flui_sdk::platform::{Brightness, TargetPlatform};
@@ -72,6 +72,8 @@ fn app(
     direction: TextDirection,
     platform: TargetPlatform,
     width: u32,
+    ratio: f64,
+    height: u32,
     content: BoxedView,
 ) -> Tester {
     let mut theme = CupertinoThemeData::default();
@@ -82,11 +84,15 @@ fn app(
             DefaultSelectionStyle::new(SelectionStyle::new(HIGHLIGHT, HIGHLIGHT), content),
         ))
         .theme(theme),
-        TestWindow::new(WindowSpec::new(width, 300).platform(platform)),
+        TestWindow::new(
+            WindowSpec::new(width, height)
+                .platform(platform)
+                .scale(DevicePixelRatio::try_new(ratio).expect("a screen ratio")),
+        ),
     )
 }
 
-/// What the toolbar drew, in the window's coordinates.
+/// What the toolbar drew, in the window's logical coordinates.
 #[derive(Debug)]
 struct Drawn {
     /// The rounded rects in the bar's colour, with their corner radius.
@@ -110,7 +116,7 @@ fn corners(path: &Path, map: impl Fn(Point<f64>) -> Point<f64>) -> Vec<Point<f64
         .collect()
 }
 
-fn drawn(t: &mut Tester, bar: Color, divider: Color) -> Drawn {
+fn drawn(t: &mut Tester, bar: Color, divider: Color, ratio: f64) -> Drawn {
     let commands = t
         .frame()
         .draw_commands(&find::role(Role::Toolbar))
@@ -120,14 +126,18 @@ fn drawn(t: &mut Tester, bar: Color, divider: Color) -> Drawn {
         arrows: Vec::new(),
         shadows: Vec::new(),
         labels: Vec::new(),
-        dividers: commands.rects_of(divider),
+        dividers: commands
+            .rects_of(divider)
+            .into_iter()
+            .map(|rect| logical(rect, ratio))
+            .collect(),
     };
     for command in &commands {
         match &command.op {
             DrawOp::RRect { rrect, paint } if paint.color == bar => {
                 let shape: &RRect = command.payload(*rrect);
                 drawn.bars.push((
-                    command.transform.transform_rect(&shape.rect),
+                    logical(command.transform.transform_rect(&shape.rect), ratio),
                     shape.top_left.x,
                 ));
             }
@@ -135,7 +145,7 @@ fn drawn(t: &mut Tester, bar: Color, divider: Color) -> Drawn {
                 let shape: &Path = command.payload(*path);
                 drawn.arrows.push(corners(shape, |point| {
                     let (x, y) = command.transform.transform_point(point.x, point.y);
-                    Point::new(x, y)
+                    Point::new(x / ratio, y / ratio)
                 }));
             }
             DrawOp::Shadow { color, .. } => drawn.shadows.push(*color),
@@ -146,14 +156,25 @@ fn drawn(t: &mut Tester, bar: Color, divider: Color) -> Drawn {
     drawn
 }
 
-/// The highlight of the selected word.
-fn highlight(t: &mut Tester) -> Rect {
+/// `rect`, drawn in device pixels at `ratio`, in logical pixels.
+fn logical(rect: Rect, ratio: f64) -> Rect {
+    Rect::from_ltrb(
+        rect.left() / ratio,
+        rect.top() / ratio,
+        rect.right() / ratio,
+        rect.bottom() / ratio,
+    )
+}
+
+/// The highlight of the selected word, in logical pixels.
+fn highlight(t: &mut Tester, ratio: f64) -> Rect {
     t.frame()
         .draw_commands(&find::root())
         .expect("the app paints")
         .rects_of(HIGHLIGHT)
         .into_iter()
         .reduce(|a, b| a.union(&b))
+        .map(|rect| logical(rect, ratio))
         .expect("the selection is highlighted")
 }
 
@@ -163,36 +184,124 @@ fn near(a: f64, b: f64) -> bool {
 
 /// The bar, its arrow toward the selected word on the side the toolbar
 /// stands, the shadow in the light only, the label and divider colours;
-/// elsewhere than iOS and Android none of it.
+/// elsewhere than iOS, Android and Fuchsia none of it.
 pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
-    for (name, brightness, direction, at_top) in [
-        ("light", Brightness::Light, TextDirection::Ltr, false),
-        (
-            "right to left",
-            Brightness::Light,
-            TextDirection::Rtl,
-            false,
+    struct Case {
+        name: &'static str,
+        brightness: Brightness,
+        direction: TextDirection,
+        platform: TargetPlatform,
+        ratio: f64,
+        /// Where the paragraph stands in the window.
+        at: Alignment,
+        text: &'static str,
+    }
+    let case = |name, brightness, direction, platform, ratio, at, text| Case {
+        name,
+        brightness,
+        direction,
+        platform,
+        ratio,
+        at,
+        text,
+    };
+    let (light, dark) = (Brightness::Light, Brightness::Dark);
+    let (ltr, rtl) = (TextDirection::Ltr, TextDirection::Rtl);
+    let words = "alpha beta gamma";
+    for Case {
+        name,
+        brightness,
+        direction,
+        platform,
+        ratio,
+        at,
+        text,
+    } in [
+        case(
+            "light",
+            light,
+            ltr,
+            TargetPlatform::iOS,
+            1.0,
+            Alignment::CENTER,
+            words,
         ),
-        ("dark", Brightness::Dark, TextDirection::Ltr, false),
-        (
+        case(
+            "right to left",
+            light,
+            rtl,
+            TargetPlatform::iOS,
+            1.0,
+            Alignment::CENTER,
+            words,
+        ),
+        case(
+            "dark",
+            dark,
+            ltr,
+            TargetPlatform::iOS,
+            1.0,
+            Alignment::CENTER,
+            words,
+        ),
+        case(
+            "android",
+            light,
+            ltr,
+            TargetPlatform::Android,
+            1.0,
+            Alignment::CENTER,
+            words,
+        ),
+        case(
+            "fuchsia",
+            light,
+            ltr,
+            TargetPlatform::Fuchsia,
+            1.0,
+            Alignment::CENTER,
+            words,
+        ),
+        case(
+            "ratio 2",
+            light,
+            ltr,
+            TargetPlatform::iOS,
+            2.0,
+            Alignment::CENTER,
+            words,
+        ),
+        case(
             "below a line at the top",
-            Brightness::Light,
-            TextDirection::Ltr,
-            true,
+            light,
+            ltr,
+            TargetPlatform::iOS,
+            1.0,
+            Alignment::TOP_CENTER,
+            words,
+        ),
+        // The word at the window's left edge: the toolbar is moved inward
+        // and the tip stops short of the bar's corner.
+        case(
+            "a word at the edge",
+            light,
+            ltr,
+            TargetPlatform::iOS,
+            1.0,
+            Alignment::CENTER_LEFT,
+            "ab",
         ),
     ] {
-        let alignment = if at_top {
-            Alignment::TOP_CENTER
-        } else {
-            Alignment::CENTER
-        };
+        let at_top = at == Alignment::TOP_CENTER;
         let mut t = app(
             brightness,
             direction,
-            TargetPlatform::iOS,
+            platform,
             400,
-            Align::new(alignment)
-                .child(SelectionArea::new(Text::new("alpha beta gamma")))
+            ratio,
+            300,
+            Align::new(at)
+                .child(SelectionArea::new(Text::new(text)))
                 .boxed(),
         );
         long_press_middle(&mut t);
@@ -201,8 +310,8 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
         } else {
             (BAR_LIGHT, DIVIDER_LIGHT, Color::BLACK)
         };
-        let word = highlight(&mut t);
-        let found = drawn(&mut t, bar, divider);
+        let word = highlight(&mut t, ratio);
+        let found = drawn(&mut t, bar, divider, ratio);
         let [(body, radius)] = found.bars.as_slice() else {
             panic!("{name}: the toolbar draws one bar in {bar:?}: {found:?}");
         };
@@ -228,13 +337,21 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
             near(tip.y, tip_y) && near(left.y, base_y) && near(right.y, base_y) && !toward,
             "{name}: the arrow points from the bar at the word {word:?}: {arrow:?}, bar {body:?}"
         );
+        // The tip stands over the word's middle, or 8 + 7 px in from the
+        // bar's left end where the word lies left of that.
+        let tip_x = word.center().x.max(body.left() + 15.0);
         assert!(
-            near(tip.x, word.center().x)
+            near(tip.x, tip_x)
                 && near(right.x - left.x, 14.0)
                 && near(f64::midpoint(left.x, right.x), tip.x),
-            "{name}: the arrow is 14 px wide, its tip over the word's middle {}: {arrow:?}",
-            word.center().x
+            "{name}: the arrow is 14 px wide, its tip at {tip_x}: {arrow:?}, bar {body:?}"
         );
+        if at == Alignment::CENTER_LEFT {
+            assert!(
+                word.center().x < body.left() + 15.0,
+                "{name}: the word lies left of the arrow's least x: {word:?}, bar {body:?}"
+            );
+        }
         let shadow = Color::BLACK.with_opacity(0.2);
         let expected_shadows = usize::from(brightness == Brightness::Light);
         assert_eq!(
@@ -257,7 +374,8 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
                 && found
                     .dividers
                     .iter()
-                    .all(|line| near(line.width(), 1.0) && near(line.height(), body.height())),
+                    .all(|line| (line.width() - 1.0 / ratio).abs() < 0.01
+                        && near(line.height(), body.height())),
             "{name}: a divider one device pixel wide stands between each two commands: {:?}",
             found.dividers
         );
@@ -269,18 +387,47 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
             TextDirection::Ltr,
             platform,
             400,
+            1.0,
+            300,
             Align::new(Alignment::CENTER)
                 .child(SelectionArea::new(Text::new("alpha beta gamma")))
                 .boxed(),
         );
         long_press_middle(&mut t);
-        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT);
+        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
         assert!(
             found.bars.is_empty() && found.arrows.is_empty(),
             "{platform:?}: no Cupertino bar shows: {found:?}"
         );
         t.finish();
     }
+}
+
+/// A window with room for the toolbar on neither side of the line: the bar
+/// covers the selection and draws no arrow, which would point away from it.
+pub fn a_toolbar_that_covers_the_selection_draws_no_arrow() {
+    let mut t = app(
+        Brightness::Light,
+        TextDirection::Ltr,
+        TargetPlatform::iOS,
+        400,
+        1.0,
+        70,
+        Align::new(Alignment::CENTER)
+            .child(SelectionArea::new(Text::new("alpha beta gamma")))
+            .boxed(),
+    );
+    long_press_middle(&mut t);
+    let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
+    let word = highlight(&mut t, 1.0);
+    let [(body, _)] = found.bars.as_slice() else {
+        panic!("the toolbar draws one bar: {found:?}");
+    };
+    assert!(
+        body.top() < word.bottom() && body.bottom() > word.top() && found.arrows.is_empty(),
+        "a bar over the word {word:?} draws no arrow: {found:?}"
+    );
+    t.finish();
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -330,6 +477,8 @@ pub fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
             direction,
             TargetPlatform::iOS,
             150,
+            1.0,
+            300,
             Actions::new(
                 Align::new(Alignment::CENTER).child(
                     SelectionArea::new(Text::new("alpha beta"))

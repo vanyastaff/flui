@@ -100,7 +100,7 @@ const FOCUS_WIDTH: f64 = 3.5;
 /// above it at the left end and below it at the right, in
 /// `CupertinoColors::SYSTEM_BLUE`, and an invisible box over a caret's line,
 /// reaching 5.25 px above and below it, that a drag of the caret starts on.
-/// On iOS and Android its commands show on Flutter's Cupertino toolbar: a
+/// On iOS, Android and Fuchsia its commands show on Flutter's Cupertino toolbar: a
 /// bar with corners of radius 8 and an arrow pointing at the selection,
 /// one-pixel dividers between the commands, and chevrons stepping between
 /// pages when they do not fit; on other platforms the plain toolbar.
@@ -224,10 +224,11 @@ impl CupertinoApp {
         self
     }
 
-    /// Wrap the routing subtree — passed straight
-    /// through to `WidgetsApp` (the published [`CupertinoTheme`] sits above
+    /// Wraps the routing subtree. The published [`CupertinoTheme`] sits above
     /// the whole `WidgetsApp`, so the builder's context resolves it without
-    /// any extra wrapper — unlike `MaterialApp`'s double-`Builder`).
+    /// a wrapper of its own; what the builder returns is wrapped in turn in the
+    /// app's selection menu, so a `DefaultSelectionControls` the builder
+    /// returns still decides for the subtree below it.
     #[must_use]
     pub fn builder(
         mut self,

@@ -4,7 +4,8 @@
 //!
 //! Flutter 3.50.2 builds it in `CupertinoTextSelectionToolbar`
 //! (`cupertino/text_selection_toolbar.dart:22-58` for the sizes and colours,
-//! 133-149 for the shadow, 236-500 for the shape, 694-746 for the chevrons)
+//! 133-149 and 430-441 for the shadow, 236-500 for the shape, 694-746 for
+//! the chevrons)
 //! and `CupertinoTextSelectionToolbarButton`
 //! (`cupertino/text_selection_toolbar_button.dart:14-32` for the style and
 //! the padding). The bar is `0xFFF6F6F6`, `0xFF222222` in the dark, with
@@ -20,16 +21,23 @@
 //! of its own that can disagree with where the layout delegate put the bar.
 //! The bar reserves the arrow's 7 px on both sides and draws the arrow on
 //! the placed side, so its size does not depend on the side; the far band
-//! stays empty and takes no touch. Flutter's back chevron points left and
+//! stays empty and takes no touch. The host places the whole box, so the
+//! bar stands 7 px further from the window's edge than Flutter's, and a
+//! line with between the bar's height plus 15 and plus 22 px of room above
+//! gets the toolbar below where Flutter puts it above. Where the toolbar
+//! has room on neither side and covers the selection, no arrow is drawn.
+//! Flutter's back chevron points left and
 //! sits at the left under a right-to-left direction too; here the pages
 //! mirror and each chevron points the way its button steps.
 //!
-//! Flutter shows this toolbar on iOS and Android
+//! Flutter shows this toolbar on iOS, Android and Fuchsia
 //! (`CupertinoAdaptiveTextSelectionToolbar.build`,
 //! `cupertino/adaptive_text_selection_toolbar.dart:211-225`); under any other
 //! [`PlatformConvention`] the menu shows the plain toolbar, which the macOS
 //! and desktop looks are still to replace. The popup a secondary click opens
-//! stays the plain one. The pressed highlight of a button, the fade and size
+//! stays the plain one. The toolbar is built in the overlay, so its colours
+//! follow the app's `CupertinoTheme`, not one a page wraps the selection in.
+//! The pressed highlight of a button, the fade and size
 //! transition between pages and the swipe that steps them are not drawn yet
 //! (issue #3960).
 
@@ -190,8 +198,9 @@ struct ArrowPainter {
 
 impl ArrowPainter {
     /// The arrow's three corners in the toolbar's coordinates, base first,
-    /// for a toolbar of `size`: none before the first placement or on a bar
-    /// too narrow for the arrow between its corners.
+    /// for a toolbar of `size`: none before the first placement, on a bar
+    /// too narrow for the arrow between its corners, or on a toolbar that
+    /// covers the selection.
     fn triangle(&self, size: Size) -> Option<[Point<f64>; 3]> {
         let placement = self.placement.get()?;
         let half = ARROW_WIDTH / 2.0;
@@ -205,6 +214,16 @@ impl ArrowPainter {
         } else {
             low
         };
+        // A toolbar with room on neither side covers the selection: its
+        // anchor lies inside the box, and an arrow would point away from it.
+        let anchor_y = placement.anchor().dy;
+        let beyond = match placement.side() {
+            ToolbarSide::Above => anchor_y >= size.height,
+            ToolbarSide::Below => anchor_y <= 0.0,
+        };
+        if !beyond {
+            return None;
+        }
         // The base runs a pixel into the bar, so no seam shows between them.
         let (base, tip) = match placement.side() {
             ToolbarSide::Above => (size.height - ARROW_HEIGHT - 1.0, size.height),
@@ -253,7 +272,7 @@ impl SelectionMenu for CupertinoSelectionMenu {
     ) -> BoxedView {
         if !matches!(
             PlatformConvention::of(ctx),
-            TargetPlatform::iOS | TargetPlatform::Android
+            TargetPlatform::iOS | TargetPlatform::Android | TargetPlatform::Fuchsia
         ) {
             return PlainSelectionMenu.toolbar(items, placement, ctx);
         }

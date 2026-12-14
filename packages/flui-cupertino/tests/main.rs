@@ -122,6 +122,10 @@ fn component_contracts() {
             selection_toolbar::a_narrow_toolbar_steps_between_pages_with_its_chevrons,
         ),
         (
+            "selection_toolbar::a toolbar that covers the selection draws no arrow",
+            selection_toolbar::a_toolbar_that_covers_the_selection_draws_no_arrow,
+        ),
+        (
             "bottom_tab_bar::every item mounts its icon and label",
             bottom_tab_bar::every_item_mounts_its_icon_and_label,
         ),
