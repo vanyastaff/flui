@@ -791,9 +791,10 @@ fn mime_for(path: &Path) -> &'static str {
 /// Add the reload script before `</body>` (or at the end when there is none).
 fn inject_reload_script(html: &[u8], generation: u64) -> Vec<u8> {
     let tag = format!("<script src=\"{RELOAD_SCRIPT_PATH}?generation={generation}\"></script>\n");
-    let text = String::from_utf8_lossy(html);
-    let Some(at) = text.rfind("</body>") else {
-        let mut out = html.to_vec();
+    let needle = b"</body>";
+    let Some(at) = html.windows(needle.len()).rposition(|w| w == needle) else {
+        let mut out = Vec::with_capacity(html.len() + tag.len());
+        out.extend_from_slice(html);
         out.extend_from_slice(tag.as_bytes());
         return out;
     };
@@ -1663,5 +1664,30 @@ mod tests {
                 missing_files_traversal_and_directories_are_404_and_head_has_no_body,
             ),
         ]);
+    }
+
+    #[test]
+    fn inject_reload_script_handles_non_utf8_bytes_without_panicking() {
+        // Invalid UTF-8 bytes before `</body>` expand under `from_utf8_lossy`;
+        // raw-byte search must slice at the exact byte offset without OOB panic.
+        let html = b"<html><body>\xff\xfe\xfd</body></html>";
+        let out = inject_reload_script(html, 7);
+        let expected_tag = format!("<script src=\"{RELOAD_SCRIPT_PATH}?generation=7\"></script>\n");
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"<html><body>\xff\xfe\xfd");
+        expected.extend_from_slice(expected_tag.as_bytes());
+        expected.extend_from_slice(b"</body></html>");
+        assert_eq!(out, expected);
+
+        let no_body = b"\xff\xfe<p>hi</p>";
+        let out_no_body = inject_reload_script(no_body, 3);
+        assert!(out_no_body.starts_with(no_body));
+        assert!(out_no_body.ends_with(b"</script>\n"));
+
+        // Short tail after `</body>` where `from_utf8_lossy` pushes `at > html.len()`.
+        let short_oob = b"\xff\xfe\xfd\xff</body>";
+        let out_short = inject_reload_script(short_oob, 1);
+        assert!(out_short.starts_with(b"\xff\xfe\xfd\xff<script"));
+        assert!(out_short.ends_with(b"</body>"));
     }
 }

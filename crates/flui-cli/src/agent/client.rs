@@ -61,10 +61,14 @@ pub(crate) enum Failure {
     Unsent(String),
 }
 
+/// Bounded capacity for CLI agent IPC channels so a streaming app exerts
+/// OS pipe/socket backpressure instead of growing memory without bound.
+const IPC_CHANNEL_CAPACITY: usize = 256;
+
 /// One authenticated connection to an app's endpoint.
 pub(crate) struct Connection {
     /// Lines for the writing thread.
-    outgoing: mpsc::Sender<String>,
+    outgoing: mpsc::SyncSender<String>,
     /// Every line the app sent, and the failure that ended either thread.
     incoming: mpsc::Receiver<Result<String, Failure>>,
     /// Set once the reading thread meets the end of the conversation (the app closed its end, a
@@ -107,8 +111,8 @@ impl Connection {
         } = open(&credentials.endpoint)
             .map_err(|e| format!("could not connect to {}: {e}", credentials.endpoint))?;
 
-        let (outgoing, to_write) = mpsc::channel::<String>();
-        let (lines, incoming) = mpsc::channel();
+        let (outgoing, to_write) = mpsc::sync_channel::<String>(IPC_CHANNEL_CAPACITY);
+        let (lines, incoming) = mpsc::sync_channel(IPC_CHANNEL_CAPACITY);
         let failures = lines.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let read_to_end = Arc::clone(&ended);
@@ -291,7 +295,7 @@ fn wire(error: &flui_protocol::error::ErrorObject) -> Failure {
 fn send(
     mut stream: Box<dyn Write + Send>,
     lines: &mpsc::Receiver<String>,
-    failures: &mpsc::Sender<Result<String, Failure>>,
+    failures: &mpsc::SyncSender<Result<String, Failure>>,
 ) {
     while let Ok(line) = lines.recv() {
         if let Err(failure) = write_line(&mut stream, &line) {
@@ -306,7 +310,7 @@ fn send(
 /// request made once the end is queued is never written.
 fn receive(
     mut stream: Box<dyn Read + Send>,
-    lines: &mpsc::Sender<Result<String, Failure>>,
+    lines: &mpsc::SyncSender<Result<String, Failure>>,
     ended: &AtomicBool,
 ) {
     let mut reader = LineReader::new(MAX_REPLY);
