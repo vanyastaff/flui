@@ -19,9 +19,9 @@
 
 ## Context and problem statement
 
-`input.inject` plays an `ActionSequence` into a window, and the window's input lease keeps what a
-sequence leaves held for the next one (ADR-0288 §9). A window gives out any number of leases
-(`AgentWindow::input_lease`), and none releases another's input. Two kinds of input are a stream
+`input.inject` plays an `ActionSequence` into a window, and the window's driver lease keeps what a
+sequence leaves held for the next one (ADR-0288 §9, ADR-0421 §1). A window admits one driver lease
+(`AgentWindow::lease`), so the next one finds nothing the last held. Two kinds of input are a stream
 with a first and a last step, where the held input knew only contacts and keys:
 
 | Fact | Evidence |
@@ -37,12 +37,12 @@ with a first and a last step, where the held input knew only contacts and keys:
 
 A stream the window was told began and was never told ended leaves a latch, and for a precise
 `Began` a contact in the gesture arena, until an idle sweep. A second source of the same device
-replaces the first's latch or session with nothing said, whichever lease it plays through, and a
+replaces the first's latch or session with nothing said, and a
 cancel of any agent pointer withdraws a gesture its beginner still counts as begun.
 
 Who owns a scroll or trackpad gesture between its first step and its last, and what happens to it
 on each exit: a release, the lease's end, an act cut short, a host with no lease, another
-source's gesture, another lease's cancel, the window's own end of its record?
+source's gesture, the next lease's release, the window's own end of its record?
 
 ## Decision drivers
 
@@ -134,16 +134,16 @@ whose fingers are still down.
 | A step of its source ends it | the device has none under way |
 | A sequence ends with the gesture under way, through a lease | it stays the device's, and a later sequence's step of the same source goes on with it or closes it |
 | The same, on a host with no lease (`host_input`) | refused whole, `LoweringError::LeftHeld`, which counts `gestures` beside `pointers` and `keys` |
-| `input.release`, or the drop, of the lease whose source began it | `AgentDevice::take_back`: each stream the window was told of is cancelled (a pan-zoom `Cancelled`, a phased scroll `Cancelled` with no delta), before the lease's contacts are cancelled and its keys lifted; `Released::gestures` is 1 |
-| A release or a drop of another lease that cancels no contact | the gesture stays; `Released::gestures` is 0 |
-| A pointer's cancel by any lease of the window, each of a contact held down: a `Cancel` in a sequence, a release, an act cut short | the gesture is taken back ahead of the cancel, since the cancel withdraws it in the window; a release counts it only for the lease whose source began it |
+| `input.release`, or the end, of the lease whose source began it | `AgentDevice::take_back`: each stream the window was told of is cancelled (a pan-zoom `Cancelled`, a phased scroll `Cancelled` with no delta), before the lease's contacts are cancelled and its keys lifted; `Released::gestures` is 1 |
+| A release of the next driver lease, after the end of the one whose source began it | the gesture was taken back at that end; `Released::gestures` is 0 |
+| A pointer's cancel by the window's driver lease, each of a contact held down: a `Cancel` in a sequence, a release, an act cut short | the gesture is taken back ahead of the cancel, since the cancel withdraws it in the window; a release counts it |
 | An act cut short that cancelled no contact | the gesture stays |
 | The window ends its own record: a latch idle past its time, focus lost, a pause | the gesture stays under way in the device. Its source's next step is passed on, another source is still refused (§4), and a release cancels it as above |
 
 ### §4. The device carries one such gesture at a time
 
 `AgentDevice::free_for` refuses a scroll, or any step of a trackpad gesture, of one source while
-another source's gesture is under way, through whichever lease either plays: `invalid_argument`,
+another source's gesture is under way: `invalid_argument`,
 "the agent's device carries one scroll or trackpad gesture at a time". The source that began
 the gesture goes on with it.
 
@@ -165,7 +165,7 @@ refused whole.
 ### Consequences
 
 - Good, because a gesture the window was told began has one owner on every exit, with two
-  leases as with one, and a test that forgets to close one gets a cancel at its end or a typed
+  successive leases as with one, and a test that forgets to close one gets a cancel at its end or a typed
   refusal, not a latch left behind.
 - Good, because a test opens a phase in one step, asserts, and closes it in a later one, and
   plays momentum as the phases a device reports.
@@ -195,8 +195,8 @@ Tests of `flui-runtime`, through its public agent and lowering API:
   `LeftHeld` refusal, the `Ended` and the `Cancelled` that close a wheel's gesture, a wheel's `Began` inside
   its own gesture, the cancel that takes a gesture back, and the reason another source's step
   gets (§2, §3, §4);
-- `the_agents_device_carries_one_gesture_across_the_leases_of_a_window` (§2 to §4 with two
-  leases: the refusal, the other lease's cancel, what each release counts);
+- `the_agents_device_carries_one_gesture_across_the_leases_of_a_window` (§2 to §4 across two
+  leases in turn: the refusal, the end that takes the gesture back, what the next release counts);
 - `a_release_takes_back_the_gesture_under_way_and_lets_go_the_latest_contact_first`,
   `an_act_cut_short_keeps_what_its_lease_held_before_it` and
   `an_act_cut_short_takes_back_the_scroll_gesture_left_under_way` (§3);

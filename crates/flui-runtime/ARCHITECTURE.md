@@ -1136,7 +1136,7 @@ each recording's `end` row and the `window.closed` event its subscriptions selec
 the stream's bound and the parked waits are answered `gone`, so a reader sees the last line before
 its stream finishes. Each lease's stream (`LeaseLines`) holds 1024 lines: one that falls behind
 has the overflow counted and the next line that fits is preceded by `events.gap { missed }`.
-Pinned by `src/ui_runtime/tests/leased.rs` and `tests/contracts/agent_service.rs`.
+Pinned by `a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait` (`src/ui_runtime/tests/lease_table.rs`) and `tests/contracts/agent_service.rs`.
 **Locate and actionability.** `element.locate` and `element.actionability` are served like
 `window.snapshot`. A locate resolves the locator over the committed tree
 (`SemanticsOwner::locate_wire`) and records the handles it reports like a read. A
@@ -1387,7 +1387,7 @@ counted as the rows were written. A recording also ends with its `end` row when 
 closes, before the lease ends, and with none when its lease ends, since its reader went. A tap
 removed before its `end` row ends without one, so a reader never waits on a recording nothing
 fills. At most 8 per runtime, 6 of them held by observers' leases and 4 by one lease
-(`TooManyRecordings`, `busy`). Pinned by `src/ui_runtime/tests/leased.rs` and
+(`TooManyRecordings`, `busy`). Pinned by `observers_hold_six_of_a_runtimes_recordings_and_a_driver_finds_a_place` (`src/ui_runtime/tests/lease_table.rs`) and
 `tests/contracts/agent_service.rs`.
 
 A recording of the `native` layer also joins the `NativeLines` the host attached
@@ -1484,7 +1484,7 @@ is one with no filter. A lease holds 16 subscriptions and a window 64 (`TooManyS
 `input.entry_added` comes from the input journal (above); `window.opened` and
 `window.announcement_added` are accepted as filters and not emitted yet (the second comes from the
 announcement fan-out); `time_us` of a `window.frame` is not filled yet. Pinned by
-`src/ui_runtime/tests/agent_events.rs` and `src/ui_runtime/tests/leased.rs`. `app.reloaded` is no
+`src/ui_runtime/tests/agent_events.rs` and `a_subscription_is_one_hold_of_one_lease` (`src/ui_runtime/tests/lease_table.rs`). `app.reloaded` is no
 window's: a conversation subscribes to it on a cursor of its own, which holds nothing in a window,
 and the agent service streams it from one bounded log of the application's events, which
 `Service::code_reloaded` feeds and each such cursor reads from where it subscribed, with an

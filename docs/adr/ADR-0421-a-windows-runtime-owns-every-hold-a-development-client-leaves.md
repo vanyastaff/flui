@@ -224,25 +224,30 @@ impl WindowLease {
 
 // flui_runtime::ui_runtime::agent_lease, owner thread only
 pub(crate) struct Leases {
-    driver: Option<DriverLease>,
-    observers: Vec<ObserverLease>,
-    /// The window's one build status, and the lease whose report set it.
-    overlay: Option<(LeaseId, BuildStatus)>,
+    driver: Option<Lease<DriverHolds>>,
+    observers: Vec<Lease<ObserverHolds>>,
+    /// The lease whose report set the build status the window draws; the status itself is
+    /// `PresentationState::build_banner`'s.
+    overlay: Option<LeaseId>,
+    /* the leases' ids and the numbers of recordings and subscriptions */
 }
 /// What a lease that only observes can hold.
 struct ObserverHolds {
     span: Option<PerfSpan>,
     /// Each with the summary its tap counts as it writes a row.
-    recordings: Vec<RecordingTap>,
+    recordings: Vec<RecordingHold>,
     subscriptions: Vec<Subscriber>,
 }
-/// What the window's one driver lease can hold.
+/// What the window's one driver lease can hold beside what an observer can.
 struct DriverHolds {
     observed: ObserverHolds,
-    input: HeldInput,
     clock: Option<PlaybackRate>,
 }
 ```
+
+Held input, its queued injections and the acts held for actionability stay in the window's
+`AgentInput` and `HeldActs`, keyed by the driver lease that made them: a window has one driver
+lease, so they have one holder, and the release names them beside the fields of `DriverHolds`.
 
 - **One door.** `AgentWindow::lease` is the only way to ask a window anything.
   `AgentWindow::call`, `subscribe`, `record` and `input_lease`, `InputLease`, `AgentEvents` and
@@ -264,10 +269,11 @@ struct DriverHolds {
   `ClientRole::may_call` already refuses an observer such a row (ADR-0395 §1).
 - **The window reads a hold; nothing is restored.** The clock runs at the driver lease's rate
   while that lease holds one and at the presentation's own rate otherwise. The build status
-  is the window's one value, kept in `Leases::overlay` with the lease whose report set it: a
-  report sets it whichever lease set it before, so the window draws the latest, and a lease's
-  end clears it only when that lease set it, so no older report comes back. A lease that ends
-  takes its values out of the table, and the next read finds what is left.
+  is the window's one value, drawn from `PresentationState::build_banner`, and `Leases::overlay`
+  names the lease whose report set it: a report sets it whichever lease set it before, so the
+  window draws the latest, and a lease's end clears it only when that lease set it, so no older
+  report comes back. A lease that ends takes its values out of the table, and the next read finds
+  what is left.
 - **Bounds.** A window admits one driver lease and at most 7 observers' leases, and a runtime
   at most 32 observers' leases; one more observer is refused `busy`, retry `soon`, and a window's
   driver always finds its place. A lease holds one span, 4 recordings and 16 subscriptions, and
@@ -368,17 +374,19 @@ every unspent end place, so a command sent with either always has room.
   longer borrowed, so the compiler and the queue's order place the end last. It precedes every
   command sent after it, the next driver's open among them.
 - **One owner turn.** The owner takes the lease out of the table first, then releases what it
-  held, in the order one function states, whose body names every field of `DriverHolds` and
-  `ObserverHolds` with no `..`, so a kind added later does not build until its release is
-  written: contacts cancelled and keys lifted, the latest first, and the gesture under way
-  taken back; the queued injections and held acts answered `gone`; the clock's rate; the span;
-  each recording's tap, with no `end` row, since its reader went with the holder; each
-  subscription; and `Leases::overlay` cleared when this lease set it, a window field the
-  compiler does not tie to the lease, held by `a_lease_end_releases_every_hold_in_one_owner_turn`.
-  The table is committed before any of it runs (ADR-0287). Each item is released under one
-  `FirstPanic`, contact by contact, key by key, tap by tap, so a handler of the app that panics
-  on one cancelled contact keeps neither the next contact nor any other kind held, and the
-  first panic continues after the last release. A request of the lease still parked (a wait, a
+  held in the order `release_lease` (`ui_runtime/agent_lease.rs`) runs, which destructures
+  `DriverHolds` and `ObserverHolds` with no `..`, so a kind added later does not build until its
+  release is written. The window's own state is committed before any app code runs (ADR-0287):
+  the clock's rate is put back at the presentation's own (`restore_own_motion_rate`) and the
+  build status cleared when this lease set it (`BuildBanner::clear`), a window field the
+  compiler does not tie to the lease, held by
+  `a_lease_end_releases_every_hold_in_one_owner_turn`. Then, each item under one `FirstPanic`:
+  contacts cancelled and keys lifted, the latest first, and the gesture under way taken back,
+  the queued injections and held acts answered `gone`; the span; each recording's tap, with no
+  `end` row, since its reader went with the holder; each subscription; and the lease's stream.
+  Each item is released contact by contact, key by key, tap by tap, so a handler of the app that
+  panics on one cancelled contact keeps neither the next contact nor any other kind held, and
+  the first panic continues after the last release. A request of the lease still parked (a wait, a
   read parked for the next scene) is answered `gone`; its asker went with the holder, so the
   send finds nobody and costs nothing.
 - **A window that closes.** The close ends every lease in it, and its readers may still be
@@ -394,13 +402,13 @@ every unspent end place, so a command sent with either always has room.
   `open_lease`, `serve_lease_call`, `end_lease`, `end_leases_of` on a close and
   `end_all_leases` on the runtime's drop; the drain, the close and the drop reach the table
   through them alone. The frame reads the clock's rate from the presentation's `MotionClock`
-  and the build status from a plain `Option<BuildStatus>` of `PresentationState`, and
-  `Leases::commit` alone writes both: it ends every method above and every `Held` guard a
-  holding handler is handed (§3), so a row's write reaches the frame in the turn it is made.
-  A commit that changes the rate or the status drawn marks frame demand and wakes a frame, as
-  `motion.set` does today (`agent_serve.rs:676`), so an app a lease left at rate 0 runs again
-  without anyone pumping it. A binary without an agent keeps the clock and the field and links
-  no lease.
+  and the build status from its `BuildBanner`, and the rows that set them write them
+  (`clock.set`, `build.report`) while a lease's release puts them back
+  (`restore_own_motion_rate`, `BuildBanner::clear`), so a row's write reaches the frame in the
+  turn it is made. A write or a release that changes the rate or the status drawn marks frame
+  demand and wakes a frame, as `clock.set` does, so an app a lease left at rate 0 runs
+  again without anyone pumping it. A binary without an agent keeps the clock and the banner and
+  links no lease.
 - **The seat of ADR-0288 §8 stands, restated whole.** The hello names what its client may do:
   `Hello.role`, a `ClientRole` of `driver` (the default) or `observer`. One conversation holds
   the service's driver seat at a time; a second driver's hello is refused `not_driver`, retry

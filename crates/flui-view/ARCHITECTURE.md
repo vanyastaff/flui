@@ -901,7 +901,7 @@ A window takes every method one way: through a `WindowLease` (ADR-0421 §1), whi
 and up to seven observers a window. `WindowLease::call::<M>` takes any `M: WindowMethod`, the
 protocol's own type for a row of its method table marked `Agent(window)`, so the seam has no
 method list of its own to fall behind the table. The call crosses to the owner as a
-`__runtime::WindowCall`, which carries the lease's `LeaseId`, erases the method's types behind its
+`__runtime::WindowCall`, which carries no lease (the id travels beside it, in `AgentPort::call(lease, call)` and `UiCommand::Agent`), erases the method's types behind its
 `TypeId` and is opened only as the method it was made for, and is answered on a
 `__runtime::Reply` the owner may clone and answer once. Params that address another window are
 refused `invalid_argument` before they are sent. Every failure is the protocol's `ErrorObject`, so

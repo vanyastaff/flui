@@ -31,6 +31,14 @@
   `not_driver`, where a call without an input lease was `invalid_argument`. A runtime holds at
   most 8 recordings, 6 of them through observers' leases and 4 through one lease; a lease holds
   16 subscriptions and one perf span.
+- **`flui-protocol`**: `Recording::new` and `RecordStopParams::new` take the `WindowId`, and
+  `Subscription::new` takes the `Option<WindowId>` it selects. `SubscribeParams::new` and
+  `method::Hold`, the closed list of what a lease holds (`input`, `clock`, `span`, `recording`,
+  `subscription`, `overlay`), are new; nothing reads `Hold` before the method table declares what
+  each row leaves. An app speaking 0.44 refuses a client of an older protocol, whose
+  `recording.stop` names no window.
+- **`flui-runtime`**: `UiCommand::AgentLeaseOpen` and `UiCommand::AgentLeaseEnd` replace
+  `UiCommand::AgentSubscribe` and `UiCommand::AgentRecord`.
 
 ### Removed
 

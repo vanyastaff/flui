@@ -398,13 +398,13 @@ graph LR
     kind, nobody emitted, another window, this window, composite with a tree part).
   - `flui-runtime`'s `ui_runtime::tests::agent_events`:
     `a_subscriber_hears_a_frame_then_the_tree_it_published`,
-    `a_filter_selects_the_kinds_and_the_window_it_names`,
+    `a_filter_selects_the_kinds_of_its_own_window_and_names_no_other`,
     `a_subscription_names_at_least_one_event`,
     `a_reader_that_falls_behind_is_told_how_many_events_it_missed`,
-    `a_window_admits_a_bounded_number_of_subscriptions_and_a_dropped_stream_frees_its_place`,
+    `a_lease_and_a_window_admit_a_bounded_number_of_subscriptions`,
     `a_closing_window_ends_every_stream_after_a_last_window_event`,
     `a_wait_on_an_event_is_satisfied_by_the_next_one_the_window_emits`.
-  - Dropping the gap, the subscription cap, the dropped-stream check, the end of the streams on
+  - Dropping the gap, the subscription cap, the end of the streams on
     close and the emission after a frame each fails a test.
   - As built: a subscription is a hold of the window lease that calls `events.subscribe` (ADR-0421
     §1), and its events are read from the lease's `LeaseStream` with `try_next`, `recv_timeout` and `is_finished`. Left for
