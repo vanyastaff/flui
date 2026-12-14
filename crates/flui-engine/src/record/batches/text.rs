@@ -19,9 +19,9 @@ use flui_painting::styling::Color;
 
 pub(crate) use self::route::field_quad_bounds;
 use self::route::{GlyphRoute, ParagraphRoute};
-use super::DrawBatcher;
+use super::{DrawBatcher, RecordTarget};
 use crate::{
-    record::command_ir::{DrawItem, DrawRun, DrawSegment},
+    record::command_ir::{DrawRun, DrawSegment},
     record::instancing::GlyphInstance,
     record::state_stack::GpuStateStack,
     resources::glyph_atlas::{GlyphSlotKind, TextAtlas},
@@ -58,11 +58,11 @@ impl DrawBatcher {
     /// recorded.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state/atlas are disjoint FramePainter fields"
+        reason = "the record target, the state and the atlas are disjoint FramePainter borrows; \
+                  the paragraph, its position, colour, ink and cull each shape the draw"
     )]
     pub(crate) fn draw_paragraph(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         atlas: &mut TextAtlas,
         paragraph: &ShapedParagraph,
@@ -71,7 +71,7 @@ impl DrawBatcher {
         ink: GlyphInk,
         cull: GlyphCull,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -99,8 +99,8 @@ impl DrawBatcher {
         let route = ParagraphRoute::of(state, position);
 
         let default_rgba = color.to_rgba_f32_array();
-        let clip_id = Self::intern_state_clip(segment, draw_order, state);
-        let run_start = segment.glyph_batch.len();
+        let clip_id = Self::intern_state_clip(target, state);
+        let run_start = target.segment.glyph_batch.len();
 
         for run in paragraph.runs() {
             // The face first, in a statement of its own: the placement below
@@ -151,9 +151,10 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment
+                        let _ = target
+                            .segment
                             .glyph_batch
-                            .add_budgeted(&mut segment.budget, instance);
+                            .add_budgeted(&mut target.segment.budget, instance);
                     }
                 }
                 GlyphRoute::Field { linear, origin } => {
@@ -219,19 +220,22 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment
+                        let _ = target
+                            .segment
                             .glyph_batch
-                            .add_budgeted(&mut segment.budget, instance);
+                            .add_budgeted(&mut target.segment.budget, instance);
                     }
                 }
             }
         }
-        let run_end = segment.glyph_batch.len();
+        let run_end = target.segment.glyph_batch.len();
         if run_end > run_start {
-            segment.record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
+            target
+                .segment
+                .record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
             DrawSegment::push_scissor_span(
-                &mut segment.budget,
-                &mut segment.glyph_scissors,
+                &mut target.segment.budget,
+                &mut target.segment.glyph_scissors,
                 scissor,
                 (run_end - run_start) as u32,
             );
