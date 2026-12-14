@@ -1341,6 +1341,7 @@ mod image_cache_tests {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 

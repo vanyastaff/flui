@@ -288,6 +288,7 @@ impl TexturePool {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
 
         let texture = self.device.create_texture(&wgpu_desc);

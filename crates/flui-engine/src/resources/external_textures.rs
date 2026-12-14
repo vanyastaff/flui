@@ -260,6 +260,7 @@ impl ExternalTextureRegistry {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         domain.queue().write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -431,6 +432,7 @@ impl ExternalTextureRegistry {
             mip_level_count: Some(1),
             base_array_layer: 0,
             array_layer_count: Some(1),
+            swizzle: wgpu::TextureComponentSwizzle::default(),
         });
         let lease = ExternalAllocationLease(Arc::new(ExternalAllocation {
             _texture: texture,

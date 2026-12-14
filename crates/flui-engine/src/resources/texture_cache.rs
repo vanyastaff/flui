@@ -370,6 +370,7 @@ impl TextureCache {
                     format: IMAGE_TEXTURE_FORMAT,
                     usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
 
                 queue.write_texture(
@@ -423,6 +424,7 @@ impl TextureCache {
             format: IMAGE_TEXTURE_FORMAT,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         self.queue.write_texture(
@@ -499,6 +501,7 @@ impl TextureCache {
                 format: gpu_format,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
 
             let block_bytes = ktx2.format().block_bytes();
@@ -566,6 +569,7 @@ impl TextureCache {
             format: IMAGE_TEXTURE_FORMAT,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
 
         for ((mip_idx, level), rgba) in levels.iter().enumerate().zip(&decoded_levels) {

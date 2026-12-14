@@ -1,6 +1,6 @@
 # ADR-0434: A `Scene3d` draws each batch of identical instances in one instanced draw, and composites translucent ones through WBOIT
 
-- **Status:** Accepted (owner-approved roadmap step P2.2, 2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Supersedes:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   §3 only (per-instance uniforms at dynamic offsets, a bind group per material created each frame)
@@ -25,7 +25,7 @@ After ADR-0432 a `Scene3d` of 1 000 copies of one cube draws 2 000 calls (one sh
 groups every frame (shadow, scene, material), all over the per-frame uniform ring, which moves.
 Translucent instances are sorted back to front on the CPU and blended over, so two translucent
 meshes that interpenetrate show the order of their centres, not of their pixels; `CardScene3d`
-already composites translucent cards order-independently. The roadmap step asks for 1 000
+already composites translucent cards order-independently. The targets are 1 000
 identical meshes in one draw per pass, no bind group created on a warm frame, no allocation per
 frame, and translucent meshes through the cards' WBOIT. How does a scene hand per-instance data to
 the GPU on every backend FLUI supports, WebGL2 included?

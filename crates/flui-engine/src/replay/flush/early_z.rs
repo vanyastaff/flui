@@ -144,6 +144,7 @@ impl EarlyZState {
                         format: wgpu::TextureFormat::Depth32Float,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
                     Ok(DepthAttachment {
