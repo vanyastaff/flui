@@ -3344,6 +3344,7 @@ mod native_windows {
             WindowsAndMessaging::{PT_TOUCH, WindowFromPoint},
         };
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
+        let _cursor = ParkedCursor::in_a_corner();
         let Some((window, _close)) = open_pointer_target(&platform) else {
             return;
         };
@@ -3459,6 +3460,13 @@ mod native_windows {
             return;
         }
         inject(POINTER_FLAG_UPDATE | held, 2).expect("inject the held touch's move");
+        // A loaded runner delivers the press later than one settle: wait for
+        // it under a deadline, so only a press that never comes fails.
+        let limit = Instant::now() + Duration::from_secs(3);
+        while touch().first() != Some(&"down") && Instant::now() < limit {
+            pump_pointer_thread();
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let held_touch = touch();
         assert!(
             held_touch.first() == Some(&"down") && !held_touch.contains(&"up"),
@@ -4159,6 +4167,7 @@ mod native_windows {
         };
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let mut watches = Vec::<TouchKeyboardWatch>::new();
+        let _cursor = ParkedCursor::in_a_corner();
         let (delivered, recordings) = record(Backend::Win32, || {
             let (window, _close) = open_pointer_target(&platform)?;
             let hwnd = hwnd_of(&window);
@@ -4718,6 +4727,53 @@ mod native_windows {
             }
         }
         panic!("native pointer child queue did not drain");
+    }
+
+    /// The cursor moved to the bottom-right corner of the virtual desktop for
+    /// a row that injects touch or pen, and put back where it was on drop.
+    ///
+    /// A target opened under a resting cursor receives a mouse move when it
+    /// appears and again whenever a synthetic device arrives or leaves: moves
+    /// no row injected, which a transcript or a golden does not expect.
+    struct ParkedCursor(POINT);
+
+    impl ParkedCursor {
+        #[expect(
+            unsafe_code,
+            reason = "reads and moves the system cursor, which drop restores"
+        )]
+        fn in_a_corner() -> Self {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
+            };
+            let mut original = POINT::default();
+            // SAFETY: an initialized point; nothing is retained.
+            unsafe { GetCursorPos(&raw mut original) }.expect("capture cursor for restoration");
+            // SAFETY: plain metric queries.
+            let (left, top, width, height) = unsafe {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                )
+            };
+            // SAFETY: a point on the virtual desktop; drop moves it back.
+            unsafe { SetCursorPos(left + width - 1, top + height - 1) }
+                .expect("park the cursor in the desktop's corner");
+            Self(original)
+        }
+    }
+
+    impl Drop for ParkedCursor {
+        #[expect(unsafe_code, reason = "restores the cursor position captured on park")]
+        fn drop(&mut self) {
+            // SAFETY: the position captured before this row.
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetCursorPos(self.0.x, self.0.y)
+            };
+        }
     }
 
     #[expect(
