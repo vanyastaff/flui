@@ -732,12 +732,12 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
 
     show(&mut executor, withheld.0, SlotVisibility::Hidden);
     assert_eq!(draw(&mut executor, withheld), FrameStatus::NotShown);
-    let before = sender.painter_epoch();
+    let before = sender.device().painter_epoch;
     executor.backend_mut().panic_in_next_frame();
     assert_eq!(draw(&mut executor, sibling), FrameStatus::Retry);
     drop(sender.take_failure(sibling.0));
     assert_ne!(
-        sender.painter_epoch(),
+        sender.device().painter_epoch,
         before,
         "the sibling's panic is counted, so the host repaints the withheld window"
     );
@@ -873,14 +873,14 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     let stale = current();
     assert_eq!(draw(&mut executor, stale), [FrameStatus::DeviceLost; 2]);
     assert_eq!(
-        sender.device_health(),
+        sender.device().health,
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
         sender.take_device_failure(),
         Some(Error::GpuUnavailable)
     ));
-    let retry_at = sender.device_retry_at().expect("the next rebuild is paced");
+    let retry_at = sender.device().retry_at.expect("the next rebuild is paced");
     clock.advance(retry_at.duration_since(MonotonicClock::now(&clock)));
 
     // The turn that starts the rebuild's request does not wait for it:
@@ -892,7 +892,7 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
         [FrameStatus::SurfaceStale; 2],
         "the frames stamped before the rebuild are refused"
     );
-    assert_eq!(sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(sender.device().health, DeviceHealth::Healthy);
     let rebuilt = executor.backend().builds();
     assert_eq!(rebuilt.devices, 2, "one device more");
     assert_eq!(instances() - before, 1, "the instance is the context's");
@@ -1291,7 +1291,7 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
         sender.drain_outcomes(slot, &mut settled);
         settled[0].status
     };
-    let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes.get();
+    let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes();
 
     assert_eq!(draw(&mut executor, Some(10)), FrameStatus::Presented);
     assert_eq!(
@@ -1787,7 +1787,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                 )
             };
             assert_eq!(
-                (context.texture_writes, context.texture_flushes.get()),
+                (context.texture_writes(), context.texture_flushes()),
                 (0, 0),
                 "window {window}: a refused frame writes nothing to flush"
             );
@@ -2648,13 +2648,13 @@ fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device
         .expect("the detach is accepted");
     let _ = executor.step();
     assert!(
-        sender.device_health().is_lost(),
+        sender.device().health.is_lost(),
         "the window closed while the device was asked for"
     );
     release.send(()).expect("the worker waits for its release");
     executor.backend_mut().await_device_request();
     let _ = executor.step();
-    assert_eq!(sender.device_health(), DeviceHealth::Healthy);
+    assert_eq!(sender.device().health, DeviceHealth::Healthy);
     assert!(
         executor.backend().read_slot(closed).is_err(),
         "the closed slot has no target on the new device"

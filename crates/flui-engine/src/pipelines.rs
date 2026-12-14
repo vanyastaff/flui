@@ -3,11 +3,17 @@
 //! they are created on, and the driver's pipeline cache that is stored between
 //! runs and warmed on a worker.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod deferred;
 pub(crate) mod effects;
+pub(crate) mod external_yuv;
 pub(crate) mod fragment_program;
+pub(crate) mod library;
 pub(crate) mod set;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod store;
+pub(crate) mod textures;
+pub(crate) mod unit_quad;
 pub(crate) mod variants;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod warmup;

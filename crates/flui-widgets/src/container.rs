@@ -1,6 +1,8 @@
 //! [`Container`] — the convenience widget that composes padding,
 //! alignment, sizing, decoration, margin, and a transform around a child.
 
+use std::sync::Arc;
+
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_objects::RenderContainer;
 use flui_painting::Alignment;
@@ -76,7 +78,9 @@ pub struct Container {
     alignment: Option<Alignment>,
     padding: Option<EdgeInsets>,
     color: Option<Color>,
-    decoration: Option<BoxDecoration>,
+    /// Shared with the [`RenderContainer`] it configures, so a mounted container holds its
+    /// decoration once.
+    decoration: Option<Arc<BoxDecoration>>,
     width: Option<f64>,
     height: Option<f64>,
     constraints: Option<BoxConstraints>,
@@ -121,7 +125,7 @@ impl Container {
     /// Paint a [`BoxDecoration`] behind the child.
     #[must_use]
     pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
-        self.decoration = Some(decoration);
+        self.decoration = Some(Arc::new(decoration));
         self
     }
 
@@ -213,7 +217,7 @@ impl RenderView for Container {
         let _ = render_object.set_padding(self.padding);
         let _ = render_object.set_margin(self.margin.unwrap_or_default());
         let _ = render_object.set_color(self.color);
-        let _ = render_object.set_decoration(self.decoration.clone());
+        let _ = render_object.set_shared_decoration(self.decoration.clone());
         let _ = render_object.set_additional_constraints(self.effective_constraints());
         let _ = render_object.set_transform(self.transform);
         let _ = render_object.set_transform_motion(self.transform_motion);
@@ -230,7 +234,7 @@ impl RenderView for Container {
         impact |= render_object.set_padding(self.padding);
         impact |= render_object.set_margin(self.margin.unwrap_or_default());
         impact |= render_object.set_color(self.color);
-        impact |= render_object.set_decoration(self.decoration.clone());
+        impact |= render_object.set_shared_decoration(self.decoration.clone());
         impact |= render_object.set_additional_constraints(self.effective_constraints());
         impact |= render_object.set_transform(self.transform);
         impact |= render_object.set_transform_motion(self.transform_motion);

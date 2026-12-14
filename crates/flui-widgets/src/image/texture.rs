@@ -14,6 +14,8 @@ use flui_view::{IntoView, RenderView, impl_render_view};
 /// [`LifecycleContext::texture_registry`](flui_view::prelude::LifecycleContext::texture_registry)
 /// and feed it with
 /// [`TextureRegistration::submit_frame`](flui_layer::TextureRegistration::submit_frame),
+/// or with a frame that is already on a GPU through
+/// [`TextureRegistration::submit_surface`](flui_layer::TextureRegistration::submit_surface),
 /// from any thread. A frame rebuilds and repaints nothing: the presentation
 /// publishes the scene it holds with the frame, and the raster side redraws
 /// the texture's box alone (ADR-0304 §8, §9). The widget rebuilds only when

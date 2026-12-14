@@ -89,7 +89,7 @@ impl GradientStopPool {
         stops_bytes: &[u8],
         rows: u32,
     ) -> wgpu::BindGroup {
-        let total_bytes = rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES;
+        let total_bytes = rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES;
         self.scratch.clear();
         self.scratch.extend_from_slice(stops_bytes);
         self.scratch.resize(total_bytes, 0);
@@ -104,7 +104,7 @@ impl GradientStopPool {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Pooled Gradient Stops"),
                 size: wgpu::Extent3d {
-                    width: crate::pipelines::set::GRADIENT_STOP_TEXTURE_WIDTH,
+                    width: crate::pipelines::effects::GRADIENT_STOP_TEXTURE_WIDTH,
                     height: rows,
                     depth_or_array_layers: 1,
                 },
@@ -114,6 +114,7 @@ impl GradientStopPool {
                 format: wgpu::TextureFormat::Rgba32Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -141,11 +142,11 @@ impl GradientStopPool {
             &self.scratch,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(crate::pipelines::set::GRADIENT_STOP_ROW_BYTES as u32),
+                bytes_per_row: Some(crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES as u32),
                 rows_per_image: Some(rows),
             },
             wgpu::Extent3d {
-                width: crate::pipelines::set::GRADIENT_STOP_TEXTURE_WIDTH,
+                width: crate::pipelines::effects::GRADIENT_STOP_TEXTURE_WIDTH,
                 height: rows,
                 depth_or_array_layers: 1,
             },
@@ -346,16 +347,16 @@ impl super::GpuReplay {
             None
         } else {
             let max_rows = device.limits().max_texture_dimension_2d;
-            let Some(rows) = crate::pipelines::set::gradient_stop_rows(stops.len(), max_rows)
+            let Some(rows) = crate::pipelines::effects::gradient_stop_rows(stops.len(), max_rows)
             else {
                 return Err(crate::error::Error::PreparedResourceLimit {
                     resource: "gradient stop bytes",
                     requested: stops.len(),
-                    limit: max_rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES,
+                    limit: max_rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
                 });
             };
             resources.reserve_prepared(crate::device::domain::PreparedCost {
-                gpu_bytes: rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES,
+                gpu_bytes: rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
                 cpu_bytes: stops.len(),
                 objects: 2,
             })?;

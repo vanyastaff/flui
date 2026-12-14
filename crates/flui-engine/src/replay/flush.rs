@@ -3,7 +3,7 @@
 //! Holds ordered `flush_segment` and every typed-arena replay helper it
 //! drives (instanced batches, gradients, tessellated geometry, cached and
 //! external images, and the texture-batch blend variants). The dispatch core
-//! (`new` / `submit` / `reintegrate_offscreen_content`) stays in the parent
+//! (`new` / `submit` / `replay_items`) stays in the parent
 //! `replay` module.
 //!
 //! These are inherent `impl GpuReplay` methods on a descendant module of
@@ -762,7 +762,7 @@ impl GpuReplay {
         segment: &DrawSegment,
         device: &Arc<wgpu::Device>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-        pipelines: &PipelineSet,
+        pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> crate::error::Result<Option<wgpu::Buffer>> {
         let draws = &segment.external_images;
@@ -774,6 +774,11 @@ impl GpuReplay {
         // before mutating `self.texture_batch`, so any early `?` error never
         // leaves stale instances in the shared batch.
         for (lease, _, _, sampling) in draws {
+            // Built before the pass that draws with it, for the set this
+            // segment replays under, whether or not its binding is cached.
+            if lease.chroma().is_some() {
+                let _ = pipelines.external_yuv(device);
+            }
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
             if !self.external_bindings.contains_key(&key) {
@@ -802,20 +807,52 @@ impl GpuReplay {
                         &self.external_linear_sampler
                     }
                 };
-                let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Captured External Texture Binding"),
-                    layout: &pipelines.texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Sampler(sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(lease.view()),
-                        },
-                    ],
-                });
+                let binding = match lease.chroma() {
+                    None => device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Captured External Texture Binding"),
+                        layout: &pipelines.texture_bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Sampler(sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(lease.view()),
+                            },
+                        ],
+                    }),
+                    Some((chroma, color)) => {
+                        // Filled where it is created and kept for the
+                        // replay's life: a frame of video writes no
+                        // conversion to the queue.
+                        let conversion = self.yuv_conversions.entry(color).or_insert_with(|| {
+                            crate::pipelines::external_yuv::conversion_buffer(device, color)
+                        });
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Captured External YUV Binding"),
+                            layout: pipelines.external_yuv(device).planes_layout(),
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: wgpu::BindingResource::Sampler(sampler),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(lease.view()),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::TextureView(chroma),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 3,
+                                    resource: conversion.as_entire_binding(),
+                                },
+                            ],
+                        })
+                    }
+                };
                 self.external_bindings.insert(
                     key,
                     super::CapturedExternalBinding {
@@ -869,8 +906,30 @@ impl GpuReplay {
         pipelines: &PipelineSet,
         render_pass: &mut crate::frame::encoder::CountedPass<'_>,
     ) {
+        /// The pipeline an external image draws with.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Source {
+            Straight,
+            Premultiplied,
+            Yuv,
+        }
+        let source_of =
+            |lease: &crate::resources::external_textures::ExternalAllocationLease,
+             instance: &crate::record::instancing::TextureInstance| {
+                if lease.chroma().is_some() {
+                    Source::Yuv
+                } else if matches!(
+                    lease.descriptor().alpha,
+                    crate::resources::external_textures::ExternalAlpha::Premultiplied
+                ) || instance.filters_straight_as_premultiplied()
+                {
+                    Source::Premultiplied
+                } else {
+                    Source::Straight
+                }
+            };
         let (vp_w, vp_h) = viewport_size;
-        let mut active_premul: Option<bool> = None;
+        let mut active_source: Option<Source> = None;
         let mut active_key: Option<(usize, crate::resources::external_textures::ExternalSampling)> =
             None;
         let mut active_scissor: Option<TexelRect> = None;
@@ -879,21 +938,17 @@ impl GpuReplay {
         while idx < range.end {
             let (lease, instance, scissor, sampling) = &segment.external_images[idx];
             let key = (lease.allocation_key(), *sampling);
-            let premul = matches!(
-                lease.descriptor().alpha,
-                crate::resources::external_textures::ExternalAlpha::Premultiplied
-            ) || instance.filters_straight_as_premultiplied();
+            let source = source_of(lease, instance);
 
             let mut end = idx + 1;
             while end < range.end {
                 let (next_lease, next_inst, next_scissor, next_sampling) =
                     &segment.external_images[end];
                 let next_key = (next_lease.allocation_key(), *next_sampling);
-                let next_premul = matches!(
-                    next_lease.descriptor().alpha,
-                    crate::resources::external_textures::ExternalAlpha::Premultiplied
-                ) || next_inst.filters_straight_as_premultiplied();
-                if next_key == key && next_scissor == scissor && next_premul == premul {
+                if next_key == key
+                    && next_scissor == scissor
+                    && source_of(next_lease, next_inst) == source
+                {
                     end += 1;
                 } else {
                     break;
@@ -902,14 +957,17 @@ impl GpuReplay {
 
             let clamped = scissor_texels(*scissor, (vp_w, vp_h), self.attachment_origin);
             if let Some(rect) = clamped {
-                if active_premul != Some(premul) {
-                    let pipeline = if premul {
-                        &pipelines.instanced_texture_premul
-                    } else {
-                        &pipelines.instanced_texture
+                if active_source != Some(source) {
+                    let pipeline = match source {
+                        Source::Straight => &pipelines.instanced_texture,
+                        Source::Premultiplied => &pipelines.instanced_texture_premul,
+                        Source::Yuv => pipelines
+                            .external_yuv_built()
+                            .expect("BUG: the YUV pipeline is built when its binding is enrolled")
+                            .pipeline(),
                     };
                     render_pass.set_pipeline(pipeline);
-                    active_premul = Some(premul);
+                    active_source = Some(source);
                 }
                 if active_key != Some(key) {
                     let binding = &self
@@ -1341,6 +1399,7 @@ mod image_cache_tests {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
 

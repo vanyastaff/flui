@@ -6,6 +6,7 @@ use flui_painting::paint::BlendMode;
 use super::FramePainter;
 
 mod command_transform;
+mod external_surface;
 mod frame_graph;
 mod glyph_route;
 mod image_boundary;
@@ -2414,6 +2415,7 @@ fn external_pixels_in_format(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
@@ -2769,6 +2771,7 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let error = registry
@@ -3119,7 +3122,7 @@ fn external_repeated_submission_keeps_allocation() {
         }
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
+                submission_index: index,
                 timeout: Some(std::time::Duration::from_secs(10)),
             })
             .expect("bounded completion");
@@ -3520,6 +3523,7 @@ fn invalid_texture_target_recovers() {
         format: READBACK_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor {
         mip_level_count: Some(1),

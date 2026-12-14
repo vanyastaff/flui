@@ -212,6 +212,7 @@ fn upload_lut(
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -256,6 +257,7 @@ fn upload_lut(
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             if padded_row_bytes == row_bytes {
                 queue.write_texture(
@@ -405,7 +407,7 @@ pub(crate) fn apply_lut(
     });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind_group, &[]);
-    pass.draw(0..6, 0..1);
+    pass.draw(0..3, 0..1);
 }
 
 #[cfg(all(test, feature = "testing"))]

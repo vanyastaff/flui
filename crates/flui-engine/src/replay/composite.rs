@@ -31,7 +31,7 @@ pub(crate) struct GroupCompositeSpec<'a> {
 impl GpuReplay {
     #[expect(
         clippy::too_many_arguments,
-        reason = "the sampling, tint and clip of one group composite are independent values, and the GPU handles are separate borrows of the frame state"
+        reason = "the sampling, opacity and clip of one group composite are independent values, and the GPU handles are separate borrows of the frame state"
     )]
     pub(crate) fn composite_group_texture(
         &mut self,
@@ -40,7 +40,6 @@ impl GpuReplay {
         uv: [f32; 4],
         foreground_sampling: wgpu::FilterMode,
         opacity: f32,
-        tint: [f32; 3],
         mode: BlendMode,
         clip: Option<&GroupClip>,
         context: &DrawSegment,
@@ -61,7 +60,7 @@ impl GpuReplay {
                 uv,
                 foreground_sampling,
                 opacity,
-                tint,
+                tint: [1.0; 3],
                 mode,
                 clip,
                 attachment_to_root: context.attachment_to_root,

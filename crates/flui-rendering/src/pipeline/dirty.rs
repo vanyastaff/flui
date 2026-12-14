@@ -119,6 +119,22 @@ impl DirtySet {
     }
 
     /// Drains the vector, clearing the index with it.
+    /// Gives back the room a burst of marks grew (a mount marks every node),
+    /// keeping the entries still queued. A queue otherwise keeps its room, so
+    /// a later frame of the same size does not grow it again; the owner calls
+    /// this when the system asks for memory back.
+    pub fn release_room(&mut self) {
+        self.vec.shrink_to_fit();
+        self.index.shrink();
+    }
+
+    /// The bytes this set holds for entries and their index, used or not.
+    #[must_use]
+    pub fn room_bytes(&self) -> usize {
+        self.vec.capacity() * std::mem::size_of::<DirtyNode>()
+            + self.index.capacity() * std::mem::size_of::<u32>()
+    }
+
     pub fn drain(&mut self) -> std::vec::Drain<'_, DirtyNode> {
         self.index.remove_all(self.vec.iter().map(|n| n.id));
         self.vec.drain(..)
@@ -335,6 +351,20 @@ impl PaintQueue {
         self.retain(|e| !remove_ids.contains(&e.id));
     }
 
+    /// Gives back the room a burst of repaints grew, keeping the entries
+    /// still queued (see [`DirtySet::release_room`]).
+    pub fn release_room(&mut self) {
+        self.entries.shrink_to_fit();
+        self.index.shrink();
+    }
+
+    /// The bytes this queue holds for entries and their index, used or not.
+    #[must_use]
+    pub fn room_bytes(&self) -> usize {
+        self.entries.capacity() * std::mem::size_of::<PaintEntry>()
+            + self.index.capacity() * std::mem::size_of::<u32>()
+    }
+
     /// Clears the queue, retaining capacity. Costs the entries it held.
     #[inline]
     pub fn clear(&mut self) {
@@ -384,7 +414,9 @@ impl PaintQueue {
 /// Each phase's set uses a `Vec` + [`SlotIndex`] pair for O(1) dedup
 /// on `push` and ordered iteration at flush time. The vectors are
 /// non-shrinking on purpose -- once they grow to the peak working set,
-/// they keep that capacity for the next frame.
+/// they keep that capacity for the next frame. Only a memory-pressure
+/// notice gives it back ([`Self::release_room`]): shrinking after every
+/// small frame would make the next mount or page switch grow them again.
 #[derive(Debug, Default)]
 #[expect(
     clippy::struct_field_names,
@@ -449,6 +481,26 @@ impl DirtySets {
         self.total() > 0
     }
 
+    /// Gives back the room every set grew beyond what it holds now
+    /// ([`DirtySet::release_room`]).
+    pub fn release_room(&mut self) {
+        self.needs_layout.release_room();
+        self.needs_compositing.release_room();
+        self.needs_paint.release_room();
+        self.needs_semantics.release_room();
+        self.needs_semantics_geometry.release_room();
+    }
+
+    /// The bytes every set holds, used or not.
+    #[must_use]
+    pub fn room_bytes(&self) -> usize {
+        self.needs_layout.room_bytes()
+            + self.needs_compositing.room_bytes()
+            + self.needs_paint.room_bytes()
+            + self.needs_semantics.room_bytes()
+            + self.needs_semantics_geometry.room_bytes()
+    }
+
     /// Clears every dirty set. Vectors retain their capacity.
     #[inline]
     pub fn clear(&mut self) {
@@ -457,5 +509,89 @@ impl DirtySets {
         self.needs_compositing.clear();
         self.needs_semantics.clear();
         self.needs_semantics_geometry.clear();
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use flui_foundation::RenderId;
+
+    use super::{DirtyNode, DirtySet, DirtySets, PaintEntry, PaintKind, PaintQueue};
+
+    const NODE: usize = std::mem::size_of::<DirtyNode>();
+    const ENTRY: usize = std::mem::size_of::<PaintEntry>();
+    const SLOT: usize = std::mem::size_of::<u32>();
+
+    fn grown_set(count: usize) -> DirtySet {
+        let mut set = DirtySet::new();
+        for raw in 1..=count {
+            set.push(DirtyNode::new(RenderId::new(raw), 0));
+        }
+        set
+    }
+
+    fn slots_up_to(id: RenderId) -> usize {
+        id.index() as usize + 1
+    }
+
+    #[test]
+    fn a_set_gives_back_all_but_the_room_its_entries_need() {
+        let mut set = grown_set(1_000);
+        assert_eq!(
+            set.room_bytes(),
+            set.vec.capacity() * NODE + set.index.capacity() * SLOT
+        );
+        set.clear();
+        let kept = RenderId::new(3);
+        set.push(DirtyNode::new(kept, 0));
+        set.release_room();
+        assert_eq!(set.vec.capacity(), 1);
+        assert_eq!(set.room_bytes(), NODE + slots_up_to(kept) * SLOT);
+        assert!(set.contains(&kept));
+    }
+
+    #[test]
+    fn a_paint_queue_gives_back_all_but_the_room_its_entries_need() {
+        let mut queue = PaintQueue::default();
+        for raw in 1..=1_000 {
+            queue.enqueue(RenderId::new(raw), 0, PaintKind::Repaint);
+        }
+        assert_eq!(
+            queue.room_bytes(),
+            queue.entries.capacity() * ENTRY + queue.index.capacity() * SLOT
+        );
+        queue.clear();
+        let kept = RenderId::new(5);
+        queue.enqueue(kept, 0, PaintKind::Repaint);
+        queue.release_room();
+        assert_eq!(queue.room_bytes(), ENTRY + slots_up_to(kept) * SLOT);
+        assert!(queue.contains(&kept));
+    }
+
+    #[test]
+    fn every_set_gives_back_its_room_and_the_sum_counts_each() {
+        let mut sets = DirtySets::new();
+        sets.needs_layout = grown_set(100);
+        sets.needs_compositing = grown_set(200);
+        sets.needs_semantics = grown_set(300);
+        sets.needs_semantics_geometry = grown_set(400);
+        for raw in 1..=500 {
+            sets.needs_paint
+                .enqueue(RenderId::new(raw), 0, PaintKind::Repaint);
+        }
+        let each = |sets: &DirtySets| {
+            [
+                sets.needs_layout.room_bytes(),
+                sets.needs_compositing.room_bytes(),
+                sets.needs_paint.room_bytes(),
+                sets.needs_semantics.room_bytes(),
+                sets.needs_semantics_geometry.room_bytes(),
+            ]
+        };
+        assert_eq!(sets.room_bytes(), each(&sets).iter().sum::<usize>());
+        sets.clear();
+        sets.release_room();
+        assert_eq!(each(&sets), [0; 5], "every set lets its room go");
+        assert_eq!(sets.room_bytes(), 0);
     }
 }

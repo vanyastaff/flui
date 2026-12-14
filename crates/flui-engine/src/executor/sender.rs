@@ -64,6 +64,29 @@ impl std::fmt::Display for PainterEpoch {
     }
 }
 
+/// The context's device as the executor last published it, read under one lock
+/// by [`RasterSender::device`]. The executor writes `health`, `retry_at` and
+/// `retries` together, so those three are of one turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeviceSnapshot {
+    /// Where the device stands.
+    pub health: DeviceHealth,
+    /// When the executor must next turn for the lost device: the owner runs
+    /// a turn then. That is the next rebuild, or the deadline of the request
+    /// under way, whose answer wakes the owner sooner. `None` while the
+    /// device renders or its rebuild is given up.
+    pub retry_at: Option<Instant>,
+    /// The `RetryDevice` commands the executor has served (ADR-0305 §8). A
+    /// retry counted here is one whose adoption `health` already shows.
+    pub retries: DeviceRetryStats,
+    /// How many times the executor let its painter go (ADR-0305 §7, §8). A
+    /// window whose last frame was drawn before the count moved repaints in
+    /// full ([`PainterEpoch`]). It moves when the painter is let go, which is
+    /// before the turn publishes the health that reset left.
+    pub painter_epoch: PainterEpoch,
+}
+
 /// One slot as the owner knows it.
 struct OwnerSlot {
     id: SlotId,
@@ -202,20 +225,11 @@ impl RasterSender {
         sent
     }
 
-    /// Where the context's device stands, as the executor's last turn left
-    /// it.
+    /// The context's device as the executor's last turn left it, read under
+    /// one lock.
     #[must_use]
-    pub fn device_health(&self) -> DeviceHealth {
-        self.shared.device().health
-    }
-
-    /// When the executor must next turn for the lost device: the owner runs
-    /// a turn then. That is the next rebuild, or the deadline of the request
-    /// under way, whose answer wakes the owner sooner. `None` while the
-    /// device renders or its rebuild is given up.
-    #[must_use]
-    pub fn device_retry_at(&self) -> Option<Instant> {
-        self.shared.device().next_attempt_at
+    pub fn device(&self) -> DeviceSnapshot {
+        self.shared.device().snapshot
     }
 
     /// Why the device's last rebuild failed, once: the owner reports it
@@ -223,22 +237,6 @@ impl RasterSender {
     #[must_use]
     pub fn take_device_failure(&self) -> Option<Error> {
         self.shared.device().failure.take()
-    }
-
-    /// The `RetryDevice` commands the executor has served (ADR-0305 §8). Read
-    /// it before [`Self::device_health`]: a retry it counts as served has
-    /// published the health its adoption left.
-    #[must_use]
-    pub fn device_retry_stats(&self) -> DeviceRetryStats {
-        self.shared.device().retries
-    }
-
-    /// How many times the executor let its painter go (ADR-0305 §7, §8). A
-    /// window whose last frame was drawn before the count moved repaints in
-    /// full ([`PainterEpoch`]).
-    #[must_use]
-    pub fn painter_epoch(&self) -> PainterEpoch {
-        self.shared.device().painter_epoch
     }
 
     /// Why the raster thread stopped serving, or a turn of it failed, once:

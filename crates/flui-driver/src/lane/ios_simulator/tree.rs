@@ -30,9 +30,10 @@
 //!   identifier, enabled, focused, selected and checked states, and its frame on the window. A
 //!   selection is `AXSelected` on an element of any role, reported only when it is set; a heading
 //!   reads no level, since UIKit's header trait carries none; no element lists actions.
-//! - **What VoiceOver reads.** `accesskit_ios` makes a node with an action, a value or a toggled
-//!   state an element of its own, folding its descendants into its label, and a node with
-//!   focusable children a container that is no element; the bridge serves the elements VoiceOver
+//! - **What VoiceOver reads.** `accesskit_ios` makes a node with an action other than focus, a
+//!   value or a toggled state an element of its own, folding its descendants into its label, and a
+//!   node with focusable children, or a focusable node with actionable or container children, a
+//!   container that is no element; the bridge serves the elements VoiceOver
 //!   reads, so a container the app publishes may be absent and its elements children of an outer
 //!   one. The match follows that: each element is matched among the descendants of the app node
 //!   its nearest matched ancestor fits, not among that node's children alone, and an app node

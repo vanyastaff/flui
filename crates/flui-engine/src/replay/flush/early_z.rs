@@ -144,6 +144,7 @@ impl EarlyZState {
                         format: wgpu::TextureFormat::Depth32Float,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
                     Ok(DepthAttachment {
@@ -670,16 +671,18 @@ impl super::GpuReplay {
                 None
             } else {
                 let max_rows = device.limits().max_texture_dimension_2d;
-                let Some(rows) = crate::pipelines::set::gradient_stop_rows(stops.len(), max_rows)
+                let Some(rows) =
+                    crate::pipelines::effects::gradient_stop_rows(stops.len(), max_rows)
                 else {
                     return Err(crate::error::Error::PreparedResourceLimit {
                         resource: "gradient stop bytes",
                         requested: stops.len(),
-                        limit: max_rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES,
+                        limit: max_rows as usize
+                            * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
                     });
                 };
                 resources.reserve_prepared(crate::device::domain::PreparedCost {
-                    gpu_bytes: rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES,
+                    gpu_bytes: rows as usize * crate::pipelines::effects::GRADIENT_STOP_ROW_BYTES,
                     cpu_bytes: stops.len(),
                     objects: 2,
                 })?;

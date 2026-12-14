@@ -3,9 +3,10 @@
 All notable changes to the FLUI workspace are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-All crates share `[workspace.package].version`, except `flui-sdk`, which is
-Evolving and carries its own `0.N` (ADR-0088), and every internal
-dependency pins that exact version, so a published cohort can never mix
+All crates share `[workspace.package].version`, except `flui-sdk` and
+`flui-driver`, which are Evolving and carry their own `0.N` (ADR-0088, ADR-0238),
+and `flui-cli`, which carries `0.1.1-dev` because `0.1.0` is already published on
+crates.io. Every internal dependency pins that exact version, so a published cohort can never mix
 with a later one. The numbering starts at `0.1.0` where the public history
 does: nothing was published before, and the beta status is stated in the
 README rather than in a pre-release suffix that `flui = "0.1"` would not
@@ -17,7 +18,7 @@ here by hand at release time, as that README describes.
 
 ## [Unreleased]
 
-Workspace version bumped to `0.2.0-dev` to mark active development toward the next release;
+Workspace version is set to `0.1.0-dev` (`flui-cli` at `0.1.1-dev`) to mark active development toward the single `0.1` release;
 every internal crate-to-crate pin moved in step (root `Cargo.toml` `[workspace.dependencies]`
 plus each crate's own manifest, `Cargo.lock` regenerated). The prior roadmap and its tracker
 left the tree (git history keeps them, and the header above links the tracker); the live

@@ -389,13 +389,9 @@ pub(super) fn build_lending_ui_runtime(
     let preferences =
         APP_RUNTIME.with(|slot| slot.borrow().installed_host.logical().preferences())?;
     let fonts = runtime_font_collection();
-    let mut host = crate::app::ui_runtime::RuntimeHostServices::new(
-        wake,
-        redraw,
-        &fonts,
-        flui_scheduler::ClockSource::Platform,
-    )
-    .with_capabilities(runtime_capabilities());
+    let mut host =
+        crate::app::ui_runtime::RuntimeHostServices::new(wake, redraw, &fonts, super::run_clock())
+            .with_capabilities(runtime_capabilities());
     if let Some(registry) = APP_RUNTIME.with(|slot| slot.borrow().flush_registry()) {
         host = host.with_flush_registry(registry);
     }
@@ -516,8 +512,10 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
         super::window_system()
     }
 
-    /// The operating system's: the platform ends the session on it.
+    /// The system clock: the session end bounds flushes and writes that wait on other threads,
+    /// which a manual clock would not bound.
     fn clock(&self) -> Rc<dyn flui_foundation::MonotonicClock> {
+        // wall clock: bounds the session end's flushes and background writes.
         Rc::new(flui_foundation::SystemClock)
     }
 
@@ -580,6 +578,7 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
             not(target_arch = "wasm32")
         ))]
         super::placement::flush_all_by(
+            // wall clock: bounds the placement writer's flush before the session ends.
             deadline.min(std::time::Instant::now() + super::placement::SESSION_END_PLACEMENT_BOUND),
         );
         #[cfg(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))]

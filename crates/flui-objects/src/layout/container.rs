@@ -45,6 +45,8 @@
 //! See `crates/flui-widgets/ARCHITECTURE.md`, "`Container` is one render object, not a
 //! conditional widget stack".
 
+use std::sync::Arc;
+
 use flui_foundation::Single;
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Matrix4, Offset, Point, Rect, Size};
 use flui_painting::Alignment;
@@ -95,9 +97,14 @@ pub struct RenderContainer {
     padding: Option<EdgeInsets>,
     margin: EdgeInsets,
     color: Option<Color>,
-    decoration: Option<BoxDecoration>,
+    /// Shared with the `flui_widgets::Container` view that set it through
+    /// [`set_shared_decoration`](Self::set_shared_decoration): the element keeps that view, so
+    /// the decoration is held once, not once in the view and again here.
+    decoration: Option<Arc<BoxDecoration>>,
     additional_constraints: Option<BoxConstraints>,
-    transform: Option<Matrix4>,
+    /// Boxed: most containers have no transform, and a [`Matrix4`] inline would add 128 bytes
+    /// to every one. A change of value writes into the box it has.
+    transform: Option<Box<Matrix4>>,
     /// Whether a run or a gesture is changing `transform`; `AtRest` until
     /// [`set_transform_motion`](Self::set_transform_motion) says otherwise
     /// (ADR-0425 §2).
@@ -170,7 +177,7 @@ impl RenderContainer {
 
     /// Returns the decoration, if any.
     pub fn decoration(&self) -> Option<&BoxDecoration> {
-        self.decoration.as_ref()
+        self.decoration.as_deref()
     }
 
     /// Returns the additional constraints, if any.
@@ -180,7 +187,7 @@ impl RenderContainer {
 
     /// Returns the paint transform, if any.
     pub fn transform(&self) -> Option<Matrix4> {
-        self.transform
+        self.transform.as_deref().copied()
     }
 
     /// Sets the alignment applied to the child.
@@ -250,17 +257,30 @@ impl RenderContainer {
 
     /// Sets the decoration painted behind the child.
     pub fn set_decoration(&mut self, decoration: Option<BoxDecoration>) -> RenderUpdateImpact {
-        if self.decoration == decoration {
+        if self.decoration.as_deref() == decoration.as_ref() {
             return RenderUpdateImpact::NONE;
         }
-        let border_changed = self.decoration.as_ref().and_then(|d| d.border)
-            != decoration.as_ref().and_then(|d| d.border);
-        self.decoration = decoration;
-        if border_changed {
+        self.set_shared_decoration(decoration.map(Arc::new))
+    }
+
+    /// Sets the decoration painted behind the child to one held elsewhere too, as a
+    /// `flui_widgets::Container` view holds the one it sets: the container
+    /// keeps `decoration` itself, even when it equals the one it has, so the two are held once.
+    /// The impact is [`set_decoration`](Self::set_decoration)'s.
+    pub fn set_shared_decoration(
+        &mut self,
+        decoration: Option<Arc<BoxDecoration>>,
+    ) -> RenderUpdateImpact {
+        let before = self.decoration.as_deref();
+        let impact = if before == decoration.as_deref() {
+            RenderUpdateImpact::NONE
+        } else if before.and_then(|d| d.border) != decoration.as_deref().and_then(|d| d.border) {
             RenderUpdateImpact::LAYOUT
         } else {
             RenderUpdateImpact::PAINT
-        }
+        };
+        self.decoration = decoration;
+        impact
     }
 
     /// Sets the constraints imposed on the child in addition to the incoming
@@ -291,11 +311,14 @@ impl RenderContainer {
     /// some, a translation at rest ↔ anything else, or singular ↔
     /// non-singular) is structural and reports [`RenderUpdateImpact::PAINT`].
     pub fn set_transform(&mut self, transform: Option<Matrix4>) -> RenderUpdateImpact {
-        if self.transform == transform {
+        if self.transform.as_deref() == transform.as_ref() {
             return RenderUpdateImpact::NONE;
         }
         let owned_before = self.owns_effect_layer();
-        self.transform = transform;
+        match (&mut self.transform, transform) {
+            (Some(held), Some(transform)) => **held = transform,
+            (held, transform) => *held = transform.map(Box::new),
+        }
         let owned_after = self.owns_effect_layer();
         let paint_or_layer = if owned_before && owned_after {
             RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
@@ -332,7 +355,7 @@ impl RenderContainer {
     /// childless container still paints its chrome, so the layer wraps that
     /// fragment too.
     fn owns_effect_layer(&self) -> bool {
-        self.transform
+        self.transform()
             .is_some_and(|matrix| transform_owns_layer(&matrix, self.transform_motion))
     }
 
@@ -481,7 +504,7 @@ impl RenderContainer {
     /// for a layer. Anything else goes through
     /// [`paint_effects`](RenderBox::paint_effects).
     fn paint_translation(&self) -> Offset {
-        self.transform
+        self.transform()
             .and_then(|matrix| offset_of_unlayered(&matrix, self.transform_motion))
             .unwrap_or(Offset::ZERO)
     }
@@ -728,7 +751,7 @@ impl RenderBox for RenderContainer {
         // A singular matrix compresses the subtree to a line or a point:
         // recording draw commands for it produces output that cannot occupy a
         // pixel.
-        self.transform
+        self.transform()
             .is_some_and(|matrix| matrix_collapses(&matrix))
     }
 
@@ -761,7 +784,7 @@ impl RenderBox for RenderContainer {
     /// (`paint_translation`) is excluded: reporting
     /// it here too would translate the content twice.
     fn paint_effects(&self, _size: Size) -> PaintEffects {
-        match self.transform {
+        match self.transform() {
             Some(matrix) if offset_of_unlayered(&matrix, self.transform_motion).is_none() => {
                 PaintEffects::NONE.with_transform(paint_transform(matrix, self.transform_motion))
             }
@@ -772,7 +795,7 @@ impl RenderBox for RenderContainer {
     /// The whole transform, a translation at rest included: `paint` applies that
     /// one to the decoration and color as an offset rather than a layer.
     fn drawn_transform(&self, _size: Size) -> Option<Matrix4> {
-        self.transform
+        self.transform()
     }
 
     /// Folds the transform and the child's offset into a child-to-parent
@@ -788,14 +811,14 @@ impl RenderBox for RenderContainer {
         _size: Size,
         transform: &mut Matrix4,
     ) {
-        if let Some(matrix) = self.transform {
+        if let Some(matrix) = self.transform() {
             *transform *= matrix;
         }
         *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
     }
 
     fn hit_test_transform(&self, _size: Size, _at: flui_layer::TrackTime) -> Option<Matrix4> {
-        self.transform
+        self.transform()
     }
 
     fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Single, BoxParentData>) -> bool {
@@ -1001,5 +1024,99 @@ mod border_and_constraints_tests {
         assert!(stored.min_width <= stored.max_width);
         assert!(stored.min_height <= stored.max_height);
         assert_eq!(stored, BoxConstraints::new(120.0, 120.0, 0.0, 0.0));
+    }
+
+    /// A shared decoration is held, not copied: the container keeps the one it is given,
+    /// and one equal to it but held elsewhere replaces it with no impact, so a view that
+    /// shares its decoration and the container hold one between them.
+    #[test]
+    fn a_shared_decoration_is_held_and_an_equal_one_replaces_it() {
+        let mut container = RenderContainer::new();
+        let first = Arc::new(BoxDecoration::with_color(Color::RED));
+        assert_eq!(
+            container.set_shared_decoration(Some(Arc::clone(&first))),
+            RenderUpdateImpact::PAINT
+        );
+        assert!(std::ptr::eq(
+            container.decoration().unwrap(),
+            Arc::as_ptr(&first)
+        ));
+
+        let equal = Arc::new(BoxDecoration::with_color(Color::RED));
+        assert_eq!(
+            container.set_shared_decoration(Some(Arc::clone(&equal))),
+            RenderUpdateImpact::NONE
+        );
+        assert!(
+            std::ptr::eq(container.decoration().unwrap(), Arc::as_ptr(&equal)),
+            "the container holds the new view's decoration, not a second one"
+        );
+        assert_eq!(Arc::strong_count(&first), 1, "the replaced one is let go");
+
+        let held = std::ptr::from_ref(container.decoration().unwrap());
+        assert_eq!(
+            container.set_decoration(Some(BoxDecoration::with_color(Color::RED))),
+            RenderUpdateImpact::NONE
+        );
+        assert!(
+            std::ptr::eq(container.decoration().unwrap(), held),
+            "an equal decoration given by value leaves the held one in place"
+        );
+
+        assert_eq!(
+            container.set_shared_decoration(None),
+            RenderUpdateImpact::PAINT
+        );
+        assert!(container.decoration().is_none());
+    }
+
+    /// A transform changed from one value to another is written into the box the
+    /// container holds, and every value reads back.
+    #[test]
+    fn a_transform_reads_back_through_each_change() {
+        let mut container = RenderContainer::new();
+        assert_eq!(container.transform(), None);
+        let _ = container.set_transform(Some(Matrix4::translation(4.0, 0.0, 0.0)));
+        let held = container.transform.as_deref().map(std::ptr::from_ref);
+        let _ = container.set_transform(Some(Matrix4::scaling(2.0, 2.0, 1.0)));
+        assert_eq!(container.transform(), Some(Matrix4::scaling(2.0, 2.0, 1.0)));
+        assert_eq!(
+            container.transform.as_deref().map(std::ptr::from_ref),
+            held,
+            "a new value goes into the box the container has"
+        );
+        assert_eq!(
+            container.set_transform(Some(Matrix4::scaling(2.0, 2.0, 1.0))),
+            RenderUpdateImpact::NONE
+        );
+        let _ = container.set_transform(None);
+        assert_eq!(container.transform(), None);
+    }
+
+    /// The transform a container's drawing is placed under is the whole one, a
+    /// translation at rest included, which paint applies as an offset and not a layer.
+    #[test]
+    fn a_translation_at_rest_is_the_drawn_transform() {
+        let translation = Matrix4::translation(6.0, 3.0, 0.0);
+        let container = RenderContainer::new().with_transform(translation);
+        let size = Size::new(10.0, 10.0);
+        assert!(
+            RenderBox::paint_effects(&container, size)
+                .transform
+                .is_none()
+        );
+        assert_eq!(
+            RenderBox::drawn_transform(&container, size),
+            Some(translation)
+        );
+    }
+
+    /// Every container keeps the size of its layout state and the pointers to what most
+    /// containers do without: a decoration is shared with the view that set it, and a
+    /// transform is boxed. It was 944 bytes with both inline.
+    #[test]
+    fn a_container_without_a_transform_carries_no_matrix() {
+        let size = std::mem::size_of::<RenderContainer>();
+        assert!(size <= 320, "a RenderContainer takes {size} bytes");
     }
 }

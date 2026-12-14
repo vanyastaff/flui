@@ -185,16 +185,8 @@ pub(crate) struct SavedLayer {
     pub(crate) saved_draw_order: Vec<DrawItem>,
     /// Previous segment (restored on pop)
     pub(crate) saved_segment: Box<DrawSegment>,
-    /// Previous accumulated opacity (restored on pop)
-    pub(crate) saved_opacity: f32,
     /// Opacity to apply when compositing the offscreen layer
     pub(crate) layer_opacity: f32,
-    /// Per-channel tint applied when compositing the offscreen layer.
-    ///
-    /// White (`(1.0, 1.0, 1.0)`) for a plain opacity layer; a non-white value
-    /// carries the ColorFilter chroma (`filter.apply([1,1,1,1])` RGB) so hue
-    /// shifts survive compositing. Captured from `paint.color` in `save_layer`.
-    pub(crate) layer_tint_rgb: [f32; 3],
     /// The layer's region in device space `[x, y, w, h]`: its bounds mapped
     /// through the transform and already cut by the clip, which a composite
     /// changes in full (mapping decision 19). `None` falls back to the full
@@ -207,7 +199,7 @@ pub(crate) struct SavedLayer {
     pub(crate) layer_blend: BlendMode,
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
-    /// Empty chain = premultiplied tint-only composite (the common fast-path).
+    /// Empty chain = a plain premultiplied composite (the common fast path).
     /// A non-empty chain is folded left-to-right in `flush_opacity_layer`:
     /// each filter reads the previous output and writes into a fresh pooled
     /// texture (ping-pong, ≤2 live textures regardless of chain length N).
@@ -218,8 +210,8 @@ pub(crate) struct SavedLayer {
     ///
     /// When `Some`, `restore_layer` emits a `DrawItem::Filter` carrying the
     /// isolated offscreen content and the pass chain derived from this spec.
-    /// The `Reintegrate` fast-path is gated on `image_filter.is_none()` — a
-    /// filter layer always routes through the offscreen composite path (G3).
+    /// A filter layer never reintegrates: `pop_layer` answers
+    /// `RestoreOutcome::ImageFiltered` for it.
     pub(crate) image_filter: Option<ImageFilterSpec>,
     /// The clip a layer applies to its COMPOSITE rather than to the draws
     /// inside it: a `Clip::AntiAliasWithSaveLayer` layer's own clip, or, for a
@@ -436,9 +428,8 @@ impl DrawSegment {
     pub(crate) fn new() -> Self {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
     }
-    /// An empty segment that takes this one's place: it carries this
-    /// segment's budget on, so the caller replaces this segment with it
-    /// (sealing) and records nothing more here.
+    /// An empty segment on this one's budget, left in this one's place once
+    /// its content is taken (a filter op's input after its replay).
     pub(crate) fn empty_successor(&self) -> Self {
         Self::with_budget(self.budget.clone())
     }
@@ -1153,7 +1144,7 @@ pub(crate) enum DrawItem {
     /// Isolated from the surrounding `DrawSegment` at record time so that
     /// `GpuReplay::submit` can execute the 2× render + downsample + composite
     /// sequence at replay time.  Z-order is the insertion position in
-    /// `draw_order` (R1 arm order).
+    /// `draw_order`.
     SsaaPath(SsaaPathOp),
     /// A path's blurred drop shadow, drawn at replay by a `RenderGraph` chain
     /// of mask, two blur passes and a tinted composite (ADR-0428).
@@ -1165,9 +1156,8 @@ pub(crate) enum DrawItem {
     /// and the filtered result is composited at `output_support` via the existing
     /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied`).
     ///
-    /// Z-order is the insertion position in `draw_order` (R1 arm order). This
-    /// arm is placed LAST in `GpuReplay::submit` so all prior draw-order items
-    /// are flushed to the target before the filter result is composited on top.
+    /// Z-order is the insertion position in `draw_order`: every earlier item
+    /// is on the target before the filter result is composited over it.
     Filter(Box<FilterOp>),
     /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
     ShaderFill(Box<ShaderFillOp>),
@@ -1256,9 +1246,6 @@ pub(crate) struct PendingOpacityLayer {
     pub(crate) final_segment: SealedSegment,
     /// Group opacity to apply during compositing (0.0–1.0)
     pub(crate) opacity: f32,
-    /// Per-channel chroma tint for ColorFilter layers; white for plain opacity.
-    /// See [`SavedLayer::layer_tint_rgb`].
-    pub(crate) tint_rgb: [f32; 3],
     /// The layer's region in device coordinates, already cut by the clip:
     /// the composite quad, every pixel of which the composite writes with
     /// [`Self::blend`].
@@ -1273,7 +1260,7 @@ pub(crate) struct PendingOpacityLayer {
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
     /// Forwarded from [`SavedLayer::filters`] at restore time. Empty chain =
-    /// plain tint-only composite (the common fast-path). Folded left-to-right
+    /// plain premultiplied composite (the common fast path). Folded left-to-right
     /// in `flush_opacity_layer`, each filter into the step the frame graph
     /// bound to it (ADR-0429).
     pub(crate) filters: LayerFilterChain,

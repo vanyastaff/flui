@@ -283,7 +283,7 @@ type RedrawRequesters =
     Arc<CrossThreadMutex<Vec<(flui_platform::WindowId, Arc<dyn RedrawRequester>)>>>;
 
 /// Window and requester handles displaced or removed from [`RedrawRegistry`],
-/// returned so callers drop them only after releasing [`APP_RUNTIME`] and mutex
+/// returned so callers drop them only after releasing `APP_RUNTIME` and mutex
 /// borrows (ADR-0287).
 #[must_use = "drop released redraw handles only after releasing TLS borrows"]
 #[derive(Default)]
@@ -293,7 +293,13 @@ pub(super) struct ReleasedRedraw {
 }
 
 impl ReleasedRedraw {
-    #[cfg(test)]
+    /// Only the desktop host's delivery tests read this.
+    #[cfg(all(
+        test,
+        not(target_os = "android"),
+        not(target_os = "ios"),
+        not(target_arch = "wasm32")
+    ))]
     pub(super) fn has_window(&self) -> bool {
         !self.windows.is_empty()
     }
@@ -646,6 +652,10 @@ pub(crate) struct AppRuntime {
     /// Every window this runner opened, with the handler it was opened with
     /// (`runner::window_routes`).
     pub(super) window_routes: super::runner::window_routes::RouteBook,
+    /// The clock this run reads time from: every deadline, backoff and frame time the loop and
+    /// its UI runtimes measure. The system's in every runner; a headless run started with
+    /// a `ManualClock` reads that one, so its test advances time instead of sleeping.
+    pub(super) clock: flui_scheduler::ClockSource,
 }
 
 impl AppRuntime {
@@ -678,6 +688,7 @@ impl AppRuntime {
     pub(super) fn new() -> Self {
         Self {
             installed_host: InstalledHost::new(),
+            clock: flui_scheduler::ClockSource::Platform,
             owner_turn_wake: None,
             hosts_loop: false,
             owner_platform: None,
@@ -1484,7 +1495,7 @@ impl AppRuntime {
     /// Register or replace an open window in the loop's redraw registry.
     ///
     /// Returns any displaced handles so the caller drops them outside the
-    /// [`APP_RUNTIME`] borrow (ADR-0287).
+    /// `APP_RUNTIME` borrow (ADR-0287).
     pub(super) fn register_redraw_window(&self, window: Rc<dyn PlatformWindow>) -> ReleasedRedraw {
         self.redraw_registry.upsert(window)
     }
@@ -1519,10 +1530,11 @@ impl AppRuntime {
     /// close, keeping every other open window registered for loop wakes and
     /// returning the removed handles for drop outside any TLS borrow.
     #[cfg_attr(
-        all(any(target_os = "android", target_arch = "wasm32"), not(test)),
+        any(target_os = "android", target_arch = "wasm32"),
         expect(
             dead_code,
-            reason = "single-window Android/Web hosts tear down through clear_redraw_windows"
+            reason = "single-window Android/Web hosts tear down through clear_redraw_windows, \
+                      and the tests that close one window of several are desktop-only"
         )
     )]
     pub(super) fn release_redraw_window_for(&self, id: flui_platform::WindowId) -> ReleasedRedraw {
@@ -1544,7 +1556,7 @@ impl AppRuntime {
     ) -> Option<Rc<crate::app::clipboard_expiry::ClipboardExpiries>> {
         let expiries = crate::app::clipboard_expiry::ClipboardExpiries::new(
             clipboard,
-            Rc::new(flui_foundation::SystemClock),
+            Rc::new(self.clock.clone()),
         );
         self.platform_clipboard.borrow_mut().replace(expiries)
     }

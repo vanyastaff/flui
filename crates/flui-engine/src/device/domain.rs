@@ -556,10 +556,14 @@ impl DeviceDomain {
         })
     }
 
+    /// Submits `prepared` and tracks its completion. The index is `None` where
+    /// wgpu gives none: every submission on WebGPU, and on a native backend a
+    /// submission that did not start (wgpu reports why through the device's
+    /// error handler).
     pub(crate) fn submit(
         &self,
         prepared: PreparedSubmission,
-    ) -> Result<wgpu::SubmissionIndex, DomainError> {
+    ) -> Result<Option<wgpu::SubmissionIndex>, DomainError> {
         if !Arc::ptr_eq(&prepared.ledger, &self.ledger) {
             return Err(DomainError::ForeignOwner);
         }
@@ -1154,7 +1158,7 @@ mod tests {
         ));
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
+                submission_index: index,
                 timeout: Some(std::time::Duration::from_secs(10)),
             })
             .expect("bounded GPU completion progress");
@@ -1190,6 +1194,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut registry = ExternalTextureRegistry::new(domain);
         let id = flui_painting::paint::TextureId::new(1);

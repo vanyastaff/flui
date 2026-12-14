@@ -1019,7 +1019,6 @@ fn layout_subtree_borrowed_impl(
     }
 
     let (
-        child_ids,
         needs_layout_flag,
         cached_geometry,
         constraints_match,
@@ -1036,9 +1035,6 @@ fn layout_subtree_borrowed_impl(
                 constraints_protocol: "Box",
             });
         };
-        let children = entry.links().children();
-        let mut child_ids = arena.buffers.child_ids.checkout(children.len());
-        child_ids.extend_from_slice(children);
         let needs_layout_flag = entry.needs_layout();
         // Snapshot the cached geometry for the short-circuit check below;
         // no allocation — `Size` is `Copy`.
@@ -1047,7 +1043,18 @@ fn layout_subtree_borrowed_impl(
         // the third is a defect (see the short-circuit below). Collapsing
         // them loses the distinction at the only point that can still tell
         // them apart.
-        let constraints_match = entry.state().has_constraints(&constraints);
+        let constraints_match = entry.state().has_constraints(&constraints)
+            || match (entry.state().constraints(), entry.state().geometry()) {
+                (Some(cached), Some(size))
+                    if crate::constraints::Constraints::is_tight(cached)
+                        == crate::constraints::Constraints::is_tight(&constraints) =>
+                {
+                    entry
+                        .render_object()
+                        .constraints_hold(cached, &size, &constraints)
+                }
+                _ => false,
+            };
         let has_cached_constraints = entry.state().constraints().is_some();
         let cached_geometry: Option<flui_foundation::geometry::Size> =
             if needs_layout_flag || !constraints_match {
@@ -1066,7 +1073,6 @@ fn layout_subtree_borrowed_impl(
         // branch rather than another node read.
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         (
-            child_ids,
             needs_layout_flag,
             cached_geometry,
             constraints_match,
@@ -1076,8 +1082,6 @@ fn layout_subtree_borrowed_impl(
             is_repaint_boundary,
         )
     };
-    let is_leaf = child_ids.is_empty();
-
     // Short-circuit clean children: if NEEDS_LAYOUT is not set AND
     // constraints match the cached value, skip layout entirely (early
     // return before recursing).
@@ -1124,6 +1128,22 @@ fn layout_subtree_borrowed_impl(
     if is_repaint_boundary {
         arena.laid_out.borrow_mut().push(id);
     }
+
+    // Copied only now, past the short-circuit: a cache hit lays no child out,
+    // and copying a wide node's list for it cost the node's child count on
+    // every relayout that passed through its parent.
+    let child_ids = {
+        let node = frame.node();
+        let children = node
+            .as_box()
+            .expect("BUG: the node's protocol was read as Box above")
+            .links()
+            .children();
+        let mut child_ids = arena.buffers.child_ids.checkout(children.len());
+        child_ids.extend_from_slice(children);
+        child_ids
+    };
+    let is_leaf = child_ids.is_empty();
 
     // Seeded before `perform_layout` runs: each child state starts from the child's persisted
     // state. Box parents can host both Box and Sliver children, so the reads go through

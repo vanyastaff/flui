@@ -112,8 +112,8 @@ outside shaping and without that font lock; it does not restore the old ambient 
   counter once per presented frame.
 - `DrawBatcher::draw_paragraph` records a `GlyphInstance` per inked glyph
   into `DrawSegment::glyph_batch` under the active scissor run, the SDF clip
-  (`active_clip` interned into `ClipTable`), and the layer opacity, matching
-  every other instanced family. Glyphs fully outside the scissor are left out: at recording, or, for a
+  (`active_clip` interned into `ClipTable`), matching every other instanced
+  family; a layer's opacity is applied to its group, not to a glyph. Glyphs fully outside the scissor are left out: at recording, or, for a
   chunk captured for the recording cache, where its recording is spliced, under
   the scissor it is entered with there (ADR-0306 §2).
 - `Phase::Glyph` is the last phase, so a label on its background never

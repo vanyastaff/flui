@@ -27,10 +27,6 @@
 //!
 //! - `path_cache_warm_hit` — measures the cost of keying a path and a warm `PathCache::get` hit
 //!   (the borrowed-slice path; a warm hit allocates nothing).
-//! - `draw_segment_seal` — measures `DrawBatcher::finish_current_segment` with a
-//!   populated segment, isolating the per-seal allocation cost.  The sealed
-//!   slot is left as a zero-cap default (`DrawSegment::default`)
-//!   rather than calling `DrawSegment::new()` (7 × `Vec::with_capacity` burst).
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -87,6 +83,7 @@ fn try_create_gpu() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
+                default_queue: wgpu::QueueDescriptor::default(),
             })
             .await
             .ok()?;
@@ -186,6 +183,7 @@ fn render_throughput(c: &mut Criterion) {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -390,6 +388,7 @@ fn damage_scissor(c: &mut Criterion) {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -506,6 +505,7 @@ fn damage_retained_target(c: &mut Criterion) {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         (texture, view)
@@ -805,6 +805,7 @@ fn ordered_primitives(c: &mut Criterion) {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut painter = FramePainter::with_shared_device(
@@ -935,6 +936,7 @@ fn external_bindings(c: &mut Criterion) {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let target = make_texture(

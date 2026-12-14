@@ -38,7 +38,7 @@ allocations each. A `Path` behind one `Arc` allocates for every shape built from
 
 ## Decision drivers
 
-- A command is at most 120 bytes and the op at most 112 (render-scaling gate G7).
+- A command is at most 120 bytes and the op at most 112.
 - A repaint into a warm list allocates nothing.
 - No retained-scene baseline rises; a cold mount costs what it must and no more.
 - No `unsafe` container in `flui-painting` for a storage layout.

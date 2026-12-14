@@ -29,11 +29,11 @@ accesskit = { workspace = true }
 # and `HostWindow` hands out. The trait lives there so the
 # frame runtime can hold a window's bridge without linking a backend
 # (ADR-0082 §2).
-flui-semantics = { path = "../flui-semantics", version = "=0.2.0-dev" }
+flui-semantics = { path = "../flui-semantics", version = "=0.1.0-dev" }
 # The host's fallback answer `fonts::system_fallback` gives (`SystemFallback`,
 # ADR-0271 §3), and the text stack (`Parley`, `FontRasterizer`) the Wayland
 # window's own frame shapes and rasterizes its title with. `flui-app` links it already.
-flui-painting = { path = "../flui-painting", version = "=0.2.0-dev" }
+flui-painting = { path = "../flui-painting", version = "=0.1.0-dev" }
 
 # The contracts the backends implement (capability traits, window/input and
 # data-transfer vocabulary), re-exported here at their old paths (ADR-0082).
@@ -42,7 +42,7 @@ flui-platform = { workspace = true }
 # carrying two seams: OwnerAffinity — the ADR-0039 owner-thread backstop,
 # hosted in foundation so its tests run in CI (flui-native's suite does
 # not) — and the generational DataTransferId for the ADR-0312 transport.
-flui-foundation = { path = "../flui-foundation", version = "=0.2.0-dev" }
+flui-foundation = { path = "../flui-foundation", version = "=0.1.0-dev" }
 # Wasm-safe Instant for input timestamps (std re-export on native).
 web-time = { workspace = true }
 
@@ -465,7 +465,7 @@ wayland-cursor = { version = "0.31", optional = true }
 # host speaks the client half of, on their pure-Rust backend, so a test needs
 # no compositor installed.
 wayland-server = { workspace = true, optional = true }
-accesskit_unix = { version = "0.24", optional = true }
+accesskit_unix = { version = "0.24.2", optional = true }
 zbus = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 # `net`: the readiness of the XIM client's X connection (`AsyncFd`).
@@ -618,13 +618,13 @@ objc2-core-haptics = { workspace = true, features = [
 # Automation `ScrollPattern`
 # (docs/gaps.md#accessibility-bridge-fidelity-properties-and-announcements).
 [target.'cfg(target_os = "windows")'.dependencies.accesskit_windows]
-version = "0.35.2"
+version = "0.35.3"
 
 # NSAccessibility bridge for macOS, which every AppKit window builds, in the
 # same 0.25 accesskit cohort. Uses the same objc2 binding family as the
 # backend.
 [target.'cfg(target_os = "macos")'.dependencies.accesskit_macos]
-version = "0.27.2"
+version = "0.27.3"
 
 # UIAccessibility (ADR-0255 decision 12): the low-level adapter, which the
 # window's own view forwards to. Same 0.25 accesskit cohort; it is built on
@@ -633,19 +633,36 @@ version = "0.27.2"
 # no assistive focus
 # (docs/gaps.md#accessibility-bridge-fidelity-properties-and-announcements).
 [target.'cfg(target_os = "ios")'.dependencies.accesskit_ios]
+version = "0.3.0"
+
+# The adapter's own objc2 generation, named only where the text input view
+# makes and reads the adapter's `TextPosition` and `TextRange`
+# (`text::apple::ios::positions`); all three are already in the lock through
+# `accesskit_ios`, so they add no crate.
+[target.'cfg(target_os = "ios")'.dependencies.objc2-05]
+package = "objc2"
+version = "0.5.2"
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-foundation-02]
+package = "objc2-foundation"
 version = "0.2.2"
+default-features = false
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-ui-kit-02]
+package = "objc2-ui-kit"
+version = "0.2.2"
+default-features = false
+features = ["UITextInput"]
 
 # TalkBack (docs/gaps.md#no-accessibility-on-mobile-and-the-web): the low-level
 # adapter, which `FluiView`'s
 # node provider forwards to on the Java main thread. Same 0.25 accesskit
-# cohort. It is built on jni 0.21 beside FLUI's 0.22, and the two meet only
-# through raw pointers (the environment and the view in, the node info out),
-# until accesskit_android moves to jni 0.22. The published adapter keeps
+# cohort, on the same jni 0.22 as the backend. The published adapter keeps
 # TalkBack's cursor to itself and sets no `viewIdResourceName`, so Android
 # reports no assistive focus and no identifier
 # (docs/gaps.md#accessibility-bridge-fidelity-properties-and-announcements).
 [target.'cfg(target_os = "android")'.dependencies.accesskit_android]
-version = "0.9.1"
+version = "0.10.0"
 
 [features]
 default = ["desktop"]

@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// Shared `ClampToEdge` nearest and bilinear samplers reused across all
-/// fullscreen filter pipelines in a [`crate::pipelines::PipelineSet`].
+/// fullscreen filter pipelines in a [`crate::pipelines::set::PipelineSet`].
 ///
 /// Cloning a `wgpu::Sampler` increments an internal reference count without
 /// allocating a new driver sampler object, so sharing one pair per pipeline set
@@ -146,7 +146,7 @@ pub(crate) struct SingleSourceFilterPass<'a> {
 }
 
 /// Allocate `pass.uniform_bytes` from `uniform_pool`, bind group 0, and encode a
-/// 6-vertex fullscreen replace render pass into `encoder`.
+/// 3-vertex fullscreen replace render pass into `encoder`.
 pub(crate) fn encode_single_source_filter(
     pass: SingleSourceFilterPass<'_>,
     uniform_pool: &mut UniformPool,
@@ -187,15 +187,16 @@ pub(crate) fn encode_single_source_filter(
     });
     render_pass.set_pipeline(pass.pipeline);
     render_pass.set_bind_group(0, &bind_group, &[]);
-    render_pass.draw(0..6, 0..1);
+    render_pass.draw(0..3, 0..1);
 }
 
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 mod tests {
-    use crate::pipelines::{PipelineDevice, set::PipelineSet};
-
+    #[cfg(feature = "testing")]
     #[test]
     fn pipeline_set_shares_clamped_filter_samplers() {
+        use crate::pipelines::{PipelineDevice, set::PipelineSet};
+
         let device = crate::tests::support::noop_device();
         let pipelines = PipelineSet::new(
             PipelineDevice::uncached(&device),
@@ -214,5 +215,46 @@ mod tests {
         assert_eq!(linear, &pipelines.resample.linear_sampler);
         assert_eq!(linear, &pipelines.advanced_blend.linear_sampler);
         assert_ne!(nearest, linear);
+    }
+
+    #[test]
+    fn fullscreen_effect_shaders_synthesize_three_vertex_triangle() {
+        use crate::shaders;
+
+        let fullscreen = [
+            ("BLIT", shaders::BLIT),
+            ("PRESENT_TRANSFORM", shaders::PRESENT_TRANSFORM),
+            ("MIPMAP_DOWNSAMPLE", shaders::MIPMAP_DOWNSAMPLE),
+            ("BOX_DOWNSAMPLE", shaders::BOX_DOWNSAMPLE),
+            ("BLUR", shaders::BLUR),
+            ("COLOR_MATRIX", shaders::COLOR_MATRIX),
+            ("GAMMA", shaders::GAMMA),
+            ("LUT_1D", shaders::LUT_1D),
+            ("LUT_3D", shaders::LUT_3D),
+            ("MODE", shaders::MODE),
+            ("MORPHOLOGY", shaders::MORPHOLOGY),
+            ("RESAMPLE", shaders::RESAMPLE),
+        ];
+        for (name, wgsl) in fullscreen {
+            assert!(
+                wgsl.contains("@builtin(vertex_index)"),
+                "{name} must synthesize fullscreen vertices from @builtin(vertex_index)"
+            );
+            assert!(
+                !wgsl.contains(", 6>") && !wgsl.contains(",6>"),
+                "{name} must not retain a 6-vertex quad lookup array"
+            );
+        }
+        for (name, wgsl) in [
+            ("LUT_1D", shaders::LUT_1D),
+            ("LUT_3D", shaders::LUT_3D),
+            ("RESAMPLE", shaders::RESAMPLE),
+        ] {
+            assert_eq!(
+                wgsl.matches("@location(").count(),
+                1,
+                "{name} reads pixel position directly and must emit only the fragment @location(0) target"
+            );
+        }
     }
 }
