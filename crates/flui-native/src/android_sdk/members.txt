@@ -23,6 +23,7 @@ Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
 Landroid/content/Context;->getClassLoader()Ljava/lang/ClassLoader;
 Landroid/content/Context;->getContentResolver()Landroid/content/ContentResolver;
 Landroid/content/Context;->getDisplay()Landroid/view/Display;
+Landroid/content/Context;->getPackageName()Ljava/lang/String;
 Landroid/content/Context;->getResources()Landroid/content/res/Resources;
 Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
 Landroid/content/Context;->getTheme()Landroid/content/res/Resources$Theme;
@@ -97,7 +98,9 @@ Landroid/view/DisplayCutout;->getSafeInsetRight()I
 Landroid/view/DisplayCutout;->getSafeInsetTop()I
 Landroid/view/InputDevice;->getDevice(I)Landroid/view/InputDevice;
 Landroid/view/InputDevice;->getMotionRange(II)Landroid/view/InputDevice$MotionRange;
+Landroid/view/View;->getContext()Landroid/content/Context;
 Landroid/view/View;->getHeight()I
+Landroid/view/View;->getParent()Landroid/view/ViewParent;
 Landroid/view/View;->getRootWindowInsets()Landroid/view/WindowInsets;
 Landroid/view/View;->getSystemUiVisibility()I
 Landroid/view/View;->getWidth()I
@@ -116,6 +119,7 @@ Landroid/view/ViewConfiguration;->getScaledTouchSlop()I
 Landroid/view/ViewConfiguration;->getScaledVerticalScrollFactor()F
 Landroid/view/ViewGroup;->getChildAt(I)Landroid/view/View;
 Landroid/view/ViewGroup;->getChildCount()I
+Landroid/view/ViewParent;->requestSendAccessibilityEvent(Landroid/view/View;Landroid/view/accessibility/AccessibilityEvent;)Z
 Landroid/view/Window;->getDecorView()Landroid/view/View;
 Landroid/view/Window;->getInsetsController()Landroid/view/WindowInsetsController;
 Landroid/view/Window;->setColorMode(I)V
@@ -133,6 +137,11 @@ Landroid/view/WindowInsets;->getSystemWindowInsetBottom()I
 Landroid/view/WindowInsetsController;->setSystemBarsAppearance(II)V
 Landroid/view/WindowManager;->getDefaultDisplay()Landroid/view/Display;
 Landroid/view/WindowManager;->isCrossWindowBlurEnabled()Z
+Landroid/view/accessibility/AccessibilityEvent;->TYPE_WINDOW_STATE_CHANGED:I
+Landroid/view/accessibility/AccessibilityEvent;->obtain(I)Landroid/view/accessibility/AccessibilityEvent;
+Landroid/view/accessibility/AccessibilityEvent;->setPackageName(Ljava/lang/CharSequence;)V
+Landroid/view/accessibility/AccessibilityRecord;->getText()Ljava/util/List;
+Landroid/view/accessibility/AccessibilityRecord;->setSource(Landroid/view/View;)V
 Landroid/window/OnBackInvokedDispatcher;->registerOnBackInvokedCallback(ILandroid/window/OnBackInvokedCallback;)V
 Landroid/window/OnBackInvokedDispatcher;->unregisterOnBackInvokedCallback(Landroid/window/OnBackInvokedCallback;)V
 Ljava/io/Closeable;->close()V
