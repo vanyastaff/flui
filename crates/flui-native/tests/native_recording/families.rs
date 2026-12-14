@@ -1872,19 +1872,46 @@ fn session_keys() -> [KeyEvent; 4] {
     ]
 }
 
-/// [`session_keys`] and a right Shift released: every location a key is
-/// written with.
+/// [`session_keys`], then a right Shift released, a left Shift pressed, a
+/// key an input method consumed, a Ctrl chord the platform could not name and
+/// a keypad digit: each location a key is written with, and each kind of key
+/// a redaction treats apart.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
 fn every_key() -> Vec<KeyEvent> {
-    use flui_platform::input::keyboard::{Code, Key, KeyState, Location, NamedKey};
-    let right = KeyEvent::new(
-        KeyState::Up,
-        Key::Named(NamedKey::Shift),
-        Code::ShiftRight,
-        flui_platform::EventTime::from_nanos(5_000),
-    )
-    .with_location(Location::Right);
-    session_keys().into_iter().chain([right]).collect()
+    use flui_platform::input::keyboard::{
+        Code, ImeComposition, Key, KeyPress, KeyState, Location, Modifiers, NamedKey,
+    };
+    let at = flui_platform::EventTime::from_nanos;
+    let down = KeyState::Down(KeyPress::First);
+    let more = [
+        KeyEvent::new(
+            KeyState::Up,
+            Key::Named(NamedKey::Shift),
+            Code::ShiftRight,
+            at(5_000),
+        )
+        .with_location(Location::Right),
+        KeyEvent::new(
+            down,
+            Key::Named(NamedKey::Shift),
+            Code::ShiftLeft,
+            at(6_000),
+        )
+        .with_location(Location::Left),
+        KeyEvent::new(down, Key::Named(NamedKey::Process), Code::KeyK, at(7_000))
+            .with_composition(ImeComposition::Active),
+        KeyEvent::new(
+            down,
+            Key::Named(NamedKey::Unidentified),
+            Code::KeyC,
+            at(8_000),
+        )
+        .with_modifiers(Modifiers::CONTROL),
+        KeyEvent::new(down, Key::character("7"), Code::Numpad7, at(9_000))
+            .with_location(Location::Numpad)
+            .with_modifiers(Modifiers::NUM_LOCK),
+    ];
+    session_keys().into_iter().chain(more).collect()
 }
 
 /// The one recording of `stream` among `recordings`.
@@ -3338,10 +3365,11 @@ fn a_live_row_past_the_line_bound_is_held_as_a_gap() {
 fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
     use super::capture::record_windows;
     use flui_native::journal::codec::Backend;
+    use flui_native::journal::recorder::Privacy;
     use flui_platform::DispatchEventResult;
 
     let [first, nested, ..] = session_keys();
-    let (delivered, recordings) = record_windows(Backend::Headless, || {
+    let (delivered, recordings) = record_windows(Backend::Headless, Privacy::KeepText, || {
         let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
         let (window, handler) = headless_window(&owner);
         let inside = window.clone();
@@ -3393,8 +3421,9 @@ fn a_key_handed_over_during_a_dispatch_is_journalled_once() {
 fn a_capture_that_keeps_text_journals_each_key_as_delivered() {
     use super::capture::record_windows;
     use flui_native::journal::codec::Backend;
+    use flui_native::journal::recorder::Privacy;
 
-    let (delivered, recordings) = record_windows(Backend::Headless, || {
+    let (delivered, recordings) = record_windows(Backend::Headless, Privacy::KeepText, || {
         let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
         let (window, handler) = headless_window(&owner);
         for key in every_key() {
@@ -3426,9 +3455,134 @@ fn a_capture_that_keeps_text_journals_each_key_as_delivered() {
     assert_eq!(window_inputs(&handler), delivered);
 }
 
+/// A key the platform hands over after a close was queued behind the running
+/// handler is dropped with the rest of that queue: the journal holds only
+/// what the window delivered, so its replay does not deliver the key either.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+fn a_key_queued_behind_a_close_is_not_journalled() {
+    use super::capture::record_windows;
+    use flui_native::journal::codec::Backend;
+    use flui_native::journal::recorder::Privacy;
+
+    let [first, after, ..] = session_keys();
+    let (delivered, recordings) = record_windows(Backend::Headless, Privacy::KeepText, || {
+        let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+        let (window, handler) = headless_window(&owner);
+        let inside = window.clone();
+        let handed = std::cell::Cell::new(false);
+        handler.react_to_input(move |_| {
+            if !handed.replace(true) {
+                inside
+                    .admit_and_apply(flui_platform::WindowCommand::Close)
+                    .expect("the window closes");
+                inside.inject_event(PlatformInput::Keyboard(after.clone()));
+            }
+            flui_platform::DispatchEventResult::default()
+        });
+        window.inject_event(PlatformInput::Keyboard(first));
+        window_inputs(&handler)
+    });
+    assert_eq!(
+        delivered.len(),
+        1,
+        "the key queued behind the close was never delivered: {delivered:?}"
+    );
+    let [recording] = recordings.as_slice() else {
+        panic!("one window, one window stream: {recordings:?}");
+    };
+    let keys = recording
+        .rows
+        .iter()
+        .filter(|row| matches!(row, Row::Key { .. }))
+        .count();
+    assert_eq!(
+        keys, 1,
+        "only the delivered key is journalled: {:?}",
+        recording.rows
+    );
+    let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+    let (window, handler) = headless_window(&owner);
+    whole(
+        recording
+            .replay_into(&mut WindowTarget::new(window))
+            .expect("the key and the close replay"),
+    );
+    assert_eq!(window_inputs(&handler), delivered);
+}
+
+/// A capture that redacts journals each key that typed something without
+/// its text, accent or the physical key and location that spell it, and
+/// keeps every other key whole.
+#[cfg(all(debug_assertions, feature = "native-capture"))]
+fn a_redacted_key_loses_the_physical_key_that_spells_it() {
+    use super::capture::record_windows;
+    use flui_native::journal::codec::Backend;
+    use flui_native::journal::recorder::Privacy;
+    use flui_platform::input::keyboard::{Code, Key, Location};
+
+    let ((), recordings) = record_windows(Backend::Headless, Privacy::Redact, || {
+        let owner = run_keeping_owner(Box::new(HeadlessPlatform::new()), &AppLog::new());
+        let (window, _handler) = headless_window(&owner);
+        for key in every_key() {
+            window.inject_event(PlatformInput::Keyboard(key));
+        }
+    });
+    let [recording] = recordings.as_slice() else {
+        panic!("one window, one window stream: {recordings:?}");
+    };
+    let typed = |event: &KeyEvent| {
+        let mut event = event.clone();
+        event.code = Code::Unidentified;
+        event.location = Location::Standard;
+        event
+    };
+    let expected: Vec<Row> = every_key()
+        .iter()
+        .enumerate()
+        .map(|(index, event)| match index {
+            // The shifted K, its release and the keypad digit.
+            0 | 3 | 8 => {
+                let mut hidden = typed(event);
+                hidden.key = Key::character("\u{fffd}");
+                Row::Key {
+                    event: hidden,
+                    redacted: true,
+                }
+            }
+            1 => {
+                let mut unaccented = typed(event);
+                unaccented.key = Key::Dead(None);
+                Row::Key {
+                    event: unaccented,
+                    redacted: true,
+                }
+            }
+            // A key the input method consumed and one the platform could
+            // not name: their name stays, their physical key goes.
+            6 | 7 => Row::Key {
+                event: typed(event),
+                redacted: true,
+            },
+            _ => Row::Key {
+                event: event.clone(),
+                redacted: false,
+            },
+        })
+        .collect();
+    assert_eq!(recording.rows, expected);
+}
+
 /// The capture cases of the streams beside a registry's.
 #[cfg(all(debug_assertions, feature = "native-capture"))]
-pub(super) const CAPTURE_CASES: [(&str, fn()); 14] = [
+pub(super) const CAPTURE_CASES: [(&str, fn()); 16] = [
+    (
+        "a_key_queued_behind_a_close_is_not_journalled",
+        a_key_queued_behind_a_close_is_not_journalled,
+    ),
+    (
+        "a_redacted_key_loses_the_physical_key_that_spells_it",
+        a_redacted_key_loses_the_physical_key_that_spells_it,
+    ),
     (
         "a_key_handed_over_during_a_dispatch_is_journalled_once",
         a_key_handed_over_during_a_dispatch_is_journalled_once,

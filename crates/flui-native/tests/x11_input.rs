@@ -856,7 +856,8 @@ fn xtest_keys_reach_the_focused_window() {
     let ((keys, layout), recordings) = {
         use crate::native_recording::capture::record_windows;
         use crate::native_recording::codec::Backend;
-        record_windows(Backend::X11, session)
+        use flui_native::journal::recorder::Privacy;
+        record_windows(Backend::X11, Privacy::KeepText, session)
     };
     #[cfg(not(all(debug_assertions, feature = "native-capture")))]
     let (keys, layout) = session();

@@ -5434,9 +5434,9 @@ A recording journals one stream, which its header names: a registry's (the
 default, the only one with a clock), a loop's application delivery (`app`:
 system notices, session-end phases and reopens, reported by `AppDelivery`
 before it delivers them), a window's delivery (`window`: each key event and
-each input method event, in the order the host handed them over, reported by
-`WindowDelivery::dispatch_input` before it delivers them, so every host's keys
-are journalled at one seam, ADR-0445), a platform's reads of
+each input method event, in the order the window hands them to its handler,
+reported by `WindowDelivery` as it delivers them, so every host's keys are
+journalled at one seam and an input the window drops is not, ADR-0445), a platform's reads of
 the system (`platform`: what each `Platform::preferences` and
 `Platform::display_snapshot` read returned, an observation or a failure,
 reported by `HostPlatform` after the host's source answers) or a window's
@@ -5460,7 +5460,8 @@ publishes the snapshot through `WindowState::successor`, so the replaying
 window earns its own revisions and the successor's rules hold as they did live.
 The recorder redacts what a key typed, input method text and window titles by
 default (ADR-0215 §5) and marks each row that lost it (a character's text, a
-dead key's accent, and the code and location that spell them; a named key, the
+dead key's accent, and the code and location that spell them and a `Process` or
+`Unidentified` key; any other named key, the
 modifiers and the time stay), and it replaces a display's name and gives
 its persistent key a pseudonym counted within the recording, a row that stays
 replayable. `NativeRecording::replay_into` replays every row, in order, into

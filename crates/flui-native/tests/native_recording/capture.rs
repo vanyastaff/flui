@@ -39,14 +39,14 @@ pub fn record<T>(backend: Backend, session: impl FnOnce() -> T) -> (T, Vec<Nativ
 
 /// Run `session` with a capture installed on this thread, and return its
 /// result with the recording of every window stream opened during it, in
-/// opening order. The capture keeps text: an injected session types only
-/// what its test wrote, and a redacted key would not replay.
+/// opening order, under `privacy`. An injected session types only what its
+/// test wrote, so a golden keeps its text: a redacted key would not replay.
 pub fn record_windows<T>(
     backend: Backend,
+    privacy: flui_native::journal::recorder::Privacy,
     session: impl FnOnce() -> T,
 ) -> (T, Vec<NativeRecording>) {
-    let recorder =
-        Recorder::with_privacy(backend, flui_native::journal::recorder::Privacy::KeepText);
+    let recorder = Recorder::with_privacy(backend, privacy);
     let result = session();
     let windows = recorder
         .finish()

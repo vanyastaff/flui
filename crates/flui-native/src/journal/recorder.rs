@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::ImeEvent;
-use flui_platform::input::keyboard::{Code, Key, KeyEvent, Location};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, Location, NamedKey};
 use flui_protocol::native_recording::{Budget, Line};
 
 use super::capture::{CaptureGuard, CaptureSource, Captured, capture};
@@ -357,7 +357,10 @@ pub(super) fn fold(
 /// `event` with what it typed replaced, and whether it typed anything: a
 /// character's text, a dead key's accent, and the physical key and location
 /// that spell them under a known layout, as the input recording replaces
-/// them. A named key, the modifiers and the time stay.
+/// them. A key an input method consumes (`Process`) or the platform could not
+/// name (`Unidentified`, a Ctrl+letter on X11) types through its physical
+/// key alone, so it loses that key and location too. Any other named key,
+/// the modifiers and the time stay.
 fn redacted_key(event: &KeyEvent) -> (KeyEvent, bool) {
     let mut event = event.clone();
     let typed = match &mut event.key {
@@ -369,6 +372,7 @@ fn redacted_key(event: &KeyEvent) -> (KeyEvent, bool) {
             *accent = None;
             true
         }
+        Key::Named(NamedKey::Process | NamedKey::Unidentified) => true,
         _ => false,
     };
     if typed {

@@ -35,8 +35,8 @@ Where in a host does a key enter the journal, and in what form?
 
 ## Considered options
 
-1. A `key` row of the window stream, written by `WindowDelivery::dispatch_input` before it
-   delivers the event, in the input recording's spelling.
+1. A `key` row of the window stream, written by `WindowDelivery` as it hands the event to the
+   window's handler, in the input recording's spelling.
 2. Each host's raw key reading (the XKB keycode beside its keymap and modifier mask; `WM_KEYDOWN`'s
    parameters with the `WM_CHAR` burst; the `NSEvent` and `UIKey` fields; the Android `KeyEvent`
    with the `KeyCharacterMap` answer; the DOM `KeyboardEvent` fields), replayed through each
@@ -48,21 +48,24 @@ Where in a host does a key enter the journal, and in what form?
 Chosen option: 1, because it journals every host's keys at the one place they all pass, in the
 window stream's order, and replays anywhere.
 
-- `journal::capture::Captured::Key(&KeyEvent)` is reported by `WindowDelivery::dispatch_input`
-  for each `PlatformInput::Keyboard` the window delivers, after the seam recognizes a platform's
-  follow-up for a key it answered early (which it drops, since the key was delivered once) and
-  before the event reaches the drain, beside `Captured::Ime`. A key queued behind a running
-  method is journalled where it was handed over, so its replay delivers it once, as the live
-  window did.
+- `journal::capture::Captured::Key(&KeyEvent)` is reported by `WindowDelivery::deliver` for each
+  `PlatformInput::Keyboard` it hands the window's handler, as `Captured::Ime` is for each input
+  method event, in the order the handler receives them. A platform's follow-up for a key the seam
+  answered early is recognized at dispatch and never delivered, a key queued behind a running
+  method is journalled when the drain reaches it, and an input queued behind a close is dropped
+  with the queue: none of them is journalled apart from its delivery, so a replay delivers what
+  the live window did.
 - The row is `codec::Row::Key { event: KeyEvent, redacted: bool }`, on the wire
   `native_recording::Row::Key { event: input_recording::KeyEvent, redacted }` with the tag `key`:
   the event's state, key, W3C code, location, modifiers, whether an input method was composing,
   and its time on the event timeline. A replay hands it to `ReplayTarget::key`.
-- Under `Privacy::Redact` a key that types (a character's text, a dead key's accent) loses what it
-  typed and the physical key and location that spell it under a known layout: the text becomes
-  the replacement character, the accent goes, the code becomes `Unidentified` and the location
-  `Standard`, and the row is marked redacted, which a replay refuses (ADR-0215 §5). A named key,
-  the modifiers and the time are kept. The input recording redacts a key by the same rule.
+- Under `Privacy::Redact` a key that types loses what it typed and the physical key and location
+  that spell it under a known layout: a character's text becomes the replacement character, a
+  dead key's accent goes, and for those and for a key an input method consumed (`Process`) or the
+  platform could not name (`Unidentified`, which keeps its physical key), the code becomes
+  `Unidentified` and the location `Standard`. The row is marked redacted, which a replay refuses
+  (ADR-0215 §5). Any other named key, the modifiers and the time are kept. The input recording
+  redacts a key by the same rule.
 - The format's major version stays: a reader that predates the row refuses it as an unknown
   variant (ADR-0215 §3), never skips it. The agent protocol carries native lines to a driver
   (`flui_protocol::record`), so the row is a break of it: protocol 0.44 is listed in `BREAKING`,
@@ -96,8 +99,13 @@ window stream's order, and replays anywhere.
   modifiers, a dead key and the composing flag are written and replay.
 - `a_key_handed_over_during_a_dispatch_is_journalled_once`: a key queued behind a running
   method and its follow-up journal one row, and the replay delivers what the live window did.
+- `a_key_queued_behind_a_close_is_not_journalled`: a key the window dropped with its queue at a
+  close is not in the journal, and the replay does not deliver it.
+- `a_redacted_key_loses_the_physical_key_that_spells_it`: under redaction each kind of key that
+  types, a `Process` and an `Unidentified` key included, loses its code and location, and every
+  other key is kept whole.
 - `recordings_redact_text_titles_and_device_names_by_default` (`flui-testing`): the input
-  recording writes no redacted key's code.
+  recording writes no redacted key's text, accent, code or location.
 - `xtest_keys_reach_the_focused_window` (golden `x11_xtest_keys`) and
   `a_key_through_the_wire_is_recorded` (golden `wayland_scripted_keys`): a live host's journal
   holds every key its window delivered, in order.

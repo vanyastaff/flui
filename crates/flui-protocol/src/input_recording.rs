@@ -1708,8 +1708,10 @@ impl PlatformInput {
 
 impl KeyEvent {
     /// Replace what the key typed: a character's text, a dead key's accent, and the physical
-    /// key and location that spell them under a known layout. A named key, the modifiers and
-    /// the time stay, since they type no text.
+    /// key and location that spell them under a known layout. A key an input method consumes
+    /// (`Process`) or the platform could not name (`Unidentified`) types through its physical
+    /// key alone, so it loses that key and location too. Any other named key, the modifiers
+    /// and the time stay, since they type no text.
     fn redact(&mut self) -> bool {
         let typed = self.key.redact();
         if typed {
@@ -1731,7 +1733,7 @@ impl Key {
                 *accent = None;
                 true
             }
-            Self::Named(_) => false,
+            Self::Named(name) => matches!(name.as_str(), "Process" | "Unidentified"),
         }
     }
 }
