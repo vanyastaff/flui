@@ -605,6 +605,14 @@ fn a_nested_location_parses_through_each_level() {
     assert_eq!(site.variant(), std::mem::discriminant(&team));
     assert_eq!(site.variant_name(), "Team");
     assert_eq!(site.child_type(), TypeId::of::<TeamRoute>());
+    assert_eq!(site.child_type_name(), std::any::type_name::<TeamRoute>());
+    let printed = format!("{site:?}");
+    assert!(
+        printed.starts_with("NestSite {")
+            && printed.contains("variant: \"Team\"")
+            && printed.contains(&format!("child: {:?}", std::any::type_name::<TeamRoute>())),
+        "a site prints its variant and child type: {printed}"
+    );
     assert_eq!(site.prefix(&team), Some(location("/team/core")));
     assert!(OrgRoute::Overview.__nest_site().is_none());
     assert!(AppRoute::Home.__nest_site().is_none());

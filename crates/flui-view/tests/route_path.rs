@@ -72,3 +72,44 @@ fn a_segment_is_compared_and_decoded_as_its_text_spells_it() {
         ["été", "plain", "a/b"]
     );
 }
+
+#[test]
+fn the_root_borrows_as_a_path_with_no_segment() {
+    for text in ["/", "/?q=1"] {
+        let root = location(text);
+        let borrowed = RoutePathRef::from(&root);
+        assert_eq!(borrowed.segments().count(), 0, "{text} has no segment");
+        assert_eq!(borrowed.to_string(), text);
+    }
+}
+
+/// A sink that accepts `accepted` writes and refuses every one after them.
+struct RefusingSink {
+    accepted: usize,
+}
+
+impl std::fmt::Write for RefusingSink {
+    fn write_str(&mut self, _text: &str) -> std::fmt::Result {
+        if self.accepted == 0 {
+            return Err(std::fmt::Error);
+        }
+        self.accepted -= 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_borrowed_path_hands_a_refusing_sink_its_error() {
+    use std::fmt::Write as _;
+
+    let path = location("/a?q=1");
+    // The path, the `?` and the query are three writes; a refusal at each is
+    // returned, not unwrapped.
+    for accepted in 0..3 {
+        let mut sink = RefusingSink { accepted };
+        assert!(
+            write!(sink, "{}", RoutePathRef::from(&path)).is_err(),
+            "a sink that refuses write {accepted}"
+        );
+    }
+}
