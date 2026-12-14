@@ -91,11 +91,6 @@ struct ClipBindingKey {
 /// coexist in the same call without an `&mut self` on the painter.
 // `wgpu::Device` / `wgpu::Queue` / `wgpu::Buffer` / `wgpu::BindGroup` /
 // `wgpu::Sampler` are opaque GPU handles with no useful `Debug` impl.
-pub(super) struct DepthAttachment {
-    pub(super) _texture: wgpu::Texture,
-    pub(super) view: wgpu::TextureView,
-}
-
 pub(super) struct GpuReplay {
     // ── Static GPU plumbing moved from FramePainter ───────────────────────────
     /// Viewport uniform buffer (updated on resize, read by all instanced
@@ -122,31 +117,10 @@ pub(super) struct GpuReplay {
     pub(super) identity_clip_table_bind_group: wgpu::BindGroup,
     /// Lazily created static bind group for unclipped tessellated draws (`ResolvedClip::NONE`).
     pub(super) identity_tess_clip_bind_group: Option<wgpu::BindGroup>,
-    /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
-    /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
-    gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
-    gradient_stop_cursor: usize,
-    gradient_stop_scratch: Vec<u8>,
-    /// 2-slot LRU cache of `Depth32Float` attachments for Painter's-Order
-    /// Early-Z passes (`StoreOp::Discard` keeps it tile-local on TBDR GPUs),
-    /// avoiding per-frame reallocation when alternating between main surface
-    /// and an offscreen layer of a different size.
-    pub(super) depth_textures:
-        crate::resources::small_lru::SmallLru<(u32, u32), DepthAttachment, 2>,
-    /// Reusable scratch buffers for Painter's-Order Z-Buffer compact instances.
-    pub(super) z_opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
-    pub(super) z_rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
-    pub(super) z_circles: Vec<crate::record::instancing::CompactCircleInstance>,
-    pub(super) z_glyphs: Vec<crate::record::instancing::CompactGlyphInstance>,
-    pub(super) z_linear_gradients: Vec<crate::record::effects::LinearGradientInstance>,
-    pub(super) z_shadows: Vec<crate::record::instancing::ShadowInstance>,
-    /// The family and device bounds of each translucent run an early-Z pass
-    /// admitted, which each later run of another family is tested against.
-    pub(super) z_run_bounds: Vec<(u8, [f32; 4])>,
-    /// Intrusive spatial-grid link list `(run_index, next_link)` reused by
-    /// `early_z::BatchOrder` so overlap checks stay `O(N)` with zero warm
-    /// allocations.
-    pub(super) z_run_links: Vec<(u16, u16)>,
+    /// Per-frame monotonic pool of gradient-stop textures and bind groups.
+    pub(super) gradient_stops: flush::ordered::GradientStopPool,
+    /// Painter's-Order Early-Z depth attachment LRU and compact instance arenas.
+    pub(super) early_z: flush::early_z::EarlyZState,
     // Every cached mask is produced earlier in the same submit encoder. One
     // clip can hold masks over different crops, and crops its interior holds
     // whole; a request reuses any whose crop contains its own and answers it
@@ -161,15 +135,8 @@ pub(super) struct GpuReplay {
         (crate::record::clip_chain::ClipChain, bool),
         flush::ordered::ClipUse,
     >,
-    /// Last seen `TextureCache::bind_group_epoch()` for cached image bind groups.
-    pub(super) cached_image_bind_group_epoch: u64,
-    /// Cached shared atlas `wgpu::BindGroup`s per atlas page reused across steady frames.
-    pub(super) cached_atlas_bind_groups: Vec<Option<wgpu::BindGroup>>,
-    /// Cached standalone image `wgpu::BindGroup`s reused across steady frames.
-    pub(super) cached_standalone_bind_groups: rustc_hash::FxHashMap<
-        crate::resources::texture_cache::TextureKey,
-        flush::CachedImageBinding,
-    >,
+    /// Epoch-synchronized cache of shared-atlas and standalone image bind groups.
+    pub(super) image_bindings: flush::ImageBindGroupCache,
     /// Pooled `R8Unorm` clip coverage textures kept alive until `finish_external_frame`
     /// so no subsequent clip mask in the same frame can overwrite them.
     frame_clip_masks: Vec<crate::resources::texture_pool::PooledTexture>,
@@ -352,25 +319,13 @@ impl GpuReplay {
             unclipped_bindings: smallvec::SmallVec::new(),
             identity_clip_table_bind_group,
             identity_tess_clip_bind_group: None,
-            gradient_stop_pool: Vec::new(),
-            gradient_stop_cursor: 0,
-            gradient_stop_scratch: Vec::new(),
-            depth_textures: crate::resources::small_lru::SmallLru::new(),
-            z_opaque_rects: Vec::new(),
-            z_rounded_rects: Vec::new(),
-            z_circles: Vec::new(),
-            z_glyphs: Vec::new(),
-            z_linear_gradients: Vec::new(),
-            z_shadows: Vec::new(),
-            z_run_bounds: Vec::new(),
-            z_run_links: Vec::new(),
+            gradient_stops: flush::ordered::GradientStopPool::new(),
+            early_z: flush::early_z::EarlyZState::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),
             clip_tape: crate::record::clip_chain::ClipTape::default(),
             segment_clip_bindings: Vec::new(),
             segment_clip_uses: rustc_hash::FxHashMap::default(),
-            cached_image_bind_group_epoch: u64::MAX,
-            cached_atlas_bind_groups: Vec::new(),
-            cached_standalone_bind_groups: rustc_hash::FxHashMap::default(),
+            image_bindings: flush::ImageBindGroupCache::new(),
             frame_clip_masks: Vec::new(),
             clip_mask_pipeline: None,
             uniform_size: (initial_width, initial_height),
@@ -410,24 +365,24 @@ impl GpuReplay {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn reserve_scratch_for_test(&mut self) {
-        self.z_opaque_rects.reserve(64);
-        self.gradient_stop_scratch.reserve(32);
+        self.early_z.reserve_scratch_for_test();
+        self.gradient_stops.dirty_for_test();
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn retained_scratch_capacity(&self) -> usize {
-        self.z_opaque_rects.capacity()
-            + self.z_rounded_rects.capacity()
-            + self.z_circles.capacity()
-            + self.z_glyphs.capacity()
-            + self.z_linear_gradients.capacity()
-            + self.z_shadows.capacity()
-            + self.z_run_bounds.capacity()
-            + self.gradient_stop_scratch.capacity()
+        self.early_z.retained_scratch_capacity()
+            + self.gradient_stops.scratch_capacity()
             + self.clip_bindings.capacity()
             + self.segment_clip_bindings.capacity()
             + self.segment_clip_uses.capacity()
             + self.external_bindings.capacity()
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) fn cached_standalone_bind_group_count(&self) -> usize {
+        self.image_bindings.entry_count()
     }
 
     pub(crate) fn reclaim(
@@ -438,42 +393,19 @@ impl GpuReplay {
         for mask in self.frame_clip_masks.drain(..) {
             pool.release(mask);
         }
-        self.cached_standalone_bind_groups.clear();
+        self.image_bindings.reclaim(level);
         self.external_bindings.clear();
         self.clip_bindings.clear();
         self.segment_clip_bindings.clear();
         self.segment_clip_uses.clear();
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
             self.glyph_bind_group = None;
-            self.cached_standalone_bind_groups.shrink_to_fit();
-            self.cached_atlas_bind_groups.clear();
-            self.cached_atlas_bind_groups.shrink_to_fit();
             self.external_bindings.shrink_to_fit();
             self.clip_bindings.shrink_to_fit();
             self.segment_clip_bindings.shrink_to_fit();
             self.segment_clip_uses.shrink_to_fit();
-            self.depth_textures.clear();
-            self.gradient_stop_pool.clear();
-            self.gradient_stop_pool.shrink_to_fit();
-            self.gradient_stop_cursor = 0;
-            self.gradient_stop_scratch.clear();
-            self.gradient_stop_scratch.shrink_to_fit();
-            self.z_opaque_rects.clear();
-            self.z_opaque_rects.shrink_to_fit();
-            self.z_rounded_rects.clear();
-            self.z_rounded_rects.shrink_to_fit();
-            self.z_circles.clear();
-            self.z_circles.shrink_to_fit();
-            self.z_glyphs.clear();
-            self.z_glyphs.shrink_to_fit();
-            self.z_linear_gradients.clear();
-            self.z_linear_gradients.shrink_to_fit();
-            self.z_shadows.clear();
-            self.z_shadows.shrink_to_fit();
-            self.z_run_bounds.clear();
-            self.z_run_bounds.shrink_to_fit();
-            self.z_run_links.clear();
-            self.z_run_links.shrink_to_fit();
+            self.gradient_stops.reclaim_critical();
+            self.early_z.reclaim_critical();
             self.frame_clip_masks.shrink_to_fit();
             self.unclipped_bindings.clear();
             self.unclipped_bindings.shrink_to_fit();
@@ -485,7 +417,6 @@ impl GpuReplay {
         &mut self,
         pool: &mut crate::resources::texture_pool::TexturePool,
     ) {
-        const MAX_RETAINED_GRADIENT_STOPS: usize = 16;
         // Release the cloned glyph atlas bind group so a subsequent atlas grow
         // or Critical reset drops the old GPU pages immediately.
         self.glyph_bind_group = None;
@@ -494,11 +425,7 @@ impl GpuReplay {
         for mask in self.frame_clip_masks.drain(..) {
             pool.release(mask);
         }
-        self.gradient_stop_cursor = 0;
-        if self.gradient_stop_pool.len() > MAX_RETAINED_GRADIENT_STOPS {
-            self.gradient_stop_pool
-                .truncate(MAX_RETAINED_GRADIENT_STOPS);
-        }
+        self.gradient_stops.finish_frame();
     }
 
     /// Update CPU target state; bindings already encoded remain immutable.
@@ -1350,9 +1277,8 @@ mod tests {
         let dummy_bg = replay.identity_clip_table_bind_group.clone();
         replay.glyph_bind_group = Some(dummy_bg.clone());
         replay.segment_clip_bindings.push(dummy_bg);
-        replay.gradient_stop_cursor = 3;
-        replay.gradient_stop_scratch.extend_from_slice(&[0u8; 4096]);
-        replay.z_run_bounds.reserve(128);
+        replay.gradient_stops.dirty_for_test();
+        replay.early_z.reserve_run_bounds_for_test(128);
 
         replay.reclaim(
             flui_foundation::memory::MemoryPressureLevel::Moderate,
@@ -1372,8 +1298,8 @@ mod tests {
             replay.glyph_bind_group.is_none(),
             "critical reclaim must drop glyph bind group so old atlas textures are freed"
         );
-        assert_eq!(replay.gradient_stop_cursor, 0);
-        assert_eq!(replay.gradient_stop_scratch.capacity(), 0);
-        assert_eq!(replay.z_run_bounds.capacity(), 0);
+        assert_eq!(replay.gradient_stops.cursor(), 0);
+        assert_eq!(replay.gradient_stops.scratch_capacity(), 0);
+        assert_eq!(replay.early_z.run_bounds_capacity(), 0);
     }
 }

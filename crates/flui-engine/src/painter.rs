@@ -1008,7 +1008,7 @@ impl FramePainter {
     #[cfg(all(test, feature = "testing"))]
     #[must_use]
     pub(crate) fn cached_standalone_bind_group_count(&self) -> usize {
-        self.replay.cached_standalone_bind_groups.len()
+        self.replay.cached_standalone_bind_group_count()
     }
 
     pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {

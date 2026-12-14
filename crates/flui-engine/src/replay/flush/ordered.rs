@@ -62,6 +62,181 @@ pub(crate) struct ClipUse {
     binding: Option<wgpu::BindGroup>,
 }
 
+const MAX_RETAINED_GRADIENT_STOPS: usize = 16;
+
+/// Per-frame monotonic pool of `Rgba32Float` gradient-stop textures and bind
+/// groups, rewound and truncated to [`MAX_RETAINED_GRADIENT_STOPS`] at frame end.
+pub(crate) struct GradientStopPool {
+    slots: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
+    cursor: usize,
+    scratch: Vec<u8>,
+}
+
+impl GradientStopPool {
+    pub(crate) fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            cursor: 0,
+            scratch: Vec::new(),
+        }
+    }
+
+    pub(crate) fn prepare_bind_group(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        stops_bytes: &[u8],
+        rows: u32,
+    ) -> wgpu::BindGroup {
+        let total_bytes = rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES;
+        self.scratch.clear();
+        self.scratch.extend_from_slice(stops_bytes);
+        self.scratch.resize(total_bytes, 0);
+
+        let slot_idx = self.cursor;
+        self.cursor += 1;
+        let needs_create = match self.slots.get(slot_idx) {
+            Some((existing_rows, _, _)) => *existing_rows < rows,
+            None => true,
+        };
+        if needs_create {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Pooled Gradient Stops"),
+                size: wgpu::Extent3d {
+                    width: crate::pipelines::set::GRADIENT_STOP_TEXTURE_WIDTH,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Pooled Gradient Stops Bind Group"),
+                layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            if slot_idx < self.slots.len() {
+                self.slots[slot_idx] = (rows, texture, binding);
+            } else {
+                self.slots.push((rows, texture, binding));
+            }
+        }
+        let (_, ref texture, ref binding) = self.slots[slot_idx];
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.scratch,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(crate::pipelines::set::GRADIENT_STOP_ROW_BYTES as u32),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width: crate::pipelines::set::GRADIENT_STOP_TEXTURE_WIDTH,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        binding.clone()
+    }
+
+    pub(crate) fn finish_frame(&mut self) {
+        self.cursor = 0;
+        self.slots.truncate(MAX_RETAINED_GRADIENT_STOPS);
+    }
+
+    pub(crate) fn reclaim_critical(&mut self) {
+        self.slots.clear();
+        self.slots.shrink_to_fit();
+        self.cursor = 0;
+        self.scratch.clear();
+        self.scratch.shrink_to_fit();
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn dirty_for_test(&mut self) {
+        self.cursor = 3;
+        self.scratch.extend_from_slice(&[0_u8; 4096]);
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn scratch_capacity(&self) -> usize {
+        self.scratch.capacity()
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod gradient_pool_tests {
+    use super::{GradientStopPool, MAX_RETAINED_GRADIENT_STOPS};
+
+    #[test]
+    fn gradient_stop_pool_rewinds_truncates_and_reclaims() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Gradient Stop Test Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+
+        let mut pool = GradientStopPool::new();
+        let stops = [0_u8; 32];
+        for _ in 0..(MAX_RETAINED_GRADIENT_STOPS + 4) {
+            let _ = pool.prepare_bind_group(&device, &queue, &layout, &stops, 1);
+        }
+        assert_eq!(pool.slots.len(), MAX_RETAINED_GRADIENT_STOPS + 4);
+        assert_eq!(pool.cursor(), MAX_RETAINED_GRADIENT_STOPS + 4);
+
+        pool.finish_frame();
+        assert_eq!(pool.cursor(), 0);
+        assert_eq!(pool.slots.len(), MAX_RETAINED_GRADIENT_STOPS);
+
+        let first = pool.prepare_bind_group(&device, &queue, &layout, &stops, 1);
+        pool.finish_frame();
+        let reused = pool.prepare_bind_group(&device, &queue, &layout, &stops, 1);
+        assert_eq!(first, reused, "same-row slot reuses its bind group");
+
+        let grown = {
+            pool.finish_frame();
+            pool.prepare_bind_group(&device, &queue, &layout, &stops, 2)
+        };
+        assert_ne!(
+            first, grown,
+            "larger row count replaces the undersized slot"
+        );
+
+        pool.reclaim_critical();
+        assert_eq!(pool.cursor(), 0);
+        assert_eq!(pool.slots.capacity(), 0);
+        assert_eq!(pool.scratch_capacity(), 0);
+    }
+}
+
 /// Whether `run` enforces every captured clip through its scissor regions.
 /// Only these instanced families do; composites and other routes keep their
 /// mask.
@@ -673,68 +848,13 @@ impl super::GpuReplay {
         stops_bytes: &[u8],
         rows: u32,
     ) -> wgpu::BindGroup {
-        let total_bytes = rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES;
-        self.gradient_stop_scratch.clear();
-        self.gradient_stop_scratch.extend_from_slice(stops_bytes);
-        self.gradient_stop_scratch.resize(total_bytes, 0);
-
-        let slot_idx = self.gradient_stop_cursor;
-        self.gradient_stop_cursor += 1;
-        let needs_create = match self.gradient_stop_pool.get(slot_idx) {
-            Some((existing_rows, _, _)) => *existing_rows < rows,
-            None => true,
-        };
-        if needs_create {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Pooled Gradient Stops"),
-                size: wgpu::Extent3d {
-                    width: crate::pipelines::set::GRADIENT_STOP_TEXTURE_WIDTH,
-                    height: rows,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Pooled Gradient Stops Bind Group"),
-                layout: &pipelines.gradient_bind_group_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                }],
-            });
-            if slot_idx < self.gradient_stop_pool.len() {
-                self.gradient_stop_pool[slot_idx] = (rows, texture, binding);
-            } else {
-                self.gradient_stop_pool.push((rows, texture, binding));
-            }
-        }
-        let (_, ref texture, ref binding) = self.gradient_stop_pool[slot_idx];
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &self.gradient_stop_scratch,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(crate::pipelines::set::GRADIENT_STOP_ROW_BYTES as u32),
-                rows_per_image: Some(rows),
-            },
-            wgpu::Extent3d {
-                width: crate::pipelines::set::GRADIENT_STOP_TEXTURE_WIDTH,
-                height: rows,
-                depth_or_array_layers: 1,
-            },
-        );
-        binding.clone()
+        self.gradient_stops.prepare_bind_group(
+            device,
+            queue,
+            &pipelines.gradient_bind_group_layout,
+            stops_bytes,
+            rows,
+        )
     }
 
     #[expect(

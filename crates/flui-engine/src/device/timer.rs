@@ -465,6 +465,7 @@ mod frame_tests {
     /// A `map_buffer_on_submit` callback dropped without running (as wgpu
     /// 30.0.x does during `Surface::configure`) must not wedge the timer ring
     /// or reuse the potentially-still-mapped readback buffer.
+    #[cfg(feature = "testing")]
     #[test]
     fn dropped_map_callbacks_reclaim_ring_entries_with_fresh_readbacks() {
         use std::sync::{Arc, atomic::Ordering};
