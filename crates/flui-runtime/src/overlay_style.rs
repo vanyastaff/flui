@@ -72,3 +72,62 @@ impl OverlayStyleCoalescer {
         self.delivered.set(None);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_foundation::geometry::Rect;
+    use flui_foundation::{RenderId, SurfaceGeneration};
+    use flui_layer::{
+        AnnotatedRegionLayer, BoundaryContent, Effect, SceneOp, SceneOwner, SceneVersion,
+        SurfaceKey,
+    };
+    use flui_platform::SystemUiOverlayStyle;
+
+    use super::OverlayStyleCoalescer;
+
+    /// A scene whose only region holds `style` over `rect`.
+    fn scene(rect: Rect<f64>, style: SystemUiOverlayStyle) -> SceneVersion {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(AnnotatedRegionLayer::new(rect, Arc::new(style))),
+            RenderId::new(1),
+            0,
+        );
+        content.pop_effect();
+        writer.push(SceneOp::Publish {
+            node: root,
+            content: Arc::new(content.finish()),
+        });
+        let surface = SurfaceKey {
+            size: (200, 100),
+            generation: SurfaceGeneration::ZERO,
+        };
+        drop(owner.apply(surface).expect("the frame applies"));
+        owner.current().clone()
+    }
+
+    /// The probe reads the middle of the window's top edge: a region over the
+    /// right half of a 200-wide window answers it, one over the left quarter
+    /// does not.
+    #[test]
+    fn the_probe_reads_the_middle_of_the_top_edge() {
+        let coalescer = OverlayStyleCoalescer::default();
+        let right = scene(
+            Rect::from_xywh(100.0, 0.0, 100.0, 10.0),
+            SystemUiOverlayStyle::Light,
+        );
+        coalescer.stage(&right, 200.0);
+        assert_eq!(coalescer.take_staged(), Some(SystemUiOverlayStyle::Light));
+        let left = scene(
+            Rect::from_xywh(0.0, 0.0, 50.0, 10.0),
+            SystemUiOverlayStyle::Dark,
+        );
+        coalescer.stage(&left, 200.0);
+        assert_eq!(coalescer.take_staged(), None);
+    }
+}
