@@ -95,7 +95,7 @@ const STYLE_BYTES: usize = 128;
 /// What shaping a paragraph produced and nothing changes afterwards: the
 /// Parley layout, the text it holds, the span records and the colour each
 /// paint run was shaped with.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Shaping {
     pub(super) layout: Layout<SpanBrush>,
     /// The text the layout holds, an appended ellipsis included, shared with
@@ -153,6 +153,18 @@ impl HeldShaping {
     /// The layout's buffers, when nothing else holds them.
     pub(super) fn into_unshared(self) -> Option<Layout<SpanBrush>> {
         self.into_own().map(|shaping| shaping.layout)
+    }
+
+    /// The whole shaping: the one it holds when nothing else holds it, and
+    /// a copy of the one it shares otherwise, which costs far less than
+    /// shaping the text again.
+    pub(super) fn into_copy(self) -> Shaping {
+        match self {
+            Self::Own(shaping) => shaping,
+            Self::Shared(kept) => {
+                Arc::try_unwrap(kept).map_or_else(|kept| kept.shaping.clone(), |kept| kept.shaping)
+            }
+        }
     }
 
     /// The whole shaping, when nothing else holds it.
