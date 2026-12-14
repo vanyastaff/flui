@@ -4440,6 +4440,62 @@ fn trim_evicts_image_textures_by_level() {
     }
 }
 
+#[test]
+fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
+    use flui_foundation::memory::MemoryPressureLevel;
+    use flui_painting::{paint::Paint, styling::Color};
+
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "Reclaim Scratch Target",
+        64,
+        64,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let _ = &target;
+
+    // Render a frame with rects so replay populates its glyph bind group and
+    // scratch capacities.
+    painter.begin_frame().expect("begin frame");
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        &Paint::fill(Color::RED),
+    );
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_view(&view, &mut encoder)
+        .expect("render frame");
+    painter.submit_encoder(encoder).expect("submit");
+    painter.finish_frame();
+    painter.end_frame_maintenance();
+
+    assert!(
+        painter.replay.glyph_bind_group.is_none(),
+        "finish_external_frame must release glyph_bind_group so atlas grows/resets drop old VRAM"
+    );
+
+    // Simulate retained scratch capacity before Critical reclaim.
+    painter.replay.glyph_bind_group = Some(painter.glyph_atlas.bind_group().clone());
+    painter.replay.reserve_scratch_for_test();
+    assert!(painter.replay.retained_scratch_capacity() > 0);
+
+    painter.reclaim(MemoryPressureLevel::Critical);
+
+    assert!(
+        painter.replay.glyph_bind_group.is_none(),
+        "Critical reclaim must drop glyph_bind_group alongside glyph_atlas.reset()"
+    );
+    assert_eq!(painter.replay.retained_scratch_capacity(), 0);
+}
+
 /// An arc drawn under a rounded clip names that clip's slot of the segment's
 /// clip table, as every other instanced shape does, and one drawn outside it
 /// names slot 0; the clipped arc draws inside the clip and not outside it

@@ -631,6 +631,7 @@ impl GpuResources {
                         .retain(|_, entry| entry.last_used_frame >= cutoff);
                 } else {
                     self.lut_cache.clear();
+                    self.lut_cache.shrink_to_fit();
                 }
                 self.frame_graph.release(&mut self.layer_texture_pool);
                 self.scene3d.reclaim(level);

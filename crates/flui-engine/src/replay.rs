@@ -408,6 +408,28 @@ impl GpuReplay {
         self.frame_clip_masks.push(mask);
     }
 
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reserve_scratch_for_test(&mut self) {
+        self.z_opaque_rects.reserve(64);
+        self.gradient_stop_scratch.reserve(32);
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn retained_scratch_capacity(&self) -> usize {
+        self.z_opaque_rects.capacity()
+            + self.z_rounded_rects.capacity()
+            + self.z_circles.capacity()
+            + self.z_glyphs.capacity()
+            + self.z_linear_gradients.capacity()
+            + self.z_shadows.capacity()
+            + self.z_run_bounds.capacity()
+            + self.gradient_stop_scratch.capacity()
+            + self.clip_bindings.capacity()
+            + self.segment_clip_bindings.capacity()
+            + self.segment_clip_uses.capacity()
+            + self.external_bindings.capacity()
+    }
+
     pub(crate) fn reclaim(
         &mut self,
         level: flui_foundation::memory::MemoryPressureLevel,
@@ -450,11 +472,11 @@ impl GpuReplay {
             self.z_shadows.shrink_to_fit();
             self.z_run_bounds.clear();
             self.z_run_bounds.shrink_to_fit();
-            self.unclipped_bindings.clear();
-            self.z_run_bounds.clear();
-            self.z_run_bounds.shrink_to_fit();
             self.z_run_links.clear();
             self.z_run_links.shrink_to_fit();
+            self.frame_clip_masks.shrink_to_fit();
+            self.unclipped_bindings.clear();
+            self.unclipped_bindings.shrink_to_fit();
             self.identity_tess_clip_bind_group = None;
         }
     }
@@ -464,6 +486,9 @@ impl GpuReplay {
         pool: &mut crate::resources::texture_pool::TexturePool,
     ) {
         const MAX_RETAINED_GRADIENT_STOPS: usize = 16;
+        // Release the cloned glyph atlas bind group so a subsequent atlas grow
+        // or Critical reset drops the old GPU pages immediately.
+        self.glyph_bind_group = None;
         self.external_bindings.clear();
         self.clip_bindings.clear();
         for mask in self.frame_clip_masks.drain(..) {
