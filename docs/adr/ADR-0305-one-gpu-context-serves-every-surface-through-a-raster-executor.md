@@ -680,7 +680,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   lent scene cannot cross a thread: a window on a raster thread does not ask the plugin for one.
 
 §11. **wgpu is the only rasteriser.** There is no CPU raster backend; the single-rasteriser stance
-of `crates/flui-engine/ARCHITECTURE.md:8-13` stands. A machine without a usable GPU gets
+of `crates/flui-engine/ARCHITECTURE.md`'s introduction stands. A machine without a usable GPU gets
 `flui_engine::Error::NoSupportedGpu` from the probe (ADR-0244 decision 1). CI rasterises on Mesa's
 software Vulkan and GL. Colour and coverage correctness keep their narrow CPU oracles
 (`crates/flui-engine/src/tests/blend_oracle.rs`, `crates/flui-engine/src/tests/aa_oracle.rs`,
