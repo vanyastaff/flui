@@ -534,6 +534,36 @@ fn key_recordings_replay_on_the_headless_host() {
     }
 }
 
+/// A key row whose code, named key or modifier this build does not spell is
+/// refused at its line, as an unknown variant, never read as another key.
+fn a_key_row_with_a_spelling_this_build_lacks_is_refused() {
+    let header =
+        r#"{"flui_native_recording":4,"backend":"headless","stream":"window","devices":[]}"#;
+    for (field, row) in [
+        (
+            "NotAKey",
+            r#"{"row":"key","event":{"state":"down","key":{"character":"a"},"code":"NotAKey","location":"standard","t":1}}"#,
+        ),
+        (
+            "NotANamedKey",
+            r#"{"row":"key","event":{"state":"down","key":{"named":"NotANamedKey"},"code":"KeyA","location":"standard","t":1}}"#,
+        ),
+        (
+            "hyper_lock",
+            r#"{"row":"key","event":{"state":"down","key":{"character":"a"},"code":"KeyA","location":"standard","modifiers":["hyper_lock"],"t":1}}"#,
+        ),
+    ] {
+        let text = format!("{header}\n{row}\n");
+        assert!(
+            matches!(
+                NativeRecording::read(text.as_bytes()),
+                Err(CodecError::UnknownVariant { line: 2, ref tag }) if tag == field
+            ),
+            "{field}"
+        );
+    }
+}
+
 /// A handler that keeps its window at the first close request and grants
 /// every later one, and how many it was asked.
 fn veto_once(handler: &RecordingWindowHandler) -> Rc<std::cell::Cell<usize>> {
@@ -1582,7 +1612,11 @@ fn a_store_focus_keeps_every_field_of_its_status() {
 }
 
 /// The cases of the streams beside a registry's.
-pub(super) const CASES: [(&str, fn()); 17] = [
+pub(super) const CASES: [(&str, fn()); 18] = [
+    (
+        "a_key_row_with_a_spelling_this_build_lacks_is_refused",
+        a_key_row_with_a_spelling_this_build_lacks_is_refused,
+    ),
     (
         "a_store_focus_keeps_every_field_of_its_status",
         a_store_focus_keeps_every_field_of_its_status,
