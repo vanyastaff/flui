@@ -10,6 +10,15 @@ enum AppRoute {
     Admin(Nested<SettingsRoute>),
 }
 
+// The child type spelled two ways: one name, so neither variant gets `From`.
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum SpelledRoute {
+    #[nest("/me")]
+    Me(Nested<SettingsRoute>),
+    #[nest("/admin")]
+    Admin(Nested<crate::SettingsRoute>),
+}
+
 #[derive(Routable, Debug, Clone, PartialEq)]
 enum SettingsRoute {
     #[route("/")]
@@ -25,4 +34,8 @@ fn main() {
     assert_eq!(admin.to_path().as_str(), "/admin/privacy");
     assert_eq!(AppRoute::from_path(&me.to_path()), Ok(me));
     assert_eq!(AppRoute::from_path(&admin.to_path()), Ok(admin));
+
+    let spelled = SpelledRoute::Admin(Nested::new(SettingsRoute::Index));
+    assert_eq!(spelled.to_path().as_str(), "/admin");
+    assert_eq!(SpelledRoute::from_path(&spelled.to_path()), Ok(spelled));
 }

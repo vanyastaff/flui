@@ -1,0 +1,5 @@
+error: `returns` declares what a page returns, and a `#[nest]` variant has no page of its own: declare it on the child's `#[route]`
+ --> tests/routable_ui/fail/returns_on_a_nest_variant.rs:7:25
+  |
+7 |     #[nest("/settings", returns = bool)]
+  |                         ^^^^^^^

@@ -1,5 +1,5 @@
-error: derive(Routable) takes unit and named-field variants; name the fields of `Note`. A tuple variant that nests a child route type (`#[nest]`) is not supported yet
- --> tests/routable_ui/fail/tuple_variant.rs:8:5
+error: derive(Routable) takes unit and named-field variants; name the fields of `Note`. A tuple variant holds a child route: `#[nest("/prefix")] Note(Nested<ChildRoute>)`
+ --> tests/routable_ui/fail/tuple_variant_that_is_not_a_nest.rs:8:5
   |
 8 |     Note(u32),
   |     ^^^^

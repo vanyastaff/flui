@@ -483,7 +483,7 @@ fn a_nested_location_parses_through_each_level() {
     };
     let printed = location("/org/7/team/core/doc/3?q=a%20b&tag=x");
     assert_eq!(doc.to_path(), printed);
-    assert_eq!(AppRoute::from_path(&printed), Ok(doc.clone()));
+    assert_eq!(AppRoute::from_path(&printed), Ok(doc));
 
     // A child at `/` prints the prefix alone, and the prefix alone parses as it.
     let overview = AppRoute::Org {
