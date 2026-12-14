@@ -212,9 +212,12 @@ impl<T: Clone + 'static> FieldInner<T> {
         }
     }
 
-    /// Whether losing focus validates: the field's mode is `OnUnfocus`, or
-    /// the form's is and the field's is not `Always`.
+    /// Whether losing focus validates: the field is enabled and either its
+    /// mode is `OnUnfocus`, or the form's is and the field's is not `Always`.
     fn validates_on_unfocus(&self) -> bool {
+        if !self.enabled.get() {
+            return false;
+        }
         let own = self.mode.get();
         own == AutovalidateMode::OnUnfocus
             || (own != AutovalidateMode::Always
@@ -304,6 +307,10 @@ impl<T: Clone + 'static> FormFieldEntry for FieldInner<T> {
 
     fn has_error(&self) -> bool {
         self.error.borrow().is_some()
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.enabled.get()
     }
 }
 
@@ -786,9 +793,9 @@ impl<T: Clone + 'static> FormFieldState<T> {
             form.as_ref().map_or_else(Weak::new, FormHandle::downgrade);
         if let Some(form) = &form {
             form.register(entry);
-            // A field joining a form whose mode is `Always` validates, as the
+            // An enabled field joining a form whose mode is `Always` validates, as the
             // form's next build would.
-            if form.mode() == AutovalidateMode::Always {
+            if form.mode() == AutovalidateMode::Always && self.handle.inner.enabled.get() {
                 self.handle.inner.run_validate();
             }
         }
