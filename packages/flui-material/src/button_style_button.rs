@@ -1158,6 +1158,93 @@ mod tests {
         );
     }
 
+    /// A property that resolves to `pressed` while the control is pressed
+    /// and to `idle` otherwise.
+    fn by_press<T: Clone + 'static>(idle: T, pressed: T) -> WidgetStateProperty<Option<T>> {
+        WidgetStateProperty::resolve_with(move |states: &WidgetStates| {
+            Some(if states.contains_state(WidgetState::Pressed) {
+                pressed.clone()
+            } else {
+                idle.clone()
+            })
+        })
+    }
+
+    /// Each field the build lays out with, varying alone with the press,
+    /// rebuilds the button when it is pressed: the listener keeps it and
+    /// compares it. A style whose only varying field is painted rebuilds
+    /// nothing.
+    ///
+    /// Red-check: drop a field's arm from `StyleTiers::layout_varies`, or
+    /// the constraints' or the shape's comparison from `Built::differs`, and
+    /// its row's press asks for no rebuild.
+    #[test]
+    fn each_layout_field_that_varies_with_the_press_rebuilds() {
+        use flui_sdk::geometry::Size;
+
+        let rows: [(&str, ButtonStyle, bool); 6] = [
+            (
+                "padding",
+                ButtonStyle {
+                    padding: Some(by_press(EdgeInsets::all(4.0), EdgeInsets::all(12.0))),
+                    ..ButtonStyle::default()
+                },
+                true,
+            ),
+            (
+                "minimum size",
+                ButtonStyle {
+                    minimum_size: Some(by_press(Size::new(10.0, 10.0), Size::new(20.0, 20.0))),
+                    ..ButtonStyle::default()
+                },
+                true,
+            ),
+            (
+                "fixed size",
+                ButtonStyle {
+                    fixed_size: Some(by_press(Size::new(40.0, 30.0), Size::new(60.0, 30.0))),
+                    ..ButtonStyle::default()
+                },
+                true,
+            ),
+            (
+                "maximum size",
+                ButtonStyle {
+                    maximum_size: Some(by_press(Size::INFINITY, Size::new(200.0, 100.0))),
+                    ..ButtonStyle::default()
+                },
+                true,
+            ),
+            (
+                "shape",
+                ButtonStyle {
+                    shape: Some(by_press(MaterialShape::rectangle(), MaterialShape::Stadium)),
+                    ..ButtonStyle::default()
+                },
+                true,
+            ),
+            (
+                "background only",
+                ButtonStyle {
+                    background_color: Some(by_press(Color::rgb(1, 1, 1), Color::rgb(9, 9, 9))),
+                    ..ButtonStyle::default()
+                },
+                false,
+            ),
+        ];
+        for (field, style, rebuilds) in rows {
+            let source = source_for(style);
+            let controller = WidgetStatesController::new(WidgetStates::NONE);
+            build_now(&source, &controller);
+            controller.update(WidgetState::Pressed, true);
+            assert_eq!(
+                follow(&source, &controller),
+                (rebuilds, false),
+                "{field}: whether the press rebuilds"
+            );
+        }
+    }
+
     /// A resolver that panics after an earlier field resolved changes no
     /// field: the style resolves into locals and is committed only whole
     /// (ADR-0423 §2). The listener asks for the rebuild whose build raises
