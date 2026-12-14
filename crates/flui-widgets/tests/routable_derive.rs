@@ -1,8 +1,14 @@
-//! `#[derive(Routable)]` (ADR-0330 §1) through the crate's public surface: the
-//! round trip over generated values, the typed errors, specificity, and the
-//! back-stack a derived type opens with.
+//! `#[derive(Routable)]` (ADR-0330 §1, ADR-0443 §1) through the crate's public
+//! surface: the round trip over generated values, the typed errors,
+//! specificity, the back-stack a derived type opens with, and child route
+//! types nested below a prefix.
 
-use flui_widgets::Routable;
+use std::any::TypeId;
+
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+use flui_view::navigation::{RouteParseError, RoutePath};
+use flui_widgets::__derive::Nest;
+use flui_widgets::{Nested, Routable};
 use proptest::prelude::*;
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -331,4 +337,467 @@ fn route_locations_preserve_encoded_segment_identity() {
             ("out-of-range Unicode", out_of_range_unicode_is_rejected),
         ],
     );
+}
+
+// `#[nest]` (ADR-0443 §1): a child route type composed below a prefix.
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum AppRoute {
+    #[route("/")]
+    Home,
+    #[route("/login")]
+    Login {
+        #[query]
+        next: Option<String>,
+    },
+    #[nest("/settings")]
+    Settings(Nested<SettingsRoute>),
+    #[nest("/org/:org")]
+    Org { org: u32, route: Nested<OrgRoute> },
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum SettingsRoute {
+    #[route("/")]
+    Index,
+    #[route("/privacy")]
+    Privacy,
+    #[route("/colour/:name")]
+    Colour { name: String },
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum OrgRoute {
+    #[route("/")]
+    Overview,
+    #[route("/members")]
+    Members {
+        #[query]
+        page: u32,
+    },
+    #[nest("/team/:team")]
+    Team {
+        team: String,
+        route: Nested<TeamRoute>,
+    },
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum TeamRoute {
+    #[route("/")]
+    Index,
+    #[route("/doc/:id")]
+    Doc {
+        id: u64,
+        #[query(rename = "q")]
+        search: Option<String>,
+        #[query(rename = "tag")]
+        tags: Vec<String>,
+    },
+}
+
+fn settings_route() -> impl Strategy<Value = SettingsRoute> {
+    prop_oneof![
+        Just(SettingsRoute::Index),
+        Just(SettingsRoute::Privacy),
+        non_empty().prop_map(|name| SettingsRoute::Colour { name }),
+    ]
+}
+
+fn team_route() -> impl Strategy<Value = TeamRoute> {
+    prop_oneof![
+        Just(TeamRoute::Index),
+        (
+            any::<u64>(),
+            proptest::option::of(any::<String>()),
+            proptest::collection::vec(any::<String>(), 0..3),
+        )
+            .prop_map(|(id, search, tags)| TeamRoute::Doc { id, search, tags }),
+    ]
+}
+
+fn org_route() -> impl Strategy<Value = OrgRoute> {
+    prop_oneof![
+        Just(OrgRoute::Overview),
+        any::<u32>().prop_map(|page| OrgRoute::Members { page }),
+        (non_empty(), team_route()).prop_map(|(team, route)| OrgRoute::Team {
+            team,
+            route: Nested::new(route),
+        }),
+    ]
+}
+
+fn app_route() -> impl Strategy<Value = AppRoute> {
+    prop_oneof![
+        Just(AppRoute::Home),
+        proptest::option::of(any::<String>()).prop_map(|next| AppRoute::Login { next }),
+        settings_route().prop_map(AppRoute::from),
+        (any::<u32>(), org_route()).prop_map(|(org, route)| AppRoute::Org {
+            org,
+            route: Nested::new(route),
+        }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(10_000))]
+
+    #[test]
+    fn nested_routable_round_trips(route in app_route()) {
+        let path = route.to_path();
+        prop_assert_eq!(AppRoute::from_path(&path), Ok(route.clone()));
+        prop_assert_eq!(AppRoute::parse(path.as_str()), Ok(route));
+    }
+}
+
+fn location(text: &str) -> RoutePath {
+    RoutePath::parse(text).expect("a valid location")
+}
+
+/// The child of `route` through the `Nest` impl of its one `#[nest]`
+/// variant, whose marker the call infers.
+fn nest_child<R: Nest<M>, M>(route: &R) -> Option<&R::Child> {
+    route.child()
+}
+
+fn nest_with_child<R: Nest<M>, M>(route: &R, child: R::Child) -> Option<R> {
+    route.with_child(child)
+}
+
+fn nest_prefix<R: Nest<M>, M>(route: &R) -> Option<RoutePath> {
+    route.prefix()
+}
+
+#[test]
+fn a_nested_location_parses_through_each_level() {
+    let doc = AppRoute::Org {
+        org: 7,
+        route: Nested::new(OrgRoute::Team {
+            team: "core".to_owned(),
+            route: Nested::new(TeamRoute::Doc {
+                id: 3,
+                search: Some("a b".to_owned()),
+                tags: vec!["x".to_owned()],
+            }),
+        }),
+    };
+    let printed = location("/org/7/team/core/doc/3?q=a%20b&tag=x");
+    assert_eq!(doc.to_path(), printed);
+    assert_eq!(AppRoute::from_path(&printed), Ok(doc.clone()));
+
+    // A child at `/` prints the prefix alone, and the prefix alone parses as it.
+    let overview = AppRoute::Org {
+        org: 7,
+        route: Nested::new(OrgRoute::Overview),
+    };
+    assert_eq!(overview.to_path().as_str(), "/org/7");
+    assert_eq!(AppRoute::parse("/org/7"), Ok(overview));
+    let privacy = AppRoute::from(SettingsRoute::Privacy);
+    assert_eq!(
+        privacy,
+        AppRoute::Settings(Nested::new(SettingsRoute::Privacy))
+    );
+    assert_eq!(
+        AppRoute::back_stack(&location("/settings/privacy")),
+        Ok(vec![
+            AppRoute::Home,
+            AppRoute::from(SettingsRoute::Index),
+            privacy,
+        ])
+    );
+
+    // A segment that does not parse as its field, at any level, names the
+    // whole location.
+    for (text, field, segment) in [
+        ("/org/x/team/core", "org", "x"),
+        ("/org/7/team/core/doc/three", "id", "three"),
+        ("/org/7/members?page=two", "page", "two"),
+    ] {
+        assert_eq!(
+            AppRoute::parse(text),
+            Err(RouteParseError::Param {
+                path: location(text),
+                field,
+                segment: segment.to_owned(),
+            }),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        AppRoute::parse("/org/7/team"),
+        Err(RouteParseError::NoMatch {
+            path: location("/org/7/team")
+        })
+    );
+
+    // The generated `Nest` impl and nest site of a variant with a prefix
+    // parameter: the child, a replacement under the same prefix, the prefix.
+    let team = OrgRoute::Team {
+        team: "core".to_owned(),
+        route: Nested::new(TeamRoute::Index),
+    };
+    assert_eq!(nest_child(&team), Some(&TeamRoute::Index));
+    assert_eq!(nest_child(&OrgRoute::Overview), None);
+    let other = TeamRoute::Doc {
+        id: 1,
+        search: None,
+        tags: Vec::new(),
+    };
+    assert_eq!(
+        nest_with_child(&team, other.clone()),
+        Some(OrgRoute::Team {
+            team: "core".to_owned(),
+            route: Nested::new(other.clone()),
+        })
+    );
+    assert_eq!(nest_with_child(&OrgRoute::Overview, other), None);
+    assert_eq!(nest_prefix(&team), Some(location("/team/core")));
+    assert_eq!(nest_prefix(&OrgRoute::Overview), None);
+    let site = team.__nest_site().expect("`Team` is a `#[nest]` variant");
+    assert_eq!(site.variant(), std::mem::discriminant(&team));
+    assert_eq!(site.variant_name(), "Team");
+    assert_eq!(site.child_type(), TypeId::of::<TeamRoute>());
+    assert_eq!(site.prefix(&team), Some(location("/team/core")));
+    assert!(OrgRoute::Overview.__nest_site().is_none());
+    assert!(AppRoute::Home.__nest_site().is_none());
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum RankedRoute {
+    // Declared before the own route it must lose to.
+    #[nest("/settings")]
+    Settings(Nested<AboutRoute>),
+    #[route("/settings/about")]
+    About,
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum AboutRoute {
+    #[route("/")]
+    Index,
+    #[route("/about")]
+    About,
+    #[route("/licences")]
+    Licences,
+}
+
+#[test]
+fn own_routes_rank_above_a_nest_prefix() {
+    assert_eq!(
+        RankedRoute::parse("/settings/about"),
+        Ok(RankedRoute::About)
+    );
+    assert_eq!(
+        RankedRoute::parse("/settings/licences"),
+        Ok(RankedRoute::from(AboutRoute::Licences))
+    );
+    assert_eq!(
+        RankedRoute::parse("/settings"),
+        Ok(RankedRoute::from(AboutRoute::Index))
+    );
+    // The printed path of the nested `About` is the own route's, which is
+    // tried first: the round trip's qualification of ADR-0330 §1.
+    assert_eq!(
+        RankedRoute::from(AboutRoute::About).to_path(),
+        RankedRoute::About.to_path()
+    );
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum FallthroughRoute {
+    #[nest("/a")]
+    Short(Nested<DeepRoute>),
+    #[nest("/a/:x")]
+    Long { x: String, route: Nested<TopRoute> },
+    #[nest("/a/new")]
+    New(Nested<TopRoute>),
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum DeepRoute {
+    #[route("/b/c")]
+    BC,
+    #[route("/n/:k")]
+    N { k: u8 },
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum TopRoute {
+    #[route("/")]
+    Index,
+}
+
+#[test]
+fn a_child_no_match_lets_the_next_prefix_try() {
+    // A literal prefix above a parameter of the same length.
+    assert_eq!(
+        FallthroughRoute::parse("/a/new"),
+        Ok(FallthroughRoute::New(Nested::new(TopRoute::Index)))
+    );
+    // More segments first.
+    assert_eq!(
+        FallthroughRoute::parse("/a/zz"),
+        Ok(FallthroughRoute::Long {
+            x: "zz".to_owned(),
+            route: Nested::new(TopRoute::Index),
+        })
+    );
+    // `/a/:x` matches with `x = "b"`, its child matches nothing at `/c`, and
+    // `/a` hands `/b/c` to its own child.
+    assert_eq!(
+        FallthroughRoute::parse("/a/b/c"),
+        Ok(FallthroughRoute::from(DeepRoute::BC))
+    );
+    // A child's field that does not parse is the error when nothing else
+    // matches, and it names the whole location.
+    assert_eq!(
+        FallthroughRoute::parse("/a/n/300"),
+        Err(RouteParseError::Param {
+            path: location("/a/n/300"),
+            field: "k",
+            segment: "300".to_owned(),
+        })
+    );
+    assert_eq!(
+        FallthroughRoute::parse("/a/q/r/s"),
+        Err(RouteParseError::NoMatch {
+            path: location("/a/q/r/s")
+        })
+    );
+    assert_eq!(
+        FallthroughRoute::parse("/b"),
+        Err(RouteParseError::NoMatch {
+            path: location("/b")
+        })
+    );
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum LevelZero {
+    #[route("/")]
+    Home,
+    #[nest("/one")]
+    One(Nested<LevelOne>),
+    #[nest("/hand")]
+    Hand(Nested<HandWritten>),
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum LevelOne {
+    #[route("/")]
+    Index,
+    #[nest("/two")]
+    Two(Nested<LevelTwo>),
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum LevelTwo {
+    #[route("/")]
+    Index,
+    #[nest("/three")]
+    Three(Nested<LevelThree>),
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum LevelThree {
+    #[route("/")]
+    Index,
+    #[route("/leaf")]
+    Leaf,
+    #[route("/named/:name")]
+    Named { name: String },
+}
+
+/// A hand-written route type: its parse allocates nothing, so a parent's
+/// parse of it allocates only the copy the trait's default makes.
+#[derive(Debug, Clone, PartialEq)]
+struct HandWritten;
+
+impl Routable for HandWritten {
+    fn to_path(&self) -> RoutePath {
+        RoutePath::root().join("x")
+    }
+
+    fn from_path(path: &RoutePath) -> Result<Self, RouteParseError> {
+        if path.as_str() == "/x" {
+            Ok(Self)
+        } else {
+            Err(RouteParseError::NoMatch { path: path.clone() })
+        }
+    }
+}
+
+#[test]
+fn a_nested_location_allocates_only_its_values() {
+    assert!(CountingAllocator::is_installed());
+    let parse = |text: &str| {
+        let path = location(text);
+        let (counts, parsed) = HeapCounts::during(|| LevelZero::from_path(&path));
+        (counts.allocations, parsed)
+    };
+    let deep = |three: LevelThree| LevelZero::from(LevelOne::from(LevelTwo::from(three)));
+
+    assert_eq!(
+        parse("/one/two/three/leaf"),
+        (0, Ok(deep(LevelThree::Leaf))),
+        "unit variants three levels deep"
+    );
+    assert_eq!(parse("/one/two/three"), (0, Ok(deep(LevelThree::Index))));
+    assert_eq!(
+        parse("/one/two/three/named/x"),
+        (
+            1,
+            Ok(deep(LevelThree::Named {
+                name: "x".to_owned()
+            }))
+        ),
+        "only the `String` the value holds"
+    );
+    assert_eq!(
+        parse("/hand/x"),
+        (1, Ok(LevelZero::from(HandWritten))),
+        "a hand-written child parses from one copied suffix"
+    );
+}
+
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum AccountRoute {
+    #[route("/")]
+    Home,
+    #[nest("/me")]
+    Me(Nested<SettingsRoute>),
+    #[nest("/admin")]
+    Admin(Nested<SettingsRoute>),
+}
+
+#[test]
+fn two_nests_of_one_child_type_round_trip() {
+    let colour = || SettingsRoute::Colour {
+        name: "teal".to_owned(),
+    };
+    let me = AccountRoute::Me(Nested::new(colour()));
+    let admin = AccountRoute::Admin(Nested::new(colour()));
+    assert_eq!(me.to_path().as_str(), "/me/colour/teal");
+    assert_eq!(admin.to_path().as_str(), "/admin/colour/teal");
+    assert_eq!(AccountRoute::from_path(&me.to_path()), Ok(me.clone()));
+    assert_eq!(AccountRoute::from_path(&admin.to_path()), Ok(admin.clone()));
+    assert_eq!(
+        AccountRoute::parse("/admin"),
+        Ok(AccountRoute::Admin(Nested::new(SettingsRoute::Index)))
+    );
+
+    // Two sites with one child type, told apart by their variant and prefix.
+    let me_site = me.__nest_site().expect("`Me` is a `#[nest]` variant");
+    let admin_site = admin.__nest_site().expect("`Admin` is a `#[nest]` variant");
+    assert_eq!(me_site.child_type(), TypeId::of::<SettingsRoute>());
+    assert_eq!(admin_site.child_type(), TypeId::of::<SettingsRoute>());
+    assert_ne!(me_site.variant(), admin_site.variant());
+    assert_eq!(
+        (me_site.variant_name(), admin_site.variant_name()),
+        ("Me", "Admin")
+    );
+    assert_eq!(me_site.prefix(&me), Some(location("/me")));
+    assert_eq!(admin_site.prefix(&admin), Some(location("/admin")));
+    assert_eq!(me_site.prefix(&admin), None);
+    assert!(AccountRoute::Home.__nest_site().is_none());
 }

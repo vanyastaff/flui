@@ -18,6 +18,7 @@
 //! navigator, and the app builds on it.
 
 mod handle;
+mod nested;
 mod routable;
 #[expect(
     clippy::module_inception,
@@ -34,5 +35,6 @@ pub mod __derive;
 /// `#[route("…")]` pattern per variant (ADR-0330 §1).
 pub use flui_macros::Routable;
 pub use handle::{RouterError, RouterHandle};
+pub use nested::Nested;
 pub use routable::Routable;
 pub use router::{Router, RouterState};

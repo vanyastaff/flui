@@ -1,35 +1,135 @@
 //! What `#[derive(Routable)]` generates calls: no semver guarantee, and no
 //! caller but the generated code.
 
+use std::any::TypeId;
 use std::borrow::Cow;
 use std::fmt::Display;
+use std::mem::Discriminant;
 use std::str::FromStr;
 
 // The route vocabulary the generated signatures name, at the path the derive
 // emits whichever facade the application reaches the crate through.
-pub use flui_view::navigation::{RouteParseError, RoutePath};
+pub use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
 
-/// The decoded segments of `path`, first to last.
-#[must_use]
-pub fn segments(path: &RoutePath) -> Vec<Cow<'_, str>> {
-    path.segments().collect()
+pub use super::nested::Nested;
+use super::routable::Routable;
+
+/// The first `N` decoded segments of a location, read in place, and whether
+/// more follow.
+///
+/// `N` is the longest pattern or prefix of the route type, so every candidate
+/// can be matched against [`strs`](Self::strs) without a `Vec`: a nested
+/// parse of a location of unit variants allocates nothing.
+#[derive(Debug)]
+pub struct Segments<'a, const N: usize> {
+    decoded: [Cow<'a, str>; N],
+    /// How many of `decoded` the location filled.
+    read: usize,
+    /// Whether the location has a segment past the first `N`.
+    more: bool,
 }
 
-/// Parses a candidate's fields and remembers the first field that did not
-/// parse, so a location that no candidate matches in full reports it.
+impl<'a, const N: usize> Segments<'a, N> {
+    /// The first `N` segments of `path`.
+    #[must_use]
+    pub fn new(path: RoutePathRef<'a>) -> Self {
+        let mut decoded: [Cow<'a, str>; N] = std::array::from_fn(|_| Cow::Borrowed(""));
+        let mut segments = path.segments();
+        let mut read = 0;
+        for (slot, segment) in decoded.iter_mut().zip(segments.by_ref()) {
+            *slot = segment;
+            read += 1;
+        }
+        Self {
+            decoded,
+            read,
+            more: segments.next().is_some(),
+        }
+    }
+
+    /// The segments as text, the slots past [`head`](Self::head) empty.
+    #[must_use]
+    pub fn strs(&self) -> [&str; N] {
+        std::array::from_fn(|index| self.decoded[index].as_ref())
+    }
+
+    /// Every segment of the location, when it has at most `N`: what a
+    /// `#[route]` pattern matches in full.
+    #[must_use]
+    pub fn exact<'s>(&self, strs: &'s [&'s str; N]) -> Option<&'s [&'s str]> {
+        (!self.more).then(|| &strs[..self.read])
+    }
+
+    /// The location's first segments, up to `N`: what a `#[nest]` prefix
+    /// matches the start of.
+    #[must_use]
+    pub fn head<'s>(&self, strs: &'s [&'s str; N]) -> &'s [&'s str] {
+        &strs[..self.read]
+    }
+}
+
+/// Why a location read in place named no value, before the location is
+/// named: a `NoMatch` costs no allocation, so a nested child that does not
+/// match lets the next candidate try for free.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseFailure {
+    /// No pattern matched.
+    NoMatch,
+    /// A pattern matched, but a segment or query value did not parse as the
+    /// field it fills.
+    Param {
+        /// The field the value was meant to fill.
+        field: &'static str,
+        /// The decoded value that did not parse.
+        segment: String,
+    },
+    /// A hand-written child's own error, kept as it reported it.
+    Other(RouteParseError),
+}
+
+impl ParseFailure {
+    /// The error for the whole location `path`.
+    #[must_use]
+    pub fn into_error(self, path: &RoutePath) -> RouteParseError {
+        match self {
+            Self::NoMatch => RouteParseError::NoMatch { path: path.clone() },
+            Self::Param { field, segment } => RouteParseError::Param {
+                path: path.clone(),
+                field,
+                segment,
+            },
+            Self::Other(error) => error,
+        }
+    }
+}
+
+impl From<RouteParseError> for ParseFailure {
+    /// A child's error with its own location dropped: the parent names the
+    /// whole location instead.
+    fn from(error: RouteParseError) -> Self {
+        match error {
+            RouteParseError::NoMatch { .. } => Self::NoMatch,
+            RouteParseError::Param { field, segment, .. } => Self::Param { field, segment },
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// Parses a candidate's fields and remembers the first failure that is not a
+/// plain miss, so a location that no candidate matches in full reports it.
 #[derive(Debug)]
 pub struct Matcher<'a> {
-    path: &'a RoutePath,
-    first_param_error: Option<RouteParseError>,
+    path: RoutePathRef<'a>,
+    first_failure: Option<ParseFailure>,
 }
 
 impl<'a> Matcher<'a> {
     /// A matcher for `path`.
     #[must_use]
-    pub fn new(path: &'a RoutePath) -> Self {
+    pub fn new(path: RoutePathRef<'a>) -> Self {
         Self {
             path,
-            first_param_error: None,
+            first_failure: None,
         }
     }
 
@@ -38,9 +138,8 @@ impl<'a> Matcher<'a> {
     pub fn field<T: FromStr>(&mut self, field: &'static str, segment: &str) -> Option<T> {
         let parsed = segment.parse().ok();
         if parsed.is_none() {
-            self.first_param_error
-                .get_or_insert_with(|| RouteParseError::Param {
-                    path: self.path.clone(),
+            self.first_failure
+                .get_or_insert_with(|| ParseFailure::Param {
                     field,
                     segment: segment.to_owned(),
                 });
@@ -56,8 +155,8 @@ impl<'a> Matcher<'a> {
         field: &'static str,
         key: &str,
     ) -> Option<Option<T>> {
-        let path = self.path;
-        let value = path
+        let value = self
+            .path
             .query()
             .find(|(candidate, _)| candidate == key)
             .map(|(_, value)| value);
@@ -70,9 +169,8 @@ impl<'a> Matcher<'a> {
     /// Every value of the query key `key`, in order, parsed as the field
     /// `field`; `None` after recording the first that did not parse.
     pub fn query_repeated<T: FromStr>(&mut self, field: &'static str, key: &str) -> Option<Vec<T>> {
-        let path = self.path;
         let mut out = Vec::new();
-        for (candidate, value) in path.query() {
+        for (candidate, value) in self.path.query() {
             if candidate == key {
                 out.push(self.field(field, &value)?);
             }
@@ -92,14 +190,115 @@ impl<'a> Matcher<'a> {
             .map(Option::unwrap_or_default)
     }
 
-    /// Why no candidate matched: the first field that did not parse in a
-    /// candidate whose literals matched, else `NoMatch`.
+    /// The child route `suffix` names, for a `#[nest]` prefix that matched:
+    /// `None` when the child matches nothing, which lets the next candidate
+    /// try, or after recording the child's first failure that is not a miss.
+    pub fn nested<C: Routable>(&mut self, suffix: RoutePathRef<'_>) -> Option<Nested<C>> {
+        match C::__from_ref(suffix) {
+            Ok(child) => Some(Nested::new(child)),
+            Err(ParseFailure::NoMatch) => None,
+            Err(failure) => {
+                self.first_failure.get_or_insert(failure);
+                None
+            }
+        }
+    }
+
+    /// Why no candidate matched: the first failure recorded in a candidate
+    /// whose literals matched, else `NoMatch`.
     #[must_use]
-    pub fn finish(self) -> RouteParseError {
-        self.first_param_error
-            .unwrap_or_else(|| RouteParseError::NoMatch {
-                path: self.path.clone(),
-            })
+    pub fn finish(self) -> ParseFailure {
+        self.first_failure.unwrap_or(ParseFailure::NoMatch)
+    }
+}
+
+/// The child of one `#[nest]` variant of a route type, keyed by the
+/// variant's marker `M`, a zero-sized type the derive declares per variant
+/// (ADR-0443 §1).
+///
+/// The key is the variant, not the child type: two variants that nest one
+/// child type under two prefixes give two impls for two markers, where an
+/// impl keyed by the child would be written twice.
+pub trait Nest<M>: Routable {
+    /// The child route type.
+    type Child: Routable;
+
+    /// The child, when `self` is this variant.
+    fn child(&self) -> Option<&Self::Child>;
+
+    /// This variant with `child` in place of its child and the same prefix
+    /// parameters, when `self` is this variant.
+    fn with_child(&self, child: Self::Child) -> Option<Self>;
+
+    /// The prefix with its parameters filled, when `self` is this variant:
+    /// what tells two runs of one variant apart.
+    fn prefix(&self) -> Option<RoutePath>;
+}
+
+/// The `#[nest]` variant a route value is, for code that holds the value
+/// and not the variant's marker: `Routable::__nest_site`.
+pub struct NestSite<R> {
+    variant: Discriminant<R>,
+    name: &'static str,
+    child: TypeId,
+    child_name: &'static str,
+    prefix: fn(&R) -> Option<RoutePath>,
+}
+
+impl<R: Routable> NestSite<R> {
+    /// The site of `route`, the variant named `name` whose marker is `M`.
+    #[must_use]
+    pub fn of<M>(route: &R, name: &'static str) -> Self
+    where
+        R: Nest<M>,
+    {
+        Self {
+            variant: std::mem::discriminant(route),
+            name,
+            child: TypeId::of::<<R as Nest<M>>::Child>(),
+            child_name: std::any::type_name::<<R as Nest<M>>::Child>(),
+            prefix: <R as Nest<M>>::prefix,
+        }
+    }
+
+    /// The variant, compared by its discriminant.
+    #[must_use]
+    pub fn variant(&self) -> Discriminant<R> {
+        self.variant
+    }
+
+    /// The variant's name, for a report.
+    #[must_use]
+    pub fn variant_name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The child route type.
+    #[must_use]
+    pub fn child_type(&self) -> TypeId {
+        self.child
+    }
+
+    /// The child route type's name, for a report.
+    #[must_use]
+    pub fn child_type_name(&self) -> &'static str {
+        self.child_name
+    }
+
+    /// The prefix of `route` with its parameters filled, when `route` is this
+    /// site's variant.
+    #[must_use]
+    pub fn prefix(&self, route: &R) -> Option<RoutePath> {
+        (self.prefix)(route)
+    }
+}
+
+impl<R> std::fmt::Debug for NestSite<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NestSite")
+            .field("variant", &self.name)
+            .field("child", &self.child_name)
+            .finish_non_exhaustive()
     }
 }
 
@@ -112,3 +311,8 @@ pub fn assert_segment<T: FromStr + Display>() {}
 /// `Option` nor `Vec`, which takes its default without the key.
 #[inline]
 pub fn assert_query_defaulted<T: FromStr + Display + Default>() {}
+
+/// Compiles only when `C` is a route type a `Nested<C>` field can hold; the
+/// derive calls it with the field's span.
+#[inline]
+pub fn assert_nested<C: Routable>() {}

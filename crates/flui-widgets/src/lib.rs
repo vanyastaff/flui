@@ -270,7 +270,7 @@ pub use reorderable::{
     Reorder, ReorderCause, ReorderHandles, ReorderIntent, ReorderPreview, ReorderableGrid,
     ReorderableGridState, ReorderableItem, ReorderableList, ReorderableListState,
 };
-pub use router::{Routable, Router, RouterError, RouterHandle, RouterState};
+pub use router::{Nested, Routable, Router, RouterError, RouterHandle, RouterState};
 // The helpers `#[derive(Routable)]` expands to calls of: no semver guarantee,
 // and no other caller.
 #[doc(hidden)]
@@ -391,7 +391,7 @@ pub mod prelude {
         IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageProvider, IndexedSemantics,
         IndexedStack, InheritedTheme, Intent, IntrinsicHeight, IntrinsicWidth, LayoutBuilder,
         LayoutId, LimitedBox, ListBody, ListView, Listener, Localizations, LocalizationsDelegate,
-        MergeSemantics, MouseRegion, NextFocusAction, NextFocusIntent, Offstage, Opacity,
+        MergeSemantics, MouseRegion, Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity,
         OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding,
         PageController, PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent,
         PhysicalModel, PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize,

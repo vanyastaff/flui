@@ -163,25 +163,45 @@ impl RoutePath {
 
     /// The decoded path segments, first to last; the root has none.
     pub fn segments(&self) -> impl Iterator<Item = Cow<'_, str>> + '_ {
-        self.path_part()
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .map(|segment| percent_decode_str(segment).decode_utf8_lossy())
+        RoutePathRef::from(self).segments()
     }
 
     /// The decoded query pairs, in order; a repeated key appears once per
     /// pair.
     pub fn query(&self) -> impl Iterator<Item = (Cow<'_, str>, Cow<'_, str>)> + '_ {
-        self.query_part()
-            .into_iter()
-            .flat_map(|query| query.split('&'))
-            .map(|pair| {
-                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-                (
-                    percent_decode_str(key).decode_utf8_lossy(),
-                    percent_decode_str(value).decode_utf8_lossy(),
-                )
-            })
+        RoutePathRef::from(self).query()
+    }
+
+    /// The location below the first `segments` segments, with this location's
+    /// query, borrowed from this one: `/b/c?q=1` after one segment of
+    /// `/a/b/c?q=1`. See [`RoutePathRef::suffix_after`].
+    #[must_use]
+    pub fn suffix_after(&self, segments: usize) -> RoutePathRef<'_> {
+        RoutePathRef::from(self).suffix_after(segments)
+    }
+
+    /// Append the segments of `suffix` after this location's segments, and its
+    /// query pairs after this location's pairs: `/settings` joined with
+    /// `/privacy?q=1` is `/settings/privacy?q=1`, and joined with the root it
+    /// stays `/settings`.
+    #[must_use]
+    pub fn join_path(mut self, suffix: &RoutePath) -> Self {
+        let query = self.0.find('?').map(|at| self.0.split_off(at));
+        let tail = suffix.path_part();
+        if tail != "/" {
+            if self.0 == "/" {
+                self.0.clear();
+            }
+            self.0.push_str(tail);
+        }
+        if let Some(query) = query {
+            self.0.push_str(&query);
+        }
+        if let Some(pairs) = suffix.query_part() {
+            self.0.push(if self.0.contains('?') { '&' } else { '?' });
+            self.0.push_str(pairs);
+        }
+        self
     }
 
     /// Every prefix of this location, root first and this location last: `/`,
@@ -234,6 +254,110 @@ impl RoutePath {
 impl fmt::Display for RoutePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// A location borrowed from a [`RoutePath`]: the whole of it, or the part
+/// below some of its segments with its query ([`RoutePath::suffix_after`]).
+///
+/// A nested route type parses the part of its parent's location below the
+/// parent's prefix (ADR-0443 §1); reading it in place, rather than from a
+/// copied [`RoutePath`], keeps a nested parse from allocating per level. The
+/// text is the canonical encoding of the location it was cut from, so two
+/// equal `RoutePathRef`s name the same location.
+///
+/// ```
+/// use flui_view::navigation::RoutePath;
+///
+/// let path = RoutePath::parse("/settings/privacy?q=1")?;
+/// let suffix = path.suffix_after(1);
+/// assert_eq!(suffix.to_route_path(), RoutePath::parse("/privacy?q=1")?);
+/// assert!(path.suffix_after(2).is_root());
+/// # Ok::<(), flui_view::navigation::RouteParseError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RoutePathRef<'a> {
+    /// The encoded path, `/` and its segments; empty for the root.
+    path: &'a str,
+    /// The encoded query, without its `?`.
+    query: Option<&'a str>,
+}
+
+impl<'a> RoutePathRef<'a> {
+    /// Whether the path has no segment; the query may still hold pairs.
+    #[must_use]
+    pub fn is_root(self) -> bool {
+        self.path.is_empty()
+    }
+
+    /// The decoded path segments, first to last; the root has none.
+    pub fn segments(self) -> impl Iterator<Item = Cow<'a, str>> + 'a {
+        self.path
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(|segment| percent_decode_str(segment).decode_utf8_lossy())
+    }
+
+    /// The decoded query pairs, in order; a repeated key appears once per
+    /// pair.
+    pub fn query(self) -> impl Iterator<Item = (Cow<'a, str>, Cow<'a, str>)> + 'a {
+        self.query
+            .into_iter()
+            .flat_map(|query| query.split('&'))
+            .map(|pair| {
+                let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (
+                    percent_decode_str(key).decode_utf8_lossy(),
+                    percent_decode_str(value).decode_utf8_lossy(),
+                )
+            })
+    }
+
+    /// The location below the first `segments` segments, with the same query:
+    /// `/b?q=1` after one segment of `/a/b?q=1`. A count that reaches past the
+    /// last segment leaves the root with the query, so a caller that needs the
+    /// segments it skips to exist checks them first, as a route type does when
+    /// it matches its prefix.
+    #[must_use]
+    pub fn suffix_after(self, segments: usize) -> Self {
+        // In canonical text each segment starts at a `/`, so the suffix starts
+        // at the slash of segment `segments`.
+        let path = self
+            .path
+            .match_indices('/')
+            .nth(segments)
+            .map_or("", |(start, _)| &self.path[start..]);
+        Self {
+            path,
+            query: self.query,
+        }
+    }
+
+    /// The same location, owned.
+    #[must_use]
+    pub fn to_route_path(self) -> RoutePath {
+        RoutePath(self.to_string())
+    }
+}
+
+impl<'a> From<&'a RoutePath> for RoutePathRef<'a> {
+    fn from(path: &'a RoutePath) -> Self {
+        let full = path.path_part();
+        Self {
+            path: if full == "/" { "" } else { full },
+            query: path.query_part(),
+        }
+    }
+}
+
+impl fmt::Display for RoutePathRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.path.is_empty() { "/" } else { self.path })?;
+        if let Some(query) = self.query {
+            f.write_str("?")?;
+            f.write_str(query)?;
+        }
+        Ok(())
     }
 }
 

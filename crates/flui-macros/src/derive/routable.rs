@@ -1,4 +1,4 @@
-//! Codegen for `#[derive(Routable)]` (ADR-0330 §1).
+//! Codegen for `#[derive(Routable)]` (ADR-0330 §1, ADR-0443 §1).
 //!
 //! ```rust,ignore
 //! #[derive(Routable, Clone, PartialEq)]
@@ -7,19 +7,25 @@
 //!     Home,
 //!     #[route("/note/:id")]
 //!     Note { id: u32 },
+//!     #[nest("/settings")]
+//!     Settings(Nested<SettingsRoute>),
 //! }
 //! ```
 //!
-//! Each variant carries one `#[route("…")]` pattern. A `:name` segment fills
-//! the field `name`, which prints through `Display` and parses through
-//! `FromStr`; every other segment is literal text. The derive checks the
-//! patterns at compile time (see [`pattern`]) and generates `to_path` and
-//! `from_path`; `from_path` tries the patterns from the most specific, so a
-//! literal segment wins over a parameter whatever the declaration order.
+//! Each variant carries one `#[route("…")]` pattern or one
+//! `#[nest("…")]` prefix. A `:name` segment fills the field `name`, which
+//! prints through `Display` and parses through `FromStr`; every other segment
+//! is literal text. A `#[nest]` variant's `Nested<C>` field holds the child
+//! route, whose locations sit below the prefix. The derive checks the
+//! patterns and prefixes at compile time (see [`pattern`]) and generates
+//! `to_path` and `from_path`; `from_path` tries the patterns from the most
+//! specific, so a literal segment wins over a parameter whatever the
+//! declaration order, and then the prefixes, the longest first.
 //!
 //! The generated code names only `flui_widgets` items: the trait and the hidden
 //! `__derive` helpers, which also carry `RoutePath` and `RouteParseError`.
 
+mod nest;
 mod pattern;
 
 use proc_macro2::TokenStream;
@@ -27,7 +33,7 @@ use quote::{quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
-use syn::{Attribute, Data, DeriveInput, Fields, Ident, LitStr, Path, Type, Variant};
+use syn::{Attribute, Data, DeriveInput, Fields, Ident, LitStr, Member, Path, Type, Variant};
 
 use super::attribute::{is_named, named, parse_entries, refuse_unread};
 use crate::generics;
@@ -36,14 +42,29 @@ use crate::refusals::Refusals;
 
 use pattern::Segment;
 
-/// One variant and its route.
+/// One variant and its route: a `#[route]` pattern, or a `#[nest]` prefix
+/// and the child below it.
 struct Route<'a> {
     variant: &'a Variant,
+    /// The pattern, or the prefix of a `#[nest]` variant.
     literal: LitStr,
     segments: Vec<Segment>,
-    /// Named fields, in declaration order; empty for a unit variant.
+    /// Named fields other than the child, in declaration order; empty for a
+    /// unit variant.
     fields: Vec<RouteField<'a>>,
     named: bool,
+    kind: Kind,
+    /// The child of a `#[nest]` variant; `None` for a `#[route]` variant and
+    /// for a `#[nest]` variant whose child was refused.
+    child: Option<Child<'a>>,
+}
+
+/// The `Nested<C>` field of a `#[nest]` variant.
+struct Child<'a> {
+    /// The field: its name, or `0` in a tuple variant.
+    member: Member,
+    /// `C`, the child route type.
+    ty: &'a Type,
 }
 
 struct RouteField<'a> {
@@ -79,71 +100,139 @@ enum QueryKind {
     Defaulted,
 }
 
+/// What a variant's attribute makes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `#[route("/pattern")]`: a location of its own.
+    Route,
+    /// `#[nest("/prefix")]`: a prefix over a child route type.
+    Nest,
+}
+
 /// Expand `#[derive(Routable)]`.
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let routes = Refusals::collect(|refusals| routes(input, refusals))?;
-    let patterns: Vec<&[Segment]> = routes.iter().map(|r| r.segments.as_slice()).collect();
+    let (nests, own): (Vec<&Route<'_>>, Vec<&Route<'_>>) =
+        routes.iter().partition(|route| route.child.is_some());
+    let patterns: Vec<&[Segment]> = own.iter().map(|r| r.segments.as_slice()).collect();
+    let prefixes: Vec<&[Segment]> = nests.iter().map(|r| r.segments.as_slice()).collect();
 
     let widgets = crate::runtime_path::Runtime::Widgets.resolve(input.ident.span())?;
     let name = &input.ident;
     let to_path_arms = routes.iter().map(|route| to_path_arm(route, &widgets));
-    let candidates = pattern::match_order(&patterns)
+    let own_candidates: Vec<TokenStream> = pattern::match_order(&patterns)
         .into_iter()
-        .map(|index| candidate(&routes[index]));
-    let assertions =
-        routes
-            .iter()
-            .flat_map(|route| &route.fields)
-            .map(|field| match &field.query {
-                None => {
-                    let ty = field.ty;
-                    quote_spanned! {ty.span()=>
-                        #widgets::__derive::assert_segment::<#ty>();
-                    }
-                }
-                Some(QueryField {
-                    kind: QueryKind::Defaulted,
-                    value,
-                    ..
-                }) => quote_spanned! {value.span()=>
-                    #widgets::__derive::assert_query_defaulted::<#value>();
-                },
-                Some(QueryField { value, .. }) => quote_spanned! {value.span()=>
-                    #widgets::__derive::assert_segment::<#value>();
-                },
-            });
+        .map(|index| candidate(own[index]))
+        .collect();
+    let nest_candidates: Vec<TokenStream> = pattern::nest_order(&prefixes)
+        .into_iter()
+        .map(|index| nest_candidate(nests[index]))
+        .collect();
+    let assertions = routes.iter().flat_map(|route| assertions(route, &widgets));
+    // The most segments a candidate looks at.
+    let longest = routes
+        .iter()
+        .map(|route| route.segments.len())
+        .max()
+        .unwrap_or(0);
 
-    // The parameter and the locals of the generated `from_path`.
+    // The parameters and the locals of the generated parse.
     let path = local("path");
-    let decoded = local("decoded");
-    let segments = local("segments");
+    let failure = local("failure");
+    let read = local("read");
+    let strs = local("strs");
+    let exact = local("exact");
+    let head = local("head");
     let matcher = local("matcher");
-    let segment = local("segment");
-    Ok(quote! {
-        #[automatically_derived]
-        impl #widgets::Routable for #name {
-            fn to_path(&self) -> #widgets::__derive::RoutePath {
-                match self {
-                    #(#to_path_arms)*
-                }
-            }
-
-            fn from_path(
-                #path: &#widgets::__derive::RoutePath,
-            ) -> ::core::result::Result<Self, #widgets::__derive::RouteParseError> {
-                #(#assertions)*
-                let #decoded = #widgets::__derive::segments(#path);
-                let #segments: ::std::vec::Vec<&str> = #decoded
-                    .iter()
-                    .map(|#segment| ::core::convert::AsRef::<str>::as_ref(#segment))
-                    .collect();
-                let #segments = #segments.as_slice();
-                let mut #matcher = #widgets::__derive::Matcher::new(#path);
-                #(#candidates)*
-                ::core::result::Result::Err(#matcher.finish())
+    // Each local is bound only where a candidate reads it, so that the
+    // expansion of every shape of route type compiles without a warning.
+    let reads_head = nests.iter().any(|route| !route.segments.is_empty());
+    let segments = (!own_candidates.is_empty() || reads_head).then(|| {
+        quote! {
+            let #read = #widgets::__derive::Segments::<#longest>::new(#path);
+            let #strs = #read.strs();
+        }
+    });
+    let own_block = (!own_candidates.is_empty()).then(|| {
+        quote! {
+            if let ::core::option::Option::Some(#exact) = #read.exact(&#strs) {
+                #(#own_candidates)*
             }
         }
+    });
+    let head_binding = reads_head.then(|| quote!(let #head = #read.head(&#strs);));
+    let nest::Generated { nest_site, impls } = nest::generate(name, &routes, &widgets);
+    Ok(quote! {
+        const _: () = {
+            #[automatically_derived]
+            impl #widgets::Routable for #name {
+                fn to_path(&self) -> #widgets::__derive::RoutePath {
+                    match self {
+                        #(#to_path_arms)*
+                    }
+                }
+
+                fn from_path(
+                    #path: &#widgets::__derive::RoutePath,
+                ) -> ::core::result::Result<Self, #widgets::__derive::RouteParseError> {
+                    <Self as #widgets::Routable>::__from_ref(
+                        #widgets::__derive::RoutePathRef::from(#path),
+                    )
+                    .map_err(|#failure| #failure.into_error(#path))
+                }
+
+                fn __from_ref(
+                    #path: #widgets::__derive::RoutePathRef<'_>,
+                ) -> ::core::result::Result<Self, #widgets::__derive::ParseFailure> {
+                    #(#assertions)*
+                    #segments
+                    let mut #matcher = #widgets::__derive::Matcher::new(#path);
+                    #own_block
+                    #head_binding
+                    #(#nest_candidates)*
+                    ::core::result::Result::Err(#matcher.finish())
+                }
+
+                #nest_site
+            }
+
+            #impls
+        };
     })
+}
+
+/// The checks the generated parse runs at compile time, each spanned at the
+/// type it checks so that a missing bound is reported on the field.
+fn assertions(route: &Route<'_>, widgets: &Path) -> Vec<TokenStream> {
+    let mut out: Vec<TokenStream> = route
+        .fields
+        .iter()
+        .map(|field| match &field.query {
+            None => {
+                let ty = field.ty;
+                quote_spanned! {ty.span()=>
+                    #widgets::__derive::assert_segment::<#ty>();
+                }
+            }
+            Some(QueryField {
+                kind: QueryKind::Defaulted,
+                value,
+                ..
+            }) => quote_spanned! {value.span()=>
+                #widgets::__derive::assert_query_defaulted::<#value>();
+            },
+            Some(QueryField { value, .. }) => quote_spanned! {value.span()=>
+                #widgets::__derive::assert_segment::<#value>();
+            },
+        })
+        .collect();
+    if let Some(child) = &route.child {
+        let ty = child.ty;
+        out.push(quote_spanned! {ty.span()=>
+            #widgets::__derive::assert_nested::<#ty>();
+        });
+    }
+    out
 }
 
 /// Read the type's variants and their routes.
@@ -166,11 +255,17 @@ fn routes<'a>(input: &'a DeriveInput, refusals: &mut Refusals) -> syn::Result<Ve
     );
     refuse_misplaced(
         &input.attrs,
+        "nest",
+        "`#[nest]` gives a variant the prefix of its child route; the type takes none",
+        refusals,
+    );
+    refuse_misplaced(
+        &input.attrs,
         "query",
         "`#[query]` marks a field of a variant; the type takes none",
         refusals,
     );
-    refuse_unread(input, &["route", "query"], refusals);
+    refuse_unread(input, &["route", "query", "nest"], refusals);
     let Data::Enum(data) = &input.data else {
         return Err(syn::Error::new(
             input.ident.span(),
@@ -199,18 +294,33 @@ fn routes<'a>(input: &'a DeriveInput, refusals: &mut Refusals) -> syn::Result<Ve
                 "`#[route]` gives a variant its path pattern; it does not go on a field",
                 refusals,
             );
+            refuse_misplaced(
+                &field.attrs,
+                "nest",
+                "`#[nest]` gives a variant the prefix of its child route; it does not go on a \
+                 field: the child's field is the `Nested<_>` one",
+                refusals,
+            );
         }
         let Some(route) = route(variant, refusals) else {
             continue;
         };
         // Two patterns of one shape match the same locations, and the later
-        // variant would never be parsed.
-        if let Some(earlier) = routes
-            .iter()
-            .find(|earlier| pattern::same_shape(&earlier.segments, &route.segments))
-        {
-            refusals.push(syn::Error::new(
-                route.literal.span(),
+        // variant would never be parsed; two prefixes of one shape hand the
+        // same locations to whichever child is tried first.
+        if let Some(earlier) = routes.iter().find(|earlier| {
+            earlier.kind == route.kind && pattern::same_shape(&earlier.segments, &route.segments)
+        }) {
+            let message = if route.kind == Kind::Nest {
+                format!(
+                    "the prefix `{}` has the same shape as the prefix of `{}`, `{}`: every \
+                     location below it would be handed to the child of whichever is tried \
+                     first; tell them apart by a literal segment",
+                    route.literal.value(),
+                    earlier.variant.ident,
+                    earlier.literal.value(),
+                )
+            } else {
                 format!(
                     "`{}` has the same shape as the pattern of `{}`, `{}`: `{}` could never be \
                      parsed",
@@ -218,12 +328,47 @@ fn routes<'a>(input: &'a DeriveInput, refusals: &mut Refusals) -> syn::Result<Ve
                     earlier.variant.ident,
                     earlier.literal.value(),
                     route.variant.ident,
-                ),
-            ));
+                )
+            };
+            refusals.push(syn::Error::new(route.literal.span(), message));
         }
         routes.push(route);
     }
     Ok(routes)
+}
+
+/// Whether `variant` is a `#[route]` or a `#[nest]` variant; `None`, with
+/// the refusal recorded, for one that carries both.
+fn kind(variant: &Variant, refusals: &mut Refusals) -> Option<Kind> {
+    let nest = named(&variant.attrs, "nest").next();
+    let route = named(&variant.attrs, "route").next();
+    match (route, nest) {
+        (Some(_), Some(nest)) => {
+            refusals.push(syn::Error::new_spanned(
+                nest,
+                format!(
+                    "`{}` takes `#[route(\"/path\")]` or `#[nest(\"/prefix\")]`, not both",
+                    variant.ident
+                ),
+            ));
+            None
+        }
+        (None, Some(_)) => Some(Kind::Nest),
+        _ => Some(Kind::Route),
+    }
+}
+
+/// The refusal of a `#[nest]` variant that does not hold exactly one
+/// `Nested<_>` field.
+fn nest_without_one_child(variant: &Variant) -> syn::Error {
+    syn::Error::new(
+        variant.ident.span(),
+        format!(
+            "the `#[nest]` variant `{}` holds exactly one `Nested<_>` field, the child route: \
+             `{}(Nested<ChildRoute>)`, or a named field beside the prefix parameters",
+            variant.ident, variant.ident
+        ),
+    )
 }
 
 /// Read one variant's route, recording each refusal of it.
@@ -232,47 +377,127 @@ fn routes<'a>(input: &'a DeriveInput, refusals: &mut Refusals) -> syn::Result<Ve
 /// refusal recorded is never expanded; it is there for the shape of its
 /// pattern, which the variants after it are compared with.
 fn route<'a>(variant: &'a Variant, refusals: &mut Refusals) -> Option<Route<'a>> {
-    // The named fields; `None` for a tuple variant, whose fields no parameter
-    // could name.
+    let kind = kind(variant, refusals)?;
+    // The named fields other than the child; `None` for a tuple variant,
+    // whose fields no parameter could name.
+    let mut child: Option<Child<'a>> = None;
     let fields: Option<Vec<RouteField<'a>>> = match &variant.fields {
-        Fields::Unit => Some(Vec::new()),
-        Fields::Named(named) => Some(
-            named
-                .named
-                .iter()
-                .map(|field| {
-                    let ident = field
-                        .ident
-                        .as_ref()
-                        .expect("BUG: a named field has an ident");
-                    let name = ident.unraw().to_string();
-                    RouteField {
-                        ident,
-                        ty: &field.ty,
-                        query: query_attribute(field, &name, refusals),
-                        name,
+        Fields::Unit => {
+            if kind == Kind::Nest {
+                refusals.push(nest_without_one_child(variant));
+            }
+            Some(Vec::new())
+        }
+        Fields::Named(named) => {
+            let mut fields = Vec::new();
+            let mut children = 0_usize;
+            for field in &named.named {
+                let ident = field
+                    .ident
+                    .as_ref()
+                    .expect("BUG: a named field has an ident");
+                let name = ident.unraw().to_string();
+                if let Some(inner) = single_argument(&field.ty, "Nested") {
+                    match kind {
+                        Kind::Route => refusals.push(syn::Error::new_spanned(
+                            &field.ty,
+                            format!(
+                                "`Nested<_>` holds the child route of a `#[nest(\"/prefix\")]` \
+                                 variant; `{}` is a `#[route]` variant",
+                                variant.ident
+                            ),
+                        )),
+                        Kind::Nest => {
+                            children += 1;
+                            child = Some(Child {
+                                member: Member::Named(ident.clone()),
+                                ty: inner,
+                            });
+                        }
                     }
-                })
-                .collect(),
-        ),
-        Fields::Unnamed(_) => {
-            refusals.push(syn::Error::new(
-                variant.ident.span(),
-                format!(
-                    "derive(Routable) takes unit and named-field variants; name the fields of \
-                     `{}`. A tuple variant that nests a child route type (`#[nest]`) is not \
-                     supported yet",
-                    variant.ident
-                ),
-            ));
+                    continue;
+                }
+                let query = match kind {
+                    Kind::Route => query_attribute(field, &name, refusals),
+                    Kind::Nest => {
+                        refuse_misplaced(
+                            &field.attrs,
+                            "query",
+                            "a `#[nest]` variant reads no query: the query is its child's, and \
+                             the innermost route reads it",
+                            refusals,
+                        );
+                        None
+                    }
+                };
+                fields.push(RouteField {
+                    ident,
+                    ty: &field.ty,
+                    query,
+                    name,
+                });
+            }
+            if kind == Kind::Nest && children != 1 {
+                refusals.push(nest_without_one_child(variant));
+                child = None;
+            }
+            Some(fields)
+        }
+        Fields::Unnamed(unnamed) => {
+            match kind {
+                Kind::Route => refusals.push(syn::Error::new(
+                    variant.ident.span(),
+                    format!(
+                        "derive(Routable) takes unit and named-field variants; name the fields \
+                         of `{}`. A tuple variant holds a child route: \
+                         `#[nest(\"/prefix\")] {}(Nested<ChildRoute>)`",
+                        variant.ident, variant.ident
+                    ),
+                )),
+                Kind::Nest => {
+                    let children: Vec<&Type> = unnamed
+                        .unnamed
+                        .iter()
+                        .filter_map(|field| single_argument(&field.ty, "Nested"))
+                        .collect();
+                    match (children.as_slice(), unnamed.unnamed.len()) {
+                        ([inner], 1) => {
+                            child = Some(Child {
+                                member: Member::from(0),
+                                ty: inner,
+                            });
+                        }
+                        ([_], _) => refusals.push(syn::Error::new(
+                            variant.ident.span(),
+                            format!(
+                                "a tuple `#[nest]` variant holds its `Nested<_>` field alone; \
+                                 name the fields of `{}` to fill its prefix parameters",
+                                variant.ident
+                            ),
+                        )),
+                        _ => refusals.push(nest_without_one_child(variant)),
+                    }
+                }
+            }
             None
         }
     };
 
-    let literal = route_attribute(variant, refusals)?;
+    let literal = match kind {
+        Kind::Route => route_attribute(variant, refusals)?,
+        Kind::Nest => nest_attribute(variant, refusals)?,
+    };
     let segments = refusals.value(
-        pattern::parse(&literal.value()).map_err(|reason| syn::Error::new(literal.span(), reason)),
+        match kind {
+            Kind::Route => pattern::parse(&literal.value()),
+            Kind::Nest => pattern::parse_prefix(&literal.value()),
+        }
+        .map_err(|reason| syn::Error::new(literal.span(), reason)),
     )?;
+    let what = match kind {
+        Kind::Route => "pattern",
+        Kind::Nest => "prefix",
+    };
 
     if let Some(fields) = &fields {
         // Every parameter names a field exactly once, every field is a
@@ -285,7 +510,7 @@ fn route<'a>(variant: &'a Variant, refusals: &mut Refusals) -> Option<Route<'a>>
             if seen.contains(&param.as_str()) {
                 refusals.push(syn::Error::new(
                     literal.span(),
-                    format!("`:{param}` appears twice in the pattern"),
+                    format!("`:{param}` appears twice in the {what}"),
                 ));
                 continue;
             }
@@ -309,14 +534,19 @@ fn route<'a>(variant: &'a Variant, refusals: &mut Refusals) -> Option<Route<'a>>
             .iter()
             .filter(|field| field.query.is_none() && !seen.contains(&field.name.as_str()))
         {
+            let hint = match kind {
+                Kind::Route => format!(
+                    "add a `:{}` segment, or mark it `#[query]` to read it from the query",
+                    field.name
+                ),
+                Kind::Nest => format!("add a `:{}` segment", field.name),
+            };
             refusals.push(syn::Error::new(
                 field.ident.span(),
                 format!(
-                    "field `{}` is not in the pattern `{}`: add a `:{}` segment, or mark it \
-                     `#[query]` to read it from the query",
+                    "field `{}` is not in the {what} `{}`: {hint}",
                     field.name,
                     literal.value(),
-                    field.name
                 ),
             ));
         }
@@ -340,12 +570,16 @@ fn route<'a>(variant: &'a Variant, refusals: &mut Refusals) -> Option<Route<'a>>
         }
     }
 
+    // A `#[nest]` variant whose child was refused is still returned, for the
+    // shape of its prefix; it is never expanded.
     Some(Route {
         variant,
         literal,
         segments,
         named: matches!(variant.fields, Fields::Named(_)),
         fields: fields.unwrap_or_default(),
+        kind,
+        child,
     })
 }
 
@@ -484,30 +718,89 @@ fn single_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
     }
 }
 
-/// `Self::V { a, b } => RoutePath::root().join("lit").join(a)…,`
+/// The prefix of the one `#[nest("…")]` of `variant`; `None`, with the
+/// refusal recorded, for an attribute that does not read.
+fn nest_attribute(variant: &Variant, refusals: &mut Refusals) -> Option<LitStr> {
+    let mut attributes = named(&variant.attrs, "nest");
+    let attribute = attributes
+        .next()
+        .expect("BUG: a `#[nest]` variant carries the attribute");
+    for repeated in attributes {
+        refusals.push(syn::Error::new_spanned(
+            repeated,
+            "a variant takes one `#[nest]` attribute",
+        ));
+    }
+    let usage = || {
+        syn::Error::new_spanned(
+            attribute,
+            "`#[nest]` takes one string literal, the prefix: `#[nest(\"/settings\")]`",
+        )
+    };
+    let parser = |input: syn::parse::ParseStream<'_>| {
+        let literal: LitStr = input.parse()?;
+        if input.is_empty() {
+            return Ok(literal);
+        }
+        input.parse::<syn::Token![,]>()?;
+        let entry: Option<syn::Path> = input.fork().parse().ok();
+        if entry.is_some_and(|entry| is_named(&entry, "returns")) {
+            return Err(input.error(
+                "`returns` declares what a page returns, and a `#[nest]` variant has no page of \
+                 its own: declare it on the child's `#[route]`",
+            ));
+        }
+        Err(input.error("`#[nest]` takes only the prefix; nothing may follow it"))
+    };
+    let literal = match attribute.meta.require_list() {
+        Ok(list) if !list.tokens.is_empty() => parser.parse2(list.tokens.clone()),
+        _ => Err(usage()),
+    };
+    refusals.value(literal)
+}
+
+/// `.join("lit").join(field)…`: the segments of the route's pattern or
+/// prefix, each parameter read from the binding its field's name makes.
+fn joins(route: &Route<'_>) -> Vec<TokenStream> {
+    route
+        .segments
+        .iter()
+        .map(|segment| match segment {
+            Segment::Literal(text) => quote!(.join(#text)),
+            Segment::Param(param) => {
+                let field = route
+                    .fields
+                    .iter()
+                    .find(|field| field.name == *param)
+                    .expect("BUG: every parameter was checked to name a field");
+                let ident = field.ident;
+                quote!(.join(#ident))
+            }
+        })
+        .collect()
+}
+
+/// `Self::V { a, b }`, binding every field by its name, the child as
+/// `child`; `Self::V` for a unit variant.
+fn binding(route: &Route<'_>, child: &Ident) -> TokenStream {
+    let variant = &route.variant.ident;
+    let idents = route.fields.iter().map(|field| field.ident);
+    match &route.child {
+        Some(Child { member, .. }) => quote!(Self::#variant { #(#idents,)* #member: #child }),
+        None if route.named => quote!(Self::#variant { #(#idents),* }),
+        None => quote!(Self::#variant),
+    }
+}
+
+/// `Self::V { a, b } => RoutePath::root().join("lit").join(a)…,`; a
+/// `#[nest]` variant joins its child's path after its prefix.
 fn to_path_arm(route: &Route<'_>, widgets: &Path) -> TokenStream {
-    // The path an arm builds, and a query value it reads.
+    // The path an arm builds, a query value it reads, and the child it joins.
     let path = local("path");
     let value = local("value");
-    let variant = &route.variant.ident;
-    let joins = route.segments.iter().map(|segment| match segment {
-        Segment::Literal(text) => quote!(.join(#text)),
-        Segment::Param(param) => {
-            let field = route
-                .fields
-                .iter()
-                .find(|field| field.name == *param)
-                .expect("BUG: every parameter was checked to name a field");
-            let ident = field.ident;
-            quote!(.join(#ident))
-        }
-    });
-    let pattern = if route.named {
-        let idents = route.fields.iter().map(|field| field.ident);
-        quote!(Self::#variant { #(#idents),* })
-    } else {
-        quote!(Self::#variant)
-    };
+    let child = local("child");
+    let joins = joins(route);
+    let pattern = binding(route, &child);
     let queries = route.fields.iter().filter_map(|field| {
         let query = field.query.as_ref()?;
         let ident = field.ident;
@@ -529,73 +822,97 @@ fn to_path_arm(route: &Route<'_>, widgets: &Path) -> TokenStream {
             },
         })
     });
+    let nested = route.child.as_ref().map(|_| {
+        quote! {
+            let #path = #path.join_path(
+                &#widgets::Routable::to_path(::core::ops::Deref::deref(#child)),
+            );
+        }
+    });
     quote! {
         #pattern => {
             let #path = #widgets::__derive::RoutePath::root() #(#joins)*;
             #(#queries)*
+            #nested
             #path
         }
     }
 }
 
-/// One candidate of `from_path`: a slice pattern over the decoded segments,
-/// then each field parsed; a field that does not parse falls through to the
-/// next candidate.
-fn candidate(route: &Route<'_>) -> TokenStream {
-    // The locals of `from_path` a candidate reads, and the block a failed parse leaves.
-    let segments = local("segments");
-    let matcher = local("matcher");
-    let candidate = label("candidate");
-    let variant = &route.variant.ident;
-    let binding = |index: usize| local(&format!("segment_{index}"));
-    let slots = route
+/// The slice-pattern slots of a pattern or prefix: a literal, or the
+/// binding a parameter's segment takes.
+fn slots(route: &Route<'_>) -> Vec<TokenStream> {
+    route
         .segments
         .iter()
         .enumerate()
         .map(|(index, segment)| match segment {
             Segment::Literal(text) => quote!(#text),
             Segment::Param(_) => {
-                let binding = binding(index);
+                let binding = segment_binding(index);
                 quote!(#binding)
             }
-        });
-    let value_of = |field: &RouteField<'_>| local(&format!("field_{}", field.name));
-    let parses = route.fields.iter().map(|field| {
-        if let Some(query) = &field.query {
-            let value = value_of(field);
-            let ty = query.value;
-            let name = &field.name;
-            let key = &query.key;
-            let read = match query.kind {
-                QueryKind::Optional => quote!(query_optional),
-                QueryKind::Repeated => quote!(query_repeated),
-                QueryKind::Defaulted => quote!(query_defaulted),
-            };
-            return quote! {
-                let ::core::option::Option::Some(#value) =
-                    #matcher.#read::<#ty>(#name, #key)
-                else {
-                    break #candidate;
-                };
-            };
-        }
-        let index = route
-            .segments
-            .iter()
-            .position(|segment| matches!(segment, Segment::Param(p) if *p == field.name))
-            .expect("BUG: every field was checked to be a parameter");
-        let segment = binding(index);
-        let value = value_of(field);
-        let ty = field.ty;
-        let name = &field.name;
-        quote! {
+        })
+        .collect()
+}
+
+fn segment_binding(index: usize) -> Ident {
+    local(&format!("segment_{index}"))
+}
+
+fn value_of(field: &RouteField<'_>) -> Ident {
+    local(&format!("field_{}", field.name))
+}
+
+/// `let Some(field_x) = matcher.field::<T>("x", segment_i) else { break };`
+/// for a path parameter, and the query read for a `#[query]` field.
+fn field_parse(route: &Route<'_>, field: &RouteField<'_>) -> TokenStream {
+    let matcher = local("matcher");
+    let candidate = label("candidate");
+    let value = value_of(field);
+    let name = &field.name;
+    if let Some(query) = &field.query {
+        let ty = query.value;
+        let key = &query.key;
+        let read = match query.kind {
+            QueryKind::Optional => quote!(query_optional),
+            QueryKind::Repeated => quote!(query_repeated),
+            QueryKind::Defaulted => quote!(query_defaulted),
+        };
+        return quote! {
             let ::core::option::Option::Some(#value) =
-                #matcher.field::<#ty>(#name, #segment)
+                #matcher.#read::<#ty>(#name, #key)
             else {
                 break #candidate;
             };
-        }
-    });
+        };
+    }
+    let index = route
+        .segments
+        .iter()
+        .position(|segment| matches!(segment, Segment::Param(p) if *p == field.name))
+        .expect("BUG: every field was checked to be a parameter");
+    let segment = segment_binding(index);
+    let ty = field.ty;
+    quote! {
+        let ::core::option::Option::Some(#value) =
+            #matcher.field::<#ty>(#name, #segment)
+        else {
+            break #candidate;
+        };
+    }
+}
+
+/// One `#[route]` candidate of the parse: a slice pattern over every decoded
+/// segment, then each field parsed; a field that does not parse falls
+/// through to the next candidate.
+fn candidate(route: &Route<'_>) -> TokenStream {
+    // The local the candidate matches, and the block a failed parse leaves.
+    let exact = local("exact");
+    let candidate = label("candidate");
+    let variant = &route.variant.ident;
+    let slots = slots(route);
+    let parses = route.fields.iter().map(|field| field_parse(route, field));
     let value = if route.named {
         let inits = route.fields.iter().map(|field| {
             let ident = field.ident;
@@ -608,13 +925,13 @@ fn candidate(route: &Route<'_>) -> TokenStream {
     };
     if route.fields.is_empty() {
         quote! {
-            if let [#(#slots),*] = #segments {
+            if let [#(#slots),*] = #exact {
                 return ::core::result::Result::Ok(#value);
             }
         }
     } else {
         quote! {
-            if let [#(#slots),*] = #segments {
+            if let [#(#slots),*] = #exact {
                 #candidate: {
                     #(#parses)*
                     return ::core::result::Result::Ok(#value);
@@ -624,6 +941,49 @@ fn candidate(route: &Route<'_>) -> TokenStream {
     }
 }
 
+/// One `#[nest]` candidate: a slice pattern over the first segments, the
+/// prefix parameters parsed, then the rest of the location handed to the
+/// child. A child that matches nothing falls through to the next candidate.
+fn nest_candidate(route: &Route<'_>) -> TokenStream {
+    let head = local("head");
+    let path = local("path");
+    let matcher = local("matcher");
+    let child = local("child");
+    let candidate = label("candidate");
+    let variant = &route.variant.ident;
+    let Child { member, ty } = route
+        .child
+        .as_ref()
+        .expect("BUG: a nest candidate is built for a `#[nest]` variant");
+    let slots = slots(route);
+    let parses = route.fields.iter().map(|field| field_parse(route, field));
+    let inits = route.fields.iter().map(|field| {
+        let ident = field.ident;
+        let value = value_of(field);
+        quote!(#ident: #value)
+    });
+    let consumed = route.segments.len();
+    let body = quote! {
+        #candidate: {
+            #(#parses)*
+            let ::core::option::Option::Some(#child) =
+                #matcher.nested::<#ty>(#path.suffix_after(#consumed))
+            else {
+                break #candidate;
+            };
+            return ::core::result::Result::Ok(Self::#variant { #(#inits,)* #member: #child });
+        }
+    };
+    if route.segments.is_empty() {
+        body
+    } else {
+        quote! {
+            if let [#(#slots,)* ..] = #head {
+                #body
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use syn::parse_quote;

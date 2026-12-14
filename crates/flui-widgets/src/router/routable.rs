@@ -1,6 +1,8 @@
 //! [`Routable`] — a typed set of locations.
 
-use flui_view::navigation::{RouteParseError, RoutePath};
+use flui_view::navigation::{RouteParseError, RoutePath, RoutePathRef};
+
+use super::__derive::{NestSite, ParseFailure};
 
 /// A typed set of locations: the route type a [`Router`](super::Router) keeps
 /// a stack of.
@@ -93,6 +95,30 @@ pub trait Routable: Clone + PartialEq + 'static {
     /// The label assistive technology announces for this value's page. `None`
     /// (the default) leaves the page's route unnamed.
     fn semantics_label(&self) -> Option<String> {
+        None
+    }
+
+    /// The value `path` names, read in place: what a parent route type calls
+    /// for the part of its location below a `#[nest]` prefix (ADR-0443 §1).
+    ///
+    /// `#[derive(Routable)]` writes it so that a nested parse allocates only
+    /// what the values hold. The default, for a hand-written impl, copies
+    /// `path` and calls [`from_path`](Self::from_path).
+    ///
+    /// # Errors
+    ///
+    /// Why `path` names no value, without the location, which the caller
+    /// names.
+    #[doc(hidden)]
+    fn __from_ref(path: RoutePathRef<'_>) -> Result<Self, ParseFailure> {
+        Self::from_path(&path.to_route_path()).map_err(ParseFailure::from)
+    }
+
+    /// The `#[nest]` variant this value is, with its child type: `None` for a
+    /// value of a `#[route]` variant and for every value of a hand-written
+    /// impl.
+    #[doc(hidden)]
+    fn __nest_site(&self) -> Option<NestSite<Self>> {
         None
     }
 }

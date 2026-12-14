@@ -310,7 +310,8 @@ pub fn derive_lerp(input: TokenStream) -> TokenStream {
 }
 
 /// Emit `impl Routable` for a route enum: `to_path` and `from_path` from one
-/// `#[route("…")]` pattern per variant (ADR-0330 §1).
+/// `#[route("…")]` pattern or one `#[nest("…")]` prefix per variant
+/// (ADR-0330 §1, ADR-0443 §1).
 ///
 /// ```rust,ignore
 /// use flui_widgets::prelude::*;
@@ -321,8 +322,21 @@ pub fn derive_lerp(input: TokenStream) -> TokenStream {
 ///     Home,
 ///     #[route("/note/:id")]
 ///     Note { id: u32 },
+///     #[nest("/settings")]
+///     Settings(Nested<SettingsRoute>),
+///     #[nest("/org/:org")]
+///     Org { org: u32, route: Nested<OrgRoute> },
 /// }
 /// ```
+///
+/// A `#[nest]` variant holds exactly one `Nested<C>` field, `C` a route type
+/// whose locations sit below the prefix, and a field per prefix parameter.
+/// `to_path` prints the prefix and joins the child's path, so a child at `/`
+/// prints the prefix alone; the query is the child's. `from_path` hands the
+/// rest of a location under the prefix, with its query, to `C`, read in place.
+/// Where one `#[nest]` variant alone holds `Nested<C>` and has no prefix
+/// parameter, `From<C>` builds it. A `#[nest]` variant takes no `#[query]`
+/// field and no `returns`; its prefix has no trailing `/` unless it is `/`.
 ///
 /// A pattern starts with `/` (`/` alone is the root) and has no empty
 /// segment, no trailing `/`, and no `?`, `#` or `%`. A `:name` segment fills
@@ -336,25 +350,30 @@ pub fn derive_lerp(input: TokenStream) -> TokenStream {
 /// fields in declaration order and leaves out `None` and an empty `Vec`.
 ///
 /// Rejected at compile time: a struct, union or generic type; a type without
-/// a variant; a tuple
-/// variant; `#[route]` on the type or on a field, `#[query]` on the type
-/// or on a variant, and either inside a field's type; a variant with no
-/// `#[route]`, two, or one with anything
-/// after the pattern; a malformed pattern; a parameter that names no field,
-/// or a field no parameter names, a parameter that names a `#[query]` field,
-/// a malformed, empty or doubled `#[query(...)]`, a key renamed twice, two
-/// fields of a variant that read one query key; and two patterns of the same
-/// shape,
-/// since the second could never be parsed. Everything the type, its variants
-/// and their fields get wrong is reported in one build.
+/// a variant; a tuple variant that is not `#[nest]`; `#[route]` or `#[nest]`
+/// on the type or on a field, `#[query]` on the type or on a variant, and any
+/// of them inside a field's type; a variant with no `#[route]`, two, both
+/// `#[route]` and `#[nest]`, or one with anything after the pattern; a
+/// `#[nest]` variant without exactly one `Nested<_>` field, with `#[query]`
+/// or `returns`, or whose prefix ends in `/`; a `Nested<_>` field in a
+/// `#[route]` variant; a `Nested<C>` whose `C` is not `Routable`, reported on
+/// the field; a malformed pattern; a parameter that names no field, or a
+/// field no parameter names, a parameter that names a `#[query]` field, a
+/// malformed, empty or doubled `#[query(...)]`, a key renamed twice, two
+/// fields of a variant that read one query key; two patterns of the same
+/// shape, since the second could never be parsed, and two prefixes of the
+/// same shape. Everything the type, its variants and their fields get wrong
+/// is reported in one build.
 ///
 /// `from_path` tries the patterns from the most specific: a literal segment
 /// wins over a parameter in the same place whatever the declaration order,
-/// so `/s/new` parses as the `/s/new` variant even beside `/s/:slug`. A path
-/// no pattern matches is `RouteParseError::NoMatch`; a path whose pattern
-/// matches but whose segment does not parse as its field is
-/// `RouteParseError::Param`.
-#[proc_macro_derive(Routable, attributes(route, query))]
+/// so `/s/new` parses as the `/s/new` variant even beside `/s/:slug`. Then it
+/// tries the prefixes, more segments first and a literal above a parameter;
+/// a child that matches nothing lets the next prefix try. A path no pattern
+/// matches is `RouteParseError::NoMatch`; a path whose pattern matches but
+/// whose segment does not parse as its field is `RouteParseError::Param`,
+/// the first such failure, a child's included, naming the whole location.
+#[proc_macro_derive(Routable, attributes(route, query, nest))]
 pub fn derive_routable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     derive::routable::expand(&input)
