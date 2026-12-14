@@ -1,6 +1,7 @@
-//! The responder the system keyboard types into (ADR-0255 decision 11): an
-//! invisible `UITextInput` view beside the window's `FluiView`, which never
-//! becomes first responder itself. It serves the focused field's store to the
+//! The responder the system keyboard types into (ADR-0255 decision 11): a
+//! `UITextInput` view over the window's `FluiView`, which never becomes first
+//! responder itself; the view draws nothing and takes no touch. It serves the
+//! focused field's store to the
 //! keyboard through the window's [`TextClient`], the store host AppKit's
 //! text input serves it through too (ADR-0090): each `UITextInput` method is
 //! one of the client's verbs, and the client tells the keyboard which field
@@ -50,6 +51,7 @@ use super::super::client::{DocumentChange, InputContext, MarkedText, TextClient,
 use super::super::selection_rects::{SelectionRect, gesture_begins};
 use super::super::traits::{KeyboardTraits, keyboard_traits};
 use super::positions;
+use crate::owner::accessibility_slot::AccessibilitySlot;
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::owner::window_delivery::WindowDelivery;
 use crate::version::gate::apple::AppleVersion;
@@ -150,6 +152,9 @@ pub(super) struct ResponderIvars {
     /// marked text ends, never under it.
     reload_owed: Cell<bool>,
     tokenizer: OnceCell<Retained<UITextInputStringTokenizer>>,
+    /// The window's accessibility bridge, told when this view edits a field
+    /// and asked for its tokenizer.
+    accessibility: AccessibilitySlot,
     input_delegate: RefCell<Option<ObjcWeak<ProtocolObject<dyn UITextInputDelegate>>>>,
     /// UIKit's selection gestures, handles, loupe and edit menu over the
     /// focused field: set once the view exists, and on the window's view
@@ -174,6 +179,48 @@ define_class!(
         #[unsafe(method(canBecomeFirstResponder))]
         fn can_become_first_responder(&self) -> bool {
             true
+        }
+
+        // The accessibility bridge names this view for the field it edits
+        // from the moment it becomes first responder until it resigns, by
+        // whichever path UIKit or `serve` took.
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            os_entry("FluiTextInputView becomeFirstResponder", (), AfterPanic::Answer(|()| false), || {
+                // SAFETY: UIResponder declares this selector.
+                let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                if became && let Some(bridge) = self.ivars().accessibility.get() {
+                    bridge.text_input_began(std::ptr::from_ref(self).cast_mut().cast::<std::ffi::c_void>());
+                }
+                became
+            })
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resign_first_responder(&self) -> bool {
+            os_entry("FluiTextInputView resignFirstResponder", (), AfterPanic::Answer(|()| false), || {
+                // SAFETY: UIResponder declares this selector.
+                let resigned: bool = unsafe { msg_send![super(self), resignFirstResponder] };
+                if resigned && let Some(bridge) = self.ivars().accessibility.get() {
+                    bridge.text_input_ended();
+                }
+                resigned
+            })
+        }
+
+        // VoiceOver on this view itself moves on to the field it edits.
+        #[unsafe(method(accessibilityElementDidBecomeFocused))]
+        fn accessibility_element_did_become_focused(&self) {
+            os_entry("FluiTextInputView accessibilityElementDidBecomeFocused", (), AfterPanic::Answer(|()| ()), || {
+                // SAFETY: UIKit's `UIAccessibilityFocus` category on NSObject
+                // declares this selector.
+                let _: () = unsafe { msg_send![super(self), accessibilityElementDidBecomeFocused] };
+                // SAFETY: as above.
+                let focused: bool = unsafe { msg_send![self, accessibilityElementIsFocused] };
+                if focused && let Some(bridge) = self.ivars().accessibility.get() {
+                    bridge.text_input_focused();
+                }
+            });
         }
 
         /// The edit menu's Cut, Copy, Paste, Select and Select All, offered
@@ -511,6 +558,19 @@ define_class!(
         fn tokenizer(&self) -> Retained<ProtocolObject<dyn UITextInputTokenizer>> {
             os_entry("FluiTextInputView tokenizer", (), AfterPanic::Abort, || {
                 let tokenizer = self.ivars().tokenizer.get_or_init(|| {
+                    // The accessibility adapter's tokenizer, a
+                    // `UITextInputStringTokenizer` that takes where lines wrap
+                    // from the field's published text runs, once the window
+                    // has an adapter.
+                    let view = std::ptr::from_ref(self).cast_mut().cast::<std::ffi::c_void>();
+                    if let Some(made) = self.ivars().accessibility.get().and_then(|bridge| bridge.text_tokenizer(view)) {
+                        // SAFETY: the bridge hands a +1 reference to an
+                        // `AccessKitTextTokenizer`, a subclass of
+                        // `UITextInputStringTokenizer`; ownership moves here.
+                        if let Some(made) = unsafe { Retained::from_raw(made.cast::<UITextInputStringTokenizer>()) } {
+                            return made;
+                        }
+                    }
                     let responder: &UIResponder = self;
                     // SAFETY: `initWithTextInput:` requires a responder that
                     // implements `UITextInput`, and `self` is a
@@ -520,7 +580,8 @@ define_class!(
                     // layout; the view's retain count is unchanged by it, as
                     // read on iOS 27.1), so the view in its ivar makes no
                     // cycle, and a tokenizer UIKit keeps past the view finds
-                    // no text input rather than a freed one.
+                    // no text input rather than a freed one. The adapter's
+                    // subclass holds the view the same way.
                     unsafe {
                         UITextInputStringTokenizer::initWithTextInput(
                             UITextInputStringTokenizer::alloc(self.mtm()),
@@ -712,7 +773,11 @@ define_class!(
 impl TextInputView {
     /// A responder serving the field the window's store host focuses, which
     /// tells `delivery`'s window the Return and Backspace presses.
-    pub(super) fn new(mtm: MainThreadMarker, delivery: Weak<WindowDelivery>) -> Retained<Self> {
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        delivery: Weak<WindowDelivery>,
+        accessibility: AccessibilitySlot,
+    ) -> Retained<Self> {
         let client = TextClient::for_uikit();
         let this = Self::alloc(mtm).set_ivars(ContainedIvars::new(ResponderIvars {
             client: Rc::clone(&client),
@@ -720,6 +785,7 @@ impl TextInputView {
             traits: Cell::new(KeyboardTraits::DEFAULT),
             reload_owed: Cell::new(false),
             tokenizer: OnceCell::new(),
+            accessibility,
             input_delegate: RefCell::new(None),
             interaction: OnceCell::new(),
             edit_menu: AppleVersion::read().since::<EditMenuInteraction>(),

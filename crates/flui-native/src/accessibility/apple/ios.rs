@@ -8,6 +8,13 @@
 //! adapter through the accessibility slot the window's reference carries,
 //! which this bridge fills as the window opens.
 //!
+//! # A field being edited
+//!
+//! While the window's text input view is first responder, the bridge names it
+//! to the adapter for the tree's focused node ([`TextInputLink`]), so
+//! VoiceOver reads and moves through the live field rather than the adapter's
+//! stand-in built from the published text.
+//!
 //! # Threads
 //!
 //! Every adapter method runs on the main thread, which is the owner thread
@@ -29,18 +36,22 @@
     reason = "calls the operating system directly, which has no safe wrapper"
 )]
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use accesskit::TreeUpdate;
+use accesskit::{NodeId, TreeId, TreeUpdate};
 use accesskit_ios::Adapter;
 use objc2::MainThreadMarker;
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::NSString;
+use objc2_ui_kit::UIView;
 use objc2_ui_kit::{UIAccessibilityPostNotification, UIAccessibilityScreenChangedNotification};
 
 use super::adapter_cell::AdapterCell;
+use super::text_input_link::{LinkChange, TextInputLink};
 use crate::accessibility::bridge::{Action, Activation, BridgeShared, Deactivation};
 use crate::owner::accessibility_slot::{ViewAccessibility, ViewPoint};
 use crate::owner::apple::ios::{NativeOwner, ViewRef};
@@ -49,18 +60,26 @@ use flui_semantics::platform::{
     RouteChange, RouteChangeSupport,
 };
 
-/// The adapter as the window's view reaches it, through the slot its
-/// [`ViewRef`] carries. Once the window's teardown took the adapter, the view
-/// answers as a plain `UIView`.
-struct ViewBridge(Rc<AdapterCell<Adapter>>);
+/// The adapter as the window's views reach it, through the slot its
+/// [`ViewRef`] carries, and the text input view's link to the field it
+/// edits. Once the window's teardown took the adapter, the views answer as
+/// plain `UIView`s.
+struct ViewBridge {
+    adapter: Rc<AdapterCell<Adapter>>,
+    link: Rc<RefCell<Link>>,
+}
+
+/// The editing view, held weakly as the adapter holds it, and the node it is
+/// named for.
+type Link = TextInputLink<objc2::rc::Weak<UIView>, NodeId>;
 
 impl ViewAccessibility for ViewBridge {
     fn is_accessibility_element(&self) -> Option<bool> {
-        self.0.with(Adapter::is_accessibility_element)
+        self.adapter.with(Adapter::is_accessibility_element)
     }
 
     fn accessibility_elements(&self) -> Option<*mut c_void> {
-        self.0
+        self.adapter
             .with(|adapter| adapter.accessibility_elements().cast::<c_void>())
     }
 
@@ -69,14 +88,80 @@ impl ViewAccessibility for ViewBridge {
             x: point.x,
             y: point.y,
         };
-        self.0
+        self.adapter
             .with(|adapter| adapter.hit_test(point).cast::<c_void>())
     }
 
     /// An assistive technology already running gets the tree now.
     fn did_move_to_window(&self) {
-        if let Some(events) = self.0.with(Adapter::view_did_appear).flatten() {
+        if let Some(events) = self.adapter.with(Adapter::view_did_appear).flatten() {
             events.raise();
+        }
+    }
+
+    fn text_input_began(&self, view: *mut c_void) {
+        // SAFETY: the text input view passes itself, a live `UIView`, for the
+        // length of this call.
+        let Some(view) = (unsafe { Retained::retain(view.cast::<UIView>()) }) else {
+            return;
+        };
+        let change = self
+            .link
+            .borrow_mut()
+            .began(objc2::rc::Weak::from_retained(&view));
+        tell(&self.adapter, change);
+    }
+
+    fn text_input_ended(&self) {
+        let change = self.link.borrow_mut().ended();
+        tell(&self.adapter, change);
+    }
+
+    /// Events are raised outside the adapter borrow: VoiceOver's handlers
+    /// can re-enter.
+    fn text_input_focused(&self) {
+        let events = self
+            .adapter
+            .with(Adapter::redirect_accessibility_focus)
+            .flatten();
+        if let Some(events) = events {
+            events.raise();
+        }
+    }
+
+    fn text_tokenizer(&self, view: *mut c_void) -> Option<*mut c_void> {
+        // SAFETY: the text input view passes itself, a live `UIView` that
+        // conforms to `UITextInput`, for the length of this call.
+        let tokenizer = self
+            .adapter
+            .with(|adapter| unsafe { adapter.text_tokenizer(view) })?;
+        Some(objc2_05::rc::Retained::into_raw(tokenizer).cast::<c_void>())
+    }
+}
+
+/// `change` told to the adapter, while there is one.
+fn tell(
+    adapter: &AdapterCell<Adapter>,
+    change: Option<LinkChange<objc2::rc::Weak<UIView>, NodeId>>,
+) {
+    match change {
+        None => {}
+        Some(LinkChange::Clear) => {
+            adapter.with(Adapter::clear_text_input_view);
+        }
+        Some(LinkChange::Name(view, node)) => {
+            // A view gone since it began edits nothing the adapter can reach.
+            let Some(live) = view.load() else {
+                return;
+            };
+            let view = Retained::as_ptr(&live).cast_mut().cast::<c_void>();
+            // SAFETY: `view` is the live text input view, retained above for
+            // this call; it is a `UIView` that conforms to `UITextInput` and
+            // makes the adapter's positions (`text::apple::ios::positions`).
+            // The adapter keeps only a weak reference to it.
+            adapter.with(|adapter| unsafe {
+                adapter.set_text_input_view(view, node, TreeId::ROOT);
+            });
         }
     }
 }
@@ -87,6 +172,9 @@ pub struct IosAccessibility {
     /// The adapter, shared with the window's view, until `detach` takes it;
     /// after that a publish only retains.
     adapter: NativeOwner<Rc<AdapterCell<Adapter>>>,
+    /// The text input view's link to the field it edits, shared with the
+    /// window's views; renamed as each update moves the focus.
+    link: NativeOwner<Rc<RefCell<Link>>>,
 }
 
 /// Each UIKit window's view answers VoiceOver through its own adapter, made
@@ -110,12 +198,15 @@ impl crate::host::Accessibility<ViewRef> for IosAccessibility {
             )
         };
         let adapter = AdapterCell::new(adapter);
-        window
-            .accessibility
-            .fill(Rc::new(ViewBridge(Rc::clone(&adapter))));
+        let link = Rc::new(RefCell::new(Link::default()));
+        window.accessibility.fill(Rc::new(ViewBridge {
+            adapter: Rc::clone(&adapter),
+            link: Rc::clone(&link),
+        }));
         Rc::new(Self {
             shared,
             adapter: NativeOwner::new(adapter, window.marker),
+            link: NativeOwner::new(link, window.marker),
         })
     }
 }
@@ -139,6 +230,8 @@ impl crate::host::WindowAccessibility for IosAccessibility {
 
 impl PlatformAccessibility for IosAccessibility {
     fn publish(&self, update: TreeUpdate) {
+        // The field a text input view edits is the focus of the main tree.
+        let focus = (update.tree_id == TreeId::ROOT).then_some(update.focus);
         // Retained when self-contained; one published from inside the
         // activation is its answer and goes no further (`BridgeShared::publish`).
         let Some(update) = self.shared.publish(update) else {
@@ -154,13 +247,16 @@ impl PlatformAccessibility for IosAccessibility {
         let Some(marker) = marker else {
             return;
         };
-        // Events are raised outside the adapter borrow: VoiceOver's
-        // notification handlers can re-enter.
-        let events = self
-            .adapter
-            .get(marker)
+        let adapter = self.adapter.get(marker);
+        let events = adapter
             .with(|adapter| adapter.update_if_active(move || update))
             .flatten();
+        if let Some(focus) = focus {
+            let change = self.link.get(marker).borrow_mut().applied(focus);
+            tell(adapter, change);
+        }
+        // Events are raised outside the adapter borrow: VoiceOver's
+        // notification handlers can re-enter.
         if let Some(events) = events {
             events.raise();
         }

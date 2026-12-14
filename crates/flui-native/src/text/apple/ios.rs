@@ -32,7 +32,7 @@ use objc2_ui_kit::{
     UIFontTextStyleCaption2, UIFontTextStyleFootnote, UIFontTextStyleHeadline,
     UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline, UIFontTextStyleTitle1,
     UIFontTextStyleTitle2, UIFontTextStyleTitle3, UIFontWeightRegular, UITraitCollection,
-    UITraitEnvironment, UIView,
+    UITraitEnvironment, UIView, UIViewAutoresizing,
 };
 
 /// The text position of the iOS table: each window's keyboard responder, and
@@ -45,8 +45,21 @@ pub struct IosTextSizing;
 
 impl crate::host::Text<ViewRef> for IosTextSizing {
     fn for_window(window: &ViewRef) -> Rc<dyn crate::text::TextInput> {
-        let responder = responder::TextInputView::new(window.marker, window.delivery.clone());
+        let responder = responder::TextInputView::new(
+            window.marker,
+            window.delivery.clone(),
+            window.accessibility.clone(),
+        );
         window.view.addSubview(&responder);
+        // The accessibility adapter follows the field through this view only
+        // while the view has an area; it covers the window's view, at its
+        // origin, so the store's window coordinates stay its own, and lets
+        // every touch through to the window's view.
+        responder.setFrame(window.view.bounds());
+        responder.setAutoresizingMask(
+            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+        );
+        responder.setUserInteractionEnabled(false);
         Rc::new(WindowText {
             view: NativeOwner::new(window.view.clone(), window.marker),
             responder: NativeOwner::new(responder, window.marker),
