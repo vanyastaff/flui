@@ -2784,6 +2784,84 @@ fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
     assert!(textures > 0, "a shown slot's frame pools its texture again");
 }
 
+/// The transient reclaim an idle executor asks for gives the pooled offscreen
+/// textures and buffers back while every slot stays shown, and keeps what a
+/// frame would rebuild: the glyph atlas, and the recordings, which the next
+/// frame replays to the same pixels.
+///
+/// Red-check: drop the painter's `reclaim_transient_pools` from
+/// `GpuContext::reclaim_transient` and the pools stay full; reclaim at a
+/// pressure level in its place and the next frame records its chunk again.
+#[cfg(feature = "testing")]
+#[test]
+fn an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays() {
+    use crate::executor::{RasterBackend, SlotMint};
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let mut mint = SlotMint::default();
+    let layered = mint.mint().expect("a slot id");
+    let recorded = mint.mint().expect("a slot id");
+    for slot in [layered, recorded] {
+        context
+            .attach_offscreen(slot, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+            .expect("the slot attaches");
+    }
+    let scene = one_chunk_scene();
+    let draw_chunk = |context: &mut GpuContext| {
+        context
+            .render(
+                recorded,
+                drawn_frame(),
+                &scene,
+                DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                flui_layer::TrackTime::REST,
+            )
+            .expect("the slot draws");
+        let counters = context.slot_counters(recorded);
+        (counters.chunks_recorded, counters.recording_cache_hits)
+    };
+    for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
+        let _admitted = draw_chunk(&mut context);
+    }
+    assert_eq!(draw_chunk(&mut context), (0, 1), "the chunk replays");
+    let pixels = context.read_slot(recorded).expect("readback");
+    render_opacity_over_text(&mut context, layered);
+    let (textures, buffers) = context.transient_scratch_bytes().expect("painter built");
+    assert!(
+        textures > 0,
+        "the opacity layer's texture went back to the pool"
+    );
+    assert!(buffers > 0, "the buffer pool holds the frame's buffers");
+    let glyphs = context
+        .glyph_atlas_occupancy_permille()
+        .expect("painter built");
+    assert!(glyphs > 0, "glyph atlas holds shaped glyphs");
+
+    RasterBackend::reclaim_transient(&mut context);
+    assert_eq!(context.transient_scratch_bytes(), Some((0, 0)));
+    assert_eq!(
+        context.glyph_atlas_occupancy_permille(),
+        Some(glyphs),
+        "the glyph atlas stays"
+    );
+
+    assert_eq!(
+        draw_chunk(&mut context),
+        (0, 1),
+        "the frame after the reclaim replays what it recorded before"
+    );
+    assert_eq!(
+        context.read_slot(recorded).expect("readback"),
+        pixels,
+        "and draws the same pixels"
+    );
+    render_opacity_over_text(&mut context, layered);
+    let (textures, _) = context.transient_scratch_bytes().expect("painter kept");
+    assert!(textures > 0, "the next frame refills the pool");
+}
+
 /// The last shown slot detached leaves only hidden slots, which reclaims the
 /// pools as hiding it would; a slot attached hidden counts as hidden.
 ///
@@ -3378,7 +3456,7 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 ///
 /// Red-check: trim `layer_texture_pool` before `frame_graph.release` and
 /// `release_replay` in `GpuResources::reclaim` and the critical
-/// (`ReclaimMode::Pressure`) or hidden (`ReclaimMode::HiddenTransient`) case
+/// (`ReclaimMode::Pressure`) or transient (`ReclaimMode::Transient`) case
 /// keeps idle textures.
 #[cfg(feature = "testing")]
 #[test]

@@ -351,6 +351,8 @@ impl RasterBackend for StandInBackend {
 
     fn reclaim(&mut self, _level: MemoryPressureLevel) {}
 
+    fn reclaim_transient(&mut self) {}
+
     fn is_device_lost(&self) -> bool {
         self.shared.lock().device.lost
     }

@@ -137,6 +137,7 @@ impl SharedRasterHost {
         let mut host = self.host.try_borrow_mut().ok()?;
         let answer = with(&mut host);
         self.run_deferred(&mut host);
+        let owner_turn_owed = host.take_owner_turn_owed();
         // A raster thread's detaches are waited for with the host released,
         // and so is the wake a death asks of every window; a panic either
         // meets is held as the deferred work's is.
@@ -158,7 +159,31 @@ impl SharedRasterHost {
             }
             self.hold_deferred(caught);
         }
+        #[cfg(target_arch = "wasm32")]
+        drop(host);
+        if owner_turn_owed {
+            // With the host released: the wake is the platform's code.
+            let mut caught = FirstPanic::new();
+            let _asked = caught.contain(super::super::host::ask_owner_turn);
+            self.hold_deferred(caught);
+        }
         Some(answer)
+    }
+
+    /// Turn an inline executor whose idle release is due by `now`
+    /// ([`RasterHost::release_idle`]). The turn is no window's, so a panic it
+    /// meets is held with the deferred work's
+    /// ([`take_deferred_panic`](Self::take_deferred_panic)). A host met
+    /// turning is asked again at the owner's next turn, which this asks for.
+    pub(crate) fn release_idle(&self, now: web_time::Instant) {
+        let mut caught = FirstPanic::new();
+        let released = self.try_with(|host| {
+            let _turned = caught.contain(|| host.release_idle(now));
+        });
+        if released.is_none() {
+            let _asked = caught.contain(super::super::host::ask_owner_turn);
+        }
+        self.hold_deferred(caught);
     }
 
     /// Ask every attached window's host to keep its native window past its

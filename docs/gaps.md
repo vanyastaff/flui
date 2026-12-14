@@ -517,14 +517,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - iOS asks its display link for the screen's best rate only while a presentation animates or a pointer is down (the runtime's frame-rate demand, as on Android), and leaves a still screen to the system's rate. On a still screen the link pauses: it runs only while a frame is asked for, and a request from any thread resumes it on the main thread (type-checked, no device run). The Web's frame loop stands still the same way once the refresh estimate has its window of frames, and a request resumes it (run in the wasm32 suite on Node, not in a browser).
 - The check forces each state and asserts a delivery within one event-loop turn and a frame-rate or work reduction.
 
-### GPU memory stays held while a shown window stands idle
-
-> **Environments:** all · **Who it hurts:** Apps left open and visible on screen without activity; machines with little video memory · **Parity:** [App lifecycle](platform-parity.md#app-lifecycle)
-
-- A window that becomes unseen (`!WindowState::is_seen()`: hidden, minimized, cloaked or covered) has its slot hidden and the raster host's executor turned in the same step, so the GPU context releases its transient pools when no slot is shown and keeps its warm caches for the uncover (`SharedRasterHost::set_visibility`, `hiding_windows_keeps_the_shared_gpu_caches_warm`); no test reads the executor's turn on a hidden window, since the scripted slots record no visibility. A window that remains visible on screen while idle still keeps its spare targets and caches until an OS memory-pressure notice arrives.
-- Rune frees spare layer targets beyond the most recent few megabytes once a window has drawn nothing for a while, sooner under pressure.
-- The check: a slot whose shown window has rendered nothing for a set time trims once as a moderate pressure notice would, its next frame rebuilds what it needs, and a test reads the slot's held bytes before and after.
-
 ### Locale edge: layout direction, per-app language, system fonts and fallback
 
 > **Environments:** all · **Who it hurts:** Apps in right-to-left or non-Latin languages; users who set a language for one app · **Parity:** [System preferences](platform-parity.md#system-preferences)

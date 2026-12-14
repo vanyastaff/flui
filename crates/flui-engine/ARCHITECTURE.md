@@ -1727,6 +1727,43 @@ Dropping it loses nothing: the owner's next frame draws the same tracks at its o
 `tests/tracks.rs`, `a_track_tick_allocates_nothing` and
 `a_tracked_layer_is_drawn_at_its_tracks_value_at_the_sampled_time`.
 
+### 24. A context gives memory back on pressure, when no slot is shown, and when its executor stands idle
+
+Three triggers release GPU and CPU memory between frames, each on the executor's mutator:
+
+| Trigger | Call | What goes |
+|---------|------|-----------|
+| A memory-pressure notice, coalesced to the strongest level and applied before the next frame (ADR-0305) | `RasterBackend::reclaim(level)` | `Moderate`: free vertex and index buffers, oversized uniform rings, idle layer targets, cached paths, image textures not drawn in the last frame; the recording epoch advances, so the next frame records every chunk again. `Critical`: every pool and cache, the glyph atlas, the image atlas texture, fragment programs and the presentation pipelines |
+| No slot is shown: the last shown slot hidden or detached | `FramePainter::reclaim_transient_pools`, from `GpuContext::set_visibility` and `detach` | the transient pools (`ReclaimMode::Transient`): pooled buffers and uniform rings, idle layer targets, the frame graph's and the replay's held transients, clip masks, batch and segment scratch, and what a `Moderate` notice takes of the colour LUTs and of the 3D scenes (attachments, the shadow map, meshes no recent frame drew) |
+| No slot has drawn a frame or a tick for `IDLE_RECLAIM_AFTER` (10 s) on the executor's clock | `RasterBackend::reclaim_transient`, once per idle stretch (`executor/idle.rs`) | the same transient pools |
+
+The transient release keeps the 2D recordings, the glyph atlas, the pipelines and the image textures,
+so the first frame after it refills the pools and re-records nothing
+(`an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays`). The idle trigger is
+not a `Moderate` pressure reclaim: that one advances the recording epoch and evicts images, so
+a hover or a caret blink after an idle stretch would record and upload the whole scene again, a
+cost a pressure notice justifies and the passing of time does not.
+
+`RasterExecutor` holds the idle state (`Idle::Since` the last draw, or `Released`). A draw is a
+render the backend was asked for, whatever came of it: a frame, a tick of a tracked scene, or a
+scene lent to `render_immediate`; a frame of a slot that is not shown, or stamped for another
+surface, is none. A turn in which a
+slot drew moves the deadline; the turn at or past it marks the release taken and then asks for it,
+so a release that panics resumes from that turn and is not asked again. The executor starts
+released, so one that never drew owes nothing, and a turn of a released executor reads no clock.
+`RasterExecutor::idle_release_at` answers the deadline. A raster thread waits for it with its
+rebuild and its next tick. An inline owner reads it from the executor, so a turn that unwound
+loses none: in flui-app it is part of the loop's turn deadline (`AppRuntime::turn_deadline`), a
+release that becomes owed asks the loop for one owner turn so that a loop which reads that
+deadline only after such a turn reads it, the
+owner's turn at that instant turns the executor (`RasterHost::release_idle`), and no window is
+asked for a frame. Tests:
+`a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once`,
+`a_tick_drawn_holds_the_idle_release_off`,
+`a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle`,
+`an_inline_executors_idle_release_is_the_owners_turns_and_no_frames` and
+`the_owners_turn_at_the_idle_release_gives_the_pools_back`.
+
 ### Reflected and scaled primitive bounds remain local
 
 The baked rectangle fast path requires a positive axis-aligned scale. Reflections

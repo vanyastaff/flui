@@ -30,6 +30,7 @@ mod backend;
 mod command;
 mod device_health;
 mod device_request;
+mod idle;
 mod inbox;
 mod sender;
 mod shared;
@@ -144,6 +145,10 @@ pub struct StepOutcome {
     /// The earliest tick a tracked scene is next drawn at: an owner that turns the executor
     /// itself turns it again by then. `None` while no track moves.
     pub next_tick: Option<TrackTime>,
+    /// When the executor gives its backend's transient pools back if no slot draws first
+    /// ([`RasterBackend::reclaim_transient`]): an owner that turns the executor itself turns it
+    /// again by then. `None` once they were given back, and before any slot drew.
+    pub idle_release_at: Option<web_time::Instant>,
 }
 
 /// One attached slot, as the executor holds it.
@@ -197,6 +202,8 @@ pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
     device_answered: DeviceWaker,
     /// One request ID per device request, never reissued.
     request_ids: IdMint<NonZeroU64>,
+    /// Since when no slot drew, until the backend's transient pools were given back.
+    idle: idle::Idle,
     slots: Vec<Option<ExecutorSlot>>,
 }
 
@@ -265,6 +272,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             rebuilds: DeviceRebuilds::default(),
             device_answered,
             request_ids: IdMint::new(),
+            idle: idle::Idle::Released,
             slots: Vec::new(),
         }
     }
@@ -320,6 +328,9 @@ impl<B: RasterBackend> RasterExecutor<B> {
             backend,
             slots,
             shared,
+            idle,
+            clock,
+            read_at,
             ..
         } = self;
         let Some(held) = slots
@@ -334,11 +345,14 @@ impl<B: RasterBackend> RasterExecutor<B> {
             return Ok(PresentOutcome::NotShown);
         }
         let mut caught = FirstPanic::new();
-        let Some(rendered) = caught.contain(|| backend.render_immediate(slot, scene, font_reset))
-        else {
+        let rendered = caught.contain(|| backend.render_immediate(slot, scene, font_reset));
+        // The draw filled the pools whatever came of it, so the idle release
+        // counts from it.
+        let mut first = FirstPanic::new();
+        idle.drew(read_clock(&**clock, read_at, &mut first));
+        let Some(rendered) = rendered else {
             // The draw unwound in the painter, which is dropped (§7).
             shared.note_painter_reset();
-            let mut first = FirstPanic::new();
             hold_panic(&held.inbox, caught, &mut first);
             first.resume();
             return Ok(PresentOutcome::NotShown);
@@ -348,6 +362,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let mut state = held.inbox.lock();
             surface_lost(&mut state, &mut held.applied, loss);
         }
+        first.resume();
         rendered
     }
 
@@ -427,6 +442,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut device_moved = adopted || recovered;
         // Whether a tick left its slot's record something for the owner to read.
         let mut told = false;
+        // Whether a slot drew a frame or a tick this turn.
+        let mut drew = false;
         for index in 0..self.slots.len() {
             // An executor that died while a render held a slot renders nothing
             // more once that render returns: the owner gave its windows up, and
@@ -435,10 +452,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
             if self.shared.health() == ExecutorHealth::Died {
                 break;
             }
-            outcome.settled += self.service(index, &mut first);
+            let serviced = self.service(index, &mut first);
+            outcome.settled += serviced.settled;
             let ticked = self.tick(index, &mut first);
             outcome.ticks += usize::from(ticked.drawn);
             told |= ticked.told;
+            drew |= serviced.rendered || ticked.rendered;
+        }
+        if self.shared.health() != ExecutorHealth::Died {
+            self.follow_idle(drew, &mut first);
         }
         // A loss this turn's own frames met is published now, so the owner
         // knows a rebuild is due without waiting for another turn to see it.
@@ -459,8 +481,47 @@ impl<B: RasterBackend> RasterExecutor<B> {
             }
         }
         outcome.next_tick = self.next_track_tick();
+        outcome.idle_release_at = self.idle_release_at();
         first.resume();
         outcome
+    }
+
+    /// When the backend's transient pools are given back unless a slot draws
+    /// first ([`StepOutcome::idle_release_at`]); `None` once given back, and
+    /// before any slot drew.
+    #[must_use]
+    pub fn idle_release_at(&self) -> Option<web_time::Instant> {
+        self.idle.due_at()
+    }
+
+    /// Give the backend's transient pools back at once, as the idle release
+    /// does at its time, so that a test of another deadline reads an
+    /// executor that owes none. Nothing for one that owes no release.
+    #[cfg(feature = "testing")]
+    pub fn release_idle_now(&mut self) {
+        if self.idle.due_at().is_none() {
+            return;
+        }
+        self.idle = idle::Idle::Released;
+        self.backend.reclaim_transient();
+    }
+
+    /// Note a turn in which a slot drew, or give the backend's transient pools
+    /// back once no slot has drawn for [`idle::IDLE_RECLAIM_AFTER`]. The clock
+    /// is read only when a slot drew or a release is owed, so a turn of an
+    /// executor that stands released reads nothing.
+    fn follow_idle(&mut self, drew: bool, first: &mut FirstPanic) {
+        if drew {
+            let now = self.now(first);
+            self.idle.drew(now);
+        } else if self.idle.due_at().is_some() {
+            let now = self.now(first);
+            // Taken before the call, so a release that panics is not asked
+            // again on every turn: the panic resumes once the turn committed.
+            if self.idle.take_due(now) {
+                first.contain(|| self.backend.reclaim_transient());
+            }
+        }
     }
 
     /// Stop: every send answers [`RasterSendError::Gone`] from now on, every
@@ -763,13 +824,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// turn still publishes the device's record and wakes its owner before
     /// the panic is resumed.
     fn now(&self, first: &mut FirstPanic) -> web_time::Instant {
-        match first.contain(|| self.clock.now()) {
-            Some(now) => {
-                self.read_at.set(now);
-                now
-            }
-            None => self.read_at.get(),
-        }
+        read_clock(&*self.clock, &self.read_at, first)
     }
 
     /// Write the device's health, its next attempt, a new failure and a
@@ -996,8 +1051,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
     }
 
     /// Apply slot `index`'s pending changes and render its pending frame;
-    /// answers how many settlements it wrote.
-    fn service(&mut self, index: usize, first: &mut FirstPanic) -> usize {
+    /// answers what it settled and whether the backend drew the frame.
+    fn service(&mut self, index: usize, first: &mut FirstPanic) -> Serviced {
         let Self {
             backend,
             slots,
@@ -1006,7 +1061,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             ..
         } = self;
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
-            return 0;
+            return Serviced::default();
         };
         // Once the executor died (a call below wedged past the owner's
         // deadline, then returned) no further backend call of this service
@@ -1166,7 +1221,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             retire(None, extra, first);
             retire(None, discarded, first);
             report_each([resize_report, textures_report], first);
-            return 0;
+            return Serviced::default();
         };
         // A call before the render that the executor died during (a resize or a
         // texture upload that wedged) does not reach the window the owner gave
@@ -1177,11 +1232,16 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let sampling = tracks::Sampling::of(&frame, &**clock, first);
         let previous = slot.forget_tracks();
         let sampled = previous.is_some() || sampling.moving.is_some();
-        let (verdict, render_failure, surface_loss, render_report, counters) = if died() {
-            (FrameStatus::Failed, None, SurfaceLoss::Kept, None, None)
-        } else {
+        let rendered = !died();
+        let (verdict, render_failure, surface_loss, render_report, counters) = if rendered {
             render(backend, slot, &frame, inbox_wait_us, sampling.at, sampled)
+        } else {
+            (FrameStatus::Failed, None, SurfaceLoss::Kept, None, None)
         };
+        // A slot not shown, or a frame stamped for another surface, asked the
+        // backend for nothing.
+        let rendered =
+            rendered && !matches!(verdict, FrameStatus::NotShown | FrameStatus::SurfaceStale);
         // A render that panicked dropped the painter every slot shares (ADR-0305 §7): counted
         // before the settlement is written, so an owner that drains it reads the count too.
         if matches!(render_failure, Some(SlotFailure::Panicked(_))) {
@@ -1258,8 +1318,22 @@ impl<B: RasterBackend> RasterExecutor<B> {
         retire(None, discarded_render, first);
         retire(None, discarded_gpu_times, first);
         report_each([resize_report, textures_report, render_report], first);
-        1
+        Serviced {
+            settled: 1,
+            rendered,
+        }
     }
+}
+
+/// What servicing one slot did ([`RasterExecutor::service`]).
+#[derive(Clone, Copy, Default)]
+struct Serviced {
+    /// Settlements written.
+    settled: usize,
+    /// Whether the backend was asked to render the slot's frame, whatever came
+    /// of it: a frame that failed at its present filled the pools all the same,
+    /// and they are what an idle executor gives back.
+    rendered: bool,
 }
 
 /// Commit what a render did to its slot's surface: a lost one mints the
@@ -1648,5 +1722,21 @@ fn join(failure: &mut Option<SlotFailure>, next: Option<SlotFailure>) -> Option<
             failure.replace(next)
         }
         (Some(_), next) => next,
+    }
+}
+
+/// `clock`'s time, read under containment; a read that panics answers the
+/// last time read (`read_at`).
+fn read_clock(
+    clock: &dyn MonotonicClock,
+    read_at: &std::cell::Cell<web_time::Instant>,
+    first: &mut FirstPanic,
+) -> web_time::Instant {
+    match first.contain(|| clock.now()) {
+        Some(now) => {
+            read_at.set(now);
+            now
+        }
+        None => read_at.get(),
     }
 }

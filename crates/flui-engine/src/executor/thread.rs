@@ -5,7 +5,8 @@
 //! clock's `Rc`, the boxed wake) never cross a thread; only the backend, the
 //! clock's `Arc`, the wake and the shared state do. It turns once per ring of
 //! the doorbell, which every accepted send and every drain that frees a ring's
-//! place rings, and once when a lost device's rebuild is due.
+//! place rings, and once when a lost device's rebuild, a moving scene's next
+//! tick or an idle executor's release of its transient pools is due.
 //!
 //! A turn's panic outside a slot's command cannot be resumed on the owner's
 //! thread: the thread contains it, keeps serving, and hands its text to the
@@ -183,15 +184,14 @@ fn serve<B: RasterBackend>(
         owed |= shared.note_step();
         let due = rebuild_due_in(&executor, shared, &mut owed);
         let tick = tick_due_in(&executor, shared, &mut owed);
+        let idle = idle_due_in(&executor, shared, &mut owed);
         if std::mem::take(&mut owed) {
             wake_owner(wake, shared);
         }
-        // The earlier of the two: a tracked scene is drawn at its next tick whether or not
-        // the owner sends anything by then (ADR-0439 §3).
-        shared.wait_for_ring(match (due, tick) {
-            (Some(due), Some(tick)) => Some(due.min(tick)),
-            (due, tick) => due.or(tick),
-        });
+        // The earliest of the three: a tracked scene is drawn at its next tick, and an idle
+        // executor gives its transient pools back, whether or not the owner sends anything by
+        // then (ADR-0439 §3).
+        shared.wait_for_ring([due, tick, idle].into_iter().flatten().min());
     }
     let mut caught = FirstPanic::new();
     caught.contain(|| executor.shutdown());
@@ -265,6 +265,24 @@ fn tick_due_in<B: RasterBackend>(
     let now = caught.contain(|| flui_layer::TrackTime::now(&*executor.clock));
     *owed |= hand_over(caught, shared);
     Some(tick.saturating_duration_since(now?))
+}
+
+/// How long until an idle executor gives its backend's transient pools back; `None` once it
+/// did and before any slot drew, so the thread waits for a ring.
+///
+/// The wait is the clock's distance in real time, as a rebuild's is, and a clock that panics
+/// paces nothing. The turn at or past the deadline gives the pools back and owes no other, so a
+/// deadline already past wakes the thread once, not in a loop.
+fn idle_due_in<B: RasterBackend>(
+    executor: &RasterExecutor<B>,
+    shared: &SharedState,
+    owed: &mut bool,
+) -> Option<Duration> {
+    let due = executor.idle_release_at()?;
+    let mut caught = FirstPanic::new();
+    let now = caught.contain(|| executor.clock.now());
+    *owed |= hand_over(caught, shared);
+    Some(due.saturating_duration_since(now?))
 }
 
 impl ExecutorHandle {
@@ -470,5 +488,97 @@ impl MonotonicClock for SharedClock {
 
     fn epoch(&self) -> web_time::Instant {
         self.0.epoch()
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use std::{rc::Rc, time::Duration};
+
+    use flui_foundation::{
+        FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, UiRuntimeId,
+        geometry::DeviceSize,
+    };
+    use flui_layer::{DamageRegion, Scene, SceneSnapshot};
+
+    use super::{super::idle::IDLE_RECLAIM_AFTER, idle_due_in};
+    use crate::{
+        RasterExecutor,
+        executor::{RasterCommand, SendOutcome, SlotConfig, SlotTarget},
+        testing::ScriptedSlots,
+    };
+
+    /// The raster thread waits for an idle release as long as the executor's clock says is
+    /// left, waits no time once it is due, and stops waiting for it once the turn released.
+    ///
+    /// Red-check: with `idle_due_in` measured from the draw instead of the clock's reading the
+    /// wait does not shrink as time passes; with the release left owed the last wait is zero
+    /// and the thread turns in a loop.
+    #[test]
+    fn the_thread_waits_for_the_idle_release_by_the_executors_clock() {
+        let clock = ManualClock::new();
+        let (mut executor, sender) =
+            RasterExecutor::new(ScriptedSlots::new(), Rc::new(clock.clone()), || {}, || {});
+        let slot = sender.mint_slot().expect("a slot id is left");
+        let address = PresentationAddress {
+            ui_runtime_id: UiRuntimeId::new(1),
+            presentation_id: PresentationId::new(1),
+        };
+        let receipt = sender
+            .send(RasterCommand::Attach {
+                slot,
+                address,
+                target: SlotTarget::Offscreen {
+                    size: DeviceSize::new(8, 8),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                },
+                config: SlotConfig::new(),
+            })
+            .expect("the attach is accepted");
+        let SendOutcome::Configured(generation) = receipt else {
+            panic!("a positive size configures the slot: {receipt:?}");
+        };
+        let _ = executor.step();
+        let shared = std::sync::Arc::clone(&executor.shared);
+        let mut owed = false;
+        assert_eq!(
+            idle_due_in(&executor, &shared, &mut owed),
+            None,
+            "nothing drew"
+        );
+
+        let _ = sender
+            .send(RasterCommand::Frame {
+                slot,
+                snapshot: SceneSnapshot::new(
+                    FrameStamp::new(address, FrameEpoch::ZERO.next(), generation),
+                    DamageRegion::Unchanged,
+                    Scene::default(),
+                ),
+            })
+            .expect("the frame is accepted");
+        let _ = executor.step();
+        assert_eq!(
+            idle_due_in(&executor, &shared, &mut owed),
+            Some(IDLE_RECLAIM_AFTER)
+        );
+        clock.advance(Duration::from_secs(4));
+        assert_eq!(
+            idle_due_in(&executor, &shared, &mut owed),
+            IDLE_RECLAIM_AFTER.checked_sub(Duration::from_secs(4))
+        );
+        clock.advance(IDLE_RECLAIM_AFTER);
+        assert_eq!(
+            idle_due_in(&executor, &shared, &mut owed),
+            Some(Duration::ZERO),
+            "a deadline past is due at once"
+        );
+        let _ = executor.step();
+        assert_eq!(
+            idle_due_in(&executor, &shared, &mut owed),
+            None,
+            "the turn past the deadline released"
+        );
+        assert!(!owed, "the clock read cleanly");
     }
 }
