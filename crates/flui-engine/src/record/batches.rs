@@ -289,7 +289,7 @@ impl DrawBatcher {
             .expect("BUG: fresh segment clip table always admits one entry")
     }
 
-    /// Append tessellated vertices/indices to `segment` under the given pipeline
+    /// Append tessellated vertices/indices to the open segment under the given pipeline
     /// key, starting a new `TessellatedBatch` on a key or scissor change.
     ///
     /// # Draw-order contract for non-`SrcOver` blend modes
@@ -306,7 +306,7 @@ impl DrawBatcher {
     /// cannot be expressed as fixed-function blends and require a backdrop copy at
     /// replay time.  When `key.blend_mode().is_advanced()` is true:
     ///
-    /// 1. The current `segment` (prior content) is sealed first so that earlier
+    /// 1. The open segment (prior content) is sealed first so that earlier
     ///    draws flush to the surface before the backdrop is sampled — preserving
     ///    Z-order correctness.
     /// 2. The new shape's geometry is isolated into a fresh `DrawSegment` inside
@@ -334,7 +334,7 @@ impl DrawBatcher {
 
         // ── Advanced (dst-read) diversion — ABOVE the Porter-Duff seal ───────
         //
-        // Check before appending to `segment` so we can (a) seal prior content
+        // Check before appending to the open segment so we can (a) seal prior content
         // cleanly and (b) build an isolated one-shape DrawSegment without having
         // to undo an append.
         if key.blend_mode().is_advanced() {
@@ -428,7 +428,7 @@ impl DrawBatcher {
     ///
     /// ## What this does
     ///
-    /// 1. Seals the current `segment` so prior content flushes before the SSAA
+    /// 1. Seals the open segment so prior content flushes before the SSAA
     ///    tile (Z-order correctness, same as the advanced-shape diversion).
     /// 2. Builds an isolated `DrawSegment` containing only this path's geometry.
     /// 3. Computes the device-space AABB of the already-transformed vertices.

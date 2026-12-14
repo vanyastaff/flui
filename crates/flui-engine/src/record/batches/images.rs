@@ -461,8 +461,8 @@ impl DrawBatcher {
                     let clip_id = if let Some(id) = resolved_clip_id {
                         id
                     } else {
-                        // If `active_clip` would overflow `segment.clip_table`, seal
-                        // `segment` BEFORE taking `checkpoint` so every tile and any
+                        // If `active_clip` would overflow the open segment's clip table, seal
+                        // the open segment BEFORE taking `checkpoint` so every tile and any
                         // subsequent rollback operate on the exact same `DrawSegment`.
                         if state.has_sdf_clip()
                             && !target.segment.clip_table.can_intern(state.active_clip())
@@ -725,8 +725,8 @@ impl DrawBatcher {
         ];
 
         // Validate all 9 slice quads on the stack first so a standard `SrcOver`
-        // 9-patch appends directly into `segment` without splitting the render pass;
-        // invalid slice geometry returns before mutating `segment`, while budget
+        // 9-patch appends directly into the open segment without splitting the render pass;
+        // invalid slice geometry returns before mutating the open segment, while budget
         // exhaustion latches `RecordingBudget` to abort the frame cleanly.
         let mut validated: [Option<(ImageQuad, [f32; 4])>; 9] = std::array::from_fn(|_| None);
         let mut count = 0usize;
@@ -826,7 +826,7 @@ impl DrawBatcher {
             }
         };
         if !mode.is_advanced() && !sprites.is_empty() {
-            // Validate all sprite quads before mutating `segment` so an invalid
+            // Validate all sprite quads before mutating the open segment so an invalid
             // trailing sprite still drops the whole `draw_atlas` op atomically.
             let mut valid_all = true;
             for (src, transform) in sprites.iter().zip(transforms) {

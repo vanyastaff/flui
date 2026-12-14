@@ -27,10 +27,6 @@
 //!
 //! - `path_cache_warm_hit` — measures the cost of keying a path and a warm `PathCache::get` hit
 //!   (the borrowed-slice path; a warm hit allocates nothing).
-//! - `draw_segment_seal` — measures `DrawBatcher::finish_current_segment` with a
-//!   populated segment, isolating the per-seal allocation cost.  The sealed
-//!   slot is left as a zero-cap default (`DrawSegment::default`)
-//!   rather than calling `DrawSegment::new()` (7 × `Vec::with_capacity` burst).
 
 use std::hint::black_box;
 use std::sync::Arc;
