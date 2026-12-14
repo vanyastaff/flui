@@ -1076,8 +1076,7 @@ The order of building, one pull request each, each with its tests and the record
    (`crates/flui-widgets/tests/router.rs`, `packages/flui-material/tests/app_bar.rs`,
    `tests/fixtures/acceptance_app/app.rs`, `RouterHandle::stack`'s doc in
    `crates/flui-widgets/src/router/handle.rs`) and the records that teach it: ADR-0262 §6 gets
-   `Superseded-by:` for its constructor, the restoration bullet of ADR-0093, and
-   `docs/plans/specs/persistence/` while that spec is open.
+   `Superseded-by:` for its constructor, and the restoration bullet of ADR-0093.
 4. Typed results: `returns`, `ResultType`, the refusals before the edit, `maybe_pop_with` with
    `RefusedPop`, `PoppedByScope` and `Busy`, the delivering mark, `PopScope<T>`,
    `Route::on_pop_invoked`'s new shape, and the deletion of `RouteResultError`. It rewrites

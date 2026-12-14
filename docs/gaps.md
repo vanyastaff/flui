@@ -78,6 +78,19 @@ its anchor: update the links and the `GapId` slug in the same pull request.
   app's persistence rows through flui-driver's `os` lane (a kill in a write loop, a read-only
   file, a long and redirected profile path, two instances on one directory, a session end during
   a save), so the row stays 🟡 on every native column.
+- The acceptance app's exit rows (ADR-0258) run headless only: no native process has run, through
+  flui-driver's `os` lane, Alt+F4 and a programmatic close exiting 0 within `EXIT_BUDGET`, Alt+F4
+  then a close tearing down once, a close during an IME composition, session messages then a
+  restart keeping the state, or `acceptance_app_faults` with `save-panic` (the next real key
+  works), `dispose-panic` (exit 101 and the panic text on stderr, not `0xC0000409`) and
+  `build-panic` (`ErrorView`, the other screens open).
+- IME on Windows has not run through the acceptance app with a real input method: Microsoft IME
+  ja-JP Romaji committing `東京` read back through UIA, Escape cancelling, a "Save note" click
+  mid-composition, Alt+Tab and back, Ctrl+A, Ctrl+C and Ctrl+V in the title through UIA
+  `ValuePattern`, and candidates placed one line below the field (above it at the bottom edge) at
+  100 % and 150 % and on a second monitor. The Windows 11 IME draws its candidates in a cloaked
+  `TextInputHost.exe` window that enumerating top-level windows does not find, so the check reads
+  a screenshot near the field or UIA on that window.
 - The panic boundary's Apple entries (AppKit and UIKit methods, blocks, GCD work items) are
   type-checked only: no panic has been seen contained on a Mac or an iPhone
   ([#1840](https://github.com/vanyastaff/flui/issues/1840)).
