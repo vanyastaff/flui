@@ -160,7 +160,7 @@ impl Effect {
     }
 }
 
-/// `semantics.act`: one semantics action on one element (the `semantic` input path).
+/// `element.perform_action`: one semantics action on one element (the `semantic` input path).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]

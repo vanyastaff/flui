@@ -652,6 +652,10 @@ pub(crate) struct AppRuntime {
     /// Every window this runner opened, with the handler it was opened with
     /// (`runner::window_routes`).
     pub(super) window_routes: super::runner::window_routes::RouteBook,
+    /// The clock this run reads time from: every deadline, backoff and frame time the loop and
+    /// its UI runtimes measure. The system's in every runner; a headless run started with
+    /// a `ManualClock` reads that one, so its test advances time instead of sleeping.
+    pub(super) clock: flui_scheduler::ClockSource,
 }
 
 impl AppRuntime {
@@ -684,6 +688,7 @@ impl AppRuntime {
     pub(super) fn new() -> Self {
         Self {
             installed_host: InstalledHost::new(),
+            clock: flui_scheduler::ClockSource::Platform,
             owner_turn_wake: None,
             hosts_loop: false,
             owner_platform: None,
@@ -1561,7 +1566,7 @@ impl AppRuntime {
     ) -> Option<Rc<crate::app::clipboard_expiry::ClipboardExpiries>> {
         let expiries = crate::app::clipboard_expiry::ClipboardExpiries::new(
             clipboard,
-            Rc::new(flui_foundation::SystemClock),
+            Rc::new(self.clock.clone()),
         );
         self.platform_clipboard.borrow_mut().replace(expiries)
     }

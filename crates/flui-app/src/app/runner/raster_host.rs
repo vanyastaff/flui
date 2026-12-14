@@ -449,13 +449,13 @@ impl Placed {
 
 impl RasterHost {
     /// When the owner turns an inline executor again to draw a moving scene's next tick
-    /// (ADR-0439 §3): the tick on the executor's clock, the system clock its placement gives
+    /// (ADR-0439 §3): the tick on the executor's clock, the run's clock its placement gives
     /// it. `None` while no track moves, and for a raster thread, which draws its ticks
     /// itself. The loop wakes for it and the wake's dirty gate counts it, so the frame's turn
     /// draws the tick ([`Self::before_frame`]).
     pub(crate) fn track_tick_at(&self) -> Option<Instant> {
         let tick = self.placed.as_ref()?.next_tick?;
-        let epoch = flui_foundation::MonotonicClock::epoch(&flui_foundation::SystemClock);
+        let epoch = flui_foundation::MonotonicClock::epoch(&super::run_clock());
         // A tick past what an instant holds is never due.
         epoch.checked_add(std::time::Duration::from_nanos(tick.as_nanos()))
     }

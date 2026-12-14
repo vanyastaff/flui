@@ -544,7 +544,7 @@ impl IosFrameDriver {
         // decides; the pump below enters the ui_runtime itself.
         let raster_deadline = self.raster.frame_deadline();
         let (action, now, display_color, plugin_frame) = ui_runtime.enter(|ui_runtime| {
-            let now = web_time::Instant::now();
+            let now = crate::app::runner::run_now();
             // Development reload: applies a queued rebuild at the frame
             // boundary (the `dlopen` stays owner-thread), exactly as the
             // desktop runner does.

@@ -151,7 +151,7 @@ impl RasterHost {
                 .expect("BUG: the slot was found above")
                 .restore = RestorePace::default();
         } else if slot.needs_surface(record.surface.state) {
-            if !Self::restore_surface(placed, address, web_time::Instant::now()) {
+            if !Self::restore_surface(placed, address, crate::app::runner::run_now()) {
                 return None;
             }
         } else if record.surface.state != SurfaceState::Restoring {
@@ -275,7 +275,7 @@ impl RasterHost {
             if retry == device_retry::Retry::Sent {
                 let _turned = caught.contain(|| Self::turn_for(placed, address));
             }
-            Self::restore_surface(placed, address, Instant::now())
+            Self::restore_surface(placed, address, crate::app::runner::run_now())
         } else {
             // The native window behind the surface goes when the platform's
             // callback returns. An executor that stopped draws nothing more,

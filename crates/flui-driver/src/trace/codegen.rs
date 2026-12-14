@@ -165,7 +165,7 @@ fn statement(command: &CommandRow, main: Option<&str>) -> Statement {
         }
     } else if !row.effect.changes_app() {
         return Statement::Read;
-    } else if row.name.starts_with("session.") {
+    } else if crate::compose::begins_or_ends_session(row.name) {
         return Statement::NotGenerated("it begins or ends a session, which the test holds");
     }
     let line = gesture(&command.method, &command.params).unwrap_or_else(|| {
@@ -187,10 +187,10 @@ fn statement(command: &CommandRow, main: Option<&str>) -> Statement {
     }
 }
 
-/// The main window's handle in the trace: the first one `windows.list` answered.
+/// The main window's handle in the trace: the first one `window.list` answered.
 fn main_window(trace: &Trace) -> Option<String> {
     trace.steps().into_iter().find_map(|step| {
-        (step.command.method == method::WindowsList::NAME)
+        (step.command.method == method::WindowList::NAME)
             .then(|| step.result?.ok.as_ref()?.get("windows")?.get(0)?.as_str())
             .flatten()
             .map(str::to_owned)

@@ -6,6 +6,7 @@ use flui_painting::paint::BlendMode;
 use super::FramePainter;
 
 mod command_transform;
+mod external_surface;
 mod frame_graph;
 mod glyph_route;
 mod image_boundary;

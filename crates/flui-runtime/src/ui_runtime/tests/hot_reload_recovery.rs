@@ -35,7 +35,7 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
         });
     sender.request_reassemble().expect("reload accepted");
     let mut tail = window
-        .call::<method::SemanticsRead>(ReadParams::new(window.id()))
+        .call::<method::WindowSnapshot>(ReadParams::new(window.id()))
         .expect("tail accepted");
     let _ = ui_runtime.take_redraw_request();
     let before = delivered.load(Ordering::Relaxed);

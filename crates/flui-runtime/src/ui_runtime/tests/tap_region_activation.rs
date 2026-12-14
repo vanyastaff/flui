@@ -99,7 +99,7 @@ fn shown(closes: bool) -> (Rc<UiRuntime>, Scene, AgentWindow) {
 fn click_target(ui_runtime: &UiRuntime, window: &AgentWindow) -> Result<(), ErrorCode> {
     let target = find(&read(ui_runtime, window), "Target").id;
     let reply = window
-        .call::<method::SemanticsAct>(act_params(window, target, ActionName::Invoke))
+        .call::<method::ElementPerformAction>(act_params(window, target, ActionName::Invoke))
         .expect("the inbox has room");
     answer(ui_runtime, reply)
         .map(|_outcome| ())

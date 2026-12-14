@@ -641,7 +641,7 @@ pub fn chords(chords: &[String]) -> Result<ActionSequence, GestureError> {
     }]))
 }
 
-/// One step of `element.scroll_until`: the wheel turned at `at` by `distance` logical pixels
+/// One step of `element.scroll_until_visible`: the wheel turned at `at` by `distance` logical pixels
 /// towards `direction`, which scrolls a scrollable's content that way.
 #[must_use]
 pub fn scroll(at: LogicalPoint, direction: Direction, distance: f64) -> ActionSequence {
@@ -764,7 +764,7 @@ impl PlayBound for super::ScrollIntoViewParams {
     }
 }
 
-impl PlayBound for super::ScrollUntilParams {
+impl PlayBound for super::ScrollUntilVisibleParams {
     /// One scroll past the timeout: the window answers once the scroll under way when the
     /// timeout passes has played, and scrolls no more.
     fn plays_within(&self) -> Duration {
