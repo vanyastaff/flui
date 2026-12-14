@@ -18,7 +18,7 @@
   directly.
 - **`flui-driver`**: a trace's recording names the window it was started on, and its stop names
   that window and the recording's number there.
-- **`flui-protocol`**: in protocol 0.42 a subscription and a recording are holds of one window's
+- **`flui-protocol`**: in protocol 0.44 a subscription and a recording are holds of one window's
   lease
   ([ADR-0421](/docs/adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §1). `recording.start` answers the window and the recording's number in that window
