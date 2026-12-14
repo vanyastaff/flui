@@ -5,7 +5,7 @@
 - **Amended:** 2026-10-19 — decision 9's image cache is the renderer's image textures; decoded
   images belong to each UI runtime's image cache, which the runtime trims itself
   ([ADR-0387](ADR-0387-each-ui-runtime-keeps-one-image-cache.md)).
-- **Amended:** 2026-12-14 — under decision 9 each UI runtime also asks every presentation's render
+- **Amended:** 2026-12-14. Under decision 9 each UI runtime also asks every presentation's render
   pipeline to give back the room its dirty queues grew (`PipelineOwner::reclaim`).
 - **Superseded-by:** [ADR-0254](ADR-0254-window-contract.md), in part: the window-scoped getters
   and per-fact callbacks that sit beside the snapshot (decision 1 keeps `PlatformWindow` as the
