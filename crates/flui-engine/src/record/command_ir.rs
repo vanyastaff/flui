@@ -1153,7 +1153,7 @@ pub(crate) enum DrawItem {
     /// Isolated from the surrounding `DrawSegment` at record time so that
     /// `GpuReplay::submit` can execute the 2× render + downsample + composite
     /// sequence at replay time.  Z-order is the insertion position in
-    /// `draw_order` (R1 arm order).
+    /// `draw_order`.
     SsaaPath(SsaaPathOp),
     /// A path's blurred drop shadow, drawn at replay by a `RenderGraph` chain
     /// of mask, two blur passes and a tinted composite (ADR-0428).
@@ -1165,9 +1165,8 @@ pub(crate) enum DrawItem {
     /// and the filtered result is composited at `output_support` via the existing
     /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied`).
     ///
-    /// Z-order is the insertion position in `draw_order` (R1 arm order). This
-    /// arm is placed LAST in `GpuReplay::submit` so all prior draw-order items
-    /// are flushed to the target before the filter result is composited on top.
+    /// Z-order is the insertion position in `draw_order`: every earlier item
+    /// is on the target before the filter result is composited over it.
     Filter(Box<FilterOp>),
     /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
     ShaderFill(Box<ShaderFillOp>),
