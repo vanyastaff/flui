@@ -1259,3 +1259,24 @@ thread unwinds.
 `lifecycle_subscription_matrix` (in-crate) and
 `dropping_an_owner_with_an_observer_detaches_it_once` in
 `element_lifecycle_and_dependency_matrix`.
+
+### A window opened through `Windows` is owned by its `OpenWindow`
+
+`WindowTable` (`src/windows/table.rs`) holds the rules of ADR-0446 for every
+host: a host implements `WindowHost` and reports back through `installed`,
+`failed` and `closed`. The table keeps a record while its window is opening or
+open, at most `WindowTable::MAX_OPEN`, and a record leaves it as soon as the
+window failed, closed or its open was cancelled; the `OpenWindow`, while the
+opener keeps it, holds the same record to read its state. One field,
+`Keeper`, says who keeps a window and what the loop owes it once it is open, so
+a drop, `close_now` and `detach` each change one value. A drop calls
+`WindowHost::cancel` with nothing borrowed and decides on the state it finds
+afterwards, since the host may install or fail the window from inside the call.
+Every transition commits the record through `flui_foundation::panic::commit`;
+host calls, wakers and the destructors of replaced values run from its outbox
+after the borrow is released, so a host that closes a window from inside
+`ask_close`, or code that opens and drops windows there, finds the table
+unborrowed. Dropping the table fails a pending open with `OpenError::LoopGone`
+and reads an open window as closed.
+
+**Pinned by:** the `windows` module of `view_it` (`tests/windows.rs`).
