@@ -242,7 +242,7 @@ impl GpuReplay {
         }
         // Tessellated geometry carries its clip on the BATCH, not on instances
         // — and unlike shadows/gradients/images it IS repositioned into a
-        // shrunken intermediate (`content_aabb` returns `Some` for a
+        // shrunken intermediate (`segment_content_aabb` returns `Some` for a
         // vertices-only segment), so it needs the rebase just as much.
         for batch in &mut segment.tess_batches {
             let mut m = [
