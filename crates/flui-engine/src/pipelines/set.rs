@@ -28,8 +28,9 @@ use flui_painting::paint::BlendMode;
 
 use crate::{
     filters::{
-        advanced_blend::AdvancedBlendPipeline, blur::BlurPipeline,
-        color_matrix::ColorMatrixPipeline, gamma::GammaPipeline, lut::LutPipeline,
+        advanced_blend::AdvancedBlendPipeline, blur::BlurPipeline, color_chain::ColorChainPipeline,
+        color_matrix::ColorMatrixPipeline, gamma::GammaPipeline,
+        lut::LutPipeline,
         mode::ModePipeline, morphology::MorphologyPipeline, pass::FilterSamplers,
         resample::ResamplePipeline,
     },
@@ -85,6 +86,7 @@ pub(crate) struct PipelineSet {
     pub(crate) image_filter_layout: wgpu::BindGroupLayout,
 
     pub(crate) advanced_blend: AdvancedBlendPipeline,
+    pub(crate) color_chain: ColorChainPipeline,
     pub(crate) color_matrix: ColorMatrixPipeline,
     pub(crate) morphology: MorphologyPipeline,
     pub(crate) resample: ResamplePipeline,
@@ -729,6 +731,7 @@ impl PipelineSet {
             shape_cache.viewport_bind_group_layout(),
             &filter_samplers,
         );
+        let color_chain = ColorChainPipeline::new(gpu, surface_format, &filter_samplers);
         let color_matrix = ColorMatrixPipeline::new(gpu, surface_format, &filter_samplers);
         let morphology = MorphologyPipeline::new(gpu, surface_format, &filter_samplers);
         let resample = ResamplePipeline::new(gpu, surface_format, &filter_samplers);
@@ -769,6 +772,7 @@ impl PipelineSet {
             shape_group_one,
             image_filter_layout,
             advanced_blend,
+            color_chain,
             color_matrix,
             morphology,
             resample,

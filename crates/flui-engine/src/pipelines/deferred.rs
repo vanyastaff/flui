@@ -219,6 +219,7 @@ impl PipelineSet {
             glyph_atlas_bind_group_layout: _,
             gradient_bind_group_layout: _,
             advanced_blend: _,
+            color_chain: _,
             color_matrix: _,
             morphology: _,
             resample: _,

@@ -571,13 +571,18 @@ impl FrameGraphBuilder<'_> {
     ) -> StageId {
         let first = self.frame.steps.len() as u32;
         let mut current = content.texture;
-        for filter in filters {
-            let label = match filter {
+        if filters.len() == 1 {
+            let label = match filters[0] {
                 LayerFilter::ColorMatrix(_) => "Layer Color Matrix",
                 LayerFilter::Mode { .. } => "Layer Mode Filter",
                 LayerFilter::Gamma(_) => "Layer Gamma",
             };
             current = self.filter_step(label, current, size).texture;
+        } else if filters.len() > 1 {
+            let passes = crate::filters::color_chain::fused_pass_count(filters.len());
+            for _ in 0..passes {
+                current = self.filter_step("Layer Color Chain", current, size).texture;
+            }
         }
         self.frame
             .graph

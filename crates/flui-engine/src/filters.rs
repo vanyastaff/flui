@@ -5,6 +5,7 @@
 
 pub(crate) mod advanced_blend;
 pub(crate) mod blur;
+pub(crate) mod color_chain;
 pub(crate) mod color_matrix;
 pub(crate) mod gamma;
 pub(crate) mod image_source;

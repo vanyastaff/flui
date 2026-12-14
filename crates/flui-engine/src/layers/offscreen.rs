@@ -745,6 +745,26 @@ fn fold_layer_filter_chain(
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PassTarget {
     let mut acc = content;
+    if filters.len() > 1 {
+        for (index, chunk) in filters
+            .chunks(crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS)
+            .enumerate()
+        {
+            let frame_graph = resources.frame_graph();
+            let next = frame_graph.target(frame_graph.layer(stage).1[index]);
+            crate::filters::color_chain::apply_color_chain(
+                chunk,
+                &acc.view,
+                &next,
+                &pipelines.color_chain,
+                resources.uniform_pool_mut(),
+                device,
+                encoder,
+            );
+            acc = next;
+        }
+        return acc;
+    }
     for (index, filter) in filters.iter().enumerate() {
         let frame_graph = resources.frame_graph();
         let next = frame_graph.target(frame_graph.layer(stage).1[index]);
