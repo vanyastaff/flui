@@ -132,6 +132,9 @@ happened to enable a feature.
 
 `flui run` reloads the generated application on Linux, macOS and Windows with
 its `State` kept, with nothing in the project for it ([hot reload](hot-reload.md)).
+
+### More options
+
 See the [CLI guide](../crates/flui-cli/README.md) for
 template and build options. What each platform has and has not been run on is
 tracked in [`platform-parity.md`](platform-parity.md); release requirements are in the

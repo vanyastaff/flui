@@ -72,15 +72,24 @@ flowchart LR
 - **Elements** keep the tree alive across rebuilds and match new views to old ones by type and
   key.
 - **Render objects** lay out by the box and sliver protocols: constraints go down, sizes come up,
-  in one pass, with intrinsic sizes, baselines and relayout boundaries.
-- **Layers** are composited by `flui-engine` into `wgpu` draws. Text is shaped with Parley.
+  in one pass, with intrinsic sizes, baselines and relayout boundaries. A render object's child
+  count (`Leaf`, `Single`, `Optional`, `Variable`) is part of its type, so a mismatch does not
+  compile.
+- **Layers** are composited by `flui-engine` into `wgpu` draws. Text is shaped with Parley. The
+  renderer rebuilds its surface after a GPU device loss, and a fully hidden window stops
+  submitting GPU work while it still takes input.
 - **Semantics** are built beside the render tree and reach Narrator, VoiceOver and Orca through
   AccessKit.
+- **Closing** the last window on a desktop or mobile host writes the values the application
+  still owes within a fixed budget before the process exits. A Web page gets no close it can
+  hold, so there only what was saved while the page ran survives.
 
 The crates form tiers that depend only downward: foundation, platform contracts, the render
 core, the framework, and the application layer. Official packages (`flui-material`,
 `flui-cupertino`, `flui-devtools`, `flui-hot-reload`) build on `flui-sdk` alone, as a
-third-party package would. An application depends on the `flui` facade crate only.
+third-party package would. An application depends on the `flui` facade crate only. `unsafe`
+sits at the FFI and ABI boundaries, most of it in `flui-native`
+([where it is](docs/architecture.md#confinement-of-unsafe)).
 
 Why this shape:
 
@@ -205,7 +214,7 @@ testing and performance. Platform holes are ranked in [`docs/gaps.md`](docs/gaps
 ## Getting help
 
 - **Questions, bugs and ideas:** [open an issue](https://github.com/vanyastaff/flui/issues/new/choose).
-  The bug template asks for the platform, the FLUI commit and the steps.
+  The bug template asks for the steps, the FLUI commit and the environment (OS, Rust version, GPU).
 - **Security problems:** report them privately through a
   [security advisory](https://github.com/vanyastaff/flui/security/advisories/new)
   ([`SECURITY.md`](SECURITY.md)).
