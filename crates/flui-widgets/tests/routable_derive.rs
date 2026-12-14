@@ -385,6 +385,10 @@ enum PageRoute {
     },
     #[route("/help/:topic")]
     Help { topic: String },
+    /// Printed at `/login`, which `AppRoute::Login` matches first, so a
+    /// parse never reaches it and the round-trip generator leaves it out.
+    #[route("/login")]
+    Shadowed,
 }
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -646,14 +650,18 @@ fn nest_variants_of_every_shape_print_and_parse() {
     );
     assert_eq!(AppRoute::parse("/réglages/confidentialité/2"), Ok(privacy));
 
-    // The root as a prefix: tried after every own route and longer prefix,
-    // so `/` stays `Home` and `/login` stays `Login`.
+    // The root as a prefix, tried after every own route and longer prefix:
+    // `PageRoute` has a `/login` page, which `Login` shadows.
     let about = AppRoute::from(PageRoute::About {
         lang: Some("fr".to_owned()),
     });
     assert_eq!(about.to_path().as_str(), "/about?lang=fr");
     assert_eq!(AppRoute::parse("/about?lang=fr"), Ok(about));
     assert_eq!(AppRoute::parse("/"), Ok(AppRoute::Home));
+    assert_eq!(
+        AppRoute::from(PageRoute::Shadowed).to_path().as_str(),
+        "/login"
+    );
     assert_eq!(
         AppRoute::parse("/login"),
         Ok(AppRoute::Login { next: None })

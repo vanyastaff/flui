@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use flui_view::navigation::{RoutePath, RoutePathRef};
+use flui_view::navigation::{RoutePath, RoutePathRef, RouteSegment};
 
 fn location(text: &str) -> RoutePath {
     RoutePath::parse(text).expect("a valid location")
@@ -56,7 +56,7 @@ fn suffix_after_cuts_whole_segments_and_keeps_the_query() {
 #[test]
 fn a_segment_is_compared_and_decoded_as_its_text_spells_it() {
     let path = location("/%C3%A9t%C3%A9/plain/a%2Fb");
-    let segments: Vec<_> = RoutePathRef::from(&path).segments().collect();
+    let segments: Vec<RouteSegment<'_>> = RoutePathRef::from(&path).segments().collect();
     let [cafe, plain, slash] = segments.as_slice() else {
         panic!("three segments: {segments:?}");
     };

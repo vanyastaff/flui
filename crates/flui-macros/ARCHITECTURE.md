@@ -284,7 +284,8 @@ compares each literal with `RouteSegment::decodes_to`, which decodes escapes byt
 compares, and decodes a segment only to parse it into its field with `FromStr`. A child reads its
 part of the location in place through `Routable::__from_ref` and a `RoutePathRef`, and answers
 `ParseFailure`, which names no location, so a parse three levels deep allocates only what its
-values hold, escaped and non-ASCII literals included
+values hold, escaped and non-ASCII literals included; a `#[query]` field reads the query pairs
+decoded, one copy per escaped key or value it passes
 (`a_nested_location_allocates_only_its_values`). A child that matches nothing lets the next
 candidate try; the first field that fails in a candidate whose literals matched, a child's
 included, is the `Param` error when nothing matches in full, otherwise `NoMatch`, and both name
