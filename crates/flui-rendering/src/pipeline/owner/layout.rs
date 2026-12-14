@@ -742,13 +742,20 @@ impl PipelineOwner {
         // not have finished. The root keeps its flag then, and the retry lays
         // it out again; every other parent finished its frame.
         let unwound = walked.is_err();
-        let poison_reports = self.layout_poison.note_failures(layout_failures);
+        let poison_reports = self.layout_poison.note_failures(&layout_failures);
         for &(parent, failed, _, _) in &poison_reports {
             if let Some(node) = self.render_tree.get(failed) {
                 node.clear_needs_layout();
             }
+            let parent_has_open_failure =
+                layout_failures
+                    .iter()
+                    .any(|&(failure_parent, child, _, _)| {
+                        failure_parent == parent && self.layout_poison.has_open_failures(child)
+                    });
             if parent != failed
                 && !(unwound && parent == id)
+                && !parent_has_open_failure
                 && let Some(node) = self.render_tree.get(parent)
             {
                 node.clear_needs_layout();

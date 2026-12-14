@@ -1350,10 +1350,9 @@ record keeps no earlier pass for that band, since the failed pass may have moved
 laid out; R2 states the error and the panic apart, and the failed-layout row reads the frame of
 the panic and a later pass.
 
-A pass in which a child's layout fails and is handed a stand-in still commits, and the sliver is
-hit and published before it is painted again: the layout context cannot tell that pass from one
-that serves a poisoned child its stand-in, so the fix waits on `flui-rendering`
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+A pass in which a child's layout fails and is handed a stand-in still commits, and while the child
+remains unpoisoned `flui-rendering` keeps the sliver unsettled (`RenderFlags::LAYOUT_UNSETTLED`) so
+paint, hit testing and semantics all skip it until the child poisons or recovers.
 
 The rows, in `tests/harness/shown.rs` and the `family_shown` table: the shared row
 `harness_<object>_hits_and_publishes_a_child_only_where_it_paints` for `sliver_list`,
@@ -1889,9 +1888,9 @@ since a box layout context answers only whether some layout of the pass was degr
 no stand-in of this pass from an old degraded cache or a poisoned child's stand-in. An
 alternative that recovers below a relayout boundary is probed again in the frame it recovers
 in, since the pipeline lays out every degraded node above a recovered relayout root.
-A pass whose probe fails commits the last alternative while the walk keeps the object needing
-layout, so hit testing and semantics reach the last alternative before paint does
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+A pass whose probe fails commits the last alternative while the walk keeps the object unsettled
+(`RenderFlags::LAYOUT_UNSETTLED`), so paint, hit testing and semantics all skip it until the probe
+poisons or recovers.
 Under tight constraints the object is a relayout boundary of one size whatever it shows; a new
 choice that moves the baseline still lays out a baseline-aligned parent that read it, since the
 read is a layout dependency (ADR-0433).
@@ -2543,11 +2542,10 @@ No frozen crate changed. Recorded in `docs/gaps.md`: a `Wrap` with `max_runs` an
 stays stateless and never reads the split, so its hidden children stay in the focus order and
 their tickers run (a Tab reached a hidden button, which keeps the offset (0, 0) and sorts first)
 ([gaps](../../../gaps.md#a-wrap-that-stops-without-an-indicator-leaves-its-hidden-children-in-the-focus-order));
-and a wrap commits what it shows from a pass whose child failed, which the hit and semantics
-walks reach before paint, and while a child its runs read stays poisoned what it shows follows
+and while a child its runs read stays poisoned what it shows follows
 each layout while the split, and the focus and ticker exclusion the widget builds from it, keep
 the last measured pass
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+([gaps](../../../gaps.md#a-wrap-whose-child-stays-poisoned-keeps-the-older-split-for-its-indicator-focus-and-tickers)).
 
 Decisions the spec left open: the wake runs on a change of either count, not the hidden count
 alone, since the rebuild also decides each child's focus and ticker exclusion, which follows the

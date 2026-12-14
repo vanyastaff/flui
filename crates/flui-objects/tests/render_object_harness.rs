@@ -17036,6 +17036,10 @@ fn family_shown() {
                 shown::harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child,
             ),
             (
+                "first_that_fits_hides_an_unsettled_probe_until_it_settles",
+                shown::harness_first_that_fits_hides_an_unsettled_probe_until_it_settles,
+            ),
+            (
                 "a_carousel_item_with_an_empty_mask_is_not_shown",
                 shown::harness_a_carousel_item_with_an_empty_mask_is_not_shown,
             ),

@@ -179,6 +179,9 @@ pub(super) fn placement_anchors(
         let Some(node) = tree.get(id) else {
             continue;
         };
+        if node.layout_unsettled() {
+            return false;
+        }
         if arena
             .find_by_accessibility_id(AccessibilityNodeId::from(id))
             .is_some()
@@ -234,7 +237,8 @@ pub(super) fn placement_anchors(
             let Some(child) = tree.get(child_id) else {
                 continue;
             };
-            if !child.was_placed_by(id, parent_generation)
+            if child.layout_unsettled()
+                || !child.was_placed_by(id, parent_generation)
                 || !visits_child_for_semantics(node, child_slot)
             {
                 continue;
@@ -391,6 +395,9 @@ fn assembly_inputs_into(
 
     for (index, &id) in chain.iter().enumerate() {
         let node = tree.get(id)?;
+        if node.layout_unsettled() {
+            return None;
+        }
         if id == target {
             let config = describe_semantics_configuration(id, node, regions);
             // Inside a merge only a nested merger forms its own node; any

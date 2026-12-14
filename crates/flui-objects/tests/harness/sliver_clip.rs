@@ -936,9 +936,7 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
             assert!(run.try_pump().is_ok(), "{case}: the walk hands a stand-in");
             assert!(!hits(&run, "failing", middle), "{case}: not hit");
             // The empty shape cuts the child from the semantics walk. At `Clip::None` nothing
-            // cuts it, and the semantics walk publishes the child that failed, as it does beside a
-            // lazy sliver (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and
-            // published before it is painted").
+            // cuts the zero-area container above the poisoned box, so semantics publishes it.
             assert_eq!(
                 published(&run, "failing").is_some(),
                 clip == Clip::None,

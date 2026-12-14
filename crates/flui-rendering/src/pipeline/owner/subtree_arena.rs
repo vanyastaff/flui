@@ -1341,6 +1341,7 @@ fn layout_subtree_borrowed_impl(
         // Only clear NEEDS_LAYOUT if the recursive callback observed no
         // descendant failure.  Preserves retry-next-frame semantics.
         if descendant_error_flag.get() {
+            entry.state().mark_layout_unsettled();
             tracing::debug!(
                 parent = id.as_u64(),
                 "layout_dirty_root: a descendant errored during this walk; \
@@ -1750,6 +1751,7 @@ fn layout_sliver_subtree_borrowed_impl(
         );
 
         if descendant_error_flag.get() {
+            entry.state().mark_layout_unsettled();
             tracing::debug!(
                 parent = id.as_u64(),
                 "layout_dirty_root: a sliver descendant errored during this walk; \

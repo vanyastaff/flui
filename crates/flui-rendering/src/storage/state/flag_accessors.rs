@@ -86,7 +86,20 @@ impl<P: Protocol> RenderState<P> {
     /// will cause incorrect rendering.
     #[inline]
     pub(crate) fn clear_needs_layout(&self) {
-        self.flags.remove(RenderFlags::NEEDS_LAYOUT);
+        self.flags.clear_needs_layout();
+    }
+
+    /// Records that a layout pass left `NEEDS_LAYOUT` set because an
+    /// unpoisoned descendant failed during it.
+    #[inline]
+    pub(crate) fn mark_layout_unsettled(&self) {
+        self.flags.mark_layout_unsettled();
+    }
+
+    /// Whether the last layout pass left this node needing layout for retry.
+    #[inline]
+    pub(crate) fn layout_unsettled(&self) -> bool {
+        self.flags.layout_unsettled()
     }
 
     /// Clears the paint dirty flag.

@@ -426,11 +426,10 @@ fills never fits and belongs last.
 The shown child and its baselines are one record, cleared when a layout starts and written when
 it returns a size the walk accepts, so a layout that fails or is refused shows nothing until one
 succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. A
-pass in which a probe fails commits the last alternative while the walk keeps the object needing
-layout, so until the probe is poisoned or recovers paint skips the object and hit testing and
-semantics reach the last alternative; the object cannot tell that pass from one that serves a
-poisoned probe's stand-in, which it should show
-([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+pass in which a probe fails commits the last alternative; while the probe has open retriable
+failures the walk keeps the object unsettled (`RenderFlags::LAYOUT_UNSETTLED`), so paint, hit
+testing and semantics all skip it until the probe poisons or recovers, after which the last
+alternative is shown across all three walks.
 The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
 `tests/harness/first_that_fits.rs` and the shared row
 `harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` pin each rule, and
@@ -1173,7 +1172,9 @@ no child is hit or published until a layout succeeds. A panic poisons the sliver
 a descendant is marked as needing layout, and a later pass that skips it serves its parent
 the last geometry it committed: the sliver paints a blank band of that extent, and the
 slivers after it keep their places. A pass in which a child's layout
-failed and was handed a stand-in still commits ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+failed and was handed a stand-in still commits: while the child remains unpoisoned, the pipeline
+keeps the sliver unsettled (`RenderFlags::LAYOUT_UNSETTLED`) so paint, hit testing and semantics
+all skip it until the child poisons or recovers.
 A hit is read back into
 the sliver's paint coordinates through the directions and paint extent of the
 committed layout, so a child is hit where it is painted in every axis and growth
@@ -1281,8 +1282,8 @@ record beside `OverflowClip` and `SliverParts`: `every_keeper_of_a_shown_record_
 names all three, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
-stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
-once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
+stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
+once poisoned,
 over the served child's constraints (`SliverLayoutContext::served_child_constraints`), so after a
 scroll the shape still matches where the served child paints.
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
