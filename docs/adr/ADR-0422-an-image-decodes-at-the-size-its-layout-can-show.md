@@ -1,6 +1,6 @@
 # ADR-0422: An image decodes at the size its layout can show
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-08
 - **Related:** [ADR-0387](ADR-0387-each-ui-runtime-keeps-one-image-cache.md) (the cache that keeps
   the decode; its one entry per source holds, §4),
