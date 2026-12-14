@@ -402,32 +402,37 @@ pub fn the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection() {
         t.finish();
     }
 }
-
-/// A window with room for the toolbar on neither side of the line: the bar
-/// covers the selection and draws no arrow, which would point away from it.
+/// A window with room for the toolbar on neither side of the line, the
+/// toolbar placed over it and under it: the bar covers the selection and
+/// draws no arrow, which would point away from it.
 pub fn a_toolbar_that_covers_the_selection_draws_no_arrow() {
-    let mut t = app(
-        Brightness::Light,
-        TextDirection::Ltr,
-        TargetPlatform::iOS,
-        400,
-        1.0,
-        70,
-        Align::new(Alignment::CENTER)
-            .child(SelectionArea::new(Text::new("alpha beta gamma")))
-            .boxed(),
-    );
-    long_press_middle(&mut t);
-    let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
-    let word = highlight(&mut t, 1.0);
-    let [(body, _)] = found.bars.as_slice() else {
-        panic!("the toolbar draws one bar: {found:?}");
-    };
-    assert!(
-        body.top() < word.bottom() && body.bottom() > word.top() && found.arrows.is_empty(),
-        "a bar over the word {word:?} draws no arrow: {found:?}"
-    );
-    t.finish();
+    for (name, height, at) in [
+        ("over the line", 70, Alignment::CENTER),
+        ("under a line at the top", 50, Alignment::TOP_CENTER),
+    ] {
+        let mut t = app(
+            Brightness::Light,
+            TextDirection::Ltr,
+            TargetPlatform::iOS,
+            400,
+            1.0,
+            height,
+            Align::new(at)
+                .child(SelectionArea::new(Text::new("alpha beta gamma")))
+                .boxed(),
+        );
+        long_press_middle(&mut t);
+        let found = drawn(&mut t, BAR_LIGHT, DIVIDER_LIGHT, 1.0);
+        let word = highlight(&mut t, 1.0);
+        let [(body, _)] = found.bars.as_slice() else {
+            panic!("{name}: the toolbar draws one bar: {found:?}");
+        };
+        assert!(
+            body.top() < word.bottom() && body.bottom() > word.top() && found.arrows.is_empty(),
+            "{name}: a bar over the word {word:?} draws no arrow: {found:?}"
+        );
+        t.finish();
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

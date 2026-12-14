@@ -23,9 +23,11 @@
 //! the placed side, so its size does not depend on the side; the far band
 //! stays empty and takes no touch. The host places the whole box, so the
 //! bar stands 7 px further from the window's edge than Flutter's, and a
-//! line with between the bar's height plus 15 and plus 22 px of room above
-//! gets the toolbar below where Flutter puts it above. Where the toolbar
-//! has room on neither side and covers the selection, no arrow is drawn.
+//! toolbar needs 7 px more room above the line than Flutter's to stand
+//! there. No arrow is drawn where the placement's anchor lies inside the
+//! box: the toolbar covers the selection, or, placed under it, the window
+//! pushed it up into the room the host keeps for the handle under the line,
+//! since the anchor below is the handle's foot.
 //! Flutter's back chevron points left and
 //! sits at the left under a right-to-left direction too; here the pages
 //! mirror and each chevron points the way its button steps.
@@ -199,8 +201,8 @@ struct ArrowPainter {
 impl ArrowPainter {
     /// The arrow's three corners in the toolbar's coordinates, base first,
     /// for a toolbar of `size`: none before the first placement, on a bar
-    /// too narrow for the arrow between its corners, or on a toolbar that
-    /// covers the selection.
+    /// too narrow for the arrow between its corners, or where the anchor lies
+    /// inside the box, which a toolbar that covers the selection has.
     fn triangle(&self, size: Size) -> Option<[Point<f64>; 3]> {
         let placement = self.placement.get()?;
         let half = ARROW_WIDTH / 2.0;
