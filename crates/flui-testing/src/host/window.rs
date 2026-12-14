@@ -600,7 +600,7 @@ impl HeadlessWindow {
 
     /// The logical size in device pixels at the current scale factor: a
     /// window moved to another monitor keeps its logical size.
-    pub(super) fn physical_size_i32(&self) -> Size<i32> {
+    pub(crate) fn physical_size_i32(&self) -> Size<i32> {
         let scale = self.scale_factor.get().get();
         let size = self.size.get();
         #[expect(

@@ -59,3 +59,74 @@ pub mod rendering {
         RenderTester, TreeNode, box_node, sliver_node,
     };
 }
+
+/// Goldens and screenshots of a held frame, drawn by the engine an application presents
+/// through (ADR-0400 §6). Requires the `golden` feature.
+///
+/// A test holds a frame that does not move against its reference in the crate's
+/// `tests/goldens/`, exactly and on the one adapter that directory's `goldens.toml` names:
+///
+/// ```no_run
+/// use flui::prelude::*;
+/// use flui::testing::scenario::Tester;
+///
+/// let goldens = flui::testing::golden::goldens!();
+/// let mut t = Tester::mount(Center::new().child(Text::new("Hello")));
+/// t.settle().golden(&goldens, "hello");
+/// ```
+///
+/// [`Settled::screenshot`](scenario::Settled::screenshot) draws the same frame for a page or
+/// a document, and [`renderer`](golden::renderer) gives it the renderer.
+#[cfg(feature = "golden")]
+pub mod golden {
+    use std::path::PathBuf;
+
+    pub use flui_testing::golden::{
+        GoldenError, Goldens, Held, HoldFailure, RasterAdapter, Rasterize, RasterizeError,
+        Screenshot,
+    };
+
+    /// The goldens of the crate under test: the references in its `tests/goldens/`, drawn by
+    /// the engine's headless renderer, a failure's images under the test target's temporary
+    /// directory.
+    #[macro_export]
+    #[doc(hidden)]
+    macro_rules! __flui_goldens {
+        () => {
+            $crate::testing::golden::open(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/goldens"),
+                option_env!("CARGO_TARGET_TMPDIR"),
+            )
+        };
+    }
+
+    /// The goldens of the crate under test: the references in its `tests/goldens/`, drawn by
+    /// the engine's headless renderer; a failure's images go under the test target's temporary
+    /// directory (`CARGO_TARGET_TMPDIR`), or `FLUI_READBACK_DUMP_DIR`.
+    pub use crate::__flui_goldens as goldens;
+
+    /// The goldens in `store`, drawn by the engine's headless renderer, or with no renderer
+    /// when this host has no usable GPU; a failure's images go to `goldens/` under
+    /// `target_tmpdir`, or under the system's temporary directory. [`goldens!`] names the
+    /// crate's own.
+    #[must_use]
+    pub fn open(store: impl Into<PathBuf>, target_tmpdir: Option<&str>) -> Goldens {
+        let failures = target_tmpdir
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+            .join("goldens");
+        match pollster::block_on(flui_engine::HeadlessRenderer::try_new()) {
+            Ok(renderer) => Goldens::new(store, failures, renderer),
+            Err(error) => Goldens::without_renderer(store, failures, error),
+        }
+    }
+
+    /// The engine's headless renderer, for a screenshot.
+    ///
+    /// # Errors
+    ///
+    /// When this host has no usable GPU adapter.
+    pub fn renderer() -> Result<Box<dyn Rasterize>, RasterizeError> {
+        let renderer = pollster::block_on(flui_engine::HeadlessRenderer::try_new())?;
+        Ok(Box::new(renderer))
+    }
+}

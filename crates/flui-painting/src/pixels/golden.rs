@@ -399,6 +399,12 @@ impl GoldenStore {
         self.max_channel_diff
     }
 
+    /// The record that names the references' adapter and tolerance.
+    #[must_use]
+    pub fn record_path(&self) -> PathBuf {
+        self.dir.join(RECORD_FILE)
+    }
+
     /// Where the reference of the frame named `name` lives.
     #[must_use]
     pub fn reference_path(&self, name: &str) -> PathBuf {
@@ -527,7 +533,24 @@ impl GoldenStore {
 }
 
 /// Encodes `rgba` as a lossless RGBA8 PNG at `path`.
-fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), GoldenError> {
+/// Writes `rgba`, `width` x `height` tightly packed RGBA8 pixels with the top
+/// row first, as a lossless PNG at `path`: a reference, a failure's image, or
+/// a picture a document shows.
+///
+/// # Errors
+/// [`GoldenError::FrameSize`] when `rgba` is not `width * height * 4` bytes or a
+/// side is 0 or above 4096; [`GoldenError::Write`] when the file cannot be
+/// written.
+pub fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), GoldenError> {
+    let sides_valid = (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height);
+    // Both sides are at most 4096, so the byte count fits in u64.
+    if !sides_valid || rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err(GoldenError::FrameSize {
+            width,
+            height,
+            len: rgba.len(),
+        });
+    }
     image::save_buffer_with_format(
         path,
         rgba,

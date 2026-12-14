@@ -844,6 +844,10 @@ flui-objects = { workspace = true }
 flui-interaction = { workspace = true }
 flui-scheduler = { workspace = true }
 flui-testing = { workspace = true, optional = true }
+# The product renderer a golden draws with, and the executor that waits for it
+# (feature `golden`).
+flui-engine = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
 flui-material = { workspace = true, optional = true }
 flui-cupertino = { workspace = true, optional = true }
 # Capability crates (ADR-0154 §8): the facade alone names them, each behind
@@ -886,6 +890,10 @@ tracing.workspace = true
 
 [features]
 testing = ["dep:flui-testing", "flui-rendering/testing", "flui-platform/testing"]
+# Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
+# the kit's `golden` feature drawn by flui-engine's headless renderer, which its
+# `testing` feature makes the kit's `Rasterize`.
+golden = ["testing", "flui-testing?/golden", "dep:flui-engine", "flui-engine?/testing", "dep:pollster"]
 animation-diagnostics = ["flui-animation/diagnostics"]
 # No catalog, tool or capability is on by default: an application names what it
 # uses (ADR-0088 §6). The base widget surface (`flui::widgets`, `flui::prelude`
