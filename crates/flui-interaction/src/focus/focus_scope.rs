@@ -2647,14 +2647,25 @@ impl FocusScopeNode {
 
 impl std::fmt::Debug for FocusScopeNode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FocusScopeNode")
-            .field("id", &self.id())
+        let mut s = f.debug_struct("FocusScopeNode");
+        s.field("id", &self.id())
             .field("debug_label", &self.inner.debug_label())
             .field("autofocus", &self.autofocus())
             .field("traps_focus", &self.traps_focus())
-            .field("pending_first_focus", &self.pending_first_focus.get())
-            .field("focused_child", &self.focused_child().map(|node| node.id()))
-            .finish_non_exhaustive()
+            .field("pending_first_focus", &self.pending_first_focus.get());
+        match self.focus_history.try_borrow() {
+            Ok(history) => {
+                let focused = history
+                    .iter()
+                    .find_map(|weak| weak.upgrade().filter(|node| node.has_focus()))
+                    .map(|node| node.id());
+                s.field("focused_child", &focused);
+            }
+            Err(_) => {
+                s.field("focused_child", &"<borrowed>");
+            }
+        }
+        s.finish_non_exhaustive()
     }
 }
 

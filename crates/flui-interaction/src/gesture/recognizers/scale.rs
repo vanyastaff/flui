@@ -244,10 +244,12 @@ struct FrameMove {
 
 impl std::fmt::Debug for ScaleGestureRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ScaleGestureRecognizer")
-            .field("gesture_state", &*self.gesture_state.borrow())
-            .field("settings", &self.settings)
-            .finish_non_exhaustive()
+        let mut s = f.debug_struct("ScaleGestureRecognizer");
+        match self.gesture_state.try_borrow() {
+            Ok(state) => s.field("gesture_state", &*state),
+            Err(_) => s.field("gesture_state", &"<borrowed>"),
+        };
+        s.field("settings", &self.settings).finish_non_exhaustive()
     }
 }
 
@@ -1195,6 +1197,9 @@ impl ScaleGestureRecognizer {
                     pointer_count: 0,
                 };
                 if !details.focal_point_delta.is_finite() {
+                    if independent {
+                        *state = None;
+                    }
                     return PanZoomDisposition::Ignored;
                 }
                 native.locks = locks;
