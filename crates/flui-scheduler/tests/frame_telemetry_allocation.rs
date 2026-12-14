@@ -124,6 +124,81 @@ fn frame_path_allocates_nothing_while_frames_since_pull_side_does() {
          (InputEpochs, FrameHistory) must be zero-allocation on every steady-state cycle"
     );
 
+    // Overflowing input-epoch burst (> MAX_COALESCED_INPUT_EPOCHS = 8 per frame,
+    // routine on 1 kHz pointer drags at 60 Hz): after one warm overflow frame
+    // populates `PendingInputEpochs::dropped`, steady-state overflow frames must
+    // allocate zero bytes.
+    for _ in 0..16 {
+        let _ = clock.stamp_input_epoch(clock.now());
+    }
+    clock.mark_demand(DemandKind::Dirty);
+    let now = clock.now();
+    let _ = clock.poll(now, flui_scheduler::FramesInFlight::NONE);
+    let warm_overflow = clock.record_frame(
+        clock.telemetry_cut(),
+        address(),
+        FrameEpoch::ZERO,
+        frame_times(now),
+        PresentOutcome::Presented,
+        None,
+    );
+    assert!(
+        warm_overflow.input_epochs.overflowed(),
+        "16 epochs per frame overflows the 8-slot coalescing ring"
+    );
+
+    let mut overflow_alloc_calls = 0_u64;
+    for _ in 0..10 {
+        let before = HeapCounts::now();
+        for _ in 0..16 {
+            let _ = clock.stamp_input_epoch(clock.now());
+        }
+        clock.mark_demand(DemandKind::Dirty);
+        let now = clock.now();
+        let _ = clock.poll(now, flui_scheduler::FramesInFlight::NONE);
+        let snapshot = clock.record_frame(
+            clock.telemetry_cut(),
+            address(),
+            FrameEpoch::ZERO,
+            frame_times(now),
+            PresentOutcome::Presented,
+            None,
+        );
+        assert!(snapshot.input_epochs.overflowed());
+        overflow_alloc_calls += HeapCounts::now().since(before).allocations;
+    }
+    assert_eq!(
+        overflow_alloc_calls, 0,
+        "steady-state overflow input-epoch frames allocated {overflow_alloc_calls} times"
+    );
+
+    // Warm post-frame callback dispatch: draining a frame's callbacks must reuse
+    // `queue` and `active` capacity with zero intermediate Vec allocations.
+    use flui_scheduler::__runtime::DriveFrame as _;
+    let scheduler = flui_scheduler::UpdateScheduler::new();
+    let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner frame");
+    let post_frame = owner.post_frame_handle();
+    for _ in 0..4 {
+        let _ = post_frame.schedule(Box::new(|_: &flui_scheduler::FrameTiming| {}));
+    }
+    owner
+        .drive_frame(clock.now(), || {}, || {})
+        .expect("warmup post-frame drive");
+    let mut post_frame_alloc_calls = 0_u64;
+    for _ in 0..8 {
+        let cb: flui_scheduler::PostFrameCallback = Box::new(|_| {});
+        let _ = post_frame.schedule(cb);
+        let before = HeapCounts::now();
+        owner
+            .drive_frame(clock.now(), || {}, || {})
+            .expect("warm post-frame drive");
+        post_frame_alloc_calls += HeapCounts::now().since(before).allocations;
+    }
+    assert_eq!(
+        post_frame_alloc_calls, 0,
+        "warm post-frame callback dispatch allocated {post_frame_alloc_calls} times"
+    );
+
     // Negative control: same clock, right after the measured loop above --
     // if this did NOT allocate, the zero-allocation claim just pinned would
     // be proving nothing (a no-op counting allocator would pass it too).

@@ -1581,6 +1581,7 @@ impl flui_engine::executor::RasterBackend for PanicsAtAttach {
         _: flui_foundation::FrameStamp,
         _: &Scene,
         _: DamageRegion,
+        _: flui_layer::TrackTime,
     ) -> flui_engine::Result<PresentOutcome> {
         Ok(PresentOutcome::Presented)
     }

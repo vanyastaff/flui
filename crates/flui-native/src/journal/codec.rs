@@ -1612,6 +1612,7 @@ fn gesture_to_wire(gesture: GestureReading) -> wire::Gesture {
             GestureDelta::Rotation(radians) => wire::GestureDelta::Rotation(radians),
             GestureDelta::None => wire::GestureDelta::None,
         },
+        with_next: gesture.with_next,
     }
 }
 
@@ -1630,6 +1631,7 @@ fn gesture_from_wire(gesture: wire::Gesture) -> DtoResult<GestureReading> {
             wire::GestureDelta::None => GestureDelta::None,
             _ => return Err(unread("GestureDelta")),
         },
+        with_next: gesture.with_next,
     })
 }
 

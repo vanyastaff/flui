@@ -135,6 +135,7 @@ pub(crate) fn on_owner_thread(
 /// `f`'s result travels back across the thread boundary, so it must be `Send`;
 /// callers must never capture a raw Objective-C `id` into `f` for exactly that
 /// reason.
+#[cfg(test)]
 pub(crate) fn exec_on_owner<R: Send>(
     owner: &'static dispatch2::DispatchQueue,
     owner_is_main: bool,

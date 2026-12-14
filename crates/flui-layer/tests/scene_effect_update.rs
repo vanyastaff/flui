@@ -90,7 +90,7 @@ fn place(node: SceneNodeId, x: f64, y: f64) -> SceneOp {
 }
 
 fn translate(dx: f64, dy: f64) -> Effect {
-    Effect::from(TransformLayer::new(Matrix4::translation(dx, dy, 0.0)))
+    Effect::from(TransformLayer::at_rest(Matrix4::translation(dx, dy, 0.0)))
 }
 
 fn clip(rect: Rect<f64>) -> Effect {

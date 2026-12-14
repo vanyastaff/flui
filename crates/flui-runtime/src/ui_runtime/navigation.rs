@@ -1,5 +1,7 @@
 //! Navigation addressed to a presentation from outside its widgets (ADR-0330 §5).
 
+use std::cell::Cell;
+
 use flui_foundation::PresentationId;
 use flui_view::navigation::{
     NavigationIntent, NavigationRefused, OpenDeclarations, OpenUrlRefused, OpenedUrl,
@@ -29,12 +31,84 @@ impl UiRuntime {
         presentation: PresentationId,
         intent: NavigationIntent,
     ) -> Result<(), NavigationRefused> {
-        let slot = self
+        let state = self
             .presentations
             .get(presentation)
-            .map(|state| state.url_owner.clone())
             .ok_or(NavigationRefused::NoPresentation)?;
-        self.enter(|_| slot.navigate(intent))
+        let slot = state.url_owner.clone();
+        // The edit's own hooks (`PopScope`, observers, `Route::dispose`) are user
+        // code: the platform hears the stack the edit left even when one of them
+        // panics, and that first panic resumes afterwards.
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let result = failure.contain(|| self.enter(|_| slot.navigate(intent)));
+        failure.contain(|| {
+            if let Some(state) = self.presentations.get(presentation) {
+                state.sync_system_navigation();
+            }
+        });
+        failure.resume();
+        result.expect("BUG: the navigation ran when no panic resumed")
+    }
+
+    /// Deliver a system Back action from the platform shell (Android's
+    /// `OnBackInvokedCallback` or the browser's `popstate` listener) to
+    /// `presentation` (ADR-0255, ADR-0330 §5).
+    ///
+    /// Dispatches a `NamedKey::GoBack` press and release through the
+    /// presentation's focus tree so focused nested routes, modal dialogs and
+    /// custom `BackIntent` actions run first, falling back to the presentation's
+    /// active route stacks (`NavigationOp::Pop`) when keyboard focus sits above
+    /// every route scope. The press is the one a pointer's back button makes
+    /// (`FocusManager::dispatch_pointer_back`): it neither shows keyboard focus
+    /// nor ends a held keyboard key. The window's
+    /// [`PlatformSystemNavigation`](flui_platform::PlatformSystemNavigation)
+    /// state is sent again before returning, even when it did not change, so a
+    /// shell that popped its own entry (the browser's sentinel) re-arms it after
+    /// a `PopScope` refused the pop.
+    pub fn handle_system_back(&self, presentation: PresentationId) -> bool {
+        use flui_platform::input::keyboard::{KeyPress, KeyState};
+
+        let Some(state) = self.presentations.get(presentation) else {
+            return false;
+        };
+        if state.closing_requested.get()
+            || self.host_lifecycle.get()
+                == super::HostLifecycle::Observed(flui_scheduler::AppLifecycleState::Detached)
+        {
+            return false;
+        }
+        self.enter(|_| {
+            let clock = state.clock();
+            let now = clock.now();
+            clock.stamp_input_epoch(now);
+            let time = self.event_time_at(now);
+            let handled = Cell::new(false);
+            let dispatch = Self::dispatch_after_pending_motion(state, || {
+                // Each step is user code; a panic in one still lets the next run.
+                let mut steps = flui_foundation::panic::FirstPanic::new();
+                steps.contain(|| {
+                    handled.set(
+                        state
+                            .focus_manager()
+                            .dispatch_pointer_back(KeyState::Down(KeyPress::First), time)
+                            .is_handled(),
+                    );
+                });
+                steps.contain(|| {
+                    let _ = state
+                        .focus_manager()
+                        .dispatch_pointer_back(KeyState::Up, time);
+                });
+                if !handled.get() {
+                    steps.contain(|| handled.set(state.url_owner.pop_back()));
+                }
+                steps.resume();
+            });
+            // Sent again whatever it was: the shell popped its own entry.
+            state.system_navigation.forget_delivery();
+            self.finish_addressed_input_dispatch(state, dispatch);
+            handled.get()
+        })
     }
 
     /// Open `url`, a URL the platform opened for presentation
@@ -66,7 +140,16 @@ impl UiRuntime {
             .map(|state| state.url_owner.clone())
             .ok_or(NavigationRefused::NoPresentation)?;
         let path = url.path().clone();
-        Ok(self.enter(|_| slot.open_at(path))?)
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        let opened = failure.contain(|| self.enter(|_| slot.open_at(path)));
+        failure.contain(|| {
+            if let Some(state) = self.presentations.get(presentation) {
+                state.sync_system_navigation();
+            }
+        });
+        failure.resume();
+        opened.expect("BUG: the open ran when no panic resumed")?;
+        Ok(())
     }
 
     /// Set the URLs the application declares it opens, which

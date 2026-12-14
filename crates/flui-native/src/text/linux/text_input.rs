@@ -394,6 +394,11 @@ pub(crate) struct TextInputClient {
     /// The content type the input method was last told under this
     /// `enable`.
     content: Cell<Option<ContentType>>,
+    /// Whether the focused field currently holds an active preedit composition.
+    composing: Cell<bool>,
+    /// A content-type status change arrived during active composition and waits
+    /// until composition ends before re-enabling the input method.
+    pending_restatus: Cell<bool>,
     pending: RefCell<Pending>,
     /// The requests made while the client is inside a call into a store.
     queue: HostQueue<MirrorHostOp>,
@@ -547,6 +552,8 @@ impl TextInputClient {
             session: Cell::new(None),
             sessions: IdMint::new(),
             content: Cell::new(None),
+            composing: Cell::new(false),
+            pending_restatus: Cell::new(false),
             pending: RefCell::new(Pending::default()),
             queue: HostQueue::new(),
             retired: Cell::new(false),
@@ -561,6 +568,8 @@ impl TextInputClient {
             return;
         }
         self.queue.clear();
+        self.composing.set(false);
+        self.pending_restatus.set(false);
         if self.enabled.replace(false)
             && let Some(wire) = self.wire()
         {
@@ -708,10 +717,14 @@ impl TextInputClient {
             let Some(client) = this.upgrade() else {
                 return;
             };
+            client.composing.set(edit.composition().is_some());
             if current && let Some(wire) = client.wire_of(session) {
                 send_state(&*wire, edit, ChangeCause::InputMethod);
             }
         });
+        if !self.composing.get() && self.pending_restatus.replace(false) {
+            self.restatus();
+        }
     }
 
     /// The wire while the `enable` of `session` holds: the field it
@@ -762,6 +775,8 @@ impl TextInputClient {
         };
         self.enabled.set(true);
         self.session.set(Some(session));
+        self.composing.set(false);
+        self.pending_restatus.set(false);
         // A batch the input method sent before this `enable` was for the
         // field it served then: its `done` applies nothing here.
         *self.pending.borrow_mut() = Pending::default();
@@ -795,8 +810,8 @@ impl TextInputClient {
     /// The field's status changed, while enabled: a new content type takes a
     /// fresh `enable`, as the protocol lets a compositor ignore one sent
     /// within an enablement, so a field turned protected never keeps the
-    /// hints of ordinary text. The reset forgets the input method's
-    /// composition, so it is committed in the field first.
+    /// hints of ordinary text. While a composition is in progress, the restart
+    /// waits until the composition ends (`TextStoreObserver::status_changed`).
     fn restatus(&self) {
         if !self.enabled.get() {
             return;
@@ -808,7 +823,13 @@ impl TextInputClient {
             // The status query and the enablement it decides run application
             // code: a focus change they request waits for the drain below.
             let _entered = self.queue.enter();
-            if self.content.get() != Some(ContentType::of_store(&*store)) {
+            let wanted = ContentType::of_store(&*store);
+            if self.content.get() == Some(wanted) {
+                self.pending_restatus.set(false);
+            } else if self.composing.get() {
+                self.pending_restatus.set(true);
+            } else {
+                self.pending_restatus.set(false);
                 crate::text::refusal::commit_in_place(&*store);
                 self.enable_on(&wire, &store);
             }
@@ -824,7 +845,16 @@ impl TextInputClient {
         let Some(wire) = self.wire() else {
             return;
         };
-        let _ = self.read(move |session| send_state(&*wire, session, ChangeCause::Other));
+        let this = self.this.clone();
+        let _ = self.read(move |session| {
+            if let Some(client) = this.upgrade() {
+                client.composing.set(session.composition().is_some());
+            }
+            send_state(&*wire, session, ChangeCause::Other);
+        });
+        if !self.composing.get() && self.pending_restatus.replace(false) {
+            self.restatus();
+        }
     }
 
     /// The field moved on the screen: tell the input method where the caret

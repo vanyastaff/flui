@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 
 use flui_protocol::events::{Event, EventFilter, EventKind, ReloadEvent};
 use flui_protocol::method::{EventsSubscribe, Method as _};
-use flui_protocol::reload::{ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind};
+use flui_protocol::reload::{
+    ProcessFallback, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind,
+};
 use flui_protocol::session::ClientRole;
 
 use super::Credentials;
@@ -79,6 +81,16 @@ impl OutcomeWatch {
             subscribed: false,
             stop,
         }
+    }
+
+    /// A watch whose thread ended for `why` before any outcome came, as one whose app exited.
+    #[cfg(test)]
+    pub(crate) fn ended(why: &str) -> Self {
+        let (sender, messages) = mpsc::channel();
+        sender
+            .send(Message::Ended(why.to_owned()))
+            .expect("the watch receives");
+        Self::over(messages, Arc::new(AtomicBool::new(false)))
     }
 
     /// Whether the subscription stands, waiting until `deadline` for it: `Ok(false)` when the
@@ -208,19 +220,19 @@ fn outcome_of(
 pub(crate) enum Settled {
     /// The app applied the build in its process: what the reload came to, at its tier.
     Applied(Reloaded),
-    /// The app did not apply the build in its process; the run restarts the process, for the
-    /// reason given.
-    RestartProcess(String),
+    /// The app did not apply the build in its process; the run restarts the process, and the
+    /// report names why.
+    RestartProcess(ProcessFallback),
 }
 
 impl Settled {
     /// The run's decision from `answer`, the outcome that came by the deadline or none.
     pub(crate) fn of(answer: Option<&ReloadEvent>) -> Self {
         let Some(event) = answer else {
-            return Self::RestartProcess(format!(
-                "the app reported no outcome within {} s",
-                OUTCOME_DEADLINE.as_secs()
-            ));
+            return Self::RestartProcess(ProcessFallback::NoOutcome {
+                waited_ms: u64::try_from(OUTCOME_DEADLINE.as_millis())
+                    .expect("BUG: the outcome deadline is a few seconds"),
+            });
         };
         match &event.outcome {
             ProcessOutcome::Reassembled { behind, .. } => {
@@ -230,14 +242,43 @@ impl Settled {
             ProcessOutcome::Restarted { unapplied } if unapplied.is_empty() => {
                 Self::Applied(Reloaded::applied(ReloadTier::Restart))
             }
-            ProcessOutcome::Restarted { .. } => Self::RestartProcess(
-                "the app restarted, but left settings only a new process applies".to_owned(),
-            ),
-            ProcessOutcome::RestartFailed { reason } => {
-                Self::RestartProcess(format!("the app could not restart: {}", describe(reason)))
+            ProcessOutcome::Restarted { unapplied } => {
+                Self::RestartProcess(ProcessFallback::Unapplied {
+                    settings: unapplied.clone(),
+                })
             }
-            _ => Self::RestartProcess("the app reported an outcome this tool does not know".into()),
+            ProcessOutcome::RestartFailed { reason } => {
+                Self::RestartProcess(ProcessFallback::RestartFailed {
+                    reason: reason.clone(),
+                })
+            }
+            _ => Self::RestartProcess(ProcessFallback::UnrecognizedOutcome),
         }
+    }
+}
+
+/// `fallback` as the run prints it.
+pub(crate) fn describe_fallback(fallback: &ProcessFallback) -> String {
+    match fallback {
+        ProcessFallback::NoOutcome { waited_ms } => {
+            format!(
+                "the app reported no outcome within {} s",
+                waited_ms.div_ceil(1000)
+            )
+        }
+        ProcessFallback::Unapplied { .. } => {
+            "the app restarted, but left settings only a new process applies".to_owned()
+        }
+        ProcessFallback::RestartFailed { reason } => {
+            format!("the app could not restart: {}", describe(reason))
+        }
+        ProcessFallback::AgentGone { message } => {
+            format!("its agent's connection ended ({message})")
+        }
+        ProcessFallback::UnrecognizedOutcome => {
+            "the app reported an outcome this tool does not know".to_owned()
+        }
+        _ => "for a cause this tool does not know".to_owned(),
     }
 }
 
@@ -263,11 +304,11 @@ mod tests {
 
     use flui_protocol::events::ReloadEvent;
     use flui_protocol::reload::{
-        CodeVersion, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind, UnappliedSetting,
-        ViewsBehind,
+        CodeVersion, ProcessFallback, ProcessOutcome, ReloadTier, Reloaded, RestartFailureKind,
+        UnappliedSetting, ViewsBehind,
     };
 
-    use super::{Message, OutcomeWatch, Settled, outcome_of};
+    use super::{Message, OutcomeWatch, Settled, describe_fallback, outcome_of};
 
     fn reload(revision: u64, outcome: ProcessOutcome) -> ReloadEvent {
         ReloadEvent::new(
@@ -329,7 +370,8 @@ mod tests {
         );
     }
 
-    /// No outcome by the deadline, or only an earlier build's, restarts the process.
+    /// No outcome by the deadline, or only an earlier build's, restarts the process, and the
+    /// report names how long the run waited.
     #[test]
     fn a_build_without_an_outcome_restarts_the_process() {
         let answer = waited(
@@ -337,46 +379,78 @@ mod tests {
             vec![reload(2, ProcessOutcome::reassembled(ViewsBehind::new()))],
         );
         assert_eq!(answer, None);
-        assert!(matches!(
-            Settled::of(answer.as_ref()),
-            Settled::RestartProcess(why) if why.contains("no outcome within 10 s")
-        ));
+        let settled = Settled::of(answer.as_ref());
+        assert_eq!(
+            settled,
+            Settled::RestartProcess(ProcessFallback::NoOutcome { waited_ms: 10_000 })
+        );
+        let Settled::RestartProcess(why) = settled else {
+            unreachable!("asserted above");
+        };
+        assert_eq!(
+            describe_fallback(&why),
+            "the app reported no outcome within 10 s"
+        );
     }
 
     /// A restart that failed, one that left a setting unapplied, and an outcome this tool does
-    /// not know each restart the process; a restart that applied everything does not.
+    /// not know each restart the process, with that cause for the report; a restart that applied
+    /// everything does not.
     #[test]
     fn a_failed_restart_restarts_the_process() {
         let settled = |outcome| Settled::of(Some(&reload(1, outcome)));
-        assert!(matches!(
-            settled(ProcessOutcome::RestartFailed {
-                reason: RestartFailureKind::NoApplication
-            }),
-            Settled::RestartProcess(why) if why.contains("cannot restart in its process")
-        ));
-        assert!(matches!(
-            settled(ProcessOutcome::RestartFailed {
-                reason: RestartFailureKind::Launch {
-                    message: "no window".to_owned()
-                }
-            }),
-            Settled::RestartProcess(why) if why.contains("no window")
-        ));
-        assert!(matches!(
-            settled(ProcessOutcome::Restarted {
-                unapplied: vec![UnappliedSetting::Executors]
-            }),
-            Settled::RestartProcess(_)
-        ));
-        assert!(matches!(
-            settled(ProcessOutcome::Unknown),
-            Settled::RestartProcess(_)
-        ));
+        for (outcome, fallback, printed) in [
+            (
+                ProcessOutcome::RestartFailed {
+                    reason: RestartFailureKind::NoApplication,
+                },
+                ProcessFallback::RestartFailed {
+                    reason: RestartFailureKind::NoApplication,
+                },
+                "the app could not restart: it cannot restart in its process",
+            ),
+            (
+                ProcessOutcome::RestartFailed {
+                    reason: RestartFailureKind::Launch {
+                        message: "no window".to_owned(),
+                    },
+                },
+                ProcessFallback::RestartFailed {
+                    reason: RestartFailureKind::Launch {
+                        message: "no window".to_owned(),
+                    },
+                },
+                "the app could not restart: its launch failed: no window",
+            ),
+            (
+                ProcessOutcome::Restarted {
+                    unapplied: vec![UnappliedSetting::Executors],
+                },
+                ProcessFallback::Unapplied {
+                    settings: vec![UnappliedSetting::Executors],
+                },
+                "the app restarted, but left settings only a new process applies",
+            ),
+            (
+                ProcessOutcome::Unknown,
+                ProcessFallback::UnrecognizedOutcome,
+                "the app reported an outcome this tool does not know",
+            ),
+        ] {
+            assert_eq!(settled(outcome), Settled::RestartProcess(fallback.clone()));
+            assert_eq!(describe_fallback(&fallback), printed);
+        }
         assert_eq!(
             settled(ProcessOutcome::Restarted {
                 unapplied: Vec::new()
             }),
             Settled::Applied(Reloaded::applied(ReloadTier::Restart))
+        );
+        assert_eq!(
+            describe_fallback(&ProcessFallback::AgentGone {
+                message: "the app exited".to_owned()
+            }),
+            "its agent's connection ended (the app exited)"
         );
     }
 

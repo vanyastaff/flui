@@ -234,9 +234,28 @@ pub(crate) fn a_layout_builder_feeding_its_own_constraints_paints_without_panick
     /// Hands its one child loose constraints whose width alternates on
     /// every layout, so each rebuild of the child (which relays out this
     /// parent, the child being no relayout boundary) changes them again.
-    #[derive(Debug, Default)]
+    #[derive(Default)]
     struct Alternating {
         layouts: Cell<u32>,
+    }
+    impl Alternating {
+        fn next_width(&self) -> f64 {
+            if self.layouts.get().is_multiple_of(2) {
+                100.0
+            } else {
+                200.0
+            }
+        }
+    }
+    /// Names the width the next layout hands down, which is all the count decides: the
+    /// configuration record prints a delegate, and the count itself differs between the
+    /// retained tree and a cold rebuild that settles at the same width.
+    impl std::fmt::Debug for Alternating {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Alternating")
+                .field("next_width", &self.next_width())
+                .finish()
+        }
     }
     impl MultiChildLayoutDelegate for Alternating {
         fn perform_layout(
@@ -244,13 +263,8 @@ pub(crate) fn a_layout_builder_feeding_its_own_constraints_paints_without_panick
             context: &mut dyn MultiChildLayoutContext,
             _parent_size: Size,
         ) -> flui_rendering::RenderResult<()> {
-            let layouts = self.layouts.get();
-            self.layouts.set(layouts.wrapping_add(1));
-            let width = if layouts.is_multiple_of(2) {
-                100.0
-            } else {
-                200.0
-            };
+            let width = self.next_width();
+            self.layouts.set(self.layouts.get().wrapping_add(1));
             context.layout_child("builder", BoxConstraints::new(0.0, width, 0.0, 50.0))?;
             context.position_child("builder", flui_foundation::geometry::Offset::ZERO);
             Ok(())

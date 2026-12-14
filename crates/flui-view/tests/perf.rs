@@ -52,8 +52,8 @@ use flui_view::element::ElementKind;
 use flui_view::persist::Revision;
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, LifecycleContext,
-    Provided, ProvidedValue, RenderObjectContext, RenderView, StatefulView, StatelessView, View,
-    ViewExt as _, ViewState,
+    Provided, ProvidedValue, RenderObjectContext, RenderView, Signal, StatefulView, StatelessView,
+    View, ViewExt as _, ViewState,
 };
 
 #[global_allocator]
@@ -173,26 +173,20 @@ struct Row {
 }
 
 struct RowState {
-    value: Option<SharedSignal<u32>>,
+    value: Option<Signal<u32>>,
 }
 
 impl StatefulView for Row {
     type State = RowState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         RowState {
-            value: self.value.clone(),
+            value: self.value.as_ref().map(|value| value.bind(ctx)),
         }
     }
 }
 
 impl ViewState<Row> for RowState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        if let Some(value) = &self.value {
-            value.bind(ctx);
-        }
-    }
-
     fn build(&self, _view: &Row, ctx: &dyn BuildContext) -> impl IntoView {
         // The read subscribes this element; the leaf is the same whatever the
         // value, so a write costs this row's build and the leaf's update.
@@ -257,24 +251,20 @@ struct ShadeHost {
 }
 
 struct ShadeHostState {
-    value: SharedSignal<u32>,
+    value: Signal<u32>,
 }
 
 impl StatefulView for ShadeHost {
     type State = ShadeHostState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ShadeHostState {
-            value: self.value.clone(),
+            value: self.value.bind(ctx),
         }
     }
 }
 
 impl ViewState<ShadeHost> for ShadeHostState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.value.bind(ctx);
-    }
-
     fn build(&self, view: &ShadeHost, ctx: &dyn BuildContext) -> impl IntoView {
         Shade {
             value: self.value.get(ctx),
@@ -367,24 +357,20 @@ struct Publisher {
 }
 
 struct PublisherState {
-    value: SharedSignal<u32>,
+    value: Signal<u32>,
 }
 
 impl StatefulView for Publisher {
     type State = PublisherState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         PublisherState {
-            value: self.value.clone(),
+            value: self.value.bind(ctx),
         }
     }
 }
 
 impl ViewState<Publisher> for PublisherState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.value.bind(ctx);
-    }
-
     fn build(&self, view: &Publisher, _ctx: &dyn BuildContext) -> impl IntoView {
         view.child.clone()
     }
@@ -700,4 +686,128 @@ fn settling_the_flush_registry_with_a_pending_waiter_asks_the_heap_for_nothing()
     }
     assert_eq!(woken.count(), 1);
     assert!(changed.as_mut().poll(&mut ctx).is_ready());
+}
+
+#[derive(Clone, StatefulView)]
+struct ManySignalReader {
+    trigger: SharedSignal<u32>,
+    extras: Vec<SharedSignal<u32>>,
+}
+
+struct ManySignalReaderState {
+    trigger: Signal<u32>,
+    extras: Vec<Signal<u32>>,
+}
+
+impl StatefulView for ManySignalReader {
+    type State = ManySignalReaderState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        ManySignalReaderState {
+            trigger: self.trigger.bind(ctx),
+            extras: self.extras.iter().map(|s| s.bind(ctx)).collect(),
+        }
+    }
+}
+
+impl ViewState<ManySignalReader> for ManySignalReaderState {
+    fn build(&self, _view: &ManySignalReader, ctx: &dyn BuildContext) -> impl IntoView {
+        self.trigger.with(ctx, |_| ());
+        for signal in &self.extras {
+            signal.with(ctx, |_| ());
+        }
+        Leaf
+    }
+}
+
+#[test]
+fn clean_frame_with_live_layout_builder_asks_the_heap_for_nothing() {
+    use flui_view::element::LayoutBuilder;
+
+    let trigger_plain = SharedSignal::new(0_u32);
+    let plain = Column {
+        children: vec![
+            Row {
+                value: Some(trigger_plain.clone()),
+            }
+            .boxed(),
+            Leaf.boxed(),
+        ],
+    };
+    let mut t_plain = Tester::mount_unobserved(plain, TestWindow::default());
+    trigger_plain.set(1);
+    t_plain.pump();
+    let (plain_counts, ()) = HeapCounts::during(|| {
+        trigger_plain.set(2);
+        t_plain.pump();
+    });
+    t_plain.finish();
+
+    let trigger_builder = SharedSignal::new(0_u32);
+    let with_builder = Column {
+        children: vec![
+            Row {
+                value: Some(trigger_builder.clone()),
+            }
+            .boxed(),
+            LayoutBuilder::new(|_ctx, _constraints| Leaf).boxed(),
+        ],
+    };
+    let mut t_builder = Tester::mount_unobserved(with_builder, TestWindow::default());
+    trigger_builder.set(1);
+    t_builder.pump();
+    let (builder_counts, ()) = HeapCounts::during(|| {
+        trigger_builder.set(2);
+        t_builder.pump();
+    });
+    t_builder.finish();
+
+    assert_eq!(
+        builder_counts.allocations, plain_counts.allocations,
+        "a clean live LayoutBuilder must allocate 0 extra heap blocks during frame pump: builder={builder_counts:?} vs plain={plain_counts:?}"
+    );
+}
+
+#[test]
+fn rebuilding_element_with_unchanged_signal_dependencies_asks_the_heap_for_nothing() {
+    let trigger_one = SharedSignal::new(0_u32);
+    let mut t_one = Tester::mount_unobserved(
+        Row {
+            value: Some(trigger_one.clone()),
+        },
+        TestWindow::default(),
+    );
+    trigger_one.set(1);
+    t_one.pump();
+    trigger_one.set(2);
+    t_one.pump();
+    let (one_counts, ()) = HeapCounts::during(|| {
+        trigger_one.set(3);
+        t_one.pump();
+    });
+    t_one.finish();
+
+    let trigger_many = SharedSignal::new(0_u32);
+    let extras: Vec<SharedSignal<u32>> = (0..8).map(SharedSignal::new).collect();
+    let mut t_many = Tester::mount_unobserved(
+        ManySignalReader {
+            trigger: trigger_many.clone(),
+            extras,
+        },
+        TestWindow::default(),
+    );
+    trigger_many.set(1);
+    t_many.pump();
+    trigger_many.set(2);
+    t_many.pump();
+    let (many_counts, ()) = HeapCounts::during(|| {
+        trigger_many.set(3);
+        t_many.pump();
+    });
+    t_many.finish();
+
+    assert_eq!(
+        many_counts.allocations, one_counts.allocations,
+        "rebuilding an element with 9 unchanged signal dependencies must allocate no more than 1 signal: many={many_counts:?} vs one={one_counts:?}"
+    );
 }

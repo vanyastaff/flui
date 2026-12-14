@@ -96,6 +96,14 @@ impl Scene {
             });
         });
     }
+
+    /// Sets the pipeline's device pixel ratio.
+    fn set_scale(&self, dpr: f64) {
+        let ratio = flui_foundation::geometry::DevicePixelRatio::try_new(dpr)
+            .expect("valid test scale factor");
+        self.cell
+            .with_mut(|owner| owner.set_device_pixel_ratio(ratio));
+    }
 }
 
 fn counted(watch: &LeaderWatch) -> (Rc<Cell<usize>>, flui_foundation::Subscription) {
@@ -406,4 +414,129 @@ fn an_unapplied_patch_drops_outside_the_pipeline_borrow() {
         drops.iter().all(|free| *free),
         "each annotation dropped with the pipeline free: {drops:?}"
     );
+}
+
+/// `LeaderGeometry::origin` is in logical pixels: a scale-factor change alone
+/// queues nothing for a stationary leader, while a logical move whose device
+/// pixel corner stays unchanged (x = 20 at scale 1 to x = 10 at scale 2)
+/// queues a delivery and reports the new logical origin.
+#[test]
+fn logical_origin_survives_scale_factor_change() {
+    use flui_foundation::geometry::Point;
+
+    let scene = Scene::new(10.0);
+    scene.shift(20.0);
+    let watch = scene.watch(scene.link);
+    let (count, _listening) = counted(&watch);
+
+    scene.paint();
+    scene.complete();
+    assert_eq!(count.get(), 1);
+    assert_eq!(
+        watch.geometry().and_then(|g| g.origin),
+        Some(Point::new(20.0, 0.0)),
+        "initial logical origin at scale 1"
+    );
+
+    // Scale 1 -> 2 with no logical move: device origin moves 20 -> 40, but
+    // logical origin stays 20, so nothing is queued or delivered.
+    scene.set_scale(2.0);
+    scene.paint();
+    scene.complete();
+    assert_eq!(
+        count.get(),
+        1,
+        "stationary leader queues no delivery on scale change"
+    );
+    assert_eq!(
+        watch.geometry().and_then(|g| g.origin),
+        Some(Point::new(20.0, 0.0)),
+        "logical origin stays 20 at scale 2"
+    );
+
+    // Reset to scale 1 at x = 20 (still stationary logically).
+    scene.set_scale(1.0);
+    scene.paint();
+    scene.complete();
+    assert_eq!(count.get(), 1);
+
+    // Move x = 20 -> 10 while scaling 1 -> 2: device origin stays 20, yet the
+    // logical origin changed and must be delivered.
+    scene.shift(10.0);
+    scene.set_scale(2.0);
+    scene.paint();
+    scene.complete();
+    assert_eq!(
+        count.get(),
+        2,
+        "logical move canceled in device pixels is reported"
+    );
+    assert_eq!(
+        watch.geometry().and_then(|g| g.origin),
+        Some(Point::new(10.0, 0.0)),
+    );
+
+    // A watch registered after the frame at scale 2 reads the logical origin
+    // directly from the committed scene.
+    let late = scene.watch(scene.link);
+    assert_eq!(
+        late.geometry().and_then(|g| g.origin),
+        Some(Point::new(10.0, 0.0)),
+    );
+}
+
+/// Leaving the scene and returning at the same geometry before a deferred
+/// post-frame delivery runs advances `absence_epoch`, so listeners can tell an
+/// offstage round trip apart from a steady leader.
+#[test]
+fn absence_epoch_advances_across_deferred_offstage_round_trip() {
+    use flui_objects::RenderOffstage;
+
+    let link = LayerLink::new();
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let (root, registry) = tree::mount(
+        &mut owner,
+        box_node(RenderOffstage::new(false)).label("gate").child(
+            box_node(RenderLeaderLayer::new(link))
+                .child(box_node(RenderSizedBox::fixed(10.0, 20.0))),
+        ),
+    );
+    owner.set_root_id(Some(root));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
+    let cell = PipelineCell::new(owner);
+    let mut host = SceneHost::new();
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("no live owner frame");
+    let gate = registry.get("gate").expect("labelled");
+    let watch = cell.watch_leader(link, frame.post_frame_handle());
+    let (count, _listening) = counted(&watch);
+
+    host.run_cell_frame(&cell).expect("frame 1");
+    frame
+        .drive_frame(Instant::now(), || {}, || {})
+        .expect("complete 1");
+    assert_eq!(count.get(), 1);
+    let initial_geometry = watch.geometry();
+    let initial_epoch = watch.absence_epoch();
+    assert!(initial_geometry.is_some());
+
+    // Leave the scene without draining the post-frame lane (simulating a
+    // deferred delivery), then return at the exact same geometry.
+    cell.with_mut(|owner| {
+        update_render_object::<RenderOffstage>(owner, gate, |g| g.set_offstage(true));
+    });
+    host.run_cell_frame(&cell).expect("frame 2 (offstage)");
+    cell.with_mut(|owner| {
+        update_render_object::<RenderOffstage>(owner, gate, |g| g.set_offstage(false));
+    });
+    host.run_cell_frame(&cell).expect("frame 3 (returned)");
+
+    // Now drain the deferred delivery: geometry matches initial, yet
+    // absence_epoch has incremented by 1.
+    frame
+        .drive_frame(Instant::now(), || {}, || {})
+        .expect("complete deferred");
+    assert_eq!(count.get(), 2);
+    assert_eq!(watch.geometry(), initial_geometry);
+    assert_eq!(watch.absence_epoch(), initial_epoch + 1);
 }

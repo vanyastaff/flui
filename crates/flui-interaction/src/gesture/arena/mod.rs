@@ -2758,6 +2758,19 @@ impl GestureArena {
         })
     }
 
+    /// Whether a member other than `except` holds `pointer`'s open contest on its Down
+    /// (ADR-0424 §4). The binding asks once per contact, after the route's dispatch of the
+    /// Down and before the arena closes for it, and latches the answer: such a contact is
+    /// no tap for a tap region.
+    pub(crate) fn is_held_on_down_except(
+        &self,
+        pointer: PointerId,
+        except: &Weak<dyn GestureArenaMember>,
+    ) -> bool {
+        self.current_slot(pointer)
+            .is_some_and(|slot| slot.data.borrow().is_held_on_down_except(except))
+    }
+
     /// Check if an arena is held.
     pub fn is_held(&self, pointer: PointerId) -> bool {
         self.inspection_slot(pointer)

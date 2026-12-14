@@ -1,9 +1,5 @@
 package dev.flui.platform;
 
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
-import android.os.Build;
 import android.text.Editable;
 import android.text.Selection;
 import android.view.inputmethod.BaseInputConnection;
@@ -155,76 +151,22 @@ final class FluiInputConnection extends BaseInputConnection {
 
     @Override
     public boolean performContextMenuAction(int id) {
-        Editable text = getEditable();
         switch (id) {
-            case android.R.id.selectAll:
-                Selection.setSelection(text, 0, text.length());
-                return edited(true);
-            case android.R.id.copy:
-                return copy(false);
             case android.R.id.cut:
-                return copy(true);
+                view.editCommand(FluiView.EDIT_COMMAND_CUT);
+                return true;
+            case android.R.id.copy:
+                view.editCommand(FluiView.EDIT_COMMAND_COPY);
+                return true;
             case android.R.id.paste:
             case android.R.id.pasteAsPlainText:
-                paste();
+                view.editCommand(FluiView.EDIT_COMMAND_PASTE);
+                return true;
+            case android.R.id.selectAll:
+                view.editCommand(FluiView.EDIT_COMMAND_SELECT_ALL);
                 return true;
             default:
                 return false;
-        }
-    }
-
-    /**
-     * Copy the selected text to the clipboard and, for a cut, delete it from
-     * the mirror as one input method edit. A protected field refuses both:
-     * its mirror holds bullets, and its text never leaves it. An empty
-     * selection copies nothing.
-     */
-    private boolean copy(boolean cut) {
-        if (view.isProtected()) {
-            return false;
-        }
-        Editable text = getEditable();
-        int start = Selection.getSelectionStart(text);
-        int end = Selection.getSelectionEnd(text);
-        int from = Math.max(0, Math.min(start, end));
-        int to = Math.min(text.length(), Math.max(start, end));
-        if (from >= to) {
-            return true;
-        }
-        ClipboardManager clipboard = (ClipboardManager) view.getContext()
-                .getSystemService(Context.CLIPBOARD_SERVICE);
-        if (clipboard == null) {
-            return false;
-        }
-        clipboard.setPrimaryClip(ClipData.newPlainText(null, text.subSequence(from, to)));
-        if (!cut) {
-            return true;
-        }
-        BaseInputConnection.removeComposingSpans(text);
-        text.delete(from, to);
-        Selection.setSelection(text, from);
-        return edited(true);
-    }
-
-    /**
-     * Paste the clipboard into the mirror: through the view's content
-     * receiver where the platform has one (API 31), before it as the text
-     * {@link FluiView#clipText} admits.
-     */
-    private void paste() {
-        ClipboardManager clipboard = (ClipboardManager) view.getContext()
-                .getSystemService(Context.CLIPBOARD_SERVICE);
-        ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
-        if (clip == null) {
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= 31) {
-            FluiContentReceiver.paste(view, clip);
-            return;
-        }
-        CharSequence text = FluiView.clipText(clip);
-        if (text != null) {
-            view.receiveText(text);
         }
     }
 

@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use flui_animation::{Animation, ProxyAnimation};
 use flui_foundation::TextDirection;
+use flui_layer::TransformTrack;
 use flui_objects::{TransformMotion, TranslationFraction};
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
@@ -47,6 +48,9 @@ pub struct SlideTransition {
     position: std::rc::Rc<dyn Animation<TranslationFraction>>,
     transform_hit_tests: bool,
     text_direction: Option<TextDirection>,
+    /// The whole motion over `position`, in fractions of the child's size, that the raster
+    /// side draws (ADR-0439 §2); set by a widget that lowers its run to a track.
+    track: Option<TransformTrack>,
     child: Child,
 }
 
@@ -57,6 +61,7 @@ impl SlideTransition {
             position,
             transform_hit_tests: true,
             text_direction: None,
+            track: None,
             child: Child::empty(),
         }
     }
@@ -72,6 +77,13 @@ impl SlideTransition {
     /// transition and keeps its own child slot.
     pub(crate) fn child_slot(mut self, child: Child) -> Self {
         self.child = child;
+        self
+    }
+
+    /// States the whole motion over `position` as a track the raster side draws, for a
+    /// widget that holds `position` at its run's target (`RenderAnimatedTransform::set_track`).
+    pub(crate) fn track(mut self, track: Option<TransformTrack>) -> Self {
+        self.track = track;
         self
     }
 
@@ -122,6 +134,7 @@ impl ViewState<SlideTransition> for SlideTransitionState {
                 text_direction: view.resolved_direction(),
             },
             transform_hit_tests: view.transform_hit_tests,
+            track: view.track,
             text_direction: view.resolved_direction(),
             child: view.child.clone(),
         }

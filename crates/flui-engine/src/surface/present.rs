@@ -289,7 +289,9 @@ where
     loop {
         match backend.acquire()? {
             SurfaceAcquireOutcome::Success(frame) => {
-                backend.recovery().suboptimal_answered = false;
+                let recovery = backend.recovery();
+                recovery.suboptimal_answered = false;
+                recovery.reconfigure_after_present = false;
                 return Ok(Some(frame));
             }
             SurfaceAcquireOutcome::Suboptimal(frame) => {
@@ -683,5 +685,49 @@ mod surface_acquisition_tests {
                 assert_eq!(surface.calls, calls, "{}: frame {frame}", case.name);
             }
         }
+    }
+
+    #[test]
+    fn success_clears_stale_reconfigure_after_present() {
+        let mut surface = FakeSurface {
+            outcomes: vec![
+                SurfaceAcquireOutcome::Suboptimal(1),
+                SurfaceAcquireOutcome::Success(2),
+                SurfaceAcquireOutcome::Suboptimal(3),
+            ]
+            .into_iter(),
+            recreations: Vec::new().into_iter(),
+            calls: Vec::new(),
+            recovery: SurfaceRecovery::default(),
+        };
+
+        // Frame 1 acquires Suboptimal and fails before presenting (no post-present settle).
+        assert_eq!(
+            acquire_surface_texture_with(&mut surface).expect("frame 1"),
+            Some(1)
+        );
+        assert!(surface.recovery.reconfigure_after_present);
+
+        // Frame 2 acquires Success: stale flag must be cleared so no spurious reconfigure runs.
+        assert_eq!(
+            acquire_surface_texture_with(&mut surface).expect("frame 2"),
+            Some(2)
+        );
+        surface.calls.clear();
+        assert!(!surface.recovery.reconfigure_after_present);
+        assert!(
+            !reconfigure_after_suboptimal_present(&mut surface).expect("frame 2 settle"),
+            "optimal frame must not trigger a reconfigure"
+        );
+        assert_eq!(surface.calls, [] as [&str; 0]);
+
+        // Frame 3 genuinely becomes Suboptimal and must still reconfigure once.
+        assert_eq!(
+            acquire_surface_texture_with(&mut surface).expect("frame 3"),
+            Some(3)
+        );
+        surface.calls.clear();
+        assert!(reconfigure_after_suboptimal_present(&mut surface).expect("frame 3 settle"));
+        assert_eq!(surface.calls, vec!["reconfigure"]);
     }
 }

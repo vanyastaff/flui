@@ -20,7 +20,7 @@ use super::SubmitCallback;
 use crate::interaction::actions::{
     Action, ActionOutcome, ActivateIntent, ActivationPressIntent, DismissIntent,
 };
-use crate::support::command_modifiers;
+use crate::support::{command_modifiers, has_any_command_modifier};
 use crate::text::controller::TextEditingController;
 
 /// The keys a field types or ignores that the default bindings would turn
@@ -221,8 +221,10 @@ pub(super) fn build_key_handler(
             Key::Named(NamedKey::Backspace) => {
                 if is_word_jump_modifier(modifiers, platform) {
                     controller.delete_word_backward();
-                } else {
+                } else if !has_any_command_modifier(modifiers) {
                     controller.backspace();
+                } else {
+                    return KeyEventResult::Ignored;
                 }
                 KeyEventResult::Handled
             }
@@ -231,8 +233,10 @@ pub(super) fn build_key_handler(
             Key::Named(NamedKey::Delete) => {
                 if is_word_jump_modifier(modifiers, platform) {
                     controller.delete_word_forward();
-                } else {
+                } else if !has_any_command_modifier(modifiers) {
                     controller.delete_forward();
+                } else {
+                    return KeyEventResult::Ignored;
                 }
                 KeyEventResult::Handled
             }
@@ -258,10 +262,13 @@ pub(super) fn build_key_handler(
             // toward the end. Inside a run against the line's direction the
             // step stays by offset.
             Key::Named(arrow @ (NamedKey::ArrowLeft | NamedKey::ArrowRight)) => {
+                let by_word = is_word_jump_modifier(modifiers, platform);
+                if !by_word && has_any_command_modifier(modifiers) {
+                    return KeyEventResult::Ignored;
+                }
                 let toward_start =
                     (*arrow == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
                 let extend = modifiers.contains(Modifiers::SHIFT);
-                let by_word = is_word_jump_modifier(modifiers, platform);
                 match (toward_start, by_word, extend) {
                     (true, true, true) => controller.extend_selection_word_left(),
                     (true, true, false) => controller.move_caret_word_left(),
@@ -275,6 +282,9 @@ pub(super) fn build_key_handler(
                 KeyEventResult::Handled
             }
             Key::Named(NamedKey::Home) => {
+                if has_any_command_modifier(modifiers) {
+                    return KeyEventResult::Ignored;
+                }
                 if modifiers.contains(Modifiers::SHIFT) {
                     controller.extend_selection_home();
                 } else {
@@ -283,6 +293,9 @@ pub(super) fn build_key_handler(
                 KeyEventResult::Handled
             }
             Key::Named(NamedKey::End) => {
+                if has_any_command_modifier(modifiers) {
+                    return KeyEventResult::Ignored;
+                }
                 if modifiers.contains(Modifiers::SHIFT) {
                     controller.extend_selection_end();
                 } else {

@@ -19,7 +19,7 @@
 
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod android;
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) mod apple;
 mod headless;
 #[cfg(any(wayland_host, x11_host))]

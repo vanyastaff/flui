@@ -147,6 +147,45 @@ impl PipelineOwner {
         drained
     }
 
+    /// Drains paint-phase marks (`Paint` and `CompositedLayerUpdate`) raised
+    /// in the local dirty inbox during layout so they take effect in this
+    /// frame's paint pass instead of waiting for the next frame. Any non-paint
+    /// marks (such as `Layout`) remain queued for the next full drain.
+    pub(super) fn drain_pending_paint_marks(&mut self) {
+        if !self.local_dirty.has_pending() {
+            return;
+        }
+        let paint_mask = super::super::local_invalidation::bit(DirtyKind::Paint)
+            | super::super::local_invalidation::bit(DirtyKind::CompositedLayerUpdate);
+        let mut local = std::mem::take(&mut self.local_drained);
+        self.local_dirty.drain_mask_into(paint_mask, &mut local);
+        if local.is_empty() {
+            self.local_drained = local;
+            return;
+        }
+        let mut recovery = PanicRecovery::new();
+        {
+            let mut scope = recovery.scope();
+            for queued in local.drain(..) {
+                if !self
+                    .render_tree
+                    .get(queued.id)
+                    .is_some_and(|node| node.is_attached_for(queued.epoch))
+                {
+                    continue;
+                }
+                for kind in [DirtyKind::Paint, DirtyKind::CompositedLayerUpdate] {
+                    if queued.marks & super::super::local_invalidation::bit(kind) == 0 {
+                        continue;
+                    }
+                    self.apply_pending_mark(queued.id, kind, &mut scope);
+                }
+            }
+        }
+        self.local_drained = local;
+        recovery.finish();
+    }
+
     fn apply_pending_mark(
         &mut self,
         id: RenderId,

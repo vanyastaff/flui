@@ -24,6 +24,7 @@ autotests = false
 
 [dependencies]
 rustc-hash.workspace = true
+smallvec.workspace = true
 serde = { workspace = true, optional = true }
 flui-rendering = { workspace = true }
 flui-layer = { workspace = true }

@@ -285,6 +285,13 @@ impl<P: Protocol> RenderState<P> {
     pub fn clear_layout_cache(&mut self) -> bool {
         self.layout_cache.clear()
     }
+
+    /// Drops cached dry-layout sizes and dry baselines on this node, keeping
+    /// cached intrinsic dimensions. Returns `true` if any dry entry was
+    /// cleared.
+    pub fn clear_dry_layout_cache(&mut self) -> bool {
+        self.layout_cache.clear_dry()
+    }
 }
 
 impl<P: Protocol> Default for RenderState<P> {

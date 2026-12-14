@@ -43,7 +43,7 @@ use flui_interaction::events::PointerKind;
 
 use flui_interaction::pointer::{HitTestEntry, HitTestResult};
 
-use super::PipelineOwner;
+use super::{HitQuery, PipelineOwner};
 
 /// Which nodes take a hit through their expanded area during one walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,29 +78,30 @@ pub(super) struct HitWalk {
     candidates: Vec<SlopCandidate>,
     /// Whether the walk hit a node that blocks expanded areas.
     hit_barrier: bool,
-    /// The kind of pointer asking, whose minimum target sizes each area.
-    kind: PointerKind,
+    /// The kind of pointer asking, whose minimum target sizes each area, and the time the
+    /// walk reads tracks at.
+    query: HitQuery,
     /// The first render object panic, held until the walk is complete.
     first_panic: Option<Box<dyn std::any::Any + Send>>,
 }
 
 impl HitWalk {
-    pub(super) const fn visual(kind: PointerKind) -> Self {
+    pub(super) const fn visual(query: HitQuery) -> Self {
         Self {
             pass: SlopPass::Visual,
             candidates: Vec::new(),
             hit_barrier: false,
-            kind,
+            query,
             first_panic: None,
         }
     }
 
-    const fn expand(id: RenderId, kind: PointerKind) -> Self {
+    const fn expand(id: RenderId, query: HitQuery) -> Self {
         Self {
             pass: SlopPass::Expand(id),
             candidates: Vec::new(),
             hit_barrier: false,
-            kind,
+            query,
             first_panic: None,
         }
     }
@@ -157,7 +158,12 @@ impl HitWalk {
 
     /// The kind of pointer the walk tests for.
     pub(super) const fn kind(&self) -> PointerKind {
-        self.kind
+        self.query.kind()
+    }
+
+    /// The time the walk reads tracks at.
+    pub(super) const fn time(&self) -> flui_layer::TrackTime {
+        self.query.time()
     }
 
     /// Whether any expanded area may still take the position.
@@ -227,7 +233,7 @@ impl PipelineOwner {
         base: usize,
         walk: &mut HitWalk,
     ) -> Option<bool> {
-        let kind = walk.kind;
+        let query = walk.query;
         let mut candidates = std::mem::take(&mut walk.candidates);
         // Stable: equal distances keep visit order, topmost first.
         candidates.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -237,7 +243,7 @@ impl PipelineOwner {
         for candidate in candidates {
             walk.discard(expanded.path_mut().drain(..));
             expanded.clear();
-            let mut rewalk = HitWalk::expand(candidate.id, kind);
+            let mut rewalk = HitWalk::expand(candidate.id, query);
             let hit = self.hit_test_subtree(root_id, position, &mut expanded, &mut rewalk);
             if let Some(payload) = rewalk.first_panic {
                 walk.contain_panic(payload);

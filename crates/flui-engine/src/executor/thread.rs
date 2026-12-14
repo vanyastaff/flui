@@ -182,10 +182,16 @@ fn serve<B: RasterBackend>(
         owed |= hand_over(caught, shared);
         owed |= shared.note_step();
         let due = rebuild_due_in(&executor, shared, &mut owed);
+        let tick = tick_due_in(&executor, shared, &mut owed);
         if std::mem::take(&mut owed) {
             wake_owner(wake, shared);
         }
-        shared.wait_for_ring(due);
+        // The earlier of the two: a tracked scene is drawn at its next tick whether or not
+        // the owner sends anything by then (ADR-0439 §3).
+        shared.wait_for_ring(match (due, tick) {
+            (Some(due), Some(tick)) => Some(due.min(tick)),
+            (due, tick) => due.or(tick),
+        });
     }
     let mut caught = FirstPanic::new();
     caught.contain(|| executor.shutdown());
@@ -241,6 +247,24 @@ fn rebuild_due_in<B: RasterBackend>(
     let now = caught.contain(|| executor.clock.now());
     *owed |= hand_over(caught, shared);
     Some(due.saturating_duration_since(now?))
+}
+
+/// How long until the earliest tracked scene's next tick (ADR-0439 §3); `None` while no
+/// track moves, so the thread waits for a ring.
+///
+/// The wait is the clock's distance in real time, as a rebuild's is: a manual clock that
+/// stands still is read again once an interval while a track moves, and a clock that
+/// panics paces nothing.
+fn tick_due_in<B: RasterBackend>(
+    executor: &RasterExecutor<B>,
+    shared: &SharedState,
+    owed: &mut bool,
+) -> Option<Duration> {
+    let tick = executor.next_track_tick()?;
+    let mut caught = FirstPanic::new();
+    let now = caught.contain(|| flui_layer::TrackTime::now(&*executor.clock));
+    *owed |= hand_over(caught, shared);
+    Some(tick.saturating_duration_since(now?))
 }
 
 impl ExecutorHandle {

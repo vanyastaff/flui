@@ -1,0 +1,5 @@
+error[E0599]: no method named `on_expand` found for struct `Semantics` in the current scope
+ --> tests/ui/semantics_has_no_bare_expand_handler.rs:4:44
+  |
+4 |     let _ = flui_widgets::Semantics::new().on_expand(|_ctx| {});
+  |                                            ^^^^^^^^^ method not found in `Semantics`

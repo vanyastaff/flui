@@ -21,9 +21,9 @@
 //!   to do with a missing in-band item (request it, etc.).
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions, asked_extent};
+use super::logical_slot_map::LogicalSlotMap;
 use super::placement::Placed;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 
@@ -59,14 +59,15 @@ const ADAPTIVE_ESTIMATE_RELATIVE_TOLERANCE: f64 = 0.05;
 /// | `offset`             | `scroll_offset`                                           |
 /// | `main_extent`        | `remaining_paint_extent`                                  |
 /// | `cache_before`       | `(-cache_origin).max(0)` — cache behind the leading edge  |
-/// | `cache_after`        | `(remaining_cache_extent - remaining_paint_extent).max(0)`|
+/// | `cache_after`        | `(remaining_cache_extent + cache_origin - remaining_paint_extent).max(0)` |
 ///
 /// This is a free function that lives *outside* the `virtualization` module
 /// (which must stay protocol-agnostic).
 #[inline]
 pub(super) fn constraints_to_scroll_window(c: &SliverConstraints) -> ScrollWindow {
     let cache_before = (-c.cache_origin).max(0.0);
-    let cache_after = (c.remaining_cache_extent - c.remaining_paint_extent).max(0.0);
+    let cache_after =
+        (c.remaining_cache_extent + c.cache_origin - c.remaining_paint_extent).max(0.0);
     ScrollWindow {
         offset: c.scroll_offset,
         main_extent: c.remaining_paint_extent,
@@ -179,6 +180,26 @@ pub(super) trait BandRows {
     /// How far row `index` is set in across the axis: it is laid out in the
     /// cross-axis extent left after it, in logical pixels.
     fn inset(&self, index: usize, cross_axis_extent: f64) -> f64;
+
+    /// Whether a reveal clip hides row `index` whole under `virtualizer`.
+    fn is_hidden(&self, _virtualizer: &Virtualizer, _index: usize) -> bool {
+        false
+    }
+
+    /// The first row in `index..last` not hidden whole by a reveal clip, or `last`.
+    fn next_visible(&self, _virtualizer: &Virtualizer, index: usize, last: usize) -> usize {
+        index.min(last)
+    }
+
+    /// The last row in `first..index` not hidden whole by a reveal clip.
+    fn previous_visible(
+        &self,
+        _virtualizer: &Virtualizer,
+        index: usize,
+        first: usize,
+    ) -> Option<usize> {
+        (index > first).then(|| index - 1)
+    }
 }
 
 /// A delegate and the dimensions its answers are asked under, for one
@@ -359,9 +380,51 @@ fn previous_taking_room(v: &Virtualizer, mut index: usize, first: usize) -> Opti
     None
 }
 
+/// The first item in `index..last` that takes room and is not hidden whole by a
+/// reveal clip, or `last`.
+fn next_visible_taking_room(
+    v: &Virtualizer,
+    rows: Option<&dyn BandRows>,
+    mut index: usize,
+    last: usize,
+) -> usize {
+    loop {
+        let room = next_taking_room(v, index, last);
+        let Some(rows) = rows else {
+            return room;
+        };
+        let visible = rows.next_visible(v, room, last);
+        if visible == room || visible >= last {
+            return visible;
+        }
+        index = visible;
+    }
+}
+
+/// The last item in `first..index` that takes room and is not hidden whole by a
+/// reveal clip.
+fn previous_visible_taking_room(
+    v: &Virtualizer,
+    rows: Option<&dyn BandRows>,
+    mut index: usize,
+    first: usize,
+) -> Option<usize> {
+    loop {
+        let room = previous_taking_room(v, index, first)?;
+        let Some(rows) = rows else {
+            return Some(room);
+        };
+        let visible = rows.previous_visible(v, room + 1, first)?;
+        if visible == room {
+            return Some(visible);
+        }
+        index = visible + 1;
+    }
+}
+
 /// Holds a band to at most `limit` items that take room, keeping `lead`, the
-/// first visible item that does. Items of zero extent inside the band are
-/// neither counted nor built.
+/// first visible item that does. Items of zero extent or hidden whole by a
+/// reveal clip inside the band are neither counted nor built.
 #[derive(Clone, Copy, Debug)]
 struct BandCut {
     lead: usize,
@@ -372,25 +435,31 @@ impl BandCut {
     /// `[first, last)` when at most the limit of its items take room;
     /// otherwise the span of the limit's worth of them from the lead on, and
     /// before the lead what the limit leaves once the band reaches `last`.
-    fn cut(self, v: &Virtualizer, first: usize, last: usize) -> (usize, usize) {
+    fn cut(
+        self,
+        v: &Virtualizer,
+        rows: Option<&dyn BandRows>,
+        first: usize,
+        last: usize,
+    ) -> (usize, usize) {
         if last.saturating_sub(first) <= self.limit {
             return (first, last);
         }
-        let start = next_taking_room(v, self.lead.clamp(first, last - 1), last);
+        let start = next_visible_taking_room(v, rows, self.lead.clamp(first, last - 1), last);
         let mut counted = 0;
         let mut end = start;
         let mut at = start;
         while at < last && counted < self.limit {
             counted += 1;
             end = at + 1;
-            at = next_taking_room(v, end, last);
+            at = next_visible_taking_room(v, rows, end, last);
         }
         if at >= last {
             end = last;
         }
         let mut begin = start.min(end);
         while counted < self.limit {
-            let Some(before) = previous_taking_room(v, begin, first) else {
+            let Some(before) = previous_visible_taking_room(v, rows, begin, first) else {
                 begin = first;
                 break;
             };
@@ -466,36 +535,47 @@ impl BandExtents<'_> {
         }
     }
 
+    /// The row-placement mapping when an authored source does not lie at the
+    /// index's offsets.
+    fn rows(&self) -> Option<&dyn BandRows> {
+        match self {
+            Self::Authored(AuthoredExtents { rows, .. }) => *rows,
+            Self::Measured => None,
+        }
+    }
+
     /// The next item at or after `index` and before `last` the band settles:
     /// every item for a measured source; for an authored one the next item
-    /// that takes room or holds a resident, so a run of answered zero extents
-    /// costs one query and its residents are still laid out, at zero.
+    /// that takes room (and is not hidden whole by a reveal clip) or holds a
+    /// resident, so a run of answered zero extents or hidden reveal rows costs
+    /// one query and its residents are still laid out.
     fn next_in_band(
         &self,
         virtualizer: &Virtualizer,
         index: usize,
         last: usize,
-        logical_to_slot: &BTreeMap<usize, usize>,
+        logical_to_slot: &LogicalSlotMap,
     ) -> usize {
         match self {
             Self::Measured => index,
-            Self::Authored(_) => {
-                let resident = logical_to_slot
-                    .range(index..last)
-                    .next()
-                    .map_or(last, |(&logical, _)| logical);
-                next_taking_room(virtualizer, index, last).min(resident)
+            Self::Authored(AuthoredExtents { rows, .. }) => {
+                let resident = logical_to_slot.first_in(index..last).unwrap_or(last);
+                next_visible_taking_room(virtualizer, *rows, index, last).min(resident)
             }
         }
     }
 
     /// Whether an absent in-band item is requested: always for a measured
     /// source, whose extent is known only once its child is laid out; for an
-    /// authored one only when the item takes room.
+    /// authored one only when the item takes room and is not hidden whole by a
+    /// reveal clip.
     fn builds_absent(&self, virtualizer: &Virtualizer, logical_i: usize) -> bool {
         match self {
             Self::Measured => true,
-            Self::Authored(_) => takes_room(virtualizer, logical_i),
+            Self::Authored(AuthoredExtents { rows, .. }) => {
+                takes_room(virtualizer, logical_i)
+                    && !rows.is_some_and(|rows| rows.is_hidden(virtualizer, logical_i))
+            }
         }
     }
     /// Settles the extent of the item `logical_i`, laying out its resident in
@@ -549,8 +629,8 @@ impl BandExtents<'_> {
 /// under `constraints`: painted and cached where the window and the cache
 /// reach, overflowing when it is longer than the window or scrolled.
 pub(super) fn band_geometry(constraints: &SliverConstraints, scroll_extent: f64) -> SliverGeometry {
-    let paint_extent = calc_paint_offset(constraints, 0.0, scroll_extent);
-    let cache_extent = calc_cache_offset(constraints, 0.0, scroll_extent);
+    let paint_extent = constraints.calculate_paint_offset(0.0, scroll_extent);
+    let cache_extent = constraints.calculate_cache_offset(0.0, scroll_extent);
     SliverGeometry::new(scroll_extent, paint_extent, 0.0)
         .with_max_paint_extent(scroll_extent)
         .with_cache_extent(cache_extent)
@@ -593,27 +673,6 @@ pub(super) fn take_anchor_correction(pending_correction: &mut f64) -> Option<f64
     }
 }
 
-// Pure-function mirrors of `RenderSliver::calculate_paint_offset` /
-// `calculate_cache_offset`.  Identical formulae, but free functions avoid
-// requiring `&self` in the shared walk.
-#[inline]
-fn calc_paint_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
-    debug_assert!(from <= to);
-    let a = c.scroll_offset;
-    let b = c.scroll_offset + c.remaining_paint_extent;
-    (to.min(b) - from.max(a)).max(0.0)
-}
-
-#[inline]
-fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
-    debug_assert!(from <= to);
-    let a = c.scroll_offset + c.cache_origin;
-    let b = c.scroll_offset + c.remaining_cache_extent;
-    (to.min(b) - from.max(a))
-        .max(0.0)
-        .min(c.remaining_cache_extent)
-}
-
 // ============================================================================
 // SHARED BAND-WALK
 // ============================================================================
@@ -630,7 +689,7 @@ fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
 ///
 /// - `virtualizer`: per-item extent store with `O(log n)` range queries.
 /// - `logical_to_slot`: logical-index → dense-slot map; cleared and rebuilt
-///   on each pass.  Kept on the caller to reuse the `BTreeMap` allocation.
+///   on each pass.  Kept on the caller to reuse its [`LogicalSlotMap`] buffer.
 /// - `item_count`: total known item count.  May be shrunken mid-pass by the
 ///   `NoChild` outcome of `on_absent`.
 /// - `pending_correction`: the anchor-correction accumulator (see
@@ -666,7 +725,7 @@ fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
 )]
 pub(super) fn walk_virtualizer_band<'ctx, G>(
     virtualizer: &mut Virtualizer,
-    logical_to_slot: &mut BTreeMap<usize, usize>,
+    logical_to_slot: &mut LogicalSlotMap,
     item_count: &mut usize,
     pending_correction: &mut f64,
     // Latches the count already warned about, so an unbounded window that
@@ -727,6 +786,7 @@ where
     };
     let (cache_first, cache_last) = band_cut.cut(
         virtualizer,
+        extents.rows(),
         range.cache_first,
         range.cache_last.min(band_ceiling),
     );
@@ -769,7 +829,7 @@ where
             break;
         }
 
-        let slot = logical_to_slot.get(&logical_i).copied();
+        let slot = logical_to_slot.get(logical_i);
         let resident = extents.settle(
             ctx,
             virtualizer,
@@ -854,7 +914,7 @@ where
     // is at worst a child the re-run evicts next pass, never a lost one.
     //
     // An index the widening pulls in that is ALREADY attached is laid out
-    // here, exactly as step 4 lays out the first query's residents: step 10
+    // here, exactly as step 4 lays out the first query's residents: step 7
     // positions every in-band child from the virtualizer's extents, and a
     // resident positioned from an extent this pass never measured (its
     // view changed size, or the pass adapted the hint under it) would be
@@ -885,6 +945,7 @@ where
         let widened = virtualizer.query(&extents.window(virtualizer, constraints));
         let (next_first, next_last) = band_cut.cut(
             virtualizer,
+            extents.rows(),
             widened.cache_first.min(covered_first),
             widened.cache_last.max(covered_last).min(band_ceiling),
         );
@@ -899,7 +960,7 @@ where
                 extents.next_in_band(virtualizer, span_first, span_last, logical_to_slot);
             while !stop && next < span_last {
                 let logical_i = next;
-                let slot = logical_to_slot.get(&logical_i).copied();
+                let slot = logical_to_slot.get(logical_i);
                 let resident = extents.settle(
                     ctx,
                     virtualizer,
@@ -949,21 +1010,19 @@ where
     // double-remove between the render and element sides.
     let dense_now = ctx.child_count();
 
-    // ── 6. Build slot → logical map for positioning ───────────────────────
-    // Rebuilt after the layout pass so newly-materialized children are
-    // included.
-    let slot_to_logical: Vec<Option<usize>> = (0..dense_now)
-        .map(|slot| ctx.child_parent_data(slot).map(|pd| pd.index))
-        .collect();
+    // ── 6. Compute geometry ────────────────────────────────────────────────
+    let geometry = band_geometry(constraints, virtualizer.total_extent().value());
 
-    // ── 7. Write layout_offset to parent data ─────────────────────────────
-    // O(K · log n): K slot reads, each offset_of O(log n).
-    for (slot, maybe_logical) in slot_to_logical.iter().enumerate() {
-        let Some(&logical_i) = maybe_logical.as_ref() else {
+    // ── 7. Write layout_offset to parent data and position in-band children ─
+    // Run after geometry is known so `child_paint_offset` clips in the same
+    // pass, computing `virtualizer.offset_of` once per in-band slot with no
+    // intermediate `slot_to_logical` allocation.
+    placed.clear();
+    for slot in 0..dense_now {
+        let Some(logical_i) = ctx.child_parent_data(slot).map(|pd| pd.index) else {
             continue;
         };
-        let in_band = logical_i >= cache_first && logical_i < cache_last;
-        if !in_band {
+        if logical_i < cache_first || logical_i >= cache_last {
             continue;
         }
         let layout_offset = virtualizer.offset_of(logical_i);
@@ -971,24 +1030,6 @@ where
             pd.index = logical_i;
             pd.layout_offset = layout_offset;
         }
-    }
-
-    // ── 8. Compute geometry ────────────────────────────────────────────────
-    let geometry = band_geometry(constraints, virtualizer.total_extent().value());
-
-    // ── 9. Position in-band children ───────────────────────────────────────
-    placed.clear();
-    // Run after geometry is known so `child_paint_offset` clips correctly.
-    // O(K · log n): K slots, each offset_of + stored_extent O(log n).
-    for (slot, maybe_logical) in slot_to_logical.iter().enumerate() {
-        let Some(&logical_i) = maybe_logical.as_ref() else {
-            continue;
-        };
-        let in_band = logical_i >= cache_first && logical_i < cache_last;
-        if !in_band {
-            continue;
-        }
-        let layout_offset = virtualizer.offset_of(logical_i);
         let item_extent = stored_extent(virtualizer, logical_i);
         let paint_offset = child_paint_offset(constraints, &geometry, layout_offset, item_extent);
         ctx.position_child(slot, paint_offset);
@@ -1001,7 +1042,7 @@ where
         });
     }
 
-    // ── 10. Anchor correction ───────────────────────────────────────────────
+    // ── 8. Anchor correction ────────────────────────────────────────────────
     let geometry = match take_anchor_correction(pending_correction) {
         Some(correction) => geometry.with_scroll_offset_correction(correction),
         None => geometry,

@@ -1352,9 +1352,38 @@ fn a_named_pipe_without_a_writer_does_not_stall_the_caller() {
         "asking returned after {:?}",
         asked.elapsed()
     );
-    assert_eq!(settle(&mut host, completion), Ok(Ok(())));
+    assert_eq!(
+        settle(&mut host, completion),
+        Ok(Err(LaunchError::NotADocument))
+    );
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "settling a named pipe without a writer stalled for {:?}",
+        asked.elapsed()
+    );
     writer.join().expect("the writer ends");
     let _ = std::fs::remove_file(&fifo);
+}
+
+#[test]
+fn an_unlinked_document_is_refused_as_not_a_document() {
+    let portal = StandIn::serve();
+    let (mut host, launcher) = acquire::<LauncherCapability>(&portal.plugin());
+    let launcher = launcher.expect("the portal provides a launcher on Linux");
+    let temp =
+        std::env::temp_dir().join(format!("flui-system-unlinked-{}.txt", std::process::id()));
+    std::fs::write(&temp, b"gone").expect("a temporary document");
+    let held = std::fs::File::open(&temp).expect("opened before unlink");
+    std::fs::remove_file(&temp).expect("unlinked while descriptor stays open");
+    let proc_fd = std::path::PathBuf::from(format!(
+        "/proc/self/fd/{}",
+        std::os::fd::AsRawFd::as_raw_fd(&held)
+    ));
+    assert_eq!(
+        settle(&mut host, launcher.open_path(&proc_fd)),
+        Ok(Err(LaunchError::NotADocument))
+    );
+    drop(held);
 }
 
 /// Pump `host` until `ready` holds.

@@ -1,0 +1,5 @@
+error[E0599]: no method named `writer_source` found for reference `&dyn BuildContext` in the current scope
+ --> tests/ui/build_context_has_no_writer_source.rs:7:21
+  |
+7 |         let _ = ctx.writer_source();
+  |                     ^^^^^^^^^^^^^ method not found in `&dyn BuildContext`

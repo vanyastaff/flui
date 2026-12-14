@@ -1000,3 +1000,166 @@ pub(crate) mod parley_measurement {
         );
     }
 }
+
+/// A painter holds room for one layout: an invalidation keeps the dropped
+/// layout's buffers in the same slot, so a render object, which holds a
+/// painter for every paragraph of a tree, pays for one layout per paragraph.
+#[test]
+fn a_painter_holds_room_for_one_layout() {
+    let size = std::mem::size_of::<TextPainter>();
+    assert!(size <= 1024, "a TextPainter takes {size} bytes");
+}
+
+/// A painter whose text changes reshapes into the buffers of the layout it
+/// dropped: its relayout allocates less than its first layout of text of the
+/// same shape, each in a context that holds no buffers of its own.
+#[test]
+fn a_relayout_reshapes_into_the_layout_it_dropped() {
+    use flui_foundation::testing::heap::HeapCounts;
+
+    let fonts = FontCollection::new();
+    let lay_out = |painter: &mut TextPainter| {
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, 400.0)
+            .expect("valid fixture lays out");
+    };
+    // The first shaping on a collection loads its fonts; neither measured
+    // layout pays for that.
+    let mut warm = TextPainter::new()
+        .with_text(TextSpan::new("warm"))
+        .with_text_direction(TextDirection::Ltr);
+    lay_out(&mut warm);
+
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::new("aaaa bbbb cccc"))
+        .with_text_direction(TextDirection::Ltr);
+    let (first, ()) = HeapCounts::during(|| lay_out(&mut painter));
+    painter.set_text(Some(TextSpan::new("dddd eeee ffff").into()));
+    painter.mark_needs_layout();
+    let (relayout, ()) = HeapCounts::during(|| lay_out(&mut painter));
+    assert!(
+        relayout.allocations < first.allocations,
+        "the relayout allocates {} times, the first layout {}",
+        relayout.allocations,
+        first.allocations
+    );
+}
+
+/// A recolour keeps the layout and asks the heap for the run colours it
+/// records, plus the decor of a paragraph that paints more than its glyphs.
+/// A plain paragraph builds no decor, and while its spans fit the painter's
+/// inline room (one style, two colours) the spans and colours it compares
+/// stay off the heap; a second span spills the styles of the old text and
+/// of the new.
+#[test]
+fn a_recolor_asks_the_heap_only_for_what_the_layout_keeps() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+    use flui_painting::Invalidation;
+    use flui_painting::styling::Color;
+    use flui_painting::typography::{InlineSpan, TextStyle};
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the painting contracts count allocations"
+    );
+    let fonts = FontCollection::new();
+    let filled_style = TextStyle {
+        background_color: Some(Color::BLACK),
+        ..TextStyle::default()
+    };
+    let plain = |color| TextSpan::styled("aaaa bbbb", TextStyle::default().with_color(color));
+    let filled = |color| TextSpan::styled("aaaa bbbb", filled_style.clone().with_color(color));
+    let two_spans = |color| plain(color).with_child(TextSpan::new(" cccc"));
+    type Fixture<'a> = &'a dyn Fn(Color) -> TextSpan;
+    let rows: [(&str, Fixture<'_>, u64); 3] = [
+        ("plain", &plain, 1),
+        ("filled", &filled, 3),
+        ("two spans", &two_spans, 3),
+    ];
+    for (name, in_color, allocations) in rows {
+        let mut painter = TextPainter::new()
+            .with_text(in_color(Color::BLACK))
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, 400.0)
+            .expect("valid fixture lays out");
+        let recolored: Option<InlineSpan> = Some(in_color(Color::WHITE).into());
+        let (heap, invalidation) = HeapCounts::during(|| painter.set_text(recolored));
+        assert_eq!(
+            invalidation,
+            Invalidation::Paint,
+            "{name}: a recolour keeps the layout"
+        );
+        assert_eq!(heap.allocations, allocations, "{name}: {heap:?}");
+    }
+}
+
+/// A placeholder root is shaped as the one object replacement character a
+/// text root holding that character is shaped as.
+#[test]
+fn a_placeholder_root_lays_out_as_an_object_replacement_character() {
+    use flui_painting::typography::{InlineSpan, PlaceholderAlignment, PlaceholderSpan};
+
+    let fonts = FontCollection::new();
+    let laid_out = |text: InlineSpan| {
+        let mut painter = TextPainter::new()
+            .with_text(text)
+            .with_text_direction(TextDirection::Ltr);
+        painter
+            .layout(&mut TextContext::new(&fonts), 0.0, 400.0)
+            .expect("valid fixture lays out");
+        painter.size()
+    };
+    let placeholder = laid_out(InlineSpan::from(PlaceholderSpan::new(
+        4.0,
+        4.0,
+        PlaceholderAlignment::Middle,
+    )));
+    assert!(placeholder.width > 0.0, "{placeholder:?}");
+    assert_eq!(
+        placeholder,
+        laid_out(InlineSpan::from(TextSpan::new("\u{FFFC}")))
+    );
+}
+
+/// A dry measure of a warm paragraph asks the heap for nothing, under exact
+/// sizing as under fixed: the answers it finds sit in the room its requests
+/// take inline, and the span's text the measurement shapes from is copied into
+/// the room the context kept from the measure before.
+#[test]
+fn an_exact_dry_measure_finds_its_answers_without_a_heap_list() {
+    use flui_foundation::testing::heap::HeapCounts;
+    use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
+    use flui_painting::typography::TextStyle;
+    use flui_painting::{TextMeasurement, TextSizing};
+
+    let request = TextSizeRequest {
+        size: TextSize::try_new(14.0).expect("authored size"),
+        profile: TextScaleProfile::Body,
+    };
+    let exact = TextSizing::exact([(request, TextSize::try_new(21.0).expect("answer"))])
+        .expect("consistent capture");
+    let fonts = FontCollection::new();
+    let painter = TextPainter::new()
+        .with_text(TextSpan::styled(
+            "aaaa bbbb",
+            TextStyle::new()
+                .with_font_size(14.0)
+                .with_sizing(TextSizingIntent::Profile(TextScaleProfile::Body)),
+        ))
+        .with_text_direction(TextDirection::Ltr);
+    for (name, sizing) in [("fixed", TextSizing::fixed()), ("exact", exact)] {
+        let mut context = TextContext::new(&fonts);
+        let mut measure = || {
+            TextMeasurement::new(&mut context, &sizing)
+                .dry_size(&painter, 0.0, 400.0)
+                .expect("answered paragraph measures")
+        };
+        // The first measure shapes; the second keeps the shape warm.
+        measure();
+        let warm = measure();
+        let (heap, again) = HeapCounts::during(&mut measure);
+        assert_eq!(again, warm, "{name}");
+        assert_eq!(heap.allocations, 0, "{name}: {heap:?}");
+    }
+}

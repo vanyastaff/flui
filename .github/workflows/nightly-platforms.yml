@@ -93,6 +93,8 @@ on:
       - "crates/flui-cli/src/commands/run/launch.rs"
       - "crates/flui-cli/src/commands/perf.rs"
       - "crates/flui-cli/src/commands/perf/**"
+      - "crates/flui-cli/src/build/util/process.rs"
+      - "crates/flui-driver/src/lane/windows/job.rs"
       - ".github/actions/frame-trend/action.yml"
 
 permissions:
@@ -204,6 +206,13 @@ jobs:
       - name: cargo nextest run -p flui-system
         if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         run: cargo nextest run -p flui-system --locked --features testing --no-fail-fast
+
+      # What a build tool started, after the tool exits and after its build is
+      # cancelled: the cancellation case is Windows' kill-on-close job, which
+      # no Linux job compiles.
+      - name: cargo nextest run -p flui-cli (build tool process tree)
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p flui-cli --locked --bin flui -E 'test(/build::util::process::/)'
 
       # The reader of an image's code ranges, whose Mach-O and PE parts no
       # Linux job compiles to run (ADR-0394 §2).

@@ -280,8 +280,8 @@ user code:
 
 - **The compiler.** Both hooks are `'static` alone. The implementing change adds a doctest on
   `AppConfig::dev_reload` whose hook holds an `Rc` (it compiles only without `Send`), and a
-  `compile_fail` doctest that calls `scene_frame` on a `dyn DevReloadHook`; the existing
-  `compile_fail,E0133` doctest of a safe `scene_frame` call moves to `DevSceneHook`.
+  `compile_fail` case that calls `scene_frame` on a `dyn DevReloadHook`; the existing
+  `tests/ui/scene_frame_is_unsafe.rs` (E0133, a safe `scene_frame` call) moves to `DevSceneHook`.
 - **`cargo xtask send-positions`.** The `flui_view::dev_reload::DevReloadHook` supertrait entry of
   `tools/xtask/allowlists/send-positions.toml` is deleted, so a `Send` bound returning on either hook
   fails the gate; the factories' positions are listed.

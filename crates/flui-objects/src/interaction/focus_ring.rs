@@ -2,7 +2,7 @@
 //! indicator, shared by the widget that outlines a box and the render
 //! objects that outline a part of themselves.
 
-use flui_foundation::geometry::{RRect, Rect};
+use flui_foundation::geometry::{DevicePixelRatio, RRect, Rect};
 use flui_painting::Canvas;
 use flui_painting::paint::Paint;
 use flui_painting::styling::DecorationPaintOptions;
@@ -84,10 +84,15 @@ impl FocusRingStyle {
 
     /// Paints the ring just inside `rect`, over what is already drawn
     /// there: the outer band along the edge and the inner band within it.
-    pub(crate) fn paint_inside(&self, canvas: &mut Canvas, rect: Rect<f64>) {
+    pub(crate) fn paint_inside(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect<f64>,
+        ratio: DevicePixelRatio,
+    ) {
         let (outer, inner) = self.bands_inside();
-        inner.paint(canvas, rect, DecorationPaintOptions::default());
-        outer.paint(canvas, rect, DecorationPaintOptions::default());
+        inner.paint(canvas, rect, ratio, DecorationPaintOptions::default());
+        outer.paint(canvas, rect, ratio, DecorationPaintOptions::default());
     }
 }
 

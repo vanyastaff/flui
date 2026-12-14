@@ -90,7 +90,7 @@ impl CallbackSlot {
 
 extern "system" fn called<'local>(
     mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
+    _callback: JObject<'local>,
     handle: jlong,
     method: JString<'local>,
     argument: jint,
@@ -103,9 +103,10 @@ extern "system" fn called<'local>(
             if handle != 0 {
                 let method = method.try_to_string(env)?;
                 // SAFETY: a non-zero handle is an `Arc<CallbackSlot>` leaked
-                // by `Java::proxy` for the `FluiCallback` that passes it,
-                // which is reachable for the length of this call, so it has
-                // not been collected and `released`, the one place the
+                // by `Java::proxy` for the `FluiCallback` that passes it.
+                // `called` is an instance method, so this call holds that
+                // callback (`_callback`, a local reference) until it returns:
+                // it is not collected, and `released`, the one place the
                 // reference is given back, has not run for it.
                 let slot = unsafe { &*(handle as *const CallbackSlot) };
                 slot.call(env, &method, argument);
@@ -407,9 +408,10 @@ impl Java {
             return Ok(Err(NotLoaded::NoProvider));
         }
         // SAFETY: `called` and `released` are `extern "system"` functions
-        // whose parameters are the JNI environment, the class (the methods
-        // are static), and what each signature names: a `long`, a `String`
-        // and an `int`, and a `long`; each returns `void`.
+        // whose parameters are the JNI environment, the receiver (the
+        // callback for the instance method `called`, the class for the
+        // static `released`), and what each signature names: a `long`, a
+        // `String` and an `int`, and a `long`; each returns `void`.
         let natives = unsafe {
             [
                 NativeMethod::from_raw_parts(

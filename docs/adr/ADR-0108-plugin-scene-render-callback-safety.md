@@ -67,7 +67,7 @@ shared-source policy alongside the atlas.
 
 ## Evidence and limits
 
-The `scene_frame` compile-fail doctest rejects a safe caller, including through a
+`flui-view`'s `tests/ui/scene_frame_is_unsafe.rs` rejects a safe caller, including through a
 trait object. `scene_frame_default_never_calls_render` and the absent-plugin hook
 test retain their existing behavior with explicitly justified unsafe calls.
 `polling_an_unavailable_plugin_reports_no_change` pins the safe polling result.

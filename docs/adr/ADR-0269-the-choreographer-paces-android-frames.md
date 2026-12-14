@@ -4,7 +4,8 @@
 - **Date:** 2026-10-30
 - **Superseded-by:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask panic-boundary` gate only (Confirmation): the rule stands and its reader confirms
-  it.
+  it. [ADR-0426](ADR-0426-a-frame-an-input-asks-for-while-the-vsync-source-is-idle-runs-at-once.md)
+  for §2's posting of a callback, and for the frame a turn's input asks for while none is posted.
 - **Related:** [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md) decision 1 (a frame request carries
   the host's vsync and target present time), [ADR-0249](ADR-0249-the-android-loop-blocks-until-woken.md)
   §2 (the loop has no timer of its own; this ADR adds the turn that waits for the choreographer),
@@ -73,12 +74,14 @@ API 24 post is kept for 64-bit processes, where its `long` is the same 64 bits a
    `PostFrameCallback`. It finds none below API 24, in a 32-bit process below API 29, or when the
    instance is missing.
 2. **A frame waits for the choreographer's next one.** `owner::android::frame_clock::FrameClock`
-   holds the loop thread's choreographer. A turn that would deliver a frame posts one callback,
+   holds the loop thread's choreographer. A turn that would deliver a frame, and a turn that
+   delivered one (ADR-0426), posts one callback,
    unless one is still posted, and blocks: it has no frame to deliver now, so `poll_timeout` waits
    until woken, or until a deadline or preference sample still ahead. A due wake deadline is
    delivered once as a frame request, which waits for the callback like any other, and is armed
    again only after a frame ran (the hosts' shared `WakeDeadline::turn`): delivered on every
-   turn it would spin until the callback came.
+   turn it would spin until the callback came. The frame a turn's input asks for while no callback
+   is posted runs in that turn instead (ADR-0426).
 3. **The callback records and wakes.** It runs as one `os_entry`, records a `VsyncTick` (the frame
    time, and on API 33 the preferred timeline's expected presentation) and wakes the looper. It
    calls no user code. Each post hands the callback a counted reference to the state it records

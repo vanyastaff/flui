@@ -1,0 +1,5 @@
+error[E0599]: no method named `clipboard_offer` found for reference `&dyn DragTransport` in the current scope
+ --> tests/compile_fail/drag_transport_has_no_clipboard.rs:5:27
+  |
+5 |         let _ = transport.clipboard_offer();
+  |                           ^^^^^^^^^^^^^^^ method not found in `&dyn DragTransport`

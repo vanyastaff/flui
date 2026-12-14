@@ -173,6 +173,9 @@ impl RenderBox for RenderLayoutBuilder {
             // `service_layout_builders` has run the builder even once. The size
             // stands in for that pass alone, and must be finite: in a list or a
             // column the main axis is unbounded, where the biggest size is not.
+            if self.cell.needs_build() {
+                ctx.note_provisional_layout();
+            }
             Ok(constraints.smallest())
         }
     }

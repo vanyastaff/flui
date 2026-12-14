@@ -37,12 +37,18 @@ pub enum ImagePlacement {
         /// Whether copies of the fitted image cover the rest of the rectangle.
         repeat: ImageRepeat,
     },
-    /// Nine-slice: `center`, in decoded image pixels, stretches in both
+    /// Nine-slice: `center`, in the source image's pixels, stretches in both
     /// directions; the corners keep their natural size and the edges stretch
     /// along their own side. When the rectangle is smaller than the corners
     /// on an axis, the corners shrink proportionally on that axis.
+    ///
+    /// [`paint`](Self::paint) and [`destination`](Self::destination) read
+    /// `center` in the pixels of the image they are handed, which are the
+    /// source's own when it was decoded at full size; a holder of pixels
+    /// decoded below the source scales `center` to them first, as
+    /// `RenderImage` does (ADR-0422 §6).
     Sliced {
-        /// The stretchable middle of the image, in decoded pixels.
+        /// The stretchable middle of the image, in source pixels.
         #[inspect(unit = logical_px)]
         center: Rect<f64>,
     },
@@ -66,7 +72,7 @@ impl ImagePlacement {
         }
     }
 
-    /// A nine-slice placement around `center`, in decoded image pixels.
+    /// A nine-slice placement around `center`, in source pixels.
     #[must_use]
     pub const fn sliced(center: Rect<f64>) -> Self {
         Self::Sliced { center }

@@ -75,9 +75,8 @@ A release preflights
 its step with `GenSlots::peek` before user code runs and commits it with
 `GenSlots::commit` after; a caught panic between the two steps nothing. A
 slot whose generation space is exhausted closes at its release and never
-mints again; the signal graph re-lists nothing there, the element tree
-refuses the removal with the occupant kept. The render slab keeps its
-hand-rolled ledger until #2241 ([Accepted ADR sections not built yet](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+mints again; the signal graph re-lists nothing there, the render slab retires
+the slot, and the element tree refuses the removal with the occupant kept.
 
 ## The frame arena (`arena`)
 
@@ -124,7 +123,9 @@ logical length is a plain `f64`; the types are generic only over their scalar, a
 instantiations are the device-pixel grid (`DevicePoint`, `DeviceSize`, `DeviceRect`).
 `DevicePixelRatio` rejects non-finite, zero and negative ratios. Rounding to the device grid
 lives here too: `snap`, `snap_point`, `snap_edges`, `cover`, `device_rect_covering`,
-`device_size` and `resolve_stroke_width`; the engine decides where they apply.
+`device_size` and `resolve_stroke_width`, whose `StrokeWidth` is a whole number of device pixels
+at the ratio it was resolved for, never a last bit short (ADR-0425 §5); the engine decides where
+they apply.
 
 Floating `Point::midpoint` averages through
 `FloatUnit::midpoint`: `f32` and `f64` use their native standard-library operation,

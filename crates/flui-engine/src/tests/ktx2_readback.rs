@@ -167,3 +167,199 @@ fn ktx2_bc1_rgb_vs_rgba_and_zlib_supercompression_read_back() {
         .expect("render ZLIB KTX2");
     assert_eq!(pixel_at(&zlib_out, 4, 2, 2), [0, 200, 255, 255]);
 }
+
+/// A `BC1` RGB image uploads as `Bc1RgbaUnorm` on a device with `BC` compression unless a block
+/// selects index `3` in 3-colour mode, which `BC1` RGBA decodes transparent; without `BC` it
+/// decodes on the CPU. Every other compressed format maps to its device format only with its
+/// feature.
+#[test]
+fn ktx2_formats_upload_natively_only_where_the_device_decodes_them_alike() {
+    use crate::resources::texture_cache::ktx2_native_format;
+    use wgpu::{Features, TextureFormat};
+
+    let red = [255_u8, 0, 0, 255].repeat(16);
+    let four_colour = Ktx2Image::compress_rgba8_to_bc1(4, 4, &red);
+    let index3 = vec![0x00_u8, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    // 3-colour mode selecting indices 0 to 2 only: alike in RGB and RGBA.
+    let three_colour_no_black = vec![0x00_u8, 0x00, 0xFF, 0xFF, 0b1001_0000, 0, 0, 0];
+    let parsed = |format: Ktx2Format, blocks: &[u8]| {
+        Ktx2Image::parse(&Ktx2Image::encode(format, 4, 4, &[blocks.to_vec()]).expect("encodes"))
+            .expect("parses")
+    };
+    let bc = Features::TEXTURE_COMPRESSION_BC;
+    let cases: [(&str, Ktx2Image, Features, Option<TextureFormat>); 8] = [
+        (
+            "BC1 RGB in 4-colour mode",
+            parsed(Ktx2Format::Bc1RgbUnorm, &four_colour),
+            bc,
+            Some(TextureFormat::Bc1RgbaUnorm),
+        ),
+        (
+            "BC1 RGB sRGB in 4-colour mode",
+            parsed(Ktx2Format::Bc1RgbSrgb, &four_colour),
+            bc,
+            Some(TextureFormat::Bc1RgbaUnorm),
+        ),
+        (
+            "BC1 RGB in 3-colour mode without index 3",
+            parsed(Ktx2Format::Bc1RgbUnorm, &three_colour_no_black),
+            bc,
+            Some(TextureFormat::Bc1RgbaUnorm),
+        ),
+        (
+            "BC1 RGB selecting index 3",
+            parsed(Ktx2Format::Bc1RgbUnorm, &index3),
+            bc,
+            None,
+        ),
+        (
+            "BC1 RGBA selecting index 3",
+            parsed(Ktx2Format::Bc1RgbaUnorm, &index3),
+            bc,
+            Some(TextureFormat::Bc1RgbaUnorm),
+        ),
+        (
+            "BC1 RGB without BC",
+            parsed(Ktx2Format::Bc1RgbUnorm, &four_colour),
+            Features::empty(),
+            None,
+        ),
+        (
+            "ETC2 with BC only",
+            parsed(Ktx2Format::Etc2Rgba8Unorm, &[0; 16]),
+            bc,
+            None,
+        ),
+        (
+            "ASTC with ASTC",
+            parsed(Ktx2Format::Astc4x4RgbaSrgb, &[0; 16]),
+            Features::TEXTURE_COMPRESSION_ASTC,
+            Some(TextureFormat::Astc {
+                block: wgpu::AstcBlock::B4x4,
+                channel: wgpu::AstcChannel::Unorm,
+            }),
+        ),
+    ];
+    for (case, image, features, expected) in cases {
+        assert_eq!(ktx2_native_format(&image, features), expected, "{case}");
+    }
+}
+
+/// A `BC1` RGB image in 4-colour mode paints its colours opaque, uploaded natively on an
+/// adapter with `BC` compression and decoded on the CPU elsewhere.
+#[test]
+fn ktx2_bc1_rgb_in_four_colour_mode_reads_back_opaque() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let mut rgba = Vec::with_capacity(8 * 8 * 4);
+    for _y in 0..8 {
+        for x in 0..8 {
+            rgba.extend_from_slice(if x < 4 {
+                &[255, 0, 0, 255]
+            } else {
+                &[0, 0, 255, 255]
+            });
+        }
+    }
+    let blocks = Ktx2Image::compress_rgba8_to_bc1(8, 8, &rgba);
+    let encoded = Ktx2Image::encode(Ktx2Format::Bc1RgbUnorm, 8, 8, &[blocks]).expect("encodes");
+    let image = Image::from_ktx2_bytes(&encoded).expect("parses");
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+        &Paint::fill(Color::rgb(0, 255, 0)),
+    );
+    canvas.draw_image(image, Rect::from_xywh(0.0, 0.0, 8.0, 8.0), None);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let bytes = renderer
+        .render_scene(&builder.build(), (8, 8))
+        .expect("render BC1 RGB KTX2");
+    assert_eq!(pixel_at(&bytes, 8, 1, 4), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&bytes, 8, 6, 4), [0, 0, 255, 255]);
+}
+
+/// A `BC7` mode 6 block whose texels decode `(255, 1, 1, 255)`.
+fn bc7_red_block() -> Vec<u8> {
+    let bits: u128 =
+        (1 << 6) | (127 << 7) | (127 << 14) | (127 << 49) | (127 << 56) | (1 << 63) | (1 << 64);
+    bits.to_le_bytes().to_vec()
+}
+
+/// An `ETC2` RGBA8 block whose texels decode `(253, 0, 0, 255)`.
+fn etc2_red_block() -> Vec<u8> {
+    vec![
+        255, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00,
+    ]
+}
+
+/// An `ASTC` void-extent block whose texels decode `(255, 0, 0, 255)`.
+fn astc_red_block() -> Vec<u8> {
+    let mut block = vec![0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    for channel in [0xFFFF_u16, 0, 0, 0xFFFF] {
+        block.extend_from_slice(&channel.to_le_bytes());
+    }
+    block
+}
+
+/// `BC7`, `ETC2` and `ASTC 4x4` each paint their colour over a green backdrop where the adapter
+/// decodes the format or the `ktx2-software-decode` feature decodes it on the CPU, so with the
+/// feature every format shows on any adapter (ADR-0431).
+#[test]
+fn ktx2_block_formats_show_where_the_adapter_or_the_cpu_decodes_them() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let features = renderer.context().features();
+    let cases = [
+        (
+            "BC7",
+            Ktx2Format::Bc7RgbaUnorm,
+            bc7_red_block(),
+            [255, 1, 1, 255],
+        ),
+        (
+            "ETC2",
+            Ktx2Format::Etc2Rgba8Unorm,
+            etc2_red_block(),
+            [253, 0, 0, 255],
+        ),
+        (
+            "ASTC",
+            Ktx2Format::Astc4x4RgbaUnorm,
+            astc_red_block(),
+            [255, 0, 0, 255],
+        ),
+    ];
+    for (case, format, block, texel) in cases {
+        let encoded = Ktx2Image::encode(format, 4, 4, &[block]).expect("encodes");
+        let ktx2 = Ktx2Image::parse(&encoded).expect("parses");
+        let native = crate::resources::texture_cache::ktx2_native_format(&ktx2, features).is_some();
+        if !native && !format.supports_cpu_decode() {
+            // Neither decodes it: the case the feature exists for.
+            continue;
+        }
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+            &Paint::fill(Color::rgb(0, 255, 0)),
+        );
+        canvas.draw_image(
+            Image::from_ktx2(ktx2),
+            Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
+            None,
+        );
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        let bytes = renderer
+            .render_scene(&builder.build(), (4, 4))
+            .expect("render a KTX2 block format");
+        let shown = pixel_at(&bytes, 4, 2, 2);
+        let close = shown
+            .iter()
+            .zip(texel)
+            .all(|(shown, expected)| shown.abs_diff(expected) <= 1);
+        assert!(close, "{case} (native: {native}): {shown:?} for {texel:?}");
+    }
+}

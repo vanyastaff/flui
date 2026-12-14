@@ -715,26 +715,7 @@ impl RenderTester {
     /// `LayoutRun` deliberately has no `snapshot` method — that method lives
     /// exclusively on paint-phase handles. The compile-time proof:
     ///
-    /// ```compile_fail
-    /// # use flui_rendering::testing::{box_node, RenderTester};
-    /// # use flui_rendering::{BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox};
-    /// # use flui_foundation::Leaf;
-    /// # use flui_foundation::geometry::Size;
-    /// # #[derive(Debug, Default)]
-    /// # struct FixedBox;
-    /// # impl flui_foundation::inspect::Inspect for FixedBox {
-    /// #     fn kind(&self) -> &'static str { "FixedBox" }
-    /// #     fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
-    /// # }
-    /// # impl RenderBox for FixedBox {
-    /// #     type Arity = Leaf;
-    /// #     type ParentData = BoxParentData;
-    /// #     fn perform_layout(&mut self, _ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>) -> flui_rendering::RenderResult<Size> { Ok(Size::ZERO) }
-    /// #     fn paint(&self, _ctx: &mut PaintContext<'_, Leaf>) {}
-    /// # }
-    /// let run = RenderTester::mount(box_node(FixedBox)).run_layout();
-    /// let _ = run.snapshot();
-    /// ```
+    /// `tests/compile_fail/a_layout_run_has_no_snapshot.rs` pins the diagnostic (`tests/compile_fail.rs`).
     ///
     /// Advancing the same object to paint makes its snapshot available:
     ///

@@ -118,6 +118,20 @@ impl StickyRows {
     }
 }
 
+/// The scroll obstruction, in logical pixels, that the sticky header of `index`'s section paints
+/// over `index`: `0.0` when the list has no sticky rows, `index` precedes the first header, or
+/// `index` is itself the header.
+pub(super) fn sticky_obstruction_before(
+    sticky: Option<&StickyRows>,
+    virtualizer: &Virtualizer,
+    index: usize,
+) -> f64 {
+    sticky
+        .and_then(|rows| rows.header_of(index))
+        .filter(|&header| header != index)
+        .map_or(0.0, |header| stored_extent(virtualizer, header))
+}
+
 /// Replaces the sticky rows `held` with `sticky`: no change for equal headers, shared or not;
 /// otherwise a relayout, and a semantics update since the stuck header joins the tree.
 pub(super) fn replace_sticky_rows(

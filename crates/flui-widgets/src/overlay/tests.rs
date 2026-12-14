@@ -51,7 +51,7 @@ fn covered_maintained_entry_build_plan() {
             skip_count,
             semantics_blocked,
         } = onstage_plan(entries);
-        (build, skip_count, semantics_blocked)
+        (build.to_vec(), skip_count, semantics_blocked)
     };
 
     assert_eq!(

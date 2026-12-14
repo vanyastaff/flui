@@ -111,12 +111,129 @@ impl GlyphSlot {
     }
 }
 
-/// One slot's bookkeeping: the allocation it holds and when it was last used.
-struct Entry {
+/// One slot's bookkeeping in the atlas node arena, linked into its page's
+/// `O(1)` doubly linked recency queue (`lru_head` oldest .. `lru_tail` newest).
+struct AtlasNode<K> {
+    key: K,
     slot: GlyphSlot,
     /// `None` for an empty glyph, which occupies no atlas space.
     alloc: Option<AllocId>,
     last_used: u64,
+    prev: Option<u32>,
+    next: Option<u32>,
+}
+
+/// Shared slot table across both atlas pages, mapping each live glyph key to
+/// its `u32` slot index in [`Self::nodes`].
+struct NodeArena<K> {
+    entries: FxHashMap<K, u32>,
+    nodes: Vec<Option<AtlasNode<K>>>,
+    free_nodes: Vec<u32>,
+}
+
+impl<K> Default for NodeArena<K> {
+    fn default() -> Self {
+        Self {
+            entries: FxHashMap::default(),
+            nodes: Vec::new(),
+            free_nodes: Vec::new(),
+        }
+    }
+}
+
+impl<K> NodeArena<K> {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.nodes.clear();
+        self.free_nodes.clear();
+    }
+}
+
+/// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` staged in a page's
+/// CPU shadow buffer awaiting `queue.write_texture`.
+///
+/// Nearby glyphs on the same shelf coalesce into one rectangle when merging
+/// adds at most `MERGE_WASTE_TEXELS` of untouched texels; distant glyphs stay
+/// separate (up to `MAX_RECTS`) so two glyphs at opposite ends of a 4096x4096
+/// atlas do not force a full-page upload.
+#[derive(Default)]
+struct DirtyRects {
+    rects: smallvec::SmallVec<[[u32; 4]; Self::MAX_RECTS]>,
+}
+
+impl DirtyRects {
+    const MAX_RECTS: usize = 8;
+    const MERGE_WASTE_TEXELS: u64 = 4_096;
+
+    fn rect_area(r: [u32; 4]) -> u64 {
+        u64::from(r[2].saturating_sub(r[0])) * u64::from(r[3].saturating_sub(r[1]))
+    }
+
+    fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    }
+
+    fn merge_waste(a: [u32; 4], b: [u32; 4]) -> u64 {
+        let u = Self::union(a, b);
+        Self::rect_area(u).saturating_sub(Self::rect_area(a) + Self::rect_area(b))
+    }
+
+    fn insert(&mut self, rect: [u32; 4]) {
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return;
+        }
+        let mut best_idx = None;
+        let mut best_waste = Self::MERGE_WASTE_TEXELS;
+        for (idx, &existing) in self.rects.iter().enumerate() {
+            let waste = Self::merge_waste(existing, rect);
+            if waste <= best_waste {
+                best_waste = waste;
+                best_idx = Some(idx);
+            }
+        }
+        if let Some(idx) = best_idx {
+            self.rects[idx] = Self::union(self.rects[idx], rect);
+            return;
+        }
+        if self.rects.len() < Self::MAX_RECTS {
+            self.rects.push(rect);
+            return;
+        }
+        let mut min_waste = u64::MAX;
+        let mut merge_into_new = None;
+        for (idx, &existing) in self.rects.iter().enumerate() {
+            let waste = Self::merge_waste(existing, rect);
+            if waste < min_waste {
+                min_waste = waste;
+                merge_into_new = Some(idx);
+            }
+        }
+        let mut merge_pair = None;
+        for i in 0..self.rects.len() {
+            for j in (i + 1)..self.rects.len() {
+                let waste = Self::merge_waste(self.rects[i], self.rects[j]);
+                if waste < min_waste {
+                    min_waste = waste;
+                    merge_pair = Some((i, j));
+                }
+            }
+        }
+        if let Some((i, j)) = merge_pair {
+            self.rects[i] = Self::union(self.rects[i], self.rects[j]);
+            self.rects[j] = rect;
+        } else if let Some(idx) = merge_into_new {
+            self.rects[idx] = Self::union(self.rects[idx], rect);
+        }
+    }
+
+    fn drain(&mut self) -> smallvec::Drain<'_, [[u32; 4]; Self::MAX_RECTS]> {
+        self.rects.drain(..)
+    }
 }
 
 /// One texture page and its packer.
@@ -128,15 +245,18 @@ struct Page {
     size: u32,
     /// Whether this is the colour page (the key's `color_page` selects it).
     is_color: bool,
+    /// Head (oldest `last_used`) and tail (newest `last_used`) indices into
+    /// [`NodeArena::nodes`] for glyphs assigned to this page.
+    lru_head: Option<u32>,
+    lru_tail: Option<u32>,
     /// Allocations of glyphs a grow dropped while this frame still drew
     /// them; freed at the frame's end so no other glyph lands in a region a
     /// recorded draw samples.
     retired: Vec<AllocId>,
-    /// CPU shadow texels for batched dirty-rect uploads (collapses N per-glyph
-    /// `queue.write_texture` calls per frame into 1).
+    /// CPU shadow texels for batched dirty-rect uploads.
     shadow: Vec<u8>,
-    /// Bounding box `[min_x, min_y, max_x, max_y]` of staged texels awaiting upload.
-    dirty: Option<[u32; 4]>,
+    /// Bounded list of dirty sub-rectangles `[x0, y0, x1, y1]` awaiting upload.
+    dirty: DirtyRects,
 }
 
 impl Page {
@@ -168,9 +288,11 @@ impl Page {
             packer: BucketedAtlasAllocator::new(size2(size as i32, size as i32)),
             size,
             is_color,
+            lru_head: None,
+            lru_tail: None,
             retired: Vec::new(),
             shadow: vec![0u8; (size as usize) * (size as usize) * bpp],
-            dirty: None,
+            dirty: DirtyRects::default(),
         }
     }
 
@@ -198,18 +320,44 @@ impl Page {
 
     fn stage(&mut self, texel: [u32; 2], size: [u32; 2], pad: u32, data: &[u8]) {
         let bpp = self.bytes_per_texel() as usize;
-        let page_stride = (self.size as usize) * bpp;
+        Self::stage_into(
+            &mut self.shadow,
+            &mut self.dirty,
+            self.size,
+            bpp,
+            texel,
+            size,
+            pad,
+            data,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "private shadow-staging helper takes disjoint fields so `grow` can stage into a candidate buffer before mutating `self`"
+    )]
+    fn stage_into(
+        shadow: &mut [u8],
+        dirty: &mut DirtyRects,
+        page_size: u32,
+        bpp: usize,
+        texel: [u32; 2],
+        size: [u32; 2],
+        pad: u32,
+        data: &[u8],
+    ) {
+        let page_stride = (page_size as usize) * bpp;
         let outer_x0 = texel[0].saturating_sub(pad);
         let outer_y0 = texel[1].saturating_sub(pad);
-        let outer_x1 = (texel[0] + size[0] + pad).min(self.size);
-        let outer_y1 = (texel[1] + size[1] + pad).min(self.size);
+        let outer_x1 = (texel[0] + size[0] + pad).min(page_size);
+        let outer_y1 = (texel[1] + size[1] + pad).min(page_size);
 
         if pad > 0 {
             let zero_x_bytes = (outer_x0 as usize) * bpp;
             let zero_w_bytes = ((outer_x1 - outer_x0) as usize) * bpp;
             for y in (outer_y0 as usize)..(outer_y1 as usize) {
                 let off = y * page_stride + zero_x_bytes;
-                self.shadow[off..off + zero_w_bytes].fill(0);
+                shadow[off..off + zero_w_bytes].fill(0);
             }
         }
 
@@ -218,96 +366,134 @@ impl Page {
         for row in 0..(size[1] as usize) {
             let dst_off = ((texel[1] as usize) + row) * page_stride + x_bytes;
             let src_off = row * row_bytes;
-            self.shadow[dst_off..dst_off + row_bytes]
+            shadow[dst_off..dst_off + row_bytes]
                 .copy_from_slice(&data[src_off..src_off + row_bytes]);
         }
         let rect = [outer_x0, outer_y0, outer_x1, outer_y1];
-        self.dirty = Some(match self.dirty {
-            Some(d) => [
-                d[0].min(rect[0]),
-                d[1].min(rect[1]),
-                d[2].max(rect[2]),
-                d[3].max(rect[3]),
-            ],
-            None => rect,
-        });
+        dirty.insert(rect);
     }
 
     fn flush(&mut self, queue: &wgpu::Queue) {
-        let Some([min_x, min_y, max_x, max_y]) = self.dirty.take() else {
-            return;
-        };
-        let width = max_x.saturating_sub(min_x);
-        let height = max_y.saturating_sub(min_y);
-        if width == 0 || height == 0 {
-            return;
-        }
         let bpp = self.bytes_per_texel() as usize;
         let page_stride = (self.size as usize) * bpp;
-        // Upload full-width horizontal band `[0..self.size, min_y..max_y]`
-        // directly from `self.shadow` with zero scratch copy!
-        let start = (min_y as usize) * page_stride;
-        let end = (max_y as usize) * page_stride;
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: min_y,
-                    z: 0,
+        for [min_x, min_y, max_x, max_y] in self.dirty.drain() {
+            let width = max_x.saturating_sub(min_x);
+            let height = max_y.saturating_sub(min_y);
+            if width == 0 || height == 0 {
+                continue;
+            }
+            // Upload exact sub-rectangle `[min_x..max_x, min_y..max_y]` directly
+            // from `self.shadow` using `page_stride` with zero scratch copy.
+            let start = (min_y as usize) * page_stride + (min_x as usize) * bpp;
+            let end = ((max_y as usize) - 1) * page_stride + (max_x as usize) * bpp;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: min_x,
+                        y: min_y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &self.shadow[start..end],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(page_stride as u32),
-                rows_per_image: None,
-            },
-            wgpu::Extent3d {
-                width: self.size,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+                &self.shadow[start..end],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(page_stride as u32),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
     }
 
-    /// Evicts unused slots on this page in generational LRU order (`last_used`
-    /// ascending, oldest frames first), stopping as soon as `wanted` allocates.
-    /// Returns `(allocation, evicted_count)`.
+    fn link_tail<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
+        let prev = self.lru_tail;
+        if let Some(tail) = prev {
+            nodes[tail as usize]
+                .as_mut()
+                .expect("BUG: live page lru_tail")
+                .next = Some(idx);
+        } else {
+            self.lru_head = Some(idx);
+        }
+        let node = nodes[idx as usize]
+            .as_mut()
+            .expect("BUG: linked atlas node is live");
+        node.prev = prev;
+        node.next = None;
+        self.lru_tail = Some(idx);
+    }
+
+    fn unlink<K>(&mut self, nodes: &mut [Option<AtlasNode<K>>], idx: u32) {
+        let (prev, next) = {
+            let node = nodes[idx as usize]
+                .as_mut()
+                .expect("BUG: unlinked atlas node is live");
+            let pair = (node.prev, node.next);
+            node.prev = None;
+            node.next = None;
+            pair
+        };
+        if let Some(p) = prev {
+            nodes[p as usize]
+                .as_mut()
+                .expect("BUG: live prev atlas node")
+                .next = next;
+        } else {
+            self.lru_head = next;
+        }
+        if let Some(n) = next {
+            nodes[n as usize]
+                .as_mut()
+                .expect("BUG: live next atlas node")
+                .prev = prev;
+        } else {
+            self.lru_tail = prev;
+        }
+    }
+
+    /// Evicts unused slots on this page from the head of its `O(1)` recency
+    /// queue (`last_used` ascending, oldest frames first), stopping as soon as
+    /// `wanted` allocates or every remaining node was used in `frame`.
+    /// Returns `(allocation, evicted_count, inspected_nodes)`.
     fn evict_lru_until_allocated<K: Copy + Eq + std::hash::Hash>(
         &mut self,
-        entries: &mut FxHashMap<K, Entry>,
-        lru_scratch: &mut Vec<(u64, K)>,
+        arena: &mut NodeArena<K>,
         frame: u64,
         wanted: etagere::Size,
-    ) -> (Option<etagere::Allocation>, usize) {
-        let is_color = self.is_color;
-        lru_scratch.clear();
-        lru_scratch.extend(entries.iter().filter_map(|(key, entry)| {
-            (entry.slot.kind.uses_color_page() == is_color && entry.last_used < frame)
-                .then_some((entry.last_used, *key))
-        }));
-        if lru_scratch.is_empty() {
-            return (None, 0);
-        }
-        lru_scratch.sort_unstable_by_key(|&(last_used, _)| last_used);
-
+    ) -> (Option<etagere::Allocation>, usize, usize) {
         let mut evicted = 0usize;
-        for &(_, key) in lru_scratch.iter() {
-            let Some(removed) = entries.remove(&key) else {
-                continue;
-            };
+        let mut probes = 0usize;
+        while let Some(idx) = self.lru_head {
+            let last_used = arena.nodes[idx as usize]
+                .as_ref()
+                .expect("BUG: live page lru_head")
+                .last_used;
+            if last_used >= frame {
+                break;
+            }
+            probes += 1;
+            self.unlink(&mut arena.nodes, idx);
+            let removed = arena.nodes[idx as usize]
+                .take()
+                .expect("BUG: evicted atlas node is live");
+            arena.free_nodes.push(idx);
+            let _ = arena.entries.remove(&removed.key);
             evicted += 1;
             if let Some(alloc) = removed.alloc {
                 self.packer.deallocate(alloc);
                 if let Some(allocation) = self.packer.allocate(wanted) {
-                    return (Some(allocation), evicted);
+                    return (Some(allocation), evicted, probes);
                 }
             }
         }
-        (None, evicted)
+        (None, evicted, probes)
     }
 
     /// Doubles the page, re-uploading every live glyph at its existing
@@ -321,7 +507,7 @@ impl Page {
     /// Warned once per grow.
     fn grow<R: GlyphRasterizer>(
         &mut self,
-        entries: &mut FxHashMap<R::Key, Entry>,
+        arena: &mut NodeArena<R::Key>,
         frame: u64,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -333,64 +519,82 @@ impl Page {
         }
         let new_size = (self.size * 2).min(max);
         let bpp = self.bytes_per_texel() as usize;
+        let mut new_shadow = vec![0u8; (new_size as usize) * (new_size as usize) * bpp];
+        let mut new_dirty = DirtyRects::default();
+
+        // Re-rasterize into `new_shadow` before mutating `self` or `arena` so an
+        // unwind inside `R::rasterize` leaves the page, node arena, and bind
+        // group completely unchanged.
+        let mut first_mismatched: Option<R::Key> = None;
+        let mut mismatched_indices = Vec::new();
+        let mut cursor = self.lru_head;
+        while let Some(idx) = cursor {
+            let (next_cursor, key, slot) = {
+                let node = arena.nodes[idx as usize]
+                    .as_ref()
+                    .expect("BUG: live page node");
+                (node.next, node.key, node.slot)
+            };
+            cursor = next_cursor;
+            if slot.is_empty() {
+                continue;
+            }
+            let valid = rasterizer.rasterize(key).filter(|image| {
+                [image.width(), image.height()] == slot.size
+                    && GlyphSlotKind::from_content(image.content()) == slot.kind
+            });
+            if let Some(image) = valid {
+                Self::stage_into(
+                    &mut new_shadow,
+                    &mut new_dirty,
+                    new_size,
+                    bpp,
+                    slot.texel,
+                    slot.size,
+                    slot.pad,
+                    image.data(),
+                );
+            } else {
+                if first_mismatched.is_none() {
+                    first_mismatched = Some(key);
+                }
+                mismatched_indices.push(idx);
+            }
+        }
+
+        let mismatched_count = mismatched_indices.len();
         self.packer.grow(size2(new_size as i32, new_size as i32));
         self.texture = create_page_texture(device, self.format, new_size, self.label());
         self.view = self
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.size = new_size;
-        self.shadow = vec![0u8; (new_size as usize) * (new_size as usize) * bpp];
-        self.dirty = None;
+        self.shadow = new_shadow;
+        self.dirty = new_dirty;
 
-        // Re-query `rasterizer` for each live entry so any glyph whose bitmap or
-        // dimensions no longer match its recorded slot is detected and retired
-        // cleanly, then stage all valid glyphs into `self.shadow` for a single
-        // `flush` upload.
-        let mut mismatched = Vec::new();
-        for (key, entry) in entries.iter() {
-            if entry.slot.kind.uses_color_page() != self.is_color || entry.slot.is_empty() {
-                continue;
+        for idx in mismatched_indices {
+            self.unlink(&mut arena.nodes, idx);
+            let removed = arena.nodes[idx as usize]
+                .take()
+                .expect("BUG: live page node");
+            arena.free_nodes.push(idx);
+            let _ = arena.entries.remove(&removed.key);
+            if let Some(alloc) = removed.alloc {
+                if removed.last_used == frame {
+                    self.retired.push(alloc);
+                } else {
+                    self.packer.deallocate(alloc);
+                }
             }
-            let Some(image) = rasterizer.rasterize(*key) else {
-                mismatched.push(*key);
-                continue;
-            };
-            if [image.width(), image.height()] != entry.slot.size
-                || GlyphSlotKind::from_content(image.content()) != entry.slot.kind
-            {
-                mismatched.push(*key);
-                continue;
-            }
-            self.stage(
-                entry.slot.texel,
-                entry.slot.size,
-                entry.slot.pad,
-                image.data(),
-            );
         }
         self.flush(queue);
-        if let Some(key) = mismatched.first() {
+        if let Some(key) = first_mismatched {
             tracing::warn!(
                 ?key,
-                count = mismatched.len(),
+                count = mismatched_count,
                 page = self.label(),
                 "a glyph could not reproduce its bitmap on atlas grow; it is dropped and asked for again on its next use"
             );
-        }
-        for key in mismatched {
-            let Some(Entry {
-                alloc: Some(alloc),
-                last_used,
-                ..
-            }) = entries.remove(&key)
-            else {
-                continue;
-            };
-            if last_used == frame {
-                self.retired.push(alloc);
-            } else {
-                self.packer.deallocate(alloc);
-            }
         }
         true
     }
@@ -433,10 +637,9 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     rasterizer: R,
     mask: Page,
     color: Page,
-    /// Every glyph on either page, keyed for the record-time lookup.
-    entries: FxHashMap<R::Key, Entry>,
-    /// Reusable scratch buffer for generational LRU candidate sorting on page overflow.
-    lru_scratch: Vec<(u64, R::Key)>,
+    arena: NodeArena<R::Key>,
+    #[cfg(all(test, feature = "testing"))]
+    last_eviction_probes: usize,
     sampler: wgpu::Sampler,
     layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
@@ -454,6 +657,19 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// Whether placements answer as a full page does ([`Self::hold_full`]).
     #[cfg(test)]
     held_full: bool,
+    /// The misses and evictions since the atlas was made ([`Self::churn`]).
+    #[cfg(test)]
+    churn: GlyphChurn,
+}
+
+/// What an atlas has had to place and give up since it was made: every
+/// [`GlyphAtlas::slot`] that missed and rasterized, and every glyph a full
+/// page evicted or a grow dropped.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GlyphChurn {
+    pub(crate) misses: u64,
+    pub(crate) evictions: u64,
 }
 
 /// The glyphs a recording placed, kept while a log is open.
@@ -500,8 +716,9 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             rasterizer,
             mask,
             color,
-            entries: FxHashMap::default(),
-            lru_scratch: Vec::new(),
+            arena: NodeArena::default(),
+            #[cfg(all(test, feature = "testing"))]
+            last_eviction_probes: 0,
             sampler,
             layout: layout.clone(),
             bind_group,
@@ -511,6 +728,8 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             slot_log: SlotLog::default(),
             #[cfg(test)]
             held_full: false,
+            #[cfg(test)]
+            churn: GlyphChurn::default(),
         }
     }
 
@@ -544,15 +763,63 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// cached, so its next use asks again.
     #[inline]
     pub(crate) fn slot(&mut self, key: R::Key) -> Option<GlyphSlot> {
-        let frame = self.frame;
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.last_used = frame;
+        if let Some(&idx) = self.arena.entries.get(&key) {
+            let slot = self.touch_node(idx);
             if self.slot_log.active {
                 self.slot_log.keys.insert(key);
             }
-            return Some(entry.slot);
+            return Some(slot);
         }
         self.slot_miss(key)
+    }
+
+    #[inline]
+    fn touch_node(&mut self, idx: u32) -> GlyphSlot {
+        let frame = self.frame;
+        let (slot, color_page, needs_relink) = {
+            let node = self.arena.nodes[idx as usize]
+                .as_mut()
+                .expect("BUG: live atlas node");
+            let changed = node.last_used != frame;
+            node.last_used = frame;
+            (node.slot, node.slot.kind.uses_color_page(), changed)
+        };
+        if needs_relink {
+            let page = page_mut(&mut self.mask, &mut self.color, color_page);
+            if page.lru_tail != Some(idx) {
+                page.unlink(&mut self.arena.nodes, idx);
+                page.link_tail(&mut self.arena.nodes, idx);
+            }
+        }
+        slot
+    }
+
+    fn insert_node(
+        &mut self,
+        key: R::Key,
+        slot: GlyphSlot,
+        alloc: Option<AllocId>,
+        color_page: bool,
+    ) {
+        let node = AtlasNode {
+            key,
+            slot,
+            alloc,
+            last_used: self.frame,
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(free) = self.arena.free_nodes.pop() {
+            self.arena.nodes[free as usize] = Some(node);
+            free
+        } else {
+            let next =
+                u32::try_from(self.arena.nodes.len()).expect("BUG: GlyphAtlas nodes fit in u32");
+            self.arena.nodes.push(Some(node));
+            next
+        };
+        page_mut(&mut self.mask, &mut self.color, color_page).link_tail(&mut self.arena.nodes, idx);
+        self.arena.entries.insert(key, idx);
     }
 
     #[cold]
@@ -567,7 +834,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
 
     /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.entries`.
     fn place_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
-        let frame = self.frame;
+        #[cfg(test)]
+        {
+            self.churn.misses += 1;
+        }
 
         let image = self.rasterizer.rasterize(key)?;
         let kind = GlyphSlotKind::from_content(image.content());
@@ -581,14 +851,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                 pad: 0,
                 kind,
             };
-            self.entries.insert(
-                key,
-                Entry {
-                    slot,
-                    alloc: None,
-                    last_used: frame,
-                },
-            );
+            self.insert_node(key, slot, None, color_page);
             return Some(slot);
         }
 
@@ -610,14 +873,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             slot.pad,
             image.data(),
         );
-        self.entries.insert(
-            key,
-            Entry {
-                slot,
-                alloc: Some(allocation.id),
-                last_used: frame,
-            },
-        );
+        self.insert_node(key, slot, Some(allocation.id), color_page);
         Some(slot)
     }
 
@@ -662,28 +918,37 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             if let Some(allocation) = page.packer.allocate(wanted) {
                 return Some((allocation, pad));
             }
-            let (lru_alloc, evicted) = page.evict_lru_until_allocated(
-                &mut self.entries,
-                &mut self.lru_scratch,
-                frame,
-                wanted,
-            );
+            let (lru_alloc, evicted, probes) =
+                page.evict_lru_until_allocated(&mut self.arena, frame, wanted);
+            #[cfg(all(test, feature = "testing"))]
+            {
+                self.last_eviction_probes = probes;
+            }
+            let _ = probes;
             if evicted > 0 {
                 self.slots_lost = true;
+            }
+            #[cfg(test)]
+            {
+                self.churn.evictions += evicted as u64;
             }
             if let Some(allocation) = lru_alloc {
                 return Some((allocation, pad));
             }
-            let placed = self.entries.len();
+            let placed = self.arena.entries.len();
             let grew = page.grow(
-                &mut self.entries,
+                &mut self.arena,
                 frame,
                 &self.device,
                 &self.queue,
                 &mut self.rasterizer,
             );
             // A grow drops the glyphs that cannot reproduce their bitmap.
-            self.slots_lost |= self.entries.len() != placed;
+            self.slots_lost |= self.arena.entries.len() != placed;
+            #[cfg(test)]
+            {
+                self.churn.evictions += placed.saturating_sub(self.arena.entries.len()) as u64;
+            }
             if grew {
                 self.bind_group = create_bind_group(
                     &self.device,
@@ -711,6 +976,12 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         None
     }
 
+    /// The misses and evictions since the atlas was made.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn churn(&self) -> GlyphChurn {
+        self.churn
+    }
+
     /// Answers every later placement that needs room as a full page at the
     /// device limit does, until `full` is `false` again.
     #[cfg(test)]
@@ -736,7 +1007,11 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// slot, and dropping a texture only schedules the GPU free once the
     /// submissions that read it finish.
     pub(crate) fn reset(&mut self) {
-        self.entries.clear();
+        #[cfg(test)]
+        {
+            self.churn.evictions += self.arena.entries.len() as u64;
+        }
+        self.arena.clear();
         self.mask = Page::new(&self.device, false);
         self.color = Page::new(&self.device, true);
         self.bind_group = create_bind_group(
@@ -791,19 +1066,24 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// later allocation this frame evicts them. `false` when one of them is no
     /// longer placed: nothing recorded against it can be drawn.
     pub(crate) fn retain(&mut self, keys: &[R::Key]) -> bool {
-        let frame = self.frame;
         keys.iter().all(|key| {
-            self.entries.get_mut(key).is_some_and(|entry| {
-                entry.last_used = frame;
-                true
-            })
+            let Some(&idx) = self.arena.entries.get(key) else {
+                return false;
+            };
+            let _ = self.touch_node(idx);
+            true
         })
     }
 
     /// How many glyphs the atlas holds, both pages, empty glyphs included.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        self.arena.entries.len()
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    fn eviction_probes_last_miss(&self) -> usize {
+        self.last_eviction_probes
     }
 }
 
@@ -1077,7 +1357,7 @@ mod rasterizer_tests {
             atlas.slot(2).expect("healthy glyph"),
         ];
         assert!(atlas.mask.grow(
-            &mut atlas.entries,
+            &mut atlas.arena,
             atlas.frame,
             &atlas.device,
             &atlas.queue,
@@ -1361,6 +1641,116 @@ mod rasterizer_tests {
         for y in y0..=y1 {
             assert_eq!(atlas.mask.shadow[y * stride + x0], 0, "left gutter zeroed");
             assert_eq!(atlas.mask.shadow[y * stride + x1], 0, "right gutter zeroed");
+        }
+    }
+
+    #[test]
+    fn overflow_lru_eviction_updates_recency_on_retain_and_hits_in_constant_steps() {
+        #[derive(Clone, Debug)]
+        struct CountedTile {
+            calls: [u32; 32],
+        }
+
+        impl GlyphRasterizer for CountedTile {
+            type Key = usize;
+
+            fn rasterize(&mut self, key: usize) -> Option<GlyphImage> {
+                self.calls[key] += 1;
+                GlyphImage::try_new(0, 110, 260, 110, GlyphContent::Mask, vec![255; 260 * 110]).ok()
+            }
+        }
+
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            ..Default::default()
+        }))
+        .expect("GPU adapter for LRU test");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: 512,
+                ..Default::default()
+            },
+            ..Default::default()
+        }))
+        .expect("bounded 512-texel device");
+        let mut atlas = atlas_on(
+            Arc::new(device),
+            Arc::new(queue),
+            CountedTile { calls: [0; 32] },
+        );
+        // Place glyphs 0, 1, 2, 3 on frames 0, 1, 2, 3 (fits 4 single-tile shelves of 262x112 on 512x512).
+        for key in 0..4 {
+            assert!(atlas.slot(key).is_some());
+            atlas.end_frame();
+        }
+        // Frame 4: touch glyph 0 via `slot` and glyph 1 via `retain`, leaving glyph 2 as the oldest!
+        assert!(atlas.slot(0).is_some());
+        assert!(atlas.retain(&[1]));
+        atlas.end_frame();
+
+        // Frame 5: placing glyph 4 overflows 512x512 and must evict glyph 2 first, keeping 0, 1, 3.
+        assert!(atlas.slot(4).is_some());
+        assert_eq!(
+            atlas.eviction_probes_last_miss(),
+            1,
+            "intrusive LRU must inspect only the 1 evicted head node, not scan all cached glyphs"
+        );
+        assert!(atlas.slot(0).is_some());
+        assert!(atlas.slot(1).is_some());
+        assert!(atlas.slot(3).is_some());
+        assert_eq!(
+            atlas.rasterizer.calls[0], 1,
+            "touched glyph 0 stayed cached"
+        );
+        assert_eq!(
+            atlas.rasterizer.calls[1], 1,
+            "retained glyph 1 stayed cached"
+        );
+        assert_eq!(atlas.rasterizer.calls[3], 1, "newer glyph 3 stayed cached");
+        atlas.end_frame();
+        assert!(atlas.slot(2).is_some());
+        assert_eq!(
+            atlas.rasterizer.calls[2], 2,
+            "oldest untouched glyph 2 was evicted first"
+        );
+    }
+
+    #[test]
+    fn dirty_rects_keep_distant_glyphs_separate_and_coalesce_neighbors() {
+        let mut dirty = super::DirtyRects::default();
+        dirty.insert([0, 0, 24, 24]);
+        dirty.insert([24, 0, 48, 24]);
+        assert_eq!(dirty.rects.as_slice(), &[[0, 0, 48, 24]]);
+
+        dirty.insert([4000, 4000, 4024, 4024]);
+        assert_eq!(dirty.rects.len(), 2);
+        let uploaded_texels: u64 = dirty
+            .rects
+            .iter()
+            .map(|&r| super::DirtyRects::rect_area(r))
+            .sum();
+        assert_eq!(uploaded_texels, 48 * 24 + 24 * 24);
+    }
+
+    #[test]
+    fn dirty_rects_stay_bounded_at_max_rects() {
+        let mut dirty = super::DirtyRects::default();
+        for i in 0..16u32 {
+            let o = i * 256;
+            dirty.insert([o, o, o + 16, o + 16]);
+        }
+        assert_eq!(dirty.rects.len(), super::DirtyRects::MAX_RECTS);
+        for i in 0..16u32 {
+            let o = i * 256;
+            assert!(
+                dirty
+                    .rects
+                    .iter()
+                    .any(|&r| r[0] <= o && r[1] <= o && r[2] >= o + 16 && r[3] >= o + 16),
+                "rect {i} must remain covered after bounded merge"
+            );
         }
     }
 }

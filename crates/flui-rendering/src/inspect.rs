@@ -26,15 +26,27 @@ use crate::storage::{RenderNode, RenderTree};
 impl Inspect for RenderNode {
     fn kind(&self) -> &'static str {
         match self {
-            Self::Box(entry) => entry.render_object().kind(),
-            Self::Sliver(entry) => entry.render_object().kind(),
+            Self::Box(entry) => entry
+                .try_render_object()
+                .map_or("<checked-out>", |object| object.kind()),
+            Self::Sliver(entry) => entry
+                .try_render_object()
+                .map_or("<checked-out>", |object| object.kind()),
         }
     }
 
     fn kind_args(&self, args: &mut dyn FnMut(&'static str)) {
         match self {
-            Self::Box(entry) => entry.render_object().kind_args(args),
-            Self::Sliver(entry) => entry.render_object().kind_args(args),
+            Self::Box(entry) => {
+                if let Some(object) = entry.try_render_object() {
+                    object.kind_args(args);
+                }
+            }
+            Self::Sliver(entry) => {
+                if let Some(object) = entry.try_render_object() {
+                    object.kind_args(args);
+                }
+            }
         }
     }
 
@@ -46,8 +58,16 @@ impl Inspect for RenderNode {
     fn inspect(&self, out: &mut Fields<'_>) {
         let mut failure = flui_foundation::panic::FirstPanic::new();
         failure.contain(|| match self {
-            Self::Box(entry) => entry.render_object().inspect(out),
-            Self::Sliver(entry) => entry.render_object().inspect(out),
+            Self::Box(entry) => {
+                if let Some(object) = entry.try_render_object() {
+                    object.inspect(out);
+                }
+            }
+            Self::Sliver(entry) => {
+                if let Some(object) = entry.try_render_object() {
+                    object.inspect(out);
+                }
+            }
         });
         if let Some(parent_data) = self.parent_data() {
             failure.contain(|| parent_data.inspect(out));
@@ -198,10 +218,14 @@ impl InspectTree for RenderInspect<'_> {
         // itself: a panic in it costs only its own.
         match node {
             RenderNode::Box(entry) if entry.state().geometry().is_some() => {
-                entry.render_object().inspect_layout(out);
+                if let Some(object) = entry.try_render_object() {
+                    object.inspect_layout(out);
+                }
             }
             RenderNode::Sliver(entry) if entry.state().geometry().is_some() => {
-                entry.render_object().inspect_layout(out);
+                if let Some(object) = entry.try_render_object() {
+                    object.inspect_layout(out);
+                }
             }
             RenderNode::Box(_) | RenderNode::Sliver(_) => {}
         }

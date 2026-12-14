@@ -250,22 +250,51 @@ impl SliverGridDelegateWithFixedCrossAxisCount {
     }
 }
 
+/// Returns `value` when finite and non-negative, else `0.0`.
+#[inline]
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Whether two `f64` delegate fields differ, treating any `NaN <-> finite`
+/// transition as a change so `should_relayout` matches sanitized `layout()`.
+#[inline]
+fn float_changed(a: f64, b: f64) -> bool {
+    if a.is_nan() && b.is_nan() {
+        return false;
+    }
+    !(a - b).abs().le(&f64::EPSILON)
+}
+
 impl SliverGridDelegate for SliverGridDelegateWithFixedCrossAxisCount {
     fn layout(&self, constraints: SliverConstraints) -> SliverGridLayout {
+        let cross_axis_count = self.cross_axis_count.max(1);
+        let cross_axis_spacing = finite_non_negative(self.cross_axis_spacing);
+        let main_axis_spacing = finite_non_negative(self.main_axis_spacing);
+        let cross_axis_extent = finite_non_negative(constraints.cross_axis_extent);
         // The usable cross extent is clamped at 0 so heavy cross-axis spacing
         // can't drive the per-child extent negative.
-        let used_cross_axis = self.cross_axis_spacing * (self.cross_axis_count - 1) as f64;
-        let usable_cross_axis_extent = (constraints.cross_axis_extent - used_cross_axis).max(0.0);
-        let child_cross_axis_extent = usable_cross_axis_extent / self.cross_axis_count as f64;
+        let used_cross_axis = cross_axis_spacing * (cross_axis_count - 1) as f64;
+        let usable_cross_axis_extent = (cross_axis_extent - used_cross_axis).max(0.0);
+        let child_cross_axis_extent = usable_cross_axis_extent / cross_axis_count as f64;
         // `main_axis_extent`, else `child_cross_axis_extent / child_aspect_ratio`.
-        let child_main_axis_extent = self
-            .main_axis_extent
-            .unwrap_or(child_cross_axis_extent / self.child_aspect_ratio);
+        let child_main_axis_extent = match self.main_axis_extent {
+            Some(extent) if extent.is_finite() && extent >= 0.0 => extent,
+            None if self.child_aspect_ratio.is_finite() && self.child_aspect_ratio > 0.0 => {
+                let derived = child_cross_axis_extent / self.child_aspect_ratio;
+                if derived.is_finite() { derived } else { 0.0 }
+            }
+            Some(_) | None => 0.0,
+        };
 
         SliverGridLayout {
-            cross_axis_count: self.cross_axis_count,
-            main_axis_stride: child_main_axis_extent + self.main_axis_spacing,
-            cross_axis_stride: child_cross_axis_extent + self.cross_axis_spacing,
+            cross_axis_count,
+            main_axis_stride: finite_non_negative(child_main_axis_extent + main_axis_spacing),
+            cross_axis_stride: finite_non_negative(child_cross_axis_extent + cross_axis_spacing),
             child_main_axis_extent,
             child_cross_axis_extent,
             // Derived from the cross-axis direction, not a hardcoded false.
@@ -276,9 +305,9 @@ impl SliverGridDelegate for SliverGridDelegateWithFixedCrossAxisCount {
     fn should_relayout(&self, old_delegate: &dyn SliverGridDelegate) -> bool {
         if let Some(old) = (old_delegate as &dyn Any).downcast_ref::<Self>() {
             self.cross_axis_count != old.cross_axis_count
-                || (self.main_axis_spacing - old.main_axis_spacing).abs() > f64::EPSILON
-                || (self.cross_axis_spacing - old.cross_axis_spacing).abs() > f64::EPSILON
-                || (self.child_aspect_ratio - old.child_aspect_ratio).abs() > f64::EPSILON
+                || float_changed(self.main_axis_spacing, old.main_axis_spacing)
+                || float_changed(self.cross_axis_spacing, old.cross_axis_spacing)
+                || float_changed(self.child_aspect_ratio, old.child_aspect_ratio)
                 // Exact bit compare so any change to the explicit override (incl.
                 // Some<->None) forces relayout without tripping float-cmp lints.
                 || self.main_axis_extent.map(f64::to_bits) != old.main_axis_extent.map(f64::to_bits)
@@ -354,29 +383,48 @@ impl SliverGridDelegateWithMaxCrossAxisExtent {
 
 impl SliverGridDelegate for SliverGridDelegateWithMaxCrossAxisExtent {
     fn layout(&self, constraints: SliverConstraints) -> SliverGridLayout {
+        let cross_axis_spacing = finite_non_negative(self.cross_axis_spacing);
+        let main_axis_spacing = finite_non_negative(self.main_axis_spacing);
+        let cross_axis_extent = finite_non_negative(constraints.cross_axis_extent);
         // count = ceil(crossAxisExtent / (maxCrossAxisExtent + crossAxisSpacing)),
         // floored at 1. The numerator is the bare cross extent — adding the
         // spacing there would over-count columns by one when the extent is an
         // exact multiple of the denominator.
-        let cross_axis_count = (constraints.cross_axis_extent
-            / (self.max_cross_axis_extent + self.cross_axis_spacing))
-            .ceil()
-            .max(1.0) as usize;
+        let denom = self.max_cross_axis_extent + cross_axis_spacing;
+        let cross_axis_count = if self.max_cross_axis_extent.is_finite()
+            && self.max_cross_axis_extent > 0.0
+            && denom.is_finite()
+            && denom > 0.0
+        {
+            let ratio = (cross_axis_extent / denom).ceil();
+            if ratio.is_finite() && ratio >= 1.0 && ratio < (usize::MAX as f64) {
+                ratio as usize
+            } else {
+                1
+            }
+        } else {
+            1
+        };
 
         // Use the fixed-count logic with the calculated count, clamping the
         // usable cross extent at 0.
-        let used_cross_axis = self.cross_axis_spacing * (cross_axis_count - 1) as f64;
-        let usable_cross_axis_extent = (constraints.cross_axis_extent - used_cross_axis).max(0.0);
+        let used_cross_axis = cross_axis_spacing * (cross_axis_count - 1) as f64;
+        let usable_cross_axis_extent = (cross_axis_extent - used_cross_axis).max(0.0);
         let child_cross_axis_extent = usable_cross_axis_extent / cross_axis_count as f64;
         // `main_axis_extent`, else `child_cross_axis_extent / child_aspect_ratio`.
-        let child_main_axis_extent = self
-            .main_axis_extent
-            .unwrap_or(child_cross_axis_extent / self.child_aspect_ratio);
+        let child_main_axis_extent = match self.main_axis_extent {
+            Some(extent) if extent.is_finite() && extent >= 0.0 => extent,
+            None if self.child_aspect_ratio.is_finite() && self.child_aspect_ratio > 0.0 => {
+                let derived = child_cross_axis_extent / self.child_aspect_ratio;
+                if derived.is_finite() { derived } else { 0.0 }
+            }
+            Some(_) | None => 0.0,
+        };
 
         SliverGridLayout {
             cross_axis_count,
-            main_axis_stride: child_main_axis_extent + self.main_axis_spacing,
-            cross_axis_stride: child_cross_axis_extent + self.cross_axis_spacing,
+            main_axis_stride: finite_non_negative(child_main_axis_extent + main_axis_spacing),
+            cross_axis_stride: finite_non_negative(child_cross_axis_extent + cross_axis_spacing),
             child_main_axis_extent,
             child_cross_axis_extent,
             // Derived from the cross-axis direction, not a hardcoded false.
@@ -386,13 +434,83 @@ impl SliverGridDelegate for SliverGridDelegateWithMaxCrossAxisExtent {
 
     fn should_relayout(&self, old_delegate: &dyn SliverGridDelegate) -> bool {
         if let Some(old) = (old_delegate as &dyn Any).downcast_ref::<Self>() {
-            (self.max_cross_axis_extent - old.max_cross_axis_extent).abs() > f64::EPSILON
-                || (self.main_axis_spacing - old.main_axis_spacing).abs() > f64::EPSILON
-                || (self.cross_axis_spacing - old.cross_axis_spacing).abs() > f64::EPSILON
-                || (self.child_aspect_ratio - old.child_aspect_ratio).abs() > f64::EPSILON
+            float_changed(self.max_cross_axis_extent, old.max_cross_axis_extent)
+                || float_changed(self.main_axis_spacing, old.main_axis_spacing)
+                || float_changed(self.cross_axis_spacing, old.cross_axis_spacing)
+                || float_changed(self.child_aspect_ratio, old.child_aspect_ratio)
                 || self.main_axis_extent.map(f64::to_bits) != old.main_axis_extent.map(f64::to_bits)
         } else {
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_layout_sanitized(layout: SliverGridLayout) {
+        assert!(layout.cross_axis_count >= 1);
+        assert!(
+            layout.child_cross_axis_extent.is_finite() && layout.child_cross_axis_extent >= 0.0
+        );
+        assert!(layout.child_main_axis_extent.is_finite() && layout.child_main_axis_extent >= 0.0);
+        assert!(layout.cross_axis_stride.is_finite() && layout.cross_axis_stride >= 0.0);
+        assert!(layout.main_axis_stride.is_finite() && layout.main_axis_stride >= 0.0);
+    }
+
+    #[test]
+    fn grid_delegates_sanitize_zero_negative_and_nan_inputs() {
+        let constraints = SliverConstraints {
+            cross_axis_extent: 300.0,
+            ..SliverConstraints::default()
+        };
+
+        // Zero cross_axis_count must clamp to 1 instead of underflowing `0 - 1`.
+        let zero_count = SliverGridDelegateWithFixedCrossAxisCount::new(0).layout(constraints);
+        assert_eq!(zero_count.cross_axis_count, 1);
+        assert_layout_sanitized(zero_count);
+
+        // Zero, negative, or non-finite aspect ratio, spacing, and main_axis_extent.
+        for bad in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            assert_layout_sanitized(
+                SliverGridDelegateWithFixedCrossAxisCount::new(2)
+                    .with_child_aspect_ratio(bad)
+                    .with_main_axis_spacing(bad)
+                    .with_cross_axis_spacing(bad)
+                    .layout(constraints),
+            );
+            assert_layout_sanitized(
+                SliverGridDelegateWithFixedCrossAxisCount::new(2)
+                    .with_main_axis_extent(bad)
+                    .layout(SliverConstraints {
+                        cross_axis_extent: bad,
+                        ..SliverConstraints::default()
+                    }),
+            );
+            assert_layout_sanitized(
+                SliverGridDelegateWithMaxCrossAxisExtent {
+                    max_cross_axis_extent: bad,
+                    main_axis_spacing: bad,
+                    cross_axis_spacing: bad,
+                    child_aspect_ratio: bad,
+                    main_axis_extent: Some(bad),
+                }
+                .layout(constraints),
+            );
+        }
+
+        // `should_relayout` must detect `NaN -> finite` transitions.
+        let nan_fixed =
+            SliverGridDelegateWithFixedCrossAxisCount::new(2).with_main_axis_spacing(f64::NAN);
+        let ok_fixed =
+            SliverGridDelegateWithFixedCrossAxisCount::new(2).with_main_axis_spacing(8.0);
+        assert!(ok_fixed.should_relayout(&nan_fixed));
+        assert!(nan_fixed.should_relayout(&ok_fixed));
+
+        let nan_max = SliverGridDelegateWithMaxCrossAxisExtent::new(f64::NAN);
+        let ok_max = SliverGridDelegateWithMaxCrossAxisExtent::new(100.0);
+        assert!(ok_max.should_relayout(&nan_max));
+        assert!(nan_max.should_relayout(&ok_max));
     }
 }

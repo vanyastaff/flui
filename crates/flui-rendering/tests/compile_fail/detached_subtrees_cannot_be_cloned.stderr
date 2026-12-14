@@ -1,0 +1,5 @@
+error[E0599]: no method named `clone` found for struct `DetachedRenderSubtrees` in the current scope
+ --> tests/compile_fail/detached_subtrees_cannot_be_cloned.rs:6:32
+  |
+6 |         let _duplicate = token.clone();
+  |                                ^^^^^ method not found in `DetachedRenderSubtrees`

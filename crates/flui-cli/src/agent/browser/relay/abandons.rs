@@ -20,11 +20,21 @@ pub(in super::super) const MAX_OWED: usize = 64;
 
 /// The abandons owed, each ID with the tries made for it.
 pub(super) struct Abandons {
-    owed: BTreeMap<u64, u32>,
+    owed: BTreeMap<u64, Owed>,
     /// The pause after the first unanswered try of an ID.
     backoff: Duration,
     /// When the next try is due.
     next_try: Instant,
+}
+
+/// One ID owed.
+#[derive(Clone, Copy, Debug)]
+struct Owed {
+    /// The tries made for it that the page did not answer.
+    tries: u32,
+    /// Whether a try naming it reached the link: the page runs it behind the ID's connect call,
+    /// in whichever document that call lands.
+    sent: bool,
 }
 
 impl Abandons {
@@ -42,7 +52,13 @@ impl Abandons {
         if self.owed.len() >= MAX_OWED && self.owed.pop_first().is_some() {
             crate::ui::debug("the relay owes the page too many abandons; gave up the oldest");
         }
-        self.owed.insert(id, 0);
+        self.owed.insert(
+            id,
+            Owed {
+                tries: 0,
+                sent: false,
+            },
+        );
         self.next_try = now;
     }
 
@@ -67,15 +83,17 @@ impl Abandons {
         self.owed.is_empty()
     }
 
-    /// The page did not answer the try that ended at `now`: each ID counts the try, those at
+    /// The page did not answer the try that ended at `now`, which is on the link when `sent` (it
+    /// timed out) and never ran when not (the browser refused it): each ID counts the try, those at
     /// [`ABANDON_TRIES`] are given up, and the rest are tried again after a pause twice the
     /// last of the newest ID's.
-    pub(super) fn unanswered(&mut self, now: Instant) {
-        self.owed.retain(|_, tries| {
-            *tries = tries.saturating_add(1);
-            *tries < ABANDON_TRIES
+    pub(super) fn unanswered(&mut self, now: Instant, sent: bool) {
+        self.owed.retain(|_, owed| {
+            owed.tries = owed.tries.saturating_add(1);
+            owed.sent |= sent;
+            owed.tries < ABANDON_TRIES
         });
-        let Some(fewest) = self.owed.values().copied().min() else {
+        let Some(fewest) = self.owed.values().map(|owed| owed.tries).min() else {
             crate::ui::debug("the page answered none of the relay's abandons; given up");
             return;
         };
@@ -83,9 +101,16 @@ impl Abandons {
         self.next_try = now + self.backoff.saturating_mul(1_u32 << doublings);
     }
 
-    /// Nothing is owed any more: the page answered, or the document went.
+    /// Nothing is owed any more: the page answered, or the relay ends.
     pub(super) fn clear(&mut self) {
         self.owed.clear();
+    }
+
+    /// The document went: every ID a try reached the link for is settled, since the page runs
+    /// that try behind the ID's connect call, in whichever document the call lands. An ID whose
+    /// every try the browser refused stays owed to the next document.
+    pub(super) fn clear_sent(&mut self) {
+        self.owed.retain(|_, owed| !owed.sent);
     }
 
     /// When the next try is due, while anything is owed.
@@ -117,7 +142,7 @@ mod tests {
         );
         let mut pauses = Vec::new();
         for _ in 1..ABANDON_TRIES {
-            abandons.unanswered(now);
+            abandons.unanswered(now, true);
             let next = abandons.next_try().expect("still owed");
             pauses.push(next - now);
         }
@@ -126,7 +151,7 @@ mod tests {
             [BACKOFF, BACKOFF * 2, BACKOFF * 4, BACKOFF * 8],
             "doubling"
         );
-        abandons.unanswered(now);
+        abandons.unanswered(now, true);
         assert!(abandons.is_empty(), "given up after its last try");
     }
 
@@ -138,8 +163,8 @@ mod tests {
         let mut abandons = Abandons::new(BACKOFF);
         let now = Instant::now();
         abandons.owe(1, now);
-        abandons.unanswered(now);
-        abandons.unanswered(now);
+        abandons.unanswered(now, true);
+        abandons.unanswered(now, true);
         abandons.owe(2, now);
         assert_eq!(
             abandons.due(now).as_deref(),
@@ -147,7 +172,7 @@ mod tests {
             "tried at once"
         );
         for _ in 2..ABANDON_TRIES {
-            abandons.unanswered(now);
+            abandons.unanswered(now, true);
         }
         assert_eq!(abandons.argument(), r#"["2"]"#, "the older one is given up");
         assert_eq!(
@@ -174,5 +199,20 @@ mod tests {
             Some("1"),
             "the oldest went"
         );
+    }
+
+    /// A reload settles each ID a try reached the link for, and keeps one whose every try the
+    /// browser refused. Fails if a reload drops an ID no try ever reached the page for: the
+    /// connect call it names may still open a connection in the next document.
+    #[test]
+    fn a_reload_keeps_an_id_no_try_reached_the_link_for() {
+        let mut abandons = Abandons::new(BACKOFF);
+        let now = Instant::now();
+        abandons.owe(1, now);
+        abandons.unanswered(now, true);
+        abandons.owe(2, now);
+        abandons.unanswered(now, false);
+        abandons.clear_sent();
+        assert_eq!(abandons.argument(), r#"["2"]"#);
     }
 }

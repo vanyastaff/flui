@@ -6,6 +6,14 @@ use super::{
 };
 use flui_foundation::panic::{FailureClass, RecoveryScope};
 
+struct DeliveringGuard<'a>(&'a std::cell::RefCell<super::AnimationControllerInner>);
+
+impl Drop for DeliveringGuard<'_> {
+    fn drop(&mut self) {
+        self.0.borrow_mut().delivering = false;
+    }
+}
+
 impl AnimationController {
     /// Logical teardown has already committed. Physical custody waits for the
     /// active value, status, continuation or waiter round to finish catching its
@@ -72,6 +80,12 @@ impl AnimationController {
                 .pending_delivery
                 .push_back(ControllerDelivery::SettleRun(generation));
         }
+        // A reader of `is_animating()` hears every change of it through the
+        // value channel by the end of the round; a disposed controller ends
+        // the answer silently (ADR-0425 §2, ADR-0177).
+        if !inner.disposed && inner.run.is_some() != inner.heard_animating {
+            inner.ownership_unheard = true;
+        }
         let drain = !inner.delivering;
         inner.delivering = true;
         drop(inner);
@@ -84,18 +98,10 @@ impl AnimationController {
         drain: bool,
         retirement: &mut RecoveryScope<'_>,
     ) {
+        let _delivering = drain.then(|| DeliveringGuard(&self.inner));
         retirement.run_classified(FailureClass::Delivery, |retirement| {
             if value_change == ValueChange::Notify {
-                let mut profile = None;
-                self.notifier
-                    .notify_listeners_with_recovery_before(retirement, || {
-                        // The round already owns its membership and capture custody.
-                        // Span creation/entry may add, remove or dispose listeners.
-                        profile = Some(crate::observability::ProfileSpan::listeners());
-                    });
-                if let Some(profile) = profile {
-                    profile.close();
-                }
+                self.notify_value_listeners(retirement);
             }
             if drain {
                 self.drain_delivery(retirement);
@@ -103,27 +109,61 @@ impl AnimationController {
         });
     }
 
+    /// One round of the value channel. It records the run ownership it
+    /// carries first, so the drain owes no ownership notification after it
+    /// unless the answer changes again (ADR-0425 §2).
+    fn notify_value_listeners(&self, retirement: &mut RecoveryScope<'_>) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.heard_animating = inner.run.is_some();
+            inner.ownership_unheard = false;
+        }
+        let mut profile = None;
+        self.notifier
+            .notify_listeners_with_recovery_before(retirement, || {
+                // The round already owns its membership and capture custody.
+                // Span creation/entry may add, remove or dispose listeners.
+                profile = Some(crate::observability::ProfileSpan::listeners());
+            });
+        if let Some(profile) = profile {
+            profile.close();
+        }
+    }
+
     /// The outermost caller drains accepted work; reentry only appends to it.
     fn drain_delivery(&self, retirement: &mut RecoveryScope<'_>) {
+        let _delivering = DeliveringGuard(&self.inner);
         let mut settled = false;
         loop {
             let delivery = {
                 let mut inner = self.inner.borrow_mut();
-                if settled
+                let yields = settled
                     && matches!(
                         inner.pending_delivery.front(),
                         Some(ControllerDelivery::SettleRun(generation))
                             if inner.accepts_settlement(*generation, &super::SettleReason::Clock)
-                    )
-                {
-                    inner.delivering = false;
+                    );
+                let next = if yields {
+                    None
+                } else {
+                    inner.pending_delivery.pop_front()
+                };
+                if let Some(delivery) = next {
+                    delivery
+                } else {
+                    // Every exit, the settle yield included, leaves value
+                    // listeners holding the live `is_animating()`: an owed
+                    // notification runs while the latch is still held, so a
+                    // command it starts appends to this drain (ADR-0425 §2).
+                    if inner.ownership_unheard && !inner.disposed {
+                        drop(inner);
+                        retirement.run_classified(FailureClass::Delivery, |retirement| {
+                            self.notify_value_listeners(retirement);
+                        });
+                        continue;
+                    }
                     return;
                 }
-                let Some(delivery) = inner.pending_delivery.pop_front() else {
-                    inner.delivering = false;
-                    return;
-                };
-                delivery
             };
             match delivery {
                 #[cfg(feature = "diagnostics")]
@@ -196,5 +236,33 @@ impl AnimationController {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_foundation::panic::discard_payload;
+    use std::time::Duration;
+
+    #[test]
+    fn delivering_guard_resets_delivering_flag_on_unwind() {
+        let controller = AnimationController::builder(Duration::from_millis(100)).build();
+        controller.inner.borrow_mut().delivering = true;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test code catches a panic to assert on it (ADR-0303 §5)"
+        )]
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = DeliveringGuard(&controller.inner);
+            assert!(controller.inner.borrow().delivering);
+            panic!("unwind inside delivery scope");
+        }));
+        let payload = unwound.expect_err("closure panicked");
+        discard_payload(payload);
+        assert!(
+            !controller.inner.borrow().delivering,
+            "DeliveringGuard must clear delivering on unwind"
+        );
     }
 }

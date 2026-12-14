@@ -905,14 +905,16 @@ trait depends on `flui-platform` instead.
   bit, a Wayland toplevel unconfigured, on no output or
   `suspended`, an Activity stopped, a scene in the background, a hidden
   document. Whether a covering by other windows is among them is the
-  capabilities' `reports_occlusion` (ADR-0357): native on AppKit; on X11
-  while no compositing manager owns `_NET_WM_CM_S<n>` (the server reads a
-  redirected window unobscured), each change of its owner heard through
-  XFixes; on Wayland where the window's
+  capabilities' `reports_occlusion` (ADR-0357): native on AppKit, emulated on Win32
+  (built off the owner thread in `window/windows/occlusion.rs` over Per-Monitor
+  V2 physical pixels, keeping active interactions seen and posting covering
+  changes to the owner); on X11 while no compositing manager owns `_NET_WM_CM_S<n>`
+  (the server reads a redirected window unobscured), each change of its owner
+  heard through XFixes; on Wayland where the window's
   `xdg_toplevel` is version 6 or newer (`SUSPENSION_VERSION`), whose
   `suspended` covers a toplevel the compositor does not show; absent on
-  Win32, which tells no covering and tracks none, and on Android, iOS and the
-  Web, whose window systems tell a stop or a hidden page and never a covering.
+  Android, iOS and the Web, whose window systems tell a stop or a hidden page
+  and never a covering.
   A host states "not seen" only from what it knows for certain, so nothing that
   stops frames and cancels pointer sequences rests on a guess. The pure `held_to` holds a size to the window's constraints
   for the hosts whose window system applies a size as given (AppKit's
@@ -1402,8 +1404,8 @@ trait depends on `flui-platform` instead.
   no notion apart from focus (AppKit's key window, the
   canvas focus, the scene and the Activity), so their activation is their
   focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
-  one notification per fact; a `compile_fail` doctest on `PlatformWindow`
-  pins that the getters are gone.
+  one notification per fact; `flui-platform`'s
+  `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that the getters are gone.
   Every backend keeps its last snapshot in a `window::state::WindowStateCell`
   (built like `DisplaySource`): an OS event marks the cell stale, the next read
   samples the OS with no lock held, and a sample equal to the published one
@@ -4625,7 +4627,7 @@ cancels the press (`a_leave_with_a_button_held_cancels_the_press`); a touch
 frame is one pointer frame (`the_touches_of_a_frame_are_one_pointer_frame`);
 a tablet frame becomes enter, press or move, buttons, lift and leave
 (`a_tablet_frame_is_one_reading_per_change`); a pinch's scale since its
-start becomes each update's own factor
+start becomes each update's own factor, and its scale and rotation one update
 (`a_pinch_is_one_pan_zoom_about_the_cursor`); a swipe's steps sum into its
 travel where the cursor rests (`a_swipe_is_one_gesture_where_the_cursor_rests`);
 a hold rests until it lifts or a gesture starts
@@ -4848,7 +4850,7 @@ touches by touch id (its crossings are no contact), events the server
 emulated (`XIPointerEmulated`: legacy wheel buttons, a touch's pointer)
 dropped, a scroll valuator's change in detents of its increment (fractional
 for a touchpad, unphased), the legacy wheel buttons of a device with no scroll
-valuator whole detents, a pinch one pan-zoom as on Wayland (each update's own
+valuator whole detents, a pinch one pan-zoom as on Wayland (each update one update with its own
 factor and clockwise radians), a swipe one gesture of the finger count the
 server names, its accelerated steps summed into its travel (XInput 2.4 has no
 hold), and a grab's

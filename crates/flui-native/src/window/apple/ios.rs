@@ -47,9 +47,9 @@ use objc2_ui_kit::{
     UIKeyboardAnimationDurationUserInfoKey, UIKeyboardDidChangeFrameNotification,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
     UIKeyboardWillHideNotification, UIKeyboardWillShowNotification, UIPanGestureRecognizer,
-    UIPinchGestureRecognizer, UIRectEdge, UIRotationGestureRecognizer, UIScreen, UIScrollTypeMask,
-    UITouch, UITouchType, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView,
-    UIWindow, UIWindowScene,
+    UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer,
+    UIScreen, UIScrollTypeMask, UITouch, UITouchType, UITraitCollection, UITraitEnvironment,
+    UIUserInterfaceStyle, UIView, UIWindow, UIWindowScene,
 };
 
 use crate::host;
@@ -139,12 +139,15 @@ pub struct FluiViewIvars {
     /// app's background transitions. `RefCell` because the view's methods
     /// reach it through a shared `&self`.
     display_link: RefCell<Option<Retained<CADisplayLink>>>,
-    /// The frames the window owes: the link runs only while one is asked for
-    /// (`owner::frame_demand`), and its requester asks from any thread.
+    /// The frames the window owes: the link runs while one is asked for and pauses on a tick that
+    /// finds none (`owner::frame_demand`, ADR-0426), and its requester asks from any thread.
     frame_demand: Arc<crate::owner::frame_demand::FrameDemand>,
     /// Whether the app's lifecycle holds the link paused (background, or no
     /// published attachment): a request then waits for the resume.
     tick_held: std::cell::Cell<bool>,
+    /// Whether [`FluiView::with_input_frame`] is running: an input UIKit delivers inside
+    /// another leaves the frame to the outer call, so the two never run one each.
+    input_dispatching: std::cell::Cell<bool>,
     /// The rate the window last asked for; the link asks for it whenever it
     /// starts, changes screens or the hint changes.
     frame_rate_hint: std::cell::Cell<flui_platform::FrameRateHint>,
@@ -275,10 +278,12 @@ define_class!(
                 if self.window().is_none() { return; }
                 let stamp = self.ivars().gesture_stamp.get();
                 let events = self.ivars().input.borrow_mut().hover(recognizer, self, stamp);
-                for event in events {
-                    if self.window().is_none() { break; }
-                    self.delivery().dispatch_input(event);
-                }
+                self.with_input_frame(|| {
+                    for event in events {
+                        if self.window().is_none() { break; }
+                        self.delivery().dispatch_input(event);
+                    }
+                });
             });
         }
 
@@ -338,11 +343,76 @@ define_class!(
             });
         }
 
+        #[unsafe(method(canBecomeFirstResponder))]
+        fn can_become_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(pressesBegan:withEvent:))]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry("pressesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
+                self.pin_for_native_callback();
+                let handled = self.with_input_frame(|| {
+                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Began)
+                });
+                if !handled {
+                    // SAFETY: forwarding unhandled presses to `super` lets UIKit
+                    // handle system shortcuts and non-keyboard presses.
+                    unsafe {
+                        let _: () = msg_send![super(self), pressesBegan: presses, withEvent: event];
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(pressesEnded:withEvent:))]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry("pressesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
+                self.pin_for_native_callback();
+                let handled = self.with_input_frame(|| {
+                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Ended)
+                });
+                if !handled {
+                    // SAFETY: forwarding unhandled presses to `super` matches UIKit's
+                    // responder contract.
+                    unsafe {
+                        let _: () = msg_send![super(self), pressesEnded: presses, withEvent: event];
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(pressesCancelled:withEvent:))]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry(
+                "pressesCancelled:withEvent:",
+                (),
+                AfterPanic::Answer(|()| ()),
+                || {
+                    self.pin_for_native_callback();
+                    let handled = self.with_input_frame(|| {
+                        self.dispatch_presses(
+                            presses,
+                            crate::input::apple::ios_keys::PressPhase::Cancelled,
+                        )
+                    });
+                    if !handled {
+                        // SAFETY: forwarding unhandled presses to `super` matches UIKit's
+                        // responder contract.
+                        unsafe {
+                            let _: () =
+                                msg_send![super(self), pressesCancelled: presses, withEvent: event];
+                        }
+                    }
+                },
+            );
+        }
+
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Down, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Down, event));
             });
         }
 
@@ -350,7 +420,7 @@ define_class!(
         fn touches_moved(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesMoved:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Move, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Move, event));
             });
         }
 
@@ -358,7 +428,7 @@ define_class!(
         fn touches_ended(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Up, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Up, event));
             });
         }
 
@@ -366,7 +436,7 @@ define_class!(
         fn touches_cancelled(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             os_entry("touchesCancelled:withEvent:", (), AfterPanic::Answer(|()| ()), || {
                 self.pin_for_native_callback();
-                self.dispatch_touches(touches, TouchPhase::Cancel, event);
+                self.with_input_frame(|| self.dispatch_touches(touches, TouchPhase::Cancel, event));
             });
         }
 
@@ -462,8 +532,10 @@ define_class!(
         }
 
         /// The `CADisplayLink` target: a tick delivers the frame the window
-        /// was asked for, and a tick after which none is asked for pauses the
-        /// link until the next request resumes it.
+        /// was asked for, and a tick that finds none asked for pauses the link
+        /// until the next request resumes it. A paused link therefore means a
+        /// whole refresh passed with no frame, which is when the frame an input
+        /// asks for runs at once (ADR-0426, [`Self::with_input_frame`]).
         #[unsafe(method(onDisplayLink:))]
         fn on_display_link(&self, link: &CADisplayLink) {
             os_entry("onDisplayLink:", (), AfterPanic::Answer(|()| ()), || {
@@ -472,8 +544,7 @@ define_class!(
                     .is_some_and(|active| std::ptr::eq::<CADisplayLink>(&raw const **active, link));
                 if current && !link.isPaused() {
                     self.observe_link_cadence(link);
-                    let demand = &self.ivars().frame_demand;
-                    if demand.take() {
+                    if self.ivars().frame_demand.take() {
                         let (age, until_present) = super::link_timing::tick(
                             objc2_quartz_core::CACurrentMediaTime(),
                             link.timestamp(),
@@ -481,8 +552,7 @@ define_class!(
                         );
                         self.delivery()
                             .dispatch_frame(crate::frame_request_timed(age, until_present));
-                    }
-                    if !demand.pending() {
+                    } else {
                         link.setPaused(true);
                     }
                 }
@@ -565,6 +635,7 @@ impl FluiView {
             display_link: RefCell::new(None),
             frame_demand: Arc::default(),
             tick_held: std::cell::Cell::new(true),
+            input_dispatching: std::cell::Cell::new(false),
             frame_rate_hint: std::cell::Cell::new(flui_platform::FrameRateHint::Default),
             displays: display.displays,
             screen: display.screen,
@@ -764,9 +835,36 @@ impl FluiView {
             return;
         }
         let events = self.ivars().input.borrow_mut().locked_motion(delta);
+        self.with_input_frame(|| {
+            for event in events {
+                self.delivery().dispatch_input(event);
+            }
+        });
+    }
+
+    /// Translate each hardware keyboard `UIPress` in `presses` and deliver it
+    /// to the window handler; returns `true` if any press produced a keyboard
+    /// event so the caller knows whether to forward to `super`.
+    fn dispatch_presses(
+        &self,
+        presses: &NSSet<UIPress>,
+        phase: crate::input::apple::ios_keys::PressPhase,
+    ) -> bool {
+        let mtm = self.mtm();
+        let mut events = Vec::new();
+        {
+            let mut input = self.ivars().input.borrow_mut();
+            for press in presses.to_vec() {
+                events.extend(input.press(&press, phase, mtm));
+            }
+        }
+        if events.is_empty() {
+            return false;
+        }
         for event in events {
             self.delivery().dispatch_input(event);
         }
+        true
     }
 
     /// The view's traits changed, or it moved to another window: what the
@@ -930,6 +1028,52 @@ impl FluiView {
         }
     }
 
+    /// Runs `dispatch`, which hands input to the window, then the frame that input asked for at
+    /// once when the link was paused before it: a tick found no frame asked for, so a whole
+    /// refresh passed with none and this frame aims at a refresh no other frame holds (ADR-0426).
+    /// Otherwise the frame waits for the link's next tick. Input UIKit delivers inside `dispatch`
+    /// runs its own `dispatch` only, so one input frame runs per outermost input. The frame is
+    /// requested with the reading, since the link reported no vsync for it, and the link runs on,
+    /// so its next tick serves a frame this one asked for or pauses it again.
+    fn with_input_frame<R>(&self, dispatch: impl FnOnce() -> R) -> R {
+        let flag = &self.ivars().input_dispatching;
+        let outer = !flag.replace(true);
+        let idle = outer
+            && !self.ivars().tick_held.get()
+            && !self.ivars().frame_demand.pending()
+            && self
+                .ivars()
+                .display_link
+                .borrow()
+                .as_ref()
+                .is_some_and(|link| link.isPaused());
+        let dispatched = {
+            // Cleared on every exit of the outer call, a panic in `dispatch` included.
+            let _outer = outer.then(|| std::mem::DropGuard::new(flag, |flag| flag.set(false)));
+            dispatch()
+        };
+        if idle
+            && !self.ivars().tick_held.get()
+            && self.window().is_some()
+            && self.ivars().frame_demand.take()
+        {
+            let link = self.ivars().display_link.borrow().clone();
+            if let Some(link) = link {
+                link.setPaused(false);
+            }
+            self.delivery().dispatch_frame(crate::frame_request_now());
+        }
+        dispatched
+    }
+
+    /// The window's input asks for a frame (a handler took the input): the same demand a redraw
+    /// request marks, served by [`Self::with_input_frame`] or the link's next tick.
+    fn request_input_frame(&self) {
+        if self.ivars().frame_demand.request() {
+            self.run_link_if_wanted();
+        }
+    }
+
     /// Hold or release the tick — driven by the app's background/foreground
     /// transitions so a suspended app does no work. A release owes a frame
     /// (the surface may be new), so the link runs until it is drawn.
@@ -941,13 +1085,18 @@ impl FluiView {
         self.run_link_if_wanted();
     }
 
-    /// Run the link while a frame is asked for and the lifecycle does not hold
-    /// it; pause it otherwise.
+    /// Pause the link while the lifecycle holds it, and run it while a frame is asked for.
+    /// Otherwise it stays as it is: only a tick that finds no frame asked for pauses it, so a
+    /// paused link means a whole refresh passed with no frame (ADR-0426), and a resume that
+    /// arrives after the frame it asked for already ran leaves the running link alone.
     fn run_link_if_wanted(&self) {
         let link = self.ivars().display_link.borrow().clone();
         if let Some(link) = link {
-            let held = self.ivars().tick_held.get();
-            link.setPaused(held || !self.ivars().frame_demand.pending());
+            if self.ivars().tick_held.get() {
+                link.setPaused(true);
+            } else if self.ivars().frame_demand.pending() {
+                link.setPaused(false);
+            }
         }
     }
 
@@ -987,9 +1136,9 @@ impl FluiView {
         }
     }
 
-    /// Convert a UIKit touch batch and dispatch each event, then request a
-    /// frame — the same "input dirties the presentation" step Android's
-    /// motion-event path takes.
+    /// Convert a UIKit touch batch and dispatch each event, then ask for a
+    /// frame where a handler took the input, as Android's motion path does;
+    /// the caller runs it through [`Self::with_input_frame`].
     fn dispatch_touches(
         &self,
         touches: &NSSet<UITouch>,
@@ -1020,7 +1169,7 @@ impl FluiView {
             }
         }
         if any {
-            self.delivery().dispatch_request_frame();
+            self.request_input_frame();
         }
     }
 
@@ -1042,16 +1191,18 @@ impl FluiView {
             (location.x, location.y),
             stamp,
         );
-        let mut any = false;
-        for event in events {
-            if self.window().is_none() {
-                break;
+        self.with_input_frame(|| {
+            let mut any = false;
+            for event in events {
+                if self.window().is_none() {
+                    break;
+                }
+                any |= self.delivery().dispatch_input(event).default_prevented;
             }
-            any |= self.delivery().dispatch_input(event).default_prevented;
-        }
-        if any {
-            self.delivery().dispatch_request_frame();
-        }
+            if any {
+                self.request_input_frame();
+            }
+        });
     }
 
     /// Commit one coherent native snapshot, then emit changed fields without
@@ -1352,8 +1503,11 @@ pub struct IOSWindow {
     /// The screen the scene is on, kept by the view; read by `display_id`.
     screen: Rc<Cell<ScreenIdentity>>,
     id: WindowId,
-    /// Why the window does not set the pointer's shape on this device.
-    pointer: flui_platform::CapabilityAbsence,
+    /// Why the window does not set the pointer's shape on this device; `None`
+    /// on an iPad running iOS 13.4 or later.
+    pointer: Option<flui_platform::CapabilityAbsence>,
+    /// The `UIPointerInteraction` installed on the view when `pointer.is_none()`.
+    pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
     /// Why the window does not lock the pointer on this device; `None` where
     /// it does ([`pointer_lock_absence`]).
     pointer_lock: Option<flui_platform::CapabilityAbsence>,
@@ -1462,6 +1616,9 @@ impl IOSWindow {
             view: Arc::new(NativeOwner::new(objc2::rc::Weak::from_retained(&view), mtm)),
         });
         let _ = view.ivars().text.set(Rc::clone(&facets.text));
+        let pointer_cursor = pointer
+            .is_none()
+            .then(|| crate::window::mobile_cursor::ios::uikit::PointerCursor::install(&view, mtm));
         Self {
             facets,
             native: NativeOwner::new(
@@ -1480,6 +1637,7 @@ impl IOSWindow {
             screen,
             id,
             pointer,
+            pointer_cursor,
             pointer_lock,
             locks: Rc::clone(locks),
             input_regions: RefCell::default(),
@@ -2226,7 +2384,8 @@ impl PlatformWindow for IOSWindow {
     ///
     /// The request marks the window's frame demand and resumes the link if it
     /// paused on a still screen; the frame comes on the link's next tick, at
-    /// the display's cadence. The window's `IOSRedraw` is the same request
+    /// the display's cadence, or at once when input asked for it on an idle link
+    /// (ADR-0426). The window's `IOSRedraw` is the same request
     /// from any thread.
     fn request_redraw(&self) {
         self.redraw.request_redraw();
@@ -2347,16 +2506,31 @@ impl PlatformWindow for IOSWindow {
         Some(Rc::clone(&self.facets.chrome))
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        None
+    }
+
     /// UIKit starts no OS drag session from this window yet; its input
     /// capabilities say so.
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         None
     }
 
-    /// Not set, whichever cursor: an iPhone shows no pointer, and an iPad's
-    /// pointer style is not chosen by this host yet (`pointer_absence`).
-    fn set_cursor(&self, _cursor: &Cursor) -> Result<(), CursorError> {
-        Err(flui_platform::Unsupported::from(self.pointer).into())
+    /// Apply a `UIPointerStyle` on an iPad running iOS 13.4+ through the
+    /// view's `UIPointerInteraction`; refuses on iPhone, below iOS 13.4, or
+    /// for custom RGBA cursor images.
+    fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
+        if self.admission.closed.get() {
+            return Err(flui_platform::Unsupported::new(
+                flui_platform::UnsupportedReason::NoWindow,
+            )
+            .into());
+        }
+        let style = crate::window::mobile_cursor::ios::decide(self.pointer, cursor)?;
+        if let Some(pointer_cursor) = &self.pointer_cursor {
+            pointer_cursor.set(style);
+        }
+        Ok(())
     }
 
     fn apply(&self, command: AdmittedCommand) -> Result<(), ApplyError> {
@@ -2432,7 +2606,8 @@ impl Drop for IOSWindow {
 /// A demand signal, like `IOSWindow`'s `request_redraw`: it marks the window's
 /// frame demand, and the first request since the link paused resumes the link
 /// on the main thread, inline there or through the main queue from any other.
-/// The frame itself comes on the link's next tick. It holds the view weakly,
+/// The frame itself comes on the link's next tick, or at once after the input
+/// that asked for it on an idle link (ADR-0426). It holds the view weakly,
 /// so a request after the window is gone reaches nothing.
 struct IOSRedraw {
     demand: Arc<crate::owner::frame_demand::FrameDemand>,

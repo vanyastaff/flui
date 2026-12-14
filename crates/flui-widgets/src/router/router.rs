@@ -192,7 +192,11 @@ impl<R: Routable> Router<R> {
         page: impl Fn(&R, &dyn BuildContext) -> BoxedView + 'static,
     ) -> Result<Self, RouteParseError> {
         let page: Terminal<PageBuilder<R>> = Terminal::new(Rc::new(page));
-        let initial = R::back_stack(&RoutePath::parse(location)?)?;
+        let parsed = RoutePath::parse(location)?;
+        let initial = R::back_stack(&parsed)?;
+        if initial.is_empty() {
+            return Err(RouteParseError::NoMatch { path: parsed });
+        }
         Ok(Self {
             initial,
             page,
@@ -416,6 +420,7 @@ impl<R: Routable> RouterState<R> {
             build_phase,
             announcer: StackAnnouncer::default(),
             on_unknown: RefCell::new(router.on_unknown.clone()),
+            unknown_depth: Cell::new(0),
         });
         let observer: Rc<dyn NavigatorObserver> = Rc::new(RouterObserver {
             shared: Rc::downgrade(&shared),
@@ -669,6 +674,9 @@ pub(super) struct RouterShared<R: Routable> {
     pub(super) announcer: StackAnnouncer,
     /// Hears an inbound path no route matches.
     on_unknown: RefCell<Option<UnknownHook>>,
+    /// Active nesting depth of `on_unknown` hook invocations, bounded so a
+    /// hook that redirects to an unknown path cannot recurse indefinitely.
+    unknown_depth: Cell<u8>,
 }
 
 /// One running edit of a router, counted while it lives: see
@@ -698,8 +706,22 @@ struct RouterUrlOwner<R: Routable> {
 
 impl<R: Routable> RouterUrlOwner<R> {
     /// Tell the router's `on_unknown` hook of `path` and refuse it. The hook
-    /// runs with nothing borrowed, so it may navigate.
+    /// runs with nothing borrowed, so it may navigate up to `MAX_UNKNOWN_REDIRECTS`
+    /// nested unknown redirects.
     fn unknown(shared: &RouterShared<R>, path: RoutePath) -> NavigationRefused {
+        const MAX_UNKNOWN_REDIRECTS: u8 = 8;
+        struct DepthGuard<'a>(&'a Cell<u8>);
+        impl Drop for DepthGuard<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get().saturating_sub(1));
+            }
+        }
+        let depth = shared.unknown_depth.get();
+        if depth >= MAX_UNKNOWN_REDIRECTS {
+            return NavigationRefused::NoMatch(path);
+        }
+        shared.unknown_depth.set(depth + 1);
+        let _guard = DepthGuard(&shared.unknown_depth);
         let hook = shared.on_unknown.borrow().clone();
         if let Some(hook) = hook {
             hook(&path);
@@ -777,6 +799,17 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
             Refusal::Edit(error) => Self::refused(error),
             Refusal::Refused(refused) => refused,
         })
+    }
+
+    fn handles_back(&self) -> bool {
+        self.shared
+            .upgrade()
+            .and_then(|shared| shared.navigator().ok())
+            .is_some_and(|navigator| navigator.handles_back())
+    }
+
+    fn location(&self) -> Option<RoutePath> {
+        self.shared.upgrade().and_then(|shared| shared.location())
     }
 }
 

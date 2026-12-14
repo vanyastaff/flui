@@ -33,6 +33,8 @@ impl WindowHandler for Counting {
     fn closed(&self) {}
 
     fn surface_changed(&self, _change: SurfaceChange) {}
+
+    fn back_requested(&self) {}
 }
 
 fn open(owner: &OwnerPlatform) -> Option<WindowOpen> {

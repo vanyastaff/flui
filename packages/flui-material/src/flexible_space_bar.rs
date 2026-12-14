@@ -158,7 +158,11 @@ impl FlexibleSpaceBar {
     /// How much larger the title renders fully expanded (default 1.5).
     #[must_use]
     pub fn expanded_title_scale(mut self, scale: f64) -> Self {
-        self.expanded_title_scale = scale;
+        self.expanded_title_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.5
+        };
         self
     }
 }
@@ -198,10 +202,18 @@ impl StatelessView for FlexibleSpaceBar {
                 toolbar_opacity: 1.0,
             });
 
-        let delta_extent = data.max_extent - data.min_extent;
+        let sanitize = |v: f64| if v.is_finite() && v >= 0.0 { v } else { 0.0 };
+        let min_extent = sanitize(data.min_extent);
+        let max_extent = sanitize(data.max_extent).max(min_extent);
+        let delta_extent = max_extent - min_extent;
         // 0.0 -> expanded, 1.0 -> collapsed to the toolbar.
-        let t = if delta_extent > 0.0 {
-            (1.0 - (data.current_extent - data.min_extent) / delta_extent).clamp(0.0, 1.0)
+        let t = if delta_extent.is_finite() && delta_extent > 0.0 {
+            let raw = 1.0 - (data.current_extent - min_extent) / delta_extent;
+            if raw.is_finite() {
+                raw.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
         } else {
             0.0
         };
@@ -210,25 +222,29 @@ impl StatelessView for FlexibleSpaceBar {
 
         if let Some(background) = &self.background {
             // Equal extents cannot collapse; the content stays visible.
-            let opacity = if delta_extent <= 0.0 {
-                1.0
-            } else {
+            let opacity = if delta_extent.is_finite() && delta_extent > 0.0 {
                 let fade_start =
                     (1.0 - crate::app_bar::DEFAULT_TOOLBAR_HEIGHT / delta_extent).max(0.0);
                 1.0 - interval_transform(fade_start, t)
+            } else {
+                1.0
             };
             // CollapseMode::parallax (the default): the background drifts
             // up at a quarter of the collapse distance.
-            let parallax = -(delta_extent / 4.0) * t;
+            let parallax = if delta_extent.is_finite() && delta_extent > 0.0 {
+                -(delta_extent / 4.0) * t
+            } else {
+                0.0
+            };
             layers.push(
                 Positioned::new(
                     Opacity::new(opacity)
-                        .child(SizedBox::height(data.max_extent).child(background.clone())),
+                        .child(SizedBox::height(max_extent).child(background.clone())),
                 )
                 .top(parallax)
                 .left(0.0)
                 .right(0.0)
-                .height(data.max_extent)
+                .height(max_extent)
                 .boxed(),
             );
         }

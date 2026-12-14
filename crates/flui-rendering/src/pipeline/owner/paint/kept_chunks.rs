@@ -4,8 +4,12 @@
 //! keeps its [`ContentVersion`](flui_layer::ContentVersion) when its paint
 //! records what the content's previous paint recorded there, so the engine's
 //! recording cache, keyed by that version, replays it. The paint walk decides
-//! that from flags, and nothing is stored for it beside the published
-//! content.
+//! that from flags where they answer, and nothing is stored for it beside
+//! the published content. A paint the flags do not clear keeps a chunk when
+//! the run it sealed draws as the previous chunk at its owner and ordinal
+//! does, read command by command: an ancestor a descendant's mark walked
+//! through carries `NEEDS_PAINT` and is such a paint, so a change deep in a
+//! content leaves the recordings above it alone.
 //!
 //! A chunk holds the runs of one paint of its owner: the commands it records
 //! between the entries of its children and its effects. Those depend on the
@@ -16,7 +20,8 @@
 //! or by its parent's paint from that parent's state or anchor, so it is the
 //! previous one while no ancestor laid out, was marked itself
 //! (`PAINT_CHANGED`) since, or read its anchor: the walk passes that down as
-//! `placed_as_before`. A paint that reads its anchor is not kept. Where the
+//! `placed_as_before`. A paint that reads its anchor is not clean: it keeps
+//! its chunk only when its run draws as the previous one. Where the
 //! owner's runs are cut into chunks depends on which children add entries
 //! between them, and a child that starts or stops adding one is marked: its
 //! mark walks up through the owner to the boundary, unless it meets a node
@@ -24,8 +29,8 @@
 //! a parent of several children also cuts its run before each child
 //! (ADR-0411 §3), so the cut depends on whether a cull is open there. A
 //! composited-layer update can open or close it by bringing or taking a
-//! node's own transform, and the paint that serves such an update keeps no
-//! chunk below that node: the walk passes that down as `placed_as_before`
+//! node's own transform, and the paint that serves such an update is not
+//! clean below that node: the walk passes that down as `placed_as_before`
 //! too. Effects are entries of their own, so a composited-layer update
 //! changes no other chunk.
 //!
@@ -33,7 +38,7 @@
 //! name the same run of the same paint because a run of another paint seals
 //! the open chunk, so no chunk holds two paints, and a render object painted
 //! a second time in a content is not placed as before: only its first paint
-//! keeps chunks, whose ordinals count from zero. The device pixel ratio is
+//! is clean, and its ordinals count from zero. The device pixel ratio is
 //! the last input, and a change of it drops every record before the pass, so
 //! no previous content is there to keep from.
 

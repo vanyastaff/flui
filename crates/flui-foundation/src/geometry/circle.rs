@@ -234,11 +234,32 @@ where
     #[inline]
     #[must_use]
     pub fn overlaps(&self, other: &Circle<T>) -> bool {
-        let dist_sq = self.center.distance_squared(other.center);
         let my_r: f64 = self.radius.into();
         let other_r: f64 = other.radius.into();
+        if !(my_r >= 0.0 && other_r >= 0.0) {
+            return false;
+        }
         let radii_sum = my_r + other_r;
-        dist_sq < radii_sum * radii_sum
+        if radii_sum <= 0.0 {
+            return false;
+        }
+        let dist = self.center.distance(other.center);
+        if dist.is_finite() && radii_sum.is_finite() {
+            return dist < radii_sum;
+        }
+        if !self.center.is_finite() || !other.center.is_finite() {
+            return false;
+        }
+        if !my_r.is_finite() || !other_r.is_finite() {
+            return true;
+        }
+        // Finite centers and radii whose difference or sum overflowed `f64::MAX`:
+        // quarter-scaling keeps both `dx`, `dy`, and `radii_sum` strictly finite.
+        let sx: f64 = self.center.x.into();
+        let sy: f64 = self.center.y.into();
+        let ox: f64 = other.center.x.into();
+        let oy: f64 = other.center.y.into();
+        (ox * 0.25 - sx * 0.25).hypot(oy * 0.25 - sy * 0.25) < my_r * 0.25 + other_r * 0.25
     }
 
     /// Returns the signed distance from the point to the circle boundary.

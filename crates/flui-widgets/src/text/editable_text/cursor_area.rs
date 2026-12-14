@@ -183,7 +183,74 @@ impl CursorAreaLoop {
             let local_rect = editable
                 .rect_for_composing_range()
                 .unwrap_or_else(|| editable.caret_local_rect());
-            Some(bounds_from_rect(to_root.transform_rect(&local_rect)))
+            project_caret_rect(to_root, &local_rect).map(bounds_from_rect)
         })
+    }
+}
+
+fn project_caret_rect(
+    to_root: &flui_foundation::geometry::Matrix4,
+    local_rect: &flui_foundation::geometry::Rect,
+) -> Option<flui_foundation::geometry::Rect> {
+    let corners = [
+        to_root.project_plane_point(local_rect.left(), local_rect.top())?,
+        to_root.project_plane_point(local_rect.right(), local_rect.top())?,
+        to_root.project_plane_point(local_rect.left(), local_rect.bottom())?,
+        to_root.project_plane_point(local_rect.right(), local_rect.bottom())?,
+    ];
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (x, y) in corners {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    Some(flui_foundation::geometry::Rect::from_ltrb(
+        min_x, min_y, max_x, max_y,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::{Matrix4, Rect};
+
+    use super::project_caret_rect;
+
+    #[test]
+    fn project_caret_rect_rejects_behind_camera_and_non_finite_matrices() {
+        let rect = Rect::from_ltrb(0.0, 0.0, 2.0, 16.0);
+        let behind_camera = Matrix4::from([
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0,
+        ]);
+        assert_eq!(project_caret_rect(&behind_camera, &rect), None);
+
+        let non_finite = Matrix4::from([
+            f64::NAN,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        ]);
+        assert_eq!(project_caret_rect(&non_finite, &rect), None);
+
+        let translated = Matrix4::translation(10.0, 20.0, 0.0);
+        assert_eq!(
+            project_caret_rect(&translated, &rect),
+            Some(Rect::from_ltrb(10.0, 20.0, 12.0, 36.0))
+        );
     }
 }

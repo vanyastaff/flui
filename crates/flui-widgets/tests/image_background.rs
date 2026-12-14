@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::common::{LaidOut, lay_out, loose, size};
-use flui_painting::paint::Image as PixelImage;
+use flui_painting::paint::{DecodedImage, Image as PixelImage};
 use flui_widgets::{
     DecodeJob, FileImage, Image, ImageCacheKey, ImageProvider, ImageProviderError, MemoryImage,
 };
@@ -102,12 +102,16 @@ impl ImageProvider for CountedDecode {
         Some(ImageCacheKey::custom("counted"))
     }
 
-    fn decode_job(&self) -> Option<DecodeJob> {
+    fn decode_job(&self, _request: &flui_painting::paint::ImageRequest) -> Option<DecodeJob> {
         self.jobs.fetch_add(1, Ordering::SeqCst);
         let ran = Arc::clone(&self.ran);
         Some(DecodeJob::decode(move || {
             ran.fetch_add(1, Ordering::SeqCst);
-            Ok(PixelImage::from_rgba8(2, 2, vec![255; 16]))
+            Ok(DecodedImage::full(PixelImage::from_rgba8(
+                2,
+                2,
+                vec![255; 16],
+            )))
         }))
     }
 }
@@ -234,7 +238,8 @@ fn an_untrusted_image_is_bounded_before_it_is_held() {
     let services = flui_widgets::ImageServices::new()
         .with_image_cache(Arc::new(flui_assets::ImageCache::default()));
     let answer = |provider: &dyn ImageProvider| {
-        let mut load = provider.resolve_async(&services);
+        let mut load =
+            provider.resolve_async(&services, &flui_painting::paint::ImageRequest::full());
         let mut ctx = std::task::Context::from_waker(std::task::Waker::noop());
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {

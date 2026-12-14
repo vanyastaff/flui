@@ -697,6 +697,59 @@ fn a_panic_in_one_window_still_applies_the_others_and_asks_for_a_turn() {
     );
 }
 
+fn rearm_panic_preserves_first_command_panic_and_serves_sibling_windows() {
+    thread_local! {
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+    }
+    fn explode_once() {
+        assert!(!ARMED.replace(false), "command panic");
+    }
+    ARMED.set(true);
+    let failing = recording(false, Some(explode_once));
+    let healthy = recording(false, None);
+    let queues = WindowCommandQueues::default();
+    let explode_rearm = Rc::new(Cell::new(false));
+    let failing_platform: Rc<dyn PlatformWindow> = failing;
+    let healthy_platform: Rc<dyn PlatformWindow> = healthy.clone();
+    let explode_wake = Rc::clone(&explode_rearm);
+    let a = window_source(
+        &failing_platform,
+        address(25),
+        &queues,
+        Rc::new(move || {
+            assert!(!explode_wake.get(), "rearm panic");
+            true
+        }),
+        Rc::new(CloseRequestRouter::new()),
+    );
+    let b = window_source(
+        &healthy_platform,
+        address(26),
+        &queues,
+        Rc::new(|| true),
+        Rc::new(CloseRequestRouter::new()),
+    );
+    a.handle().set_resizable(false).expect("accepted");
+    a.handle().set_title("tail").expect("accepted");
+    b.handle().set_title("sibling").expect("accepted");
+    explode_rearm.set(true);
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        queues.apply_pending();
+    }));
+    let payload = outcome.expect_err("first panic resumes");
+    let message = flui_foundation::panic::payload_text(payload.as_ref()).unwrap_or("");
+    assert_eq!(
+        message, "command panic",
+        "rearm panic must not replace the first command panic"
+    );
+    assert_eq!(
+        applied(&healthy),
+        [WindowCommand::SetTitle("sibling".into())],
+        "sibling window still runs when rearm panics"
+    );
+}
+
 fn commands_after_a_close_that_goes_ahead_are_dropped_and_after_a_veto_apply() {
     let closing = recording(false, None);
     let as_platform: Rc<dyn PlatformWindow> = closing.clone();
@@ -816,6 +869,10 @@ fn window_handle_contract() {
             (
                 "a_panic_in_one_window_still_applies_the_others_and_asks_for_a_turn",
                 a_panic_in_one_window_still_applies_the_others_and_asks_for_a_turn as fn(),
+            ),
+            (
+                "rearm_panic_preserves_first_command_panic_and_serves_sibling_windows",
+                rearm_panic_preserves_first_command_panic_and_serves_sibling_windows as fn(),
             ),
             (
                 "commands_after_a_close_that_goes_ahead_are_dropped_and_after_a_veto_apply",

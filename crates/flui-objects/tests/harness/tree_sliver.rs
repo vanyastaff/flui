@@ -1743,3 +1743,74 @@ pub(super) fn harness_tree_sliver_animates_at_most_its_limit_of_blocks() {
     assert!(publishes(&run, 1), "the 33rd block is shown whole");
     assert_eq!(run.sliver_geometry(run.id("tree")).scroll_extent, 340.0);
 }
+
+/// A revealing block of 1,500 equal rows (past `AUTHORED_BAND_LIMIT = 1,000`)
+/// neither requests its hidden rows nor cuts off the visible rows at the end of
+/// the block or the rows after it.
+#[test]
+fn harness_tree_sliver_skips_hidden_rows_of_a_large_revealing_block() {
+    let mut rows = Vec::with_capacity(1_505);
+    rows.push((0, 20.0));
+    for _ in 0..1_500 {
+        rows.push((1, 20.0));
+    }
+    for _ in 0..4 {
+        rows.push((0, 20.0));
+    }
+
+    // 1. Progress 0.0: all 1,500 rows of 1..1501 are hidden; row 0 and rows
+    //    1501..1505 lie in the 200 px viewport and must be requested, with none
+    //    of the hidden rows requested.
+    let mut sliver = RenderTreeSliver::new(
+        Tree::new(rows.clone()).revision(),
+        TreeIndentation::try_new(0.0).expect("zero indentation"),
+    );
+    let _ = sliver.set_reveals(&[reveal(1..1_501, 0.0)]);
+    let mut run = frame(scrolled(0.0, sliver_node(sliver).label("tree")));
+    let built_zero = requested(&mut run);
+    assert!(built_zero.contains(&0), "row 0 is visible: {built_zero:?}");
+    for after in 1_501..1_505 {
+        assert!(
+            built_zero.contains(&after),
+            "row {after} after a 1,500-row collapsed reveal must be requested: {built_zero:?}"
+        );
+    }
+    let hidden_requested: Vec<usize> = built_zero
+        .iter()
+        .copied()
+        .filter(|i| (1..1_501).contains(i))
+        .collect();
+    assert!(
+        hidden_requested.is_empty(),
+        "rows hidden whole by a reveal must not be requested: {hidden_requested:?}"
+    );
+
+    // 2. Progress 0.002: 60 px of the 30,000 px block are uncovered (rows
+    //    1498..=1500), rows 1..1498 are hidden, and rows 1501..1505 follow.
+    let mut sliver = RenderTreeSliver::new(
+        Tree::new(rows).revision(),
+        TreeIndentation::try_new(0.0).expect("zero indentation"),
+    );
+    let _ = sliver.set_reveals(&[reveal(1..1_501, 0.002)]);
+    let mut run = frame(scrolled(0.0, sliver_node(sliver).label("tree")));
+    let built_partial = requested(&mut run);
+    assert!(
+        built_partial.contains(&0),
+        "row 0 is visible: {built_partial:?}"
+    );
+    for visible in 1_498..1_505 {
+        assert!(
+            built_partial.contains(&visible),
+            "visible row {visible} must be requested across a 1,500-row reveal: {built_partial:?}"
+        );
+    }
+    let hidden_requested: Vec<usize> = built_partial
+        .iter()
+        .copied()
+        .filter(|i| (1..1_498).contains(i))
+        .collect();
+    assert!(
+        hidden_requested.is_empty(),
+        "hidden prefix 1..1498 must not be requested: {hidden_requested:?}"
+    );
+}

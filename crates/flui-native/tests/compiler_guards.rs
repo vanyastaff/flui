@@ -15,6 +15,7 @@ mod trybuild_ui {
         cases.compile_fail("tests/ui/window_is_not_send.rs");
         cases.compile_fail("tests/ui/owner_thread_token_is_private.rs");
         cases.compile_fail("tests/ui/owner_thread_token_has_no_default.rs");
+        cases.compile_fail("tests/ui/platform_data_transfer_takes_a_private_token.rs");
         cases.compile_fail("tests/ui/basic_velocity_tracker_is_retired.rs");
         cases.compile_fail("tests/ui/platform_embedder_is_retired.rs");
         cases.compile_fail("tests/ui/system_timestamp_is_retired.rs");

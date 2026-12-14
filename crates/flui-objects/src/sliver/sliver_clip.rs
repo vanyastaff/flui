@@ -23,10 +23,10 @@
 //!   does. That shape is built over the later pass's constraints, the only ones the layout knows,
 //!   while a served child paints what its last layout placed, so after a scroll the shape and
 //!   the content part (`docs/gaps.md`, "A sliver clip or decoration over a served sliver child is
-//!   placed by the serving pass"). The layout context answers only `descendant_layout_degraded`,
-//!   which such a later pass sets too, so the clip cannot refuse the failing pass alone; at
-//!   `Clip::None` the semantics walk publishes the failed child in that pass (`docs/gaps.md`, "A
-//!   lazy sliver whose child's layout fails is hit and published before it is painted"). The
+//!   placed by the serving pass"). While an unpoisoned child keeps its parent unsettled
+//!   (`RenderFlags::LAYOUT_UNSETTLED`), paint, hit testing and semantics skip that parent; once
+//!   a failing box poisons at a zero stand-in, its enclosing annotations container is settled and
+//!   at `Clip::None` nothing cuts its zero-area semantics node. The
 //!   geometry handed on is the child's, which the walk has already accepted, so a pass that
 //!   writes the record is one the walk stores.
 //! - **Finite.** A shape that is not finite (a constraint or a corner radius that is not) is
@@ -488,9 +488,10 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
         self.shown = None;
         let constraints = *ctx.constraints();
         let geometry = pass_through::lay_out_child(ctx, constraints)?;
+        let effective = ctx.served_child_constraints(0).unwrap_or(constraints);
         self.shown = Some(ShownClip {
-            shape: self.shape_of(&constraints, &geometry),
-            frame: SliverFrame::new(&constraints, &geometry),
+            shape: self.shape_of(&effective, &geometry),
+            frame: SliverFrame::new(&effective, &geometry),
         });
         Ok(geometry)
     }

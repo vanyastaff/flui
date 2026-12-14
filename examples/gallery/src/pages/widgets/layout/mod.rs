@@ -32,6 +32,7 @@ mod sized_box;
 mod sized_overflow_box;
 mod table;
 mod transform;
+mod transform_3d;
 mod unconstrained_box;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
@@ -71,5 +72,6 @@ const PAGES: &[&Page] = &[
     &sized_overflow_box::PAGE,
     &table::PAGE,
     &transform::PAGE,
+    &transform_3d::PAGE,
     &unconstrained_box::PAGE,
 ];

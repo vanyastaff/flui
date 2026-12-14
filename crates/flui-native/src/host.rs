@@ -37,9 +37,25 @@ mod clipboard;
 mod drag;
 mod provider;
 
-#[cfg(any(wayland_host, x11_host, windows, test))]
+#[cfg(any(
+    wayland_host,
+    x11_host,
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    test
+))]
 pub(crate) use clipboard::MAX_TEXT;
 pub(crate) use clipboard::SyncClipboard;
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "ios",
+    target_arch = "wasm32",
+    wayland_host,
+    test
+))]
+pub(crate) use clipboard::admit_payload_bytes;
 #[cfg(any(target_arch = "wasm32", wayland_host, x11_host, test))]
 pub(crate) use clipboard::owned_text;
 #[cfg(windows)]
@@ -266,6 +282,12 @@ pub trait WindowAccessibility: PlatformAccessibility {
     /// thread. A bridge whose adapter follows focus itself (through the
     /// window procedure it subclasses) has nothing to do.
     fn focus_changed(&self, focused: bool);
+
+    /// System accessibility settings may have changed on the owner thread
+    /// (for example `WM_SETTINGCHANGE` on Windows): a bridge whose host
+    /// reports assistive-technology departure through system settings checks
+    /// whether anybody is still listening and deactivates if not.
+    fn setting_changed(&self) {}
 
     /// The window's rectangles on the screen changed, on its owner thread:
     /// an assistive technology places the window's nodes from them. A bridge

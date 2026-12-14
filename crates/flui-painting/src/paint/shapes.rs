@@ -626,7 +626,9 @@ impl Morph {
         let first_cubics = first.cubics;
         let second_cubics = second.cut_and_shift(cut);
 
-        let mut pairs = Vec::with_capacity(first_cubics.len() + second_cubics.len());
+        let cap = first_cubics.len() + second_cubics.len() + 2;
+        let mut starts = Vec::with_capacity(cap);
+        let mut ends = Vec::with_capacity(cap);
         let (mut a_iter, mut b_iter) =
             (first_cubics.iter().copied(), second_cubics.iter().copied());
         let (mut a, mut b) = (a_iter.next(), b_iter.next());
@@ -650,11 +652,11 @@ impl Morph {
             } else {
                 (cb, b_iter.next())
             };
-            pairs.push((piece_a.cubic, piece_b.cubic));
+            starts.push(piece_a.cubic);
+            ends.push(piece_b.cubic);
             a = rest_a;
             b = rest_b;
         }
-        let (starts, ends): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
         Self {
             start: cubics_path(&closed(starts)),
             end: cubics_path(&closed(ends)),
@@ -729,49 +731,51 @@ struct Measured {
 
 impl Measured {
     fn new(polygon: &RoundedPolygon) -> Self {
-        let raw: Vec<CubicBez> = polygon
-            .features
-            .iter()
-            .flat_map(|f| f.cubics().iter().copied())
-            .collect();
-        // The unit frame: the bounds' corner at the origin, the longer side of length one.
+        let count: usize = polygon.features.iter().map(|f| f.cubics().len()).sum();
         let bounds = polygon.bounds();
         let side = bounds.width().max(bounds.height());
         let (left, top) = (bounds.left(), bounds.top());
         let frame = |p: kurbo::Point| kurbo::Point::new((p.x - left) / side, (p.y - top) / side);
-        let units: Vec<CubicBez> = raw.iter().map(|&c| map_cubic(c, &frame)).collect();
-        let lengths: Vec<f64> = units.iter().map(|c| c.arclen(ARCLEN_ACCURACY)).collect();
-        let total: f64 = lengths.iter().sum();
-        let mut ends = Vec::with_capacity(raw.len());
-        let mut sum = 0.0;
-        for length in &lengths {
-            sum += length;
-            ends.push(sum / total);
+        let mut raw_and_units: Vec<(CubicBez, CubicBez, f64)> = Vec::with_capacity(count);
+        let mut total = 0.0;
+        for cubic in polygon
+            .features
+            .iter()
+            .flat_map(|f| f.cubics().iter().copied())
+        {
+            let unit = map_cubic(cubic, &frame);
+            let len = unit.arclen(ARCLEN_ACCURACY);
+            total += len;
+            raw_and_units.push((cubic, unit, total));
         }
-        let start_of = |i: usize| if i == 0 { 0.0 } else { ends[i - 1] };
+        for entry in &mut raw_and_units {
+            entry.2 /= total;
+        }
+        let end_of = |i: usize| raw_and_units[i].2;
+        let start_of = |i: usize| if i == 0 { 0.0 } else { raw_and_units[i - 1].2 };
 
-        let mut corners = Vec::new();
+        let mut corners = Vec::with_capacity(polygon.features.len());
         let mut index = 0;
         for feature in &polygon.features {
-            let count = feature.cubics().len();
+            let feature_len = feature.cubics().len();
             if let Feature::Corner { cubics, convex } = feature {
-                let middle = index + count / 2;
+                let middle = index + feature_len / 2;
                 let first = cubics[0].p0;
                 let last = cubics[cubics.len() - 1].p3;
                 corners.push(CornerMark {
-                    progress: f64::midpoint(start_of(middle), ends[middle]),
+                    progress: f64::midpoint(start_of(middle), end_of(middle)),
                     convex: *convex,
                     point: mix(first, last, 0.5),
                 });
             }
-            index += count;
+            index += feature_len;
         }
 
         // Point-sized cubics are folded into a neighbour so the outline stays contiguous.
-        let mut cubics: Vec<MeasuredCubic> = Vec::with_capacity(raw.len());
+        let mut cubics: Vec<MeasuredCubic> = Vec::with_capacity(count);
         let mut pending_start = None;
-        for (i, (&cubic, &unit)) in raw.iter().zip(&units).enumerate() {
-            let (start, end) = (start_of(i), ends[i]);
+        for (i, &(cubic, unit, end)) in raw_and_units.iter().enumerate() {
+            let start = start_of(i);
             if end - start <= RELATIVE_DISTANCE {
                 match cubics.last_mut() {
                     Some(last) => {
@@ -835,11 +839,12 @@ impl Measured {
 /// matched corners, and back.
 struct ProgressMap {
     pairs: Vec<(f64, f64)>,
+    inverse: Vec<(f64, f64)>,
 }
 
 impl ProgressMap {
     fn new(first: &Measured, second: &Measured) -> Self {
-        let mut candidates = Vec::new();
+        let mut candidates = Vec::with_capacity(first.corners.len() * second.corners.len());
         for (i, a) in first.corners.iter().enumerate() {
             for (j, b) in second.corners.iter().enumerate() {
                 if a.convex == b.convex {
@@ -849,11 +854,12 @@ impl ProgressMap {
         }
         candidates.sort_by(|x, y| x.0.total_cmp(&y.0));
 
-        let mut pairs: Vec<(f64, f64)> = Vec::new();
-        let (mut used_first, mut used_second) = (
-            vec![false; first.corners.len()],
-            vec![false; second.corners.len()],
-        );
+        let mut pairs: Vec<(f64, f64)> =
+            Vec::with_capacity(first.corners.len().min(second.corners.len()).max(2));
+        let mut used_first: smallvec::SmallVec<[bool; 32]> =
+            smallvec::smallvec![false; first.corners.len()];
+        let mut used_second: smallvec::SmallVec<[bool; 32]> =
+            smallvec::smallvec![false; second.corners.len()];
         for (_, i, j) in candidates {
             if used_first[i] || used_second[j] {
                 continue;
@@ -890,15 +896,7 @@ impl ProgressMap {
             }
             _ => {}
         }
-        Self { pairs }
-    }
-
-    fn map(&self, x: f64) -> f64 {
-        linear_map(self.pairs.iter().map(|&(a, b)| (a, b)), x)
-    }
-
-    fn map_back(&self, y: f64) -> f64 {
-        let mut inverse: Vec<(f64, f64)> = self.pairs.iter().map(|&(a, b)| (b, a)).collect();
+        let mut inverse: Vec<(f64, f64)> = pairs.iter().map(|&(a, b)| (b, a)).collect();
         // The targets are cyclically ordered; start the list at the smallest.
         let lowest = inverse
             .iter()
@@ -906,18 +904,24 @@ impl ProgressMap {
             .min_by(|x, y| x.1.0.total_cmp(&y.1.0))
             .map_or(0, |(i, _)| i);
         inverse.rotate_left(lowest);
-        linear_map(inverse.into_iter(), y)
+        Self { pairs, inverse }
+    }
+
+    fn map(&self, x: f64) -> f64 {
+        linear_map(&self.pairs, x)
+    }
+
+    fn map_back(&self, y: f64) -> f64 {
+        linear_map(&self.inverse, y)
     }
 }
 
 /// Maps `x` through the cyclic piecewise-linear function given by `(from, to)` knots in
-/// increasing cyclic order of `from`.
-fn linear_map(knots: impl Iterator<Item = (f64, f64)>, x: f64) -> f64 {
-    let knots: Vec<(f64, f64)> = knots.collect();
+/// increasing order of `from` (`[0.0, 1.0)`).
+fn linear_map(knots: &[(f64, f64)], x: f64) -> f64 {
     let n = knots.len();
-    let segment = (0..n)
-        .find(|&i| progress_in_range(x, knots[i].0, knots[(i + 1) % n].0))
-        .unwrap_or(0);
+    let after = knots.partition_point(|&(k, _)| k <= x);
+    let segment = if after == 0 { n - 1 } else { after - 1 };
     let (from, to) = (knots[segment], knots[(segment + 1) % n]);
     let width = (to.0 - from.0).rem_euclid(1.0);
     let height = (to.1 - from.1).rem_euclid(1.0);
@@ -952,14 +956,16 @@ fn closed(mut cubics: Vec<CubicBez>) -> Vec<CubicBez> {
 }
 
 fn cubics_path(cubics: &[CubicBez]) -> Path {
-    let point = |p: kurbo::Point| Point::new(p.x, p.y);
-    let mut path = Path::new();
-    path.move_to(point(cubics[0].p0));
+    let mut elements = Vec::with_capacity(cubics.len() + 2);
+    elements.push(kurbo::PathEl::MoveTo(cubics[0].p0));
     for c in cubics {
-        path.cubic_to(point(c.p1), point(c.p2), point(c.p3));
+        elements.push(kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3));
     }
-    path.close();
-    path
+    elements.push(kurbo::PathEl::ClosePath);
+    Path::from_bezpath_internal(
+        kurbo::BezPath::from_vec(elements),
+        crate::paint::PathFillType::NonZero,
+    )
 }
 
 fn polar(radius: f64, angle: f64) -> Point<f64> {

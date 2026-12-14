@@ -578,10 +578,17 @@ fn a_color_tween_preserves_sub_byte_alpha_until_rasterization() {
                 Rect::from_xywh(0.0, 0.0, size.width, size.height),
                 &Paint::fill(Color::BLACK),
             );
+            // The edge at 1.5 is read for its coverage: a shear of a ten-thousandth
+            // takes the rect off the device grid, where an axis-aligned edge would
+            // fit to a pixel boundary (ADR-0425 §3), and leaves the vertical edge in
+            // place.
+            canvas.save();
+            canvas.skew(0.0, 1e-4);
             canvas.draw_rect(
                 Rect::from_xywh(1.5, 1.0, 13.5, 14.0),
                 &Paint::fill(self.0.value()),
             );
+            canvas.restore();
         }
 
         fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
@@ -763,6 +770,7 @@ fn decoration_filters_preserve_tap_order_and_batch_identity() {
                 BoxDecoration::with_image(image).paint(
                     canvas,
                     Rect::from_xywh(x, 1.0, 3.0, 14.0),
+                    flui_foundation::geometry::DevicePixelRatio::ONE,
                     DecorationPaintOptions::default(),
                 );
             }
@@ -840,6 +848,7 @@ fn decoration_filter_precision(filter: fn(f32) -> flui_painting::paint::ColorFil
             self.0.paint(
                 canvas,
                 Rect::from_xywh(1.0, 1.0, 14.0, 14.0),
+                flui_foundation::geometry::DevicePixelRatio::ONE,
                 DecorationPaintOptions::default(),
             );
         }

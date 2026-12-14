@@ -5456,8 +5456,9 @@ pub(crate) fn sliver_fill_viewport_fraction_reaches_the_render_object() {
 /// A scrolled column paints the rows its viewport shows, not the column (ADR-0411): a scroll
 /// frame walks the rows in view of the 200, and the scene with the hidden rows left out is
 /// the one a recomputation of the window gives, before the scroll, after it and back. A row
-/// that holds a viewport of its own, with a sliver scrolled out of it, is left out the same:
-/// a sliver that paints nothing pins nothing.
+/// that holds a viewport of its own, with a sliver scrolled out of it, is left out the same
+/// once it is farther from the view than a viewport's cache extent: the viewport is a repaint
+/// boundary (ADR-0441), and a boundary nearer than that keeps its layer (ADR-0442).
 pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation() {
     use flui_testing::fixture::Constrain;
     use flui_testing::scenario::Tester;
@@ -5468,6 +5469,9 @@ pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomput
     const IN_VIEW: u64 = 11;
     /// The render objects between the window and the rows.
     const ABOVE_THE_ROWS: u64 = 10;
+    /// The rows out of view that a row's repaint boundary keeps in the scene: those within a
+    /// viewport's 250 px cache extent above and below it.
+    const KEPT_ROWS: u64 = 2 * 13;
     let blue = || ColoredBox::new(flui_painting::styling::Color::rgb(0, 0, 255));
     let text_row = |i: usize| blue().child(Text::new(format!("row {i}"))).boxed();
     let viewport_row = |_: usize| {
@@ -5479,16 +5483,18 @@ pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomput
     };
     /// A row of the column, by its index.
     type Row<'a> = &'a dyn Fn(usize) -> flui_view::BoxedView;
-    // Each case: its name, a row, and the render objects one row paints.
-    let cases: [(&str, Row<'_>, u64); 2] = [
-        ("rows of text", &text_row, 4),
+    // Each case: its name, a row, the render objects one row paints, and the rows out of view
+    // it paints.
+    let cases: [(&str, Row<'_>, u64, u64); 2] = [
+        ("rows of text", &text_row, 4, 0),
         (
             "rows over a viewport with a sliver out of view",
             &viewport_row,
             16,
+            KEPT_ROWS,
         ),
     ];
-    for (name, row, nodes_a_row) in cases {
+    for (name, row, nodes_a_row, kept_rows) in cases {
         let controller = ScrollController::new();
         let rows: Vec<flui_view::BoxedView> = (0..ROWS)
             .map(|i| SizedBox::new(200.0, 20.0).child(row(i)).boxed())
@@ -5507,8 +5513,8 @@ pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomput
             t.pump();
             let painted = t.frame().report().pipeline.nodes_painted;
             assert!(
-                painted > 0 && painted <= IN_VIEW * nodes_a_row + ABOVE_THE_ROWS,
-                "{name}: a scroll to {offset} paints the rows in view of {ROWS}; painted {painted}"
+                painted > 0 && painted <= (IN_VIEW + kept_rows) * nodes_a_row + ABOVE_THE_ROWS,
+                "{name}: a scroll to {offset} paints the rows in view of {ROWS} and those it keeps; painted {painted}"
             );
             drop(t.recompute());
         }

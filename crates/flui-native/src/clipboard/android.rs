@@ -550,11 +550,16 @@ mod tests {
         ] {
             assert!(view.contains(&stated), "{stated:?} in FluiView");
         }
-        for paste in [
-            java_source("dev.flui.platform.FluiInputConnection"),
-            java_source("dev.flui.platform.FluiContentReceiver"),
-        ] {
-            assert!(paste.contains("FluiView.clipText(clip)"), "{paste}");
-        }
+        let receiver = java_source("dev.flui.platform.FluiContentReceiver");
+        assert!(receiver.contains("FluiView.clipText(clip)"), "{receiver}");
+        let connection = java_source("dev.flui.platform.FluiInputConnection");
+        assert!(
+            !connection.contains("ClipboardManager"),
+            "FluiInputConnection routes context-menu edits through FluiView.editCommand: {connection}"
+        );
+        assert!(
+            connection.contains("view.editCommand("),
+            "FluiInputConnection must route context-menu actions through editCommand: {connection}"
+        );
     }
 }

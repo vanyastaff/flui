@@ -4,7 +4,7 @@
 use flui_material::{Divider, DividerThemeData, Theme, ThemeData};
 use flui_objects::RenderContainer;
 use flui_sdk::geometry::Size;
-use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{BorderSide, Color};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -24,16 +24,50 @@ pub fn widget_color_override_wins_over_the_divider_theme() {
         TestWindow::new(WindowSpec::new(400, 400)),
     );
 
-    let filled = t
+    let line = t
         .frame()
-        .read::<RenderContainer, Option<Color>>(&find::root(), |line| {
-            line.decoration().and_then(|decoration| decoration.color)
+        .read::<RenderContainer, Option<BorderSide>>(&find::root(), |line| {
+            line.decoration()
+                .and_then(|decoration| decoration.border)
+                .and_then(|border| border.bottom)
         })
-        .expect("Divider must compose one decorated (filled) line");
+        .expect("Divider must compose one decorated line");
     assert_eq!(
-        filled,
+        line.map(|side| side.color),
         Some(widget_color),
         "an explicit Divider::color override must win over divider_theme.color"
     );
+    t.finish();
+}
+
+/// The line is the bottom side of a border on a box as high as the line is thick, as in
+/// Flutter, so painting resolves its width to whole device pixels (ADR-0425 §5): a fill of
+/// the box would cover one device pixel or two at a fractional ratio, by its offset.
+pub fn the_line_is_a_border_side_as_wide_as_the_box_is_high() {
+    let mut t = Tester::mount_in(
+        Constrain::loose(Size::new(400.0, 400.0)).child(Theme::new(
+            ThemeData::light(),
+            Divider::new().thickness(2.0),
+        )),
+        TestWindow::new(WindowSpec::new(400, 400)),
+    );
+    let (side, height, fill) = t
+        .frame()
+        .read::<RenderContainer, _>(&find::root(), |line| {
+            let decoration = line.decoration().expect("a decorated line");
+            (
+                decoration.border.and_then(|border| border.bottom),
+                line.inner_size().height,
+                decoration.color,
+            )
+        })
+        .expect("Divider must compose one decorated line");
+    let side = side.expect("the line is a bottom border side");
+    assert!(
+        (side.width - 2.0).abs() < f64::EPSILON && (height - 2.0).abs() < f64::EPSILON,
+        "a side {} wide on a box {height} high",
+        side.width
+    );
+    assert_eq!(fill, None, "the box is not filled");
     t.finish();
 }

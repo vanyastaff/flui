@@ -642,6 +642,9 @@ impl UiRuntime {
             widgets.settle_layout_with_builders(presentation.pipeline())?;
             phases.lap(FramePhase::Layout);
         }
+        // After every build of the frame: a `LayoutBuilder` or the focus
+        // settle above can mount or remove a Router or a `PopScope`.
+        presentation.sync_system_navigation();
         // Paint buffers its patch in the presentation's scene, and the root
         // around the pipeline's frame node and the debug overlays joins it in
         // the same patch. A semantics error drops the patch: the pipeline,
@@ -1101,6 +1104,16 @@ impl UiRuntime {
                 // A window that lost what it showed is drawn whole until a frame from the first
                 // one submitted since is shown.
                 producer.carry_lost_content(&mut publication, epoch);
+                // The raster side samples the frame's tracks from the frame's time at the
+                // display's refresh interval, and the events that follow are hit-tested at
+                // the same ticks (ADR-0439 §3).
+                producer.state_track_cadence(
+                    &mut publication,
+                    flui_layer::TrackTime::since_epoch(frame_time.saturating_duration_since(
+                        flui_foundation::MonotonicClock::epoch(&self.clock),
+                    )),
+                    self.refresh_interval(producer.id()),
+                );
                 submitted = Some((epoch, sink.submit(epoch, publication)));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
@@ -1355,34 +1368,51 @@ impl UiRuntime {
     }
 
     /// Re-hit-tests `presentation`'s stationary pointing devices against its committed tree, so
-    /// hover follows what the screen shows. Returns the first panic of a hit test or of the
-    /// refresh, after the refresh ran.
+    /// hover follows what the screen shows. A frame that changed nothing a hit test reads, under
+    /// pointers that have not moved since the last refresh, hit-tests none of them: the tracker
+    /// is told the tree's revision. Returns the first panic of a hit test or of the refresh,
+    /// after the refresh ran.
     pub(super) fn refresh_hover_of(presentation: &PresentationState) -> FirstPanic {
         let hit_panic = std::cell::Cell::new(FirstPanic::new());
+        let partial = std::cell::Cell::new(false);
         // Hover refresh runs contained so the frame's obligations run; its
         // failure follows the hit tests' own.
         let mut refresh = FirstPanic::new();
         refresh.contain(|| {
-            presentation.gestures().mouse_tracker().update_all_devices(
-                |surface, position, kind| {
-                    let mut result = flui_interaction::pointer::HitTestResult::new();
-                    // A committed frame has published its layout, so the
-                    // tree answers; a render object's panic is a miss and
-                    // reported after the refresh. Each device is probed in
-                    // the tree of the surface it hovers.
-                    if let ViewHitTest::Answered { panic } =
-                        presentation.hit_test_surface(surface, &mut result, position, kind)
-                    {
+            let tracker = presentation.gestures().mouse_tracker();
+            // Read at now, before the probes below read their tracks at now or later: a track
+            // at rest then is at rest for every probe.
+            let revision = presentation.hit_revision(presentation.hit_time(None));
+            tracker.refresh_devices(revision, |surface, position, kind| {
+                let mut result = flui_interaction::pointer::HitTestResult::new();
+                // A committed frame has published its layout, so the
+                // tree answers; a render object's panic is a miss and
+                // reported after the refresh. Each device is probed in
+                // the tree of the surface it hovers, its tracks read at the tick of now:
+                // the frame just committed shows them there.
+                let query = presentation.pointer_hit_query(kind, None);
+                match presentation.hit_test_surface(surface, &mut result, position, query) {
+                    ViewHitTest::Answered { panic: None } => {}
+                    ViewHitTest::Answered {
+                        panic: Some(payload),
+                    } => {
                         let mut held = hit_panic.take();
-                        if let Some(payload) = panic {
-                            held.record(payload);
-                        }
+                        held.record(payload);
                         hit_panic.set(held);
+                        partial.set(true);
                     }
-                    result
-                },
-            );
+                    ViewHitTest::TreeBusy => partial.set(true),
+                }
+                result
+            });
         });
+        // An answer missing a panicked subtree, or a busy tree's empty one, is asked again at
+        // the next refresh, though nothing a hit test reads changed, even when a callback of
+        // this refresh unwound out of it. Nothing holds the tracker here: the refresh borrows it
+        // only inside scoped blocks, released as a panic unwinds.
+        if partial.get() {
+            presentation.gestures().mouse_tracker().forget_refresh();
+        }
         let mut first = hit_panic.into_inner();
         first.absorb(refresh);
         first
@@ -1637,6 +1667,33 @@ impl UiRuntime {
             epoch = snapshot.epoch.get(),
             gpu_us = Self::duration_micros_saturated(gpu),
             "frame GPU time"
+        );
+    }
+
+    /// Traces a `frame_shown` event for a frame the platform reported shown after its snapshot
+    /// was recorded, with the largest time from an input it carried to the showing: the
+    /// snapshot's `frame_telemetry` event went out before the report existed.
+    pub(super) fn emit_frame_shown(snapshot: &FrameSnapshot) {
+        let Some(shown) = snapshot.shown_at else {
+            return;
+        };
+        let input_max = snapshot
+            .shown_latencies()
+            .map(|(_, latency)| latency)
+            .max()
+            .unwrap_or_default();
+        tracing::trace!(
+            target: "flui.frame",
+            event = "frame_shown",
+            ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
+            presentation = snapshot.address.presentation_id.as_u64(),
+            frame_id = snapshot.frame_id.get(),
+            epoch = snapshot.epoch.get(),
+            submit_to_shown_us =
+                Self::duration_micros_saturated(shown.saturating_duration_since(snapshot.submit_at)),
+            input_count = snapshot.input_epochs.len(),
+            input_to_shown_max_us = Self::duration_micros_saturated(input_max),
+            "frame shown"
         );
     }
 

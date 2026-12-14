@@ -66,7 +66,10 @@ impl DemandGovernor {
                 return;
             }
             match self.release_at {
-                None => self.release_at = Some(now + FRAME_RATE_HOLD),
+                None => match now.checked_add(FRAME_RATE_HOLD) {
+                    Some(due) => self.release_at = Some(due),
+                    None => self.decided = FrameRateDemand::Idle,
+                },
                 Some(due) if now >= due => {
                     self.release_at = None;
                     self.decided = FrameRateDemand::Idle;

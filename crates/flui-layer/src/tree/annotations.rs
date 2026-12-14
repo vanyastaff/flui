@@ -19,6 +19,9 @@ impl LayerTree {
     #[must_use]
     pub fn find_annotations<T: Any + Send + Sync>(&self, point: Point<f64>) -> Vec<Arc<T>> {
         let mut found = Vec::new();
+        if !(point.x.is_finite() && point.y.is_finite()) {
+            return found;
+        }
         self.collect_annotations(self.root(), point, &mut found);
         found
     }
@@ -60,15 +63,16 @@ impl LayerTree {
     /// placement cannot be inverted or resolved.
     fn point_in_layer(&self, id: LayerId, layer: &Layer, point: Point<f64>) -> Option<Point<f64>> {
         let transform = match layer {
-            Layer::Transform(transform) => *transform.transform(),
+            Layer::Transform(transform) => transform.transform(),
             Layer::Follower(_) => resolve_follower_transform(self, id)?,
             _ => {
                 let offset = layer.local_translation();
-                return Some(Point::new(point.x - offset.dx, point.y - offset.dy));
+                let local = Point::new(point.x - offset.dx, point.y - offset.dy);
+                return (local.x.is_finite() && local.y.is_finite()).then_some(local);
             }
         };
         let inverse = transform.try_inverse()?;
         let (x, y) = inverse.unproject_to_plane(point.x, point.y)?;
-        Some(Point::new(x, y))
+        (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
     }
 }

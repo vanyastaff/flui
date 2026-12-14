@@ -7,13 +7,10 @@ use flui_foundation::geometry::Axis;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{RenderWrap, VerticalDirection, WrapAlignment, WrapCrossAlignment};
 use flui_painting::paint::Clip;
-use flui_rendering::protocol::BoxProtocol;
 use flui_view::ViewSeq;
 use flui_view::{BoxedView, IntoView};
 
 use super::overflow_indicator::OverflowIndicator;
-use crate::Directionality;
-use crate::support::generic_render_view_element;
 
 /// Lays children out along [`direction`](Wrap::direction), wrapping to a new
 /// run when the next child would overflow the available main-axis extent.
@@ -27,8 +24,9 @@ use crate::support::generic_render_view_element;
 ///
 /// # Reading direction
 ///
-/// The ambient [`Directionality`] decides where a horizontal run starts and
-/// which side a vertical wrap places its first run on: in a right-to-left
+/// The ambient [`Directionality`](crate::Directionality) decides where a
+/// horizontal run starts and which side a vertical wrap places its first run
+/// on: in a right-to-left
 /// subtree both start at the right, and `Start` / `End` alignments name the
 /// reading edge. [`vertical_direction`](Wrap::vertical_direction) decides the
 /// vertical sense the same way: with the default `Down` horizontal runs stack
@@ -83,7 +81,7 @@ pub(super) struct WrapLayout {
     cross_axis_alignment: WrapCrossAlignment,
     vertical_direction: VerticalDirection,
     clip_behavior: Clip,
-    max_runs: Option<NonZeroUsize>,
+    pub(super) max_runs: Option<NonZeroUsize>,
 }
 
 impl WrapLayout {
@@ -240,13 +238,8 @@ impl<C, I> Wrap<C, I> {
 
     /// Lays out at most `max_runs` runs and hides the children after the
     /// last. A hidden child stays mounted and is neither painted, hit nor
-    /// published.
-    ///
-    /// Without an [`overflow_indicator`](Wrap::overflow_indicator) the wrap
-    /// stays stateless and does not learn which children it hid, so a hidden
-    /// child can still take the focus and its tickers run; with one, the
-    /// hidden children are kept out of focus and their tickers stop from the
-    /// frame after the layout that hid them.
+    /// published, and from the frame after the layout that hid it, it is kept
+    /// out of focus and its tickers stop.
     #[must_use]
     pub fn max_runs(mut self, max_runs: NonZeroUsize) -> Self {
         self.layout.max_runs = Some(max_runs);
@@ -263,35 +256,3 @@ impl<C: ViewSeq, I: fmt::Debug> fmt::Debug for Wrap<C, I> {
             .finish_non_exhaustive()
     }
 }
-
-impl<C> flui_view::RenderView for Wrap<C>
-where
-    C: ViewSeq + Clone + 'static,
-{
-    type Protocol = BoxProtocol;
-    type RenderObject = RenderWrap;
-
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> RenderWrap {
-        self.layout
-            .render_object(Directionality::of_render_object(ctx))
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderWrap,
-    ) -> flui_rendering::RenderUpdateImpact {
-        self.layout
-            .update(Directionality::of_render_object(ctx), render_object)
-    }
-
-    fn has_children(&self) -> bool {
-        !self.children.is_empty()
-    }
-
-    fn visit_child_views(&self, visitor: &mut dyn FnMut(&flui_view::BoxedView)) {
-        self.children.for_each(|_index, child| visitor(child));
-    }
-}
-
-generic_render_view_element!(Wrap, site = site);

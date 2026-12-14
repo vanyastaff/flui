@@ -118,10 +118,6 @@ pub(crate) fn color_matrix_uniform_from_values(
 
 /// Render pipeline for the color-matrix filter pass.
 ///
-/// The bind-group layout is created from the generated `color_matrix::WgpuBindGroup0`
-/// and is not stored here — callers use `color_matrix::WgpuBindGroup0::from_bindings`
-/// at draw time, which creates a compatible bind group internally.
-///
 /// ## Blend state
 ///
 /// `REPLACE` (no fixed-function blending): the fragment shader emits the full
@@ -132,92 +128,32 @@ pub(crate) struct ColorMatrixPipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
     /// Cached group-0 bind-group layout reused across color-matrix passes.
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
-    /// Cached nearest ClampToEdge sampler reused across color-matrix passes.
+    /// Shared nearest `ClampToEdge` sampler reused across color-matrix passes.
     pub(crate) sampler: wgpu::Sampler,
 }
 
 impl ColorMatrixPipeline {
     /// Build the pipeline for `surface_format`.
-    ///
-    /// WGSL shader compilation happens here; a wgpu validation error surfaces
-    /// at this call site, which the GPU construction test exercises.
     pub(crate) fn new(
         gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
+        samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
-        let device = gpu.device();
-        // The bind-group layout is sourced from the generated bindings, which derive
-        // it directly from the WGSL source — no hand-maintained descriptor.
-        let bind_group_layout = color_matrix::WgpuBindGroup0::get_bind_group_layout(device);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Color Matrix Pipeline Layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Color Matrix Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::COLOR_MATRIX,
-            )),
-        });
-
-        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Color Matrix Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                // No vertex buffers: the VS synthesises 6 vertices from
-                // `@builtin(vertex_index)`, forming a full-viewport quad.
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+        let bind_group_layout = color_matrix::WgpuBindGroup0::get_bind_group_layout(gpu.device());
+        let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
+            gpu,
+            crate::filters::pass::FullscreenPipelineSpec {
+                label: "Color Matrix Pipeline",
+                bind_group_layouts: &[Some(&bind_group_layout)],
+                wgsl: crate::shaders::COLOR_MATRIX,
+                surface_format,
+                constants: &[],
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    // REPLACE: the shader emits the full premultiplied result.
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Color Matrix Nearest Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
+        );
         Self {
             pipeline,
             bind_group_layout,
-            sampler,
+            sampler: samplers.nearest.clone(),
         }
     }
 }

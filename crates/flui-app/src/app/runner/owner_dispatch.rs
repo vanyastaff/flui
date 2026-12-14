@@ -173,6 +173,9 @@ pub(in crate::app) enum RuntimeEvent {
     /// a no-op today: the next `CursorMoved` re-primes hover from a fresh hit
     /// test on its own.
     WindowHover(bool),
+    /// The platform shell invoked system Back (Android's
+    /// `OnBackInvokedCallback` or the browser's `popstate` listener).
+    SystemBack,
     /// A recreated native surface has no previous scene to display. Surface
     /// recovery still belongs to the primary presentation, not every sibling.
     #[cfg(any(test, target_os = "android", target_os = "ios"))]
@@ -297,17 +300,15 @@ impl RuntimeEvent {
     fn deliver(
         self,
         host: &super::InstalledHost,
-        #[cfg_attr(
-            not(any(test, target_os = "android", target_os = "ios")),
-            expect(
-                unused_variables,
-                reason = "only a restored primary surface, on a mobile host, needs its address"
-            )
-        )]
         address: flui_foundation::PresentationAddress,
         target: &flui_runtime::owner::PresentationDispatcher,
     ) -> Result<flui_runtime::owner::Delivery, flui_runtime::owner::DispatchError> {
         use flui_runtime::owner::{Delivery, InputOutcome, WindowObservation};
+        let visibility_change = if let Self::WindowVisibility(visible) = &self {
+            Some(*visible)
+        } else {
+            None
+        };
         let observation = match self {
             #[cfg(any(test, target_os = "android", target_os = "ios"))]
             Self::PrimarySurfaceRestored => {
@@ -316,6 +317,9 @@ impl RuntimeEvent {
                     .logical()
                     .frame_dispatcher(address)?
                     .surface_restored(host.effects());
+            }
+            Self::SystemBack => {
+                return target.system_back(host.effects());
             }
             Self::Resized(metrics) => WindowObservation::Metrics(metrics),
             Self::InsetsChanged(insets) => WindowObservation::Insets(insets),
@@ -327,12 +331,23 @@ impl RuntimeEvent {
             Self::DisplayChanged(update) => WindowObservation::Display(update),
             Self::WindowStateChanged => WindowObservation::State,
         };
-        target
-            .dispatch(HostInput::Window(observation), host.effects())
-            .map(|outcome| match outcome {
-                InputOutcome::Queued => Delivery::Queued,
-                InputOutcome::Handled | InputOutcome::Unhandled => Delivery::Driven,
-            })
+        let mut first = FirstPanic::new();
+        let mut dispatched = None;
+        first.contain(|| {
+            dispatched = Some(
+                target
+                    .dispatch(HostInput::Window(observation), host.effects())
+                    .map(|outcome| match outcome {
+                        InputOutcome::Queued => Delivery::Queued,
+                        InputOutcome::Handled | InputOutcome::Unhandled => Delivery::Driven,
+                    }),
+            );
+        });
+        if let Some(visible) = visibility_change {
+            first.contain(|| sync_window_slot_visibility(address, visible));
+        }
+        first.resume();
+        dispatched.expect("BUG: target dispatch ran when no panic resumed")
     }
 }
 
@@ -826,16 +841,34 @@ fn reclaim_host_memory(level: flui_foundation::memory::MemoryPressureLevel) {
     }
     // The GPU memory behind every window's slot. A host already turning (a
     // notice delivered from inside the GPU work) is trimmed when that turn ends.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let host = APP_RUNTIME.with(|slot| {
-            slot.try_borrow()
-                .ok()
-                .map(|state| state.raster_host.clone())
-        });
-        if let Some(host) = host {
-            host.reclaim(level);
-        }
+    let host = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .map(|state| state.raster_host.clone())
+    });
+    if let Some(host) = host {
+        host.reclaim(level);
+    }
+}
+
+/// Sync `address`'s GPU slot visibility on the shared raster host, reclaiming
+/// spare targets and transient pools when no window remains seen.
+pub(super) fn sync_window_slot_visibility(
+    address: flui_foundation::PresentationAddress,
+    visible: bool,
+) {
+    let host = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .map(|state| state.raster_host.clone())
+    });
+    if let Some(host) = host {
+        let visibility = if visible {
+            flui_engine::executor::SlotVisibility::Shown
+        } else {
+            flui_engine::executor::SlotVisibility::Hidden
+        };
+        host.set_visibility(address, visibility);
     }
 }
 
@@ -1095,9 +1128,9 @@ pub const EXIT_CODE_HUNG: i32 = 124;
 /// [`EXIT_WATCHDOG`] later. Dropping it ends the watch.
 ///
 /// Before it ends the process it logs the last exit step that ended and
-/// writes the flush registry itself, from its own thread, for a second: the
-/// registry is shared across threads and runs no application code
-/// (ADR-0259 §5).
+/// writes the flush registry itself, from its own thread, for
+/// [`WATCHDOG_FLUSH`]: the registry is shared across threads and runs no
+/// application code (ADR-0259 §5).
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 pub(super) struct ExitWatchdog {
     // Dropped with the watchdog: its thread sees the channel close and ends.
@@ -1133,11 +1166,7 @@ impl ExitWatchdog {
                     );
                 });
                 if let Some(flush) = flush
-                    && let Err(payload) = flui_foundation::panic::catch(|| {
-                        flush.flush_within(
-                            std::time::Instant::now() + std::time::Duration::from_secs(1),
-                        )
-                    })
+                    && let Err(payload) = flui_foundation::panic::catch(|| watchdog_flush(&flush))
                 {
                     drop(payload);
                 }
@@ -1156,6 +1185,19 @@ impl ExitWatchdog {
     pub(super) fn reached(&self, step: TeardownStep) {
         *self.reached.lock() = Some(step);
     }
+}
+
+/// How long the exit watchdog writes the flush registry before it ends the
+/// process: a write still unanswered then is abandoned, so a hung storage
+/// cannot hold a hung exit open.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+const WATCHDOG_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The exit watchdog's last write of the flush registry, bounded by
+/// [`WATCHDOG_FLUSH`] from now.
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+fn watchdog_flush(flush: &flui_view::__runtime::FlushHost) -> flui_view::__runtime::FlushReport {
+    flush.flush_within(std::time::Instant::now() + WATCHDOG_FLUSH)
 }
 
 /// Shut down and drop every hosted UI runtime, leaving an empty host in the
@@ -1339,7 +1381,7 @@ pub(super) fn teardown_platform_ui_runtime_logged(log: &mut dyn FnMut(TeardownSt
             // The run's providers are user code: they drop outside the borrow.
             (
                 state.application.capabilities.take(),
-                state.clear_redraw_window(),
+                state.clear_redraw_windows(),
             )
         });
         // Ordinarily `None` already: the window-close path released this pin

@@ -134,6 +134,40 @@ impl LocalDirtyInbox {
         !self.pending.borrow().is_empty()
     }
 
+    /// Takes only the mark bits in `mask` of every pending attachment into
+    /// `drained`, leaving any other mark bits queued for the next full drain.
+    pub(crate) fn drain_mask_into(&self, mask: u8, drained: &mut Vec<DrainedMarks>) {
+        let mut pending = self.pending.borrow_mut();
+        if pending.is_empty() {
+            return;
+        }
+        let mut attachments = self.attachments.borrow_mut();
+        pending.retain(|&id| {
+            let Some(attachment) = attachments.get_mut(slot_index(id)).and_then(Option::as_mut)
+            else {
+                return false;
+            };
+            if attachment.generation != id.generation() || !attachment.queued {
+                return false;
+            }
+            let matched = attachment.marks & mask;
+            if matched != 0 {
+                attachment.marks &= !mask;
+                drained.push(DrainedMarks {
+                    id,
+                    epoch: attachment.epoch,
+                    marks: matched,
+                });
+            }
+            if attachment.marks == 0 {
+                attachment.queued = false;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     /// Takes the marks of every pending attachment into `drained`, clearing
     /// them, and leaves the pending list empty with its capacity.
     pub(crate) fn drain_into(&self, drained: &mut Vec<DrainedMarks>) {

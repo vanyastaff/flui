@@ -63,8 +63,15 @@ impl FieldSemanticsActions {
         }
     }
 
+    fn strip_line_breaks(text: &str) -> String {
+        text.chars()
+            .filter(|&character| character != '\n' && character != '\r')
+            .collect()
+    }
+
     pub(super) fn set_text(&self, ctx: &EventContext<'_>, text: &str) {
-        self.edit(ctx, false, |controller| controller.set_text(text));
+        let line = Self::strip_line_breaks(text);
+        self.edit(ctx, false, |controller| controller.set_text(&line));
     }
 
     /// The selection a platform set, in bytes of the published value: the
@@ -88,10 +95,7 @@ impl FieldSemanticsActions {
     /// Replaces the selection with `text`, as a paste does: line breaks
     /// dropped, the caret after the inserted text.
     pub(super) fn replace_selected_text(&self, ctx: &EventContext<'_>, text: &str) {
-        let line: String = text
-            .chars()
-            .filter(|&character| character != '\n' && character != '\r')
-            .collect();
+        let line = Self::strip_line_breaks(text);
         self.edit(ctx, true, |controller| controller.insert_str(&line));
     }
 
@@ -129,5 +133,47 @@ impl FieldSemanticsActions {
             }
         }
         calls.resume();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_interaction::focus::FocusManager;
+
+    #[test]
+    fn semantics_set_text_strips_cr_and_lf_for_single_line_field() {
+        let manager = FocusManager::new();
+        let node = FocusNode::new();
+        let attachment = manager
+            .root_scope()
+            .adopt_node(&node)
+            .expect("attach focus node");
+        let build_owner = flui_view::__runtime::BuildOwner::new();
+        let writer = build_owner.writer_source();
+        let controller = TextEditingController::new();
+        let actions = FieldSemanticsActions {
+            focus_node: Rc::new(RefCell::new(node)),
+            attachment: Rc::new(RefCell::new(Some(Rc::new(attachment)))),
+            enabled: Rc::new(Cell::new(true)),
+            edits: EditObserver {
+                controller: Rc::new(RefCell::new(controller.clone())),
+                on_changed: Rc::new(RefCell::new(None)),
+                reports: Rc::new(Cell::new(true)),
+                writer: writer.clone(),
+            },
+            store: None,
+            commit: CompositionCommit {
+                handle: None,
+                token: Rc::new(RefCell::new(None)),
+            },
+        };
+
+        writer.write(|ctx| actions.set_text(ctx, "first\r\nsecond\nthird"));
+        assert_eq!(
+            controller.text(),
+            "firstsecondthird",
+            "single-line EditableText semantics SetValue must strip CR and LF like paste and replace_selected_text"
+        );
     }
 }

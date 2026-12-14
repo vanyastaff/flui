@@ -115,8 +115,8 @@ The surface is `flui_platform::text::store`:
 - A lock is a closure: `LockGrant::Read(FnOnce(&dyn TextStoreRead))` or
   `LockGrant::ReadWrite(FnOnce(&mut dyn TextStoreEdit))`, requested with `LockTiming::{Sync,
   Async}`, answered `LockOutcome::{Granted, Deferred}` or `TextStoreError::SyncLockUnavailable`
-  (`TS_E_SYNCHRONOUS`) / `DeferredQueueFull`. Editing under a read lock does not compile (a
-  `compile_fail` doctest). `LockArbiter` is the one lock state machine every store embeds.
+  (`TS_E_SYNCHRONOUS`) / `DeferredQueueFull`. Editing under a read lock does not compile (`flui-platform`'s
+  `tests/compile_fail/a_read_lock_admits_no_edit.rs`). `LockArbiter` is the one lock state machine every store embeds.
 - Reads (`TextStoreRead`): `document_len`, `text`, `selection` (`Selection { anchor, active }`),
   `composition` (`Composition { range, hides_caret }`), `rect_for_range` (`RangeRect`),
   `document_bounds`, `index_at_point` (`PointMode { round_to_nearest_edge,
@@ -294,7 +294,7 @@ In place:
 - §1: `flui-platform` `text_store::utf16::tests` (surrogates, combining marks, ZWJ, flags,
   round trips, refusals), `text_store::lock::tests` (a sync request inside a session is refused,
   deferred grants run FIFO, a full queue refuses, and `a_panicking_grant_releases_the_lock`), and the
-  `compile_fail` doctest on `text_store::lock`.
+  `tests/compile_fail/a_read_lock_admits_no_edit.rs`.
 - §2: `text_store::projection::tests` (preedit, cursor mapping and clamping, `cursor: None`,
   empty preedit with and without a composition, X11 start/end, commit, direct commit,
   `Disabled`, and a push event while commits are closed applying in order at the next anchor);

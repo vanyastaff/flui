@@ -91,19 +91,43 @@ impl FileStore {
     /// be read (no permission, a directory in its place).
     pub fn read(&self, name: &StorageName, limit: u64) -> Result<Stored, StorageError> {
         let target = self.path_of(name);
-        let metadata = match fs::metadata(&target) {
-            Ok(metadata) => metadata,
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = match options.open(&target) {
+            Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return Ok(Stored {
                     bytes: None,
                     version: StoredVersion::ABSENT,
                 });
             }
+            // On Windows, opening a directory without `FILE_FLAG_BACKUP_SEMANTICS`
+            // fails with `PermissionDenied`; distinguish a directory in place of
+            // the file from an actual permission failure.
+            Err(error)
+                if error.kind() == ErrorKind::PermissionDenied
+                    && fs::metadata(&target).is_ok_and(|m| m.is_dir()) =>
+            {
+                return Err(StorageError::Inaccessible {
+                    kind: ErrorKind::IsADirectory,
+                });
+            }
             Err(error) => return Err(storage_error(&error)),
         };
+        let metadata = file.metadata().map_err(|error| storage_error(&error))?;
         if metadata.is_dir() {
             return Err(StorageError::Inaccessible {
                 kind: ErrorKind::IsADirectory,
+            });
+        }
+        if !metadata.is_file() {
+            return Err(StorageError::Inaccessible {
+                kind: ErrorKind::InvalidInput,
             });
         }
         if metadata.len() > limit {
@@ -112,17 +136,6 @@ impl FileStore {
                 limit,
             });
         }
-        let file = match File::open(&target) {
-            Ok(file) => file,
-            // Removed since its length was read.
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok(Stored {
-                    bytes: None,
-                    version: StoredVersion::ABSENT,
-                });
-            }
-            Err(error) => return Err(storage_error(&error)),
-        };
         // The file may have grown since its length was read: read one byte
         // past the limit at most, never the whole file.
         let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));

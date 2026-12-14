@@ -651,6 +651,18 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
             out.push_str(&indent);
             out.push_str("AnnotatedRegion\n");
         }
+        Layer::MeshSurface(m) => {
+            let r = m.bounds();
+            out.push_str(&indent);
+            let _ = writeln!(
+                out,
+                "MeshSurface bounds=({},{} {}x{})",
+                f(r.left()),
+                f(r.top()),
+                f(r.width()),
+                f(r.height()),
+            );
+        }
     }
     // NOTE: `Layer` is not `#[non_exhaustive]`, so this match is exhaustive by
     // construction — a new variant in `flui-layer` produces a compile error

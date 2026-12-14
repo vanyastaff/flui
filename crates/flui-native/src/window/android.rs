@@ -33,7 +33,7 @@ use crate::owner::android::{
     ActivityFlags, ActivityPreferences, ActivityRef, ActivityWindow, ActivityWindowId, AndroidLoop,
 };
 use crate::window::activity::{activity_color_mode, unbuffered_input_sources};
-use crate::window::capabilities::{ActivityFacts, activity_capabilities, pointer_icon_absence};
+use crate::window::capabilities::{ActivityFacts, activity_capabilities};
 use crate::window::keyboard_motion::KeyboardMotion;
 use crate::window::pointer_capture::{CaptureMirror, CaptureRequest, capture_request};
 
@@ -90,6 +90,8 @@ pub struct AndroidWindow {
     preferences: Arc<dyn ActivityPreferences>,
     /// The platform's API level, for the safe-area gates.
     api: AndroidApi,
+    /// The last `PointerIcon.TYPE_*` posted to the decor view, for hover deduplication.
+    last_cursor: Cell<Option<i32>>,
     /// The night mode last reported, which the snapshot's appearance reads.
     appearance: Rc<Cell<Brightness>>,
     displays: Arc<dyn crate::owner::android::HostDisplays>,
@@ -104,6 +106,9 @@ pub struct AndroidWindow {
     /// Whether the system last said the window has the mouse
     /// (`onPointerCaptureChange`), which the snapshot publishes as the lock.
     pointer_capture: Rc<CaptureMirror>,
+    /// Registers an API 33+ `OnBackInvokedCallback` only while `handles_back`
+    /// holds, and routes invoked Back events to the owner thread.
+    system_navigation: Rc<back_invoked::AndroidSystemNavigation>,
 }
 
 impl std::fmt::Debug for AndroidWindow {
@@ -156,6 +161,8 @@ impl AndroidWindow {
                 pointer_grab: flui_platform::CursorGrab::None,
             },
         )));
+        let system_navigation =
+            back_invoked::AndroidSystemNavigation::new(app.clone(), api, owner_signal.clone());
         Self {
             id,
             facets: positions.for_window(window),
@@ -177,7 +184,9 @@ impl AndroidWindow {
             scale_streak: Rc::default(),
             snapshot,
             api,
+            last_cursor: Cell::new(None),
             pointer_capture: Rc::default(),
+            system_navigation,
         }
     }
 
@@ -460,6 +469,7 @@ impl ActivityWindow for AndroidWindow {
     fn retire_java_view(&self) {
         self.facets.text.detach();
         self.facets.accessibility.detach();
+        self.system_navigation.retire();
         self.drag_source.retire();
         if self.api.since::<PointerCapture>().is_some() {
             self.java_view
@@ -493,6 +503,14 @@ impl ActivityWindow for AndroidWindow {
             &self.redraw_requested,
             self.activity.standing().gate().frames,
         )
+    }
+
+    fn set_activity_attached(&self, attached: bool) {
+        self.system_navigation.set_activity_attached(attached);
+    }
+
+    fn deliver_system_back(&self) {
+        self.system_navigation.deliver_pending(&self.delivery);
     }
 }
 
@@ -894,6 +912,10 @@ impl PlatformWindow for AndroidWindow {
         Some(Rc::clone(&self.facets.chrome))
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        Some(Rc::clone(&self.system_navigation) as Rc<dyn flui_platform::PlatformSystemNavigation>)
+    }
+
     fn text_input(&self) -> Option<Rc<dyn flui_platform::PlatformTextInput>> {
         self.facets
             .text
@@ -974,10 +996,27 @@ impl PlatformWindow for AndroidWindow {
         self.current_state()
     }
 
-    /// Not set, whichever cursor: the reason [`pointer_icon_absence`] gives at
-    /// this API level.
-    fn set_cursor(&self, _cursor: &Cursor) -> Result<(), CursorError> {
-        Err(Unsupported::from(pointer_icon_absence(self.api)).into())
+    /// Apply a system `PointerIcon` (or `TYPE_NULL` for `Cursor::Hidden`) to
+    /// the Activity's decor view on the Java main thread from API 24.
+    fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
+        if self.delivery.retirement().is_retired() {
+            return Err(Unsupported::new(UnsupportedReason::NoWindow).into());
+        }
+        let icon_type = crate::window::mobile_cursor::android::decide(self.api, cursor)?;
+        if self.last_cursor.replace(Some(icon_type)) == Some(icon_type) {
+            return Ok(());
+        }
+        let app = self.app.clone();
+        crate::owner::android::main_thread::run(&self.app, "pointer icon", move || {
+            if let Err(error) = crate::window::mobile_cursor::android::apply(&app, icon_type) {
+                tracing::warn!(
+                    target: "flui_native::android",
+                    %error,
+                    "pointer icon was not applied"
+                );
+            }
+        });
+        Ok(())
     }
 
     fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
@@ -1195,6 +1234,9 @@ impl flui_platform::SurfaceTarget for AndroidSurface {
         let _first = self.retirement.keep_past_close();
     }
 }
+
+#[path = "android/back_invoked.rs"]
+mod back_invoked;
 
 mod insets {
     //! Capture the system bars, cutout, keyboard and system gesture regions on

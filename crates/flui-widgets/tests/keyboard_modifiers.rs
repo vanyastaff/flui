@@ -826,3 +826,39 @@ pub(crate) fn slider_glyph_and_composition_policy() {
         );
     }
 }
+
+pub(crate) fn extra_command_modifiers_are_ignored_on_text_editing_keys() {
+    for (key, modifiers) in [
+        (NamedKey::Backspace, Modifiers::META),
+        (NamedKey::Delete, Modifiers::META),
+        (NamedKey::ArrowLeft, Modifiers::META),
+        (NamedKey::ArrowRight, Modifiers::CONTROL | Modifiers::ALT),
+        (NamedKey::Home, Modifiers::META),
+        (NamedKey::End, Modifiers::CONTROL),
+        (NamedKey::Home, Modifiers::META | Modifiers::SHIFT),
+        (NamedKey::End, Modifiers::CONTROL | Modifiers::SHIFT),
+    ] {
+        let fixture = Fixture::new(true, SingleActivator::character("s").control());
+        fixture.controller.insert_str("one two");
+        fixture.controller.set_caret_byte_offset(4);
+        fixture.host.dispatch(PlatformInput::Keyboard(
+            KeyEvent::new(
+                KeyState::Down(KeyPress::First),
+                Key::Named(key),
+                Code::Unidentified,
+                EventTime::from_nanos(1),
+            )
+            .with_modifiers(modifiers),
+        ));
+        assert_eq!(
+            fixture.controller.text(),
+            "one two",
+            "{key:?} {modifiers:?}"
+        );
+        assert_eq!(
+            fixture.controller.selection(),
+            4..4,
+            "{key:?} {modifiers:?}"
+        );
+    }
+}

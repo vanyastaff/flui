@@ -11,7 +11,7 @@ use flui_foundation::geometry::{Matrix4, RRect, Rect};
 use flui_foundation::inspect::Inspect;
 use flui_painting::paint::Path;
 
-use crate::{Layer, LayerTree};
+use crate::{Layer, LayerTree, TrackTime};
 
 /// The variant name of `layer`, its [`Inspect`] kind.
 #[must_use]
@@ -71,7 +71,24 @@ pub fn opacity_alphas(tree: &LayerTree) -> Vec<f64> {
 #[must_use]
 pub fn transform_matrices(tree: &LayerTree) -> Vec<Matrix4> {
     collect(tree, |layer| match layer {
-        Layer::Transform(transform) => Some(*transform.transform()),
+        Layer::Transform(transform) => Some(transform.transform()),
+        _ => None,
+    })
+}
+
+/// Every `Transform` layer's matrix as the raster side draws it at `at`, in pre-order: a
+/// tracked layer's matrix after the translation its track adds at `at`, in the layer's parent's
+/// space (ADR-0439 §2). [`TrackTime::REST`] reads every track at rest.
+#[must_use]
+pub fn transform_matrices_at(tree: &LayerTree, at: TrackTime) -> Vec<Matrix4> {
+    collect(tree, |layer| match layer {
+        Layer::Transform(transform) => Some(transform.track().map_or_else(
+            || transform.transform(),
+            |track| {
+                let offset = track.offset_at(at);
+                Matrix4::translation(offset.dx, offset.dy, 0.0) * transform.transform()
+            },
+        )),
         _ => None,
     })
 }
@@ -80,7 +97,7 @@ pub fn transform_matrices(tree: &LayerTree) -> Vec<Matrix4> {
 #[must_use]
 pub fn first_transform_matrix(tree: &LayerTree) -> Option<Matrix4> {
     find_first(tree, |layer| match layer {
-        Layer::Transform(transform) => Some(*transform.transform()),
+        Layer::Transform(transform) => Some(transform.transform()),
         _ => None,
     })
 }

@@ -96,16 +96,18 @@ impl Gate for PointerInteraction {
     const SINCE: u64 = AppleVersion::new(13, 4, 0).rank();
 }
 
-/// Why a UIKit window does not set the pointer's shape. An iPad from iOS 13.4
-/// shows a pointer whose style a view chooses (`UIPointerStyle`, a shape and an
-/// effect around the view under it, not an image of the application's or no
-/// pointer), which this host does not set yet; an iPhone shows none, nor does
+/// Why a UIKit window does not set the pointer's shape; `None` when it does.
+/// An iPad from iOS 13.4 shows a pointer whose style a view chooses
+/// (`UIPointerInteraction` / `UIPointerStyle`); an iPhone shows none, nor does
 /// an iPad below 13.4.
 #[cfg(any(target_os = "ios", test))]
-pub(crate) fn pointer_absence(version: AppleVersion, shows_a_pointer: bool) -> CapabilityAbsence {
+pub(crate) fn pointer_absence(
+    version: AppleVersion,
+    shows_a_pointer: bool,
+) -> Option<CapabilityAbsence> {
     match version.since::<PointerInteraction>() {
-        Some(_) if shows_a_pointer => CapabilityAbsence::NOT_YET_ON_THIS_HOST,
-        Some(_) | None => CapabilityAbsence::NOT_ON_THIS_DEVICE,
+        Some(_) if shows_a_pointer => None,
+        Some(_) | None => Some(CapabilityAbsence::NOT_ON_THIS_DEVICE),
     }
 }
 
@@ -328,14 +330,14 @@ pub(crate) fn material_absence(api: AndroidApi, cross_window_blur: bool) -> Capa
     }
 }
 
-/// Why an Activity's window does not set the pointer's icon. From API 24 a
-/// view shows a `PointerIcon` for a mouse or stylus, which this host does not
-/// set yet; below it the system draws its own pointer.
+/// Why an Activity's window does not set the pointer's icon; `None` when it
+/// does. From API 24 a view shows a `PointerIcon` for a mouse or stylus; below
+/// it the system draws its own pointer.
 #[cfg(any(target_os = "android", test))]
-pub(crate) fn pointer_icon_absence(api: AndroidApi) -> CapabilityAbsence {
+pub(crate) fn pointer_icon_absence(api: AndroidApi) -> Option<CapabilityAbsence> {
     match api.since::<PointerIcons>() {
-        Some(_) => CapabilityAbsence::NOT_YET_ON_THIS_HOST,
-        None => CapabilityAbsence::NOT_ON_THIS_DEVICE,
+        Some(_) => None,
+        None => Some(CapabilityAbsence::NOT_ON_THIS_DEVICE),
     }
 }
 
@@ -465,17 +467,17 @@ mod tests {
             ),
             (
                 "UIKit pointer on an iPad, iOS 13.4",
-                Some(pointer_absence(ios(13, 4, 0), true)),
-                Some(HOST),
+                pointer_absence(ios(13, 4, 0), true),
+                None,
             ),
             (
                 "UIKit pointer on an iPad, iOS 13.3",
-                Some(pointer_absence(ios(13, 3, 0), true)),
+                pointer_absence(ios(13, 3, 0), true),
                 Some(DEVICE),
             ),
             (
                 "UIKit pointer on an iPhone, iOS 17",
-                Some(pointer_absence(ios(17, 0, 0), false)),
+                pointer_absence(ios(17, 0, 0), false),
                 Some(DEVICE),
             ),
             (
@@ -588,17 +590,17 @@ mod tests {
             ),
             (
                 "Activity pointer icon, API 23",
-                Some(pointer_icon_absence(api(23))),
+                pointer_icon_absence(api(23)),
                 Some(DEVICE),
             ),
             (
                 "Activity pointer icon, API 24",
-                Some(pointer_icon_absence(api(24))),
-                Some(HOST),
+                pointer_icon_absence(api(24)),
+                None,
             ),
             (
                 "Activity pointer icon, unknown API",
-                Some(pointer_icon_absence(AndroidApi::UNKNOWN)),
+                pointer_icon_absence(AndroidApi::UNKNOWN),
                 Some(DEVICE),
             ),
         ];

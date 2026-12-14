@@ -893,7 +893,12 @@ impl CustomPainter for ScrollbarPainter {
     }
 
     fn hit_test(&self, position: Offset) -> Option<bool> {
-        Some(self.bar.takes(position).is_some())
+        Some(self.bar.dragging.get() || self.bar.takes(position).is_some())
+    }
+
+    fn mouse_cursor(&self, _position: Offset) -> flui_interaction::pointer::CursorRequest {
+        use flui_interaction::events::{Cursor, CursorIcon};
+        flui_interaction::pointer::CursorRequest::Show(Cursor::Icon(CursorIcon::Default))
     }
 }
 

@@ -124,29 +124,33 @@ fn answer(root: &Path, host: &str, stream: TcpStream) -> io::Result<()> {
     let opened = Instant::now();
     let deadline = opened + CONNECTION_DEADLINE;
     // The whole head within its own deadline, however slowly it trickles in.
+    // Borrow `&stream` instead of calling `try_clone()`, which produces an
+    // inheritable socket handle on Windows (rust-lang/rust#70719).
     let head_deadline = opened + READ_TIMEOUT;
-    let mut reader = BufReader::new(stream.try_clone()?).take(MAX_HEAD as u64);
     let mut request_line = String::new();
-    stream.set_read_timeout(Some(left(head_deadline)?))?;
-    reader.read_line(&mut request_line)?;
-    // The rest of the head, to its blank line, within the bound.
     let mut complete = false;
     let mut named_host: Option<String> = None;
-    let mut line = String::new();
-    loop {
-        line.clear();
+    {
+        let mut reader = BufReader::new(&stream).take(MAX_HEAD as u64);
         stream.set_read_timeout(Some(left(head_deadline)?))?;
-        if reader.read_line(&mut line)? == 0 {
-            break;
-        }
-        if line == "\r\n" || line == "\n" {
-            complete = true;
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("host")
-        {
-            named_host = Some(value.trim().to_owned());
+        reader.read_line(&mut request_line)?;
+        // The rest of the head, to its blank line, within the bound.
+        let mut line = String::new();
+        loop {
+            line.clear();
+            stream.set_read_timeout(Some(left(head_deadline)?))?;
+            if reader.read_line(&mut line)? == 0 {
+                break;
+            }
+            if line == "\r\n" || line == "\n" {
+                complete = true;
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.trim().eq_ignore_ascii_case("host")
+            {
+                named_host = Some(value.trim().to_owned());
+            }
         }
     }
     let mut stream = stream;

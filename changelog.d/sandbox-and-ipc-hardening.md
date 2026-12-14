@@ -1,0 +1,5 @@
+### Security
+
+- Flatpak manifest relative entries (`~`, `xdg-run`, `xdg-<folder>`) and XDG `user-dirs.dirs` `$HOME/…` entries share `flui_platform::sandbox::join_subpath` and `is_plain`, rejecting subpaths that reset the root (`~//etc`, `$HOME//etc`), climb, or carry `.` or non-normal path components; Flatpak info and `user-dirs.dirs` also reject invalid UTF-8 without lossy replacement, and `user-dirs.dirs` refuses non-regular nodes such as FIFOs unopened.
+- macOS document launches resolve the opened descriptor's path to a file reference URL (refusing `NotADocument` if none can be created) while verifying that the leaf, every ancestor directory, and the open descriptor's kind and link count remain unchanged before handing the URL to Launch Services.
+- Unix agent and CLI sockets verify that their parent is a real `0700` directory owned by the current effective user before binding, and `flui` reads the Windows user SID directly from the process token instead of spawning `whoami` and stages session credential files in uniquely named `create_new` siblings with a protected current-user DACL on Windows and `0600` permissions on Unix.

@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{error::SemanticsError, storage::RenderTree};
 
-use super::{BuiltSemanticsNode, SemanticsPlan, graft::PlacementScratch};
+use super::{BuiltSemanticsNode, SemanticsPlan, graft::GraftScratch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum RegionPlacement {
@@ -55,14 +55,18 @@ pub(in crate::pipeline::owner) struct RegionIdentities {
     text_runs: FxHashMap<TextRunKey, flui_semantics::SemanticsRegionId>,
     /// The identity space ran out before a field's runs were given theirs.
     text_runs_exhausted: bool,
+    /// The fields a pass rebuilt while runs were kept, empty between passes
+    /// and kept for the same reason as the lists below.
+    rebuilt_fields: FxHashSet<SemanticsSource>,
     /// The render nodes the last assembly walk visited, kept between passes
     /// so a pass reuses the table instead of growing a new one.
     pub(super) visited: SlotSet<RenderId>,
-    /// A pass's marked nodes, its placement anchors and the placement walk's
-    /// stack, kept between passes for the same reason.
+    /// A pass's marked nodes, its placement anchors, and the buffers of the
+    /// placement walk and the graft plan, kept between passes for the same
+    /// reason.
     pub(super) marked: Vec<RenderId>,
     pub(super) placed: Vec<RenderId>,
-    pub(super) placement_walk: PlacementScratch,
+    pub(super) graft_scratch: GraftScratch,
     /// The published nodes that are not contained (see
     /// [`BuiltSemanticsNode::contained`](super::BuiltSemanticsNode::contained)), which a graft compares its anchor
     /// with. Its table is kept between passes, as the lists above are.
@@ -195,15 +199,29 @@ impl RegionIdentities {
     /// When the source is exhausted the field keeps its runs without
     /// identities, so the owner publishes it without them and reports it.
     /// A field the plan rebuilt forgets the runs it no longer has.
-    pub(super) fn assign_text_runs(&mut self, plan: &mut SemanticsPlan<'_>, tree: &RenderTree) {
-        let mut stack: Vec<&mut BuiltSemanticsNode<'_>> = match plan {
-            SemanticsPlan::Rebuild(root) => root.as_deref_mut().into_iter().collect(),
-            SemanticsPlan::Graft(grafts) => grafts.iter_mut().map(|(_, built)| built).collect(),
-        };
-        let mut rebuilt = FxHashSet::default();
+    ///
+    /// The walk's stack lives in `scratch`. Which fields were rebuilt matters
+    /// only to runs kept from earlier passes, so with none kept the pass
+    /// records nothing.
+    pub(super) fn assign_text_runs(
+        &mut self,
+        plan: &mut SemanticsPlan<'_>,
+        tree: &RenderTree,
+        scratch: &FrameArena,
+    ) {
+        let mut stack: Vec<&mut BuiltSemanticsNode<'_>, &FrameArena> = Vec::new_in(scratch);
+        match plan {
+            SemanticsPlan::Rebuild(root) => stack.extend(root.as_deref_mut()),
+            SemanticsPlan::Graft(grafts) => stack.extend(grafts.iter_mut().map(|(_, built)| built)),
+        }
+        let kept_runs = !self.text_runs.is_empty();
+        let mut rebuilt = std::mem::take(&mut self.rebuilt_fields);
+        debug_assert!(rebuilt.is_empty(), "BUG: a pass left its rebuilt fields");
         let mut live = FxHashSet::default();
         while let Some(node) = stack.pop() {
-            rebuilt.insert(node.source);
+            if kept_runs {
+                rebuilt.insert(node.source);
+            }
             if let Some(content) = node.config.text_content() {
                 let keys: Vec<TextRunKey> = content
                     .runs()
@@ -259,6 +277,8 @@ impl RegionIdentities {
             }
             keep
         });
+        rebuilt.clear();
+        self.rebuilt_fields = rebuilt;
     }
     /// Spends the identity source.
     #[cfg(any(test, feature = "testing"))]

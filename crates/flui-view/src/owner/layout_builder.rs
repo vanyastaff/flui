@@ -43,6 +43,7 @@ use flui_objects::BuildDuringLayoutCell;
 #[cfg(any(test, feature = "testing"))]
 use flui_objects::LayoutConstraintsCell;
 use flui_rendering::pipeline::PipelineCell;
+use smallvec::SmallVec;
 
 use super::{BuildOwner, build_owner::BuildScopeTarget};
 use crate::tree::ElementTree;
@@ -246,6 +247,8 @@ impl LayoutBuilderRegistry {
     }
 }
 
+type ScheduledLayoutBuilder = (ElementId, RenderId, Rc<dyn BuildDuringLayoutCell>); // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
+
 impl BuildOwner {
     /// The rebuilt scopes among `entries` whose registration still names the
     /// same element and cell, so committing the cell records what that
@@ -369,12 +372,10 @@ impl BuildOwner {
 
         // Prune stale entries and collect the ones that need a build, in one
         // pass over the registry. Both the registry borrow and the pipeline
-        // borrow are released before `build_scope` runs.
-        let mut scheduled: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
-            FxHashMap::default();
-        let mut live_entries: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
-            FxHashMap::default();
-        let mut live_scopes = SlotSet::new();
+        // borrow are released before `build_scope` runs. Defer allocating
+        // `live_entries` and `live_scopes` until we know work remains past the
+        // clean-frame early return below.
+        let mut scheduled_list: SmallVec<[ScheduledLayoutBuilder; 4]> = SmallVec::new();
         pipeline.with(|pipeline_owner| {
             self.layout_builder_registry.with_entries_mut(|registry| {
                 registry.retain(|render_id, entry| {
@@ -390,17 +391,26 @@ impl BuildOwner {
                         );
                         return false;
                     }
-                    live_scopes.insert(entry.element);
-                    live_entries.insert(entry.element, (*render_id, Rc::clone(&entry.cell)));
                     if entry.cell.needs_build() {
-                        scheduled.insert(entry.element, (*render_id, Rc::clone(&entry.cell)));
+                        if let Some(existing) = scheduled_list
+                            .iter_mut()
+                            .find(|(id, _, _)| *id == entry.element)
+                        {
+                            *existing = (entry.element, *render_id, Rc::clone(&entry.cell));
+                        } else {
+                            scheduled_list.push((
+                                entry.element,
+                                *render_id,
+                                Rc::clone(&entry.cell),
+                            ));
+                        }
                     }
                     true
                 });
             });
         });
 
-        for element in scheduled.keys() {
+        for (element, _, _) in &scheduled_list {
             let depth = tree
                 .get(*element)
                 .map_or(0, crate::tree::ElementNode::depth);
@@ -408,15 +418,30 @@ impl BuildOwner {
             self.schedule_build_for(*element, depth, super::RebuildReason::LayoutChange);
         }
 
-        if scheduled.is_empty()
-            && !self.has_dirty_elements()
-            && self.external_inbox.lock().is_empty()
-        {
+        if scheduled_list.is_empty() && !self.has_dirty_elements() {
+            if self.layout_builder_registry.is_empty() {
+                self.collapse_empty_build_scope_queues();
+            }
             // Keep the scoped queues genuinely lazy on clean frames. In
             // particular, do not allocate scratch/bucket state merely because
             // a live layout builder is registered.
             return LayoutBuilderService::of(false);
         }
+
+        let scheduled: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
+            scheduled_list
+                .into_iter()
+                .map(|(element, render_id, cell)| (element, (render_id, cell)))
+                .collect();
+        let mut live_entries: FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)> = // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
+            FxHashMap::default();
+        let mut live_scopes = SlotSet::new();
+        self.layout_builder_registry.with_entries(|registry| {
+            for (render_id, entry) in registry {
+                live_scopes.insert(entry.element);
+                live_entries.insert(entry.element, (*render_id, Rc::clone(&entry.cell)));
+            }
+        });
 
         // One authoritative routing pass per service call. Work quarantined by
         // earlier global/scoped drains is reclassified against the current tree,

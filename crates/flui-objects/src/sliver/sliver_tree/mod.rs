@@ -50,7 +50,7 @@ mod indentation;
 mod reveal;
 mod roster;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
@@ -72,6 +72,7 @@ use flui_rendering::{
 use self::reveal::{RevealMap, RevealedRows, RowPlace};
 use super::answer_settlement::{AnswerSettlement, Settled};
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions};
+use super::logical_slot_map::LogicalSlotMap;
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::Placed;
 use super::virtualized_band::{
@@ -136,6 +137,34 @@ impl BandRows for RowsFrame<'_> {
         self.indentation
             .inset(self.rows.depth(index), cross_axis_extent)
     }
+
+    fn is_hidden(&self, virtualizer: &Virtualizer, index: usize) -> bool {
+        if self.reveals.is_empty() {
+            return false;
+        }
+        RevealMap::new(self.reveals, virtualizer)
+            .row(virtualizer, index)
+            .hidden()
+    }
+
+    fn next_visible(&self, virtualizer: &Virtualizer, index: usize, last: usize) -> usize {
+        if self.reveals.is_empty() {
+            return index.min(last);
+        }
+        RevealMap::new(self.reveals, virtualizer).next_visible(virtualizer, index, last)
+    }
+
+    fn previous_visible(
+        &self,
+        virtualizer: &Virtualizer,
+        index: usize,
+        first: usize,
+    ) -> Option<usize> {
+        if self.reveals.is_empty() {
+            return (index > first).then(|| index - 1);
+        }
+        RevealMap::new(self.reveals, virtualizer).previous_visible(virtualizer, index, first)
+    }
 }
 
 /// A lazy list of the visible rows of a tree (see the module documentation).
@@ -167,7 +196,7 @@ pub struct RenderTreeSliver {
     /// The offset index: one entry per row of `laid`.
     virtualizer: Virtualizer,
     /// Logical → dense-slot map rebuilt on every pass; a field to reuse the allocation.
-    logical_to_slot: BTreeMap<usize, usize>,
+    logical_to_slot: LogicalSlotMap,
     /// What the changes of the rows owe the viewport, and the answers of pinned rows outside
     /// the band.
     settlement: AnswerSettlement,
@@ -196,7 +225,7 @@ impl RenderTreeSliver {
             collection_label: None,
             dimensions: None,
             virtualizer: Virtualizer::new(len, FIRST_ESTIMATE),
-            logical_to_slot: BTreeMap::new(),
+            logical_to_slot: LogicalSlotMap::new(),
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,
@@ -422,10 +451,10 @@ impl RenderTreeSliver {
         RenderUpdateImpact::SEMANTICS
     }
 
-    /// Declares the accessible member count of the list node. `None` declares an unknown total.
+    /// Declares the accessible member count of the tree node. `None` declares an unknown total.
     pub fn set_semantic_set_size(&mut self, count: Option<usize>) -> RenderUpdateImpact {
         use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
-        let collection = SemanticsCollection::new(SemanticsCollectionKind::List, count);
+        let collection = SemanticsCollection::new(SemanticsCollectionKind::Tree, count);
         if self.collection == Some(collection) {
             return RenderUpdateImpact::NONE;
         }
@@ -696,7 +725,7 @@ impl RenderSliver for RenderTreeSliver {
     ) {
         use flui_semantics::{SemanticsCollection, SemanticsCollectionKind};
         config.set_lazy_collection(self.collection.unwrap_or_else(|| {
-            SemanticsCollection::new(SemanticsCollectionKind::List, Some(self.rows.len()))
+            SemanticsCollection::new(SemanticsCollectionKind::Tree, Some(self.rows.len()))
         }));
         if let Some(label) = &self.collection_label {
             config.set_label(label.as_ref());

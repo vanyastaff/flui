@@ -11,8 +11,10 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{Rect, Size};
+use smallvec::SmallVec;
 
 use crate::glyphs::{FaceKey, FontBytes, GlyphKey, PlacedGlyph, RunKey, SubpixelBin, Synthesis};
 use crate::styling::Color;
@@ -187,18 +189,43 @@ impl fmt::Display for SpanDescription {
 /// Built from the one layout that measured the paragraph
 /// (`TextPainter::layout`), so its size, lines and glyphs are what was laid
 /// out: line breaks, `max_lines`, the ellipsis, per-span faces.
+///
+/// The tables a label needs (its lines, faces, runs, glyphs, variation
+/// coordinates and spans) live inline in the paragraph up to the capacities
+/// below, so a paragraph within them is one allocation, the `Arc` the display
+/// list holds it in; its text is the shaping's, shared. A larger table spills
+/// to the heap whole.
 #[derive(Clone)]
 pub struct ShapedParagraph {
-    pub(crate) text: Box<str>,
+    /// The text, shared with the shaping the paragraph was painted from.
+    pub(crate) text: Arc<str>,
     pub(crate) size: Size<f64>,
-    pub(crate) baselines: Box<[f32]>,
+    pub(crate) baselines: SmallVec<[f32; INLINE_LINES]>,
     pub(crate) ink: Option<Rect<f64>>,
-    pub(crate) faces: Box<[FontFace]>,
-    pub(crate) runs: Box<[RunData]>,
-    pub(crate) glyphs: Box<[ShapedGlyph]>,
-    pub(crate) coords: Box<[i16]>,
-    pub(crate) spans: Box<[SpanDescription]>,
+    pub(crate) faces: SmallVec<[FontFace; INLINE_FACES]>,
+    pub(crate) runs: SmallVec<[RunData; INLINE_RUNS]>,
+    pub(crate) glyphs: SmallVec<[ShapedGlyph; INLINE_GLYPHS]>,
+    pub(crate) coords: SmallVec<[i16; INLINE_COORDS]>,
+    pub(crate) spans: SmallVec<[SpanDescription; INLINE_SPANS]>,
 }
+
+// Each capacity is sized so the inline table costs no more bytes than the
+// boxed slice and heap block it replaces for a short one-line label: a
+// `SmallVec` holds at least two words inline whatever its capacity, so the
+// lines and coordinates fill those words.
+
+/// Lines a paragraph keeps inline: four `f32` in the two words.
+pub(crate) const INLINE_LINES: usize = 4;
+/// Faces a paragraph keeps inline: one, unless a fallback face shaped a run.
+pub(crate) const INLINE_FACES: usize = 1;
+/// Runs a paragraph keeps inline: one line of one face, size and colour.
+pub(crate) const INLINE_RUNS: usize = 1;
+/// Glyphs a paragraph keeps inline: a short label, 12 bytes each.
+pub(crate) const INLINE_GLYPHS: usize = 8;
+/// Variation coordinates a paragraph keeps inline: eight `i16` in the two words.
+pub(crate) const INLINE_COORDS: usize = 8;
+/// Spans a paragraph keeps inline: a plain label is one.
+pub(crate) const INLINE_SPANS: usize = 1;
 
 impl ShapedParagraph {
     /// The text the paragraph was shaped from, an ellipsis included.
@@ -382,14 +409,29 @@ impl<'a> ShapedRun<'a> {
             let horizontal = glyph.x.mul_add(scale, fraction.0);
             device_coordinate(f64::from(horizontal))?;
             device_coordinate(base.0 + f64::from(horizontal))?;
-            let (column, bin) = SubpixelBin::split(horizontal);
+            let (column, raw_bin) = SubpixelBin::split(horizontal);
+            // Embedded bitmap strikes (`CBDT`/`sbix`/`EBDT`) ignore subpixel X
+            // offsets during rasterization, so collapsing them to `Zero` avoids
+            // 4x duplicate entries on the RGBA8 color atlas page. COLR vector
+            // glyphs apply `x_bin` in their root CTM and keep subpixel binning.
+            let bin = if !key.has_colr && key.has_bitmaps {
+                SubpixelBin::Zero
+            } else {
+                raw_bin
+            };
             let x = device_coordinate(base.0 + f64::from(column))?;
             let dy = glyph.dy.mul_add(scale, fraction.1).floor();
             let y = device_coordinate(f64::from(baseline) + base.1 + f64::from(dy))?;
+            let mut glyph_key = GlyphKey::new(key.face, glyph.id, size, bin)
+                .with_variation(key.variation)
+                .with_synthesis(synthesis);
+            if key.has_colr
+                && let Some(c) = color
+            {
+                glyph_key = glyph_key.with_foreground(c.to_rgba8());
+            }
             Some(PlacedGlyph {
-                key: GlyphKey::new(key.face, glyph.id, size, bin)
-                    .with_variation(key.variation)
-                    .with_synthesis(synthesis),
+                key: glyph_key,
                 x,
                 y,
                 color,

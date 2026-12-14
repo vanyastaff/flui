@@ -110,8 +110,9 @@ impl RenderDecoratedSliver {
     /// Paints the decoration over the rectangle the last layout kept, if it kept one.
     fn paint_decoration(&self, ctx: &mut PaintContext<'_, Single>) {
         if let Some(rect) = self.rect {
+            let ratio = ctx.device_pixel_ratio();
             self.decoration
-                .paint(ctx.canvas(), rect, DecorationPaintOptions::default());
+                .paint(ctx.canvas(), rect, ratio, DecorationPaintOptions::default());
         }
     }
 }
@@ -147,7 +148,8 @@ impl RenderSliver for RenderDecoratedSliver {
         self.rect = None;
         let constraints = *ctx.constraints();
         let geometry = pass_through::lay_out_child(ctx, constraints)?;
-        let rect = MaxPaintRect::of(&constraints, &geometry).rect();
+        let effective = ctx.served_child_constraints(0).unwrap_or(constraints);
+        let rect = MaxPaintRect::of(&effective, &geometry).rect();
         self.rect = rect.is_finite().then_some(rect);
         Ok(geometry)
     }

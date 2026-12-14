@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::launch::AttachError;
 use super::socket::Socket;
-use super::{BrowserLink, COMMAND_TIMEOUT, LinkError, LinkEvent, Remote, release_late};
+use super::{BrowserLink, COMMAND_TIMEOUT, LinkError, LinkEvent, Remote, held_in, release_late};
 
 /// The channel every report comes back on.
 const CHANNEL: &str = "flui-agent";
@@ -106,6 +106,7 @@ impl Bidi {
         }
         link.command_by("session.subscribe", json!({ "events": EVENTS }), ready_by)
             .map_err(AttachError::at("session.subscribe"))?;
+        link.socket.hold_late_at(HELD);
         Ok(link)
     }
 
@@ -136,10 +137,8 @@ impl Bidi {
         Err(LinkError::Refused(format!("{method}: {error}: {message}")))
     }
 
-    fn call_function(&mut self, params: Value) -> Result<Value, LinkError> {
-        self.call_function_by(params, Instant::now() + COMMAND_TIMEOUT)
-    }
-
+    /// Calls a function in the page and returns what it gave, waiting no later than `deadline`.
+    /// What it threw is released in the page within the same deadline: nothing else holds it.
     fn call_function_by(&mut self, params: Value, deadline: Instant) -> Result<Value, LinkError> {
         let mut evaluated = self.command_by("script.callFunction", params, deadline)?;
         if evaluated.get("type").and_then(Value::as_str) == Some("success") {
@@ -148,18 +147,12 @@ impl Bidi {
         let text = evaluated
             .pointer("/exceptionDetails/text")
             .and_then(Value::as_str)
-            .unwrap_or("an exception");
-        Err(LinkError::Threw(text.to_owned()))
-    }
-
-    /// Lets the page drop `remote`, waiting for the answer no later than `deadline`.
-    fn release_by(&mut self, remote: Remote, deadline: Instant) -> Result<(), LinkError> {
-        self.command_by(
-            "script.disown",
-            json!({ "handles": [remote.0], "target": { "context": self.context } }),
-            deadline,
-        )
-        .map(drop)
+            .unwrap_or("an exception")
+            .to_owned();
+        for thrown in held_in(&evaluated, HELD) {
+            let _ = self.release(thrown, deadline);
+        }
+        Err(LinkError::Threw(text))
     }
 }
 
@@ -213,27 +206,39 @@ impl BrowserLink for Bidi {
             .map(|handle| Remote(handle.to_owned())))
     }
 
-    fn call_on(&mut self, remote: &Remote, function: &str, args: &[&str]) -> Result<(), LinkError> {
-        self.call_function(json!({
-            "functionDeclaration": function,
-            "awaitPromise": true,
-            "target": { "context": self.context },
-            "this": { "handle": remote.0 },
-            "arguments": arguments(args),
-            "resultOwnership": "none",
-        }))
+    fn call_on(
+        &mut self,
+        remote: &Remote,
+        function: &str,
+        args: &[&str],
+        deadline: Instant,
+    ) -> Result<(), LinkError> {
+        self.call_function_by(
+            json!({
+                "functionDeclaration": function,
+                "awaitPromise": true,
+                "target": { "context": self.context },
+                "this": { "handle": remote.0 },
+                "arguments": arguments(args),
+                "resultOwnership": "none",
+            }),
+            deadline,
+        )
         .map(drop)
     }
 
-    fn release(&mut self, remote: Remote) {
-        let _ = self.release_by(remote, Instant::now() + COMMAND_TIMEOUT);
+    fn release(&mut self, remote: Remote, deadline: Instant) -> Result<(), LinkError> {
+        self.command_by(
+            "script.disown",
+            json!({ "handles": [remote.0], "target": { "context": self.context } }),
+            deadline,
+        )
+        .map(drop)
     }
 
     fn next_event(&mut self, deadline: Instant) -> Result<Option<LinkEvent>, LinkError> {
         let mut late = self.socket.take_late();
-        release_late(&mut late, HELD, deadline, |remote, by| {
-            self.release_by(remote, by)
-        });
+        release_late(&mut late, deadline, |remote, by| self.release(remote, by));
         self.socket.keep_unreleased(late);
         loop {
             let Some(event) = self.socket.next_event(deadline)? else {

@@ -316,6 +316,13 @@ impl SizeMotionHandle {
             .is_some_and(|shared| shared.pending().is_some())
     }
 
+    /// Whether a resize started now would land on its target synchronously.
+    fn settles_immediately(&self) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| shared.requested.borrow().is_immediate())
+    }
+
     /// Moves the shown size toward `target` from the size and velocity shown,
     /// by the pending motion if the owner asked for one: one admission, so a
     /// run that the motion alone would have settled is never started.
@@ -541,7 +548,15 @@ impl RenderAnimatedSize {
             // authored curve that panics there leaves the next layout to retry.
             if self.size.animate_to(child_size) {
                 self.target = child_size;
-                self.state = AnimatedSizeState::Changed;
+                // A resize that settled synchronously (zero/sub-millisecond
+                // duration, reduced motion, or unbound registry) is already at
+                // rest; leaving it `Changed` would misclassify the next resize
+                // as `Unstable`.
+                self.state = if self.size.is_animating() {
+                    AnimatedSizeState::Changed
+                } else {
+                    AnimatedSizeState::Stable
+                };
             }
         }
     }
@@ -590,7 +605,11 @@ impl RenderAnimatedSize {
             AnimatedSizeState::Start => constraints.constrain(child_size),
             AnimatedSizeState::Stable => {
                 if self.target != child_size {
-                    constraints.constrain(self.current_size)
+                    if self.size.settles_immediately() {
+                        constraints.constrain(child_size)
+                    } else {
+                        constraints.constrain(self.current_size)
+                    }
                 } else if self.size.is_animating() {
                     constraints.constrain(self.size.value())
                 } else {
@@ -646,11 +665,16 @@ impl RenderAnimatedSize {
 
         // Full, un-loosened constraints — matching the parent's own.
         let child_size = ctx.layout_single_child()?;
-        match self.state {
-            AnimatedSizeState::Start => self.layout_start(child_size),
-            AnimatedSizeState::Stable => self.layout_stable(child_size),
-            AnimatedSizeState::Changed => self.layout_changed(child_size),
-            AnimatedSizeState::Unstable => self.layout_unstable(child_size),
+        // A degraded pass hands back a stand-in size (zero when the child
+        // failed); leave the motion and state machine as they were instead of
+        // retargeting toward the stand-in.
+        if !ctx.descendant_layout_degraded() {
+            match self.state {
+                AnimatedSizeState::Start => self.layout_start(child_size),
+                AnimatedSizeState::Stable => self.layout_stable(child_size),
+                AnimatedSizeState::Changed => self.layout_changed(child_size),
+                AnimatedSizeState::Unstable => self.layout_unstable(child_size),
+            }
         }
         self.size.apply_pending_motion();
 
@@ -849,5 +873,94 @@ impl RenderBox for RenderAnimatedSize {
             subscription.close(&mut failure);
             failure.resume();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RenderConstrainedBox;
+    use flui_animation::{MotionSpec, SharedCurve, Vsync, curves};
+    use flui_rendering::testing::{RenderReads, RenderTester, box_node};
+    use std::time::Duration;
+
+    #[test]
+    fn zero_duration_dry_layout_matches_committed_and_stays_stable() {
+        let vsync = Vsync::new();
+        let zero_motion = MotionSpec::Curve {
+            duration: Duration::ZERO,
+            curve: SharedCurve::new(curves::LINEAR),
+        };
+        let mut motion = SizeMotion::new(zero_motion, Some(&vsync));
+        let loose = BoxConstraints::loose(Size::new(300.0, 300.0));
+        let mut run = RenderTester::mount(
+            box_node(RenderAnimatedSize::new(
+                motion.handle(),
+                Alignment::CENTER,
+                Clip::HardEdge,
+            ))
+            .child(box_node(RenderConstrainedBox::new(BoxConstraints::tight(
+                Size::new(50.0, 50.0),
+            )))),
+        )
+        .with_constraints(loose)
+        .run_layout();
+
+        let animated = run.only::<RenderAnimatedSize>().expect("one").render;
+        let child = run.only::<RenderConstrainedBox>().expect("one").render;
+        assert_eq!(run.owner().box_size(animated), Some(Size::new(50.0, 50.0)));
+        assert_eq!(
+            run.read::<RenderAnimatedSize, _>(animated, RenderAnimatedSize::state)
+                .expect("read"),
+            AnimatedSizeState::Stable
+        );
+
+        // Grow the child to 100x100 while motion has Duration::ZERO.
+        run.update::<RenderConstrainedBox>(child, |c| {
+            let _ = c.set_additional_constraints(BoxConstraints::tight(Size::new(100.0, 100.0)));
+        });
+        let dry = run
+            .owner_mut()
+            .box_dry_layout(animated, loose)
+            .expect("dry layout succeeds");
+        run.relayout();
+        let committed = run.owner().box_size(animated).expect("laid out");
+        assert_eq!(
+            committed,
+            Size::new(100.0, 100.0),
+            "zero-duration resize lands on the child's size immediately"
+        );
+        assert_eq!(
+            dry, committed,
+            "dry layout must match committed layout under zero-duration motion"
+        );
+        assert_eq!(
+            run.read::<RenderAnimatedSize, _>(animated, RenderAnimatedSize::state)
+                .expect("read"),
+            AnimatedSizeState::Stable,
+            "a resize that settled synchronously stays Stable so the next timed resize animates"
+        );
+
+        // Switching to a timed motion and resizing again must animate (transition to Changed),
+        // not snap as Unstable.
+        let timed = MotionSpec::Curve {
+            duration: Duration::from_millis(200),
+            curve: SharedCurve::new(curves::LINEAR),
+        };
+        let _ = motion.set_motion(timed);
+        run.update::<RenderConstrainedBox>(child, |c| {
+            let _ = c.set_additional_constraints(BoxConstraints::tight(Size::new(180.0, 180.0)));
+        });
+        run.relayout();
+        assert_eq!(
+            run.owner().box_size(animated),
+            Some(Size::new(100.0, 100.0)),
+            "next timed resize starts from 100x100 instead of snapping to 180x180"
+        );
+        assert_eq!(
+            run.read::<RenderAnimatedSize, _>(animated, RenderAnimatedSize::state)
+                .expect("read"),
+            AnimatedSizeState::Changed
+        );
     }
 }

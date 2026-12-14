@@ -206,10 +206,35 @@ impl RasterSlot {
             settled = settled.and(shown);
         }
         self.give_back(drained);
+        // A report of a scene come to rest is drained in every wake, as the settlements are.
+        caught.absorb(self.settle_tracks(ui_runtime));
         // After the settlements, which commit what a dead executor never
         // will: the runtime learns of the death once.
         let _dead = caught.contain(|| self.settle_death(ui_runtime));
         (settled, caught)
+    }
+
+    /// Hand `ui_runtime` the executor's report that the window's scene came to rest
+    /// (`UiRuntime::settle_tracks`, ADR-0439 §6), with no borrow of the host held: the render
+    /// objects it tells are not ours. A host that is turning keeps the report for the next
+    /// wake. Run after each frame of an inline executor, whose turn draws the ticks, and in
+    /// each wake a raster thread's report brings. Answers the first panic of the hooks it ran.
+    pub(crate) fn settle_tracks(
+        &self,
+        ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
+    ) -> FirstPanic {
+        let mut caught = FirstPanic::new();
+        let address = self.address;
+        let settled = self
+            .host
+            .try_read(|host| host.take_track_settled(address))
+            .flatten();
+        if let Some(settled) = settled {
+            // The report names the frame it came with; its address is the slot's.
+            let _told =
+                caught.contain(|| ui_runtime.settle_tracks(settled.frame.address, settled.at));
+        }
+        caught
     }
 
     /// Keep `scratch`'s room for the next wake's settlements.
@@ -243,13 +268,6 @@ impl RasterSlot {
     /// The deadline this window's own frame serves, for its wake's dirty
     /// gate: [`RasterHost::window_deadline`](super::RasterHost::window_deadline), which the loop also wakes for
     /// while the window's frames run.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the browser's animation frames wake the page; no deadline does"
-        )
-    )]
     pub(crate) fn frame_deadline(&self) -> Option<Instant> {
         let address = self.address;
         self.host
@@ -259,24 +277,14 @@ impl RasterSlot {
 
     /// Tell the executor whether the window can be seen (`shown`): a slot
     /// that cannot is not drawn, and draws in full when it shows again. A host
-    /// already turning is told on the next wake.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "a hidden tab runs no frames, so the page's slot stays shown"
-        )
-    )]
+    /// already turning defers the change until that turn ends.
     pub(crate) fn show(&self, shown: bool) {
         let visibility = if shown {
             SlotVisibility::Shown
         } else {
             SlotVisibility::Hidden
         };
-        let address = self.address;
-        let _told = self
-            .host
-            .try_with(|host| host.set_visibility(address, visibility));
+        self.host.set_visibility(self.address, visibility);
     }
 
     /// Whether the window's executor can draw a lent scene: one that turns
@@ -365,12 +373,23 @@ impl RasterSlot {
         if repaint | self.settle_device(ui_runtime) {
             ui_runtime.mark_primary_needs_full_repaint();
         }
-        let mut sink = self.frame();
-        let presented = ui_runtime
-            .pump(&mut SampledClock(now), &mut sink)
-            .presented();
-        self.report_frame_panic(ui_runtime);
-        let _ = self.settle_device(ui_runtime);
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        let presented = first
+            .contain(|| {
+                let mut sink = self.frame();
+                ui_runtime
+                    .pump(&mut SampledClock(now), &mut sink)
+                    .presented()
+            })
+            .unwrap_or(false);
+        // Before the report, so a hook's panic is resumed with the frame's: an inline turn, in
+        // the frame or before it, drew the tick the report came with.
+        first.absorb(self.settle_tracks(ui_runtime));
+        first.contain(|| self.report_frame_panic(ui_runtime));
+        first.contain(|| {
+            let _ = self.settle_device(ui_runtime);
+        });
+        first.resume();
         presented
     }
 

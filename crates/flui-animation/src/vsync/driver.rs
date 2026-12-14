@@ -26,13 +26,7 @@ use crate::FrameTick;
 ///
 /// A handle has no way to tick:
 ///
-/// ```compile_fail,E0624
-/// use std::time::Duration;
-/// use flui_animation::{MotionClock, Vsync};
-///
-/// let handle = Vsync::new();
-/// handle.tick_all(&MotionClock::new().frame(Duration::ZERO));
-/// ```
+/// `tests/compile_fail/a_vsync_handle_has_no_tick.rs` pins the diagnostic (the facade's `tests/thread_boundary_ui.rs`).
 pub struct VsyncDriver {
     root: Vsync,
 }

@@ -31,7 +31,9 @@
 //! recording.
 
 use flui_foundation::geometry::{Matrix4, Rect};
-use flui_layer::{Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion};
+use flui_layer::{
+    Entry, EntryAddress, EntryIndex, Layer, OffsetLayer, SceneNodeId, SceneVersion, TransformLayer,
+};
 use smallvec::SmallVec;
 
 /// What a visitor wants the walk to do after a node is visited.
@@ -116,6 +118,52 @@ enum Visit {
     },
     /// A node's exit, after its entries.
     Leave(SceneNodeId),
+}
+
+/// Walk only the chunks of `version` reachable within `bounds`, sharing a
+/// single [`flui_layer::SubtreeCull`] between traversal and `on_chunk`.
+pub(crate) fn walk_chunks_in_bounds(
+    version: &SceneVersion,
+    bounds: Rect<f64>,
+    mut on_chunk: impl FnMut(EntryAddress, &flui_layer::Chunk, &mut flui_layer::SubtreeCull<'_>),
+) {
+    let mut cull = version.subtree_cull(bounds);
+    let mut stack: SmallVec<[(SceneNodeId, usize); 16]> = SmallVec::new();
+    stack.push((version.root(), 0));
+    while let Some((id, mut position)) = stack.pop() {
+        let Some(node) = version.node(id) else {
+            continue;
+        };
+        let entries = node.content().entries();
+        while let Some(entry) = entries.get(position) {
+            let index = EntryIndex::try_from(position)
+                .expect("BUG: a boundary's entries are indexed by u32");
+            let at = EntryAddress {
+                node: id,
+                entry: index,
+            };
+            position += 1;
+            match entry {
+                Entry::Effect { .. } => {}
+                Entry::Chunk { chunk, .. } => {
+                    let missed = cull.chunks_missed(at);
+                    if missed > 0 {
+                        position = index.get() + missed;
+                        continue;
+                    }
+                    on_chunk(at, chunk, &mut cull);
+                }
+                Entry::Slot { node: child, .. } => {
+                    if !cull.meets(*child) {
+                        continue;
+                    }
+                    stack.push((id, position));
+                    stack.push((*child, 0));
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// Walk `version` from its root, visiting what `flatten` would build in the
@@ -297,7 +345,8 @@ pub(crate) fn record_scene(
                     else {
                         return Step::SkipSubtree;
                     };
-                    self.backend.push_transform(&transform);
+                    self.backend
+                        .push_transform(&TransformLayer::at_rest(transform));
                     self.followers.push(key);
                 }
                 Layer::BackdropFilter(layer) => {
@@ -323,6 +372,11 @@ pub(crate) fn record_scene(
                             self.error = Some(error);
                             return Step::SkipSubtree;
                         }
+                    }
+                }
+                Layer::MeshSurface(layer) => {
+                    if !self.backend.painter_mut().begin_mesh_surface(layer) {
+                        return Step::SkipSubtree;
                     }
                 }
                 _ => layer.render(self.backend),
@@ -351,6 +405,7 @@ pub(crate) fn record_scene(
                     }
                 }
                 Layer::BackdropFilter(_) => {}
+                Layer::MeshSurface(_) => self.backend.painter_mut().end_mesh_surface(),
                 _ => layer.cleanup(self.backend),
             }
         }
@@ -438,9 +493,19 @@ pub(crate) fn record_scene(
             }
         }
     }
+    /// Ends the walk's mesh surfaces on every exit: one a panic left open gives the frame's
+    /// recording back, and a surface no scene took goes (ADR-0438).
+    struct MeshSurfaceScope<'a, 'b>(&'a mut crate::layers::dispatcher::LayerDispatcher<'b>);
+    impl Drop for MeshSurfaceScope<'_, '_> {
+        fn drop(&mut self) {
+            self.0.painter_mut().end_mesh_surfaces();
+        }
+    }
     backend.painter_mut().evict_retired_scene_nodes(scene);
+    backend.painter_mut().end_mesh_surfaces();
+    let surfaces = MeshSurfaceScope(backend);
     let mut recorder = Recorder {
-        backend,
+        backend: &mut *surfaces.0,
         error: None,
         followers: Vec::new(),
         counters: crate::frame::protocol::RasterCounters::default(),
@@ -632,7 +697,7 @@ mod tests {
                 rng.signed(40.0),
                 rng.signed(40.0),
             ))),
-            1 => Effect::from(TransformLayer::new(
+            1 => Effect::from(TransformLayer::at_rest(
                 Matrix4::translation(rng.signed(30.0), rng.signed(30.0), 0.0)
                     * Matrix4::rotation_z(rng.signed(1.0)),
             )),
@@ -796,7 +861,7 @@ mod tests {
                 match item {
                     Item::Placed(offset) => next.0 = translated(offset.offset()),
                     Item::Layer(Layer::Transform(transform)) => {
-                        next.0 = ctm * *transform.transform();
+                        next.0 = ctm * transform.transform();
                     }
                     Item::Layer(Layer::Follower(_)) => match site.follower_transform() {
                         Some(transform) => next.0 = ctm * transform,
@@ -1031,7 +1096,9 @@ mod tests {
             }
             // Drawn at 0..10, moved to 300..310.
             content.push_effect(
-                Effect::from(TransformLayer::new(Matrix4::translation(300.0, 0.0, 0.0))),
+                Effect::from(TransformLayer::at_rest(Matrix4::translation(
+                    300.0, 0.0, 0.0,
+                ))),
                 flui_foundation::RenderId::new(row + 2),
                 0,
             );

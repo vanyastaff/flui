@@ -4,7 +4,7 @@
 use super::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
     ClipSuperellipseLayer, ColorFilterLayer, FollowerLayer, ImageFilterLayer, Layer, LeaderLayer,
-    OffsetLayer, OpacityLayer, PictureLayer, ShaderMaskLayer, TransformLayer,
+    MeshSurfaceLayer, OffsetLayer, OpacityLayer, PictureLayer, ShaderMaskLayer, TransformLayer,
 };
 
 /// A container layer: the clip, transform, filter, link or annotation a
@@ -27,6 +27,8 @@ use super::{
 /// ```
 #[derive(Debug, Clone)]
 pub struct Effect(Layer);
+
+const _: () = assert!(std::mem::size_of::<Effect>() <= 64);
 
 impl Effect {
     /// The layer it opens.
@@ -68,7 +70,8 @@ impl TryFrom<Layer> for Effect {
             | Layer::BackdropFilter(_)
             | Layer::Leader(_)
             | Layer::Follower(_)
-            | Layer::AnnotatedRegion(_) => Ok(Self(layer)),
+            | Layer::AnnotatedRegion(_)
+            | Layer::MeshSurface(_) => Ok(Self(layer)),
         }
     }
 }
@@ -100,4 +103,5 @@ effect_from_impls!(
     LeaderLayer,
     FollowerLayer,
     AnnotatedRegionLayer,
+    MeshSurfaceLayer,
 );

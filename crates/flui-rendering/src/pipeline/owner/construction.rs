@@ -21,19 +21,10 @@ impl PipelineOwner {
     /// UI runtime passes the context it built over the app's font collection; a
     /// pipeline with no UI runtime behind it passes
     /// [`TextContextHandle::standalone`]. There is no constructor without a
-    /// context, so no pipeline measures on one it made up for itself:
-    /// `tests/compile_fail.rs` pins the missing-context and missing-`Default`
-    /// diagnostics alongside a passing context-backed pipeline caller.
-    ///
-    /// ```compile_fail
-    /// let owner = flui_rendering::PipelineOwner::new();
-    /// ```
-    ///
-    /// and no `Default` to pick one:
-    ///
-    /// ```compile_fail
-    /// let owner: flui_rendering::PipelineOwner = Default::default();
-    /// ```
+    /// context, so no pipeline measures on one it made up for itself
+    /// (`tests/compile_fail/context_free_pipeline.rs`), and no `Default` picks one
+    /// (`default_pipeline.rs`): `tests/compile_fail.rs` pins both diagnostics beside a
+    /// passing context-backed pipeline caller.
     #[must_use]
     pub fn new(text: TextContextHandle) -> Self {
         Self::new_with_capacity(DEFAULT_DIRTY_CHANNEL_CAPACITY, text)
@@ -55,19 +46,24 @@ impl PipelineOwner {
             // building one: seed zero, and the first drain after the loan
             // applies whatever changed, with nothing recorded to lay out.
             fonts_seen: text.fonts_generation().unwrap_or(0),
-            text_measurers: crate::pipeline::TextMeasurers::default(),
+            text_measurers: crate::pipeline::NodeRecord::default(),
+            ratio_readers: crate::pipeline::NodeRecord::default(),
             text_sizing: flui_painting::TextSizing::default(),
             text,
             relocation_owner_seal: std::rc::Rc::new(super::relocation::RelocationOwnerSeal),
             render_tree: RenderTree::new(),
             transform_paths: super::buffer_pool::BufferPool::default(),
+            child_edit_marks: super::tree_edit::ChildEditMarks::default(),
             root_id: None,
             notifier,
             scheduler,
             layout_poison: super::poison::LayoutPoison::default(),
+            baseline_reads: super::baseline_reads::BaselineReads::default(),
             layout_buffers: super::subtree_arena::LayoutBuffers::default(),
             root_constraints: None,
             semantics_root_vacated: false,
+            #[cfg(any(test, feature = "testing"))]
+            last_semantics_assembly: None,
             semantics_enabled: false,
             semantics_owner: None,
             semantics_regions: super::semantics::RegionIdentities::default(),
@@ -96,6 +92,8 @@ impl PipelineOwner {
             retained_pixel_ratio: flui_foundation::geometry::DevicePixelRatio::ONE,
             unrecorded_paint: false,
             last_hidden_follower_ids: FxHashSet::default(),
+            hit_records_revision: 0,
+            tracks_settle_at: None,
             device_pixel_ratio: std::rc::Rc::new(std::cell::Cell::new(
                 flui_foundation::geometry::DevicePixelRatio::ONE,
             )),

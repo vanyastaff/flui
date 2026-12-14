@@ -16,6 +16,7 @@ use super::super::{PipelineOwner, counters::PaintCounts};
 use super::{
     effect_layers::EffectSlots,
     kept_chunks::PreviousChunks,
+    reach::Reach,
     records::{BoundaryRecord, FrameRecord, Placed, Refreshed, StagedScene},
     scratch::{ComposerScratch, EffectSlotPool},
 };
@@ -68,6 +69,7 @@ impl BoundaryBuild {
         self,
         node: SceneNodeId,
         placed: Placed,
+        reach: Reach,
         effect_pool: &mut EffectSlotPool,
     ) -> BoundaryRecord {
         let effect_slots = if self.effect_slots.is_empty() {
@@ -83,6 +85,8 @@ impl BoundaryBuild {
             effect_slots,
             followers: self.followers,
             children: self.children,
+            reach,
+            reach_stale: false,
             stale: false,
         }
     }
@@ -94,9 +98,10 @@ pub(super) struct PaintVisit {
     /// Which paint of the pass it is.
     id: u64,
     owner: RenderId,
-    /// Whether its chunks may keep their recordings (ADR-0304 §2): the
+    /// Whether its chunks keep their recordings unread (ADR-0304 §2): the
     /// render object owes no paint work, is painted where it was, and read
-    /// no paint anchor.
+    /// no paint anchor. A chunk of any other paint is kept when its run
+    /// draws as the previous one does.
     clean: bool,
 }
 
@@ -109,6 +114,15 @@ pub(super) struct ComposerMark {
     regrown: usize,
     followers: usize,
     children: usize,
+}
+
+/// Where the pass stood before a repaint boundary was served and placed, spent by
+/// `Composer::take_back` when a clip hides the boundary whole.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ServeMark {
+    publishes: usize,
+    places: usize,
+    served: usize,
 }
 
 /// What a paint pass leaves for `run_paint` to commit.
@@ -143,8 +157,8 @@ pub(super) struct FragmentComposer<'w, 'o, 's> {
     /// Nodes painted and layers created or kept this pass, folded into the
     /// owner's `PipelineCounters` by `run_paint` on the commit path only.
     pub(super) counts: PaintCounts,
-    /// Whether a chunk whose render object owes no paint work may keep its
-    /// recording: false on a pass after one that did not commit.
+    /// Whether the previous content may lend a chunk to this pass, by flags or
+    /// by comparison: false on a pass after one that did not commit.
     keep_chunks: bool,
     /// The id the next paint of a render object takes.
     next_visit: u64,
@@ -181,7 +195,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     }
 
     /// Starts `owner`'s paint into the innermost content, `clean` when its
-    /// chunks may keep their recordings.
+    /// chunks keep their recordings by its flags alone; any other paint keeps a
+    /// chunk only when its run draws as the previous one.
     pub(super) fn begin_visit(&mut self, owner: RenderId, clean: bool) -> PaintVisit {
         let id = self.next_visit;
         self.next_visit = id
@@ -245,7 +260,89 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     }
 
     pub(super) fn mark_served(&mut self, id: RenderId) {
-        self.work.served.insert(id);
+        if self.work.served.insert(id) {
+            self.work.served_order.push(id);
+        }
+    }
+
+    /// How far `id`'s content reaches in its own space, as this pass leaves it: the content a
+    /// repaint staged, else the committed record's, which a patch keeps. A boundary with
+    /// neither is held to be painted whatever the clips are.
+    pub(super) fn boundary_reach(&self, owner: &PipelineOwner, id: RenderId) -> Reach {
+        match self.staged.records.get(&id) {
+            Some(Some(Refreshed::Repainted(record))) => record.reach,
+            Some(None) => Reach::Pinned,
+            Some(Some(Refreshed::Patched { .. })) | None => owner
+                .boundary_records
+                .get(&id)
+                .map_or(Reach::Pinned, |record| record.reach),
+        }
+    }
+
+    /// Where the pass stands, for [`Self::take_back`] to return to.
+    pub(super) fn serve_mark(&self) -> ServeMark {
+        ServeMark {
+            publishes: self.work.publishes.len(),
+            places: self.work.places.len(),
+            served: self.work.served_order.len(),
+        }
+    }
+
+    /// Takes back what the pass did for the boundaries it served since `mark`: a boundary
+    /// that a clip of the content placing it hides whole, and every boundary its fresh
+    /// content slotted (ADR-0442 §1).
+    ///
+    /// Their publishes, placements and staged records go, and each is served no longer: a
+    /// later placement in the pass, one that shows it, serves it again, and paints it again
+    /// when this serve spent its paint flags or layer requests. One that no placement shows
+    /// keeps no record and no retained layer when the pass finishes: a committed record the
+    /// content that slotted it no longer names is retired with its node, like any boundary a
+    /// repaint stops slotting, and a later mark for paint inside one walks on to the boundary
+    /// that can serve it.
+    pub(super) fn take_back(&mut self, owner: &PipelineOwner, mark: ServeMark) {
+        self.work.publishes.truncate(mark.publishes);
+        self.work.places.truncate(mark.places);
+        for at in mark.served..self.work.served_order.len() {
+            let id = self.work.served_order[at];
+            self.work.served.remove(&id);
+            let spent = matches!(self.staged.records.get(&id), Some(Some(_)));
+            if spent {
+                self.work.retaken.insert(id);
+            }
+            match self.staged.records.remove(&id) {
+                Some(Some(Refreshed::Repainted(mut record))) => {
+                    for (_, node) in &record.children {
+                        self.work.slotted.remove(node);
+                    }
+                    if let Some(slots) = record.effect_slots.take() {
+                        self.work.effect_slot_vecs.give_back(slots);
+                    }
+                }
+                // A patched content slots what its committed record does.
+                Some(Some(Refreshed::Patched { .. })) => {
+                    if let Some(record) = owner.boundary_records.get(&id) {
+                        for (_, node) in &record.children {
+                            self.work.slotted.remove(node);
+                        }
+                    }
+                }
+                Some(None) | None => {}
+            }
+            self.staged.placed.remove(&id);
+            self.work.left_out.insert(id);
+        }
+        self.work.served_order.truncate(mark.served);
+    }
+
+    /// Whether a take-back left `id` out earlier in the pass.
+    pub(super) fn was_left_out(&self, id: RenderId) -> bool {
+        self.work.left_out.contains(&id)
+    }
+
+    /// Whether a take-back unserved `id` after its serve spent its paint flags or layer
+    /// requests: serving it again paints it again.
+    pub(super) fn retaken(&self, id: RenderId) -> bool {
+        self.work.retaken.contains(&id)
     }
 
     /// The node of a boundary served this pass.
@@ -321,10 +418,17 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         }
     }
 
+    /// Whether what was replayed into the innermost content since `mark` slotted no boundary
+    /// and pushed no follower: a subtree that did stays in the content whatever its reach.
+    pub(super) fn may_leave_out(&self, mark: &ComposerMark) -> bool {
+        self.work.builds.last().is_some_and(|build| {
+            build.followers.len() == mark.followers && build.children.len() == mark.children
+        })
+    }
+
     /// Drops what was replayed into the innermost content since `mark`: the
     /// paint of a subtree that a clip hides all of (ADR-0411). The subtree
-    /// slotted no boundary and pushed no follower, which pin it in the
-    /// content.
+    /// slotted no boundary and pushed no follower ([`Self::may_leave_out`]).
     pub(super) fn leave_out(&mut self, mark: ComposerMark) {
         let build = self
             .work
@@ -339,7 +443,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         // and its buffer serves the next one.
         build.open_run = None;
         build.open.clear();
-        build.builder.truncate(mark.content);
+        self.writer.truncate(&mut build.builder, mark.content);
         // An index a record made before the mark took since names an entry
         // the truncation dropped; a record made since goes whole below.
         for at in self.work.regrown.drain(mark.regrown..) {
@@ -391,12 +495,18 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             .or_default()
             .1;
         let lineage = self.writer.current().id().lineage();
+        // A clean paint records its previous commands by the flags that say
+        // so; any other keeps its chunk when it is seen to have recorded them
+        // again, as an ancestor a descendant's mark walked through does.
         let kept = match &mut build.previous {
-            Some(previous) if open.clean => self
-                .work
-                .chunk_index
-                .kept(previous, open.owner, *ordinal, lineage),
-            _ => None,
+            Some(previous) => {
+                let values = &mut self.work.command_values;
+                self.work
+                    .chunk_index
+                    .kept(previous, open.owner, *ordinal, lineage)
+                    .filter(|chunk| open.clean || chunk.commands().draws_as(&list, values))
+            }
+            None => None,
         };
         let chunk = if let Some(chunk) = kept {
             // The run just recorded is the kept chunk's commands again: its
@@ -576,6 +686,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                     .map_or_default(|record| record.children.clone()),
             };
             self.staged.records.insert(id, None);
+            drop_retained_layer(owner, id);
             for (child, node) in below {
                 if !self.work.slotted.contains(&node) && retired_set.insert(node) {
                     retired.push(node);
@@ -583,6 +694,18 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                 }
             }
         }
+        // A boundary left out for a clip keeps no record, whether or not a
+        // content named it before, unless a later placement served it again.
+        for id in self.work.left_out.drain() {
+            if self.work.served.contains(&id) {
+                continue;
+            }
+            self.staged.records.entry(id).or_insert(None);
+            drop_retained_layer(owner, id);
+        }
+        self.work.retaken.clear();
+        self.work.served_order.clear();
+        self.work.unsettled.clear();
         // Nodes of a scene whose records the owner dropped: retired while the
         // version this patch applies to still holds them. The frame this pass
         // published replaces the one the host slotted; a pass without one
@@ -663,5 +786,15 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let staged = std::mem::take(&mut self.staged);
         let counts = self.counts;
         PaintOutcome { staged, counts }
+    }
+}
+
+/// Tells the scheduler that `id` holds no retained layer once the pass's records commit: a mark
+/// for paint inside it walks on to the boundary above, whose paint reaches it again, instead
+/// of stopping at a boundary no paint serves alone. The flag is set again when the walk next
+/// paints it.
+fn drop_retained_layer(owner: &PipelineOwner, id: RenderId) {
+    if let Some(node) = owner.render_tree.get(id) {
+        node.set_was_repaint_boundary(false);
     }
 }

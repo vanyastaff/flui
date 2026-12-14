@@ -6,6 +6,8 @@
 use flui_platform::input::pointer::{PanZoomPhase, PanZoomTransform};
 use smallvec::SmallVec;
 
+use super::GestureReading;
+
 /// One component of a trackpad gesture. The platform starts and ends each on
 /// its own; the gesture lasts while any is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,6 +67,10 @@ pub enum GestureDelta {
 pub struct PanZoomAccumulator {
     components: u8,
     transform: PanZoomTransform,
+    /// A reading joined to the next one ([`GestureReading::with_next`])
+    /// changed the transform or moved the focal point, and no update has
+    /// published it yet.
+    held: bool,
 }
 
 impl Default for PanZoomAccumulator {
@@ -72,6 +78,7 @@ impl Default for PanZoomAccumulator {
         Self {
             components: 0,
             transform: PanZoomTransform::IDENTITY,
+            held: false,
         }
     }
 }
@@ -95,16 +102,25 @@ impl PanZoomAccumulator {
     /// carries differs from the previous one), `End` when the last active
     /// component ends.
     ///
+    /// A reading joined to the next one ([`GestureReading::with_next`])
+    /// publishes no `Update`: the next reading publishes what both changed,
+    /// so one platform report is one update. The gesture's `End` publishes a
+    /// change still held first.
+    ///
     /// A repeated `Began`, or a reading of a component that is not active, is
     /// ignored. A delta whose result is not a valid transform (overflowing
     /// scale, non-finite rotation) keeps the previous transform.
     pub fn apply(
         &mut self,
-        component: GestureComponent,
-        phase: GesturePhase,
-        delta: GestureDelta,
+        reading: GestureReading,
         focal_moved: bool,
     ) -> SmallVec<[PanZoomPhase; 3]> {
+        let GestureReading {
+            component,
+            phase,
+            delta,
+            with_next,
+        } = reading;
         let mut phases = SmallVec::new();
         let bit = component.bit();
         if phase == GesturePhase::Cancelled {
@@ -145,18 +161,22 @@ impl PanZoomAccumulator {
         }
         // Translation during a pinch is the focal point moving: an update
         // carries it even when scale and rotation stand still.
-        if changed.is_some() || (focal_moved && !started) {
-            phases.push(PanZoomPhase::Update(self.transform));
-        }
+        self.held |= changed.is_some() || (focal_moved && !started);
         if phase == GesturePhase::Ended {
             self.components = if component == GestureComponent::Session {
                 0
             } else {
                 self.components & !bit
             };
-            if !self.is_active() {
-                phases.push(PanZoomPhase::End);
-            }
+        }
+        // The last component's end publishes what a joined reading held,
+        // though no reading follows it.
+        if self.held && (!with_next || !self.is_active()) {
+            self.held = false;
+            phases.push(PanZoomPhase::Update(self.transform));
+        }
+        if phase == GesturePhase::Ended && !self.is_active() {
+            phases.push(PanZoomPhase::End);
         }
         phases
     }

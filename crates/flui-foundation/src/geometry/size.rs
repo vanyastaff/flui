@@ -405,7 +405,7 @@ impl Size<f64> {
     #[inline]
     #[must_use]
     pub fn is_zero_area(self) -> bool {
-        self.width <= 0.0 || self.height <= 0.0
+        !(self.width > 0.0 && self.height > 0.0)
     }
 
     /// Returns the smaller of width or height.

@@ -73,6 +73,7 @@ impl ViewState<ScaleTransition> for ScaleTransitionState {
             },
             transform_hit_tests: true,
             text_direction: TextDirection::Ltr,
+            track: None,
             child: view.child.clone(),
         }
     }

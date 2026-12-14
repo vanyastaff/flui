@@ -264,6 +264,14 @@ impl UiRuntime {
     /// `Idle`). Marking the root render object dirty is what gives the
     /// pipeline actual work to redo.
     ///
+    /// The work is a paint and a publication, not a redraw of every pixel: a
+    /// chunk whose paint records the same commands keeps its version (ADR-0304
+    /// §2), so the publication's damage can be `Unchanged`. The full redraw is
+    /// the raster side's: a slot whose frame failed, panicked or went unshown
+    /// owes a full one until it presents (`ExecutorSlot::owe_full` in
+    /// `flui-engine`), and `RasterBase::damage_for` draws in full on a changed
+    /// surface or a base the slot does not show.
+    ///
     /// [`PipelineOwner::mark_needs_paint`](flui_rendering::pipeline::PipelineOwner::mark_needs_paint), deliberately NOT `mark_needs_
     /// layout`: layout has not changed across either caller's failure —
     /// a device loss invalidates only the renderer's backing store, and a
@@ -726,9 +734,15 @@ impl UiRuntime {
     #[must_use]
     pub fn owed_frame_requests(&self) -> Vec<super::OwedFrameRequest> {
         let epoch = flui_foundation::MonotonicClock::epoch(&self.clock);
+        let session = self.session.get();
         self.presentations
             .iter()
-            .filter_map(|presentation| presentation.owed_frame_request(epoch))
+            .filter_map(|presentation| {
+                if presentation.clock().is_hidden() {
+                    presentation.follow_sight(session, presentation.clock().now());
+                }
+                presentation.owed_frame_request(epoch)
+            })
             .collect::<Vec<_>>()
     }
 
@@ -749,7 +763,7 @@ impl UiRuntime {
     /// hidden or closing presentation is released at once.
     pub(crate) fn frame_rate_demands(
         &self,
-    ) -> Vec<(PresentationId, crate::frame_rate_demand::FrameRateDemand)> {
+    ) -> smallvec::SmallVec<[(PresentationId, crate::frame_rate_demand::FrameRateDemand); 2]> {
         let frames_enabled = self.scheduler.frames_enabled();
         self.presentations
             .iter()
@@ -866,15 +880,12 @@ impl UiRuntime {
         if let Some(at) = self.owner_frame.next_deadline() {
             visit(None, at);
         }
-        if let Some(deadline) = self.drag.next_deadline() {
+        if let Some(deadline) = self.drag.next_deadline()
+            && let Some(at) = self.instant_of(deadline)
+        {
             // A drag's spring-loading deadline is an event time; wakes are instants.
-            let epoch = flui_foundation::MonotonicClock::epoch(&self.clock);
-            visit(
-                None,
-                epoch
-                    .checked_add(std::time::Duration::from_nanos(deadline.as_nanos()))
-                    .unwrap_or(epoch),
-            );
+            // Unrepresentable future deadlines are omitted rather than clamping to `epoch`.
+            visit(None, at);
         }
     }
 

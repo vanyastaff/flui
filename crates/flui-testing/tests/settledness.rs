@@ -259,24 +259,20 @@ struct Shown {
 }
 
 struct ShownState {
-    number: SharedSignal<u32>,
+    number: Signal<u32>,
 }
 
 impl StatefulView for Shown {
     type State = ShownState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         ShownState {
-            number: self.number.clone(),
+            number: self.number.bind(ctx),
         }
     }
 }
 
 impl ViewState<Shown> for ShownState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.number.bind(ctx);
-    }
-
     fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::square(f64::from(self.number.get(ctx)))
     }
@@ -293,24 +289,20 @@ struct Spinning {
 }
 
 struct SpinningState {
-    on: SharedSignal<bool>,
+    on: Signal<bool>,
 }
 
 impl StatefulView for Spinning {
     type State = SpinningState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         SpinningState {
-            on: self.on.clone(),
+            on: self.on.bind(ctx),
         }
     }
 }
 
 impl ViewState<Spinning> for SpinningState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.on.bind(ctx);
-    }
-
     fn build(&self, _view: &Spinning, ctx: &dyn BuildContext) -> impl IntoView {
         if self.on.get(ctx) {
             ActivityIndicator::new().into_view().boxed()

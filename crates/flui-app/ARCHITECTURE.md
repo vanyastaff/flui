@@ -263,6 +263,16 @@ the dispatch layer moves there too.
   (`OwnerHostClearGuard`), never in the thread's teardown, where wgpu's own
   thread-locals are gone. `two_windows_draw_on_one_device` and `native_linux`
   exercise it.
+- **A slot's snapshot carries the frame's cadence, and its ticks wake the owner.** The raster
+  host copies the `ScenePublication::cadence` the UI runtime stated onto the `SceneSnapshot` it
+  sends (ADR-0439 §3), so the executor draws a tracked layer at each tick of it. Inline, a turn's
+  `StepOutcome::next_tick` is kept on the slot (`Placed::turn_executor`, cleared before each
+  turn, so a turn that panics leaves no tick in the past), and `RasterHost::track_tick_at` maps
+  the earliest onto the executor's system clock: the desktop loop's `window_deadline` and the
+  web runner's dirty gate both read it, so the owner turns again at the next tick with no frame
+  from the tree. Each window's settle and pump take `RasterSender::take_track_settled` for its
+  slot and hand it to `UiRuntime::settle_tracks` (`RasterSlot::settle_tracks`), with no borrow
+  of the host held; the hooks' first panic is resumed with the wake's or the frame's own.
 - **The platform owns a window's surface.** Android and iOS take a window's
   native surface away (`TerminateWindow`, a backgrounded scene) and give it
   back; desktop platforms never do. The runner reports both to

@@ -56,16 +56,16 @@ use crate::nested_scroll::{
 
 const PAGE: f64 = 300.0;
 
-/// `content` under the name a reader speaks for the viewer around it: the viewer's node
-/// publishes its zoom as a range a reader can change, and such an element has a name.
-fn scene(content: impl IntoView) -> Semantics {
-    Semantics::new().label("Scene").child(content)
+/// Names `viewer` for assistive technology: the viewer's zoom range sits above
+/// its focus, so a `Semantics::label` around it names the slider node.
+fn scene(viewer: impl IntoView) -> Semantics {
+    Semantics::new().label("Scene").child(viewer)
 }
 
 fn photo(controller: &TransformationController) -> InteractiveViewer {
     InteractiveViewer::new(
         viewer_alternatives(),
-        scene(ColoredBox::new(Color::rgb(20, 40, 60))),
+        ColoredBox::new(Color::rgb(20, 40, 60)),
     )
     .controller(controller.clone())
     .double_tap_zoom(false)
@@ -80,7 +80,7 @@ fn photo_pager(
     direction: TextDirection,
 ) -> Directionality {
     let pages: Vec<BoxedView> = vec![
-        viewer.boxed(),
+        scene(viewer).boxed(),
         SizedBox::new(PAGE, PAGE).boxed(),
         SizedBox::new(PAGE, PAGE).boxed(),
     ];
@@ -147,7 +147,9 @@ pub(crate) fn a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan() {
     transform
         .set_value(Matrix4::translation(-PAGE, -PAGE / 2.0, 0.0) * Matrix4::scaling(2.0, 2.0, 1.0));
     let pages: Vec<BoxedView> = vec![
-        Transform::rotation(angle).child(photo(&transform)).boxed(),
+        Transform::rotation(angle)
+            .child(scene(photo(&transform)))
+            .boxed(),
         SizedBox::new(PAGE, PAGE).boxed(),
         SizedBox::new(PAGE, PAGE).boxed(),
     ];
@@ -347,7 +349,11 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
         // The margin leaves a third of the photo in view at the boundary: the viewer's node
         // takes its name from its content, and loses it with content that has left the view.
         let viewer = photo(&transform).boundary_margin(EdgeInsets::all(200.0));
-        let mut t = show(PAGE, PAGE, NestedScroll::new(probe.connection(), viewer));
+        let mut t = show(
+            PAGE,
+            PAGE,
+            NestedScroll::new(probe.connection(), scene(viewer)),
+        );
         t.perform(&seq::fling(device, at(250.0, 150.0), at(130.0, 150.0)));
         let released = translation_x(&transform);
         t.settle();
@@ -477,10 +483,12 @@ fn key(key: &str, held: bool) -> ActionSequence {
 /// around it, while Ctrl+wheel still zooms.
 pub(crate) fn plain_wheel_pans_the_viewer_then_leaves_its_edge_to_the_list() {
     let (transform, list) = (TransformationController::new(), ScrollController::new());
-    let viewer = InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
-        .controller(transform.clone())
-        .wheel_scale_gate(WheelScaleGate::CtrlWheel)
-        .boundary_margin(EdgeInsets::all(60.0));
+    let viewer = scene(
+        InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+            .controller(transform.clone())
+            .wheel_scale_gate(WheelScaleGate::CtrlWheel)
+            .boundary_margin(EdgeInsets::all(60.0)),
+    );
     let mut t = show(
         300.0,
         300.0,
@@ -531,14 +539,11 @@ pub(crate) fn viewer_keys_pan_and_zoom_from_the_focused_row() {
             .controller(list.clone())
             .child(flui_widgets::Column::new(vec![
                 SizedBox::new(300.0, 300.0)
-                    .child(
-                        InteractiveViewer::new(
-                            viewer_alternatives(),
-                            scene(SizedBox::new(300.0, 300.0)),
-                        )
-                        .controller(transform.clone())
-                        .boundary_margin(EdgeInsets::all(100.0)),
-                    )
+                    .child(scene(
+                        InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+                            .controller(transform.clone())
+                            .boundary_margin(EdgeInsets::all(100.0)),
+                    ))
                     .boxed(),
                 SizedBox::new(300.0, 700.0).boxed(),
             ])),
@@ -717,11 +722,13 @@ fn double_tap(device: Device, point: Offset<f64>) -> ActionSequence {
 }
 
 /// The viewer a double tap zooms: one step takes it from its minimum to its maximum.
-fn two_step_viewer(transform: &TransformationController) -> InteractiveViewer {
-    InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
-        .controller(transform.clone())
-        .min_scale(1.0)
-        .max_scale(2.0)
+fn two_step_viewer(transform: &TransformationController) -> Semantics {
+    scene(
+        InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+            .controller(transform.clone())
+            .min_scale(1.0)
+            .max_scale(2.0),
+    )
 }
 
 /// The scene is zoomed one step in, about `tapped`.
@@ -897,36 +904,34 @@ impl View for Rebuilding {
 }
 
 struct RebuildingState {
-    max_scale: SharedSignal<f64>,
+    max_scale: Signal<f64>,
 }
 
 impl StatefulView for Rebuilding {
     type State = RebuildingState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> RebuildingState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> RebuildingState {
         RebuildingState {
-            max_scale: self.max_scale.clone(),
+            max_scale: self.max_scale.bind(ctx),
         }
     }
 }
 
 impl ViewState<Rebuilding> for RebuildingState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.max_scale.bind(ctx);
-    }
-
     fn build(&self, view: &Rebuilding, ctx: &dyn BuildContext) -> impl IntoView {
-        let (signal, updates) = (self.max_scale.clone(), Rc::clone(&view.updates));
+        let (signal, updates) = (self.max_scale, Rc::clone(&view.updates));
         NestedScroll::new(
             view.probe.connection(),
-            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
-                .controller(view.transform.clone())
-                .max_scale(self.max_scale.get(ctx))
-                .boundary_margin(EdgeInsets::all(f64::INFINITY))
-                .on_interaction_update(move |ctx, _details| {
-                    *updates.borrow_mut() += 1;
-                    signal.set_in(ctx, 2.0 + f64::from(*updates.borrow()))
-                }),
+            scene(
+                InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+                    .controller(view.transform.clone())
+                    .max_scale(self.max_scale.get(ctx))
+                    .boundary_margin(EdgeInsets::all(f64::INFINITY))
+                    .on_interaction_update(move |ctx, _details| {
+                        *updates.borrow_mut() += 1;
+                        signal.set(ctx, 2.0 + f64::from(*updates.borrow()))
+                    }),
+            ),
         )
     }
 }
@@ -1024,12 +1029,13 @@ fn fingers() -> (HeldPointer, HeldPointer) {
 pub(crate) fn viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back() {
     for (from, to, bound) in [(40.0, 200.0, 2.0), (200.0, 40.0, 1.0)] {
         let transform = TransformationController::new();
-        let viewer =
-            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
+        let viewer = scene(
+            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
                 .controller(transform.clone())
                 .min_scale(1.0)
                 .max_scale(2.0)
-                .boundary_margin(EdgeInsets::all(f64::INFINITY));
+                .boundary_margin(EdgeInsets::all(f64::INFINITY)),
+        );
         let mut t = show(PAGE, PAGE, viewer);
         // The fingers part or close along the horizontal through the centre.
         let pair = |distance: f64| {
@@ -1104,12 +1110,13 @@ fn rotation_of(controller: &TransformationController) -> f64 {
 pub(crate) fn viewer_touch_twist_rotates_only_when_rotation_is_enabled() {
     for enabled in [true, false] {
         let transform = TransformationController::new();
-        let viewer =
-            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
+        let viewer = scene(
+            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
                 .controller(transform.clone())
                 .double_tap_zoom(false)
                 .rotation_enabled(enabled)
-                .boundary_margin(EdgeInsets::all(f64::INFINITY));
+                .boundary_margin(EdgeInsets::all(f64::INFINITY)),
+        );
         let mut t = show(PAGE, PAGE, viewer);
         t.perform(&twist(12));
         t.settle();
@@ -1139,7 +1146,11 @@ pub(crate) fn viewer_fling_into_its_boundary_overshoots_and_settles() {
     for device in ALL_DEVICES {
         let (transform, probe) = (TransformationController::new(), Probe::new());
         let viewer = photo(&transform).boundary_margin(EdgeInsets::all(100.0));
-        let mut t = show(PAGE, PAGE, NestedScroll::new(probe.connection(), viewer));
+        let mut t = show(
+            PAGE,
+            PAGE,
+            NestedScroll::new(probe.connection(), scene(viewer)),
+        );
         t.perform(&seq::drag(
             device,
             &line(at(200.0, 150.0), at(150.0, 150.0), 5),
@@ -1182,7 +1193,7 @@ pub(crate) fn viewer_key_sequence_ends_when_focus_moves_before_the_release() {
         SizedBox::new(300.0, 300.0)
             .child(NestedScroll::new(
                 probe.connection(),
-                photo(&transform).boundary_margin(EdgeInsets::all(100.0)),
+                scene(photo(&transform).boundary_margin(EdgeInsets::all(100.0))),
             ))
             .boxed(),
         flui_widgets::Focus::new(SizedBox::new(40.0, 40.0))
@@ -1218,9 +1229,11 @@ pub(crate) fn viewer_contact_gives_it_the_keys() {
         let mut t = show(
             PAGE,
             PAGE,
-            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
-                .controller(transform.clone())
-                .boundary_margin(EdgeInsets::all(100.0)),
+            scene(
+                InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+                    .controller(transform.clone())
+                    .boundary_margin(EdgeInsets::all(100.0)),
+            ),
         );
         t.perform(&seq::slow(device, at(150.0, 150.0), at(150.0, 120.0)));
         t.settle();
@@ -1233,4 +1246,36 @@ pub(crate) fn viewer_contact_gives_it_the_keys() {
         );
         t.finish();
     }
+}
+
+/// A surrounding `Semantics::label` stays attached to the viewer's zoom range
+/// node even after the scene is panned away from the viewport.
+pub(crate) fn viewer_preserves_surrounding_semantics_label_when_panned_away() {
+    let transform = TransformationController::new();
+    let mut laid = lay_out(
+        flui_widgets::Semantics::new().label("Photo canvas").child(
+            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
+                .controller(transform.clone())
+                .min_scale(0.5)
+                .max_scale(3.0)
+                .boundary_margin(EdgeInsets::all(f64::INFINITY)),
+        ),
+        tight(300.0, 300.0),
+    );
+    laid.enable_semantics();
+    laid.pump();
+    // Pan the content completely away from the viewport.
+    transform.set_value(Matrix4::translation(1000.0, 1000.0, 0.0));
+    laid.pump();
+    let tree = laid.a11y_tree().expect("semantics are on");
+    let node_id = viewer_node(&laid);
+    let node = tree
+        .nodes()
+        .find(|candidate| candidate.id() == node_id)
+        .expect("viewer zoom range node is published");
+    assert_eq!(
+        node.raw().label(),
+        Some("Photo canvas"),
+        "surrounding Semantics::label stays on the zoom range node when panned away"
+    );
 }

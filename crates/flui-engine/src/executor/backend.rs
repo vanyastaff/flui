@@ -82,7 +82,9 @@ pub trait RasterBackend {
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()>;
 
     /// Render `scene`, the frame `frame` stamps, into `slot`, repainting at
-    /// least `damage`. A window slot hands `frame` to its surface target with
+    /// least `damage`, with each track of the scene at its value at `at` (ADR-0439 §3);
+    /// [`TrackTime::REST`](flui_layer::TrackTime::REST) draws every track at rest. A window
+    /// slot hands `frame` to its surface target with
     /// the present
     /// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)),
     /// so the window's report of the frame shown names it.
@@ -96,6 +98,7 @@ pub trait RasterBackend {
         frame: FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
+        at: flui_layer::TrackTime,
     ) -> Result<PresentOutcome>;
 
     /// Render `scene`, which the caller lends for this call alone, into
@@ -236,8 +239,9 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         frame: FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
+        at: flui_layer::TrackTime,
     ) -> Result<PresentOutcome> {
-        (**self).render(slot, frame, scene, damage)
+        (**self).render(slot, frame, scene, damage, at)
     }
 
     fn render_immediate(

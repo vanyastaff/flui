@@ -77,6 +77,9 @@ mod inspect;
 #[path = "seam_record.rs"]
 mod seam_record;
 
+#[path = "geometry/stroke_width.rs"]
+mod stroke_width;
+
 #[path = "geometry/window_metrics.rs"]
 mod window_metrics;
 

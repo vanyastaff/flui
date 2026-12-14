@@ -224,6 +224,16 @@ destroyed under the same `FirstPanic` containment (ADR-0281 §3).
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
 cover both viewport types, competing failures, stale callbacks and recovery.
 
+### A viewport is a repaint boundary
+
+`RenderViewport` and `RenderShrinkWrappingViewport` answer `true` from
+`is_repaint_boundary`, as Flutter's `RenderViewportBase` does (ADR-0441). A
+scroll view's slivers record into the viewport's own content, so a repaint above
+the viewport places its slot without walking the rows the clip hides, and a
+repaint inside it stays in its content. `harness_viewport_is_a_repaint_boundary`
+checks both types and that a sibling's repaint paints as many nodes over 400 rows
+as over 4.
+
 ### Delegate subscriptions own cancellation and revoke callbacks before callouts
 
 CustomPaint and Flow retain the actual listenable and registration ID. Cleanup
@@ -293,6 +303,35 @@ baseline use the same positioned-child calculation.
 axes and RTL, while `vertical_direction_updates_mounted_flex_children` covers
 the widget configuration path and updates without remounting.
 
+### A flex searches its children's rects when they stay in their sizes
+
+`RenderFlex::hit_test` calls `hit_test_children_in_sequence` along its main axis when its spacing
+is not negative: `compute_child_offsets` clamps the free space, so alignment only adds space
+between children, and each child starts after the one before it in index order or, for `Rtl` or
+`Up`, in reverse. With negative spacing the children overlap, and it tests them from the last, as
+before; NaN spacing fails the comparison and scans the same way. The search runs only while every
+child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
+([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
+`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
+`RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
+`RenderTable`, `RenderWrap`, `RenderGrid`, `RenderParagraph`, `RenderRepaintBoundary` and
+`RenderOpacity` declare it: each one's `hit_test` misses outside its size before anything else,
+and none has a hit-test transform or an expanded hit area. A type that is hit outside its size on
+purpose (`RenderTransform`, `RenderFractionalTranslation`, `RenderRotatedBox`,
+`RenderAnimatedTransform`, a follower, `RenderContainer` with a transform, `RenderHitSlop`) must
+not declare it. `RenderTable::hit_test` binary-searches its `row_tops` and calls
+`try_hit_test_children_in_sequence` on each candidate row's horizontal range while every cell
+stayed inside its row interval, falling back to scanning otherwise. `RenderWrap::hit_test` tests
+any shown overflow indicator first, then binary-searches its committed cross-axis run intervals
+and calls `try_hit_test_children_in_sequence` on each candidate run's leading children along its
+main axis. `RenderGrid::hit_test` binary-searches its committed row intervals and calls
+`try_hit_test_children_in_sequence` on each candidate row's horizontal range when every child has
+a single-row span, stays inside its cell, and appears in row-major order, falling back to scanning
+otherwise. The slivers still test every child. The rows of
+[`tests/harness/flex_hit.rs`](tests/harness/flex_hit.rs) compare the search with a scan on both
+axes and directions, all six main and three cross alignments, two spacings, whole and fractional
+sizes, tables, wraps, grids and children overflowing the flex, and pin the fallbacks.
+
 ### An overflow bar decides its form once, and its intrinsic heights estimate it
 
 `RenderOverflowBar` lays each child out once under its constraints loosened, so no child is
@@ -332,8 +371,9 @@ Flutter's `_RenderOverflowBar`, on purpose:
   dry baseline takes, in a column, the first child from the top that has one, which differs
   when a baseline lies outside its child's box, and, in a row, offsets a child shorter than an
   earlier one by the whole difference instead of the half its layout centres it by. A bar that
-  is a relayout boundary and moves its baseline at an unchanged size does not reach a parent
-  that read the old one ([gaps](../../docs/gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)).
+  is a relayout boundary and moves its baseline at an unchanged size lays out the parent that
+  read the old one, since that read is a layout dependency
+  ([ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md)).
 
 The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
 tolerance, the clamp and a single child
@@ -374,9 +414,9 @@ parent a zero stand-in, which would fit. The context answers only whether some l
 pass was degraded (`descendant_layout_degraded`), so after a probe that degraded it no later
 probe can be told from a stand-in: the layout shows the last alternative, and its dry layout does
 the same at a dry size the walk would refuse (not finite, or outside the probe constraints). A
-probe served from a cache that a degraded pass built counts as degraded too, so an alternative
-that recovers below a relayout boundary is passed over until it is marked itself
-([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+probe served from a cache that a degraded pass built counts as degraded too. An alternative
+that recovers below a relayout boundary is probed again in the frame it recovers in: the pipeline
+lays out every degraded node above a recovered relayout root, the object included.
 A dry layout sees no failure, poison or degraded cache, so the dry choice and the layout's are
 the same only while no alternative the layout lays out is degraded. SwiftUI's `ViewThatFits` compares each alternative's
 ideal size on the constrained axes with the proposed size, and the ideal size of a flexible view
@@ -386,11 +426,11 @@ fills never fits and belongs last.
 The shown child and its baselines are one record, cleared when a layout starts and written when
 it returns a size the walk accepts, so a layout that fails or is refused shows nothing until one
 succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. A
-pass in which a probe fails commits the last alternative while the walk keeps the object needing
-layout, so until the probe is poisoned or recovers paint skips the object and hit testing and
-semantics reach the last alternative; the object cannot tell that pass from one that serves a
-poisoned probe's stand-in, which it should show
-([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+pass in which a probe fails commits the last alternative; while the direct probe child itself has
+open retriable failures the walk keeps the object unsettled (`RenderFlags::LAYOUT_UNSETTLED`), so
+paint, hit testing and semantics all skip it until the probe poisons or recovers, whereas a
+deeper failure contained by a wrapper probe leaves the wrapper unsettled while this object settles
+on and paints the last alternative.
 The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
 `tests/harness/first_that_fits.rs` and the shared row
 `harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` pin each rule, and
@@ -437,7 +477,7 @@ Wrap selects the highest positioned child baseline, sharing
 `visit_offsets` between committed positioning and dry-baseline queries;
 Theater considers only onstage children and clears its recorded lines when
 none remain. LayoutBuilder's live forwarding does not enable speculative dry
-layout. [ADR-0234](../../docs/adr/ADR-0234-layout-baseline-composition.md) records
+layout. [ADR-0433](../../docs/adr/ADR-0433-a-live-baseline-read-is-a-layout-dependency-of-its-reader.md) records
 the shared contract and FLUI's explicit authored-line policy for Baseline.
 `harness_wrap_reports_its_highest_positioned_baseline`,
 `harness_theater_baselines_follow_only_onstage_children` and
@@ -570,9 +610,9 @@ child waits on the non-positioned children that size the stack, so a stand-in
 among them counts for it. A wrap that stops refuses only a stand-in among the
 children its runs read, laid out first, as
 [A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
-says. A descendant that recovers below a relayout boundary does not lay the box out
-again, so the clip can outlast the failure
-([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+says. A descendant that recovers below a relayout boundary lays the box out again
+in the frame it recovers in, since the pipeline lays out every degraded node above
+a recovered relayout root, so the clip ends with the failure.
 A size the walk refuses once `perform_layout` returns fails the pass as well, and
 the box keeps its old geometry: `commit` stores an answer only when
 `Protocol::validate_layout_output` accepts the size. Of that check's two halves
@@ -602,8 +642,8 @@ box hit test rejects a point outside the box's own size, so the child is hit
 only inside the box (Flutter #19445). A parent sized to contain the child is
 the remedy, not a hit test that reaches outside the box.
 
-`RenderToolbarItems` still clips its paint from a flag of its own and reports
-no clip to the walks ([gaps](../../docs/gaps.md#a-toolbars-overflow-clip-cuts-off-paint-but-not-semantics-or-input-regions)).
+`RenderToolbarItems` keeps its overflow clip in `OverflowClip` and reports it
+to the semantics and input-region walks through `describe_approximate_paint_clip`.
 
 Tests: the `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`
 and `harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip` rows,
@@ -623,26 +663,63 @@ panic in the box's layout, and a child's panic that leaves a stand-in),
 and `every_keeper_of_a_shown_record_runs_the_shared_row`, which fails the
 crate's tests for a type that keeps a record without running the shared row.
 
-### An animated translation keeps its transform layer
+### A transform states whether it is moving
 
-**Rule:** `RenderTransform` paints a pure translation as a plain child offset,
-with no layer, so a static `Transform.translate` costs nothing. A translation
-that changes every frame inverts the trade: without a layer each tick repaints
-the moved subtree.
+**Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
+while a run or a gesture holds it, `AtRest` otherwise. `transform_owns_layer`
+(`layout/transform.rs`) is the one owner of the fork between a layer and a
+plain child offset, and `RenderTransform`, `RenderContainer` and
+`RenderFittedBox` answer through it. A translation at rest is a child offset,
+with no layer, so a static `Transform.translate` costs nothing. A moving
+translation keeps a layer, because without one each frame repaints the moved
+subtree. Neither a collapsed matrix nor the identity is ever a layer.
+`RenderFittedBox` states `AtRest` always. A setter
+of the matrix or of the motion compares the answer before and after: a layer on
+both sides is a composited-layer update, a crossing marks paint, and no layer on
+either side marks nothing. The engine reads the matrix alone until the grid
+change; the motion moves no pixel yet.
 
-**Choice:** `RenderAnimatedTransform` reports every finite, invertible,
-non-identity matrix — pure translations included — through
-`paint_effects().transform`, so a tick that stays in that class is a
-composited-layer update. At rest on the identity there is no layer; crossing
-identity ↔ layered ↔ degenerate (a scale of 0, or a matrix that overflows)
-marks paint. Paint, hit-testing and coordinate mapping read one cached sample,
-never the animation. Measured with the `slide_transition_tick` perf scenario
-(`crates/flui-widgets/tests/perf.rs`, a slide over a 30-row panel under a
-repaint boundary): one tick rebuilt 64 elements and painted 66 nodes through
-the previous rebuild-per-tick `SlideTransition`, and rebuilds 0 and paints 3
-here.
+**Track:** `RenderTransform::set_track` states a translation the raster side animates
+(ADR-0439 §2). A tracked transform owns a layer, `TransformLayer::tracked` over its matrix,
+stated `Moving`; a change of track on a layer that stays is a composited-layer update, and a
+track that brings or removes the layer marks paint. `hit_test_transform(size, at)` answers the track's
+translation at the query's time over the matrix, and `apply_paint_transform` the one at rest.
+`harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits the node within half a pixel
+of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
+rest.
 
-**Test:** `harness_animated_transform_tick_dirty_marking`.
+**Choice:** `RenderAnimatedTransform` reads its source's value and
+`is_animating()` as one sample under one generation ticket, and reports every
+finite, invertible, non-identity matrix, pure translations included, through
+`paint_effects().transform` with that motion. A tick that stays in that class
+is a composited-layer update, and so is a change of the motion alone. At rest on
+the identity there is no layer; crossing identity, layered and degenerate (a
+scale of 0, or a matrix that overflows) marks paint. A reading that is not
+finite keeps the published matrix and takes the new motion. A disposed source
+calls no listener (ADR-0177), so the node keeps its last sample until `attach`
+reads the pair again. Paint, hit-testing and coordinate mapping read one cached
+sample, never the animation. Measured with the `slide_transition_tick` perf
+scenario (`crates/flui-widgets/tests/perf.rs`, a slide over a 30-row panel
+under a repaint boundary): one tick rebuilt 64 elements and painted 66 nodes
+through the previous rebuild-per-tick `SlideTransition`, and rebuilds 0 and
+paints 3 here.
+
+**Test:** `harness_animated_transform_tick_dirty_marking`,
+`harness_animated_transform_states_its_motion` and
+`harness_a_moving_translation_owns_a_layer`.
+
+**Track:** `RenderAnimatedTransform::set_track` states a slide's or a translation's whole
+motion over the animation's value, in that value's units (ADR-0439 §2): fractions of the node's
+size for a slide, its `dx` mirrored under right-to-left, logical pixels for a translation. The
+node keeps the stated track and draws a copy in logical pixels at the size and pixel ratio of its
+last layout, at rest within half a device pixel (`TransformTrack::try_scaled`). While a drawn
+track exists the node owns a layer over its sample, stated `Moving`, whatever the sample's class
+short of degenerate; `hit_test_transform(size, at)` answers the drawn track at the query's time
+over the sample's matrix, and `apply_paint_transform` the one at rest. `track_settled` drops the
+drawn copy once the track rests at the reported time on the sample itself (a track that rests
+away from it stays drawn, or dropping it would move the child) and keeps the stated one, so the
+widget stating the same track again changes nothing. A scale or a rotation takes no track.
+flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
 
 The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
 `Cell` records, without atomic buffers or reader/writer spin loops. A ticket
@@ -1081,8 +1158,9 @@ else of the tree.
   the cross axis runs backward the inset is on the far side and the row starts
   at the leading edge.
 
-The rows a block hides are still built while it animates
-([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)). The rows
+Rows hidden whole by a reveal clip are skipped during band cutting and
+absent-row requests, so a large revealing block does not build hidden rows or
+starve visible rows after it. The rows
 of `tests/harness/tree_sliver.rs` (`family_tree_sliver`)
 pin these rules, and the tree sliver is one of the shown family's lazy slivers
 (`tests/harness/shown.rs`).
@@ -1123,7 +1201,9 @@ no child is hit or published until a layout succeeds. A panic poisons the sliver
 a descendant is marked as needing layout, and a later pass that skips it serves its parent
 the last geometry it committed: the sliver paints a blank band of that extent, and the
 slivers after it keep their places. A pass in which a child's layout
-failed and was handed a stand-in still commits ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+failed and was handed a stand-in still commits: while the child remains unpoisoned, the pipeline
+keeps the sliver unsettled (`RenderFlags::LAYOUT_UNSETTLED`) so paint, hit testing and semantics
+all skip it until the child poisons or recovers.
 A hit is read back into
 the sliver's paint coordinates through the directions and paint extent of the
 committed layout, so a child is hit where it is painted in every axis and growth
@@ -1149,11 +1229,15 @@ a tap or a touch exploration reaches only the item that shows there, though a ne
 reaches over it. An item whose mask is empty (a centred hero layout whose spacing leaves its
 large keyline no room) is laid out and not shown. The masks and parallax progress of the last
 layout go to `CarouselItemFrames`,
-which the widget reads in paint. The scroll extent is the strip's range plus the viewport, and a
+which item content reads in paint or in build; once a layout that changed them is complete, the
+record's `listen` subscribers hear it, so content that read them in build can build again. The
+scroll extent is the strip's range plus the viewport, and a
 controller asking for an item before the first layout opens there through a scroll-offset
 correction. Under an unbounded viewport (a shrink-wrapping one) there is no keyline to measure
 against: the sliver publishes zero geometry and warns once.
-`harness_sliver_carousel_geometry_and_frames`, `harness_a_carousel_paints_its_largest_mask_last`,
+`harness_sliver_carousel_geometry_and_frames`,
+`harness_sliver_carousel_frames_listeners_hear_each_changed_layout`,
+`harness_a_carousel_paints_its_largest_mask_last`,
 `harness_a_carousel_item_with_an_empty_mask_is_not_shown`
 and the widgets row
 `carousel::a_tap_lands_only_where_an_item_shows` pin it.
@@ -1172,9 +1256,9 @@ raised to the minimum. The child is laid out between the minimum and what the sc
 the maximum, and the obstruction is the minimum. Prototypes are laid out and have no part in
 the header's `SliverParts`, so they are not painted, hit or published. A size the walk
 substituted (`BoxChildSize::StandIn`), an intrinsic query after which the pass is degraded and
-a non-finite intrinsic measure nothing (ADR-0054). A poisoned child answers an intrinsic query
-without degrading the pass, so the child's answer counts only when its last layout under the
-header was measured in a pass that had not degraded ([gaps](../../docs/gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+a non-finite intrinsic measure nothing (ADR-0054). A poisoned node counts a degradation when
+answering an intrinsic query and ancestors do not cache degraded intrinsic answers, so the child's
+answer counts only when measured without degradation.
 Over a stand-in for a measure the header writes nothing, its `Layout` facts say
 `measured=false`, and it lays out with both extents of the last layout it wrote, or zero for
 each stand-in before it has one. The resizing header's own child is not one of its measures:
@@ -1227,17 +1311,18 @@ record beside `OverflowClip` and `SliverParts`: `every_keeper_of_a_shown_record_
 names all three, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
-stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
-once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
-over the serving pass's constraints, so after a scroll the shape and the content the served child
-paints part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)).
+stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
+once poisoned,
+over the served child's constraints (`SliverLayoutContext::served_child_constraints`), so after a
+scroll the shape still matches where the served child paints.
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
 the record without a shape: the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
 where Flutter reports the unmoved one, so semantics and input regions are cut where paint is.
 The hit test's containment is inclusive on every edge until ADR-0098 §3 is built. The object
-does not snap: two clipped slivers meeting inside a device row leave a seam until the engine
-snaps edges ([gaps](../../docs/gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)).
+does not snap: the engine fits each fill's and clip's edges to the device grid (ADR-0425 §1),
+so two clipped slivers meeting inside a device row meet on one row boundary
+(`adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset`).
 The rows of `harness/sliver_clip.rs` and the pass-through rows of `harness/sliver_pass_through.rs`
 pin it.
 
@@ -1252,8 +1337,9 @@ axis direction, not at the visible slice (flutter/flutter#107498), and a child t
 itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
 that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
 zero geometry in the pass that fails, which is not painted, and the geometry it last committed
-once poisoned, which the rectangle covers over the serving pass's constraints, so after a scroll
-the decoration and the content part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)). A rectangle
+once poisoned, which the rectangle covers over the served child's constraints
+(`SliverLayoutContext::served_child_constraints`), so after a scroll the decoration still covers
+where the served child paints. A rectangle
 that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
 painted without the decoration. The geometry is the child's, so a child that is not visible
 paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the
@@ -1307,7 +1393,7 @@ owner-local data, not a callback). An absorbing `RenderAbsorbPointer` reports
 RenderImage paints through painting's `ImagePlacement` (ADR-0229), the same
 contract decoration images use: any `BoxFit` at a fractional alignment with
 optional repetition, or a nine-slice whose corners keep their logical size.
-Fitting works on the natural size (intrinsic size over scale); the cropped
+Fitting works on the natural size (source size over scale); the cropped
 source converts back to decoded texels axis by axis before Canvas records an
 ImageRegion (ADR-0115), so Cover paints inside the allocated box and high-DPI
 cropping uses the decoded image's coordinates. A natural extent that
@@ -1335,6 +1421,27 @@ after it is clamped
 pixels, and `harness_image_intrinsics_are_finite_before_the_image_resolves`
 holds an image with no pixels yet to finite intrinsics under unbounded
 constraints.
+
+### An image lays out by its source and hands its constraints to its owner
+
+`RenderImage` holds its source's size apart from its pixels (ADR-0422 §6): layout and
+intrinsics read `source_size` over the scale, and paint maps the pixels it holds onto that
+extent, so pixels decoded smaller than the source lay out and fit as the full decode does. A
+nine-slice's `center` is in source pixels, and paint and `paint_rect_in` scale it by the pixels'
+share of the source on each axis before they slice.
+`RenderImage::box_size` is the box a layout takes under folded constraints, and `compute_size`
+calls it, so an owner that predicts the box shares the one rule. A new image of the same source
+marks paint alone; a new source size marks layout. An owner that wants the constraints hands the
+object a `DisplayDemand` (ADR-0422 §1): layout writes the folded constraints into it and, when they
+changed, runs the owner's wake once, which schedules nothing of its own. Replacing the demand
+with another record marks layout, so the new one is written at the next layout. Paint records
+that it ran in the demand, pixels or none, and runs the wake at the first paint (ADR-0431 §2): a
+sliver paints only the children in its visible extent, so the owner reads `painted` as shown.
+`harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it`,
+`harness_image_slices_a_reduced_decode_at_its_scaled_centre`,
+`harness_image_box_size_is_the_box_its_layout_takes` and
+`harness_image_writes_its_folded_constraints_to_its_display_demand` and
+`harness_image_marks_its_display_demand_painted_at_its_first_paint` pin them.
 
 ### Rounded clips hit the shape they paint
 
@@ -1376,6 +1483,26 @@ it holds with the frame, and the raster host damages the texture's users in it
 and `perf_a_texture_frame_republishes_the_held_version` in flui-widgets. It is not a
 repaint boundary; the `Texture` widget puts one above it, so the texture is composited in
 a layer of its own.
+
+### A scene view is hit only where its raycast meets a mesh
+
+`RenderScene3dView` fills the largest box its constraints allow, as `RenderTexture` does, and
+paints its `Scene3d` over that box with `Canvas::draw_scene3d`, repainting only for an unequal
+scene. Its `hit_test` answers `Scene3d::raycast` at the position in that box, so the scene's empty
+background hits nothing and a pointer there reaches what lies behind; `size_for` and `pick` are
+the sizing and the raycast the `Scene3dView` widget's tap callback uses, so a pick reads the
+viewport the paint does (ADR-0436 §2). Pinned by
+`harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh`.
+
+It takes one optional child, the live surface of one instance's material (ADR-0438). With a
+`SurfaceBinding` the child is laid out tight at the binding's size, painted inside
+`PaintContext::with_mesh_surface` under the `MeshSurfaceId` the view minted at construction, and
+the painted scene binds that id as a `SurfaceContent::Layer` on the instance, so the child's
+subtree is recorded before the scene that samples it. A hit on the bound instance enters the child
+at the hit's `surface_2d_point` (`uv` times the binding's size) through a translation entry, then
+the view reports itself hit, so a widget in the child wins a gesture over the view's own `on_pick`.
+The child's paint transform and window geometry stay its flat layout at the view's origin.
+Pinned by `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface`.
 
 ### Assistive activation is a semantics action of the detector, not a handler object
 
@@ -1444,11 +1571,9 @@ as follows.
   a residual the list leaves at its edge goes on in the header or in the scrollable around it
   under the same sequence (§4): `collapsing_header_inherits_the_fling_across_its_collapse`,
   `fling_handoff_inherits_sequence_across_three_levels`. The residual is the run's speed at the
-  edge and the outer list's first moving frame goes at it
-  (`a_fling_handed_across_the_boundary_keeps_its_speed`), but neither list moves in the frame
-  after the crossing
-  ([gaps](../../docs/gaps.md#a-fling-handed-to-the-scrollable-around-it-stands-still-for-a-frame)),
-  and no fling is handed the other way, from the outer list to the inner one
+  edge and the outer list moves at it on the frame right after the crossing
+  (`a_fling_handed_across_the_boundary_keeps_its_speed`), though no fling is handed the other way,
+  from the outer list to the inner one
   ([gaps](../../docs/gaps.md#a-fling-is-never-handed-from-a-scrollable-to-the-one-inside-it)).
 - **A snapping header under a pull to refresh**. `post_scroll` runs leaf to root, so a
   pull at the list's start opens the header before it reaches the indicator. The indicator decides at
@@ -1493,12 +1618,15 @@ pins the barrier and the refused click on covered content, and
 ### Tap regions have no surface object
 
 Flutter's `RenderTapRegionSurface` wraps the application and collects the `TapRegion`s below
-it, so that a tap can be classified as inside or outside each. FLUI has no tap regions yet
-([gaps](../../docs/gaps.md#no-tap-regions)), and no surface object will wrap the application for
-them: every contact's down is hit-tested and routed by the presentation's gesture binding,
-which is where the regions on its path are known. What that leaves out is a second, nested
-surface with its own set of regions, for which no use was found. No test holds this until tap
-regions are built.
+it, so that a tap can be classified as inside or outside each. FLUI has no surface object: the
+presentation's gesture binding hit-tests and routes every contact's down, so it classifies the
+contact against the regions on that path (ADR-0424). A `RenderTapRegion` only marks its own hit
+entry with its `TapRegionMember` and publishes its `RenderId` into a `SubtreeAnchor` while
+mounted; a `RenderTapRegionScope` marks its entry with a `TapRegionScopeMark`. A region is on
+the path of every point inside its box and blocks nothing painted below it. What that leaves
+out is a second, nested surface with its own set of regions, for which no use was found.
+`harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below` and
+`harness_tap_region_scope_marks_its_hit_entry` hold the marks.
 
 ### A proxy box is a one-child `RenderBox`, not a base object
 

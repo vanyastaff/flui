@@ -391,36 +391,54 @@ struct Subclassing {
 
 impl Subclassing {
     fn load() -> Result<Self, i32> {
-        let failed = || os_code(windows::core::Error::from_thread().code());
-        // SAFETY: loads (or finds loaded) the common controls from the
-        // system folder only, never a `comctl32.dll` beside the executable;
-        // the module stays loaded for the process's life, which the pointers
-        // below rely on.
-        let module =
-            unsafe { LoadLibraryExW(w!("comctl32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
-                .map_err(|error| os_code(error.code()))?;
-        let find = |ordinal: usize| {
-            // SAFETY: an ordinal passed as the name, as `MAKEINTRESOURCE`
-            // does; the module is the one loaded above.
-            unsafe { GetProcAddress(module, PCSTR(ordinal as *const u8)) }.ok_or_else(failed)
-        };
-        let (set, get, remove, default) = (find(410)?, find(411)?, find(412)?, find(413)?);
-        // SAFETY: ordinals 410 to 413 of `comctl32.dll` are
-        // `SetWindowSubclass`, `GetWindowSubclass`, `RemoveWindowSubclass`
-        // and `DefSubclassProc` in every version since 5.8, with these
-        // signatures (commctrl.h).
-        unsafe {
-            Ok(Self {
-                set: std::mem::transmute::<unsafe extern "system" fn() -> isize, SetSubclass>(set),
-                get: std::mem::transmute::<unsafe extern "system" fn() -> isize, GetSubclass>(get),
-                remove: std::mem::transmute::<unsafe extern "system" fn() -> isize, RemoveSubclass>(
-                    remove,
-                ),
-                default: std::mem::transmute::<unsafe extern "system" fn() -> isize, DefaultSubclass>(
-                    default,
-                ),
-            })
-        }
+        static SUBCLASSING: std::sync::OnceLock<Result<Subclassing, i32>> =
+            std::sync::OnceLock::new();
+        *SUBCLASSING.get_or_init(|| {
+            let failed = || os_code(windows::core::Error::from_thread().code());
+            // SAFETY: loads (or finds loaded) the common controls from the
+            // system folder only, never a `comctl32.dll` beside the executable;
+            // on success the module stays loaded for the process's life, which
+            // the pointers below rely on.
+            let module =
+                unsafe { LoadLibraryExW(w!("comctl32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                    .map_err(|error| os_code(error.code()))?;
+            let find = |ordinal: usize| {
+                // SAFETY: an ordinal passed as the name, as `MAKEINTRESOURCE`
+                // does; the module is the one loaded above.
+                unsafe { GetProcAddress(module, PCSTR(ordinal as *const u8)) }.ok_or_else(failed)
+            };
+            let resolved = (|| -> Result<Self, i32> {
+                let (set, get, remove, default) = (find(410)?, find(411)?, find(412)?, find(413)?);
+                // SAFETY: ordinals 410 to 413 of `comctl32.dll` are
+                // `SetWindowSubclass`, `GetWindowSubclass`, `RemoveWindowSubclass`
+                // and `DefSubclassProc` in every version since 5.8, with these
+                // signatures (commctrl.h).
+                unsafe {
+                    Ok(Self {
+                        set: std::mem::transmute::<unsafe extern "system" fn() -> isize, SetSubclass>(
+                            set,
+                        ),
+                        get: std::mem::transmute::<unsafe extern "system" fn() -> isize, GetSubclass>(
+                            get,
+                        ),
+                        remove: std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            RemoveSubclass,
+                        >(remove),
+                        default: std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            DefaultSubclass,
+                        >(default),
+                    })
+                }
+            })();
+            if resolved.is_err() {
+                // SAFETY: `module` was acquired by `LoadLibraryExW` above and
+                // no function pointer from it escapes on error.
+                let _ = unsafe { windows::Win32::Foundation::FreeLibrary(module) };
+            }
+            resolved
+        })
     }
 }
 

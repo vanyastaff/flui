@@ -698,6 +698,193 @@ fn a_repaint_keeps_the_chunks_of_the_render_objects_that_owe_no_paint() {
     );
 }
 
+/// A parent that fills 100×100 with the colour it holds and then paints its
+/// one child at its origin. The colour is a cell a test changes without
+/// marking the parent.
+#[derive(Debug)]
+struct Backed(std::rc::Rc<std::cell::Cell<flui_painting::styling::Color>>);
+
+impl flui_foundation::inspect::Inspect for Backed {
+    fn kind(&self) -> &'static str {
+        "Backed"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for Backed {
+    type Arity = flui_foundation::Single;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Single,
+            flui_rendering::parent_data::BoxParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        let constraints = *ctx.constraints();
+        ctx.layout_child(0, constraints.loosen())?;
+        Ok(constraints.constrain(Size::new(100.0, 100.0)))
+    }
+
+    flui_rendering::forward_single_child_box_queries!();
+
+    fn paint(&self, ctx: &mut flui_rendering::context::PaintContext<'_, flui_foundation::Single>) {
+        ctx.canvas().draw_rect(
+            flui_foundation::geometry::Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            &flui_painting::paint::Paint::fill(self.0.get()),
+        );
+        ctx.paint_child();
+    }
+
+    fn hit_test(
+        &self,
+        _ctx: &mut flui_rendering::context::BoxHitTestContext<
+            '_,
+            flui_foundation::Single,
+            flui_rendering::parent_data::BoxParentData,
+        >,
+    ) -> bool {
+        false
+    }
+}
+
+/// A render object a descendant's mark walked through records its commands
+/// again and keeps its chunk when they are the ones it recorded before, so a
+/// change deep in a boundary damages what changed and not the backgrounds
+/// above it; one that records other commands gets a new recording
+/// (ADR-0304 §2).
+///
+/// Red-check: keep a chunk only by its flags (the backgrounds are new
+/// recordings and the damage is theirs), and keep every chunk a mark walked
+/// through (the background that changed colour keeps its old recording).
+#[test]
+fn a_render_object_above_a_change_keeps_the_chunk_it_records_again() {
+    use flui_painting::styling::Color;
+
+    let outer_colour = std::rc::Rc::new(std::cell::Cell::new(Color::rgb(0, 128, 0)));
+    let (owner, registry) = mount(
+        box_node(RenderRepaintBoundary::new()).label("root").child(
+            box_node(Backed(std::rc::Rc::clone(&outer_colour)))
+                .label("outer")
+                .child(
+                    box_node(Backed(std::rc::Rc::new(std::cell::Cell::new(Color::rgb(
+                        128, 128, 128,
+                    )))))
+                    .label("inner")
+                    .child(leaf().label("leaf")),
+                ),
+        ),
+    );
+    let get = |name| registry.get(name).expect("labelled");
+    let (root, outer, inner, leaf) = (get("root"), get("outer"), get("inner"), get("leaf"));
+    let mut scene = SceneHost::new();
+    let mut owner = frame(&mut scene, owner);
+    let first = content(&scene, &owner, root);
+
+    update_render_object::<RenderColoredBox>(&mut owner, leaf, |leaf| {
+        leaf.set_color([0.0, 0.0, 1.0, 1.0])
+    });
+    let mut owner = frame(&mut scene, owner);
+    let second = content(&scene, &owner, root);
+    assert!(
+        !Arc::ptr_eq(&first, &second),
+        "precondition: the boundary repainted"
+    );
+    for above in [outer, inner] {
+        assert_eq!(
+            chunk_version(&first, above),
+            chunk_version(&second, above),
+            "a render object above the change that records the same keeps its chunk"
+        );
+    }
+    assert_ne!(chunk_version(&first, leaf), chunk_version(&second, leaf));
+    let leaf_damage = DamageRegion::Region(Region::new(
+        DamageRect::try_covering(
+            flui_foundation::geometry::Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            (800, 600),
+        )
+        .expect("finite")
+        .expect("on the surface"),
+    ));
+    assert_eq!(
+        scene.owner_mut().patch_damage(),
+        leaf_damage,
+        "only the leaf is damaged, not the backgrounds above it"
+    );
+
+    // The outer background changes what it paints and is not marked; the
+    // leaf's mark walks through it.
+    outer_colour.set(Color::rgb(128, 0, 0));
+    update_render_object::<RenderColoredBox>(&mut owner, leaf, |leaf| {
+        leaf.set_color([1.0, 0.0, 0.0, 1.0])
+    });
+    let owner = frame(&mut scene, owner);
+    let third = content(&scene, &owner, root);
+    assert_ne!(
+        chunk_version(&second, outer),
+        chunk_version(&third, outer),
+        "a render object above the change that records other commands is a new recording"
+    );
+    assert_eq!(
+        chunk_version(&second, inner),
+        chunk_version(&third, inner),
+        "the background between them recorded the same again"
+    );
+}
+
+/// A render object no mark walked through keeps its chunk by its flags,
+/// without reading what it would record: one that changes what it paints
+/// and is not marked keeps its old recording when its boundary repaints for
+/// a sibling, which is how a missing mark shows (ADR-0304 §2).
+///
+/// Red-check: compare the commands of every paint, the clean ones included
+/// (the unmarked background is a new recording).
+#[test]
+fn a_render_object_no_mark_walked_through_keeps_its_chunk_unread() {
+    use flui_painting::styling::Color;
+
+    let colour = std::rc::Rc::new(std::cell::Cell::new(Color::rgb(0, 128, 0)));
+    let (owner, registry) = mount(
+        box_node(RenderRepaintBoundary::new()).label("root").child(
+            box_node(RenderFlex::row())
+                .child(
+                    box_node(Backed(std::rc::Rc::clone(&colour)))
+                        .label("unmarked")
+                        .child(leaf()),
+                )
+                .child(leaf().label("sibling")),
+        ),
+    );
+    let get = |name| registry.get(name).expect("labelled");
+    let (root, unmarked, sibling) = (get("root"), get("unmarked"), get("sibling"));
+    let mut scene = SceneHost::new();
+    let mut owner = frame(&mut scene, owner);
+    let first = content(&scene, &owner, root);
+
+    colour.set(Color::rgb(128, 0, 0));
+    update_render_object::<RenderColoredBox>(&mut owner, sibling, |leaf| {
+        leaf.set_color([0.0, 0.0, 1.0, 1.0])
+    });
+    let owner = frame(&mut scene, owner);
+    let second = content(&scene, &owner, root);
+    assert!(
+        !Arc::ptr_eq(&first, &second),
+        "precondition: the boundary repainted"
+    );
+    assert_ne!(
+        chunk_version(&first, sibling),
+        chunk_version(&second, sibling)
+    );
+    assert_eq!(
+        chunk_version(&first, unmarked),
+        chunk_version(&second, unmarked),
+        "a paint the flags clear keeps its chunk without its commands being read"
+    );
+}
+
 /// A render object that laid out, or that owes no paint but moved in its
 /// boundary, records its chunk again: layout leaves it unmarked, and the
 /// parent that moved it laid out (ADR-0304 §2).

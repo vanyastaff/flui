@@ -63,16 +63,13 @@ pub type GlobalPointerHandler = Rc<dyn Fn(&PointerEvent)>;
 
 #[derive(Clone)]
 struct RouteRegistration {
-    identity: Rc<()>,
+    id: core::num::NonZeroU64,
     handler: PointerRouteHandler,
 }
 
 impl RouteRegistration {
-    fn new(handler: PointerRouteHandler) -> Self {
-        Self {
-            identity: Rc::new(()),
-            handler,
-        }
+    const fn new(id: core::num::NonZeroU64, handler: PointerRouteHandler) -> Self {
+        Self { id, handler }
     }
 }
 
@@ -93,6 +90,8 @@ impl RouteRegistration {
 pub struct PointerRouter {
     closed: std::cell::Cell<bool>,
     close_mode: crate::close::CloseTombstone,
+    next_id: flui_foundation::IdMint<core::num::NonZeroU64>,
+    removals: std::cell::Cell<u64>,
     /// Routes per pointer ID
     routes: RefCell<FxHashMap<PointerId, Vec<RouteRegistration>>>,
 
@@ -145,10 +144,22 @@ impl PointerRouter {
         Self {
             closed: std::cell::Cell::new(false),
             close_mode: crate::close::CloseTombstone::default(),
+            next_id: flui_foundation::IdMint::new(),
+            removals: std::cell::Cell::new(0),
             routes: RefCell::new(FxHashMap::default()),
             global_handlers: RefCell::new(Vec::new()),
             withdrawn: RefCell::new(Vec::new()),
         }
+    }
+
+    fn mint_registration_id(&self) -> core::num::NonZeroU64 {
+        self.next_id
+            .next()
+            .expect("BUG: pointer router registration ID space exhausted")
+    }
+
+    fn note_removal(&self) {
+        self.removals.set(self.removals.get().saturating_add(1));
     }
 
     /// Add a route handler for a specific pointer.
@@ -165,11 +176,12 @@ impl PointerRouter {
             failure.finish();
             return;
         }
+        let id = self.mint_registration_id();
         self.routes
             .borrow_mut()
             .entry(pointer)
             .or_default()
-            .push(RouteRegistration::new(handler));
+            .push(RouteRegistration::new(id, handler));
 
         tracing::trace!(?pointer, "Added pointer route");
     }
@@ -198,6 +210,7 @@ impl PointerRouter {
             }
         };
         if removed {
+            self.note_removal();
             tracing::trace!(?pointer, "Removed pointer route");
         }
         removed
@@ -214,6 +227,9 @@ impl PointerRouter {
     pub fn remove_all_routes(&self, pointer: PointerId) {
         let removed = self.routes.borrow_mut().remove(&pointer);
         let had_routes = removed.is_some();
+        if had_routes {
+            self.note_removal();
+        }
         // Callback captures are user code. Retire them after the registry's
         // borrow ends, including when they register another route for this ID.
         Self::retire_handlers(removed.into_iter().flatten());
@@ -233,9 +249,10 @@ impl PointerRouter {
             failure.finish();
             return;
         }
+        let id = self.mint_registration_id();
         self.global_handlers
             .borrow_mut()
-            .push(RouteRegistration::new(handler));
+            .push(RouteRegistration::new(id, handler));
         tracing::trace!("Added global pointer handler");
     }
 
@@ -258,6 +275,7 @@ impl PointerRouter {
     /// running callback code. The handlers wait for [`Self::close_with_mode`].
     pub(crate) fn withdraw(&self) {
         self.closed.set(true);
+        self.note_removal();
         let routes = std::mem::take(&mut *self.routes.borrow_mut());
         let globals = std::mem::take(&mut *self.global_handlers.borrow_mut());
         self.withdrawn
@@ -277,6 +295,7 @@ impl PointerRouter {
         };
 
         if removed {
+            self.note_removal();
             tracing::trace!("Removed global pointer handler");
         }
 
@@ -290,6 +309,9 @@ impl PointerRouter {
     /// under containment (ADR-0281 §3).
     pub fn clear_global_handlers(&self) {
         let removed = std::mem::take(&mut *self.global_handlers.borrow_mut());
+        if !removed.is_empty() {
+            self.note_removal();
+        }
         Self::retire_handlers(removed);
     }
 
@@ -345,11 +367,16 @@ impl PointerRouter {
         let global_handlers: SmallVec<[RouteRegistration; 4]> =
             self.global_handlers.borrow().iter().cloned().collect();
 
+        let removals_at_snapshot = self.removals.get();
         let mut first_panic = FirstPanic::new();
 
         // Per-pointer handlers first.
-        for RouteRegistration { identity, handler } in pointer_handlers {
-            if pointer.is_some_and(|pointer| self.contains_route(pointer, &identity)) {
+        for RouteRegistration { id, handler } in pointer_handlers {
+            let still_live = (removals_at_snapshot == self.removals.get()
+                && removals_at_snapshot < u64::MAX
+                && !self.closed.get())
+                || pointer.is_some_and(|pointer| self.contains_route(pointer, id));
+            if still_live {
                 let delivered = caught(|| handler(event));
                 keep_first(&mut first_panic, delivered, "per-pointer router callback");
             }
@@ -366,8 +393,12 @@ impl PointerRouter {
         }
 
         // Global handlers after per-pointer.
-        for RouteRegistration { identity, handler } in global_handlers {
-            if self.contains_global_handler(&identity) {
+        for RouteRegistration { id, handler } in global_handlers {
+            let still_live = (removals_at_snapshot == self.removals.get()
+                && removals_at_snapshot < u64::MAX
+                && !self.closed.get())
+                || self.contains_global_handler(id);
+            if still_live {
                 let delivered = caught(|| handler(event));
                 keep_first(&mut first_panic, delivered, "global router callback");
             }
@@ -384,20 +415,20 @@ impl PointerRouter {
     }
 
     /// Whether a snapshotted per-pointer callback is still registered.
-    fn contains_route(&self, pointer: PointerId, identity: &Rc<()>) -> bool {
+    fn contains_route(&self, pointer: PointerId, id: core::num::NonZeroU64) -> bool {
         self.routes.borrow().get(&pointer).is_some_and(|handlers| {
             handlers
-                .iter()
-                .any(|candidate| Rc::ptr_eq(&candidate.identity, identity))
+                .binary_search_by_key(&id, |candidate| candidate.id)
+                .is_ok()
         })
     }
 
     /// Whether a snapshotted global callback is still registered.
-    fn contains_global_handler(&self, identity: &Rc<()>) -> bool {
+    fn contains_global_handler(&self, id: core::num::NonZeroU64) -> bool {
         self.global_handlers
             .borrow()
-            .iter()
-            .any(|candidate| Rc::ptr_eq(&candidate.identity, identity))
+            .binary_search_by_key(&id, |candidate| candidate.id)
+            .is_ok()
     }
 
     /// Check if any handlers are registered for a pointer.
@@ -429,6 +460,9 @@ impl PointerRouter {
     pub fn clear(&self) {
         let routes = std::mem::take(&mut *self.routes.borrow_mut());
         let global_handlers = std::mem::take(&mut *self.global_handlers.borrow_mut());
+        if !routes.is_empty() || !global_handlers.is_empty() {
+            self.note_removal();
+        }
         Self::retire_handlers(routes.into_values().flatten().chain(global_handlers));
     }
 

@@ -255,6 +255,30 @@ pub fn switching_to_a_value_stops_the_bars() {
     t.finish_unchecked(RUNS);
 }
 
+/// An indicator mounted with a value runs nothing; turned indeterminate, it
+/// starts its bars from the start of a cycle on the next frame and runs them.
+pub fn a_value_turned_indeterminate_starts_the_bars() {
+    let mut t = mount_bar(
+        TextDirection::Ltr,
+        LinearProgressIndicator::new().value(Some(0.25)),
+    );
+    assert!(
+        !t.freeze_at(Duration::ZERO).ticking(),
+        "determinate: nothing runs"
+    );
+    assert_eq!(bars(&mut t), [(0.0, 60.0)]);
+    t.replace_root(view(TextDirection::Ltr, LinearProgressIndicator::new()));
+    t.pump();
+    assert!(
+        t.freeze_at(Duration::ZERO).ticking(),
+        "indeterminate: running"
+    );
+    assert_bars_at(&mut t, 0);
+    t.pump_for(ms(200));
+    assert_bars_at(&mut t, 200);
+    t.finish_unchecked(RUNS);
+}
+
 pub fn values_outside_the_range_are_clamped() {
     for (value, right) in [(Some(-1.0), 0.0), (Some(f64::NAN), 0.0), (Some(3.0), WIDTH)] {
         let mut t = mount_bar(

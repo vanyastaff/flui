@@ -24,7 +24,10 @@ pub(crate) mod font_resolve;
 mod host;
 mod system_fallback;
 
+pub(crate) use context::AuthoredSpans;
 pub(crate) use context::FontsKey;
+#[cfg(test)]
+pub(crate) use context::SPARE_SPAN_TEXT;
 pub use context::{FallbackOrder, FontCollection, HostFaceCache, HostFontFeed, TextContext};
 pub use error::TextLayoutError;
 pub use host::HostFonts;

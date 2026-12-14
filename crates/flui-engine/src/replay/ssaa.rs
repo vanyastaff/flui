@@ -59,26 +59,6 @@ use crate::{
 /// while keeping wasted texels below ~4× for typical (>16 px) tiles.
 const SSAA_BUCKET_ALIGNMENT: u32 = 64;
 
-/// Fullscreen quad for the 2×→1× downsample pass.
-///
-/// Two triangles covering NDC [-1,1]×[-1,1]. UV (0,0) = top-left, (1,1) =
-/// bottom-right (wgpu top-left origin). The vertex shader scales UV by
-/// `crop_uv` to address only the content region inside a bucket allocation.
-///
-/// Hoisted to a module-level const so the buffer is created ONCE in
-/// `SsaaDownsamplePipeline::new` and reused for every frame — avoid per-draw
-/// `create_buffer_init` (allocation + upload on every path AA draw call).
-#[rustfmt::skip]
-const SSAA_QUAD_VERTICES: &[f32] = &[
-    // position (x,y)   UV (u,v)
-    -1.0,  1.0,         0.0, 0.0, // top-left
-    -1.0, -1.0,         0.0, 1.0, // bottom-left
-     1.0, -1.0,         1.0, 1.0, // bottom-right
-    -1.0,  1.0,         0.0, 0.0, // top-left
-     1.0, -1.0,         1.0, 1.0, // bottom-right
-     1.0,  1.0,         1.0, 0.0, // top-right
-];
-
 /// Pipeline for the 2×→1× box-filter downsample pass used by SSAA path AA.
 ///
 /// The pipeline samples a 2× supersampled source texture (premultiplied RGBA)
@@ -95,8 +75,6 @@ pub(crate) struct SsaaDownsamplePipeline {
     /// Bind group layout: binding 0 = source texture, binding 1 = linear sampler,
     /// binding 2 = crop_uv uniform buffer.
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
-    /// Fullscreen quad vertex buffer, created once and reused every draw call.
-    pub(crate) quad_vertex_buffer: wgpu::Buffer,
 }
 
 impl SsaaDownsamplePipeline {
@@ -110,13 +88,6 @@ impl SsaaDownsamplePipeline {
         output_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("SSAA Box Downsample Shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(
-                crate::shaders::BOX_DOWNSAMPLE,
-            )),
-        });
-
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("SSAA Downsample Bind Group Layout"),
             entries: &[
@@ -153,72 +124,20 @@ impl SsaaDownsamplePipeline {
             ],
         });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("SSAA Downsample Pipeline Layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("SSAA Box Downsample Pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    // Two f32 position + two f32 UV per vertex.
-                    array_stride: 4 * std::mem::size_of::<f32>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+        let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
+            gpu,
+            crate::filters::pass::FullscreenPipelineSpec {
+                label: "SSAA Box Downsample Pipeline",
+                bind_group_layouts: &[Some(&bind_group_layout)],
+                wgsl: crate::shaders::BOX_DOWNSAMPLE,
+                surface_format: output_format,
+                constants: &[],
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: output_format,
-                    // Premultiplied source-over: the downsampled tile is premultiplied;
-                    // compositing onto a pre-cleared transparent output uses src-factor One.
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: None,
-        });
-
-        // Create the fullscreen quad vertex buffer ONCE — reused for every
-        // SSAA downsample draw call within this pipeline's lifetime.
-        let quad_vertex_buffer = {
-            use wgpu::util::DeviceExt as _;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("SSAA Downsample Quad VB"),
-                contents: bytemuck::cast_slice(SSAA_QUAD_VERTICES),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        };
+        );
 
         Self {
             pipeline,
             bind_group_layout,
-            quad_vertex_buffer,
         }
     }
 }
@@ -404,7 +323,11 @@ impl GpuReplay {
                 "SSAA path exceeds max tile size; rendering aliased (complete, no AA) \
                  to avoid silent truncation"
             );
-            let fallback_segment = op.try_to_segment()?;
+            let mut fallback_segment = op.try_to_segment()?;
+            if !op.blend.is_advanced() && op.blend != flui_painting::paint::BlendMode::SrcOver {
+                fallback_segment.tess_batches[0].pipeline_key =
+                    crate::pipelines::variants::PipelineKey::with_blend(op.blend);
+            }
             self.flush_segment(
                 &fallback_segment,
                 viewport_size,
@@ -441,21 +364,24 @@ impl GpuReplay {
         // One answer for the work admission, the backdrop and the membership
         // plane, so the three cannot disagree.
         let isolates_coverage = crate::pipelines::variants::coverage_must_not_fold(op.blend);
+        let needs_downsample = isolates_coverage || op.blend.is_advanced();
 
         if self.filter_attachment_depth != 0 {
             resources.admit_foreground_target((bucket_w, bucket_h), surface_format, 1)?;
-            resources.admit_foreground_target((tile_w, tile_h), surface_format, 1)?;
-            let downsample_count = if isolates_coverage { 2 } else { 1 };
-            let work = (tile_w as usize)
-                .checked_mul(tile_h as usize)
-                .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
-                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            resources.admit_effect_work(work)?;
-            resources.reserve_prepared(crate::device::domain::PreparedCost {
-                gpu_bytes: 80 * downsample_count,
-                cpu_bytes: 80 * downsample_count,
-                objects: 6 * downsample_count,
-            })?;
+            if needs_downsample {
+                resources.admit_foreground_target((tile_w, tile_h), surface_format, 1)?;
+                let downsample_count = if isolates_coverage { 2 } else { 1 };
+                let work = (tile_w as usize)
+                    .checked_mul(tile_h as usize)
+                    .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
+                    .ok_or(crate::error::Error::PreparedResourceOverflow)?;
+                resources.admit_effect_work(work)?;
+                resources.reserve_prepared(crate::device::domain::PreparedCost {
+                    gpu_bytes: 80 * downsample_count,
+                    cpu_bytes: 80 * downsample_count,
+                    objects: 6 * downsample_count,
+                })?;
+            }
         }
 
         let coverage_backdrop = if isolates_coverage {
@@ -677,16 +603,9 @@ impl GpuReplay {
         resources.layer_texture_pool_mut().release(super_tex);
         let isolated = match coverage_backdrop {
             Some(backdrop) => {
-                let mut membership = match remapped_segment.try_clone_for_remap() {
-                    Ok(seg) => seg,
-                    Err(err) => {
-                        let pool = resources.layer_texture_pool_mut();
-                        backdrop.release(pool);
-                        pool.release(one_x_tile);
-                        return Err(err);
-                    }
-                };
-                for vertex in &mut membership.vertices {
+                // `remapped_segment` is no longer read after this pass: reuse
+                // its vertex buffer in place instead of cloning the segment.
+                for vertex in &mut remapped_segment.vertices {
                     vertex.color = [1.0; 4];
                 }
                 let supersampled =
@@ -695,7 +614,7 @@ impl GpuReplay {
                         .acquire(bucket_w, bucket_h, surface_format);
                 self.attachment_origin = AttachmentOrigin::ROOT;
                 let membership_result = self.flush_segment(
-                    &membership,
+                    &remapped_segment,
                     (supersample_w, supersample_h),
                     device,
                     queue,
@@ -772,7 +691,7 @@ impl GpuReplay {
                     return Err(err);
                 }
                 let blend_op = AdvancedBlendOp {
-                    foreground: one_x_tile,
+                    foreground: one_x_tile.view(),
                     foreground_sampling: wgpu::FilterMode::Nearest,
                     mode: op.blend,
                     device_bounds: composite_bounds,
@@ -796,6 +715,7 @@ impl GpuReplay {
                     Some(&self.viewport_bind_group),
                     self.attachment_origin,
                 );
+                resources.layer_texture_pool_mut().release(one_x_tile);
                 tracing::trace!(
                     mode = ?op.blend,
                     bounds = ?composite_bounds,
@@ -914,7 +834,7 @@ impl GpuReplay {
             ],
         });
 
-        // Run the downsample pass using the cached quad vertex buffer.
+        // Run the vertex-less fullscreen triangle downsample pass.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("SSAA Box Downsample Pass"),
@@ -935,9 +855,7 @@ impl GpuReplay {
 
             pass.set_pipeline(&pipelines.ssaa_downsample.pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
-            // Cached VB — no per-draw allocation.
-            pass.set_vertex_buffer(0, pipelines.ssaa_downsample.quad_vertex_buffer.slice(..));
-            pass.draw(0..6, 0..1);
+            pass.draw(0..3, 0..1);
         }
 
         one_x_tile

@@ -528,7 +528,7 @@ struct Switched {
 }
 
 struct SwitchedState {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: Signal<bool>,
 }
 
 struct Outer(PressLog);
@@ -542,18 +542,14 @@ impl IntentAction<ActivateIntent> for Outer {
 
 impl StatefulView for Switched {
     type State = SwitchedState;
-    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         SwitchedState {
-            enabled: self.enabled.clone(),
+            enabled: self.enabled.bind(ctx),
         }
     }
 }
 
 impl ViewState<Switched> for SwitchedState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.enabled.bind(ctx);
-    }
-
     fn build(&self, view: &Switched, ctx: &dyn BuildContext) -> impl IntoView {
         let on_pressed = self.enabled.get(ctx).then(|| logging(&view.log, "press"));
         Actions::new(button(
@@ -674,23 +670,19 @@ struct UnderPolicy {
 }
 
 struct UnderPolicyState {
-    slow: flui_testing::widgets::SharedSignal<bool>,
+    slow: Signal<bool>,
 }
 
 impl StatefulView for UnderPolicy {
     type State = UnderPolicyState;
-    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         UnderPolicyState {
-            slow: self.slow.clone(),
+            slow: self.slow.bind(ctx),
         }
     }
 }
 
 impl ViewState<UnderPolicy> for UnderPolicyState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.slow.bind(ctx);
-    }
-
     fn build(&self, view: &UnderPolicy, ctx: &dyn BuildContext) -> impl IntoView {
         let timeout = if self.slow.get(ctx) { 400 } else { 300 };
         let settings = flui_interaction::gesture::GestureSettings::default()
@@ -772,23 +764,19 @@ struct UnderSwitchedBinding {
 }
 
 struct UnderSwitchedBindingState {
-    second: flui_testing::widgets::SharedSignal<bool>,
+    second: Signal<bool>,
 }
 
 impl StatefulView for UnderSwitchedBinding {
     type State = UnderSwitchedBindingState;
-    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         UnderSwitchedBindingState {
-            second: self.second.clone(),
+            second: self.second.bind(ctx),
         }
     }
 }
 
 impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.second.bind(ctx);
-    }
-
     fn build(&self, view: &UnderSwitchedBinding, ctx: &dyn BuildContext) -> impl IntoView {
         use flui_widgets::{Shortcuts, SingleActivator};
 
@@ -866,29 +854,23 @@ struct Stated {
 }
 
 struct StatedState {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
-    shown: flui_testing::widgets::SharedSignal<bool>,
-    first: flui_testing::widgets::SharedSignal<bool>,
+    enabled: Signal<bool>,
+    shown: Signal<bool>,
+    first: Signal<bool>,
 }
 
 impl StatefulView for Stated {
     type State = StatedState;
-    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         StatedState {
-            enabled: self.enabled.clone(),
-            shown: self.shown.clone(),
-            first: self.first.clone(),
+            enabled: self.enabled.bind(ctx),
+            shown: self.shown.bind(ctx),
+            first: self.first.bind(ctx),
         }
     }
 }
 
 impl ViewState<Stated> for StatedState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.enabled.bind(ctx);
-        self.shown.bind(ctx);
-        self.first.bind(ctx);
-    }
-
     fn build(&self, view: &Stated, ctx: &dyn BuildContext) -> impl IntoView {
         if !self.shown.get(ctx) {
             return flui_widgets::SizedBox::new(120.0, 60.0).boxed();
@@ -1310,23 +1292,19 @@ struct Toggled {
 }
 
 struct ToggledState {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: Signal<bool>,
 }
 
 impl StatefulView for Toggled {
     type State = ToggledState;
-    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         ToggledState {
-            enabled: self.enabled.clone(),
+            enabled: self.enabled.bind(ctx),
         }
     }
 }
 
 impl ViewState<Toggled> for ToggledState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.enabled.bind(ctx);
-    }
-
     fn build(&self, view: &Toggled, ctx: &dyn BuildContext) -> impl IntoView {
         let button = RawButton::new(flui_widgets::SizedBox::new(120.0, 60.0))
             .states_controller(view.states.clone());

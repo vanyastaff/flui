@@ -349,7 +349,7 @@ fn run_table(
 /// reports, with leading and trailing the offsets of those items,
 /// `paint = calcPaint(leading, trailing)` and `cache = calcCache(leading,
 /// trailing)`, where `calcPaint(a, b) = max(0, min(b, s + 100) - max(a, s))`
-/// and `calcCache(a, b) = min(max(0, min(b, s + rce) - max(a, s + origin)),
+/// and `calcCache(a, b) = min(max(0, min(b, s + origin + rce) - max(a, s + origin)),
 /// rce)`. The scroll and max paint extents are the whole 320.
 pub(super) fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
     const CASES: &[Case] = &[
@@ -366,7 +366,7 @@ pub(super) fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
             ],
         },
         // s = 30: window [0, 380]; paint = min(320, 130) - max(0, 30) = 100;
-        // cache = min(320, 410) - max(0, 0) = 320; item k at 40k - 30.
+        // cache = min(320, 380) - max(0, 0) = 320; item k at 40k - 30.
         Case {
             name: "scrolled 30",
             scroll: 30.0,
@@ -379,7 +379,7 @@ pub(super) fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
             ],
         },
         // s = 130: window [0, 480]; paint = min(320, 230) - 130 = 100; cache =
-        // min(320, 610) - 0 = 320; item k at 40k - 130.
+        // min(320, 480) - 0 = 320; item k at 40k - 130.
         Case {
             name: "scrolled 130",
             scroll: 130.0,
@@ -392,7 +392,7 @@ pub(super) fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
             ],
         },
         // s = 250: the list's last 70 px; paint = min(320, 350) - 250 = 70;
-        // layout = 70; cache = min(320, 850) - max(0, 0) = 320; item k at
+        // layout = 70; cache = min(320, 600) - max(0, 0) = 320; item k at
         // 40k - 250.
         Case {
             name: "last 70 px visible",
@@ -406,7 +406,7 @@ pub(super) fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
         },
         // s = 400, past the list: window [150, 750] starts in item 3 (floor
         // 3.75), so leading = 120 and trailing = 320; paint = min(320, 500) -
-        // max(120, 400) < 0 = 0; cache = min(320, 1000) - max(120, 150) = 170;
+        // max(120, 400) < 0 = 0; cache = min(320, 750) - max(120, 150) = 170;
         // item k at 40k - 400.
         Case {
             name: "scrolled past the end",
@@ -444,7 +444,7 @@ pub(super) fn harness_sliver_fixed_extent_list_geometry_by_scroll_offset() {
 /// laid out from measured extents, so the scroll extent is the sum, 240, and
 /// the geometry is Flutter's for a fully built list: `paint = calcPaint(0,
 /// 240) = max(0, min(240, s + 100) - max(0, s))` and `cache = calcCache(0,
-/// 240) = min(max(0, min(240, s + rce) - max(0, s + origin)), rce)`.
+/// 240) = min(max(0, min(240, s + origin + rce) - max(0, s + origin)), rce)`.
 pub(super) fn harness_sliver_list_geometry_by_scroll_offset() {
     const HEIGHTS: [f64; 6] = [30.0, 50.0, 20.0, 60.0, 40.0, 40.0];
     const CASES: &[Case] = &[
@@ -462,7 +462,7 @@ pub(super) fn harness_sliver_list_geometry_by_scroll_offset() {
             ],
         },
         // s = 90: paint = min(240, 190) - max(0, 90) = 100; cache = min(240,
-        // 530) - max(0, 0) = 240; child k at its offset - 90.
+        // 440) - max(0, 0) = 240; child k at its offset - 90.
         Case {
             name: "scrolled 90",
             scroll: 90.0,
@@ -477,7 +477,7 @@ pub(super) fn harness_sliver_list_geometry_by_scroll_offset() {
             ],
         },
         // s = 170: the last 70 px; paint = min(240, 270) - 170 = 70; cache =
-        // min(240, 690) - max(0, 0) = 240; child k at its offset - 170.
+        // min(240, 520) - max(0, 0) = 240; child k at its offset - 170.
         Case {
             name: "last 70 px visible",
             scroll: 170.0,
@@ -490,7 +490,7 @@ pub(super) fn harness_sliver_list_geometry_by_scroll_offset() {
             ],
         },
         // s = 300, past the list: paint = min(240, 400) - max(0, 300) < 0 = 0;
-        // cache = min(240, 900) - max(0, 300 - 250) = 190; the cache window
+        // cache = min(240, 650) - max(0, 300 - 250) = 190; the cache window
         // starts at 50, inside child 1, so children 1 to 5 stay laid out at
         // their offset - 300.
         Case {
@@ -577,7 +577,7 @@ pub(super) fn harness_sliver_grid_geometry_by_scroll_offset() {
             ],
         },
         // s = 50: paint = min(174, 150) - max(0, 50) = 100; cache = min(174,
-        // 450) - 0 = 174; tile in row r at 36r - 50.
+        // 400) - 0 = 174; tile in row r at 36r - 50.
         Case {
             name: "scrolled 50",
             scroll: 50.0,
@@ -591,7 +591,7 @@ pub(super) fn harness_sliver_grid_geometry_by_scroll_offset() {
             ],
         },
         // s = 120: paint = min(174, 220) - max(0, 120) = 54; cache = min(174,
-        // 590) - 0 = 174; tile in row r at 36r - 120.
+        // 470) - 0 = 174; tile in row r at 36r - 120.
         Case {
             name: "last 54 px visible",
             scroll: 120.0,
@@ -603,7 +603,7 @@ pub(super) fn harness_sliver_grid_geometry_by_scroll_offset() {
             ],
         },
         // s = 200, past the grid: paint = min(174, 300) - max(0, 200) < 0 = 0;
-        // cache = min(174, 750) - max(0, 0) = 174; tile in row r at 36r - 200.
+        // cache = min(174, 550) - max(0, 0) = 174; tile in row r at 36r - 200.
         Case {
             name: "scrolled past the end",
             scroll: 200.0,
@@ -612,7 +612,7 @@ pub(super) fn harness_sliver_grid_geometry_by_scroll_offset() {
         },
         // s = 300: the cache window [50, 650] starts in row 1 (floor 1.38),
         // so leading = 36 and trailing = 174; paint = min(174, 400) - max(36,
-        // 300) < 0 = 0; cache = min(174, 900) - max(36, 50) = 124; tile in row
+        // 300) < 0 = 0; cache = min(174, 650) - max(36, 50) = 124; tile in row
         // r at 36r - 300.
         Case {
             name: "window starts in the second row",
@@ -803,7 +803,7 @@ pub(super) fn harness_sliver_fill_remaining_geometry_by_scroll_offset() {
             children: &[full("c0", 0.0, 120.0)],
         },
         // s = 50: scroll 20: paint = min(120, 120) - 20 = 100; cache = min(120,
-        // 390) - max(0, 20 - 20) = 120; child at -20.
+        // 370) - max(0, 20 - 20) = 120; child at -20.
         Case {
             name: "tall child scrolled 20",
             scroll: 50.0,
@@ -973,7 +973,7 @@ pub(super) fn harness_sliver_fill_remaining_and_overscroll_geometry_by_scroll_of
             children: &[full("c0", 0.0, 120.0)],
         },
         // s = 50: scroll 20, remaining 100: max_extent = max(120, 100) =
-        // 120; paint = 100; cache = min(120, 390) - 0 = 120; child at -20.
+        // 120; paint = 100; cache = min(120, 370) - 0 = 120; child at -20.
         Case {
             name: "tall child scrolled 20",
             scroll: 50.0,
@@ -1077,7 +1077,7 @@ pub(super) fn harness_sliver_fill_viewport_geometry_by_scroll_offset() {
                 full("c4", 200.0, 50.0),
             ],
         },
-        // s = 75: paint = min(250, 175) - 75 = 100; cache = min(250, 500) - 0 =
+        // s = 75: paint = min(250, 175) - 75 = 100; cache = min(250, 425) - 0 =
         // 250; child k at 50k - 75.
         Case {
             name: "half, scrolled 75",
@@ -1117,7 +1117,7 @@ pub(super) fn harness_sliver_fill_viewport_geometry_by_scroll_offset() {
                 full("c4", 300.0, 75.0),
             ],
         },
-        // s = 200: paint = min(375, 300) - 200 = 100; cache = min(375, 750) -
+        // s = 200: paint = min(375, 300) - 200 = 100; cache = min(375, 550) -
         // 0 = 375, below the remaining 550; child k at 75k - 200.
         Case {
             name: "three quarters, scrolled 200",
@@ -1131,7 +1131,7 @@ pub(super) fn harness_sliver_fill_viewport_geometry_by_scroll_offset() {
             ],
         },
         // s = 275, the end: paint = min(375, 375) - 275 = 100; cache =
-        // min(375, 875) - max(0, 275 - 250) = 350; child k at 75k - 275.
+        // min(375, 625) - max(0, 275 - 250) = 350; child k at 75k - 275.
         Case {
             name: "three quarters, at the end",
             scroll: 275.0,
@@ -1295,7 +1295,7 @@ pub(super) fn harness_sliver_cross_axis_group_geometry_by_scroll_offset() {
             ],
         },
         // s = 150, the end of both tracks: nothing paints; cache = min(150,
-        // 650) - max(0, 150 - 150) = 150.
+        // 500) - max(0, 150 - 150) = 150.
         Case {
             name: "scrolled past both tracks",
             scroll: 150.0,
@@ -1386,8 +1386,8 @@ pub(super) fn harness_sliver_persistent_header_scrolling_geometry_by_scroll_offs
             sliver: extents(120.0, 0.0, 0.0, 120.0, 120.0),
             children: &[full("h", -70.0, 40.0), full("content", -30.0, 600.0)],
         },
-        // s = 400: the cache window [150, 1100] starts past the header, so
-        // cache = min(120, 1100) - max(0, 150) < 0 = 0; child at min(0, -280 -
+        // s = 400: the cache window [150, 850] starts past the header, so
+        // cache = min(120, 850) - max(0, 150) < 0 = 0; child at min(0, -280 -
         // 40) = -320; content scrolled 280.
         Case {
             name: "far past the header",
@@ -1545,4 +1545,344 @@ pub(super) fn harness_sliver_persistent_header_floating_and_floating_pinned_geom
             40.0, 120.0, None,
         ))
     });
+}
+
+/// `RenderSliverPadding` and `RenderSliverList` stop counting and retaining
+/// items at `scroll_offset + cache_origin + remaining_cache_extent` rather
+/// than overshooting by `|cache_origin|`, and `RenderSliverPadding` advances
+/// `cache_origin` by `before_pad_cache` when scrolled past `cache_extent`.
+pub(super) fn harness_sliver_padding_cache_offset_stops_at_cache_window_end() {
+    // 1. At s = 150 in a 100 px viewport (cache_extent = 250):
+    //    cache_origin = -150, remaining_cache_extent = 500 -> cache window [0, 500].
+    //    Padding has before = 10 ([0..10]), pinned header child (min 40, max 120,
+    //    scroll_extent = 120, cache_extent = 0 once scrolled past 120 at child_scroll = 140),
+    //    and after = 400 ([130..530]).
+    //    Intersection of [130..530] with [0..500] is 370 (not 400!), so total cache_extent = 380.
+    for &(axis, cross_axis) in &MAIN_AXES {
+        let slivers = vec![
+            sliver_node(RenderSliverPadding::new(padding_for(
+                axis, 10.0, 400.0, 0.0, 0.0,
+            )))
+            .label("sliver")
+            .child(
+                sliver_node(RenderSliverPinnedPersistentHeader::new(40.0, 120.0))
+                    .child(leaf().label("h")),
+            ),
+            adapter(axis, 500.0, "filler"),
+        ];
+        let run = mount(axis, cross_axis, 150.0, VIEWPORT_MAIN, slivers);
+        let geom = run.sliver_geometry(run.id("sliver"));
+        assert_eq!(
+            geom.cache_extent, 380.0,
+            "[{axis:?}/{cross_axis:?}] padding cache_extent must stop at cache window end 500"
+        );
+    }
+
+    // 2. Scrolled past cache_extent (s = 300, cache_origin = -250, remaining_cache_extent = 600,
+    //    window [50, 650]): padding with before = 100 ([0..100], before_pad_cache = 50) and
+    //    after = 400 ([600..1000], after_pad_cache = 50) wrapping a 500 px adapter ([100..600])
+    //    must hand the child cache_origin = -200, remaining_cache_extent = 550 (window [0, 550]
+    //    in child coords = [100, 650] in parent coords, child cache = 500), reporting total
+    //    cache_extent = min(50 + 500 + 50, 600) = 600.0 (not 550.0!).
+    for &(axis, cross_axis) in &MAIN_AXES {
+        let slivers = vec![
+            sliver_node(RenderSliverPadding::new(padding_for(
+                axis, 100.0, 400.0, 0.0, 0.0,
+            )))
+            .label("sliver")
+            .child(adapter(axis, 500.0, "inner")),
+            adapter(axis, 500.0, "filler"),
+        ];
+        let run = mount(axis, cross_axis, 300.0, VIEWPORT_MAIN, slivers);
+        let geom = run.sliver_geometry(run.id("sliver"));
+        assert_eq!(
+            geom.cache_extent, 600.0,
+            "[{axis:?}/{cross_axis:?}] padding scrolled past cache_extent must keep child cache window aligned"
+        );
+    }
+
+    // 3. `RenderSliverList` (`constraints_to_scroll_window`) stops its retain band at
+    //    `scroll_offset + cache_origin + remaining_cache_extent`: 20 items x 40 px (800 px) at
+    //    s = 150 (cache window [0, 500]) retains items 0..13 ([0..520]), NOT 0..17 ([0..680])!
+    let list_children = (0..20).map(|_| sized(TopToBottom, 40.0));
+    let list = seeded(
+        sliver_node(RenderSliverList::new(20, 40.0)).label("vlist"),
+        list_children,
+    );
+    let mut run = mount(
+        TopToBottom,
+        LeftToRight,
+        0.0,
+        VIEWPORT_MAIN,
+        vec![list, adapter(TopToBottom, 500.0, "filler")],
+    );
+    let _ = run.owner_mut().take_pending_retain_bands();
+    let vp = run.root();
+    run.update::<RenderViewport<ScrollPosition>>(vp, |viewport| {
+        let _ = viewport.set_offset(ScrollPosition::fixed(150.0));
+    });
+    run.relayout();
+    let bands = run.owner_mut().take_pending_retain_bands();
+    let vlist_id = run.id("vlist");
+    let (_, first, last) = bands
+        .into_iter()
+        .find(|&(id, _, _)| id == vlist_id)
+        .expect("RenderSliverList emits retain band");
+    assert_eq!(
+        (first, last),
+        (0, 13),
+        "RenderSliverList at s = 150 (window [0, 500], 40 px items) must retain 0..13, not overshoot to 0..17"
+    );
+}
+
+/// `RenderSliverMainAxisGroup` deducts `cache_extent_correction` from
+/// `remaining_cache_extent`, reports `max_scroll_obstruction_extent` from
+/// pinned children, walks `GrowthDirection::Reverse`, spills cleanly past eight
+/// children, and allocates zero heap blocks during `perform_layout` for up to
+/// eight children.
+pub(super) fn harness_sliver_main_axis_group_propagates_cache_correction_obstruction_and_zero_allocs()
+ {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+    assert!(
+        CountingAllocator::is_installed(),
+        "render_object_harness must install CountingAllocator"
+    );
+
+    // 1. Pinned header (40..120, scroll 120, cache 0 at s = 150) + 100 px adapter ([120..220])
+    //    + 10 x 40 px fixed-extent list ([220..620]) at s = 150 in a 100 px viewport:
+    //    Group cache window is [0, 500]. After the pinned header (scroll 120, cache 0) and
+    //    the 100 px adapter (cache_extent_correction = -120, cache 100), the list at 220
+    //    must receive remaining_cache_extent = 500 - 100 + (-120) = 280 (not 520!), so only
+    //    items 0..=6 ([220..500]) are in cache and items 7..=9 ([500..620]) stay unlaid-out;
+    //    and the group reports max_scroll_obstruction_extent == 40.0.
+    let items = (0..10).map(|index| leaf().label(LABELS[index]));
+    let group = sliver_node(RenderSliverMainAxisGroup::new())
+        .label("sliver")
+        .child(
+            sliver_node(RenderSliverPinnedPersistentHeader::new(40.0, 120.0))
+                .child(leaf().label("h")),
+        )
+        .child(adapter(TopToBottom, 100.0, "mid"))
+        .child(seeded(
+            sliver_node(RenderSliverFixedExtentList::new(40.0, 10)).label("list"),
+            items,
+        ));
+    let run = mount(
+        TopToBottom,
+        LeftToRight,
+        150.0,
+        VIEWPORT_MAIN,
+        vec![group, adapter(TopToBottom, 500.0, "filler")],
+    );
+    let group_geom = run.sliver_geometry(run.id("sliver"));
+    assert_eq!(
+        group_geom.max_scroll_obstruction_extent, 40.0,
+        "group must propagate pinned child's max_scroll_obstruction_extent"
+    );
+    let list_geom = run.sliver_geometry(run.id("list"));
+    assert_eq!(
+        list_geom.cache_extent, 280.0,
+        "list inside group at offset 220 with cache window [0, 500] must cache 280 px, not 400 px"
+    );
+
+    // 2. Zero heap allocations for an 8-child `RenderSliverMainAxisGroup` across all 4 main axes.
+    for &(axis, cross_axis) in &MAIN_AXES {
+        let last_layout = std::rc::Rc::new(std::cell::Cell::new(HeapCounts::default()));
+        let mut group_node = sliver_node(RenderSliverMainAxisGroup::new()).label("group8");
+        for &label in &LABELS[..8] {
+            group_node = group_node.child(adapter(axis, 30.0, label));
+        }
+        let meter = sliver_node(flui_rendering::testing::SliverLayoutHeapMeter {
+            last_layout: std::rc::Rc::clone(&last_layout),
+        })
+        .child(group_node);
+        let mut run = mount(
+            axis,
+            cross_axis,
+            45.0,
+            VIEWPORT_MAIN,
+            vec![meter, adapter(axis, 400.0, "filler")],
+        );
+        let viewport = run.root();
+        run.update::<RenderViewport<ScrollPosition>>(viewport, |vp| {
+            let _ = vp.set_offset(ScrollPosition::fixed(75.0));
+        });
+        run.relayout();
+        let counts = last_layout.get();
+        assert_eq!(
+            counts.allocations, 0,
+            "[{axis:?}/{cross_axis:?}] 8-child RenderSliverMainAxisGroup perform_layout must allocate 0 heap blocks, got {counts:?}"
+        );
+    }
+
+    // 3. `> INLINE_GROUP_CHILDREN` (10 children) spills cleanly to the heap and places each child
+    //    at its cumulative main-axis offset (`25 * i - 50` at scroll = 50 in a 300 px viewport).
+    let mut group10 = sliver_node(RenderSliverMainAxisGroup::new()).label("group10");
+    for &label in &LABELS[..10] {
+        group10 = group10.child(adapter(TopToBottom, 25.0, label));
+    }
+    let run10 = mount(
+        TopToBottom,
+        LeftToRight,
+        50.0,
+        300.0,
+        vec![group10, adapter(TopToBottom, 300.0, "filler")],
+    );
+    assert_eq!(
+        run10.sliver_geometry(run10.id("group10")).scroll_extent,
+        250.0
+    );
+    for (i, &label) in LABELS[..10].iter().enumerate() {
+        let corner = run10
+            .owner()
+            .transform_to(run10.id(label), run10.root())
+            .expect("transform to viewport")
+            .transform_point(0.0, 0.0);
+        assert_eq!(
+            corner,
+            (0.0, (i as f64) * 25.0 - 50.0),
+            "10-child spill child {label}"
+        );
+    }
+
+    // 4. `GrowthDirection::Reverse` (group placed BEFORE `center` child 1 in `RenderViewport`):
+    //    in reverse growth (`child_count - 1 - walked`), child 2 (50 px) is closest to the center
+    //    line (`scroll = -100` puts the center line at `y = 100`), so from the center line upward
+    //    child 2 sits at `[50..100]`, child 1 (30 px) at `[20..50]`, and child 0 (20 px) at `[0..20]`.
+    let rev_group = sliver_node(RenderSliverMainAxisGroup::new())
+        .label("rev_group")
+        .child(adapter(TopToBottom, 20.0, "r0"))
+        .child(adapter(TopToBottom, 30.0, "r1"))
+        .child(adapter(TopToBottom, 50.0, "r2"));
+    let (pos, writer) = ScrollPosition::with_writer(0.0);
+    let mut rev_vp = RenderViewport::with_offset(TopToBottom, LeftToRight, pos);
+    let _ = rev_vp.set_center(Some(1));
+    let mut rev_run = RenderTester::mount(box_node(rev_vp).child(rev_group).child(adapter(
+        TopToBottom,
+        200.0,
+        "center_child",
+    )))
+    .with_size(Size::new(VIEWPORT_CROSS, VIEWPORT_MAIN))
+    .run_layout();
+    writer.set_pixels(-100.0, OffsetWriteCause::UserInput);
+    let root = rev_run.root();
+    rev_run.update::<RenderViewport<ScrollPosition>>(root, |_| {});
+    rev_run.relayout();
+    for (label, expected_y) in [("r0", 0.0), ("r1", 20.0), ("r2", 50.0)] {
+        let corner = rev_run
+            .owner()
+            .transform_to(rev_run.id(label), rev_run.root())
+            .expect("reverse child transform")
+            .transform_point(0.0, 0.0);
+        assert_eq!(
+            corner,
+            (0.0, expected_y),
+            "Reverse growth RenderSliverMainAxisGroup child {label} must sit at y = {expected_y}"
+        );
+    }
+}
+
+/// A `RenderSliverList` whose walk fails partway through after measuring a
+/// child that shifted the shown row must return that correction only to a next
+/// layout whose offset still names that row, and not to a layout at another
+/// row's offset.
+#[test]
+fn sliver_list_returns_failed_walk_correction_only_at_same_row() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use flui_foundation::Leaf;
+    use flui_foundation::inspect::{Fields, Inspect};
+    use flui_rendering::context::BoxLayoutContext;
+    use flui_rendering::error::RenderError;
+    use flui_rendering::parent_data::BoxParentData;
+    use flui_rendering::traits::RenderBox;
+    use flui_rendering::view::{CacheExtentStyle, ViewportOffset};
+
+    #[derive(Debug)]
+    struct FailWhenArmed {
+        height: f64,
+        armed: Rc<Cell<bool>>,
+    }
+
+    impl Inspect for FailWhenArmed {
+        fn kind(&self) -> &'static str {
+            "FailWhenArmed"
+        }
+
+        fn inspect(&self, _out: &mut Fields<'_>) {}
+    }
+
+    impl RenderBox for FailWhenArmed {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> flui_rendering::RenderResult<Size> {
+            if self.armed.get() {
+                return Err(RenderError::TextContextBusy);
+            }
+            Ok(ctx
+                .constraints()
+                .constrain(Size::new(VIEWPORT_CROSS, self.height)))
+        }
+    }
+
+    for (case, retry_offset, expected_offset) in [
+        ("same row offset keeps the correction", 200.0, 230.0),
+        (
+            "another row offset drops the stale correction",
+            400.0,
+            400.0,
+        ),
+    ] {
+        let armed = Rc::new(Cell::new(false));
+        let items = (0..12).map(|index| {
+            if index == 5 {
+                box_node(FailWhenArmed {
+                    height: 50.0,
+                    armed: Rc::clone(&armed),
+                })
+            } else {
+                let height = if index == 3 { 80.0 } else { 50.0 };
+                sized(TopToBottom, height)
+            }
+        });
+        let list = seeded(sliver_node(RenderSliverList::new(12, 50.0)), items).label("list");
+        let (position, writer) = ScrollPosition::with_writer(0.0);
+        let mut vp = RenderViewport::with_offset(TopToBottom, LeftToRight, position.clone());
+        let _ = vp.set_cache_extent(0.0, CacheExtentStyle::Pixel);
+        let mut run = RenderTester::mount(box_node(vp).label("vp").child(list))
+            .with_size(Size::new(VIEWPORT_CROSS, VIEWPORT_MAIN))
+            .run_layout();
+        let vp_id = run.id("vp");
+
+        // Layout 1 ran at offset 0 with cache_extent 0 (so only rows 0..2 were
+        // measured, leaving row 3 at its 50.0 estimate). Now arm row 5 to fail
+        // with a recoverable error, set cache_extent 60, and move to offset 200
+        // (row 4): the walk measures row 3 (80.0, shifting row 4 by +30.0) and
+        // fails at row 5.
+        armed.set(true);
+        writer.set_pixels(200.0, OffsetWriteCause::UserInput);
+        run.update::<RenderViewport<ScrollPosition>>(vp_id, |viewport| {
+            let _ = viewport.set_cache_extent(60.0, CacheExtentStyle::Pixel);
+        });
+        assert!(
+            run.owner_mut().layout_pass().run_layout().is_err(),
+            "{case}: premise: the walk fails partway at row 5"
+        );
+
+        // Disarm row 5 and lay out at `retry_offset`.
+        armed.set(false);
+        writer.set_pixels(retry_offset, OffsetWriteCause::UserInput);
+        run.update::<RenderViewport<ScrollPosition>>(vp_id, |_| {});
+        run.relayout();
+        assert!(
+            (position.pixels() - expected_offset).abs() < 0.5,
+            "{case}: got offset {}, expected {expected_offset}",
+            position.pixels()
+        );
+    }
 }

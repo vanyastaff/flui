@@ -95,9 +95,38 @@ impl VsyncRegistration {
             return;
         };
         let live = {
-            let inner = owner.borrow();
-            inner.controllers.contains_key(&self.slot)
-                || inner.children.iter().any(|child| child.slot == self.slot)
+            let mut inner = owner.borrow_mut();
+            let active_tick = inner.active_tick;
+            if let Some(registered) = inner.controllers.get_mut(&self.slot) {
+                // A fresh run started while this registry is delivering a frame
+                // anchors to that frame's timestamp, so an already-visited
+                // controller (such as an enclosing scrollable accepting a
+                // nested fling residual) advances on the very next frame rather
+                // than stalling for an extra zero-elapsed frame.
+                if let Some((tick, frame)) = active_tick {
+                    let probe = registered.controller.walk_probe();
+                    if probe.live_running
+                        && probe.generation != registered.last_gen
+                        && matches!(probe.start, RunStart::Fresh)
+                    {
+                        let now = tick.time(probe.behavior);
+                        registered.last_gen = probe.generation;
+                        registered.anchor = RunAnchor::Established {
+                            at: now,
+                            elapsed: Duration::ZERO,
+                        };
+                        registered.last_tick = Some(RegistryTick {
+                            frame,
+                            now,
+                            generation: probe.generation,
+                            elapsed: Duration::ZERO,
+                        });
+                    }
+                }
+                true
+            } else {
+                inner.children.iter().any(|child| child.slot == self.slot)
+            }
         };
         if live {
             Vsync::request_frame_from(&owner, retirement);
@@ -290,6 +319,11 @@ struct VsyncInner {
     closed: bool,
     muted: bool,
     last_tick: Option<FrameTick>,
+    /// The `(tick, frame)` currently being delivered by `tick_all_with_retirement`,
+    /// `None` between frames. Used so a fresh run started during a frame's
+    /// delivery anchors to that frame rather than waiting for the next frame
+    /// to establish `elapsed = 0`.
+    active_tick: Option<(FrameTick, u64)>,
     /// Backend identity of the ultimate live parent at the last frame. Weak custody
     /// neither retains the old presentation nor permits address reuse to alias it.
     frame_authority: Option<Weak<RefCell<VsyncInner>>>,
@@ -868,7 +902,7 @@ impl Vsync {
         if !walk.has_live_parent() {
             return;
         }
-        let (fence, mut children) = {
+        let (fence, mut children, previous_active) = {
             let mut inner = self.inner.borrow_mut();
             inner.quiet.set(false);
             if inner
@@ -894,6 +928,11 @@ impl Vsync {
             }
             inner.last_tick = Some(tick.hold_after(inner.last_tick.unwrap_or(tick)));
             inner.frame = inner.frame.saturating_add(1);
+            let active_tick = inner
+                .last_tick
+                .expect("BUG: registry frame stores its tick before walking children");
+            let frame = inner.frame;
+            let previous_active = inner.active_tick.replace((active_tick, frame));
             let mut children = std::mem::take(&mut inner.child_snapshot);
             children.extend(
                 inner
@@ -901,7 +940,20 @@ impl Vsync {
                     .iter()
                     .map(|registered| (registered.slot, Terminal::new(registered.child.clone()))),
             );
-            (inner.next_id, children)
+            (inner.next_id, children, previous_active)
+        };
+        struct RestoreActiveTick<'a> {
+            inner: &'a RefCell<VsyncInner>,
+            previous: Option<(FrameTick, u64)>,
+        }
+        impl Drop for RestoreActiveTick<'_> {
+            fn drop(&mut self) {
+                self.inner.borrow_mut().active_tick = self.previous;
+            }
+        }
+        let _active_guard = RestoreActiveTick {
+            inner: &self.inner,
+            previous: previous_active,
         };
 
         // Capture this walk's admissions before a tracing subscriber can reenter

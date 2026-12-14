@@ -658,10 +658,16 @@ pub struct EditableTextState {
     /// The single notifier that drives the inner `AnimatedBuilder`.  Fires on
     /// text changes (forwarded from the controller listener) **and** on focus
     /// changes (forwarded from the FocusManager listener).
-    rebuild_notifier: flui_foundation::ChangeNotifier,
+    rebuild_notifier: Rc<flui_foundation::ChangeNotifier>,
     /// ID for the focus-change listener we added to the [`FocusManager`], so
     /// dispose removes exactly ours.
     focus_listening: Option<flui_foundation::Subscription>,
+    /// The field's own focus node's subscription, forwarded into the rebuild
+    /// notifier: an ancestor that bars or reopens focus (a route a popup
+    /// covers) changes whether the field can take focus, which its semantics
+    /// publish, with no focus edge for the manager listener to hear. Moved to
+    /// the replacement when the node is replaced.
+    eligibility_listening: Option<flui_foundation::Subscription>,
     /// ID for the second `FocusManager` listener — attaches/detaches the IME
     /// client on this field's own focus transitions. Kept separate from
     /// `focus_listener_id` so the (already-tested) rebuild-on-focus-change
@@ -806,8 +812,9 @@ impl StatefulView for EditableText {
             parent: None,
             controller: Rc::new(RefCell::new(self.controller.clone())),
             controller_listener_id: None,
-            rebuild_notifier: flui_foundation::ChangeNotifier::new(),
+            rebuild_notifier: Rc::new(flui_foundation::ChangeNotifier::new()),
             focus_listening: None,
+            eligibility_listening: None,
             ime_focus_listening: None,
             ime_focus_transition: None,
             ime_handle: None,
@@ -968,6 +975,14 @@ impl EditableTextState {
             controller: Rc::clone(&self.controller),
             focus_node: Rc::clone(&self.observed_focus_node),
         }
+    }
+
+    /// The field's subscription to `node`: whatever the node reports, its
+    /// eligibility an ancestor changed among it, rebuilds the field, whose
+    /// semantics offer the focus action only while the node can take focus.
+    fn eligibility_listener(&self, node: &Rc<FocusNode>) -> flui_foundation::Subscription {
+        let rebuild_notifier = self.rebuild_notifier.clone();
+        node.subscribe(move || rebuild_notifier.notify_listeners())
     }
 
     /// The listener this field adds to its controller: a change rebuilds

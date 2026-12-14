@@ -811,6 +811,43 @@ fn a_field_turned_protected_is_enabled_afresh_with_password_hints() {
 }
 
 #[test]
+fn a_status_change_during_composition_waits_for_preedit_to_end() {
+    let store = InMemoryTextStore::new("ab");
+    let (client, wire) = serving(&store);
+    let _ = wire.take();
+
+    // Start an active preedit composition.
+    client.preedit(&*wire, Some("かな".to_owned()), 0, 6);
+    client.done(&*wire, wire.commits());
+    let _ = wire.take();
+    assert!(store.composition().is_some(), "preedit is active");
+
+    // Changing status while composing must NOT restart the IME or drop preedit.
+    store.set_protected(true);
+    assert_eq!(
+        wire.take(),
+        [],
+        "no fresh enablement while composition is active"
+    );
+    assert!(store.composition().is_some(), "preedit is preserved");
+
+    // Ending the composition via commit triggers the deferred fresh enablement.
+    client.commit_string(&*wire, Some("かな".to_owned()));
+    client.done(&*wire, wire.commits());
+    let sent = wire.take();
+    assert!(
+        sent.contains(&Sent::Enable),
+        "deferred enablement fires once composition ends: {sent:?}"
+    );
+    assert!(sent.contains(&Sent::Content(ContentType {
+        hint: ContentType::HINT_HIDDEN_TEXT | ContentType::HINT_SENSITIVE_DATA,
+        purpose: ContentType::PASSWORD,
+    })));
+    assert_eq!(store.composition(), None);
+    assert_eq!(store.text(), "abかな");
+}
+
+#[test]
 fn a_deletion_count_past_what_the_input_method_saw_stops_at_it() {
     let store = InMemoryTextStore::new("x".repeat(5000));
     let (client, wire) = serving(&store);

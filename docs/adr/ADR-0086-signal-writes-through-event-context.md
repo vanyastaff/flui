@@ -147,7 +147,7 @@ its own `build`, and writes from a derived computation (`WrittenDuringCompute`, 
 `EventContext<'_>`, `Writer` and, until step 3 of §8, `Reactive` —
 `fn set<W: WriteTarget + ?Sized>(self, w: &W, value: T)`. A shared reference loses nothing: a
 `Writer` still cannot escape its dispatch, because the `EventContext` lifetime bounds it, it is not
-`Clone`, and it has no public constructor (the E0521 doctest on `WriterSource`). It keeps `ctx`
+`Clone`, and it has no public constructor (`flui-view`'s `tests/ui/writer_escapes_the_dispatch.rs`, E0521). It keeps `ctx`
 reusable across several writes without explicit reborrows (`&mut EventContext` coerces to `&W`), and
 it lets the unconverted `&Reactive` callers compile unchanged during the pilot.
 

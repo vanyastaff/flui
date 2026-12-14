@@ -416,11 +416,14 @@ impl TextSpan {
     #[inline]
     pub fn to_plain_text(&self) -> String {
         let mut result = String::new();
-        if let Some(text) = &self.text {
-            result.push_str(text);
-        }
-        for child in &self.children {
-            result.push_str(&child.to_plain_text());
+        let mut stack = vec![self];
+        while let Some(span) = stack.pop() {
+            if let Some(text) = &span.text {
+                result.push_str(text);
+            }
+            for child in span.children.iter().rev() {
+                stack.push(child);
+            }
         }
         result
     }

@@ -137,7 +137,7 @@ fn painted_hero_bounds(laid: &LaidOut, color: Color) -> Vec<Rect> {
                         offset.offset().dy,
                         0.0,
                     )),
-                    Layer::Transform(transform) => Some(*transform.transform()),
+                    Layer::Transform(transform) => Some(transform.transform()),
                     Layer::Opacity(opacity) => Some(Matrix4::translation(
                         opacity.offset().dx,
                         opacity.offset().dy,

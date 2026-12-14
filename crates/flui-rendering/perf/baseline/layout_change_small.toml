@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [layout_change_small]
-allocated_bytes = 256
-allocations = 8
+allocated_bytes = 0
+allocations = 0
 frames_produced = 8
 instructions = 253611
 layers_produced = 8

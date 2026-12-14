@@ -12,9 +12,9 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_layer::Effect;
 use flui_layer::{
-    AnnotatedRegionLayer, Applied, BoundaryContent, Bounds, Chunk, ContentVersion, EntryIndex,
-    Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SceneWriter, SurfaceKey,
-    TransformLayer,
+    AnnotatedRegionLayer, AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk,
+    ContentVersion, EntryIndex, Placement, SceneNodeId, SceneOp, SceneOwner, SceneVersion,
+    SceneWriter, SurfaceKey, TransformLayer,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList, paint::Paint};
@@ -43,7 +43,7 @@ fn chunk(owner: usize, version: ContentVersion) -> Arc<Chunk> {
 }
 
 fn translate(dx: f64) -> Effect {
-    Effect::from(TransformLayer::new(Matrix4::translation(dx, 0.0, 0.0)))
+    Effect::from(TransformLayer::at_rest(Matrix4::translation(dx, 0.0, 0.0)))
 }
 
 /// A scene of `NODES` boundaries, each one transform over one chunk, slotted
@@ -322,7 +322,9 @@ fn show(owner: &mut SceneOwner) {
 fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
     for held in [false, true] {
         let mut owner = SceneOwner::new();
-        let (first, _, _) = repaint_root(&mut owner, 10.0);
+        // Two commands: one would sit in the list's inline room and leave no
+        // buffer to hand back.
+        let (first, _, _) = repaint_root_with(&mut owner, 0, &[10.0, 10.0]);
         let first_at = Arc::as_ptr(&first);
         let kept = held.then(|| Arc::clone(&first));
         drop(first);
@@ -348,11 +350,109 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
                 "the run is written into the reclaimed chunk"
             );
             assert!(
-                left.is_empty() && left.room() > 0,
+                left.is_empty() && left.room() > DisplayList::new().room(),
                 "the reclaimed chunk's emptied buffer comes back for the canvas"
             );
         }
     }
+}
+
+/// A canvas's recording of one rect per width, each at the origin.
+fn rects(widths: &[f64]) -> DisplayList {
+    let mut canvas = Canvas::new();
+    for &width in widths {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, width, 10.0),
+            &Paint::fill(Color::RED),
+        );
+    }
+    canvas.take_recording()
+}
+
+/// A run truncated out of the content a patch is building (the paint of a
+/// subtree a clip hides all of) goes back to the owner at once: the next run
+/// of the same patch is written into its chunk and hands its emptied buffer
+/// back, emptied. A chunk someone else holds, or one whose buffer holds room
+/// for more than 256 commands, is not taken.
+#[test]
+fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
+    for (widths, held, taken) in [
+        (2, false, true),
+        (2, true, false),
+        (256, false, true),
+        (257, false, false),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let version = writer.next_content_version().expect("a version");
+        let mut builder = writer.content_builder();
+        let (mark, there) = (builder.mark(), builder.mark());
+        let mut commands = rects(&vec![10.0; widths]);
+        let hidden = writer.chunk(RenderId::new(1), 0, version, &mut commands);
+        let (hidden_at, room) = (Arc::as_ptr(&hidden), hidden.commands().room());
+        let kept = held.then(|| Arc::clone(&hidden));
+        builder.chunk(hidden);
+        writer.truncate(&mut builder, mark);
+        assert_eq!(builder.mark(), there, "the run is truncated out");
+        let mut left = rects(&[30.0]);
+        let next = writer.chunk(RenderId::new(2), 3, version, &mut left);
+        let case = format!("{widths} rects, held {held}");
+        assert_eq!(
+            (next.owner(), next.ordinal(), next.bounds()),
+            (
+                RenderId::new(2),
+                3,
+                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0))
+            ),
+            "{case}: the chunk holds the next run"
+        );
+        if taken {
+            assert_eq!(
+                Arc::as_ptr(&next),
+                hidden_at,
+                "{case}: the left-out chunk is taken"
+            );
+            assert!(
+                left.is_empty(),
+                "{case}: the buffer handed back holds no left-out command"
+            );
+        }
+        assert_eq!(
+            left.room(),
+            if taken {
+                room
+            } else {
+                DisplayList::new().room()
+            },
+            "{case}: the canvas gets the left-out chunk's emptied buffer only when it was taken"
+        );
+        if let Some(kept) = kept {
+            assert_eq!(
+                kept.bounds(),
+                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
+                "{case}: a held chunk keeps what it recorded"
+            );
+        }
+    }
+}
+
+/// Runs left out of a content are kept up to the owner's 4096 spare chunks,
+/// as a released content's are.
+#[test]
+fn runs_left_out_of_a_content_are_kept_up_to_the_spare_chunks() {
+    let mut owner = SceneOwner::new();
+    let stocked = owner.spares_len();
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let mut builder = writer.content_builder();
+    let mark = builder.mark();
+    for run in 0..4097 {
+        let mut commands = rects(&[10.0, 10.0]);
+        builder.chunk(writer.chunk(RenderId::new(1), run, version, &mut commands));
+    }
+    writer.truncate(&mut builder, mark);
+    drop(builder);
+    assert_eq!(owner.spares_len() - stocked, 4096);
 }
 
 /// A reclaimed chunk is written again as the run the next repaint names, its
@@ -386,7 +486,11 @@ fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
         );
         assert_eq!(
             left.room(),
-            if kept { room } else { 0 },
+            if kept {
+                room
+            } else {
+                DisplayList::new().room()
+            },
             "{rects} rects: the canvas gets the reclaimed chunk's emptied buffer only when it was kept"
         );
     }
@@ -733,4 +837,277 @@ fn a_version_finds_a_region_past_many_runs_without_allocating() {
         "the region answers inside its bounds and nowhere else"
     );
     assert_eq!(heap.allocations, 0, "{heap:?}");
+}
+
+/// Effects a boundary of [`a_kept_scratch_finds_a_region_past_many_effects_without_allocating`]
+/// holds before the next one: more than the probe's inline room.
+const EFFECTS_BEFORE_REGION: usize = 100;
+
+/// A probe made every frame keeps its scratch, so once it has walked a scene
+/// it walks the same scene again without asking anything of the heap, however
+/// many effects the boundaries hold. The region sits in a child boundary under
+/// an effect of the root, so the walk goes into the child past the root's
+/// effects and answers as a one-off probe does.
+#[test]
+fn a_kept_scratch_finds_a_region_past_many_effects_without_allocating() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let child = writer.mint_node();
+    let mut inner = BoundaryContent::builder();
+    for at in 0..EFFECTS_BEFORE_REGION {
+        inner.push_effect(translate(0.0), RenderId::new(at + 1), 0);
+        inner.pop_effect();
+    }
+    inner.push_effect(
+        Effect::from(AnnotatedRegionLayer::new(
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            Arc::new(7_u32),
+        )),
+        RenderId::new(EFFECTS_BEFORE_REGION + 1),
+        0,
+    );
+    inner.chunk(chunk(EFFECTS_BEFORE_REGION + 1, version));
+    inner.pop_effect();
+    writer.push(SceneOp::Publish {
+        node: child,
+        content: Arc::new(inner.finish()),
+    });
+    let mut outer = BoundaryContent::builder();
+    for at in 0..EFFECTS_BEFORE_REGION {
+        outer.push_effect(translate(0.0), RenderId::new(at + 1), 0);
+        outer.pop_effect();
+    }
+    outer.push_effect(translate(0.0), RenderId::new(EFFECTS_BEFORE_REGION + 1), 0);
+    outer.slot(child);
+    outer.pop_effect();
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(outer.finish()),
+    });
+    drop(owner.apply(SURFACE).expect("the frame applies"));
+    let shown = owner.current();
+
+    let inside = Point::new(5.0, 5.0);
+    let outside = Point::new(50.0, 5.0);
+    let mut scratch = AnnotationScratch::default();
+    let probe = |scratch: &mut AnnotationScratch| {
+        (
+            shown.find_annotation_with::<u32>(inside, scratch),
+            shown.find_annotation_with::<u32>(outside, scratch),
+        )
+    };
+    drop(probe(&mut scratch));
+    let (heap, found) = HeapCounts::during(|| probe(&mut scratch));
+    assert_eq!(
+        (found.0.as_deref(), found.1.as_deref()),
+        (Some(&7), None),
+        "the region answers inside its bounds and nowhere else"
+    );
+    assert_eq!(
+        (
+            shown.find_annotation::<u32>(inside).as_deref(),
+            shown.find_annotation::<u32>(outside).as_deref()
+        ),
+        (Some(&7), None),
+        "a one-off probe answers the same"
+    );
+    assert_eq!(heap.allocations, 0, "{heap:?}");
+}
+
+/// Effects each boundary of
+/// [`a_probe_holds_the_points_of_one_boundary_path_at_a_time`] holds: two of
+/// them fit the probe's inline room, three do not.
+const EFFECTS_PER_BOUNDARY: usize = 12;
+
+/// A probe walks into a child boundary past the root's effects and lets the
+/// child's points go when it comes back, so a root over sibling boundaries
+/// whose effects together outgrow the probe's inline room still answers a
+/// one-off probe without asking anything of the heap.
+#[test]
+fn a_probe_holds_the_points_of_one_boundary_path_at_a_time() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let children: Vec<SceneNodeId> = (0..4).map(|_| writer.mint_node()).collect();
+    for (index, &child) in children.iter().enumerate() {
+        let mut content = BoundaryContent::builder();
+        for at in 0..EFFECTS_PER_BOUNDARY {
+            content.push_effect(translate(0.0), RenderId::new(at + 1), 0);
+            content.pop_effect();
+        }
+        // Only the first child, the last one tried, holds the region.
+        if index == 0 {
+            content.push_effect(
+                Effect::from(AnnotatedRegionLayer::new(
+                    Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+                    Arc::new(7_u32),
+                )),
+                RenderId::new(EFFECTS_PER_BOUNDARY + 1),
+                0,
+            );
+            content.chunk(chunk(EFFECTS_PER_BOUNDARY + 1, version));
+            content.pop_effect();
+        }
+        writer.push(SceneOp::Publish {
+            node: child,
+            content: Arc::new(content.finish()),
+        });
+    }
+    let mut outer = BoundaryContent::builder();
+    for at in 0..EFFECTS_PER_BOUNDARY {
+        outer.push_effect(translate(0.0), RenderId::new(at + 1), 0);
+        outer.pop_effect();
+    }
+    for &child in &children {
+        outer.slot(child);
+    }
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(outer.finish()),
+    });
+    drop(owner.apply(SURFACE).expect("the frame applies"));
+    let shown = owner.current();
+
+    let (heap, found) = HeapCounts::during(|| shown.find_annotation::<u32>(Point::new(5.0, 5.0)));
+    assert_eq!(
+        found.as_deref(),
+        Some(&7),
+        "the first child's region answers"
+    );
+    assert_eq!(heap.allocations, 0, "{heap:?}");
+}
+
+/// Steady 2D `TransformLayer` updates (`at_rest`, `moving`, `try_inverse`),
+/// untracked `OpacityLayer` construction, and `Effect::clone` across inline and
+/// `Arc`-shared variants allocate nothing on the heap.
+#[test]
+fn steady_2d_transform_and_effect_clones_allocate_nothing() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let shared_region = Effect::from(AnnotatedRegionLayer::new(
+        Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+        Arc::new(42_u32),
+    ));
+    let (heap, (inv, alpha, cloned_region)) = HeapCounts::during(|| {
+        let slide = TransformLayer::moving(Matrix4::translation(18.5, -4.0, 0.0));
+        let spin = TransformLayer::at_rest(Matrix4::rotation_z(0.5));
+        let inv = spin.try_inverse().expect("rotation is invertible");
+        let slide_effect = Effect::from(slide);
+        let cloned_slide = slide_effect.clone();
+        std::hint::black_box((&slide_effect, &cloned_slide));
+        let fade = Effect::from(flui_layer::OpacityLayer::new(0.65));
+        let cloned_fade = fade.clone();
+        std::hint::black_box(&fade);
+        let alpha = match cloned_fade.as_layer() {
+            flui_layer::Layer::Opacity(layer) => layer.alpha(),
+            _ => unreachable!(),
+        };
+        let cloned_region = shared_region.clone();
+        (inv, alpha, cloned_region)
+    });
+    assert!((alpha - 0.65).abs() < 1e-12);
+    assert_eq!(cloned_region.as_layer().kind_name(), "AnnotatedRegion");
+    assert_eq!(
+        (inv.transform() * Matrix4::rotation_z(0.5))
+            .transform_point(4.0, 0.0)
+            .0
+            .round(),
+        4.0
+    );
+    assert_eq!(
+        (heap.allocations, heap.reallocations),
+        (0, 0),
+        "2D TransformLayer construction, try_inverse, OpacityLayer::new, and Effect::clone must allocate nothing: {heap:?}"
+    );
+}
+
+/// A boundary that records one paint run, as most do, builds its content
+/// with one allocation, the stream's `Arc`, because its one entry sits inline;
+/// past that entry the entries take room for four, as a `Vec`'s first push
+/// does, and grow from there as a `Vec`'s do: four runs ask the heap once more
+/// and grow no further, and a fifth run grows them once, which the heap counts
+/// as one allocation and one reallocation.
+#[test]
+fn a_content_keeps_its_first_entry_inline_and_then_grows_as_a_vec_does() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut owner = SceneOwner::new();
+    let version = owner.writer().next_content_version().expect("a version");
+    for (runs, counts) in [(1_usize, (1_u64, 0_u64)), (4, (2, 0)), (5, (3, 1))] {
+        let chunks: Vec<_> = (0..runs).map(|owner| chunk(owner + 1, version)).collect();
+        let (heap, content) = HeapCounts::during(|| {
+            let mut builder = BoundaryContent::builder();
+            for run in chunks {
+                builder.chunk(run);
+            }
+            builder.finish()
+        });
+        assert_eq!(content.entries().len(), runs);
+        assert_eq!(
+            (heap.allocations, heap.reallocations),
+            counts,
+            "{runs} runs: the stream's Arc, then the entries as a Vec's: {heap:?}"
+        );
+    }
+}
+
+/// Publishes a root content of `runs` runs, each one rect, built through the
+/// owner's builder, and applies it.
+fn publish_root_runs(owner: &mut SceneOwner, runs: usize) {
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let mut content = writer.content_builder();
+    for owner_id in 0..runs {
+        content.chunk(chunk(owner_id + 1, version));
+    }
+    let content = content.finish_shared();
+    writer.push(SceneOp::Publish {
+        node: root,
+        content,
+    });
+    drop(owner.apply(SURFACE).expect("the content applies"));
+}
+
+/// An emptied content keeps its stream only while the stream's room is at
+/// most 1 024 elements, and the entry of a content of one run sits inline, so
+/// keeping that content pins no entry room: a root content of one run comes
+/// back holding none and one of three the four entries a first growth takes.
+/// Of 512 runs it comes back holding 547, room for 512 entries and their 35
+/// chunk blocks, and of 513 without its stream, whose 1 024 entries and their
+/// blocks pass the bound. The first spare is the owner's first root, which
+/// held no entry.
+#[test]
+fn an_emptied_content_keeps_its_stream_room_up_to_a_bound() {
+    for (runs, rooms) in [
+        (1_usize, vec![0_usize, 0]),
+        (3, vec![0, 4]),
+        (512, vec![0, 547]),
+        (513, vec![0]),
+    ] {
+        let mut owner = SceneOwner::new();
+        publish_root_runs(&mut owner, runs);
+        drop(repaint_root(&mut owner, 20.0));
+        show(&mut owner);
+        assert_eq!(
+            owner.spare_stream_rooms(),
+            rooms,
+            "{runs} runs: the stream room the replaced content keeps"
+        );
+    }
 }

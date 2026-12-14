@@ -129,6 +129,8 @@ struct Held {
     frame: Option<FrameRequest>,
     /// The newest surface change.
     surface: Option<SurfaceChange>,
+    /// System Back requests that arrived before the route was set.
+    backs: usize,
 }
 
 /// The runner's handler of one window: what each obligation does, pointed at
@@ -147,6 +149,7 @@ pub(crate) struct WindowRoutes {
     /// A close request arrived before its route: asked once it is set.
     close_pending: Cell<bool>,
     surface_changed: Slot<SurfaceChange, ()>,
+    back_requested: Slot<(), ()>,
     held: RefCell<Held>,
 }
 
@@ -285,6 +288,31 @@ impl WindowRoutes {
             let _ = self.surface_changed.call(change);
         }
     }
+
+    /// Route the window's system Back requests; any received before the route
+    /// was installed are delivered in order.
+    pub(crate) fn route_back_requested(&self, mut route: impl FnMut() + 'static) {
+        self.back_requested.set(Box::new(move |()| route()));
+        self.deliver_held_backs();
+    }
+
+    fn deliver_held_backs(&self) {
+        while self.back_requested.is_set() {
+            let has_back = {
+                let mut held = self.held.borrow_mut();
+                if held.backs == 0 {
+                    false
+                } else {
+                    held.backs -= 1;
+                    true
+                }
+            };
+            if !has_back {
+                break;
+            }
+            let _ = self.back_requested.call(());
+        }
+    }
 }
 
 // Every method's whole body runs under one catch (ADR-0258 §4): a panic,
@@ -373,6 +401,17 @@ impl WindowHandler for WindowRoutes {
             if self.surface_changed.call(change).is_none() {
                 self.held.borrow_mut().surface = Some(change);
             }
+        });
+    }
+
+    fn back_requested(&self) {
+        contained((), "window back request", || {
+            if self.held.borrow().backs == 0 && self.back_requested.is_set() {
+                let _ = self.back_requested.call(());
+                return;
+            }
+            self.held.borrow_mut().backs += 1;
+            self.deliver_held_backs();
         });
     }
 }

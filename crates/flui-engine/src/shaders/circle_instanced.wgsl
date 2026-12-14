@@ -202,7 +202,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // by up to √2 on ±45° diagonals, widening the band at rotated edges.
     // smoothstep maps [-aa, aa] → [1, 0]: fragments inside are fully opaque,
     // outside fully transparent, and the boundary band is anti-aliased.
-    let aa = length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5;
+    let aa = max(length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5, 1e-6);
     let alpha = 1.0 - smoothstep(-aa, aa, d);
 
     // Clip coverage via per-segment clip_table (0 = unclipped).

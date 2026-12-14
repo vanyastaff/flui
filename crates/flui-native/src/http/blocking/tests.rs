@@ -157,3 +157,98 @@ fn a_request_left_or_past_its_deadline_aborts_its_connection() {
         "the reader learns the deadline passed after the chunks it left"
     );
 }
+
+#[test]
+fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_after_drop() {
+    use super::{Chunks, Exchange, Stop};
+    use flui_platform::http::BodySource;
+
+    // Direct `BodySource::poll_chunk` check on `Chunks` itself (without `ResponseBody`'s outer fuse).
+    let exchange = Arc::new(Exchange::default());
+    exchange.stop(Stop::Timeout);
+    let mut chunks = Chunks { exchange };
+    let noop_waker = flui_foundation::testing::CountingWaker::new()
+        .shared()
+        .waker();
+    let mut ctx = Context::from_waker(&noop_waker);
+    assert_eq!(
+        std::pin::Pin::new(&mut chunks).poll_chunk(&mut ctx),
+        Poll::Ready(Some(Err(HttpError::Timeout))),
+        "first Chunks::poll_chunk after Stop::Timeout must emit HttpError::Timeout"
+    );
+    assert_eq!(
+        std::pin::Pin::new(&mut chunks).poll_chunk(&mut ctx),
+        Poll::Ready(None),
+        "second Chunks::poll_chunk after Stop::Timeout must terminate with None"
+    );
+    drop(chunks);
+
+    let (stack, _counters) = Scripted::new(Body::Endless);
+    let client = Arc::new(BlockingClient::new(stack));
+    let response = block_on(
+        Http::new(Arc::clone(&client) as Arc<dyn flui_platform::http::HttpClient>).send(
+            HttpRequest::get("https://example.test/stream").deadline(Duration::from_millis(40)),
+        ),
+    )
+    .expect("head arrives");
+    let mut body = response.into_body();
+    std::thread::sleep(Duration::from_millis(80));
+    // Drain any prefetched chunks, then observe `Timeout` once followed by `None`.
+    let mut saw_timeout = false;
+    for _ in 0..(CHUNKS_IN_FLIGHT + 4) {
+        match block_on(body.next_chunk()) {
+            Some(Ok(_)) => {}
+            Some(Err(HttpError::Timeout)) => {
+                saw_timeout = true;
+                break;
+            }
+            other => panic!("unexpected chunk before timeout: {other:?}"),
+        }
+    }
+    assert!(saw_timeout, "stream must emit HttpError::Timeout");
+    assert_eq!(
+        block_on(body.next_chunk()),
+        None,
+        "after emitting Timeout once, subsequent body polls must terminate with None"
+    );
+    drop(body);
+    drop(client);
+
+    // Watchdog spawn failure leaves `running == false` and preserves any pre-queued deadlines,
+    // and dropping `BlockingClient` while an `Exchange` (`resp`) is still held alive exits
+    // promptly as soon as `Exchange::drop` wakes the closed watchdog!
+    let (fast_stack, _) = Scripted::new(Body::Chunks(1));
+    let fast_client = Arc::new(BlockingClient::new(fast_stack));
+    let watchdog = Arc::clone(&fast_client.watchdog);
+    watchdog.fail_next_spawn.store(true, AtomicOrdering::SeqCst);
+    let fast_http = Http::new(fast_client as Arc<dyn flui_platform::http::HttpClient>);
+    assert!(matches!(
+        block_on(fast_http.send(
+            HttpRequest::get("https://example.test/fail").deadline(Duration::from_secs(3600)),
+        )),
+        Err(HttpError::Host { .. })
+    ));
+    assert!(
+        !watchdog.is_running(),
+        "failed thread spawn must leave Watchdog::running false"
+    );
+
+    let resp =
+        block_on(fast_http.send(
+            HttpRequest::get("https://example.test/fast").deadline(Duration::from_secs(3600)),
+        ))
+        .expect("fast head");
+    // Drop `BlockingClient` (`fast_http`) BEFORE reading/dropping `resp`, so `Watchdog::close()`
+    // runs while `Exchange` is still alive (`strong_count >= 1`) and `Exchange::drop` must wake it!
+    drop(fast_http);
+    assert_eq!(block_on(resp.into_body().into_bytes()), Ok(vec![7; 8]));
+
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while watchdog.is_running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !watchdog.is_running(),
+        "Watchdog thread must prune dead Weak deadlines and exit promptly once Exchange drops after client close"
+    );
+}

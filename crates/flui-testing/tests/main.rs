@@ -274,6 +274,8 @@ mod frame_capture;
 mod gesture_alternatives;
 #[path = "headless_host.rs"]
 mod headless_host;
+#[path = "input_latency.rs"]
+mod input_latency;
 #[path = "inspect.rs"]
 mod inspect;
 #[expect(

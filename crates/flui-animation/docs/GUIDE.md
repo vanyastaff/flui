@@ -330,6 +330,11 @@ Value listeners come from `flui_foundation::Listenable`; status listeners come f
 `Subscription`, which withdraws the listener when dropped. React to a transition with a status
 listener instead of reading the status on every frame.
 
+A value listener is notified when the value changes and when `is_animating` changes: a run's
+start from rest and its end by `stop`, completion, `set_value` or `reset` each notify, even when
+the value stays where it was. A listener that acts on every notification compares what it reads
+with what it last saw. Disposal calls no listener.
+
 ```rust
 # use std::rc::Rc;
 # use std::time::Duration;

@@ -532,12 +532,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   a zero stand-in, and the context tells only that some layout of the pass was degraded, so
   after such a probe the last alternative is shown; the dry layout does the same at a dry size
   the walk would refuse (not finite, or outside the probe constraints). A probe served from a
-  cache that a degraded pass built counts as degraded, so an alternative that recovers below a
-  relayout boundary is passed over until it is marked itself
-  ([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
-  A pass whose probe fails commits the last alternative while the object stays needing layout,
-  so hits and semantics reach it before paint does
-  ([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+  cache that a degraded pass built counts as degraded; an alternative that recovers below a
+  relayout boundary is probed again in the frame it recovers in, since the pipeline lays out
+  every degraded node above a recovered relayout root.
+  A pass whose probe fails commits the last alternative while `flui-rendering` keeps the object
+  unsettled (`RenderFlags::LAYOUT_UNSETTLED`), so paint, hits and semantics all skip it until the
+  probe poisons or recovers.
 - **Intrinsics** are the first alternative's; the dry layout makes the same choice from the
   children's dry sizes while no alternative the layout lays out is degraded (its layout or a
   node in it failed, it is poisoned, or it serves a degraded cache), none of which a dry layout

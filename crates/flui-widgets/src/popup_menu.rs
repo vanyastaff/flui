@@ -41,7 +41,7 @@ use crate::{
     Align, AnchoredLayout, AnchoredPlacement, ColoredBox, Column, ConstrainedBox,
     CustomSingleChildLayout, ExcludeSemantics, IntrinsicWidth, NoFit, Padding, PlacementAlignment,
     PlacementArea, PlacementMemory, PlacementSide, PopupOrigin, SelectionMenu, SelectionPopup,
-    Semantics, Text, ToolbarItems,
+    Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
 };
 use flui_semantics::SemanticsRole;
 use flui_view::environment::GestureArenaScope;
@@ -464,7 +464,12 @@ impl fmt::Debug for MenuPanelState {
 pub struct PlainSelectionMenu;
 
 impl SelectionMenu for PlainSelectionMenu {
-    fn toolbar(&self, items: &[MenuItem], ctx: &dyn BuildContext) -> BoxedView {
+    fn toolbar(
+        &self,
+        items: &[MenuItem],
+        _placement: &ToolbarPlacementWatch,
+        ctx: &dyn BuildContext,
+    ) -> BoxedView {
         let min_target =
             GestureArenaScope::settings_or_default_of(ctx).min_target_for(PointerKind::Touch);
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);

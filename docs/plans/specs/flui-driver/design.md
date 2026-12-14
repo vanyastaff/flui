@@ -217,7 +217,7 @@ pub enum Effect { Ran, MayHaveRun, Partial { sent: u32, total: u32, unit: Unit }
 pub struct ActOutcome { pub via: InputPath, pub effect: Effect, pub observed: Option<JournalSpan>,
                         pub snapshot: Option<SnapshotReading> }   // Delta or Full, as asked
 pub struct PerfReport { pub frames: u64, pub frame_time: Distribution, pub dropped: u32, pub janky: u32,
-                        pub refresh_period: Option<Duration>, pub input_to_present: Distribution,
+                        pub refresh_period: Option<Duration>, pub input_to_present: Option<Latency>,
                         pub worst: Vec<FrameSample> }              // phase times per worst frame
 pub struct AuditFinding { pub rule: AuditRule, pub node: ElementRef, pub detail: String }
 pub enum AuditRule { Unnamed, FocusOrder, TargetSize, NoAlternative, AlternativeDiffers }
@@ -391,9 +391,9 @@ Between `perf.start` and `perf.stop` the agent keeps, per presented frame, its `
   says so);
 - janky frames: dropped frames whose work also exceeds `jank_multiplier` × the period (default 2,
   JankStats' default), reported in their own count and included in `dropped`;
-- input-to-present latency: journal timestamp to present time of the consuming frame, split into
-  input delay (journal to the frame that dispatched it), processing (that frame's build, layout
-  and paint) and presentation delay (submit to present), INP's three phases;
+- input-to-present latency: the input's routing to the platform's showing of the frame that carried it, split into
+  input delay (routing to the start of that frame), processing (that frame's build, layout
+  and paint) and presentation delay (submit to showing), INP's three phases;
 - the worst N frames with their phases and the `perf.tag` states active during them.
 
 `perf.expect` on a real device runs the span `iterations` times (default 5) and judges the median

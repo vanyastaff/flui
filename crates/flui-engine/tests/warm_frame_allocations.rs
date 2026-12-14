@@ -135,6 +135,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
             &stroke_rect_paint,
         );
         painter.draw_path(&star_path, &path_fill_paint);
+        painter.draw_shadow(&star_path, Color::BLACK, 6.0);
         painter.draw_rect(Rect::from_xywh(0.0, 500.0, 800.0, 100.0), &gradient_paint);
         painter.draw_paragraph(&label, Point::new(10.0, 480.0), Color::WHITE);
         painter.restore();
@@ -148,7 +149,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         painter
             .render_to_view(&view, &mut enc)
             .expect("warmup encode");
-        queue.submit([enc.finish()]);
+        queue.submit(enc.finish());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         painter.finish_frame();
     }
@@ -178,7 +179,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         0,
         "warm frame replay must compile 0 pipelines mid-frame"
     );
-    queue.submit([enc.finish()]);
+    queue.submit(enc.finish());
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
 
@@ -318,7 +319,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
             );
             builder.push_effect(Effect::from(OpacityLayer::new(0.95)), RenderId::new(11), 0);
             builder.push_effect(
-                Effect::from(TransformLayer::new(Matrix4::translation(4.0, 4.0, 0.0))),
+                Effect::from(TransformLayer::at_rest(Matrix4::translation(4.0, 4.0, 0.0))),
                 RenderId::new(12),
                 0,
             );
@@ -360,7 +361,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
         record_scene_version(&mut painter, owner.current()).expect("warmup record");
         let mut enc = FrameEncoder::new(&device, Some("warmup boundary"));
         painter.render_to_view(&view, &mut enc).expect("encode");
-        queue.submit([enc.finish()]);
+        queue.submit(enc.finish());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         painter.finish_frame();
     }
@@ -405,7 +406,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
         record_scene_version(&mut painter, s3d_scene.version()).expect("warmup 3d record");
         let mut enc = FrameEncoder::new(&device, Some("warmup 3d"));
         painter.render_to_view(&view, &mut enc).expect("encode 3d");
-        queue.submit([enc.finish()]);
+        queue.submit(enc.finish());
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         painter.finish_frame();
     }
@@ -421,7 +422,259 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
     );
     let mut enc = FrameEncoder::new(&device, Some("measured 3d"));
     painter.render_to_view(&view, &mut enc).expect("encode 3d");
-    queue.submit([enc.finish()]);
+    queue.submit(enc.finish());
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
+}
+
+/// A warm frame's encode of a thousand identical cubes allocates exactly
+/// what the encode of one cube allocates, and the same from frame to frame:
+/// the scene's batching, its region of the frame buffer and its kept bind
+/// groups ask nothing of the heap per instance, and nothing FLUI keeps grows
+/// between frames. What both frames allocate is wgpu's command recording
+/// (about seventy allocations on lavapipe); an allocation FLUI made once per
+/// frame whatever the instance count would hide in that constant, so this
+/// test holds no absolute zero for the scene's preparation, only none per
+/// instance and none that grows (ADR-0434).
+///
+/// Red-check: copy each instance's bytes through `to_vec()` before writing
+/// them into the region in `prepare_scene3d` and the thousand-cube frame
+/// allocates a thousand times more than the one-cube frame.
+#[test]
+fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
+    use std::sync::Arc;
+
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter, record_scene_version},
+        wgpu,
+    };
+    use flui_foundation::geometry::{Matrix4, Rect};
+    use flui_painting::{
+        Canvas,
+        scene3d::{
+            Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
+            Scene3d, SpotLight3d,
+        },
+        styling::Color,
+    };
+
+    let _guard = HEAP_LOCK.lock();
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        apply_limit_buckets: false,
+        ..Default::default()
+    })) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+            );
+            return;
+        }
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+
+    let cubes = |count: usize| {
+        let camera = Camera3d::perspective([0.0, 3.0, 4.0], [0.0, 0.0, 0.0], 50.0_f64.to_radians());
+        let sun = DirectionalLight3d::new([-0.3, -0.9, -0.3], [1.0, 1.0, 1.0], 3.0).shadows(true);
+        let cube = Mesh3d::cube(0.04);
+        let material = PbrMaterial::from_color(Color::rgb(200, 140, 60), 0.5);
+        // Point and spot lights take their uniform slots without a heap
+        // allocation of their own.
+        let mut scene = Scene3d::new(camera)
+            .with_lights(vec![sun])
+            .punctual_light(PointLight3d::new([0.0, 0.6, 0.0], [1.0, 0.9, 0.8], 0.8))
+            .punctual_light(SpotLight3d::new(
+                [0.5, 1.0, 0.5],
+                [0.0, -1.0, 0.0],
+                [1.0; 3],
+                2.0,
+            ));
+        for index in 0..count {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a grid index far below f64's integer range"
+            )]
+            let (x, z) = (
+                (index % 40) as f64 * 0.06 - 1.2,
+                (index / 40) as f64 * 0.06 - 0.75,
+            );
+            scene = scene.with_instance(MeshInstance3d::new(
+                cube.clone(),
+                material.clone(),
+                Matrix4::translation(x, 0.0, z),
+            ));
+        }
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 256.0, 256.0), scene);
+        let mut builder = flui_layer::SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        builder.build()
+    };
+
+    // The heap counts of the encode of each of four frames of `scene`. Each run
+    // gets an isolated device so deferred tombstones and descriptor-pool bucket
+    // growth from the first painter's teardown never shift the second run's counts.
+    let encode_allocations = |scene: &flui_layer::Scene| {
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("Instanced Scene3d allocation test"),
+            ..Default::default()
+        }))
+        .expect("allocation test device");
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Instanced Scene3d target"),
+            size: wgpu::Extent3d {
+                width: 256,
+                height: 256,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut painter = FramePainter::with_shared_device(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+            (256, 256),
+        );
+        // In place, so the counts hold no encode worker thread's scheduling.
+        painter.set_parallel_encoding(false);
+        let mut counts = [0_u64; 4];
+        for count in &mut counts {
+            painter.begin_frame().expect("frame begins");
+            record_scene_version(&mut painter, scene.version()).expect("scene records");
+            let mut encoder = FrameEncoder::new(&device, Some("instanced allocation frame"));
+            let before = HeapCounts::now();
+            painter
+                .render_to_view(&view, &mut encoder)
+                .expect("frame encodes");
+            *count = HeapCounts::now().since(before).allocations;
+            queue.submit(encoder.finish());
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            painter.finish_frame();
+        }
+        drop(painter);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        counts
+    };
+
+    let thousand = encode_allocations(&cubes(1000));
+    let one = encode_allocations(&cubes(1));
+    eprintln!("encode allocations per frame: 1000 cubes {thousand:?}, 1 cube {one:?}");
+    assert_eq!(
+        thousand[2..],
+        one[2..],
+        "a warm frame of a thousand cubes allocates what a warm frame of one allocates"
+    );
+    assert_eq!(
+        thousand[2], thousand[3],
+        "a warm frame allocates what the frame before it allocated"
+    );
+}
+
+/// A tick of a tracked scene asks nothing of the heap (ADR-0439 §3): the executor reads the
+/// clock, finds the cadence's newest tick and hands the retained scene to the backend, whose
+/// records the test gave room first. 120 ticks are one second of a 120 Hz display.
+///
+/// The painter's own draw is held by the tests above; a tracked layer adds one evaluation of
+/// its track to it, which flui-layer's `sampling_a_track_allocates_nothing` holds.
+#[test]
+fn a_track_tick_allocates_nothing() {
+    let _guard = HEAP_LOCK.lock();
+    use std::{rc::Rc, time::Duration};
+
+    use flui_engine::{
+        RasterExecutor,
+        executor::{FrameOutcome, RasterCommand, SendOutcome, SlotConfig, SlotTarget},
+        testing::ScriptedSlots,
+    };
+    use flui_foundation::{
+        FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, UiRuntimeId,
+        geometry::{DeviceSize, Matrix4},
+    };
+    use flui_layer::{
+        DamageRegion, Layer, LayerTree, MotionTrack, Scene, SceneSnapshot, Spring, SpringTrack,
+        TrackCadence, TrackTime, TransformLayer, TransformTrack,
+    };
+
+    const INTERVAL: Duration = Duration::from_nanos(8_333_333);
+    const TICKS: usize = 120;
+
+    let clock = ManualClock::new();
+    let backend = ScriptedSlots::new();
+    let (mut executor, sender) =
+        RasterExecutor::new(backend.clone(), Rc::new(clock.clone()), || {}, || {});
+    let slot = sender.mint_slot().expect("a slot id is left");
+    let address = PresentationAddress {
+        ui_runtime_id: UiRuntimeId::new(1),
+        presentation_id: PresentationId::new(1),
+    };
+    let receipt = sender
+        .send(RasterCommand::Attach {
+            slot,
+            address,
+            target: SlotTarget::Offscreen {
+                size: DeviceSize::new(8, 8),
+                format: flui_engine::wgpu::TextureFormat::Rgba8Unorm,
+            },
+            config: SlotConfig::new(),
+        })
+        .expect("the attach is accepted");
+    let SendOutcome::Configured(generation) = receipt else {
+        panic!("a positive size configures the slot: {receipt:?}");
+    };
+
+    // A spring slow enough to move through every tick counted: it settles after 7 s.
+    let start = TrackTime::now(&clock);
+    let spring = Spring::try_with_damping_ratio(1.0, 1.0, 1.0).expect("a spring");
+    let axis = |to: f64| {
+        MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, to, 0.5).expect("an axis"))
+    };
+    let track = TransformTrack::translation(axis(120.0), axis(0.0));
+    assert!(track.settles_at() > start.saturating_add(INTERVAL * 200));
+    let scene = Scene::new(LayerTree::new(Layer::from(TransformLayer::tracked(
+        Matrix4::IDENTITY,
+        track,
+    ))));
+    let snapshot = SceneSnapshot::new(
+        FrameStamp::new(address, FrameEpoch::ZERO.next(), generation),
+        DamageRegion::Unchanged,
+        scene,
+    )
+    .cadence(TrackCadence::try_new(start, INTERVAL).expect("a cadence"));
+    let _receipt = sender
+        .send(RasterCommand::Frame { slot, snapshot })
+        .expect("the frame is accepted");
+    let _ = executor.step();
+    let mut settled: Vec<FrameOutcome> = Vec::new();
+    assert_eq!(sender.drain_outcomes(slot, &mut settled), 1);
+    backend.reserve_renders(TICKS + 8);
+    // One tick outside the count, so anything a first tick sets up is set up.
+    clock.advance(INTERVAL);
+    assert_eq!(executor.step().ticks, 1);
+
+    let (heap, drawn) = HeapCounts::during(|| {
+        let mut drawn = 0;
+        for _ in 0..TICKS {
+            clock.advance(INTERVAL);
+            drawn += executor.step().ticks;
+        }
+        drawn
+    });
+    assert_eq!(drawn, TICKS, "every refresh drew a tick");
+    assert_eq!(
+        (heap.allocations, heap.reallocations),
+        (0, 0),
+        "{TICKS} ticks asked the heap for {heap:?}"
+    );
 }

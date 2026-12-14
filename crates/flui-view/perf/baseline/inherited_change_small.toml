@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [inherited_change_small]
-allocated_bytes = 2880
-allocations = 96
+allocated_bytes = 1600
+allocations = 88
 builds_run = 176
 damage_full = 0
 damage_rects = 0

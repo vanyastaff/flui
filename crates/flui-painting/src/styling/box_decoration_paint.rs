@@ -10,10 +10,11 @@ use std::sync::Once;
 
 use crate::{
     paint::{Paint, Path, Shader},
-    styling::{BoxDecoration, BoxShadow, Color, Gradient},
+    styling::{BoxDecoration, BoxShadow, Color, Gradient, ResolvedBorder},
 };
-use flui_foundation::geometry::{Circle, Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, Rect};
 
+use super::resolved_border::ResolvedSide;
 use crate::canvas::Canvas;
 
 /// One-shot gate for the "`border_radius` ignored on `BoxShape::Circle`"
@@ -127,10 +128,20 @@ impl DecorationPaintOptions {
 impl BoxDecoration {
     /// Paints this decoration into `rect` on `canvas` in this order:
     /// outer shadows, then background color/gradient, then the decoration
-    /// image, then inset shadows (clipped to the padding box), then the border.
-    pub fn paint(&self, canvas: &mut Canvas, rect: Rect<f64>, options: DecorationPaintOptions) {
+    /// image, then inset shadows (clipped to the padding box), then the border, whose widths
+    /// are resolved at `ratio` (ADR-0425 §5).
+    pub fn paint(
+        &self,
+        canvas: &mut Canvas,
+        rect: Rect<f64>,
+        ratio: DevicePixelRatio,
+        options: DecorationPaintOptions,
+    ) {
         let decoration = self;
         let silhouette = resolve_silhouette(rect, decoration);
+        // The border at the presentation's ratio (ADR-0425 §5): the inset shadow's padding
+        // edge and the band the border paints are one width.
+        let border = decoration.border.map(|border| border.resolve(ratio));
 
         // 1. Outer shadows (behind everything). Inset shadows paint after the
         //    background and decoration image, below the border (CSS Backgrounds 3).
@@ -277,18 +288,12 @@ impl BoxDecoration {
                 if !shadow.inset {
                     continue;
                 }
-                paint_inset_shadow(
-                    canvas,
-                    rect,
-                    &silhouette,
-                    decoration.border.as_ref(),
-                    shadow,
-                );
+                paint_inset_shadow(canvas, rect, &silhouette, border.as_ref(), shadow);
             }
         }
 
         // 4. Border (on top).
-        if let Some(border) = &decoration.border {
+        if let Some(border) = &border {
             match &silhouette {
                 Silhouette::Circle(circle) => paint_circle_border(canvas, *circle, border),
                 Silhouette::RRect(rrect) => paint_border(canvas, rect, Some(*rrect), border),
@@ -375,8 +380,11 @@ fn paint_circle_shadow(canvas: &mut Canvas, circle: Circle<f64>, shadow: &BoxSha
 /// `paint_border` below), and falling through to the per-side strip painter
 /// would draw a square frame around a circular fill. So this warns at most
 /// once per process ([`WARN_CIRCLE_NON_UNIFORM_BORDER`]) and paints nothing.
-fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &crate::styling::Border) {
-    if !border.is_uniform() {
+fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &ResolvedBorder) {
+    if !border.sides().into_iter().any(ResolvedSide::paints) {
+        return;
+    }
+    let Some(side) = border.uniform_side() else {
         WARN_CIRCLE_NON_UNIFORM_BORDER.call_once(|| {
             tracing::warn!(
                 "non-uniform border on a BoxShape::Circle is not painted; \
@@ -385,14 +393,8 @@ fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &crate:
             );
         });
         return;
-    }
-    let Some(side) = border.top else {
-        return;
     };
-    let width = side.width;
-    if side.style.is_none() || width <= 0.0 {
-        return;
-    }
+    let width = side.logical();
     let diameter = circle.radius * 2.0;
     if width > diameter {
         // Past the diameter the invariant is unsatisfiable: the stroke
@@ -445,7 +447,7 @@ fn paint_inset_shadow(
     canvas: &mut Canvas,
     rect: Rect<f64>,
     silhouette: &Silhouette,
-    border: Option<&crate::styling::Border>,
+    border: Option<&ResolvedBorder>,
     shadow: &BoxShadow,
 ) {
     use crate::display_list::BlurSigma;
@@ -455,22 +457,10 @@ fn paint_inset_shadow(
         canvas.refuse_non_finite_draw();
         return;
     };
-    if let Some(bdr) = border {
-        for side in [&bdr.left, &bdr.top, &bdr.right, &bdr.bottom] {
-            if let Some(s) = side
-                && s.style.is_solid()
-                && !s.width.is_finite()
-            {
-                canvas.refuse_non_finite_draw();
-                return;
-            }
-        }
+    if border.is_some_and(|border| border.non_finite) {
+        canvas.refuse_non_finite_draw();
+        return;
     }
-
-    let side_width = |side: &Option<crate::styling::BorderSide>| {
-        side.filter(|s| s.style.is_solid())
-            .map_or(0.0, |s| s.width.max(0.0))
-    };
 
     let padding_box = match silhouette {
         Silhouette::Circle(circle) => {
@@ -482,7 +472,7 @@ fn paint_inset_shadow(
                 return;
             }
             let inset = match border {
-                Some(b) if b.is_uniform() => side_width(&b.top),
+                Some(b) => b.uniform_side().map_or(0.0, ResolvedSide::logical),
                 _ => 0.0,
             };
             let inner_radius = circle.radius - inset;
@@ -537,10 +527,10 @@ fn paint_inset_shadow(
             .normalized();
             let (l, t, r, b) = border.map_or((0.0, 0.0, 0.0, 0.0), |bdr| {
                 (
-                    side_width(&bdr.left),
-                    side_width(&bdr.top),
-                    side_width(&bdr.right),
-                    side_width(&bdr.bottom),
+                    bdr.left.logical(),
+                    bdr.top.logical(),
+                    bdr.right.logical(),
+                    bdr.bottom.logical(),
                 )
             });
             let inner_rect = Rect::from_ltrb(
@@ -582,10 +572,10 @@ fn paint_inset_shadow(
         Silhouette::Rect => {
             let (l, t, r, b) = border.map_or((0.0, 0.0, 0.0, 0.0), |bdr| {
                 (
-                    side_width(&bdr.left),
-                    side_width(&bdr.top),
-                    side_width(&bdr.right),
-                    side_width(&bdr.bottom),
+                    bdr.left.logical(),
+                    bdr.top.logical(),
+                    bdr.right.logical(),
+                    bdr.bottom.logical(),
                 )
             });
             let inner_rect = Rect::from_ltrb(
@@ -722,72 +712,82 @@ fn paint_decoration_image(
     );
 }
 
-/// The border, on top of everything.
+/// The border, on top of everything, at the widths `border` resolved (ADR-0425 §5).
 ///
-/// A uniform border strokes the shape exactly INSIDE its edge via a
-/// filled outer/inner rounded-rect pair (`draw_drrect`), without relying
-/// on stroke centering. A non-uniform border falls back to four filled
-/// edge rects; combining per-side widths with a border radius is
-/// unsupported, so the radius is ignored on that path.
+/// Each band lies INSIDE the shape's edge: its inner edge is the outer edge moved by the
+/// resolved width, a whole number of device pixels, so the engine fits the two edges of every
+/// band that many pixels apart. A uniform border is a filled outer/inner rounded-rect pair
+/// (`draw_drrect`). A border whose painted sides share one colour under a radius is one ring
+/// too, its inner shape the outer one inset by each side's width with each corner's radii
+/// shrunk by the sides beside it. Any other border is four filled edge rectangles, and the
+/// radius is ignored on that path.
 ///
-/// `pub(crate)`: also reused by `TableBorder::paint`
-/// for `TableBorder`'s outer edge, so the uniform/non-uniform split is
-/// written once.
+/// `pub(crate)`: also reused by `TableBorder::paint` for `TableBorder`'s outer edge, so the
+/// split is written once.
 pub(crate) fn paint_border(
     canvas: &mut Canvas,
     rect: Rect<f64>,
     rrect: Option<RRect>,
-    border: &crate::styling::Border,
+    border: &ResolvedBorder,
 ) {
-    if border.is_uniform() {
-        // Uniform ⇒ all four sides are the same `Some` (or all `None`,
-        // in which case there is nothing to draw).
-        let Some(side) = border.top else {
-            return;
-        };
-        if side.style.is_none() || side.width <= 0.0 {
-            return;
-        }
-        let outer = rrect.unwrap_or_else(|| RRect::from_rect_circular(rect, 0.0));
-        let inner = outer.inflate(-side.width);
+    use flui_foundation::geometry::Radius;
+
+    if border.non_finite {
+        canvas.refuse_non_finite_draw();
+        return;
+    }
+    let outer = rrect.unwrap_or_else(|| RRect::from_rect_circular(rect, 0.0));
+    if let Some(side) = border.uniform_side() {
+        let inner = outer.inflate(-side.logical());
         canvas.draw_drrect(outer, inner, &Paint::fill(side.color));
         return;
     }
-
-    let side_width = |side: &Option<crate::styling::BorderSide>| {
-        side.filter(|s| s.style.is_solid()).map_or(0.0, |s| s.width)
-    };
-    let side_color =
-        |side: &Option<crate::styling::BorderSide>| side.map_or(Color::TRANSPARENT, |s| s.color);
+    let [left, top, right, bottom] = border.sides();
     let (l, t, r, b) = (
-        side_width(&border.left),
-        side_width(&border.top),
-        side_width(&border.right),
-        side_width(&border.bottom),
+        left.logical(),
+        top.logical(),
+        right.logical(),
+        bottom.logical(),
     );
-    let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
-    if t > 0.0 {
-        canvas.draw_rect(
-            Rect::from_ltrb(x0, y0, x1, y0 + t),
-            &Paint::fill(side_color(&border.top)),
+    if let (Some(rrect), Some(color)) = (rrect, border.shared_color()) {
+        let shrink = |radius: Radius<f64>, x: f64, y: f64| {
+            Radius::new((radius.x - x).max(0.0), (radius.y - y).max(0.0))
+        };
+        let inner = RRect::from_rect_and_corners(
+            Rect::from_ltrb(
+                rrect.rect.left() + l,
+                rrect.rect.top() + t,
+                rrect.rect.right() - r,
+                rrect.rect.bottom() - b,
+            ),
+            shrink(rrect.top_left, l, t),
+            shrink(rrect.top_right, r, t),
+            shrink(rrect.bottom_right, r, b),
+            shrink(rrect.bottom_left, l, b),
         );
+        canvas.draw_drrect(rrect, inner, &Paint::fill(color));
+        return;
     }
-    if b > 0.0 {
+    let (x0, y0, x1, y1) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
+    if top.paints() {
+        canvas.draw_rect(Rect::from_ltrb(x0, y0, x1, y0 + t), &Paint::fill(top.color));
+    }
+    if bottom.paints() {
         canvas.draw_rect(
             Rect::from_ltrb(x0, y1 - b, x1, y1),
-            &Paint::fill(side_color(&border.bottom)),
+            &Paint::fill(bottom.color),
         );
     }
-    if l > 0.0 {
+    if left.paints() {
         canvas.draw_rect(
             Rect::from_ltrb(x0, y0 + t, x0 + l, y1 - b),
-            &Paint::fill(side_color(&border.left)),
+            &Paint::fill(left.color),
         );
     }
-    if r > 0.0 {
+    if right.paints() {
         canvas.draw_rect(
             Rect::from_ltrb(x1 - r, y0 + t, x1, y1 - b),
-            &Paint::fill(side_color(&border.right)),
+            &Paint::fill(right.color),
         );
     }
 }

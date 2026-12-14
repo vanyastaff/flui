@@ -336,3 +336,120 @@ fn a_withdrawn_surface_is_retried_after_the_backoff_and_then_takes_the_held_pres
     );
     assert_eq!(runtime.failure_retry_deadline(), None);
 }
+
+/// Standing completion demand (`add_post_frame_callback`) does not re-arm
+/// `Scheduler::is_frame_scheduled` on owner turns while the dropped-frame
+/// backoff holds, so the host sleeps until `failure_retry_deadline` instead of
+/// spinning, and still drains the callback once the retry presents.
+#[test]
+fn completion_demand_waits_out_failure_backoff_without_spinning() {
+    use flui_scheduler::PostFrameHandle;
+    use flui_view::prelude::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Clone, StatefulView)]
+    struct BackoffPostFrameProbe {
+        slot: Rc<RefCell<Option<PostFrameHandle>>>,
+    }
+
+    struct BackoffPostFrameProbeState;
+
+    impl StatefulView for BackoffPostFrameProbe {
+        type State = BackoffPostFrameProbeState;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            *self.slot.borrow_mut() = ctx.post_frame_handle();
+            BackoffPostFrameProbeState
+        }
+    }
+
+    impl ViewState<BackoffPostFrameProbe> for BackoffPostFrameProbeState {
+        fn build(&self, _: &BackoffPostFrameProbe, _: &dyn BuildContext) -> impl IntoView {
+            flui_widgets::Text::new("backoff")
+        }
+    }
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&wakes);
+    let clock = ManualClock::new();
+    let mut runtime = crate::owner_publication::runtime_with_wake_on(
+        Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+        flui_scheduler::ClockSource::Manual(clock.clone()),
+    );
+    let slot = Rc::new(RefCell::new(None));
+    runtime
+        .attach_root_widget(&BackoffPostFrameProbe {
+            slot: Rc::clone(&slot),
+        })
+        .expect("mount post-frame probe");
+
+    let completed = Rc::new(Cell::new(0usize));
+    let ran = Rc::clone(&completed);
+
+    let mut sink = Failing::new(SubmitVerdict::Failed, 1);
+    assert!(
+        !host_turn(&mut runtime, &mut sink, &clock),
+        "the first frame fails"
+    );
+    assert_eq!(sink.submits, 1);
+    assert!(
+        runtime.failure_retry_deadline().is_some(),
+        "backoff is armed"
+    );
+
+    let post_frame = slot
+        .borrow_mut()
+        .take()
+        .expect("presentation post-frame handle");
+
+    // Queue presentation-scoped completion demand while the backoff holds, as
+    // a self-rescheduling `PostFrameHandle` callback or animation tick does.
+    post_frame
+        .schedule(move |_| {
+            ran.set(ran.get() + 1);
+        })
+        .expect("schedule post-frame callback");
+    post_frame
+        .schedule_frame()
+        .expect("request presentation completion frame");
+    assert_eq!(
+        completed.get(),
+        0,
+        "completion waits for a committed segment"
+    );
+
+    // Clear the wake count and run the host turn that `schedule_frame` asked
+    // for: the backoff refuses the frame AND `rearm_completion` must NOT
+    // re-schedule `is_frame_scheduled` or poke the platform wake in a spin loop.
+    wakes.store(0, Ordering::SeqCst);
+    assert!(!host_turn(&mut runtime, &mut sink, &clock));
+    assert_eq!(sink.submits, 1, "no frame submitted during backoff");
+    let scheduled_during_backoff = runtime.enter(|rt| rt.scheduler().is_frame_scheduled());
+    assert!(
+        !scheduled_during_backoff,
+        "completion demand does not spin `is_frame_scheduled` while backoff holds"
+    );
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        0,
+        "no platform redraw wake is poked during the backoff window"
+    );
+
+    // Once the backoff expires, the host wakes via `next_wake`, presents the
+    // retry, and drains the standing completion callback.
+    wait_out_the_backoff(&mut runtime, &mut sink, &clock);
+    assert!(
+        host_turn(&mut runtime, &mut sink, &clock),
+        "the retry presents once the backoff expires"
+    );
+    assert_eq!(sink.submits, 2);
+    assert_eq!(
+        completed.get(),
+        1,
+        "standing completion callback runs on the presented retry"
+    );
+}

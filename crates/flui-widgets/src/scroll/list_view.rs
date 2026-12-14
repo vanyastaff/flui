@@ -193,6 +193,7 @@ impl ListView {
     #[must_use]
     pub fn repaint_boundaries(mut self, add: bool) -> Self {
         self.add_repaint_boundaries = add;
+        let _ = self.children_in_boundaries.take();
         self
     }
 
@@ -266,6 +267,7 @@ impl ListView {
     #[must_use]
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.focusable = focusable;
+        let _ = self.children_in_boundaries.take();
         self
     }
 
@@ -459,7 +461,12 @@ impl ListView {
                     Some(rows) => sliver.sticky_rows(Rc::clone(rows)),
                     None => sliver,
                 };
-                self.configured(sliver, delegate)
+                let sliver = self.configured(sliver, delegate);
+                if self.focusable {
+                    RowOffsetsSliver::new(sliver).boxed()
+                } else {
+                    sliver
+                }
             }
         } else {
             // Static children go through the same lazy path as a builder:

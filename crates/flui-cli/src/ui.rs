@@ -24,8 +24,9 @@
 //! terminal; commands are free functions and threading a context through
 //! every helper only for this would be noise.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use serde::Serialize;
+use std::cell::RefCell;
 use std::fmt::Display;
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
@@ -356,9 +357,9 @@ pub(crate) fn spinner() -> Spinner {
         Spinner(None)
     } else {
         Spinner(Some(Active {
-            message: Arc::new(Mutex::new(String::new())),
+            message: Arc::new(CrossThreadMutex::new(String::new())),
             stop: Arc::new(AtomicBool::new(false)),
-            thread: Mutex::new(None),
+            thread: RefCell::new(None),
         }))
     }
 }
@@ -371,9 +372,9 @@ pub(crate) fn spinner() -> Spinner {
 pub(crate) struct Spinner(Option<Active>);
 
 struct Active {
-    message: Arc<Mutex<String>>,
+    message: Arc<CrossThreadMutex<String>>,
     stop: Arc<AtomicBool>,
-    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    thread: RefCell<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for Spinner {
@@ -417,13 +418,13 @@ impl Spinner {
                 let _ = term.show_cursor();
             })
             .ok();
-        *active.thread.lock() = handle;
+        *active.thread.borrow_mut() = handle;
     }
 
     fn finish(&self, glyph: StyledObject<&'static str>, message: impl Display) {
         let Some(active) = &self.0 else { return };
         active.stop.store(true, Ordering::SeqCst);
-        let handle = active.thread.lock().take();
+        let handle = active.thread.borrow_mut().take();
         if let Some(handle) = handle {
             let _ = handle.join();
         }
@@ -447,7 +448,7 @@ impl Drop for Spinner {
         // redrawing over whatever the error path prints next.
         if let Some(active) = &self.0 {
             active.stop.store(true, Ordering::SeqCst);
-            let handle = active.thread.lock().take();
+            let handle = active.thread.borrow_mut().take();
             if let Some(handle) = handle {
                 let _ = handle.join();
             }

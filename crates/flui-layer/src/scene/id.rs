@@ -74,8 +74,9 @@ impl SceneVersionId {
 /// A chunk of a repainted boundary keeps its content version when the paint
 /// that seals it records what the boundary's previous paint recorded there,
 /// which the paint walk reads from its render object's flags and its
-/// ancestors' in the boundary (ADR-0304 §2), and takes the next one
-/// otherwise; a content version from another owner, or from before a
+/// ancestors' in the boundary where they answer and from the commands
+/// where they do not (ADR-0304 §2), and takes the next one otherwise; a
+/// content version from another owner, or from before a
 /// [`renew`](super::SceneOwner::renew), carries another lineage and never
 /// compares equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

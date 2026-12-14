@@ -9,37 +9,49 @@ use flui_layer::{AnnotatedRegionLayer, Layer, LayerTree};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-static DROPS: AtomicUsize = AtomicUsize::new(0);
-
 #[derive(Debug)]
-struct Payload;
+struct Payload(Arc<AtomicUsize>);
 impl Drop for Payload {
     fn drop(&mut self) {
-        DROPS.fetch_add(1, Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-/// What this thread's builds produce. A test other than the ownership test
-/// builds empty scenes, so the ownership test's payload count stays its own.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug)]
+struct PanickingPayload(Arc<AtomicUsize>);
+impl Drop for PanickingPayload {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        panic!("the scene payload panicked on drop");
+    }
+}
+
+/// What this thread's builds produce. Each test passes its own drop counter, so
+/// concurrent `libtest` threads never share a mutable global counter.
+#[derive(Clone)]
 enum NextBuild {
-    Payload,
+    Payload(Arc<AtomicUsize>),
+    PanickingDrop(Arc<AtomicUsize>),
     Empty,
     Panic,
 }
 
 thread_local! {
-    static NEXT_BUILD: std::cell::Cell<NextBuild> = const { std::cell::Cell::new(NextBuild::Payload) };
+    static NEXT_BUILD: std::cell::RefCell<NextBuild> = const { std::cell::RefCell::new(NextBuild::Empty) };
 }
 
 fn build_scene(_: f64, _: f64) -> Scene {
-    match NEXT_BUILD.get() {
-        NextBuild::Payload => Scene::new(LayerTree::new(Layer::AnnotatedRegion(
-            AnnotatedRegionLayer::sized_by_parent(Arc::new(Payload)),
+    let next = NEXT_BUILD.with(|slot| slot.borrow().clone());
+    match next {
+        NextBuild::Payload(drops) => Scene::new(LayerTree::new(Layer::from(
+            AnnotatedRegionLayer::sized_by_parent(Arc::new(Payload(drops))),
+        ))),
+        NextBuild::PanickingDrop(drops) => Scene::new(LayerTree::new(Layer::from(
+            AnnotatedRegionLayer::sized_by_parent(Arc::new(PanickingPayload(drops))),
         ))),
         NextBuild::Empty => Scene::default(),
         NextBuild::Panic => {
-            NEXT_BUILD.set(NextBuild::Empty);
+            NEXT_BUILD.with(|slot| *slot.borrow_mut() = NextBuild::Empty);
             panic!("the scene function panicked");
         }
     }
@@ -48,35 +60,34 @@ fn build_scene(_: f64, _: f64) -> Scene {
 flui_hot_reload::scene_plugin!(build_scene);
 
 #[test]
-fn both_ownership_paths_destroy_the_payload_once_and_null_is_a_noop() {
+fn scene_drop_destroys_the_payload_once_and_null_is_a_noop() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    NEXT_BUILD.with(|slot| *slot.borrow_mut() = NextBuild::Payload(Arc::clone(&drops)));
     let original = flui_scene_build(10.0, 20.0);
+    NEXT_BUILD.with(|slot| *slot.borrow_mut() = NextBuild::Empty);
     assert!(!original.is_null());
-    assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    // SAFETY: shared read of the live plugin box before transferring ownership to drop.
+    let entries = unsafe {
+        let scene = &*original.cast::<Scene>();
+        let version = scene.version();
+        version
+            .node(version.root())
+            .expect("a version holds its root")
+            .content()
+            .entries()
+            .len()
+    };
+    assert_eq!(entries, 1);
     // SAFETY: unique initialized allocation from this image, never moved or consumed.
     unsafe { flui_scene_drop(original) };
-    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 
-    let allocation = flui_scene_build(30.0, 40.0);
-    assert!(!allocation.is_null());
-    // SAFETY: this aligned allocation contains one initialized Scene; read exactly once.
-    let moved = unsafe { allocation.cast::<Scene>().read() };
-    // SAFETY: the scene was moved out once and this live allocation is uniquely owned.
-    unsafe { flui_scene_free(allocation) };
-    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
-    let version = moved.version();
-    let root = version
-        .node(version.root())
-        .expect("a version holds its root");
-    assert_eq!(root.content().entries().len(), 1);
-    drop(moved);
-    assert_eq!(DROPS.load(Ordering::SeqCst), 2);
-
-    // SAFETY: both entry points explicitly accept null without any allocation ownership.
+    // SAFETY: the drop entry accepts null without any allocation ownership.
     unsafe {
         flui_scene_drop(std::ptr::null_mut());
-        flui_scene_free(std::ptr::null_mut());
     }
-    assert_eq!(DROPS.load(Ordering::SeqCst), 2);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -145,15 +156,92 @@ fn a_native_byte_library_path_can_be_loaded() {
 /// when the entry runs the scene function outside containment.
 #[test]
 fn a_panicking_scene_function_answers_null_and_the_next_build_works() {
-    NEXT_BUILD.set(NextBuild::Panic);
+    NEXT_BUILD.with(|slot| *slot.borrow_mut() = NextBuild::Panic);
     assert!(
         flui_scene_build(10.0, 20.0).is_null(),
         "a panicking scene function answers null"
     );
     let built = flui_scene_build(10.0, 20.0);
     assert!(!built.is_null(), "the next build works");
-    // A runner that runs every test on one thread reaches the ownership test next.
-    NEXT_BUILD.set(NextBuild::Payload);
     // SAFETY: unique initialized allocation from this image, never moved or consumed.
     unsafe { flui_scene_drop(built) };
+}
+
+/// A panic in a scene payload's `Drop` during `flui_scene_drop` cannot unwind
+/// out of the `extern "C"` entry: it aborts the host's process unless the drop
+/// entry contains it inside the plugin image.
+#[test]
+fn a_panicking_payload_drop_stays_inside_the_plugin_entry() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    NEXT_BUILD.with(|slot| *slot.borrow_mut() = NextBuild::PanickingDrop(Arc::clone(&drops)));
+    let built = flui_scene_build(10.0, 20.0);
+    NEXT_BUILD.with(|slot| *slot.borrow_mut() = NextBuild::Empty);
+    assert!(!built.is_null());
+    // SAFETY: unique initialized allocation from this image, never moved or consumed.
+    unsafe { flui_scene_drop(built) };
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "app-plugin")]
+mod app_drop_ownership {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use flui_hot_reload::Scene;
+    use flui_layer::{AnnotatedRegionLayer, Layer, LayerTree};
+    use flui_sdk::view::{
+        BuildContext, ErrorView, IntoView, StatelessView, View, element::ElementKind,
+    };
+
+    use super::{PanickingPayload, Payload};
+
+    #[derive(Clone)]
+    struct MinimalRoot;
+
+    impl StatelessView for MinimalRoot {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            ErrorView::new("app-drop ownership probe")
+        }
+    }
+
+    impl View for MinimalRoot {
+        fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
+            ElementKind::stateless(self)
+        }
+    }
+
+    flui_hot_reload::app_plugin!(MinimalRoot);
+
+    #[test]
+    fn app_drop_destroys_payloads_contains_panics_and_ignores_null() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let counted = Box::into_raw(Box::new(Scene::new(LayerTree::new(Layer::from(
+            AnnotatedRegionLayer::sized_by_parent(Arc::new(Payload(Arc::clone(&drops)))),
+        )))))
+        .cast::<std::ffi::c_void>();
+        // SAFETY: uniquely owned `Box<Scene>` allocated in this image.
+        unsafe { flui_app_drop(counted) };
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "`flui_app_drop` runs `Scene`'s destructor rather than leaking"
+        );
+
+        // SAFETY: `flui_app_drop` explicitly accepts null as a no-op.
+        unsafe { flui_app_drop(std::ptr::null_mut()) };
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        let panicking = Box::into_raw(Box::new(Scene::new(LayerTree::new(Layer::from(
+            AnnotatedRegionLayer::sized_by_parent(Arc::new(PanickingPayload(Arc::clone(&drops)))),
+        )))))
+        .cast::<std::ffi::c_void>();
+        // SAFETY: uniquely owned `Box<Scene>` allocated in this image; its
+        // payload panics on drop and must stay contained inside `flui_app_drop`.
+        unsafe { flui_app_drop(panicking) };
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            2,
+            "`flui_app_drop` ran and contained the panicking payload destructor"
+        );
+    }
 }

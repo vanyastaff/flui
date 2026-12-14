@@ -197,10 +197,14 @@ impl<K: Eq + Hash + Clone> SessionController<K> {
         }
     }
 
-    pub(super) fn discard(&mut self, key: &K) {
-        if let Some(state) = self.sessions.remove(key) {
-            retire_session(state);
-        }
+    pub(super) fn discard(&mut self, key: &K) -> Option<flui_platform::WindowId> {
+        let state = self.sessions.remove(key)?;
+        let id = match &state {
+            SessionState::Installing { window, .. } => Some(window.id()),
+            SessionState::Ready { window, .. } => window.upgrade().map(|w| w.id()),
+        };
+        retire_session(state);
+        id
     }
 
     pub(super) fn dispatchers(&self) -> Vec<PresentationDispatcher> {
@@ -534,7 +538,9 @@ mod tests {
                                         .is_none()
                                 );
                             }
-                            PendingCase::Discard => controller.discard(&"scene"),
+                            PendingCase::Discard => {
+                                let _ = controller.discard(&"scene");
+                            }
                         }
                     })),
                 )

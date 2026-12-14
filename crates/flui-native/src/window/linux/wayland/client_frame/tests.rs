@@ -930,6 +930,77 @@ fn a_press_on_the_applications_bar_is_the_windows() {
     assert_eq!(pointers.content_moved(&1, &chrome, 260.0, 30.0), None);
 }
 
+#[test]
+fn frameless_content_chrome_answers_move_resize_maximize_and_menu() {
+    use flui_foundation::geometry::DevicePixelRatio;
+    use flui_platform::input::regions::{InputRegion, InputRegionKind, ResizeEdge};
+    use std::time::{Duration, Instant};
+
+    use ContentAnswer::{App, Taken};
+
+    let mut chrome = ContentChrome {
+        scale: DevicePixelRatio::ONE,
+        frameless: Some(FramelessChrome {
+            resizable: true,
+            maximized: false,
+            offers: EVERYTHING,
+        }),
+        ..ContentChrome::default()
+    };
+    let _changed = chrome.projected.update(
+        &[
+            InputRegion::new(
+                InputRegionKind::WindowMove,
+                flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 400.0, 32.0),
+            ),
+            InputRegion::new(
+                InputRegionKind::WindowResize(ResizeEdge::BottomRight),
+                flui_foundation::geometry::Rect::from_ltrb(380.0, 280.0, 400.0, 300.0),
+            ),
+        ],
+        DevicePixelRatio::ONE,
+        None,
+    );
+    let at = Instant::now();
+    let mut pointer = PointerOnContent::default();
+
+    // Drag in a WindowMove region on a frameless window starts a move.
+    pointer.moved(&chrome, 100.0, 12.0);
+    assert_eq!(
+        pointer.button(&chrome, None, BTN_LEFT, true, at),
+        Taken(None)
+    );
+    assert_eq!(pointer.moved(&chrome, 124.0, 20.0), Some(Action::Move));
+    assert_eq!(
+        pointer.button(&chrome, None, BTN_LEFT, false, at),
+        Taken(None)
+    );
+
+    // Press in a WindowResize region starts a resize.
+    let later = at + Duration::from_secs(1);
+    pointer.moved(&chrome, 390.0, 290.0);
+    assert_eq!(
+        pointer.button(&chrome, None, BTN_LEFT, true, later),
+        Taken(Some(Action::Resize(Edge::BottomRight)))
+    );
+    assert_eq!(
+        pointer.button(&chrome, None, BTN_LEFT, false, later),
+        Taken(None)
+    );
+
+    // Non-resizable frameless window refuses resize.
+    chrome.frameless = Some(FramelessChrome {
+        resizable: false,
+        maximized: false,
+        offers: EVERYTHING,
+    });
+    assert_eq!(pointer.button(&chrome, None, BTN_LEFT, true, later), App);
+
+    // Press outside chrome regions passes to the application.
+    pointer.moved(&chrome, 100.0, 150.0);
+    assert_eq!(pointer.button(&chrome, None, BTN_LEFT, true, later), App);
+}
+
 /// A move, a resize and the window menu are carried out under the press's
 /// seat and serial; a close, minimize, maximize or restore names no seat.
 #[test]

@@ -113,8 +113,8 @@ pub(crate) fn the_return_key_submits_a_single_line_field_without_a_line_break() 
 /// tester's end checks then find no unnamed input.
 #[test]
 fn a_semantics_label_above_a_field_names_it() {
+    use flui_protocol::wire::Role;
     use flui_testing::scenario::{Tester, find, matcher};
-    use flui_testing::tester::Role;
     use flui_widgets::{Column, Semantics};
 
     let mut t = Tester::mount(Column::new((Semantics::new()

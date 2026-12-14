@@ -459,20 +459,27 @@ impl CustomPainter for LinearWavePainter {
         if !width.is_finite() || !height.is_finite() || width <= 0.0 {
             return;
         }
-        let (spans, stop, wavelength) = match (self.sample.fraction, &self.sample.cycle) {
-            (Some(fraction), _) => (vec![(0.0, fraction)], Some(self.active), LINEAR_WAVELENGTH),
-            (None, Some(cycle)) => (
-                self.bars.spans(cycle.value()).to_vec(),
-                None,
-                LINEAR_INDETERMINATE_WAVELENGTH,
-            ),
-            (None, None) => (vec![STILL_SPAN], None, LINEAR_INDETERMINATE_WAVELENGTH),
+        let mut buf = [(0.0, 0.0); 2];
+        let (len, stop, wavelength) = match (self.sample.fraction, &self.sample.cycle) {
+            (Some(fraction), _) => {
+                buf[0] = (0.0, fraction);
+                (1, Some(self.active), LINEAR_WAVELENGTH)
+            }
+            (None, Some(cycle)) => {
+                buf = self.bars.spans(cycle.value());
+                (2, None, LINEAR_INDETERMINATE_WAVELENGTH)
+            }
+            (None, None) => {
+                buf[0] = STILL_SPAN;
+                (1, None, LINEAR_INDETERMINATE_WAVELENGTH)
+            }
         };
-        paint_linear_track(canvas, width, height, &spans, stop, self.track, self.rtl);
+        let spans = &buf[..len];
+        paint_linear_track(canvas, width, height, spans, stop, self.track, self.rtl);
         let amplitude = LINEAR_AMPLITUDE.min(height / 2.0) * self.sample.amplitude();
         let phase = self.sample.phase();
         let paint = Paint::stroke(self.active, STROKE).with_stroke_cap(StrokeCap::Butt);
-        for (from, to) in spans {
+        for &(from, to) in spans {
             if to <= from {
                 continue;
             }

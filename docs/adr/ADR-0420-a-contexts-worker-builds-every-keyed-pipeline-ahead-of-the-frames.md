@@ -27,7 +27,7 @@ with a cold cache. A frame has 8.3 ms at 120 Hz, so one pipeline built by a fram
 frame.
 
 `flui-engine` builds a `PipelineSet` per target format. ADR-0305 §1 moved the set a first frame
-draws with (33 pipelines) to a worker thread. Everything else a frame can ask a set for was built
+draws with (36 pipelines) to a worker thread. Everything else a frame can ask a set for was built
 by the frame that first drew with it:
 
 | Built on first use | Pipelines | Counted in `RasterCounters::pipeline_builds` |
@@ -54,7 +54,7 @@ record leaves as they are: a host that wants one built ahead calls
 `HeadlessRenderer::precompile_fragment_program`, and how a windowed application says so is a
 decision of its own (`docs/gaps.md`).
 
-Scope: `flui-engine` (`pipelines/`, `gpu_context.rs`, each pipeline site), `clippy.toml`. How does
+Scope: `flui-engine` (`pipelines/`, `gpu_context.rs`, `gpu_context/`, each pipeline site), `clippy.toml`. How does
 a frame of a window come to build no pipeline, and how does a build a frame does make stay
 visible?
 
@@ -92,8 +92,8 @@ visible?
 ## Decision
 
 Chosen option: 3, with option 1's count as its first section, because it is the only one that
-meets the first, second and eighth drivers together: the first frame waits for 33 pipelines as
-before, the other 111 are built while the application builds and shows its first frames, and a
+meets the first, second and eighth drivers together: the first frame waits for 36 pipelines as
+before, the other 114 are built while the application builds and shows its first frames, and a
 draw that outruns the worker is still drawn, by a build the frame makes and reports. The key
 space is small enough to build whole: 2.4 s of one background thread on lavapipe, where the first
 set takes 0.34 s (More information). Options 7 and 8 would shrink what option 3 builds or holds;
@@ -146,7 +146,7 @@ frame waited: a frame that waits for the worker's first set (§2) reports none.
 // crates/flui-engine/src/pipelines.rs
 pub(crate) enum WarmupScope { FirstFrame, EveryKey }
 
-// crates/flui-engine/src/pipelines/set.rs
+// crates/flui-engine/src/pipelines/deferred.rs
 pub(crate) enum DeferredPipeline { ClipMasks, PortableCoverage, Shape(BlendMode), /* … */ Scene3d }
 
 impl PipelineSet {
@@ -203,14 +203,14 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   for, and none is cancelled.
 - **The closed key space is one list.** `PipelineSet::deferred` names every pipeline a frame can
   ask a set for that `new` leaves to first use, narrowed by the rules the frame path draws by: the
-  clip masks, the isolation pipelines and their composite, the image-shader cache, the shape, the
+  clip masks, the path shadow's mask and blur (ADR-0428), the isolation pipelines and their composite, the image-shader cache, the shape, the
   texture composite and the gradients under each fixed-function blend mode (`PORTER_DUFF_MODES`,
   `Plus` first), an image shader under the modes whose partial coverage folds into the source
   alpha, the 3D pipelines, and last the filtered image, isolated and under the twelve modes other
   than `SrcOver` and `Plus`, which costs more than half of the list's time and is the rarest
   drawn. A gradient under a mode that needs the portable compositor is drawn isolated, so the list
   holds no pipeline for it. On a device that can isolate, filter and blend from two sources the
-  list is 97 entries and 111 pipelines; where the device blends from one source it is 76 and 90.
+  list is 98 entries and 114 pipelines; where the device blends from one source it is 77 and 93.
   A frame and the worker build an entry through the same builder, so the two cannot disagree on a
   pipeline's state. The order of the list is a judgement: no run of an application has recorded
   which pipelines its first seconds draw (option 4).
@@ -294,15 +294,15 @@ Failure paths:
 - Good, because a frame is served whatever path gave its slot a surface: the frame orders for
   itself, and a library or a set the context lost comes back from the worker.
 - Bad, because a window's context holds every keyed pipeline of its format where it held the
-  first set and what it drew: 145 with the library's downsampler on a device that isolates,
-  filters and blends from two sources, 124 where it blends from one. The driver memory of
+  first set and what it drew: 148 with the library's downsampler on a device that isolates,
+  filters and blends from two sources, 127 where it blends from one. The driver memory of
   pipelines never drawn is not measured on any hardware driver, there is no bound on it, and
   nothing lets a keyed pipeline go: a critical memory trim lets go the presentation pipelines
   and an application's program pipelines only (option 8; `docs/gaps.md`).
 - Bad, because a frame that draws a deferred pipeline before the worker reaches it still builds
   it. The list's order (clip masks, isolation, `Plus`) puts the likeliest first by judgement,
   and a draw through the isolated path could stand in for a blend mode not yet built (option 5).
-- Bad, because the first frame of a format waits for all 33 pipelines of its first set, where
+- Bad, because the first frame of a format waits for all 36 pipelines of its first set, where
   Impeller's waits for the ones it draws with (option 3), and that wait is in no counter.
 - Bad, because the worker is one more thread compiling during the application's start, at the
   default priority and on every native target, with no switch a host can turn. On a device with
@@ -342,7 +342,7 @@ Failure paths:
   `a_lost_device_is_ordered_no_pipelines` (nor one being installed),
   `a_frame_that_builds_its_own_library_reports_every_pipeline_of_it`,
   `the_worker_saves_the_pipeline_cache_again_once_the_key_space_is_built`.
-- `crates/flui-engine/src/pipelines/set.rs`:
+- `crates/flui-engine/src/pipelines/deferred.rs`:
   `building_every_deferred_pipeline_leaves_none_to_build` (the list's counts and its order),
   `a_set_absorbs_what_a_copy_of_it_built`,
   `a_library_adopts_a_grown_set_of_a_new_format_with_no_build_counted`,
@@ -400,7 +400,7 @@ Failure paths:
   advances).
 - Bad, because a set crosses back several times and is merged; the merge has to name every
   cache, which the destructuring holds.
-- Bad, because the first set is one value: the first frame waits for all 33 of its pipelines.
+- Bad, because the first set is one value: the first frame waits for all 36 of its pipelines.
   Impeller's frame waits per pipeline (`GetPipeline` calls `WaitAndGet` on the one it asked for,
   `content_context.cc:204-212`). Readiness per pipeline inside FLUI's first set is not built and
   its gain is not measured (`docs/gaps.md`).
@@ -544,8 +544,8 @@ measure to take if a hardware driver's memory for the key space proves high (`do
 ## More information
 
 - Measured on lavapipe (Mesa's software Vulkan, 4 cores, 2026-12-08), each pipeline created once
-  on a fresh device with dual-source blending, one sample: a format's first set is 33 pipelines
-  and 0.34 s, with the image cache's downsampler 34. What the set leaves to first use is 111
+  on a fresh device with dual-source blending, one sample: a format's first set, then 33 pipelines, took
+  0.34 s, with the image cache's downsampler 34. What the set left to first use, before the path shadow's three pipelines (ADR-0428) joined it, was 111
   pipelines in 97 list entries and 2.4 s: the thirteen filtered image composites take 1.27 s
   (about 100 ms each) and the filtered image isolation 0.16 s, the longest single entry; the 36
   gradients take 0.53 s, the 12 pipelines of a 3D scene 0.07 s as one entry, and the other 49

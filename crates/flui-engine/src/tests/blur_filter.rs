@@ -406,7 +406,7 @@ mod gpu_tests {
                 &mut encoder,
             )
             .expect("B3 oracle-match blur render must succeed");
-        queue.submit(std::iter::once(encoder.finish()));
+        queue.submit(encoder.finish());
 
         let gpu_pixels = readback_pixels(&device, &queue, &surface_tex);
 
@@ -647,7 +647,7 @@ mod gpu_tests {
 
     // ── B9: Circle content AABB — radius factor must be included ─────────────
 
-    // ── B10: Gradient fallback — content_aabb returns None for gradient kinds ──
+    // ── B10: Gradient fallback: segment_content_aabb returns None for gradient kinds ──
 
     // ── B11: Rect-only layer still fires optimization after gradient gate ─────
 

@@ -706,11 +706,6 @@ pub struct RenderSliverResizingHeader {
     /// Whether the last layout measured the minimum and the maximum, not a stand-in. A layout
     /// clears it first, so one that returns an error leaves it false.
     measured: bool,
-    /// Whether the child's last layout under this header was in a pass that had not degraded,
-    /// which a stand-in for the child would have. A child that served a stand-in may be poisoned,
-    /// and a poisoned child answers an intrinsic query without degrading the pass, so its answer
-    /// is no measure until it has laid out in such a pass again. True before the first layout.
-    child_measured: bool,
 }
 
 impl RenderSliverResizingHeader {
@@ -723,7 +718,6 @@ impl RenderSliverResizingHeader {
             prototypes,
             shown: SliverParts::new(),
             measured: false,
-            child_measured: true,
         }
     }
 
@@ -736,12 +730,10 @@ impl RenderSliverResizingHeader {
         RenderUpdateImpact::LAYOUT
     }
 
-    /// The child's maximum intrinsic extent on the main axis, when it is a measure: finite,
-    /// asked of a child whose last layout was in a pass that had not degraded, and with no
-    /// degradation seen after it. Asked before any child is laid out in the pass, so a degradation
-    /// seen after it is the query's.
+    /// The child's maximum intrinsic extent on the main axis, when it is a measure: finite and
+    /// with no degradation seen after it. Asked before any child is laid out in the pass, so a
+    /// degradation seen after it is the query's.
     fn max_intrinsic_extent(
-        &self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverPhysicalParentData>,
     ) -> RenderResult<Option<f64>> {
         let constraints = *ctx.constraints();
@@ -753,10 +745,7 @@ impl RenderSliverResizingHeader {
                 ctx.box_child_max_intrinsic_width(0, constraints.cross_axis_extent)?
             }
         };
-        Ok(
-            (extent.is_finite() && self.child_measured && !ctx.descendant_layout_degraded())
-                .then_some(extent),
-        )
+        Ok((extent.is_finite() && !ctx.descendant_layout_degraded()).then_some(extent))
     }
 
     /// Lays the header out. It clears `measured` first and sets it before the record's wake runs.
@@ -772,7 +761,7 @@ impl RenderSliverResizingHeader {
         let intrinsic = if self.prototypes.max_extent {
             None
         } else {
-            self.max_intrinsic_extent(ctx)?
+            Self::max_intrinsic_extent(ctx)?
         };
         let unbounded = constraints.unbounded_main_axis_box_constraints();
         let mut next = 1;
@@ -795,8 +784,6 @@ impl RenderSliverResizingHeader {
             0,
             constraints.as_box_constraints(min_extent, offered, None),
         )?;
-        // A stand-in for the child degrades the pass too.
-        self.child_measured = !ctx.descendant_layout_degraded();
         let child_extent = child.unwrap_or(offered);
         let cache_extent = self.calculate_cache_offset(&constraints, 0.0, child_extent);
         let geometry = pinned_geometry(

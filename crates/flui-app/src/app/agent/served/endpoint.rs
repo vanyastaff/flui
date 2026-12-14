@@ -340,7 +340,7 @@ fn connect(address: &str) -> io::Result<Stream> {
 }
 
 #[cfg(windows)]
-fn bind(address: &str) -> io::Result<Listener> {
+pub(super) fn bind(address: &str) -> io::Result<Listener> {
     use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
     use interprocess::os::windows::security_descriptor::SecurityDescriptor;
 
@@ -361,9 +361,11 @@ fn bind(address: &str) -> io::Result<Listener> {
 }
 
 #[cfg(unix)]
-fn bind(address: &str) -> io::Result<Listener> {
-    use std::os::unix::fs::MetadataExt as _;
+pub(super) fn bind(address: &str) -> io::Result<Listener> {
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
     use std::path::Path;
+
+    use interprocess::local_socket::traits::Listener as _;
 
     // An abstract socket has no file and no directory to check: the peer rule keeps it the
     // current user's.
@@ -378,21 +380,37 @@ fn bind(address: &str) -> io::Result<Listener> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let listener = ListenerOptions::new()
+    let owner = flui_native::current_user_id();
+    let refused = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the socket's directory must be a real 0700 directory owned by the current user",
+        )
+    };
+    let before = std::fs::symlink_metadata(parent)?;
+    if !before.is_dir() || before.uid() != owner || before.mode() & 0o077 != 0 {
+        return Err(refused());
+    }
+    let mut listener = ListenerOptions::new()
         .name(name(address)?)
         .nonblocking(ListenerNonblockingMode::Neither)
         .create_sync()?;
-    // Checked after the bind, before anything is accepted: the socket file
-    // is ours, so its owner is the current user. A directory anyone else can
-    // enter or write lets them reach, or replace, the socket.
-    let socket_owner = std::fs::metadata(path)?.uid();
-    let directory = std::fs::metadata(parent)?;
-    if directory.uid() != socket_owner || directory.mode() & 0o077 != 0 {
+    let Ok(after) = std::fs::symlink_metadata(parent) else {
+        listener.do_not_reclaim_name_on_drop();
+        return Err(refused());
+    };
+    if !after.is_dir() || after.dev() != before.dev() || after.ino() != before.ino() {
+        listener.do_not_reclaim_name_on_drop();
+        return Err(refused());
+    }
+    let socket = std::fs::symlink_metadata(path)?;
+    if after.uid() != owner
+        || after.mode() & 0o077 != 0
+        || !socket.file_type().is_socket()
+        || socket.uid() != owner
+    {
         drop(listener);
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the socket's directory must be the current user's, with mode 0700",
-        ));
+        return Err(refused());
     }
     Ok(listener)
 }

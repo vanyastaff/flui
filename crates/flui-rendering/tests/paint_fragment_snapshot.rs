@@ -12,19 +12,21 @@
 //! 3. a repaint-boundary child splits into its own `OffsetLayer`
 //!    with coordinates rebased to zero;
 //! 4. a clip render object produces a real clip layer bracketing the
-//!    child's picture.
+//!    child's picture;
+//! 5. children a parent paints first to last at their laid-out offsets
+//!    share one splice marker in its fragment.
 //!
 //! Refs:
 //!   * crates/flui-rendering/src/context/paint.rs (recording side)
 
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_layer::{Layer, LayerTree};
 use flui_objects::{RenderClipRect, RenderColoredBox, RenderPadding, RenderRepaintBoundary};
 use flui_painting::{paint::Paint, styling::Color};
 use flui_rendering::{
     constraints::BoxConstraints,
-    context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
+    context::{BoxHitTestContext, BoxLayoutContext, FragmentOp, FragmentRecorder, PaintContext},
     parent_data::BoxParentData,
     pipeline::PipelineOwner,
     testing::{SceneHost, inspect},
@@ -279,3 +281,109 @@ pub(crate) fn clip_rect_object_brackets_child_in_clip_layer() {
 // ============================================================================
 // 5. Box host paints a sliver subtree
 // ============================================================================
+
+// ============================================================================
+// 6. Children painted in order share one splice marker
+// ============================================================================
+
+/// What a parent's fragment holds, one entry per operation: a run, a marker
+/// for children painted at their laid-out offsets, or one for a child painted
+/// somewhere else.
+fn markers(paint: impl FnOnce(&mut PaintContext<'_, Variable>), children: usize) -> Vec<String> {
+    let text = flui_rendering::TextContextHandle::standalone();
+    let mut recorder = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
+    paint(&mut PaintContext::new(
+        &mut recorder,
+        text.source(),
+        children,
+        Size::new(100.0, 100.0),
+    ));
+    recorder
+        .finish()
+        .ops()
+        .iter()
+        .map(|op| match op {
+            FragmentOp::Run(_) => "run".to_owned(),
+            FragmentOp::Children(slots) => format!("children {slots:?}"),
+            FragmentOp::ChildAt { index, .. } => format!("child {index} moved"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A parent that paints its children first to last records one marker for
+/// them all, whatever their number: a column of 3 000 rows repainted for a
+/// change beside it records one operation, not 3 000. A draw between two
+/// children, a child painted elsewhere, out of order or twice starts a new
+/// marker, so the children still paint in the order and at the place the
+/// parent asked.
+pub(crate) fn children_painted_in_order_record_one_marker() {
+    type Paints = fn(&mut PaintContext<'_, Variable>);
+    let cases: [(&str, usize, Paints, &[&str]); 8] = [
+        (
+            "in order",
+            3_000,
+            |ctx| ctx.paint_children_in_order(),
+            &["children 0..3000"],
+        ),
+        (
+            "one by one",
+            3,
+            |ctx| (0..3).for_each(|index| ctx.paint_child(index)),
+            &["children 0..3"],
+        ),
+        ("all", 5, |ctx| ctx.paint_children(), &["children 0..5"]),
+        (
+            "a draw between",
+            2,
+            |ctx| {
+                ctx.paint_child(0);
+                ctx.canvas().draw_rect(
+                    Rect::from_origin_size(Point::ZERO, Size::new(5.0, 5.0)),
+                    &Paint::fill(Color::RED),
+                );
+                ctx.paint_child(1);
+            },
+            &["children 0..1", "run", "children 1..2"],
+        ),
+        (
+            "moved",
+            3,
+            |ctx| {
+                ctx.paint_child(0);
+                ctx.paint_child_at(1, Offset::new(4.0, 4.0));
+                ctx.paint_child(2);
+            },
+            &["children 0..1", "child 1 moved", "children 2..3"],
+        ),
+        (
+            "out of order",
+            3,
+            |ctx| {
+                ctx.paint_child(1);
+                ctx.paint_child(0);
+                ctx.paint_child(2);
+            },
+            &["children 1..2", "children 0..1", "children 2..3"],
+        ),
+        (
+            "twice",
+            2,
+            |ctx| {
+                ctx.paint_child(0);
+                ctx.paint_child(0);
+                ctx.paint_child(1);
+            },
+            &["children 0..1", "children 0..2"],
+        ),
+        (
+            "reversed",
+            3,
+            |ctx| ctx.paint_children_reverse(),
+            &["children 2..3", "children 1..2", "children 0..1"],
+        ),
+    ];
+    for (name, children, paint, expected) in cases {
+        assert_eq!(markers(paint, children), expected, "{name}");
+    }
+}

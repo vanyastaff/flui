@@ -120,6 +120,24 @@ impl ElementTree {
 
         let node = ElementNode::new(element, None, 0);
 
+        // A root an earlier image's view created is adopted by its type before it mounts, as an
+        // inserted child is. It is adopted before its node enters the slab, so a panic of the
+        // loader's `ImageCode` leaves no node behind.
+        #[cfg(any(flui_dev_reload, feature = "testing"))]
+        let node = {
+            let mut node = node;
+            if let Some(image) = &owner.kept_image.image {
+                // A refused one mounts with the code that matches its memory.
+                let _adopted = super::adoption::adopt_node(
+                    &mut node,
+                    &**image,
+                    None,
+                    &mut owner.kept_image.adoptions,
+                );
+            }
+            node
+        };
+
         let slab_index = self.nodes.insert(node);
         owner.element_counts.mounted_one();
         // Mint the generational id from the slot's current generation
@@ -260,7 +278,7 @@ impl ElementTree {
         self.get_mut(parent)
             .expect("BUG: a replacement parent must remain live through child mount")
             .commit_child_replacement(slot, old_child, replacement);
-        self.mark_render_reorder_needed();
+        self.mark_render_reorder_needed_for(parent);
         if let Some((pipeline, render_id)) = render_notification {
             pipeline.with_mut(|owner| owner.note_render_children_reordered(render_id));
         }
@@ -505,7 +523,7 @@ impl ElementTree {
             .get(id)
             .is_some_and(|node| node.element().render_id().is_some())
         {
-            self.needs_render_reorder = true;
+            self.mark_render_reorder_needed_for(parent);
         }
 
         Ok(id)

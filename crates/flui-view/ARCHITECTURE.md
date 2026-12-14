@@ -220,10 +220,12 @@ outside this boundary.
 `BuildPremise` binds a checked admission stamp to the existing external inbox
 allocation. Local BuildOwner and ElementOwner scheduling and external batches
 advance that stamp before queue dedup and frame wake, including an already
-pending element whose state changes. The stamp and external queue admission
-commit under the inbox's pending mutex; no wake or external iterator runs under
-that guard. Absorbing, capping, returning or requeuing already admitted work
-does not advance it. Closed inboxes refuse compatibility.
+pending element whose state changes. The stamp advances atomically (`AtomicU64`,
+lock-free for local scheduling, `premise()`, and `accepts_premise()`), while
+external batch queue admission commits under the inbox's pending mutex; no wake
+or external iterator runs under that guard. Absorbing, capping, returning or
+requeuing already admitted work does not advance it. Closed inboxes refuse
+compatibility.
 
 Counter exhaustion makes compatibility permanently false, including a token
 compared with the same current untrackable state. It does not refuse subsequent
@@ -411,8 +413,9 @@ mapped every consumer family of such a seam, including the hard cases
   render object's child list until the batch ends and compacts the
   list once, so dropping `k` of `n` children costs `O(n + k)`, not
   `O(k·n)`.
-  `ElementTree::reorder_render_children_after_build`, settles render
-  children into slot order after a build.
+  `ElementTree::reorder_render_children_after_build` settles only dirty
+  render parents' direct frontiers into slot order in top-down depth order
+  after a build.
 - *Attach/detach* — pipeline-owner wiring at mount/unmount (`on_mount` /
   `on_unmount`) and, for GlobalKey reparent, the render-relocation tokens
   (`PipelineOwner::detach_render_subtrees` / `attach_render_subtrees`,
@@ -623,7 +626,7 @@ This preflight is not rollback of effects a user callback has already performed.
 Pinned by the `reactive/writer.rs` unit tests and `static_assertions`,
 `tests/writer_source.rs` (the production context's source rebuilds the reader), the `reactive`
 unit test `writes_and_creations_during_build_are_refused` (a write opened in `build` is
-refused), the `compile_fail` doctests on `WriterSource` and `LifecycleContext::writer_source`, and the
+refused), `tests/ui/writer_source_minting_is_private.rs` and `build_context_has_no_writer_source.rs`, and the
 `tests/ui/signal_write_*`, `unit_closure_*`, `let_bound_*` and `writer_escapes_*` snapshots.
 
 ### Signal mutation is commit-on-unwind, not transactional
@@ -847,7 +850,8 @@ holds for its view type and put back in its node whatever the adopter answered. 
 reassembles the tree adopts into the kept image at its seams: `ElementTree::try_update` and both
 `GlobalKey` retakes adopt an element that is behind by the new view when that view's
 `View::code_address` is the image's, else by its type, before the update runs its code, and the
-insert adopts a fresh element by its type once its node is recorded, so a panic of the loader's
+insert adopts a fresh element by its type once its node is recorded, and `mount_root` a root before
+its node enters the slab, so a panic of the loader's
 `ImageCode` leaves no node stranded. An element whose adopt is refused is not updated: until the
 restart it runs the code its memory matches. What the pass left and what the seams found since is
 `Adoptions` (the view types behind, the first refused), which `reassemble` returns and also
@@ -957,8 +961,9 @@ module is always compiled, so no build configuration changes what `WidgetsBindin
 has no semver promise. The methods it adds to `WidgetsBinding` are on the sealed
 `BindingRuntime` trait rather than inherent, so they resolve only where the trait is imported.
 `flui::view` and `flui_sdk::view` re-export this crate as a glob module with a private
-`mod __runtime {}` that shadows the glob's, so the seam is not reachable through them; a
-`compile_fail,E0603` doctest on each pins it. Pinned from outside the crate by
+`mod __runtime {}` that shadows the glob's, so the seam is not reachable through them; a trybuild case
+of each pins its E0603 (`flui-sdk`'s `sdk_runtime_is_private`, the facade's
+`facade_runtime_seam_is_private`). Pinned from outside the crate by
 `tests/runtime_seam.rs`.
 
 ### A presentation's URL owner is a slot below the catalog

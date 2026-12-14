@@ -314,7 +314,10 @@ impl WindowMessages for InputWindows {
                 input.locked.set(locked);
                 input.raw_absolute.set(None);
             }
-            WindowStep::ScaleApplied | WindowStep::Session(_) | WindowStep::Closed => {}
+            WindowStep::ScaleApplied
+            | WindowStep::Session(_)
+            | WindowStep::PlacementChanged
+            | WindowStep::Closed => {}
         }
     }
 
@@ -485,6 +488,12 @@ impl WindowInputs for InputWindows {
         registry.press_origin(press).map(|origin| origin.kind)
     }
 
+    fn has_open_press(&self, window: WindowRef) -> Option<bool> {
+        let input = self.of(window)?;
+        let registry = input.registry.try_borrow().ok()?;
+        Some(registry.has_open_press())
+    }
+
     /// `None` too while the registry is borrowed by a message being decoded.
     fn pen_in_range(
         &self,
@@ -608,6 +617,11 @@ impl InputWindows {
                                 ctx.delivery.dispatch_input(event);
                             }
                         }
+                        if !is_down && !ctx.registry.borrow().has_open_press() {
+                            let _ = ctx.window.with_context("mouse release", |wctx| {
+                                wctx.settle_deferred_covering(hwnd);
+                            });
+                        }
                     }
                     LRESULT(isize::from(matches!(
                         msg,
@@ -629,6 +643,17 @@ impl InputWindows {
                             (wparam.0 & 0xffff) as u32,
                         ));
                         ctx.pointer_message(hwnd, msg, wparam);
+                        if matches!(
+                            msg,
+                            windows::Win32::UI::WindowsAndMessaging::WM_POINTERUP
+                                | windows::Win32::UI::WindowsAndMessaging::WM_POINTERLEAVE
+                                | windows::Win32::UI::WindowsAndMessaging::WM_POINTERCAPTURECHANGED
+                        ) && !ctx.registry.borrow().has_open_press()
+                        {
+                            let _ = ctx.window.with_context("pointer end", |wctx| {
+                                wctx.settle_deferred_covering(hwnd);
+                            });
+                        }
                     }
                     // Consume the native route: DefWindowProc would promote it
                     // to a second legacy mouse event.
@@ -655,6 +680,11 @@ impl InputWindows {
                         );
                         for cancel in cancels {
                             ctx.delivery.dispatch_input(cancel);
+                        }
+                        if !ctx.registry.borrow().has_open_press() {
+                            let _ = ctx.window.with_context("capture lost", |wctx| {
+                                wctx.settle_deferred_covering(hwnd);
+                            });
                         }
                     }
                     LRESULT(0)

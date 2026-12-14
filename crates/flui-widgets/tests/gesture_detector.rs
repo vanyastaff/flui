@@ -3,7 +3,7 @@
 //! presentation-owned arena through the hit-test + binding dispatch path. The
 //! binding alone closes and sweeps the shared arena.
 
-use flui_view::LifecycleContext;
+use flui_view::{LifecycleContext, Signal};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -492,7 +492,7 @@ struct SwitchingScope {
 }
 
 struct SwitchingScopeState {
-    claimed: SharedSignal<bool>,
+    claimed: Signal<bool>,
     handles: Option<(
         flui_interaction::gesture::GestureArena,
         flui_interaction::gesture::GestureArena,
@@ -501,9 +501,9 @@ struct SwitchingScopeState {
 
 impl flui_view::StatefulView for SwitchingScope {
     type State = SwitchingScopeState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         SwitchingScopeState {
-            claimed: self.claimed.clone(),
+            claimed: self.claimed.bind(ctx),
             handles: None,
         }
     }
@@ -511,7 +511,6 @@ impl flui_view::StatefulView for SwitchingScope {
 
 impl flui_view::ViewState<SwitchingScope> for SwitchingScopeState {
     fn init_state(&mut self, ctx: &dyn flui_view::LifecycleContext) {
-        self.claimed.bind(ctx);
         let plain = flui_view::environment::GestureArenaScope::of(ctx);
         let claimed = plain.with_pan_claim(flui_interaction::gesture::PanClaim::None);
         self.handles = Some((plain, claimed));
@@ -522,7 +521,7 @@ impl flui_view::ViewState<SwitchingScope> for SwitchingScopeState {
         ctx: &dyn flui_view::BuildContext,
     ) -> impl flui_view::IntoView {
         let (plain, claimed) = self.handles.as_ref().expect("mounted handles");
-        let arena = if view.claimed.get(ctx) {
+        let arena = if self.claimed.get(ctx) {
             claimed
         } else {
             plain
@@ -724,28 +723,25 @@ struct Rebuilding {
 }
 
 struct RebuildingState {
-    revision: SharedSignal<u32>,
+    revision: Signal<u32>,
 }
 
 impl flui_view::StatefulView for Rebuilding {
     type State = RebuildingState;
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         RebuildingState {
-            revision: self.revision.clone(),
+            revision: self.revision.bind(ctx),
         }
     }
 }
 
 impl flui_view::ViewState<Rebuilding> for RebuildingState {
-    fn init_state(&mut self, ctx: &dyn flui_view::LifecycleContext) {
-        self.revision.bind(ctx);
-    }
     fn build(
         &self,
         view: &Rebuilding,
         ctx: &dyn flui_view::BuildContext,
     ) -> impl flui_view::IntoView {
-        let _ = view.revision.get(ctx);
+        let _ = self.revision.get(ctx);
         (view.child)()
     }
 }

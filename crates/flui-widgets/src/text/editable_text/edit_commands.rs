@@ -28,7 +28,7 @@ pub(super) struct SelectAllTextAction {
 impl SelectAllTextAction {
     fn select_all(&self) -> ActionOutcome {
         let controller = self.controller.borrow().clone();
-        controller.set_selection(0, controller.text().len());
+        controller.set_selection(0, controller.text_len());
         ActionOutcome::Performed
     }
 }

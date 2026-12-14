@@ -132,14 +132,9 @@ whatever becomes of the pass: a degraded pass that publishes no dimensions (ADR-
 all give the scroll offset the corrections gathered so far (`ViewportCore::keep_corrections`,
 which notifies no listener).
 
-A stand-in can carry a correction. The layout walk serves a sliver whose layout failed the
-geometry it last kept for it, and when the sliver returned a correction and then failed at the
-corrected offset, that geometry is the one with the correction. The viewport drops it where it
-lays the child out (`without_replayed_correction`: the pass is degraded and the geometry is the
-record the child held before the call), so every correction the loop applies is a measurement
-of that layout. A sliver between the viewport and the failed one forwards the replayed
-correction as its own (`docs/gaps.md`, "A failed sliver under another sliver replays the last
-scroll offset correction it returned").
+When the layout walk serves a poisoned sliver's last committed geometry as a stand-in, it
+clears `scroll_offset_correction` on the served geometry, so neither the viewport nor any
+wrapper sliver between them replays a correction from a failed child.
 
 A correction the offset cannot hold (one lost to rounding at an offset of `1e16`) is returned
 once like any other; the next layout takes a new point and finds nothing moved.
@@ -263,14 +258,10 @@ either scroll direction (decision 2) and its oracle case stays replaced (decisio
   delegate that does not implement it keeps nothing in place across a reset.
 - Bad, because a sliver between the tree and its viewport has to hand its child's correction
   on: one that drops it loses the correction, as it does for every lazy sliver.
-- Bad, because `Virtualizer::splice` still takes an anchor and computes a correction that no
-  sliver reads, and the frozen `flui-rendering` still states the splice sum as the rule in five
-  places: its `ARCHITECTURE.md` ("Lazy-sliver scroll correction", which also says no sliver
-  calls `splice`), the module documentation of `virtualization`, and the docs of
-  `AnchorCorrection`, `SplicedAnchor` and `Virtualizer::splice`. Its test
-  `a_splice_correction_is_applied_before_the_next_query` holds an order at the index that no
-  sliver follows. `docs/gaps.md` ("flui-rendering documents a splice's correction as the scroll
-  correction of an edit") holds that debt until the next change to the crate.
+- Neutral, because `Virtualizer::splice` keeps its `anchor` parameter and `SplicedAnchor` return
+  value for pure index callers, and `flui-rendering`'s `ARCHITECTURE.md` and `virtualization` docs
+  direct slivers to ADR-0417's laid-out row measurement rather than summing splice deltas
+  (`a_splices_anchor_correction_shifts_the_anchored_item_to_its_post_splice_offset`).
 - Neutral, because the scroll protocol is unchanged: the viewport applies a correction and lays
   out again in the same pass, as ADR-0051 decided.
 

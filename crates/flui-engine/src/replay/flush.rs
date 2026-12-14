@@ -34,13 +34,109 @@ pub(crate) struct TextureBatchDraw<'a> {
 struct PreparedTess {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
-    clip_bind_groups: Vec<wgpu::BindGroup>,
+    clip_bind_groups: smallvec::SmallVec<[wgpu::BindGroup; 2]>,
+    batch_clip_slots: smallvec::SmallVec<[u32; 8]>,
 }
 
 #[derive(Clone)]
-pub(crate) enum CachedImageBinding {
+enum CachedImageBinding {
     Atlas(usize),
     Standalone(wgpu::BindGroup),
+}
+
+/// Epoch-synchronized cache of shared-atlas and standalone `wgpu::BindGroup`s
+/// for decoded images in [`super::GpuReplay`].
+pub(crate) struct ImageBindGroupCache {
+    epoch: u64,
+    atlas_pages: Vec<Option<wgpu::BindGroup>>,
+    entries: rustc_hash::FxHashMap<crate::resources::texture_cache::TextureKey, CachedImageBinding>,
+}
+
+impl ImageBindGroupCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            epoch: u64::MAX,
+            atlas_pages: Vec::new(),
+            entries: rustc_hash::FxHashMap::default(),
+        }
+    }
+
+    pub(crate) fn sync_epoch(&mut self, cache_epoch: u64) {
+        if self.epoch != cache_epoch {
+            self.epoch = cache_epoch;
+            self.atlas_pages.clear();
+            self.entries.clear();
+        }
+    }
+
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        self.entries.clear();
+        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
+            self.entries.shrink_to_fit();
+            self.atlas_pages.clear();
+            self.atlas_pages.shrink_to_fit();
+        }
+    }
+
+    fn ensure_entry(
+        &mut self,
+        key: &crate::resources::texture_cache::TextureKey,
+        atlas_page: Option<usize>,
+        view: &wgpu::TextureView,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+    ) {
+        if self.entries.contains_key(key) {
+            return;
+        }
+        if let Some(page_idx) = atlas_page {
+            if self.atlas_pages.len() <= page_idx {
+                self.atlas_pages.resize_with(page_idx + 1, || None);
+            }
+            if self.atlas_pages[page_idx].is_none() {
+                self.atlas_pages[page_idx] =
+                    Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Shared Atlas Texture Bind Group"),
+                        layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Sampler(sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(view),
+                            },
+                        ],
+                    }));
+            }
+            self.entries
+                .insert(key.clone(), CachedImageBinding::Atlas(page_idx));
+        } else {
+            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Cached Texture Bind Group"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                ],
+            });
+            self.entries
+                .insert(key.clone(), CachedImageBinding::Standalone(binding));
+        }
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 pub(super) struct PreparedCachedImages {
@@ -143,48 +239,157 @@ impl GpuReplay {
     // =========================================================================
 
     fn prepare_tessellated_geometry(
+        &mut self,
         segment: &DrawSegment,
         device: &Arc<wgpu::Device>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> crate::error::Result<Option<PreparedTess>> {
+        use crate::record::command_ir::ClipUniform;
+        const CLIP_BYTES: usize = std::mem::size_of::<ClipUniform>();
+        const CLIP_INDEX_THRESHOLD: usize = 8;
+
         if segment.vertices.is_empty() || segment.tess_batches.is_empty() {
             return Ok(None);
         }
 
-        resources.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: segment.tess_batches.len()
-                * std::mem::size_of::<crate::record::command_ir::ClipUniform>(),
-            cpu_bytes: segment.tess_batches.len() * std::mem::size_of::<wgpu::BindGroup>(),
-            objects: segment.tess_batches.len() * 2,
-        })?;
-        // Build every batch's clip bind group BEFORE the vertex/index buffers.
-        //
-        // Two reasons it cannot happen inside the loop: `alloc` needs the
-        // resources borrow that the vertex/index buffers below hold for the
-        // rest of this function, and the pool hands out a buffer that must
-        // stay distinct for the whole submit — every tessellated batch lands
-        // in ONE submit, so a reused buffer would give them all the last clip
-        // written.
-        let clip_bind_groups: Vec<wgpu::BindGroup> = segment
+        let slots_cpu_bytes = segment
             .tess_batches
-            .iter()
-            .map(|batch| {
-                let uniform = crate::record::command_ir::ClipUniform::from_resolved(batch.clip);
-                let uniform_slice = resources
-                    .uniform_pool_mut()
-                    .alloc(bytemuck::bytes_of(&uniform));
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
+            .len()
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or(crate::error::Error::PreparedResourceLimit {
+                resource: "tessellated clip slot bytes",
+                requested: usize::MAX,
+                limit: usize::MAX - 1,
+            })?;
+        resources.reserve_prepared(crate::device::domain::PreparedCost {
+            gpu_bytes: 0,
+            cpu_bytes: slots_cpu_bytes,
+            objects: 0,
+        })?;
+        let mut batch_clip_slots: smallvec::SmallVec<[u32; 8]> = smallvec::SmallVec::new();
+        batch_clip_slots
+            .try_reserve_exact(segment.tess_batches.len())
+            .map_err(|_| crate::error::Error::PreparedResourceLimit {
+                resource: "tessellated clip slots",
+                requested: segment.tess_batches.len(),
+                limit: usize::MAX,
+            })?;
+
+        let unclipped_bytes: [u8; CLIP_BYTES] = bytemuck::cast(ClipUniform::from_resolved(
+            crate::record::state_stack::ResolvedClip::NONE,
+        ));
+        let mut unique_uniforms: smallvec::SmallVec<[[u8; CLIP_BYTES]; 2]> =
+            smallvec::SmallVec::new();
+        #[expect(
+            clippy::disallowed_types,
+            reason = "ClipUniform bytes carry application-authored clip bounds, radii and transforms, so large segments hash with a per-process random SipHash seed"
+        )]
+        let mut uniform_slots: Option<std::collections::HashMap<[u8; CLIP_BYTES], u32>> = None;
+        for batch in &segment.tess_batches {
+            let uniform = ClipUniform::from_resolved(batch.clip);
+            let bytes: [u8; CLIP_BYTES] = bytemuck::cast(uniform);
+            let found = if let Some(map) = &uniform_slots {
+                map.get(&bytes).copied()
+            } else {
+                unique_uniforms
+                    .iter()
+                    .position(|u| u == &bytes)
+                    .and_then(|idx| u32::try_from(idx).ok())
+            };
+            let slot = if let Some(existing) = found {
+                existing
+            } else {
+                let idx = u32::try_from(unique_uniforms.len()).map_err(|_| {
+                    crate::error::Error::PreparedResourceLimit {
+                        resource: "tessellated unique clip count",
+                        requested: unique_uniforms.len().saturating_add(1),
+                        limit: u32::MAX as usize,
+                    }
+                })?;
+                let next_unique = unique_uniforms.len() + 1;
+                let map_entry_bytes = std::mem::size_of::<([u8; CLIP_BYTES], u32)>() + 16;
+                let extra_map_bytes = match next_unique.cmp(&(CLIP_INDEX_THRESHOLD + 1)) {
+                    std::cmp::Ordering::Equal => next_unique * 2 * map_entry_bytes,
+                    std::cmp::Ordering::Greater => map_entry_bytes,
+                    std::cmp::Ordering::Less => 0,
+                };
+                let reused_identity =
+                    bytes == unclipped_bytes && self.identity_tess_clip_bind_group.is_some();
+                resources.reserve_prepared(crate::device::domain::PreparedCost {
+                    gpu_bytes: if reused_identity { 0 } else { CLIP_BYTES },
+                    cpu_bytes: std::mem::size_of::<wgpu::BindGroup>()
+                        + CLIP_BYTES
+                        + extra_map_bytes,
+                    objects: if reused_identity { 0 } else { 2 },
+                })?;
+                unique_uniforms.push(bytes);
+                if let Some(map) = &mut uniform_slots {
+                    map.insert(bytes, idx);
+                } else if unique_uniforms.len() > CLIP_INDEX_THRESHOLD {
+                    #[expect(
+                        clippy::disallowed_types,
+                        reason = "SipHash random seed guards application-authored clip uniforms past linear scan threshold"
+                    )]
+                    let mut map =
+                        std::collections::HashMap::with_capacity(unique_uniforms.len() * 2);
+                    for (i, u) in unique_uniforms.iter().enumerate() {
+                        map.insert(*u, i as u32);
+                    }
+                    uniform_slots = Some(map);
+                }
+                idx
+            };
+            batch_clip_slots.push(slot);
+        }
+        // Build each distinct clip bind group BEFORE the vertex/index buffers:
+        // `alloc` needs the resources borrow and every tessellated batch lands
+        // in one submit, so distinct clips keep distinct ring offsets while
+        // batches sharing a clip reuse one uniform slice and one bind group.
+        let mut clip_bind_groups: smallvec::SmallVec<[wgpu::BindGroup; 2]> =
+            smallvec::SmallVec::new();
+        clip_bind_groups
+            .try_reserve_exact(unique_uniforms.len())
+            .map_err(|_| crate::error::Error::PreparedResourceLimit {
+                resource: "tessellated clip bind groups",
+                requested: unique_uniforms.len(),
+                limit: usize::MAX,
+            })?;
+        for uniform_bytes in &unique_uniforms {
+            if uniform_bytes == &unclipped_bytes {
+                let bg = self
+                    .identity_tess_clip_bind_group
+                    .get_or_insert_with(|| {
+                        use wgpu::util::DeviceExt as _;
+                        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("Identity Tessellated Clip Uniform"),
+                            contents: &unclipped_bytes,
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Identity Tessellated Clip Bind Group"),
+                            layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buf.as_entire_binding(),
+                            }],
+                        })
+                    })
+                    .clone();
+                clip_bind_groups.push(bg);
+            } else {
+                let uniform_slice = resources.uniform_pool_mut().alloc(uniform_bytes);
+                clip_bind_groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Tessellated Clip Bind Group"),
                     layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
                         resource: uniform_slice.as_binding_resource(),
                     }],
-                })
-            })
-            .collect();
+                }));
+            }
+        }
 
         let (vertex_buffer, index_buffer) = resources
             .buffer_pool_mut()
@@ -201,6 +406,7 @@ impl GpuReplay {
             vertex_buffer: vertex_buffer.clone(),
             index_buffer: index_buffer.clone(),
             clip_bind_groups,
+            batch_clip_slots,
         }))
     }
 
@@ -277,9 +483,10 @@ impl GpuReplay {
         render_pass.set_viewport(0.0, 0.0, full_w as f32, full_h as f32, 0.0, 1.0);
 
         let mut active_key: Option<PipelineKey> = None;
-        for (batch, clip_bind_group) in segment.tess_batches[range.clone()]
+        let mut active_clip_slot: Option<u32> = None;
+        for (batch, &clip_slot) in segment.tess_batches[range.clone()]
             .iter()
-            .zip(&prepared.clip_bind_groups[range])
+            .zip(&prepared.batch_clip_slots[range])
         {
             if active_key != Some(batch.pipeline_key) {
                 // `pipelines` and `device` are disjoint from the encoder/render_pass
@@ -299,7 +506,10 @@ impl GpuReplay {
                 continue;
             }
 
-            render_pass.set_bind_group(1, clip_bind_group, &[]);
+            if active_clip_slot != Some(clip_slot) {
+                render_pass.set_bind_group(1, &prepared.clip_bind_groups[clip_slot as usize], &[]);
+                active_clip_slot = Some(clip_slot);
+            }
 
             let start = batch.index_start;
             let end = start + batch.index_count;
@@ -311,6 +521,10 @@ impl GpuReplay {
     // Segment-cached images
     // =========================================================================
 
+    pub(crate) fn sync_texture_bind_group_epoch(&mut self, cache_epoch: u64) {
+        self.image_bindings.sync_epoch(cache_epoch);
+    }
+
     pub(super) fn prepare_segment_cached_images(
         &mut self,
         segment: &DrawSegment,
@@ -319,14 +533,9 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
     ) -> Option<PreparedCachedImages> {
+        self.sync_texture_bind_group_epoch(resources.texture_cache().bind_group_epoch());
         if segment.cached_images.is_empty() {
             return None;
-        }
-        let cache_epoch = resources.texture_cache().bind_group_epoch();
-        if self.cached_image_bind_group_epoch != cache_epoch {
-            self.cached_image_bind_group_epoch = cache_epoch;
-            self.cached_atlas_bind_groups.clear();
-            self.cached_standalone_bind_groups.clear();
         }
         self.texture_batch.clear();
 
@@ -334,53 +543,15 @@ impl GpuReplay {
             if draw.filter.is_none() {
                 pipelines.ensure_texture_composite(device, draw.mode);
             }
-            if let Some(cached) = resources.texture_cache_mut().get(&draw.key)
-                && !self.cached_standalone_bind_groups.contains_key(&draw.key)
-            {
-                if let Some(page_idx) = cached.atlas_page() {
-                    if self.cached_atlas_bind_groups.len() <= page_idx {
-                        self.cached_atlas_bind_groups
-                            .resize_with(page_idx + 1, || None);
-                    }
-                    if self.cached_atlas_bind_groups[page_idx].is_none() {
-                        self.cached_atlas_bind_groups[page_idx] =
-                            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                                label: Some("Shared Atlas Texture Bind Group"),
-                                layout: &pipelines.texture_bind_group_layout,
-                                entries: &[
-                                    wgpu::BindGroupEntry {
-                                        binding: 0,
-                                        resource: wgpu::BindingResource::Sampler(
-                                            &self.default_sampler,
-                                        ),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 1,
-                                        resource: wgpu::BindingResource::TextureView(&cached.view),
-                                    },
-                                ],
-                            }));
-                    }
-                    self.cached_standalone_bind_groups
-                        .insert(draw.key.clone(), CachedImageBinding::Atlas(page_idx));
-                } else {
-                    let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Cached Texture Bind Group"),
-                        layout: &pipelines.texture_bind_group_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::Sampler(&self.default_sampler),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::TextureView(&cached.view),
-                            },
-                        ],
-                    });
-                    self.cached_standalone_bind_groups
-                        .insert(draw.key.clone(), CachedImageBinding::Standalone(binding));
-                }
+            if let Some(cached) = resources.texture_cache_mut().get(&draw.key) {
+                self.image_bindings.ensure_entry(
+                    &draw.key,
+                    cached.atlas_page(),
+                    &cached.view,
+                    device,
+                    &pipelines.texture_bind_group_layout,
+                    &self.default_sampler,
+                );
             }
             let _ = self.texture_batch.add(draw.instance);
         }
@@ -426,7 +597,7 @@ impl GpuReplay {
         let mut idx = range.start;
         while idx < range.end {
             let first = &segment.cached_images[idx];
-            let Some(first_binding) = self.cached_standalone_bind_groups.get(&first.key) else {
+            let Some(first_binding) = self.image_bindings.entries.get(&first.key) else {
                 idx += 1;
                 continue;
             };
@@ -436,7 +607,7 @@ impl GpuReplay {
                 let next = &segment.cached_images[end];
                 let same_source = match first_binding {
                     CachedImageBinding::Atlas(page_idx) => matches!(
-                        self.cached_standalone_bind_groups.get(&next.key),
+                        self.image_bindings.entries.get(&next.key),
                         Some(CachedImageBinding::Atlas(p)) if p == page_idx
                     ),
                     CachedImageBinding::Standalone(_) => next.key == first.key,
@@ -462,7 +633,7 @@ impl GpuReplay {
                     CachedImageBinding::Atlas(page_idx) => {
                         if !matches!(bound_texture, BoundTexture::Atlas(p) if p == page_idx)
                             && let Some(Some(atlas_bg)) =
-                                self.cached_atlas_bind_groups.get(page_idx)
+                                self.image_bindings.atlas_pages.get(page_idx)
                         {
                             render_pass.set_bind_group(1, atlas_bg, &[]);
                             bound_texture = BoundTexture::Atlas(page_idx);
@@ -1121,5 +1292,103 @@ impl GpuReplay {
 }
 
 mod coverage;
-mod early_z;
+pub(super) mod early_z;
 pub(super) mod ordered;
+
+#[cfg(all(test, feature = "testing"))]
+mod image_cache_tests {
+    use flui_foundation::memory::MemoryPressureLevel;
+    use flui_painting::paint::Image;
+
+    use super::{CachedImageBinding, ImageBindGroupCache};
+    use crate::resources::texture_cache::TextureKey;
+
+    #[test]
+    fn image_bind_group_cache_shares_atlas_pages_and_respects_epoch_and_reclaim() {
+        let device = crate::tests::support::noop_device();
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Image Cache Test Layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Image Cache Test Texture"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let key_a = TextureKey::from_image(&Image::from_rgba8(1, 1, vec![255, 0, 0, 255]));
+        let key_b = TextureKey::from_image(&Image::from_rgba8(1, 1, vec![0, 255, 0, 255]));
+        let key_standalone = TextureKey::from_image(&Image::from_rgba8(2, 2, vec![0; 16]));
+
+        let mut cache = ImageBindGroupCache::new();
+        cache.sync_epoch(1);
+        cache.ensure_entry(&key_a, Some(0), &view, &device, &layout, &sampler);
+        cache.ensure_entry(&key_b, Some(0), &view, &device, &layout, &sampler);
+        cache.ensure_entry(&key_standalone, None, &view, &device, &layout, &sampler);
+
+        assert_eq!(cache.entry_count(), 3);
+        assert_eq!(cache.atlas_pages.len(), 1);
+        assert!(matches!(
+            cache.entries.get(&key_a),
+            Some(CachedImageBinding::Atlas(0))
+        ));
+        assert!(matches!(
+            cache.entries.get(&key_b),
+            Some(CachedImageBinding::Atlas(0))
+        ));
+        assert!(matches!(
+            cache.entries.get(&key_standalone),
+            Some(CachedImageBinding::Standalone(_))
+        ));
+
+        let page_bg_before = cache.atlas_pages[0].clone().expect("page 0 populated");
+        cache.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(cache.entry_count(), 0);
+        assert_eq!(
+            cache.atlas_pages[0].as_ref(),
+            Some(&page_bg_before),
+            "moderate reclaim retains shared atlas page bind groups"
+        );
+
+        cache.ensure_entry(&key_a, Some(0), &view, &device, &layout, &sampler);
+        assert_eq!(cache.entry_count(), 1);
+
+        cache.sync_epoch(2);
+        assert_eq!(cache.entry_count(), 0);
+        assert_eq!(cache.atlas_pages.len(), 0);
+
+        cache.ensure_entry(&key_standalone, None, &view, &device, &layout, &sampler);
+        cache.reclaim(MemoryPressureLevel::Critical);
+        assert_eq!(cache.entry_count(), 0);
+        assert_eq!(cache.entries.capacity(), 0);
+        assert_eq!(cache.atlas_pages.capacity(), 0);
+    }
+}
