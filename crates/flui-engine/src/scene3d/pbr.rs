@@ -50,7 +50,7 @@ impl GpuReplay {
         let (vp_w, vp_h) = viewport.px;
         let logical_size = viewport.logical;
         let clear = scene.clear_color().to_rgba_f32_array();
-        let [cr, cg, cb] = if ctx.surface_format.is_srgb() {
+        let [cr, cg, cb] = if ctx.surface_format.has_srgb_suffix() {
             [
                 flui_painting::styling::srgb_to_linear(clear[0].clamp(0.0, 1.0)),
                 flui_painting::styling::srgb_to_linear(clear[1].clamp(0.0, 1.0)),
@@ -391,7 +391,7 @@ impl GpuReplay {
         }
         let output_mode = if surface_format == wgpu::TextureFormat::Rgba16Float {
             2.0
-        } else if surface_format.is_srgb() {
+        } else if surface_format.has_srgb_suffix() {
             1.0
         } else {
             0.0
@@ -463,7 +463,7 @@ impl GpuReplay {
                 continue;
             };
             let at = region_index(SCENE_UNIFORMS_STRIDE + u64::from(position) * MESH_INSTANCE_SIZE);
-            let surface_samples_linear = ctx.surface_format.is_srgb()
+            let surface_samples_linear = ctx.surface_format.has_srgb_suffix()
                 || matches!(ctx.surface_format, wgpu::TextureFormat::Rgba16Float);
             region[at..at + std::mem::size_of::<MeshInstance>()].copy_from_slice(bytes_of(
                 &mesh_instance(inst, views, surface_samples_linear),

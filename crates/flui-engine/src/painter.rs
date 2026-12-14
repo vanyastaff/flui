@@ -1333,7 +1333,7 @@ impl FramePainter {
     pub(crate) fn submit_encoder(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
-    ) -> crate::error::Result<wgpu::SubmissionIndex> {
+    ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
         self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
     }
 
@@ -1341,7 +1341,7 @@ impl FramePainter {
         &mut self,
         mut encoder: crate::frame::encoder::FrameEncoder,
         mut permits: crate::device::domain::SubmissionPermits,
-    ) -> crate::error::Result<wgpu::SubmissionIndex> {
+    ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
         self.domain.poll()?;
         self.resources
             .pass_profiler_mut()

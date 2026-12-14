@@ -89,6 +89,7 @@ impl AttachmentCache {
                     format: key.format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 #[cfg(all(test, feature = "testing"))]
@@ -369,6 +370,7 @@ impl Scene3dResources {
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
@@ -408,6 +410,7 @@ impl Scene3dResources {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let dummy_shadow_view =
                 dummy_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -442,6 +445,7 @@ impl Scene3dResources {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             (tex, view, frame)
