@@ -834,7 +834,7 @@ the facade. Every production use of `with_backend` becomes:
   `a_failed_device_request_waits_its_backoff_from_its_answer`, with `device/worker.rs`'s
   `a_worker_hands_over_its_answer_or_its_panic_and_wakes_the_executor` and
   `a_request_nobody_waits_for_holds_nobody`; the raster host's
-  `an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it`, and `gpu_context.rs`'s
+  `an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it`, and `gpu_context/tests.rs`'s
   `a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device`.
 - Runs: a platform's placement becomes threaded only with its run recorded in
   `docs/platform-parity.md` (§10, the row `frames-drawn-on-a-raster-thread`). Wayland is threaded

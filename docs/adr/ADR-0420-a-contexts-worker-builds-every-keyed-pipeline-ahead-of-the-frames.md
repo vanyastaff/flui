@@ -54,7 +54,7 @@ record leaves as they are: a host that wants one built ahead calls
 `HeadlessRenderer::precompile_fragment_program`, and how a windowed application says so is a
 decision of its own (`docs/gaps.md`).
 
-Scope: `flui-engine` (`pipelines/`, `gpu_context.rs`, each pipeline site), `clippy.toml`. How does
+Scope: `flui-engine` (`pipelines/`, `gpu_context.rs`, `gpu_context/`, each pipeline site), `clippy.toml`. How does
 a frame of a window come to build no pipeline, and how does a build a frame does make stay
 visible?
 

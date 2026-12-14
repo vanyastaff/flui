@@ -1,0 +1,317 @@
+//! Test-only build counters and fault-injection hooks for [`GpuContext`].
+
+use std::cell::Cell;
+
+use crate::{
+    error::Result,
+    gpu_context::{
+        GpuContext,
+        rebuild::{DeviceRecipe, offscreen_device},
+    },
+};
+
+/// What a context has built over its life, read by the tests that pin the
+/// sharing ADR-0305 §1 decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ContextBuilds {
+    /// Devices requested: one per context.
+    pub(crate) devices: usize,
+    /// Glyph atlases built: one per painter the context built.
+    pub(crate) glyph_atlases: usize,
+    /// Pipeline sets built: one per painter and per further target format.
+    pub(crate) pipeline_sets: usize,
+}
+
+/// A fault a test injects into an offscreen frame after its recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InjectedFault {
+    /// The frame panics.
+    Panic,
+    /// The frame fails, as a refused submission does.
+    Error,
+}
+
+/// Consolidated test-only counters and fault-injection flags for [`GpuContext`].
+pub(super) struct ContextFaults {
+    pub(super) builds: ContextBuilds,
+    pub(super) texture_flushes: Cell<usize>,
+    pub(super) texture_writes: usize,
+    panics_ahead: u32,
+    fail_next_frame: bool,
+    panic_in_next_setup: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    panic_in_warmup: bool,
+    panic_in_slot_warmup: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) worker_thread_refused: bool,
+    panic_in_next_cleanup: bool,
+    rebuilds_failing: u32,
+    #[cfg(not(target_arch = "wasm32"))]
+    request_hold: Option<std::sync::mpsc::Receiver<()>>,
+}
+
+impl ContextFaults {
+    pub(super) const fn new() -> Self {
+        Self {
+            builds: ContextBuilds {
+                devices: 1,
+                glyph_atlases: 0,
+                pipeline_sets: 0,
+            },
+            texture_flushes: Cell::new(0),
+            texture_writes: 0,
+            panics_ahead: 0,
+            fail_next_frame: false,
+            panic_in_next_setup: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            panic_in_warmup: false,
+            panic_in_slot_warmup: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            worker_thread_refused: false,
+            panic_in_next_cleanup: false,
+            rebuilds_failing: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            request_hold: None,
+        }
+    }
+
+    pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
+        if self.panics_ahead > 0 {
+            self.panics_ahead -= 1;
+            return Some(InjectedFault::Panic);
+        }
+        std::mem::take(&mut self.fail_next_frame).then_some(InjectedFault::Error)
+    }
+
+    pub(super) fn consume_failing_rebuild(&mut self) -> bool {
+        if self.rebuilds_failing > 0 {
+            self.rebuilds_failing -= 1;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn take_setup_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_in_next_setup)
+    }
+
+    pub(super) fn take_cleanup_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_in_next_cleanup)
+    }
+
+    pub(super) fn take_slot_warmup_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_in_slot_warmup)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn take_warmup_panic(&mut self) -> bool {
+        std::mem::take(&mut self.panic_in_warmup)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn take_request_hold(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        self.request_hold.take()
+    }
+}
+
+impl GpuContext {
+    /// A second context on this one's adapter and instance, its device
+    /// requested with `wanted_features`.
+    pub(crate) fn twin(
+        &self,
+        wanted_features: wgpu::Features,
+    ) -> impl std::future::Future<Output = Result<Self>> + use<> {
+        Self::on_adapter(self.instance.clone(), self.adapter.clone(), wanted_features)
+    }
+
+    pub(super) async fn on_adapter(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        wanted_features: wgpu::Features,
+    ) -> Result<Self> {
+        let (device, queue) = offscreen_device(&adapter, wanted_features).await?;
+        let recipe = DeviceRecipe::Offscreen(wanted_features);
+        Ok(Self::from_device(instance, adapter, device, queue, recipe))
+    }
+
+    /// What this context has built over its life.
+    pub(crate) fn builds(&self) -> ContextBuilds {
+        self.faults.builds
+    }
+
+    pub(crate) fn texture_flushes(&self) -> usize {
+        self.faults.texture_flushes.get()
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn texture_writes(&self) -> usize {
+        self.faults.texture_writes
+    }
+
+    /// Whether wgpu created the pipeline cache from stored data; `None`
+    /// without a cache.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_pipeline_cache_seeded(&self) -> Option<bool> {
+        self.pipeline_store
+            .as_ref()
+            .map(crate::pipelines::store::PipelineStore::is_seeded)
+    }
+
+    /// Whether the pipeline worker owes a library or a format's first set
+    /// that no frame has taken.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_warming_up(&self) -> bool {
+        self.warmup
+            .as_ref()
+            .is_some_and(crate::pipelines::warmup::PipelineWarmup::owes_a_first_set)
+    }
+
+    /// Wait until the pipeline worker has built everything ordered so far.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_warmup(&mut self) {
+        if let Some(warmup) = self.warmup.as_mut() {
+            warmup.settle();
+        }
+    }
+
+    /// Wait for the pipeline worker to build everything ordered so far, its
+    /// saves included, and end it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn join_warmup(&mut self) {
+        self.finish_warmup();
+        self.warmup = None;
+    }
+
+    /// Orders every pipeline `format`'s set leaves to first use and waits for
+    /// the worker to build them.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn warm_every_key(&mut self, format: wgpu::TextureFormat) {
+        self.warm_pipelines(format, crate::pipelines::WarmupScope::EveryKey);
+        self.finish_warmup();
+    }
+
+    /// Put this context on a fresh domain over the same device whose ledger
+    /// admits at most `submissions` unretired submissions.
+    #[cfg(feature = "testing")]
+    pub(crate) fn limit_submissions(&mut self, submissions: usize) {
+        use std::sync::Arc;
+
+        let limits = crate::device::domain::PreparedIrLimits {
+            submissions,
+            ..crate::device::domain::PreparedIrLimits::default()
+        };
+        self.domain = crate::device::domain::DeviceDomain::with_limits(
+            Arc::clone(self.domain.device()),
+            Arc::clone(self.domain.queue()),
+            limits,
+        );
+    }
+
+    pub(crate) fn panic_in_next_frame(&mut self) {
+        self.panic_in_next_frames(1);
+    }
+
+    pub(crate) fn panic_in_next_frames(&mut self, frames: u32) {
+        self.faults.panics_ahead = frames;
+    }
+
+    pub(crate) fn fail_next_frame(&mut self) {
+        self.faults.fail_next_frame = true;
+    }
+
+    pub(crate) fn panic_in_next_setup(&mut self) {
+        self.faults.panic_in_next_setup = true;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn panic_in_next_warmup(&mut self) {
+        self.faults.panic_in_warmup = true;
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn panic_in_next_slot_warmup(&mut self) {
+        self.faults.panic_in_slot_warmup = true;
+    }
+
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn refuse_worker_thread(&mut self) {
+        self.faults.worker_thread_refused = true;
+    }
+
+    pub(crate) fn panic_in_next_cleanup(&mut self) {
+        self.faults.panic_in_next_cleanup = true;
+    }
+
+    pub(crate) fn lose_device(&self) {
+        self.domain.mark_lost();
+    }
+
+    pub(crate) fn fail_next_rebuilds(&mut self, rebuilds: u32) {
+        self.faults.rebuilds_failing = rebuilds;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn hold_next_device_request(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (release, held) = std::sync::mpsc::channel();
+        self.faults.request_hold = Some(held);
+        release
+    }
+
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(clippy::unused_self, reason = "wasm32 starts no device request")
+    )]
+    pub(crate) fn await_device_request(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(worker) = self.requested.as_mut() {
+            worker.wait();
+        }
+    }
+
+    pub(crate) fn kept_recordings(&mut self) -> Option<usize> {
+        self.painter
+            .as_mut()
+            .map(|painter| painter.recording_cache_work().0)
+    }
+
+    pub(super) fn injected_fault(&mut self) -> Option<InjectedFault> {
+        self.faults.injected_fault()
+    }
+}
+
+#[test]
+fn context_faults_counts_off_panics_errors_and_rebuilds() {
+    let mut faults = ContextFaults::new();
+    assert_eq!(
+        faults.builds,
+        ContextBuilds {
+            devices: 1,
+            glyph_atlases: 0,
+            pipeline_sets: 0,
+        }
+    );
+    assert_eq!(faults.injected_fault(), None);
+    assert!(!faults.consume_failing_rebuild());
+
+    faults.panics_ahead = 2;
+    faults.fail_next_frame = true;
+    assert_eq!(faults.injected_fault(), Some(InjectedFault::Panic));
+    assert_eq!(faults.injected_fault(), Some(InjectedFault::Panic));
+    assert_eq!(faults.injected_fault(), Some(InjectedFault::Error));
+    assert_eq!(faults.injected_fault(), None);
+
+    faults.rebuilds_failing = 2;
+    assert!(faults.consume_failing_rebuild());
+    assert!(faults.consume_failing_rebuild());
+    assert!(!faults.consume_failing_rebuild());
+
+    faults.panic_in_next_setup = true;
+    faults.panic_in_next_cleanup = true;
+    faults.panic_in_slot_warmup = true;
+    assert!(faults.take_setup_panic());
+    assert!(!faults.take_setup_panic());
+    assert!(faults.take_cleanup_panic());
+    assert!(!faults.take_cleanup_panic());
+    assert!(faults.take_slot_warmup_panic());
+    assert!(!faults.take_slot_warmup_panic());
+}
