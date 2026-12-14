@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use flui_cupertino::{CupertinoApp, CupertinoThemeData};
 use flui_objects::RenderParagraph;
-use flui_painting::paint::{Path, PathCommand};
+use flui_painting::paint::{Path, PathCommand, StrokeCap};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role;
 use flui_sdk::foundation::TextDirection;
@@ -439,31 +439,50 @@ pub fn a_toolbar_that_covers_the_selection_draws_no_arrow() {
 struct Go;
 impl Intent for Go {}
 
-/// Whether the chevron drawn inside the button `label` points left, `None`
-/// when the button draws none.
+/// Whether the chevron drawn inside the button `label` points left, after
+/// checking its shape: two strokes 2 px wide with round caps, from the top
+/// end to the tip and from the tip to the bottom end, the ends 10 px apart
+/// one above the other, the tip 5 px to one side at half height, the whole
+/// centred in the button. `None` when the button draws no chevron.
 fn chevron_points_left(t: &mut Tester, label: &str) -> Option<bool> {
     let button = t.rect(&find::button(label));
     let commands = t.frame().draw_commands(&find::role(Role::Toolbar)).ok()?;
-    let lines: Vec<(f64, f64)> = commands
+    let inside = |x: f64| x >= button.x && x <= button.x + button.width;
+    let lines: Vec<(Point<f64>, Point<f64>)> = commands
         .iter()
         .filter_map(|command| match &command.op {
-            DrawOp::Line { p1, p2, paint } if paint.color == Color::BLACK => {
-                let (x1, _) = command.transform.transform_point(p1.x, p1.y);
-                let (x2, _) = command.transform.transform_point(p2.x, p2.y);
-                Some((x1, x2))
+            DrawOp::Line { p1, p2, paint }
+                if paint.color == Color::BLACK
+                    && paint.stroke_width == 2.0
+                    && paint.stroke_cap == StrokeCap::Round =>
+            {
+                let (x1, y1) = command.transform.transform_point(p1.x, p1.y);
+                let (x2, y2) = command.transform.transform_point(p2.x, p2.y);
+                Some((Point::new(x1, y1), Point::new(x2, y2)))
             }
             _ => None,
         })
-        .filter(|(x1, x2)| {
-            let inside = |x: f64| x >= button.x && x <= button.x + button.width;
-            inside(*x1) && inside(*x2)
-        })
+        .filter(|(a, b)| inside(a.x) && inside(b.x))
         .collect();
-    // The chevron's first line runs from its top end to its tip.
-    let [(end, tip), _] = lines.as_slice() else {
+    let [(top, tip), (tip_again, bottom)] = lines.as_slice() else {
         return None;
     };
-    Some(tip < end)
+    let centre_x = button.x + button.width / 2.0;
+    let centre_y = button.y + button.height / 2.0;
+    let shape = near(tip.x, tip_again.x)
+        && near(tip.y, tip_again.y)
+        && near(top.x, bottom.x)
+        && near(bottom.y - top.y, 10.0)
+        && near((tip.x - top.x).abs(), 5.0)
+        && near(tip.y, f64::midpoint(top.y, bottom.y))
+        && near(f64::midpoint(top.x, tip.x), centre_x)
+        && near(tip.y, centre_y);
+    assert!(
+        shape,
+        "{label}: the chevron is half a 10 px square turned 45 degrees, centred in its \
+         button {button:?}: {lines:?}"
+    );
+    Some(tip.x < top.x)
 }
 
 fn buttons_named(t: &mut Tester, label: &str) -> usize {
