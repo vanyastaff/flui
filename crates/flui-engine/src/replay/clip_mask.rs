@@ -346,8 +346,8 @@ pub(crate) fn uniform_interior(nodes: &[MaskNode], mapping: &MaskMapping) -> Opt
 }
 
 pub(crate) struct PreparedClipMask {
-    /// Held by `GpuReplay::frame_clip_masks` until `finish_external_frame`,
-    /// so encoded wgpu commands never alias a recycled mask within a frame.
+    /// Held by `ClipReplayState` until `finish_external_frame`, so encoded
+    /// wgpu commands never alias a recycled mask within a frame.
     pub(crate) texture: PooledTexture,
     pub(crate) origin: (i32, i32),
 }

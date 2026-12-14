@@ -28,11 +28,70 @@ const _: () = assert!(std::mem::size_of::<Lut3dUniforms>() == 16);
 
 /// Cached GPU texture and view for an uploaded [`ColorLut`].
 pub(crate) struct CachedLutGpu {
-    pub(crate) _texture: wgpu::Texture,
-    pub(crate) view: wgpu::TextureView,
-    pub(crate) is_3d: bool,
-    pub(crate) dimension: u8,
-    pub(crate) last_used_frame: u64,
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    is_3d: bool,
+    dimension: u8,
+    last_used_frame: u64,
+}
+
+const MAX_CACHED_LUTS: usize = 32;
+
+/// Bounded LRU cache (`32` entries) of uploaded 1D and 3D GPU color lookup
+/// textures keyed by `ColorLut::id()`.
+pub(crate) struct LutCache {
+    entries: rustc_hash::FxHashMap<std::num::NonZeroU64, CachedLutGpu>,
+    frame: u64,
+}
+
+impl LutCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: rustc_hash::FxHashMap::default(),
+            frame: 0,
+        }
+    }
+
+    pub(crate) fn get_or_upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lut: &ColorLut,
+    ) -> &CachedLutGpu {
+        let key = lut.id();
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= MAX_CACHED_LUTS
+            && let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_frame)
+                .map(|(&k, _)| k)
+        {
+            self.entries.remove(&oldest_key);
+        }
+        let frame = self.frame;
+        let cached = self
+            .entries
+            .entry(key)
+            .or_insert_with(|| upload_lut(device, queue, lut, frame));
+        cached.last_used_frame = frame;
+        cached
+    }
+
+    pub(crate) fn end_frame(&mut self) {
+        self.frame = self.frame.saturating_add(1);
+    }
+
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
+            let cutoff = self.frame.saturating_sub(2);
+            self.entries
+                .retain(|_, entry| entry.last_used_frame >= cutoff);
+        } else {
+            self.entries.clear();
+            self.entries.shrink_to_fit();
+        }
+    }
 }
 
 /// Pre-compiled AOT pipelines for 1D and 3D LUT color grading.
@@ -131,7 +190,7 @@ impl LutPipeline {
     }
 }
 
-pub(crate) fn upload_lut(
+fn upload_lut(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     lut: &ColorLut,
@@ -347,4 +406,87 @@ pub(crate) fn apply_lut(
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind_group, &[]);
     pass.draw(0..6, 0..1);
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use flui_foundation::memory::MemoryPressureLevel;
+    use flui_painting::paint::ColorLut;
+
+    use super::{LutCache, MAX_CACHED_LUTS};
+
+    fn make_lut() -> ColorLut {
+        ColorLut::try_from_1d_rgba8([0_u8; 1024]).expect("valid 1D LUT")
+    }
+
+    #[test]
+    fn lut_cache_evicts_oldest_over_capacity_and_reclaims_by_recency() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut cache = LutCache::new();
+
+        let promoted = make_lut();
+        let promoted_key = promoted.id();
+        let _ = cache.get_or_upload(&device, &queue, &promoted);
+
+        cache.end_frame();
+        let mut warm = Vec::with_capacity(MAX_CACHED_LUTS);
+        for _ in 0..(MAX_CACHED_LUTS - 1) {
+            let lut = make_lut();
+            let _ = cache.get_or_upload(&device, &queue, &lut);
+            warm.push(lut);
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED_LUTS);
+
+        // Frame 2: re-touch `promoted` at full capacity; must not evict on a hit,
+        // and must promote `promoted` ahead of untouched frame-1 `warm` entries.
+        cache.end_frame();
+        let _ = cache.get_or_upload(&device, &queue, &promoted);
+        assert_eq!(
+            cache.entries.len(),
+            MAX_CACHED_LUTS,
+            "cache hit at full capacity must not evict an entry"
+        );
+
+        let extra = make_lut();
+        let extra_key = extra.id();
+        let _ = cache.get_or_upload(&device, &queue, &extra);
+        assert_eq!(cache.entries.len(), MAX_CACHED_LUTS);
+        assert!(
+            cache.entries.contains_key(&promoted_key),
+            "re-touched frame-0 LUT survives capacity eviction over frame-1 LUTs"
+        );
+        assert!(cache.entries.contains_key(&extra_key));
+        assert_eq!(
+            warm.iter()
+                .filter(|lut| cache.entries.contains_key(&lut.id()))
+                .count(),
+            MAX_CACHED_LUTS - 2,
+            "one frame-1 LUT is evicted when inserting the 33rd entry"
+        );
+
+        // Advance to frame 4 (`cutoff = 4 - 2 = 2`) and touch `extra` at frame 4:
+        // `promoted` sits right on `cutoff` (`last_used_frame == 2`) while the
+        // remaining `warm` entries sit one frame below (`last_used_frame == 1`).
+        cache.end_frame();
+        cache.end_frame();
+        let _ = cache.get_or_upload(&device, &queue, &extra);
+        assert_eq!(cache.entries.len(), MAX_CACHED_LUTS);
+
+        cache.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(cache.entries.len(), 2);
+        assert!(
+            cache.entries.contains_key(&promoted_key),
+            "entry used at frame - 2 boundary survives Moderate reclaim"
+        );
+        assert!(cache.entries.contains_key(&extra_key));
+        assert!(
+            warm.iter()
+                .all(|lut| !cache.entries.contains_key(&lut.id())),
+            "stale frame-1 LUTs below frame - 2 are evicted by Moderate reclaim"
+        );
+
+        cache.reclaim(MemoryPressureLevel::Critical);
+        assert_eq!(cache.entries.len(), 0);
+        assert_eq!(cache.entries.capacity(), 0);
+    }
 }
