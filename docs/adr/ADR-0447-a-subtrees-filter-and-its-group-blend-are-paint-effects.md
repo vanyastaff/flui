@@ -100,7 +100,8 @@ node's clip then bounds everything the node draws.
 |---|---|---|
 | A change of a filter's value, an alpha or a blend mode | 0 render objects painted | `a_filter_change_does_not_repaint_the_child` |
 | A node with an alpha and a blend mode | 1 offscreen group | `a_half_transparent_blend_group_composites_once_against_the_page` |
-| A disabled filter, and a composite that changes nothing | 0 layers, 0 offscreen groups | `a_disabled_image_filter_pushes_no_layer` |
+| A disabled filter | 0 layers | `a_disabled_image_filter_pushes_no_layer` |
+| A filter or a composite whose value changes no pixel | 0 offscreen groups | `an_identity_filter_opens_no_group` |
 | A read of `paint_effects` on a filtered node | 0 allocations | `harness_a_filtered_nodes_effects_read_allocates_nothing` |
 | A repaint inside a mask | damage inside the mask's bounds | `a_repaint_inside_a_mask_damages_the_masks_bounds_alone` |
 | A blur at device pixel ratio 2 | twice the device kernel of ratio 1 | `a_blur_keeps_its_logical_radius_at_any_pixel_ratio` |
@@ -433,7 +434,8 @@ states the renderer's kernel.
   exhaustive, so a new filter or layer does not compile until each lowering has an arm.
 - §1 and §2, in `flui-rendering`'s tests:
   `a_node_with_a_clip_and_a_filter_cuts_the_filters_output` on an object that returns both,
-  `a_filter_change_does_not_repaint_the_child`, `a_disabled_image_filter_pushes_no_layer`, and
+  `a_filter_change_does_not_repaint_the_child`, `a_disabled_image_filter_pushes_no_layer`,
+  `an_identity_filter_opens_no_group` (an engine test over `GpuWork`), and
   `harness_a_filtered_nodes_effects_read_allocates_nothing` under `CountingAllocator`.
 - §1 and §6, as engine readbacks on lavapipe: a row per filter kind,
   `a_filtered_subtree_at_an_offset_paints_at_that_offset` and
