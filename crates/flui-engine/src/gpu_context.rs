@@ -206,8 +206,9 @@ pub struct GpuContext {
     ///
     /// Taken for the length of a frame. A frame that unwinds tears what it
     /// was recording, so the painter is dropped then and only its pipeline
-    /// library is kept, in `pipelines` (ADR-0305 §7).
-    painter: Option<FramePainter>,
+    /// library is kept, in `pipelines` (ADR-0305 §7). Boxed so `GpuContext`
+    /// stays small on the stack and `take_painter` moves a pointer per frame.
+    painter: Option<Box<FramePainter>>,
     /// The pipelines of a painter a frame unwound with, for the next painter
     /// to build on: a panic costs the caches every slot shares, not the
     /// pipelines.
@@ -933,20 +934,15 @@ impl GpuContext {
                 blit.clear_bind_group_cache();
             }
             self.reclaim_if_all_windows_hidden();
+            // Retire deferred DX12/Vulkan destructions even when no next frame runs.
+            let _ = self.domain.poll();
         }
         removed
     }
 
     fn reclaim_if_all_windows_hidden(&mut self) {
-        let mut has_slot = false;
-        let any_shown = self.slots.iter().any(|(_, entry)| {
-            has_slot = true;
-            entry.is_shown()
-        });
-        if has_slot
-            && !any_shown
-            && let Some(painter) = self.painter.as_mut()
-        {
+        let any_shown = self.slots.iter().any(|(_, entry)| entry.is_shown());
+        if !any_shown && let Some(painter) = self.painter.as_mut() {
             painter.reclaim_transient_pools();
         }
     }
@@ -954,7 +950,7 @@ impl GpuContext {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn transient_scratch_bytes(&self) -> Option<(usize, usize)> {
         self.painter
-            .as_ref()
+            .as_deref()
             .map(FramePainter::transient_scratch_bytes)
     }
 
@@ -1392,7 +1388,7 @@ impl GpuContext {
     /// The drop runs under `caught`, which holds the frame's panic: a cached
     /// value's destructor is not ours, and one that panics costs the library
     /// too, while the frame's panic stays the one the slot's record gets.
-    fn keep_pipelines(&mut self, mut painter: FramePainter, caught: &mut FirstPanic) {
+    fn keep_pipelines(&mut self, mut painter: Box<FramePainter>, caught: &mut FirstPanic) {
         // The recording cache goes with the painter: what it and the library
         // counted reaches the next report first.
         let _bytes = self.painter_reports.gather(&mut painter);
@@ -1446,7 +1442,7 @@ impl GpuContext {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
         self.painter
-            .as_ref()
+            .as_deref()
             .map_or(0, FramePainter::pass_profiler_map_async_calls)
     }
 
@@ -1883,12 +1879,21 @@ impl GpuContext {
     /// still fields, and the painter is taken last: a panic here (a tracing
     /// subscriber, wgpu's error handler) leaves both for the next frame, as
     /// [`Self::keep_pipelines`] does for a panic of the draw.
+    #[inline(never)]
+    fn build_painter(
+        domain: Arc<DeviceDomain>,
+        pipelines: &mut Option<PipelineLibrary>,
+        size: (u32, u32),
+    ) -> Box<FramePainter> {
+        Box::new(FramePainter::with_pipelines(domain, pipelines, size))
+    }
+
     fn take_painter(
         &mut self,
         format: wgpu::TextureFormat,
         size: (u32, u32),
         scope: WarmupScope,
-    ) -> FramePainter {
+    ) -> Box<FramePainter> {
         self.warm_pipelines(format, scope);
         self.adopt_warmed(format);
         if self.painter.is_none() {
@@ -1907,7 +1912,7 @@ impl GpuContext {
                     format,
                 ));
             }
-            self.painter = Some(FramePainter::with_pipelines(
+            self.painter = Some(Self::build_painter(
                 Arc::clone(&self.domain),
                 &mut self.pipelines,
                 size,
@@ -2089,6 +2094,7 @@ impl RasterBackend for GpuContext {
             if let Some(blit) = self.blit.as_mut() {
                 blit.clear_bind_group_cache();
             }
+            let _ = self.domain.poll();
         }
     }
 
@@ -2138,6 +2144,7 @@ impl RasterBackend for GpuContext {
                 blit.clear_bind_group_cache();
             }
             self.reclaim_if_all_windows_hidden();
+            let _ = self.domain.poll();
         }
     }
 
@@ -2206,6 +2213,7 @@ impl RasterBackend for GpuContext {
         if let Some(blit) = self.blit.as_mut() {
             blit.reclaim(level);
         }
+        let _ = self.domain.poll();
     }
 
     fn is_device_lost(&self) -> bool {

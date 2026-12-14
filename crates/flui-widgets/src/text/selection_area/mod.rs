@@ -994,7 +994,7 @@ impl SelectionModel {
                             .iter()
                             .find_map(|entry| semantics.document_texts(&entry.anchor))
                     }) {
-                        if entries.len() > 8 {
+                        let mut ordered: Vec<usize> = if entries.len() > 8 {
                             let mut index_by_anchor: rustc_hash::FxHashMap<
                                 &SemanticsAnchor,
                                 usize,
@@ -1005,17 +1005,51 @@ impl SelectionModel {
                             for (index, entry) in entries.iter().enumerate() {
                                 index_by_anchor.entry(&entry.anchor).or_insert(index);
                             }
-                            return published
+                            published
                                 .iter()
                                 .filter_map(|anchor| index_by_anchor.get(anchor).copied())
-                                .map(|index| (index, shown(index)))
-                                .collect();
-                        }
-                        return published
-                            .iter()
-                            .filter_map(|anchor| {
-                                entries.iter().position(|entry| entry.anchor == *anchor)
+                                .collect()
+                        } else {
+                            published
+                                .iter()
+                                .filter_map(|anchor| {
+                                    entries.iter().position(|entry| entry.anchor == *anchor)
+                                })
+                                .collect()
+                        };
+                        // Empty paragraphs intentionally emit no semantics node,
+                        // so `document_texts` omits them. Re-insert visible empty
+                        // entries in layout reading order so multi-line copy
+                        // preserves blank lines regardless of semantics state.
+                        let empty_visible: Vec<usize> = (0..entries.len())
+                            .filter(|&index| {
+                                !ordered.contains(&index)
+                                    && !hidden(owner, &entries[index].subtree)
+                                    && entries[index].text.borrow().is_empty()
                             })
+                            .collect();
+                        if !empty_visible.is_empty() {
+                            for empty_idx in empty_visible {
+                                let empty_box = laid_out_box(owner, &entries[empty_idx].subtree)
+                                    .unwrap_or(UNPLACED);
+                                let insert_at = ordered
+                                    .iter()
+                                    .position(|&pub_idx| {
+                                        let pub_box =
+                                            laid_out_box(owner, &entries[pub_idx].subtree)
+                                                .unwrap_or(UNPLACED);
+                                        let pair = flui_semantics::reading_order(
+                                            &[empty_box, pub_box],
+                                            direction,
+                                        );
+                                        pair.first() == Some(&0)
+                                    })
+                                    .unwrap_or(ordered.len());
+                                ordered.insert(insert_at, empty_idx);
+                            }
+                        }
+                        return ordered
+                            .into_iter()
                             .map(|index| (index, shown(index)))
                             .collect();
                     }

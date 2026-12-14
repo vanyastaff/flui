@@ -12,6 +12,10 @@ use flui_foundation::memory::MemoryPressureLevel;
 /// are evicted (64 MiB).
 pub(crate) const DEFAULT_IDLE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
+/// Number of completed frames an unused pooled texture may sit idle before
+/// [`TexturePool::end_frame`] evicts it, matching `UniformPool`'s idle window.
+pub(crate) const IDLE_EVICTION_FRAMES: u64 = 120;
+
 /// Texture descriptor key for matching pooled textures
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TextureDesc {
@@ -91,16 +95,24 @@ impl PooledTexture {
     }
 }
 
+/// Idle pooled texture tagged with the frame it was returned to the pool.
+struct IdleTexture {
+    texture: GpuTexture,
+    last_used_frame: u64,
+}
+
 /// Internal texture pool state
 struct TexturePoolInner {
     /// Available (idle) textures keyed by descriptor
-    available: Vec<GpuTexture>,
+    available: Vec<IdleTexture>,
     /// Maximum number of idle textures to keep in the pool
     max_pool_size: usize,
     /// Maximum byte footprint of idle textures kept in `available`
     max_idle_bytes: usize,
     /// Total memory used by idle textures currently in `available` (bytes)
     idle_memory_bytes: usize,
+    /// Monotonic frame counter advanced by [`TexturePool::end_frame`]
+    current_frame: u64,
 }
 
 // Manual Debug because GpuTexture uses manual Debug
@@ -111,6 +123,7 @@ impl std::fmt::Debug for TexturePoolInner {
             .field("max_pool_size", &self.max_pool_size)
             .field("max_idle_bytes", &self.max_idle_bytes)
             .field("idle_memory_bytes", &self.idle_memory_bytes)
+            .field("current_frame", &self.current_frame)
             .finish()
     }
 }
@@ -122,14 +135,15 @@ impl TexturePoolInner {
             max_pool_size,
             max_idle_bytes: DEFAULT_IDLE_BUDGET_BYTES,
             idle_memory_bytes: 0,
+            current_frame: 0,
         }
     }
 
     /// Try to find and remove a matching texture from the available pool
     fn take_matching(&mut self, desc: &TextureDesc) -> Option<GpuTexture> {
-        if let Some(idx) = self.available.iter().position(|t| t.desc == *desc) {
+        if let Some(idx) = self.available.iter().position(|t| t.texture.desc == *desc) {
             tracing::trace!("Texture pool hit: {:?}", desc);
-            let tex = self.available.remove(idx);
+            let tex = self.available.remove(idx).texture;
             self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(tex.desc.size_bytes());
             Some(tex)
         } else {
@@ -137,8 +151,8 @@ impl TexturePoolInner {
         }
     }
 
-    fn drop_retired(&mut self, retired: GpuTexture) {
-        let bytes = retired.desc.size_bytes();
+    fn drop_retired(&mut self, retired: IdleTexture) {
+        let bytes = retired.texture.desc.size_bytes();
         drop(retired);
         self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
     }
@@ -159,7 +173,10 @@ impl TexturePoolInner {
             }
             tracing::trace!("Texture returned to pool: {:?}", gpu_tex.desc);
             self.idle_memory_bytes = self.idle_memory_bytes.saturating_add(incoming_bytes);
-            self.available.push(gpu_tex);
+            self.available.push(IdleTexture {
+                texture: gpu_tex,
+                last_used_frame: self.current_frame,
+            });
         } else {
             // Pool full or texture exceeds idle byte cap: discard GPU resource.
             tracing::trace!("Texture pool discarding: {:?}", gpu_tex.desc);
@@ -172,6 +189,23 @@ impl TexturePoolInner {
             self.drop_retired(retired);
         }
         if target_bytes == 0 {
+            self.available.shrink_to_fit();
+        }
+    }
+
+    fn end_frame(&mut self) {
+        self.current_frame = self.current_frame.saturating_add(1);
+        let current = self.current_frame;
+        let mut evicted_bytes = 0usize;
+        self.available.retain(|entry| {
+            let keep = current.saturating_sub(entry.last_used_frame) < IDLE_EVICTION_FRAMES;
+            if !keep {
+                evicted_bytes = evicted_bytes.saturating_add(entry.texture.desc.size_bytes());
+            }
+            keep
+        });
+        self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(evicted_bytes);
+        if self.available.is_empty() {
             self.available.shrink_to_fit();
         }
     }
@@ -266,6 +300,12 @@ impl TexturePool {
         }
     }
 
+    /// Advance the frame clock and evict textures that have sat idle for
+    /// [`IDLE_EVICTION_FRAMES`] frames.
+    pub(crate) fn end_frame(&mut self) {
+        self.inventory.end_frame();
+    }
+
     /// Evict idle offscreen textures according to `level`.
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
         if level == MemoryPressureLevel::Moderate {
@@ -329,6 +369,22 @@ mod tests {
         assert!(pool.idle_bytes() <= DEFAULT_IDLE_BUDGET_BYTES / 4);
 
         pool.reclaim(MemoryPressureLevel::Critical);
+        assert_eq!(pool.idle_bytes(), 0);
+    }
+
+    #[test]
+    fn idle_textures_evict_after_idle_eviction_frames() {
+        let device = noop_device();
+        let mut pool = TexturePool::with_capacity(device, 8);
+        let tex = pool.acquire(256, 256, wgpu::TextureFormat::Rgba8Unorm);
+        pool.release(tex);
+        assert_eq!(pool.idle_bytes(), 256 * 256 * 4);
+
+        for _ in 0..(IDLE_EVICTION_FRAMES - 1) {
+            pool.end_frame();
+            assert_eq!(pool.idle_bytes(), 256 * 256 * 4);
+        }
+        pool.end_frame();
         assert_eq!(pool.idle_bytes(), 0);
     }
 }

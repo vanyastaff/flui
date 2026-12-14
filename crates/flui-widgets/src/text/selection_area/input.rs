@@ -41,7 +41,7 @@ use crate::interaction::recognizer_attachment::RecognizerAttachment;
 use crate::interaction::{
     Action, ActionOutcome, CopySelectionTextIntent, DismissIntent, Listener, SelectAllTextIntent,
 };
-use crate::support::command_modifiers;
+use crate::support::{command_modifiers, has_any_command_modifier};
 use crate::text::editable_text::is_word_jump_modifier;
 use flui_view::environment::GesturePolicy;
 
@@ -699,6 +699,7 @@ impl SelectionModel {
             return KeyEventResult::Ignored;
         };
         let by_word = is_word_jump_modifier(modifiers, self.platform.get());
+        let has_extra_cmd = has_any_command_modifier(modifiers);
         let memory = self.caret.get();
         let mut next_memory = CaretMemory::default();
         let ordered = self.ordered();
@@ -719,6 +720,14 @@ impl SelectionModel {
             DocumentPosition::new(ordered[index].entry.anchor.clone(), byte)
         };
         let focus = match &event.key {
+            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowLeft) if !by_word && has_extra_cmd => {
+                return KeyEventResult::Ignored;
+            }
+            Key::Named(
+                NamedKey::Home | NamedKey::End | NamedKey::ArrowDown | NamedKey::ArrowUp,
+            ) if has_extra_cmd => {
+                return KeyEventResult::Ignored;
+            }
             Key::Named(NamedKey::ArrowRight) if byte == text.len() => {
                 (index + 1 < ordered.len()).then(|| at(index + 1, 0))
             }

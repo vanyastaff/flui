@@ -3299,6 +3299,27 @@ fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {
         Some(0),
         "hiding every slot leaves no idle texture"
     );
+
+    context.set_visibility(slot, SlotVisibility::Shown);
+    render_opacity_over_text(&mut context, slot);
+    context
+        .painter
+        .as_mut()
+        .expect("the painter is kept")
+        .hold_frame_textures();
+    assert!(context.detach(slot), "detaching the last slot succeeds");
+    assert_eq!(
+        context
+            .transient_scratch_bytes()
+            .map(|(textures, _)| textures),
+        Some(0),
+        "detaching the last slot also reclaims transient pools"
+    );
+    assert!(
+        std::mem::size_of::<GpuContext>() < 4096,
+        "GpuContext stays compact on the stack with boxed FramePainter (got {} B)",
+        std::mem::size_of::<GpuContext>()
+    );
 }
 
 /// A layer that follows a track is drawn at the track's value at the time the backend is told
