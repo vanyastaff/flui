@@ -52,6 +52,24 @@ note: required by a bound in `assert_send`
 3 | fn assert_send<T: Send>() {}
   |                   ^^^^ required by this bound in `assert_send`
 
+error[E0277]: `Rc<flui_native::window::headless::HeadlessSystemNavigation>` cannot be sent between threads safely
+ --> tests/ui/window_is_not_send.rs:8:19
+  |
+8 |     assert_send::<HeadlessHostWindow>();
+  |                   ^^^^^^^^^^^^^^^^^^ `Rc<flui_native::window::headless::HeadlessSystemNavigation>` cannot be sent between threads safely
+  |
+  = help: within `HeadlessHostWindow`, the trait `Send` is not implemented for `Rc<flui_native::window::headless::HeadlessSystemNavigation>`
+note: required because it appears within the type `HeadlessHostWindow`
+ --> src/window/headless.rs
+  |
+  | pub struct HeadlessHostWindow {
+  |            ^^^^^^^^^^^^^^^^^^
+note: required by a bound in `assert_send`
+ --> tests/ui/window_is_not_send.rs:3:19
+  |
+3 | fn assert_send<T: Send>() {}
+  |                   ^^^^ required by this bound in `assert_send`
+
 error[E0277]: `Rc<RefCell<flui_native::window::headless::RecordedInputRegions>>` cannot be sent between threads safely
  --> tests/ui/window_is_not_send.rs:8:19
   |

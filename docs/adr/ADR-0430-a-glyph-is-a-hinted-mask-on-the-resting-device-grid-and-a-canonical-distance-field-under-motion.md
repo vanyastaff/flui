@@ -1,6 +1,6 @@
 # ADR-0430: A glyph is a hinted mask on the resting device grid and a canonical distance field under motion
 
-- **Status:** Accepted (owner-approved roadmap step P1.4, 2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Related:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (the motion each transform states and the `Ctm` grid the router reads),

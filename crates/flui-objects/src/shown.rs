@@ -86,11 +86,10 @@
 //!   places. The record does not keep the last good pass for that band, since the failed pass
 //!   may have moved the children it laid out. A pass whose
 //!   geometry the walk refuses once `perform_layout` returns commits nothing either. A pass in
-//!   which a child's layout failed and was handed a stand-in returns `Ok` and is committed,
-//!   though paint skips it: the context answers only `descendant_layout_degraded`, which a pass
-//!   serving a poisoned child its stand-in also sets, and that pass must stay shown
-//!   (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and published before it
-//!   is painted").
+//!   which a child's layout failed and was handed a stand-in returns `Ok` and is committed:
+//!   while the child remains unpoisoned, the pipeline keeps the sliver unsettled
+//!   (`RenderFlags::LAYOUT_UNSETTLED`) so paint, hit testing and semantics all skip it; once the
+//!   child poisons, the sliver settles and its other children stay shown.
 //! - **Readers delegate.** [`SliverParts::paint`] draws the parts in the order the pass showed
 //!   them, each under its clip; [`SliverParts::hit_test`] walks them in reverse and reaches a
 //!   child only where its part's clip holds the point; `visits_child_for_semantics` is

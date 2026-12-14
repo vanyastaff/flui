@@ -943,3 +943,173 @@ pub(crate) fn a_degraded_node_that_loses_its_children_is_healthy_again() {
         "the node's cached geometry is healthy"
     );
 }
+
+/// A 40×40 leaf that takes hits inside its size and publishes a semantics label.
+#[derive(Debug)]
+struct HealthyTarget {
+    label: &'static str,
+}
+
+impl flui_foundation::inspect::Inspect for HealthyTarget {
+    fn kind(&self) -> &'static str {
+        "HealthyTarget"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for HealthyTarget {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Leaf,
+            flui_rendering::parent_data::BoxParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(40.0, 40.0)))
+    }
+
+    fn describe_semantics_configuration(
+        &self,
+        config: &mut flui_semantics::SemanticsConfiguration,
+    ) {
+        config.set_semantics_boundary(true);
+        config.set_label(self.label);
+    }
+}
+
+fn has_semantics_label(run: &FrameRun, expected: &str) -> bool {
+    fn walk(
+        owner: &flui_semantics::SemanticsOwner,
+        id: flui_foundation::SemanticsId,
+        expected: &str,
+    ) -> bool {
+        let Some(node) = owner.get(id) else {
+            return false;
+        };
+        if node.label() == Some(expected) {
+            return true;
+        }
+        node.children()
+            .iter()
+            .any(|&child| walk(owner, child, expected))
+    }
+    let owner = run.owner().semantics_owner().expect("semantics enabled");
+    owner.root().is_some_and(|root| walk(owner, root, expected))
+}
+
+/// While a parent's layout pass left `NEEDS_LAYOUT` set because a direct child failed with a
+/// retriable error (and even when another sibling under the same parent poisoned in that pass),
+/// paint skips the parent, and hit-testing, `PipelineOwner::shows`, and semantics skip it too.
+/// Marking a settled parent `mark_needs_layout` between frames keeps it hit-testable until the
+/// next layout runs (ADR-0424 §3), and once the failing child poisons or recovers, paint,
+/// hit-testing, and semantics all reach the parent again.
+pub(crate) fn an_unsettled_parent_is_neither_hit_nor_published_until_it_settles() {
+    let retriable_attempts = Arc::new(AtomicUsize::new(0));
+    let structural_attempts = Arc::new(AtomicUsize::new(0));
+    let mut run = RenderTester::mount(
+        box_node(RenderPadding::all(0.0)).label("root").child(
+            box_node(RenderStack::new().with_fit(StackFit::Loose))
+                .label("parent")
+                .child(box_node(HealthyTarget { label: "healthy" }).label("healthy"))
+                .child(
+                    box_node(FlakyLeaf {
+                        attempts: Arc::clone(&structural_attempts),
+                        fail: false,
+                        mode: FailMode::Structural,
+                        reload_hook_panics: false,
+                    })
+                    .label("structural"),
+                )
+                .child(
+                    box_node(FlakyLeaf {
+                        attempts: Arc::clone(&retriable_attempts),
+                        fail: false,
+                        mode: FailMode::Retriable,
+                        reload_hook_panics: false,
+                    })
+                    .label("retriable"),
+                ),
+        ),
+    )
+    .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 200.0))
+    .with_semantics_enabled()
+    .run_frame();
+
+    let parent = run.id("parent");
+    let healthy = run.id("healthy");
+    let structural = run.id("structural");
+    let retriable = run.id("retriable");
+
+    assert!(run.owner().shows(healthy), "settled frame shows healthy");
+    assert!(
+        run.hit(10.0, 10.0).contains(&healthy),
+        "settled frame hits healthy"
+    );
+    assert!(
+        has_semantics_label(&run, "healthy"),
+        "settled frame publishes healthy"
+    );
+
+    // Inter-frame mark: the last frame settled and painted `parent`, so hit-testing and `shows`
+    // keep reaching `healthy` before the next frame runs (ADR-0424 §3).
+    run.owner_mut().mark_needs_layout(parent);
+    assert!(
+        run.owner().shows(healthy) && run.hit(10.0, 10.0).contains(&healthy),
+        "a settled parent marked for layout between frames stays hit-testable"
+    );
+
+    // Competing failures in one pass: `structural` poisons immediately while `retriable` accrues
+    // failure 1 of 3, so `parent` stays unsettled and unpainted.
+    run.update::<FlakyLeaf>(structural, |leaf| leaf.fail = true);
+    run.update::<FlakyLeaf>(retriable, |leaf| leaf.fail = true);
+    run.pump();
+    assert!(
+        node(&run, parent).needs_layout(),
+        "an open retriable sibling keeps the parent needing layout even when another sibling poisoned"
+    );
+    assert!(
+        !run.owner()
+            .presented_nodes()
+            .iter()
+            .any(|n| n.id == healthy),
+        "precondition: paint skipped the unsettled parent"
+    );
+    assert!(
+        !run.owner().shows(healthy) && !run.hit(10.0, 10.0).contains(&healthy),
+        "unsettled parent is not hit while paint skipped it"
+    );
+    assert!(
+        !has_semantics_label(&run, "healthy"),
+        "unsettled parent is not published to semantics while paint skipped it"
+    );
+
+    // Attempt 2 of 3 for `retriable`: still unsettled.
+    run.owner_mut().mark_needs_layout(parent);
+    run.pump();
+    assert!(
+        !run.owner().shows(healthy)
+            && !run.hit(10.0, 10.0).contains(&healthy)
+            && !has_semantics_label(&run, "healthy"),
+        "attempt 2 of 3 keeps the parent unsettled across hit-testing and semantics"
+    );
+
+    // Attempt 3 of 3 poisons `retriable`: `parent` clears `NEEDS_LAYOUT`, paints `healthy`, and
+    // becomes hit-testable and published again.
+    run.owner_mut().mark_needs_layout(parent);
+    run.pump();
+    assert!(
+        !node(&run, parent).needs_layout(),
+        "once every failing child is poisoned, parent settles"
+    );
+    assert!(
+        run.owner().shows(healthy)
+            && run.hit(10.0, 10.0).contains(&healthy)
+            && has_semantics_label(&run, "healthy"),
+        "once settled and painted, healthy is hit and published again"
+    );
+}

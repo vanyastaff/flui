@@ -12,12 +12,12 @@ use flui_interaction::events::{
     ScrollDelta, ScrollEvent, make_move_event_for_id, pointer::ScrollUnit,
 };
 use flui_interaction::pointer::{
-    InteractionDispatchHandle, InteractionLane, MouseRegionCallbacks, MouseRegionTarget,
-    MouseTracker, MouseTrackerAnnotation, PointerMotionKind,
+    HitRevision, InteractionDispatchHandle, InteractionLane, MouseRegionCallbacks,
+    MouseRegionTarget, MouseTracker, MouseTrackerAnnotation, PointerMotionKind,
 };
 use flui_interaction::{
     events::{Cursor, CursorIcon},
-    ids::{DeviceId, PointerId},
+    ids::{DeviceId, InputSurface, PointerId},
     pointer::{EventPropagation, HitTestEntry, HitTestResult},
 };
 use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase, PanZoomTransform, PenTool};
@@ -299,7 +299,9 @@ fn departure_exits_once_and_releases_the_region(departure: Departure) {
             ),
             Departure::WindowLeft => binding.handle_pointer_left_window(),
         }
-        binding.mouse_tracker().update_all_devices(|_, _, _| over());
+        binding
+            .mouse_tracker()
+            .refresh_devices(None, |_, _, _| over());
         handle
             .unregister_mouse_region(region.clone())
             .expect("unregister region");
@@ -365,8 +367,8 @@ fn stationary_device_follows_layout_without_duplicates() {
             &HitTestResult::new(),
         );
         // Layout moves the nested regions under the still cursor.
-        tracker.update_all_devices(|_, _, _| nested.clone());
-        tracker.update_all_devices(|_, _, _| nested.clone());
+        tracker.refresh_devices(None, |_, _, _| nested.clone());
+        tracker.refresh_devices(None, |_, _, _| nested.clone());
         assert_eq!(
             take(&log),
             ["enter outer 2", "enter inner 2"],
@@ -374,7 +376,7 @@ fn stationary_device_follows_layout_without_duplicates() {
         );
 
         // Layout replaces them with a sibling: every exit precedes the enter.
-        tracker.update_all_devices(|_, _, _| moved.clone());
+        tracker.refresh_devices(None, |_, _, _| moved.clone());
         tracker.update_with_motion(
             &hover(MOUSE, PointerKind::Mouse, at, 2),
             PointerMotionKind::Hover,
@@ -419,7 +421,7 @@ fn stationary_device_on_an_embedded_surface_follows_layout() {
         // The embedded surface's region moves away; the window's stays.
         binding
             .mouse_tracker()
-            .update_all_devices(|surface, position, kind| {
+            .refresh_devices(None, |surface, position, kind| {
                 probes.borrow_mut().push((surface, position, kind));
                 match surface {
                     InputSurface::Window => path(&[(1, window_region.clone())]),
@@ -497,13 +499,15 @@ fn a_withdrawn_surface_exits_and_forgets_its_sources() {
     let probes = RefCell::new(Vec::new());
     lane.enter(|| {
         binding.withdraw_surface(id);
-        binding.mouse_tracker().update_all_devices(|surface, _, _| {
-            probes.borrow_mut().push(surface);
-            match surface {
-                InputSurface::Window => path(&[(1, window_region.clone())]),
-                InputSurface::Embedded(_) => path(&[(1, embedded_region.clone())]),
-            }
-        });
+        binding
+            .mouse_tracker()
+            .refresh_devices(None, |surface, _, _| {
+                probes.borrow_mut().push(surface);
+                match surface {
+                    InputSurface::Window => path(&[(1, window_region.clone())]),
+                    InputSurface::Embedded(_) => path(&[(1, embedded_region.clone())]),
+                }
+            });
     });
     assert_eq!(take(&log), ["exit E 3"], "only the surface's region exits");
     assert_eq!(
@@ -525,15 +529,19 @@ fn an_embedded_device_swept_by_a_window_leave_is_not_reprobed() {
     let probes = Cell::new(0_usize);
     lane.enter(|| {
         binding.handle_pointer_left_window();
-        binding.mouse_tracker().update_all_devices(|surface, _, _| {
-            probes.set(probes.get() + 1);
-            match surface {
-                flui_interaction::ids::InputSurface::Window => path(&[(1, window_region.clone())]),
-                flui_interaction::ids::InputSurface::Embedded(_) => {
-                    path(&[(1, embedded_region.clone())])
+        binding
+            .mouse_tracker()
+            .refresh_devices(None, |surface, _, _| {
+                probes.set(probes.get() + 1);
+                match surface {
+                    flui_interaction::ids::InputSurface::Window => {
+                        path(&[(1, window_region.clone())])
+                    }
+                    flui_interaction::ids::InputSurface::Embedded(_) => {
+                        path(&[(1, embedded_region.clone())])
+                    }
                 }
-            }
-        });
+            });
     });
     let mut exits = take(&log);
     exits.sort();
@@ -598,7 +606,7 @@ fn refresh_callback_panic_reaches_every_device() {
     assert_eq!(enters.get(), 2);
 
     let failure = catch_unwind(AssertUnwindSafe(|| {
-        lane.enter(|| tracker.update_all_devices(|_, _, _| HitTestResult::new()));
+        lane.enter(|| tracker.refresh_devices(None, |_, _, _| HitTestResult::new()));
     }));
     let payload = failure.expect_err("an exit panic resumes after the refresh");
     let message = payload.downcast_ref::<&str>().copied();
@@ -609,7 +617,7 @@ fn refresh_callback_panic_reaches_every_device() {
     );
     assert_eq!(exits.get(), 2, "the other device's exit still runs");
 
-    lane.enter(|| tracker.update_all_devices(|_, position, _| regions_at(position)));
+    lane.enter(|| tracker.refresh_devices(None, |_, position, _| regions_at(position)));
     assert_eq!(enters.get(), 4, "the next refresh works for both devices");
 }
 
@@ -642,7 +650,7 @@ fn refresh_hit_test_panic_keeps_the_device_for_the_next_refresh() {
 
     let failure = catch_unwind(AssertUnwindSafe(|| {
         lane.enter(|| {
-            tracker.update_all_devices(|_, position, _| {
+            tracker.refresh_devices(None, |_, position, _| {
                 assert!(position != pen_at, "hit test failed");
                 HitTestResult::new()
             });
@@ -655,7 +663,7 @@ fn refresh_hit_test_panic_keeps_the_device_for_the_next_refresh() {
         "the healthy device's transition is delivered"
     );
 
-    lane.enter(|| tracker.update_all_devices(|_, _, _| HitTestResult::new()));
+    lane.enter(|| tracker.refresh_devices(None, |_, _, _| HitTestResult::new()));
     assert_eq!(
         take(&log),
         ["exit P 3"],
@@ -698,7 +706,7 @@ fn refresh_preserves_the_first_failure_in_device_delivery_order() {
 
         let payload = catch_unwind(AssertUnwindSafe(|| {
             lane.enter(|| {
-                tracker.update_all_devices(|_, position, _| {
+                tracker.refresh_devices(None, |_, position, _| {
                     assert!(position != probe_at, "probe failure");
                     HitTestResult::new()
                 });
@@ -716,7 +724,7 @@ fn refresh_preserves_the_first_failure_in_device_delivery_order() {
         assert_eq!(exits.get(), 1, "the competing exit callback still runs");
 
         lane.enter(|| {
-            tracker.update_all_devices(|_, position, _| {
+            tracker.refresh_devices(None, |_, position, _| {
                 if position == callback_at {
                     path(&[(1, region.clone())])
                 } else {
@@ -1277,7 +1285,7 @@ fn ambient_refresh_preserves_the_latest_physical_cursor_owner() {
         &text,
     );
     let count = observed.borrow().len();
-    tracker.update_all_devices(|_, position, _| {
+    tracker.refresh_devices(None, |_, position, _| {
         if position == mouse_at {
             text.clone()
         } else {
@@ -1294,7 +1302,7 @@ fn ambient_refresh_preserves_the_latest_physical_cursor_owner() {
         count,
         "unchanged ambient geometry must not republish cursor"
     );
-    tracker.update_all_devices(|_, _, _| arrow.clone());
+    tracker.refresh_devices(None, |_, _, _| arrow.clone());
     assert_eq!(
         observed.borrow().last(),
         Some(&(
@@ -1318,7 +1326,7 @@ fn ambient_refresh_preserves_the_latest_physical_cursor_owner() {
         "removing the owner deliberately resets to arrow rather than another source"
     );
     let count = observed.borrow().len();
-    tracker.update_all_devices(|_, _, _| text.clone());
+    tracker.refresh_devices(None, |_, _, _| text.clone());
     assert_eq!(
         observed.borrow().len(),
         count,
@@ -1376,7 +1384,7 @@ fn ambient_probe_cannot_replace_reentrant_physical_observation(moved: bool, reti
             &initial_path,
         );
         take(&regions);
-        tracker.update_all_devices(|_, position, _| {
+        tracker.refresh_devices(None, |_, position, _| {
             assert_eq!(
                 position, original_position,
                 "probe uses its admitted snapshot"
@@ -1407,7 +1415,7 @@ fn ambient_probe_cannot_replace_reentrant_physical_observation(moved: bool, reti
             transitions.iter().all(|entry| !entry.contains("stale")),
             "discarded probe must not publish stale region transitions: {transitions:?}"
         );
-        tracker.update_all_devices(|_, position, _| {
+        tracker.refresh_devices(None, |_, position, _| {
             assert_eq!(position, fresh_position);
             fresh_path.clone()
         });
@@ -1476,7 +1484,7 @@ fn ambient_batch_delivers_accepted_regions_before_later_probe_reentry(
         );
         assert_eq!(take(&log), ["enter Old"]);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            tracker.update_all_devices(|_, position, _| {
+            tracker.refresh_devices(None, |_, position, _| {
                 if position == original_position {
                     transient.clone()
                 } else {
@@ -1528,7 +1536,7 @@ fn ambient_batch_delivers_accepted_regions_before_later_probe_reentry(
         assert!(fresh_hovered.get());
         assert_eq!(sibling_hovered.get(), !probe_failure);
         fail_exit.set(false);
-        tracker.update_all_devices(|_, position, _| {
+        tracker.refresh_devices(None, |_, position, _| {
             if position == fresh_position {
                 fresh.clone()
             } else {
@@ -1609,7 +1617,7 @@ fn removed_cursor_owner_failure_keeps_default_publication_deliverable() {
     );
     assert!(tracker.device_position(device(MOUSE)).is_none());
     failed.set(false);
-    tracker.update_all_devices(|_, _, _| panic!("removed source must not be probed"));
+    tracker.refresh_devices(None, |_, _, _| panic!("removed source must not be probed"));
     assert_eq!(
         *observed.borrow(),
         [
@@ -1626,7 +1634,7 @@ fn removed_cursor_owner_failure_keeps_default_publication_deliverable() {
         "ownerless default debt survives until successful publication"
     );
     let count = observed.borrow().len();
-    tracker.update_all_devices(|_, _, _| panic!("removed source must not be probed"));
+    tracker.refresh_devices(None, |_, _, _| panic!("removed source must not be probed"));
     assert_eq!(
         observed.borrow().len(),
         count,
@@ -2170,6 +2178,319 @@ fn transformed_entry_receives_local_samples_and_deltas() {
             (
                 "scroll target delta localized",
                 scroll_target_delta_is_localized_as_a_vector,
+            ),
+        ],
+    );
+}
+
+/// Probes counted, answering `answer`: the refresh's hit test.
+fn counting_probe(
+    probes: &Cell<u32>,
+    answer: HitTestResult,
+) -> impl Fn(InputSurface, Offset, PointerKind) -> HitTestResult {
+    move |_, _, _| {
+        probes.set(probes.get() + 1);
+        answer.clone()
+    }
+}
+
+/// A refresh told the revision it last ran under, with no source moved since,
+/// hit-tests nobody and changes no hover; another revision, or none, probes
+/// every device again.
+fn a_refresh_under_its_last_revision_probes_nobody() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let over = path(&[(1, region)]);
+    let probes = Cell::new(0);
+    let first = HitRevision::new(4);
+
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &over,
+        );
+        tracker.refresh_devices(Some(first), counting_probe(&probes, over.clone()));
+        assert_eq!(probes.get(), 1, "the move since the last refresh is probed");
+        tracker.refresh_devices(Some(first), counting_probe(&probes, HitTestResult::new()));
+        assert_eq!(probes.get(), 1, "an unchanged revision probes nobody");
+        assert_eq!(take(&log), ["enter row 2"], "and the hover stands");
+
+        tracker.refresh_devices(None, counting_probe(&probes, over.clone()));
+        tracker.refresh_devices(None, counting_probe(&probes, over.clone()));
+        assert_eq!(
+            probes.get(),
+            3,
+            "no revision promises nothing: every refresh probes"
+        );
+
+        tracker.refresh_devices(Some(first), counting_probe(&probes, over.clone()));
+        tracker.refresh_devices(
+            Some(HitRevision::new(5)),
+            counting_probe(&probes, HitTestResult::new()),
+        );
+    });
+    assert_eq!(probes.get(), 5, "a new revision probes again");
+    assert_eq!(take(&log), ["exit row 2"], "and follows what moved");
+}
+
+/// A move between two refreshes under one revision makes the second probe: the
+/// move's own hit test may have read a tree the frame no longer held.
+fn a_move_since_the_last_refresh_is_probed_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let over = path(&[(1, region)]);
+    let probes = Cell::new(0);
+    let revision = Some(HitRevision::new(9));
+    let at = Offset::new(10.0, 10.0);
+
+    lane.enter(|| {
+        tracker.refresh_devices(revision, counting_probe(&probes, over.clone()));
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, at, 1),
+            PointerMotionKind::Hover,
+            &HitTestResult::new(),
+        );
+        tracker.refresh_devices(revision, counting_probe(&probes, over.clone()));
+    });
+    assert_eq!(probes.get(), 1, "the device that moved in is probed once");
+    assert_eq!(
+        take(&log),
+        ["enter row 2"],
+        "the refresh corrects a move that read no tree"
+    );
+}
+
+/// A refresh whose hit test failed is run again under the same revision, so
+/// the failed device's hover is retried.
+fn a_failed_refresh_is_run_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let revision = Some(HitRevision::new(1));
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &HitTestResult::new(),
+        );
+    });
+    catch_unwind(AssertUnwindSafe(|| {
+        lane.enter(|| tracker.refresh_devices(revision, |_, _, _| panic!("hit test failed")));
+    }))
+    .expect_err("the hit-test panic resumes after the refresh");
+
+    let over = path(&[(1, region)]);
+    lane.enter(|| tracker.refresh_devices(revision, |_, _, _| over.clone()));
+    assert_eq!(take(&log), ["enter row 2"], "the failed device is retried");
+}
+
+/// Registering or dropping an annotation makes the next refresh probe: a
+/// dropped region still on the path is entered again under the same revision.
+fn an_annotation_change_is_probed_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let over = path(&[(1, region)]);
+    let revision = Some(HitRevision::new(2));
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &over,
+        );
+        tracker.refresh_devices(revision, |_, _, _| over.clone());
+        tracker.unregister_annotation(RenderId::new(1));
+        tracker.refresh_devices(revision, |_, _, _| over.clone());
+    });
+    assert_eq!(
+        take(&log),
+        ["enter row 2", "enter row 2"],
+        "the dropped region is entered again on the next refresh"
+    );
+}
+
+/// A refresh its caller forgets (its hit tests answered only in part) is run
+/// again under the same revision, and the one after it holds.
+fn a_forgotten_refresh_is_run_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let over = path(&[(1, region)]);
+    let probes = Cell::new(0);
+    let revision = Some(HitRevision::new(3));
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &HitTestResult::new(),
+        );
+        tracker.refresh_devices(revision, counting_probe(&probes, HitTestResult::new()));
+        tracker.forget_refresh();
+        tracker.refresh_devices(revision, counting_probe(&probes, over.clone()));
+        tracker.refresh_devices(revision, counting_probe(&probes, HitTestResult::new()));
+    });
+    assert_eq!(probes.get(), 2, "the forgotten refresh only is run again");
+    assert_eq!(take(&log), ["enter row 2"], "and corrects the hover");
+}
+
+/// A region registered between two refreshes under one revision makes the
+/// second refresh probe, though the revision is the same.
+fn a_registered_annotation_is_probed_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    let region = lane.enter(|| logging_region(&handle, "row", &log));
+    let over = path(&[(1, region.clone())]);
+    let probes = Cell::new(0);
+    let revision = Some(HitRevision::new(6));
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &over,
+        );
+        tracker.refresh_devices(revision, counting_probe(&probes, over.clone()));
+        tracker.register_annotation(MouseTrackerAnnotation::new(RenderId::new(1), region));
+        tracker.refresh_devices(revision, counting_probe(&probes, over.clone()));
+    });
+    assert_eq!(probes.get(), 2, "the registration is probed");
+}
+
+/// A cursor publication its callback has not taken is owed: a refresh under
+/// the last revision still probes, until a callback takes it. With no
+/// callback, nothing is owed.
+///
+/// Red-check: skip under the last revision with a publication owed, and the
+/// new callback never hears of the cursor.
+fn an_owed_cursor_is_probed_again() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let tracker = MouseTracker::new();
+    let probes = Cell::new(0);
+    let revision = Some(HitRevision::new(8));
+    let text = cursor_path(&[Some(CursorIcon::Text)]);
+    lane.enter(|| {
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+            PointerMotionKind::Hover,
+            &text,
+        );
+        tracker.refresh_devices(revision, counting_probe(&probes, text.clone()));
+        tracker.refresh_devices(revision, counting_probe(&probes, text.clone()));
+    });
+    assert_eq!(probes.get(), 1, "with no callback, no publication is owed");
+
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&shown);
+    let refused = Cell::new(false);
+    tracker.set_cursor_change_callback(Rc::new(move |_, cursor| {
+        assert!(refused.replace(true), "the first publication fails");
+        sink.borrow_mut().push(icon(cursor));
+    }));
+    catch_unwind(AssertUnwindSafe(|| {
+        lane.enter(|| tracker.refresh_devices(revision, counting_probe(&probes, text.clone())));
+    }))
+    .expect_err("the callback's panic resumes after the refresh");
+    assert_eq!(probes.get(), 2, "a new callback is owed the cursor");
+
+    lane.enter(|| {
+        tracker.refresh_devices(revision, counting_probe(&probes, text.clone()));
+        tracker.refresh_devices(revision, counting_probe(&probes, text.clone()));
+    });
+    assert_eq!(
+        probes.get(),
+        3,
+        "a failed publication is owed until one lands"
+    );
+    assert_eq!(*shown.borrow(), [CursorIcon::Text]);
+}
+
+/// A publication owed for the cursor of a removed device is paid with the
+/// arrow and no probe: a refresh under the last revision probes nobody, and
+/// the device still there keeps the hover it had.
+///
+/// Red-check: owe a probe for any owed publication, and the refresh probes
+/// the device that stayed.
+fn a_removed_owners_cursor_is_paid_without_a_probe() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let tracker = MouseTracker::new();
+    let probes = Cell::new(0);
+    let revision = Some(HitRevision::new(9));
+    let text = cursor_path(&[Some(CursorIcon::Text)]);
+    lane.enter(|| {
+        for pointer in [MOUSE + 1, MOUSE] {
+            tracker.update_with_motion(
+                &hover(pointer, PointerKind::Mouse, Offset::new(10.0, 10.0), 1),
+                PointerMotionKind::Hover,
+                &text,
+            );
+        }
+        tracker.refresh_devices(revision, counting_probe(&probes, text.clone()));
+    });
+    assert_eq!(probes.get(), 2);
+
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&shown);
+    let refused = Rc::new(Cell::new(false));
+    let first = Rc::clone(&refused);
+    tracker.set_cursor_change_callback(Rc::new(move |_, cursor| {
+        assert!(first.replace(true), "the first publication fails");
+        sink.borrow_mut().push(icon(cursor));
+    }));
+    catch_unwind(AssertUnwindSafe(|| {
+        lane.enter(|| tracker.remove_device(device(MOUSE)));
+    }))
+    .expect_err("the arrow's first publication fails");
+    assert!(refused.get(), "the removal published the arrow");
+
+    lane.enter(|| tracker.refresh_devices(revision, counting_probe(&probes, text.clone())));
+    assert_eq!(probes.get(), 2, "the owed arrow needs no probe");
+    assert_eq!(*shown.borrow(), [CursorIcon::Default]);
+}
+
+#[test]
+fn a_refresh_holds_while_its_revision_does() {
+    run_rows(
+        "refresh revision",
+        &[
+            (
+                "an unchanged revision probes nobody",
+                a_refresh_under_its_last_revision_probes_nobody,
+            ),
+            (
+                "a move since the last refresh is probed",
+                a_move_since_the_last_refresh_is_probed_again,
+            ),
+            ("a failed refresh runs again", a_failed_refresh_is_run_again),
+            (
+                "an annotation change is probed",
+                an_annotation_change_is_probed_again,
+            ),
+            (
+                "a forgotten refresh runs again",
+                a_forgotten_refresh_is_run_again,
+            ),
+            (
+                "a registered annotation is probed",
+                a_registered_annotation_is_probed_again,
+            ),
+            ("an owed cursor is probed", an_owed_cursor_is_probed_again),
+            (
+                "a removed owner's cursor is paid without a probe",
+                a_removed_owners_cursor_is_paid_without_a_probe,
             ),
         ],
     );

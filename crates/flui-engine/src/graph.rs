@@ -403,21 +403,8 @@ mod tests {
     #[cfg(feature = "testing")]
     #[test]
     fn transient_bindings_materialize_only_aliased_pool_textures() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::NOOP,
-            backend_options: wgpu::BackendOptions {
-                noop: wgpu::NoopBackendOptions::enabled(),
-                ..Default::default()
-            },
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("noop adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("noop device");
-        let mut pool = TexturePool::with_capacity(std::sync::Arc::new(device), 16);
+        let device = crate::tests::support::noop_device();
+        let mut pool = TexturePool::with_capacity(device, 16);
 
         let mut graph = RenderGraph::new();
         let surface = graph.import_texture("surface", true);
@@ -448,5 +435,73 @@ mod tests {
         bindings.materialize(&graph.textures, &graph.schedule, &mut pool);
         assert_eq!(bindings.physical_count(), 2);
         bindings.release(&mut pool);
+    }
+
+    #[test]
+    fn clear_fold_does_not_skip_msaa_resolve_target() {
+        let mut graph = RenderGraph::new();
+        let target = graph.import_texture("target", true);
+        let msaa_desc = TransientTextureDesc {
+            width: 64,
+            height: 64,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            sample_count: 4,
+        };
+        let msaa = graph.create_transient("msaa", msaa_desc);
+
+        // Pass 0 clears `target`; Pass 1 resolves MSAA into `target`; Pass 2
+        // draws onto `target` with LoadOp::Load. Folding Pass 0 into Pass 2
+        // would wipe out Pass 1's resolved pixels.
+        graph.add_pass("clear", PassKind::ClearOnly, |p| {
+            p.write_color(target, Some(wgpu::Color::BLACK));
+        });
+        graph.add_pass("msaa_draw", PassKind::Render3d, |p| {
+            p.write_msaa_color(msaa, target, Some(wgpu::Color::TRANSPARENT));
+        });
+        graph.add_pass("overlay", PassKind::Render2d, |p| {
+            p.write_color(target, None);
+        });
+
+        let schedule = graph.compile().expect("compiles");
+        let overlay = schedule
+            .passes
+            .iter()
+            .find(|p| p.label == "overlay")
+            .expect("overlay pass present");
+        assert!(
+            matches!(overlay.color_attachments[0].load, wgpu::LoadOp::Load),
+            "overlay pass must load MSAA-resolved pixels, not clear them"
+        );
+    }
+
+    #[test]
+    fn msaa_attachment_loaded_later_is_stored_not_discarded() {
+        let mut graph = RenderGraph::new();
+        let target = graph.import_texture("target", true);
+        let msaa_desc = TransientTextureDesc {
+            width: 64,
+            height: 64,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            sample_count: 4,
+        };
+        let msaa = graph.create_transient("msaa", msaa_desc);
+
+        graph.add_pass("p1", PassKind::Render3d, |p| {
+            p.write_msaa_color(msaa, target, Some(wgpu::Color::TRANSPARENT));
+        });
+        graph.add_pass("p2", PassKind::Render3d, |p| {
+            p.write_msaa_color(msaa, target, None);
+        });
+
+        let schedule = graph.compile().expect("compiles");
+        let p1 = schedule
+            .passes
+            .iter()
+            .find(|p| p.label == "p1")
+            .expect("p1 present");
+        assert!(
+            matches!(p1.color_attachments[0].store, wgpu::StoreOp::Store),
+            "msaa attachment loaded by p2 must not be discarded by p1"
+        );
     }
 }

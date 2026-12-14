@@ -236,7 +236,7 @@ impl RenderBox for RenderCustomSingleChildLayoutBox {
             ctx.child_dry_layout(0, child_constraints)?
         };
         let size = self.size(constraints);
-        let child_offset = self.delegate.position_for_child(size, child_size);
+        let child_offset = self.delegate.dry_position_for_child(size, child_size);
         Ok(Some(child_baseline + child_offset.dy))
     }
 

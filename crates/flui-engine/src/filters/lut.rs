@@ -1,11 +1,14 @@
 //! 1D (`256x1`) and 3D (`dimension^3`) RGBA8 color lookup table filter passes.
 
-use std::sync::Arc;
-
 use bytemuck::{Pod, Zeroable, cast_slice};
 use flui_painting::paint::{ColorLut, ColorLutKind};
 
-use crate::{graph::PassTarget, pipelines::PipelineDevice, resources::GpuResources};
+use crate::{
+    filters::pass::{FilterSamplers, FullscreenPipelineSpec, create_fullscreen_replace_pipeline},
+    graph::PassTarget,
+    pipelines::PipelineDevice,
+    resources::GpuResources,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -25,11 +28,70 @@ const _: () = assert!(std::mem::size_of::<Lut3dUniforms>() == 16);
 
 /// Cached GPU texture and view for an uploaded [`ColorLut`].
 pub(crate) struct CachedLutGpu {
-    pub(crate) _texture: wgpu::Texture,
-    pub(crate) view: wgpu::TextureView,
-    pub(crate) is_3d: bool,
-    pub(crate) dimension: u8,
-    pub(crate) last_used_frame: u64,
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    is_3d: bool,
+    dimension: u8,
+    last_used_frame: u64,
+}
+
+const MAX_CACHED_LUTS: usize = 32;
+
+/// Bounded LRU cache (`32` entries) of uploaded 1D and 3D GPU color lookup
+/// textures keyed by `ColorLut::id()`.
+pub(crate) struct LutCache {
+    entries: rustc_hash::FxHashMap<std::num::NonZeroU64, CachedLutGpu>,
+    frame: u64,
+}
+
+impl LutCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: rustc_hash::FxHashMap::default(),
+            frame: 0,
+        }
+    }
+
+    pub(crate) fn get_or_upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lut: &ColorLut,
+    ) -> &CachedLutGpu {
+        let key = lut.id();
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= MAX_CACHED_LUTS
+            && let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_frame)
+                .map(|(&k, _)| k)
+        {
+            self.entries.remove(&oldest_key);
+        }
+        let frame = self.frame;
+        let cached = self
+            .entries
+            .entry(key)
+            .or_insert_with(|| upload_lut(device, queue, lut, frame));
+        cached.last_used_frame = frame;
+        cached
+    }
+
+    pub(crate) fn end_frame(&mut self) {
+        self.frame = self.frame.saturating_add(1);
+    }
+
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
+            let cutoff = self.frame.saturating_sub(2);
+            self.entries
+                .retain(|_, entry| entry.last_used_frame >= cutoff);
+        } else {
+            self.entries.clear();
+            self.entries.shrink_to_fit();
+        }
+    }
 }
 
 /// Pre-compiled AOT pipelines for 1D and 3D LUT color grading.
@@ -43,7 +105,11 @@ pub(crate) struct LutPipeline {
 }
 
 impl LutPipeline {
-    pub(crate) fn new(gpu: PipelineDevice<'_>, surface_format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        gpu: PipelineDevice<'_>,
+        surface_format: wgpu::TextureFormat,
+        samplers: &FilterSamplers,
+    ) -> Self {
         let device = gpu.device();
 
         let make_layout = |label: &'static str, view_dimension: wgpu::TextureViewDimension| {
@@ -93,72 +159,38 @@ impl LutPipeline {
         let layout_1d = make_layout("LUT 1D Bind Group Layout", wgpu::TextureViewDimension::D2);
         let layout_3d = make_layout("LUT 3D Bind Group Layout", wgpu::TextureViewDimension::D3);
 
-        let build_pipeline =
-            |label: &'static str, layout: &wgpu::BindGroupLayout, wgsl: &'static str| {
-                let pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some(label),
-                    bind_group_layouts: &[Some(layout)],
-                    immediate_size: 0,
-                });
-                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(label),
-                    source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(wgsl)),
-                });
-                gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipe_layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: surface_format,
-                            blend: Some(wgpu::BlendState::REPLACE),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        ..Default::default()
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-
-        let pipeline_1d = build_pipeline("LUT 1D Pipeline", &layout_1d, crate::shaders::LUT_1D);
-        let pipeline_3d = build_pipeline("LUT 3D Pipeline", &layout_3d, crate::shaders::LUT_3D);
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("LUT Linear Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let pipeline_1d = create_fullscreen_replace_pipeline(
+            gpu,
+            FullscreenPipelineSpec {
+                label: "LUT 1D Pipeline",
+                bind_group_layouts: &[Some(&layout_1d)],
+                wgsl: crate::shaders::LUT_1D,
+                surface_format,
+                constants: &[],
+            },
+        );
+        let pipeline_3d = create_fullscreen_replace_pipeline(
+            gpu,
+            FullscreenPipelineSpec {
+                label: "LUT 3D Pipeline",
+                bind_group_layouts: &[Some(&layout_3d)],
+                wgsl: crate::shaders::LUT_3D,
+                surface_format,
+                constants: &[],
+            },
+        );
 
         Self {
             pipeline_1d,
             pipeline_3d,
             layout_1d,
             layout_3d,
-            sampler,
+            sampler: samplers.linear.clone(),
         }
     }
 }
 
-pub(crate) fn upload_lut(
+fn upload_lut(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     lut: &ColorLut,
@@ -180,6 +212,7 @@ pub(crate) fn upload_lut(
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -224,6 +257,7 @@ pub(crate) fn upload_lut(
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             if padded_row_bytes == row_bytes {
                 queue.write_texture(
@@ -285,8 +319,8 @@ pub(crate) fn upload_lut(
 /// Disjoint GPU execution borrows for a LUT filter pass.
 pub(crate) struct LutGpuEnv<'a> {
     pub resources: &'a mut GpuResources,
-    pub device: &'a Arc<wgpu::Device>,
-    pub queue: &'a Arc<wgpu::Queue>,
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }
 
@@ -373,5 +407,88 @@ pub(crate) fn apply_lut(
     });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind_group, &[]);
-    pass.draw(0..6, 0..1);
+    pass.draw(0..3, 0..1);
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use flui_foundation::memory::MemoryPressureLevel;
+    use flui_painting::paint::ColorLut;
+
+    use super::{LutCache, MAX_CACHED_LUTS};
+
+    fn make_lut() -> ColorLut {
+        ColorLut::try_from_1d_rgba8([0_u8; 1024]).expect("valid 1D LUT")
+    }
+
+    #[test]
+    fn lut_cache_evicts_oldest_over_capacity_and_reclaims_by_recency() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut cache = LutCache::new();
+
+        let promoted = make_lut();
+        let promoted_key = promoted.id();
+        let _ = cache.get_or_upload(&device, &queue, &promoted);
+
+        cache.end_frame();
+        let mut warm = Vec::with_capacity(MAX_CACHED_LUTS);
+        for _ in 0..(MAX_CACHED_LUTS - 1) {
+            let lut = make_lut();
+            let _ = cache.get_or_upload(&device, &queue, &lut);
+            warm.push(lut);
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED_LUTS);
+
+        // Frame 2: re-touch `promoted` at full capacity; must not evict on a hit,
+        // and must promote `promoted` ahead of untouched frame-1 `warm` entries.
+        cache.end_frame();
+        let _ = cache.get_or_upload(&device, &queue, &promoted);
+        assert_eq!(
+            cache.entries.len(),
+            MAX_CACHED_LUTS,
+            "cache hit at full capacity must not evict an entry"
+        );
+
+        let extra = make_lut();
+        let extra_key = extra.id();
+        let _ = cache.get_or_upload(&device, &queue, &extra);
+        assert_eq!(cache.entries.len(), MAX_CACHED_LUTS);
+        assert!(
+            cache.entries.contains_key(&promoted_key),
+            "re-touched frame-0 LUT survives capacity eviction over frame-1 LUTs"
+        );
+        assert!(cache.entries.contains_key(&extra_key));
+        assert_eq!(
+            warm.iter()
+                .filter(|lut| cache.entries.contains_key(&lut.id()))
+                .count(),
+            MAX_CACHED_LUTS - 2,
+            "one frame-1 LUT is evicted when inserting the 33rd entry"
+        );
+
+        // Advance to frame 4 (`cutoff = 4 - 2 = 2`) and touch `extra` at frame 4:
+        // `promoted` sits right on `cutoff` (`last_used_frame == 2`) while the
+        // remaining `warm` entries sit one frame below (`last_used_frame == 1`).
+        cache.end_frame();
+        cache.end_frame();
+        let _ = cache.get_or_upload(&device, &queue, &extra);
+        assert_eq!(cache.entries.len(), MAX_CACHED_LUTS);
+
+        cache.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(cache.entries.len(), 2);
+        assert!(
+            cache.entries.contains_key(&promoted_key),
+            "entry used at frame - 2 boundary survives Moderate reclaim"
+        );
+        assert!(cache.entries.contains_key(&extra_key));
+        assert!(
+            warm.iter()
+                .all(|lut| !cache.entries.contains_key(&lut.id())),
+            "stale frame-1 LUTs below frame - 2 are evicted by Moderate reclaim"
+        );
+
+        cache.reclaim(MemoryPressureLevel::Critical);
+        assert_eq!(cache.entries.len(), 0);
+        assert_eq!(cache.entries.capacity(), 0);
+    }
 }

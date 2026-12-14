@@ -5,7 +5,7 @@ use flui_layer::YuvColor;
 
 use super::{
     PipelineDevice,
-    set::{TextureSourceAlpha, create_instanced_texture_pipeline_from_module},
+    textures::{TextureSourceAlpha, create_instanced_texture_pipeline_from_module},
 };
 
 /// The byte size of the conversion uniform: three `vec4<f32>` rows.

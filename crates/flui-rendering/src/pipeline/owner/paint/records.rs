@@ -13,6 +13,7 @@ use super::super::PipelineOwner;
 use super::{
     AnchorFrame,
     effect_layers::{EffectSlots, conjugate},
+    reach::Reach,
 };
 
 /// What the owner keeps for each repaint boundary it published (ADR-0304 §8):
@@ -33,6 +34,14 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
     pub(super) followers: SmallVec<[(RenderId, EntryIndex, Offset); 1]>,
     /// The boundaries the content slots.
     pub(super) children: SmallVec<[(RenderId, SceneNodeId); 4]>,
+    /// How far the content's ink reaches, in its own space: what a parent's clips are held
+    /// against to leave the boundary out (ADR-0442 §1). A composited-layer update keeps it:
+    /// the walk reads no effect of a node's own as a bound.
+    pub(super) reach: Reach,
+    /// Whether `reach` may no longer hold: a boundary the content slots, or one slotted
+    /// below it, reaches elsewhere since this content was painted. The next paint that
+    /// places the boundary paints it again first (ADR-0442 §3).
+    pub(super) reach_stale: bool,
     /// Dropped by the residue scan: a paint was owed and never made, so the
     /// next frame that reaches the boundary repaints it into the same node.
     pub(super) stale: bool,
@@ -56,6 +65,10 @@ impl BoundaryRecord {
 /// composited-layer update at its placement, which keeps every other field
 /// of that record.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a pass's staged value, moved into the committed records when the pass commits; boxing the repainted record would add an allocation for each boundary a frame repaints"
+)]
 pub(super) enum Refreshed {
     /// Painted afresh: the record replaces the committed one.
     Repainted(BoundaryRecord),
@@ -99,6 +112,9 @@ pub(super) struct Placed {
     pub(super) parent: Option<RenderId>,
     /// Its node's offset in the parent's content: `origin` plus its position.
     pub(super) placement: Offset,
+    /// Whether a clip the parent's content opens around the slot may hide it: the parent
+    /// placed it by its reach (ADR-0442 §3).
+    pub(super) clipped: bool,
 }
 
 impl Placed {
@@ -109,6 +125,7 @@ impl Placed {
         slot_anchor: None,
         parent: None,
         placement: Offset::ZERO,
+        clipped: false,
     };
 }
 
@@ -143,6 +160,8 @@ pub(in crate::pipeline::owner) struct StagedScene {
     pub(super) placed: FxHashMap<RenderId, Placed>,
     /// Records the residue scan found owing a paint.
     pub(super) stale: Vec<RenderId>,
+    /// Records whose reach a boundary served alone below them made stale.
+    pub(super) reach_stale: Vec<RenderId>,
     pub(super) frame: Option<FrameRecord>,
     /// Nodes of removed boundaries still named by a parent the pass did not
     /// republish.
@@ -181,6 +200,7 @@ impl PipelineOwner {
             mut records,
             mut placed,
             mut stale,
+            reach_stale,
             frame,
             mut orphans,
             orphans_read,
@@ -242,6 +262,11 @@ impl PipelineOwner {
                 record.stale = true;
             }
         }
+        for id in reach_stale {
+            if let Some(record) = self.boundary_records.get_mut(&id) {
+                record.reach_stale = true;
+            }
+        }
         let previous_orphans = std::mem::replace(&mut self.orphaned_nodes, orphans);
         if let Some(scratch) = self.paint_scratch.as_mut() {
             scratch.recycle_staged(records, placed, stale, previous_orphans);
@@ -260,6 +285,9 @@ impl PipelineOwner {
         // algorithm for pixels and hit-tests.
         self.last_follower_transforms.clear();
         self.last_hidden_follower_ids.clear();
+        self.hit_records_revision += 1;
+        // The tracks a hit test reads at the time it asks about (ADR-0439 §4).
+        self.tracks_settle_at = version.tracks_settle_at();
         let frame_followers = self.scene_frame.iter().flat_map(|frame| {
             frame
                 .followers
@@ -294,7 +322,8 @@ impl PipelineOwner {
             }
         }
         // Queued, not run: listeners run in the post-frame lane.
-        self.leader_watches.check(version)
+        self.leader_watches
+            .check(version, self.device_pixel_ratio())
     }
 
     /// Gives up a patch that was never applied: its contents go to `writer`,

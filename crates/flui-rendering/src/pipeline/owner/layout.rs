@@ -644,6 +644,9 @@ impl PipelineOwner {
             id,
             &self.layout_poison,
             &self.layout_buffers,
+            // The lines this walk's layouts read across a relayout boundary,
+            // compared after a later walk below them (ADR-0433 §2).
+            &self.baseline_reads,
             crate::pipeline::TextLender::new(
                 text.cell(),
                 &self.text_measurers,
@@ -682,14 +685,24 @@ impl PipelineOwner {
         let pending_retain_bands = arena.take_pending_retain_bands();
         let layout_failures = arena.take_layout_failures();
         let layout_successes = arena.take_layout_successes();
-        let baseline_reads = arena.take_baseline_reads();
-        let laid_out = arena.take_laid_out();
+        let dry_cache_invalidations = arena.take_dry_cache_invalidations();
+        let mut laid_out = arena.take_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
         let walk_degraded = arena.degraded();
         drop(arena);
         self.counters.nodes_laid_out += laid_out_count;
         self.counters.nodes_acquired += acquired_count;
+
+        for invalidated in dry_cache_invalidations {
+            let mut ancestor = self.render_tree.parent(invalidated);
+            while let Some(parent_id) = ancestor {
+                if let Some(node) = self.render_tree.get_mut(parent_id) {
+                    node.clear_dry_layout_cache();
+                }
+                ancestor = self.render_tree.parent(parent_id);
+            }
+        }
 
         // Everything the walk produced is committed before the first callout
         // (ADR-0287): the child requests and retain bands, the poison records,
@@ -708,10 +721,6 @@ impl PipelineOwner {
         // on the element side.  The render side never disposes a child
         // itself, which is what avoids an ABA double-remove.
         self.pending_retain_bands.extend(pending_retain_bands);
-
-        // The lines this walk's layouts read across a relayout boundary,
-        // compared after a later walk below them (ADR-0433 §2).
-        self.baseline_reads.record(baseline_reads);
 
         // A node with a failure record that laid out in this walk recovered.
         let recovered = was_failing || !layout_successes.is_empty();
@@ -733,13 +742,20 @@ impl PipelineOwner {
         // not have finished. The root keeps its flag then, and the retry lays
         // it out again; every other parent finished its frame.
         let unwound = walked.is_err();
-        let poison_reports = self.layout_poison.note_failures(layout_failures);
+        let poison_reports = self.layout_poison.note_failures(&layout_failures);
         for &(parent, failed, _, _) in &poison_reports {
             if let Some(node) = self.render_tree.get(failed) {
                 node.clear_needs_layout();
             }
+            let parent_has_open_failure =
+                layout_failures
+                    .iter()
+                    .any(|&(failure_parent, child, _, _)| {
+                        failure_parent == parent && self.layout_poison.has_open_failures(child)
+                    });
             if parent != failed
                 && !(unwound && parent == id)
+                && !parent_has_open_failure
                 && let Some(node) = self.render_tree.get(parent)
             {
                 node.clear_needs_layout();
@@ -766,9 +782,10 @@ impl PipelineOwner {
         // Needs-paint is marked per object that laid out, applied once per
         // walk to exactly the boundaries that reached layout. Anything else is
         // covered by `mark_needs_paint` finding its enclosing boundary.
-        for id in laid_out {
+        for id in laid_out.drain(..) {
             *queued |= self.scheduler.commit_needs_paint(&self.render_tree, id);
         }
+        self.layout_buffers.keep_laid_out(laid_out);
 
         // A node that lays out re-publishes its semantics geometry. Without
         // that, a frame that only

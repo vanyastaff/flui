@@ -3,6 +3,7 @@
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset};
+use flui_interaction::pointer::HitRevision;
 
 use crate::{
     constraints::{SliverConstraints, SliverGeometry},
@@ -17,6 +18,32 @@ use super::{
 };
 
 impl PipelineOwner {
+    /// The [`HitRevision`] of what [`hit_test`](Self::hit_test) and
+    /// [`hit_test_from`](Self::hit_test_from) read, for a query about the time `at`:
+    /// while it holds, a walk from the same position for the same kind of pointer answers
+    /// the same, so a resting pointer need not be hit-tested again.
+    ///
+    /// It counts every write to the render tree (each edit, each layout, each track a node
+    /// was told came to rest), each change of the root slot, each paint pass's committed
+    /// child paint orders and each applied scene's follower tables. `None` while a track of
+    /// the scene last applied still moves at `at`: the walk reads it at that time, so its
+    /// answer changes with time alone (ADR-0439 §4).
+    ///
+    /// A render object whose hit test reads state the tree does not hold marks itself when
+    /// that state changes, as it must for paint: the layout or paint that follows counts.
+    #[must_use]
+    pub fn hit_revision(&self, at: flui_layer::TrackTime) -> Option<HitRevision> {
+        if self.tracks_settle_at.is_some_and(|settles| at < settles) {
+            return None;
+        }
+        let tree = self.render_tree.revision();
+        // Two counts that only grow: their sum grows whenever either does and holds only
+        // while both do. It wraps rather than overflows, which no count of writes reaches.
+        Some(HitRevision::new(
+            tree.wrapping_add(self.hit_records_revision),
+        ))
+    }
+
     /// Hit-tests the render tree at `position` (root-local
     /// coordinates), appending leaf-first entries to `result`.
     ///
@@ -115,7 +142,7 @@ impl PipelineOwner {
         }
         let (mut child_id, mut child) = (id, node);
         loop {
-            if self.last_hidden_follower_ids.contains(&child_id) {
+            if child.layout_unsettled() || self.last_hidden_follower_ids.contains(&child_id) {
                 return false;
             }
             let Some(parent_id) = self.render_tree.parent(child_id) else {
@@ -187,6 +214,9 @@ impl PipelineOwner {
         let Some(node) = self.render_tree.get(id) else {
             return false;
         };
+        if node.layout_unsettled() {
+            return false;
+        }
         let Some(entry) = node.as_box() else {
             if node.as_sliver().is_some() {
                 let sliver_position = Self::sliver_hit_position_from_offset(node, position);
@@ -231,6 +261,38 @@ impl PipelineOwner {
             .geometry()
             .unwrap_or(flui_foundation::geometry::Size::ZERO);
 
+        // A node that declares it is hit only inside its size is held to it
+        // here, before its transform, its expanded area or its `hit_test` is
+        // asked, so neither it nor anything below it is hit outside its size.
+        // A parent counts on that when it searches its children's rects
+        // instead of entering each (ADR-0440); `ChildRects` decides with the
+        // same subtraction and comparisons, so the two agree on every edge.
+        let stays_in_size = render_object.hit_test_stays_in_size();
+        if stays_in_size
+            && !(position.dx >= 0.0
+                && position.dx < own_size.width
+                && position.dy >= 0.0
+                && position.dy < own_size.height)
+        {
+            return false;
+        }
+        // Lent while every child declares it and this node has not been
+        // marked for layout since it placed them: a membership edit or a
+        // reorder marks it, so a stale child list is tested child by child.
+        let child_rects = if node.children_stay_in_size() && !node.needs_layout() {
+            let rects = crate::protocol::ChildRects::lent(
+                &self.render_tree,
+                id,
+                parent_generation,
+                children,
+            );
+            #[cfg(any(test, feature = "testing"))]
+            let rects = rects.counted_by(&self.probes);
+            rects
+        } else {
+            crate::protocol::ChildRects::NONE
+        };
+
         // Push the node's hit-test transform onto the HitTestResult
         // stack BEFORE recursing, so child entries captured during
         // hit_test_raw see the correct accumulated transform. The
@@ -267,6 +329,17 @@ impl PipelineOwner {
         // the WALK rather than the object: `RenderFollowerLayer::hit_test`
         // stays a plain structural forward (flui-rendering ARCHITECTURE.md, follower hit-testing).
         let slop_area = render_object.hit_slop_area(own_size, walk.kind());
+        // The size gate above tests the position this node's parent handed
+        // down; a transform, a follower's shift or an expanded area would
+        // move it or widen it after the gate, so a type that declares it has
+        // none of them.
+        debug_assert!(
+            !stays_in_size
+                || (hit_transform.is_none() && follower_transform.is_none() && slop_area.is_none()),
+            "BUG: {} declares RenderBox::HIT_TEST_STAYS_IN_SIZE but has a hit-test transform, a \
+             follower shift or an expanded hit area, which hit outside its size (ADR-0440)",
+            render_object.kind()
+        );
 
         let hit_node = |result: &mut flui_interaction::pointer::HitTestResult,
                         walk: &mut HitWalk,
@@ -356,8 +429,13 @@ impl PipelineOwner {
                 }
             };
 
-            let hit =
-                render_object.hit_test_raw(position, children.len(), own_size, &mut hit_child);
+            let hit = render_object.hit_test_raw_with_child_rects(
+                position,
+                children.len(),
+                own_size,
+                child_rects,
+                &mut hit_child,
+            );
             let joins_below =
                 !hit.add_self && render_object.joins_hits_below() && result.len() > entries_before;
             if hit.add_self || joins_below {
@@ -422,10 +500,12 @@ impl PipelineOwner {
             if walk.expands(id) {
                 for probe in expanded_probes(position, own_size) {
                     let mark = result.len();
+                    let slop = walk.mark();
                     if hit_node(result, walk, probe) {
                         return true;
                     }
-                    result.path_mut().truncate(mark);
+                    walk.discard(result.path_mut().split_off(mark));
+                    walk.roll_back(slop);
                 }
                 return false;
             }
@@ -633,6 +713,9 @@ impl PipelineOwner {
         let Some(node) = self.render_tree.get(id) else {
             return false;
         };
+        if node.layout_unsettled() {
+            return false;
+        }
         let Some(entry) = node.as_sliver() else {
             return false;
         };
@@ -644,10 +727,10 @@ impl PipelineOwner {
         let Some(constraints) = entry.state().constraints() else {
             return false;
         };
-        if position.main_axis < 0.0
-            || position.main_axis >= geometry.hit_test_extent
-            || position.cross_axis < 0.0
-            || position.cross_axis >= constraints.cross_axis_extent
+        if !(position.main_axis >= 0.0
+            && position.main_axis < geometry.hit_test_extent
+            && position.cross_axis >= 0.0
+            && position.cross_axis < constraints.cross_axis_extent)
         {
             return false;
         }
@@ -659,6 +742,7 @@ impl PipelineOwner {
         // driver-owned (checked above), so the sliver context ignores it.
         let own_size = entry.state().absolute_paint_size();
 
+        let entries_before = result.len();
         let mut hit_child = |index: usize,
                              override_pos: Option<MainAxisPosition>,
                              // The sliver protocol's ctx-level transform stack is a
@@ -687,6 +771,9 @@ impl PipelineOwner {
             // regardless of how the caller derived the position, because
             // every call site both repositions and pushes.
             if child_node.as_sliver().is_some() {
+                if !Self::sliver_child_is_visible(child_node) {
+                    return false;
+                }
                 if let Some(child_position) = override_pos {
                     // NOT moved into a new frame: an override caller already
                     // hands back sliver-local coordinates. Holds today only
@@ -746,7 +833,8 @@ impl PipelineOwner {
         let hit = render_object.hit_test_raw(position, children.len(), own_size, &mut hit_child);
         if hit.add_self {
             let entry = flui_interaction::pointer::HitTestEntry::new(id)
-                .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()));
+                .cursor_request(hit.cursor.unwrap_or_else(|| render_object.mouse_cursor()))
+                .subtree_entries(result.len() - entries_before);
             let entry = match render_object.mouse_tracker_annotation(id) {
                 Some(annotation) => entry.mouse_annotation(annotation),
                 None => entry,
@@ -761,6 +849,9 @@ impl PipelineOwner {
                 None => entry,
             };
             result.add(entry);
+            if render_object.blocks_hit_slop() {
+                walk.record_barrier();
+            }
         }
         hit.blocks_below
     }

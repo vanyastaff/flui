@@ -152,7 +152,7 @@ The crate is ~40k non-test lines. The densest files, and what each owns:
 
 | Area | Files | Owns |
 |---|---|---|
-| Top-level entry | `gpu_context.rs`, `headless.rs` | The windowed and headless renderers; device/surface lifecycle, recovery |
+| Top-level entry | `gpu_context.rs`, `gpu_context/`, `headless.rs` | The windowed and headless renderers; device/surface lifecycle, recovery |
 | Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs` | Iterative layer traversal; per-layer rendering; `DrawCommand` → painter routing |
 | Recording | `record/batches/`, `record/command_ir.rs` | Batched command IR — the record half |
 | Replay | `replay/` | Command IR → wgpu encoding — the replay half |

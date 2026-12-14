@@ -40,6 +40,8 @@ pub use snapshot::{
 };
 pub use tree::{InspectId, InspectTree, Link, Links, NodeView, SceneLayer};
 pub use type_name::{kind_args_of, kind_of};
+#[doc(hidden)]
+pub use value::variant_at;
 pub use value::{Rgba, Shared, ToValue, Untyped, Value};
 
 /// Derives [`Inspect`] for a struct or an enum.

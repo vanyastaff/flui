@@ -10,7 +10,6 @@
 //! for a backdrop read alike (ADR-0429).
 
 use crate::pixel_space::AttachmentOrigin;
-use std::sync::Arc;
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
@@ -19,7 +18,11 @@ use smallvec::SmallVec;
 
 pub(crate) use pipeline::BlurPipeline;
 
-use crate::{graph::PassTarget, resources::uniform_pool::UniformPool};
+use crate::{
+    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
+    graph::PassTarget,
+    resources::uniform_pool::UniformPool,
+};
 
 mod generated;
 mod pipeline;
@@ -84,6 +87,38 @@ pub(crate) fn kawase_pyramid_plan(
     Some((levels, [offset_x.max(0.35), offset_y.max(0.35)]))
 }
 
+/// Output resolution of the final Dual Kawase upsample pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KawaseTerminal {
+    /// Upsample all the way back to level 0 (`fb_dim`).
+    FullRes,
+    /// For deep pyramids with `levels >= 4` (`sigma > 17`), stop upsampling at
+    /// level 1 (half resolution) so the caller's bilinear composite pass
+    /// samples the half-res output directly, skipping the full-res 8-tap
+    /// upsample pass and cutting the final target's VRAM by 75%.
+    HalfRes,
+}
+
+/// Minimum Dual Kawase pyramid depth that terminates at half resolution when
+/// [`KawaseTerminal::HalfRes`] is requested (`levels = 4` corresponds to
+/// `sigma > 17`, where level 0 contributes <= 1.2% of total blur variance).
+const HALF_RES_MIN_KAWASE_LEVELS: u32 = 4;
+
+/// Returns `true` when [`apply_blur_with_terminal`] skips the level-0 full-res
+/// Dual Kawase upsample pass and produces a half-resolution output texture.
+#[must_use]
+pub(crate) fn kawase_uses_half_res_terminal(
+    sigma_x: f32,
+    sigma_y: f32,
+    tile_mode: TileMode,
+    fb_dim: (u32, u32),
+    terminal: KawaseTerminal,
+) -> bool {
+    terminal == KawaseTerminal::HalfRes
+        && kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim)
+            .is_some_and(|(levels, _)| levels >= HALF_RES_MIN_KAWASE_LEVELS)
+}
+
 /// Exact `(texture_fetches, subpasses)` executed by [`apply_blur`] over `fb_dim`,
 /// or `None` on arithmetic overflow.
 ///
@@ -98,9 +133,23 @@ pub(crate) fn blur_sampling_work(
     tile_mode: TileMode,
     fb_dim: (u32, u32),
 ) -> Option<(usize, usize)> {
+    blur_sampling_work_with_terminal(sigma_x, sigma_y, tile_mode, fb_dim, KawaseTerminal::FullRes)
+}
+
+/// Exact `(texture_fetches, subpasses)` executed by [`apply_blur_with_terminal`]
+/// over `fb_dim`, or `None` on arithmetic overflow.
+#[must_use]
+pub(crate) fn blur_sampling_work_with_terminal(
+    sigma_x: f32,
+    sigma_y: f32,
+    tile_mode: TileMode,
+    fb_dim: (u32, u32),
+    terminal: KawaseTerminal,
+) -> Option<(usize, usize)> {
     let pixels = (fb_dim.0 as usize).checked_mul(fb_dim.1 as usize)?;
     if let Some((levels, _)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim) {
-        let mut total = pixels.checked_mul(8)?;
+        let half_res = terminal == KawaseTerminal::HalfRes && levels >= HALF_RES_MIN_KAWASE_LEVELS;
+        let mut total = if half_res { 0 } else { pixels.checked_mul(8)? };
         for lvl in 1..=levels {
             let mw = (fb_dim.0 >> lvl).max(1) as usize;
             let mh = (fb_dim.1 >> lvl).max(1) as usize;
@@ -108,7 +157,9 @@ pub(crate) fn blur_sampling_work(
             let taps_per_mip = if lvl < levels { 5 + 8 } else { 5 };
             total = total.checked_add(mip_pixels.checked_mul(taps_per_mip)?)?;
         }
-        let subpasses = (levels as usize).checked_mul(2)?;
+        let subpasses = (levels as usize)
+            .checked_mul(2)?
+            .saturating_sub(usize::from(half_res));
         Some((total, subpasses))
     } else {
         let gx = crate::record::effects::kernel_radius(sigma_x) as usize;
@@ -129,13 +180,31 @@ pub(crate) fn blur_target_sizes(
     tile_mode: TileMode,
     fb_dim: (u32, u32),
 ) -> SmallVec<[(u32, u32); 10]> {
+    blur_target_sizes_with_terminal(sigma_x, sigma_y, tile_mode, fb_dim, KawaseTerminal::FullRes)
+}
+
+/// The size of each texture [`apply_blur_with_terminal`] writes over a source
+/// of `fb_dim`, in pass order.
+#[must_use]
+pub(crate) fn blur_target_sizes_with_terminal(
+    sigma_x: f32,
+    sigma_y: f32,
+    tile_mode: TileMode,
+    fb_dim: (u32, u32),
+    terminal: KawaseTerminal,
+) -> SmallVec<[(u32, u32); 10]> {
     let (fb_w, fb_h) = fb_dim;
     let mip = |shift: u32| ((fb_w >> shift).max(1), (fb_h >> shift).max(1));
     match kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim) {
-        Some((levels, _)) => (1..=levels)
-            .map(mip)
-            .chain((0..levels).rev().map(mip))
-            .collect::<SmallVec<[(u32, u32); 10]>>(),
+        Some((levels, _)) => {
+            let final_level = u32::from(
+                terminal == KawaseTerminal::HalfRes && levels >= HALF_RES_MIN_KAWASE_LEVELS,
+            );
+            (1..=levels)
+                .map(mip)
+                .chain((final_level..levels).rev().map(mip))
+                .collect::<SmallVec<[(u32, u32); 10]>>()
+        }
         None => SmallVec::from_slice(&[fb_dim, fb_dim]),
     }
 }
@@ -145,7 +214,7 @@ pub(crate) struct BlurEncoder<'a> {
     pub(crate) pipeline: &'a BlurPipeline,
     pub(crate) uniform_pool: &'a mut UniformPool,
     pub(crate) profiler: &'a mut crate::device::pass_profiler::GpuPassProfiler,
-    pub(crate) device: &'a Arc<wgpu::Device>,
+    pub(crate) device: &'a wgpu::Device,
     pub(crate) encoder: &'a mut crate::frame::encoder::FrameEncoder,
 }
 
@@ -166,6 +235,37 @@ pub(crate) fn apply_blur(
     fb_origin: AttachmentOrigin,
     fb_dim: (u32, u32),
     targets: &[PassTarget],
+    gpu: BlurEncoder<'_>,
+) {
+    apply_blur_with_terminal(
+        sigma_x,
+        sigma_y,
+        tile_mode,
+        source,
+        content_bounds,
+        fb_origin,
+        fb_dim,
+        targets,
+        KawaseTerminal::FullRes,
+        gpu,
+    );
+}
+
+/// Blur `source` into `targets` sized by [`blur_target_sizes_with_terminal`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the blur's sigma, tile mode, terminal mode and geometry are independent inputs beside its targets and GPU borrows"
+)]
+pub(crate) fn apply_blur_with_terminal(
+    sigma_x: f32,
+    sigma_y: f32,
+    tile_mode: TileMode,
+    source: &wgpu::TextureView,
+    content_bounds: Rect<f64>,
+    fb_origin: AttachmentOrigin,
+    fb_dim: (u32, u32),
+    targets: &[PassTarget],
+    terminal: KawaseTerminal,
     gpu: BlurEncoder<'_>,
 ) {
     let (fb_w, fb_h) = fb_dim;
@@ -193,13 +293,14 @@ pub(crate) fn apply_blur(
     } else {
         [0.0_f32, content_rect_uv_h[1], 1.0, content_rect_uv_h[3]]
     };
-    let sizes = blur_target_sizes(sigma_x, sigma_y, tile_mode, fb_dim);
+    let sizes = blur_target_sizes_with_terminal(sigma_x, sigma_y, tile_mode, fb_dim, terminal);
     assert_eq!(
         targets.len(),
         sizes.len(),
-        "BUG: a blur's caller binds one target per size blur_target_sizes gives"
+        "BUG: a blur's caller binds one target per size blur_target_sizes_with_terminal gives"
     );
 
+    uniform_pool.begin_batch();
     let Some((levels, kawase_offset)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim)
     else {
         let passes = [
@@ -215,30 +316,32 @@ pub(crate) fn apply_blur(
         for ((sigma, direction, uv_clamp, src_view, label), target) in
             passes.into_iter().zip(targets)
         {
-            run_blur_sub_pass(
-                blur::BlurUniforms::new(
-                    [fb_w as f32, fb_h as f32],
-                    sigma,
-                    direction,
-                    uv_clamp,
-                    [0.0, 0.0],
-                    tile_code,
-                    0,
-                ),
-                BlurPassTarget {
-                    src_view,
-                    dst_view: &target.view,
-                    ops: target.ops,
-                    render_pipeline: &pipeline.pipeline,
+            let uniform = blur::BlurUniforms::new(
+                [fb_w as f32, fb_h as f32],
+                sigma,
+                direction,
+                uv_clamp,
+                [0.0, 0.0],
+                tile_code,
+                0,
+            );
+            encode_single_source_filter(
+                SingleSourceFilterPass {
                     label,
+                    pipeline: &pipeline.pipeline,
+                    bind_group_layout: &pipeline.bind_group_layout,
+                    sampler: &pipeline.sampler,
+                    uniform_bytes: cast_slice(&[uniform]),
+                    source: src_view,
+                    target,
+                    timestamp_writes: profiler.pass_writes(label),
                 },
-                pipeline,
                 uniform_pool,
-                profiler,
                 device,
                 encoder,
             );
         }
+        uniform_pool.end_batch();
         return;
     };
 
@@ -258,96 +361,98 @@ pub(crate) fn apply_blur(
         } else {
             (full_uv, &pipeline.kawase_down_pipeline, "Blur Kawase Down")
         };
-        run_blur_sub_pass(
-            blur::BlurUniforms::new(
-                [src_dim.0 as f32, src_dim.1 as f32],
-                0.0,
-                0.0,
-                uv_clamp,
-                kawase_offset,
-                tile_code,
-                0,
-            ),
-            BlurPassTarget {
-                src_view,
-                dst_view: &target.view,
-                ops: target.ops,
-                render_pipeline,
+        let uniform = blur::BlurUniforms::new(
+            [src_dim.0 as f32, src_dim.1 as f32],
+            0.0,
+            0.0,
+            uv_clamp,
+            kawase_offset,
+            tile_code,
+            0,
+        );
+        encode_single_source_filter(
+            SingleSourceFilterPass {
                 label,
+                pipeline: render_pipeline,
+                bind_group_layout: &pipeline.bind_group_layout,
+                sampler: &pipeline.sampler,
+                uniform_bytes: cast_slice(&[uniform]),
+                source: src_view,
+                target,
+                timestamp_writes: profiler.pass_writes(label),
             },
-            pipeline,
             uniform_pool,
-            profiler,
             device,
             encoder,
         );
         src_view = &target.view;
         src_dim = size;
     }
+    uniform_pool.end_batch();
 }
 
-#[derive(Clone, Copy)]
-struct BlurPassTarget<'a> {
-    src_view: &'a wgpu::TextureView,
-    dst_view: &'a wgpu::TextureView,
-    ops: wgpu::Operations<wgpu::Color>,
-    render_pipeline: &'a wgpu::RenderPipeline,
-    label: &'static str,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn run_blur_sub_pass(
-    uniform: blur::BlurUniforms,
-    target: BlurPassTarget<'_>,
-    pipeline: &BlurPipeline,
-    uniform_pool: &mut UniformPool,
-    profiler: &mut crate::device::pass_profiler::GpuPassProfiler,
-    device: &Arc<wgpu::Device>,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
-) {
-    let BlurPassTarget {
-        src_view,
-        dst_view,
-        ops,
-        render_pipeline,
-        label: pass_label,
-    } = target;
-    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
+    #[test]
+    fn half_res_terminal_skips_full_res_upsample_for_deep_kawase_pyramids() {
+        let fb_dim = (1280, 720);
+        // levels = 3 (sigma = 13) stays full-res to preserve low-radius precision.
+        assert!(!kawase_uses_half_res_terminal(
+            13.0,
+            13.0,
+            TileMode::Clamp,
+            fb_dim,
+            KawaseTerminal::HalfRes,
+        ));
+        // levels = 4 (sigma = 24) terminates at half resolution.
+        assert!(kawase_uses_half_res_terminal(
+            24.0,
+            24.0,
+            TileMode::Clamp,
+            fb_dim,
+            KawaseTerminal::HalfRes,
+        ));
 
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(pass_label),
-        layout: &pipeline.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(src_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-            },
-        ],
-    });
+        let full_sizes = blur_target_sizes_with_terminal(
+            24.0,
+            24.0,
+            TileMode::Clamp,
+            fb_dim,
+            KawaseTerminal::FullRes,
+        );
+        let half_sizes = blur_target_sizes_with_terminal(
+            24.0,
+            24.0,
+            TileMode::Clamp,
+            fb_dim,
+            KawaseTerminal::HalfRes,
+        );
+        assert_eq!(full_sizes.last().copied(), Some((1280, 720)));
+        assert_eq!(half_sizes.last().copied(), Some((640, 360)));
+        assert_eq!(half_sizes.len() + 1, full_sizes.len());
 
-    let ts = profiler.pass_writes(pass_label);
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(pass_label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: dst_view,
-            resolve_target: None,
-            depth_slice: None,
-            ops,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: ts,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-
-    pass.set_pipeline(render_pipeline);
-    pass.set_bind_group(0, &bind_group, &[]);
-    pass.draw(0..6, 0..1);
+        let (full_fetches, full_passes) = blur_sampling_work_with_terminal(
+            24.0,
+            24.0,
+            TileMode::Clamp,
+            fb_dim,
+            KawaseTerminal::FullRes,
+        )
+        .expect("work");
+        let (half_fetches, half_passes) = blur_sampling_work_with_terminal(
+            24.0,
+            24.0,
+            TileMode::Clamp,
+            fb_dim,
+            KawaseTerminal::HalfRes,
+        )
+        .expect("work");
+        assert_eq!(half_passes + 1, full_passes);
+        assert!(
+            half_fetches * 2 < full_fetches,
+            "skipping level-0 8-tap upsample must cut texture fetches by >50% (full={full_fetches}, half={half_fetches})"
+        );
+    }
 }

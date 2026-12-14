@@ -304,6 +304,62 @@ pub(crate) fn text(
     Ok(text.encode_utf16().collect())
 }
 
+/// What `ITextStoreACP::GetText` returns for one query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GetTextAnswer {
+    pub(crate) plain: Vec<u16>,
+    pub(crate) run_count: Option<u32>,
+    pub(crate) next_acp: i32,
+}
+
+/// Answer `ITextStoreACP::GetText` over `session`.
+pub(crate) fn get_text(
+    session: &dyn TextStoreRead,
+    start: i32,
+    end: i32,
+    plain_buf: bool,
+    plain_req: u32,
+    run_buf: bool,
+    run_req: u32,
+) -> Result<GetTextAnswer, Hresult> {
+    if (!plain_buf && plain_req != 0) || (!run_buf && run_req != 0) {
+        return Err(Hresult::E_INVALIDARG);
+    }
+    if plain_req > 0 {
+        let units = text(session, start, end, plain_req)?;
+        let copied_u32 = u32::try_from(units.len()).unwrap_or(u32::MAX);
+        let run_count = (run_req > 0 && copied_u32 > 0).then_some(copied_u32);
+        let next_acp = start.saturating_add(i32::try_from(units.len()).unwrap_or(i32::MAX));
+        return Ok(GetTextAnswer {
+            plain: units,
+            run_count,
+            next_acp,
+        });
+    }
+    let resolved_end = if end == -1 {
+        acp(session.document_len())
+    } else {
+        end
+    };
+    session
+        .text(range(start, resolved_end)?)
+        .map_err(store_error)?;
+    if run_req > 0 {
+        let span = u32::try_from(resolved_end - start).unwrap_or(u32::MAX);
+        Ok(GetTextAnswer {
+            plain: Vec::new(),
+            run_count: (span > 0).then_some(span),
+            next_acp: resolved_end,
+        })
+    } else {
+        Ok(GetTextAnswer {
+            plain: Vec::new(),
+            run_count: None,
+            next_acp: start,
+        })
+    }
+}
+
 /// Replace the text from `start` to `end` with `text`.
 ///
 /// # Errors

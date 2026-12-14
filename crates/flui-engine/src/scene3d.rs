@@ -8,7 +8,7 @@ mod ahead;
 mod batches;
 mod bindings;
 mod dfg;
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 pub(crate) use dfg::sample_dfg;
 mod cards;
 mod frame_data;
@@ -353,7 +353,7 @@ impl GpuReplay {
     pub(super) fn rasterize_isolated_surface(
         &mut self,
         sub: IsolatedSurface,
-        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
         ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let dim = (sub.width.max(1), sub.height.max(1));
@@ -368,7 +368,6 @@ impl GpuReplay {
             items: sub.items,
             final_segment: sub.final_segment,
             opacity: 1.0,
-            tint_rgb: [1.0; 3],
             bounds: Rect::from_xywh(0.0, 0.0, f64::from(dim.0), f64::from(dim.1)),
             blend: BlendMode::SrcOver,
             filters: LayerFilterChain::default(),
@@ -389,6 +388,7 @@ impl GpuReplay {
             ctx.pipelines,
             ctx.resources,
             ctx.encoder,
+            segment_pool.as_deref_mut(),
         );
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_size;

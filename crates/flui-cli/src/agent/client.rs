@@ -61,10 +61,14 @@ pub(crate) enum Failure {
     Unsent(String),
 }
 
+/// Bounded capacity for CLI agent IPC channels so a streaming app exerts
+/// OS pipe/socket backpressure instead of growing memory without bound.
+const IPC_CHANNEL_CAPACITY: usize = 256;
+
 /// One authenticated connection to an app's endpoint.
 pub(crate) struct Connection {
     /// Lines for the writing thread.
-    outgoing: mpsc::Sender<String>,
+    outgoing: mpsc::SyncSender<String>,
     /// Every line the app sent, and the failure that ended either thread.
     incoming: mpsc::Receiver<Result<String, Failure>>,
     /// Set once the reading thread meets the end of the conversation (the app closed its end, a
@@ -107,8 +111,8 @@ impl Connection {
         } = open(&credentials.endpoint)
             .map_err(|e| format!("could not connect to {}: {e}", credentials.endpoint))?;
 
-        let (outgoing, to_write) = mpsc::channel::<String>();
-        let (lines, incoming) = mpsc::channel();
+        let (outgoing, to_write) = mpsc::sync_channel::<String>(IPC_CHANNEL_CAPACITY);
+        let (lines, incoming) = mpsc::sync_channel(IPC_CHANNEL_CAPACITY);
         let failures = lines.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let read_to_end = Arc::clone(&ended);
@@ -291,7 +295,7 @@ fn wire(error: &flui_protocol::error::ErrorObject) -> Failure {
 fn send(
     mut stream: Box<dyn Write + Send>,
     lines: &mpsc::Receiver<String>,
-    failures: &mpsc::Sender<Result<String, Failure>>,
+    failures: &mpsc::SyncSender<Result<String, Failure>>,
 ) {
     while let Ok(line) = lines.recv() {
         if let Err(failure) = write_line(&mut stream, &line) {
@@ -306,7 +310,7 @@ fn send(
 /// request made once the end is queued is never written.
 fn receive(
     mut stream: Box<dyn Read + Send>,
-    lines: &mpsc::Sender<Result<String, Failure>>,
+    lines: &mpsc::SyncSender<Result<String, Failure>>,
     ended: &AtomicBool,
 ) {
     let mut reader = LineReader::new(MAX_REPLY);
@@ -398,9 +402,12 @@ fn open(endpoint: &Endpoint) -> io::Result<Opened> {
             let stream = TcpStream::connect_timeout(address, CONNECT_TIMEOUT)?;
             // One line is one request: send it whole, now.
             stream.set_nodelay(true)?;
+            // Share one handle rather than duplicating with `try_clone()`, which
+            // produces an inheritable socket handle on Windows (rust-lang/rust#70719).
+            let stream = Arc::new(stream);
             Ok(Opened {
-                reader: Box::new(stream.try_clone()?),
-                writer: Box::new(stream.try_clone()?),
+                reader: Box::new(SharedTcp(Arc::clone(&stream))),
+                writer: Box::new(SharedTcp(Arc::clone(&stream))),
                 closer: Closer::Forwarded(stream),
             })
         }
@@ -414,7 +421,7 @@ fn open(endpoint: &Endpoint) -> io::Result<Opened> {
 enum Closer {
     #[cfg(unix)]
     Local(std::os::unix::net::UnixStream),
-    Forwarded(TcpStream),
+    Forwarded(Arc<TcpStream>),
     #[cfg(not(unix))]
     Pipe,
 }
@@ -429,6 +436,27 @@ impl Closer {
             #[cfg(not(unix))]
             Self::Pipe => Ok(()),
         };
+    }
+}
+
+/// One TCP connection read by one owner and written by another. `&TcpStream`
+/// reads and writes, so both owners and [`Closer`] share a single OS handle
+/// without `try_clone()`.
+struct SharedTcp(Arc<TcpStream>);
+
+impl Read for SharedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for SharedTcp {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
     }
 }
 
@@ -625,5 +653,61 @@ mod tests {
         }
         let outcome = connection.request("semantics.act", json!({}), Duration::ZERO);
         assert!(matches!(outcome, Err(Failure::Unsent(_))), "{outcome:?}");
+    }
+
+    #[test]
+    fn forwarded_connection_is_not_inherited_by_child_processes() {
+        use std::io::Read as _;
+        use std::net::TcpListener;
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+
+        use super::open;
+        use crate::agent::Endpoint;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .expect("timeout");
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf)
+        });
+
+        let opened = open(&Endpoint::Forwarded(addr)).expect("open forwarded");
+
+        #[cfg(windows)]
+        let mut child = Command::new("findstr")
+            .arg("^")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child");
+        #[cfg(not(windows))]
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child");
+
+        // Drop all handles held by this process without calling `shutdown`; if the
+        // child inherited a cloned socket handle, the peer will not see EOF until
+        // the child exits.
+        drop(opened);
+
+        let peer_result = peer.join().expect("peer thread");
+
+        drop(child.stdin.take());
+        let _ = child.kill();
+        let _ = child.wait();
+
+        peer_result.expect(
+            "peer must see EOF once the client drops its socket, even while a child process is alive",
+        );
     }
 }

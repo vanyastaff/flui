@@ -23,7 +23,7 @@ use crate::external_surface::{ExternalSurface, SurfaceAccess};
 use flui_foundation::IdMint;
 use flui_painting::paint::{Image, TextureId};
 use parking_lot::Mutex;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A presentation's external textures. Cloning shares the registry.
 #[derive(Clone)]
@@ -123,38 +123,134 @@ impl TextureUpdates {
             };
             return;
         }
-        let replaced = |id: &TextureId| {
-            retired.contains(id)
-                || frames.iter().any(|(newer_id, _)| newer_id == id)
-                || surfaces.iter().any(|(newer_id, _)| newer_id == id)
-        };
-        self.frames.retain(|(id, _)| !replaced(id));
-        self.surfaces.retain(|(id, _)| !replaced(id));
+        let newer = retired.len() + frames.len() + surfaces.len();
+        if self.held().saturating_mul(newer) > 64 {
+            let superseded: FxHashSet<TextureId> = retired
+                .iter()
+                .copied()
+                .chain(frames.iter().map(|(id, _)| *id))
+                .chain(surfaces.iter().map(|(id, _)| *id))
+                .collect();
+            self.frames.retain(|(id, _)| !superseded.contains(id));
+            self.surfaces.retain(|(id, _)| !superseded.contains(id));
+        } else {
+            let superseded = |id: &TextureId| {
+                retired.contains(id)
+                    || frames.iter().any(|(newer_id, _)| newer_id == id)
+                    || surfaces.iter().any(|(newer_id, _)| newer_id == id)
+            };
+            self.frames.retain(|(id, _)| !superseded(id));
+            self.surfaces.retain(|(id, _)| !superseded(id));
+        }
         self.frames.extend(frames);
         self.surfaces.extend(surfaces);
         self.retired.extend(retired);
     }
 
-    /// Puts `pending` in as `id`'s entry and hands back the entry it
-    /// replaces, of either kind, for the caller to drop where it holds no
-    /// lock.
-    fn replace(&mut self, id: TextureId, pending: Pending) -> Option<Pending> {
-        let held = self.take(id);
-        match pending {
-            Pending::Image(image) => self.frames.push((id, image)),
-            Pending::Surface(surface) => self.surfaces.push((id, surface)),
-        }
-        held
+    /// The entries held in `frames` and `surfaces` together.
+    fn held(&self) -> usize {
+        self.frames.len() + self.surfaces.len()
     }
 
-    /// Takes `id`'s entry out.
-    fn take(&mut self, id: TextureId) -> Option<Pending> {
+    /// Where `id`'s entry is held, by a scan of both lists.
+    fn find(&self, id: TextureId) -> Option<Held> {
         if let Some(at) = self.frames.iter().position(|(held, _)| *held == id) {
-            return Some(Pending::Image(self.frames.remove(at).1));
+            return Some(Held::Frame(at));
         }
-        let at = self.surfaces.iter().position(|(held, _)| *held == id)?;
-        Some(Pending::Surface(self.surfaces.remove(at).1))
+        self.surfaces
+            .iter()
+            .position(|(held, _)| *held == id)
+            .map(Held::Surface)
     }
+
+    /// Puts each of `newer` in as its texture's entry and hands the entries
+    /// they replace, of either kind, to `replaced`, for the caller to drop
+    /// where it holds no lock. An entry of the same kind is replaced in
+    /// place. Past eight held entries both lists are indexed once, so the
+    /// fold stays linear in the number of textures. `newer` names an id at
+    /// most once.
+    fn replace_each(
+        &mut self,
+        newer: impl Iterator<Item = (TextureId, Pending)>,
+        replaced: &mut Vec<Pending>,
+    ) {
+        let index: Option<FxHashMap<TextureId, Held>> = (self.held() > 8).then(|| {
+            let frames = self.frames.iter().enumerate();
+            let surfaces = self.surfaces.iter().enumerate();
+            frames
+                .map(|(at, (id, _))| (*id, Held::Frame(at)))
+                .chain(surfaces.map(|(at, (id, _))| (*id, Held::Surface(at))))
+                .collect()
+        });
+        // Ids whose held entry is of the other kind than their new one: taken
+        // out after the loop, so that the positions the loop reads hold.
+        let mut left_frames = FxHashSet::<TextureId>::default();
+        let mut left_surfaces = FxHashSet::<TextureId>::default();
+        for (id, pending) in newer {
+            let held = match &index {
+                Some(index) => index.get(&id).copied(),
+                None => self.find(id),
+            };
+            match (held, pending) {
+                (Some(Held::Frame(at)), Pending::Image(image)) => {
+                    let older = std::mem::replace(&mut self.frames[at].1, image);
+                    replaced.push(Pending::Image(older));
+                }
+                (Some(Held::Surface(at)), Pending::Surface(surface)) => {
+                    let older = std::mem::replace(&mut self.surfaces[at].1, surface);
+                    replaced.push(Pending::Surface(older));
+                }
+                (held, Pending::Image(image)) => {
+                    if held.is_some() {
+                        left_surfaces.insert(id);
+                    }
+                    self.frames.push((id, image));
+                }
+                (held, Pending::Surface(surface)) => {
+                    if held.is_some() {
+                        left_frames.insert(id);
+                    }
+                    self.surfaces.push((id, surface));
+                }
+            }
+        }
+        if !left_frames.is_empty() {
+            replaced.extend(
+                self.frames
+                    .extract_if(.., |(id, _)| left_frames.contains(id))
+                    .map(|(_, image)| Pending::Image(image)),
+            );
+        }
+        if !left_surfaces.is_empty() {
+            replaced.extend(
+                self.surfaces
+                    .extract_if(.., |(id, _)| left_surfaces.contains(id))
+                    .map(|(_, surface)| Pending::Surface(surface)),
+            );
+        }
+    }
+
+    /// Takes every entry, of either kind, whose id `gone` answers for, into
+    /// `taken`.
+    fn take_where(&mut self, gone: impl Fn(&TextureId) -> bool, taken: &mut Vec<Pending>) {
+        taken.extend(
+            self.frames
+                .extract_if(.., |(id, _)| gone(id))
+                .map(|(_, image)| Pending::Image(image)),
+        );
+        taken.extend(
+            self.surfaces
+                .extract_if(.., |(id, _)| gone(id))
+                .map(|(_, surface)| Pending::Surface(surface)),
+        );
+    }
+}
+
+/// Where a texture's entry sits in a [`TextureUpdates`].
+#[derive(Clone, Copy)]
+enum Held {
+    Frame(usize),
+    Surface(usize),
 }
 
 impl TextureRegistry {
@@ -226,9 +322,10 @@ impl TextureRegistry {
     }
 
     /// Takes the pending updates into `into`, folded as
-    /// [`TextureUpdates::merge`] folds a newer update: a backend that keeps
-    /// one buffer across frames takes them without allocating once the
-    /// buffer has grown to its working size.
+    /// [`TextureUpdates::merge`] folds a newer update. Small working sets
+    /// (`<= 8` held frames and surfaces) scan in place without allocating once
+    /// `into` has grown; larger sets index `into` with `FxHashMap`/`FxHashSet` to
+    /// stay linear in the number of textures.
     pub fn take_updates_into(&self, into: &mut TextureUpdates) {
         // The frames newer ones replace, and the frames of retired ids, drop
         // after the lock.
@@ -242,14 +339,19 @@ impl TextureRegistry {
                 ..
             } = &mut *state;
             if *pending > 0 {
-                for (id, frame) in live.iter_mut() {
-                    let Some(frame) = frame.take() else { continue };
-                    replaced.extend(into.replace(*id, frame));
-                }
+                let newer = live
+                    .iter_mut()
+                    .filter_map(|(id, frame)| Some((*id, frame.take()?)));
+                into.replace_each(newer, &mut replaced);
                 *pending = 0;
             }
             if !retired.is_empty() {
-                replaced.extend(retired.iter().filter_map(|id| into.take(*id)));
+                if into.held().saturating_mul(retired.len()) > 64 {
+                    let retired_set: FxHashSet<TextureId> = retired.iter().copied().collect();
+                    into.take_where(|id| retired_set.contains(id), &mut replaced);
+                } else {
+                    into.take_where(|id| retired.contains(id), &mut replaced);
+                }
                 into.retired.append(retired);
             }
         }

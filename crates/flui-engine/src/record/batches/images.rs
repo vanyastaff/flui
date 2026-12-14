@@ -5,7 +5,7 @@ use super::{
         command_ir::{AdvancedShapeOp, CachedImageDraw, DrawItem, DrawRun, DrawSegment},
         state_stack::{Fitted, GpuStateStack, NotSnapped},
     },
-    DrawBatcher,
+    DrawBatcher, RecordTarget,
 };
 use crate::resources::texture_cache::{TextureCache, TextureKey};
 use flui_foundation::geometry::{Matrix4, Rect};
@@ -178,7 +178,7 @@ impl ImageQuad {
             .with_original_image_uv(original_image_uv)
             .with_clip_id(clip_id);
         if hardware_sampled {
-            base
+            base.with_hardware_straight_source()
         } else {
             base.with_linear_straight_source()
         }
@@ -272,24 +272,23 @@ fn append_image(
     segment.recording_result().is_ok()
 }
 /// Places `content`, a sibling [`DrawSegment::try_record_sibling`] kept, after
-/// everything `parent` recorded so far.
+/// everything the open segment of `target` recorded so far.
 fn publish(
-    parent: &mut DrawSegment,
-    order: &mut Vec<DrawItem>,
+    target: &mut RecordTarget<'_>,
     content: DrawSegment,
     device_bounds: Rect<f64>,
     mode: BlendMode,
 ) {
-    DrawBatcher::finish_current_segment(parent, order);
+    target.seal();
     if mode.is_advanced() {
-        order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
+        target.order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
             segment: content.seal(),
             mode,
             device_bounds,
             stage: None,
         }));
     } else {
-        order.push(DrawItem::Segment(content.seal()));
+        target.order.push(DrawItem::Segment(content.seal()));
     }
 }
 
@@ -299,8 +298,7 @@ impl DrawBatcher {
         reason = "Image recording borrows disjoint frame resources and a complete region operation"
     )]
     pub(crate) fn draw_image_region(
-        segment: &mut DrawSegment,
-        order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         cache: &mut TextureCache,
         image: &Image,
@@ -311,7 +309,7 @@ impl DrawBatcher {
         filter: Option<ColorFilter>,
         paint: Option<&Paint>,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
         let matrix = state.current_transform_matrix();
@@ -356,9 +354,9 @@ impl DrawBatcher {
                 };
                 // A single admitted quad has no unpublished prefix. Keep compatible
                 // consecutive images in the current segment's texture batch.
-                let clip_id = Self::intern_state_clip(segment, order, state);
+                let clip_id = Self::intern_state_clip(target, state);
                 append_image(
-                    segment,
+                    target.segment,
                     key,
                     quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
                     state,
@@ -399,14 +397,14 @@ impl DrawBatcher {
             for row in rows {
                 let Ok((top, bottom)) = row else {
                     if let Some(cp) = checkpoint {
-                        segment.restore_cached_images(cp);
+                        target.segment.restore_cached_images(cp);
                     }
                     return;
                 };
                 for column in columns.clone() {
                     let Ok((left, right)) = column else {
                         if let Some(cp) = checkpoint {
-                            segment.restore_cached_images(cp);
+                            target.segment.restore_cached_images(cp);
                         }
                         return;
                     };
@@ -433,7 +431,7 @@ impl DrawBatcher {
                             continue;
                         }
                         if let Some(cp) = checkpoint {
-                            segment.restore_cached_images(cp);
+                            target.segment.restore_cached_images(cp);
                         }
                         return;
                     };
@@ -456,28 +454,28 @@ impl DrawBatcher {
                             continue;
                         }
                         if let Some(cp) = checkpoint {
-                            segment.restore_cached_images(cp);
+                            target.segment.restore_cached_images(cp);
                         }
                         return;
                     };
                     let clip_id = if let Some(id) = resolved_clip_id {
                         id
                     } else {
-                        // If `active_clip` would overflow `segment.clip_table`, seal
-                        // `segment` BEFORE taking `checkpoint` so every tile and any
+                        // If `active_clip` would overflow the open segment's clip table, seal
+                        // the open segment BEFORE taking `checkpoint` so every tile and any
                         // subsequent rollback operate on the exact same `DrawSegment`.
                         if state.has_sdf_clip()
-                            && !segment.clip_table.can_intern(state.active_clip())
+                            && !target.segment.clip_table.can_intern(state.active_clip())
                         {
-                            Self::finish_current_segment(segment, order);
+                            target.seal();
                         }
-                        checkpoint = Some(segment.checkpoint_cached_images());
-                        let id = Self::intern_state_clip(segment, order, state);
+                        checkpoint = Some(target.segment.checkpoint_cached_images());
+                        let id = Self::intern_state_clip(target, state);
                         resolved_clip_id = Some(id);
                         id
                     };
                     if !append_image(
-                        segment,
+                        target.segment,
                         key.clone(),
                         quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
                         state,
@@ -485,7 +483,7 @@ impl DrawBatcher {
                         filter,
                     ) {
                         if let Some(cp) = checkpoint {
-                            segment.restore_cached_images(cp);
+                            target.segment.restore_cached_images(cp);
                         }
                         return;
                     }
@@ -493,7 +491,7 @@ impl DrawBatcher {
             }
             return;
         }
-        let recorded = segment.try_record_sibling(|content| {
+        let recorded = target.segment.try_record_sibling(|content| {
             let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
             let mut bounds = None;
             if repeat == ImageRepeat::NoRepeat {
@@ -602,13 +600,12 @@ impl DrawBatcher {
             bounds
         });
         if let Some((content, bounds)) = recorded {
-            publish(segment, order, content, bounds, mode);
+            publish(target, content, bounds, mode);
         }
     }
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_image(
-        segment: &mut DrawSegment,
-        order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         cache: &mut TextureCache,
         image: &Image,
@@ -617,8 +614,7 @@ impl DrawBatcher {
     ) {
         let paint = Paint::fill(Color::WHITE).with_blend_mode(mode);
         Self::draw_image_region(
-            segment,
-            order,
+            target,
             state,
             cache,
             image,
@@ -630,14 +626,9 @@ impl DrawBatcher {
             Some(&paint),
         );
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Legacy repeat convenience delegates to the complete region operation"
-    )]
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_image_repeat(
-        segment: &mut DrawSegment,
-        order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         cache: &mut TextureCache,
         image: &Image,
@@ -647,8 +638,7 @@ impl DrawBatcher {
     ) {
         let paint = Paint::fill(Color::WHITE).with_blend_mode(mode);
         Self::draw_image_region(
-            segment,
-            order,
+            target,
             state,
             cache,
             image,
@@ -660,14 +650,9 @@ impl DrawBatcher {
             Some(&paint),
         );
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Legacy filtered convenience delegates to the complete region operation"
-    )]
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn draw_image_filtered(
-        segment: &mut DrawSegment,
-        order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         cache: &mut TextureCache,
         image: &Image,
@@ -677,8 +662,7 @@ impl DrawBatcher {
     ) {
         let paint = Paint::fill(Color::WHITE).with_blend_mode(mode);
         Self::draw_image_region(
-            segment,
-            order,
+            target,
             state,
             cache,
             image,
@@ -690,13 +674,8 @@ impl DrawBatcher {
             Some(&paint),
         );
     }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Slices share one source cache and unpublished operation"
-    )]
     pub(crate) fn draw_image_nine_slice_painted(
-        segment: &mut DrawSegment,
-        order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         cache: &mut TextureCache,
         image: &Image,
@@ -704,7 +683,7 @@ impl DrawBatcher {
         dst: Rect<f64>,
         paint: Option<&Paint>,
     ) {
-        if segment.recording_result().is_err()
+        if target.segment.recording_result().is_err()
             || !valid_rect(dst)
             || source_uv(centre, image, [0.0, 0.0, 1.0, 1.0]).is_none()
         {
@@ -746,8 +725,8 @@ impl DrawBatcher {
         ];
 
         // Validate all 9 slice quads on the stack first so a standard `SrcOver`
-        // 9-patch appends directly into `segment` without splitting the render pass;
-        // invalid slice geometry returns before mutating `segment`, while budget
+        // 9-patch appends directly into the open segment without splitting the render pass;
+        // invalid slice geometry returns before mutating the open segment, while budget
         // exhaustion latches `RecordingBudget` to abort the frame cleanly.
         let mut validated: [Option<(ImageQuad, [f32; 4])>; 9] = std::array::from_fn(|_| None);
         let mut count = 0usize;
@@ -776,10 +755,10 @@ impl DrawBatcher {
             return;
         }
         if !mode.is_advanced() {
-            let clip_id = Self::intern_state_clip(segment, order, state);
+            let clip_id = Self::intern_state_clip(target, state);
             for (quad, uv) in validated[..count].iter().flatten() {
                 if !append_image(
-                    segment,
+                    target.segment,
                     key.clone(),
                     quad.instance(*uv, atlas, tint, clip_id, hardware_sampled),
                     state,
@@ -792,7 +771,7 @@ impl DrawBatcher {
             return;
         }
 
-        let recorded = segment.try_record_sibling(|content| {
+        let recorded = target.segment.try_record_sibling(|content| {
             let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
             let mut bounds = None;
             for (quad, uv) in validated[..count].iter().flatten() {
@@ -811,7 +790,7 @@ impl DrawBatcher {
             bounds
         });
         if let Some((content, bounds)) = recorded {
-            publish(segment, order, content, bounds, mode);
+            publish(target, content, bounds, mode);
         }
     }
     #[expect(
@@ -819,8 +798,7 @@ impl DrawBatcher {
         reason = "Sprites share one source cache and complete per-sprite affine transforms"
     )]
     pub(crate) fn draw_atlas_painted(
-        segment: &mut DrawSegment,
-        order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         cache: &mut TextureCache,
         image: &Image,
@@ -830,7 +808,7 @@ impl DrawBatcher {
         mode: BlendMode,
         paint: Option<&Paint>,
     ) {
-        if segment.recording_result().is_err()
+        if target.segment.recording_result().is_err()
             || sprites.len() != transforms.len()
             || colors.is_some_and(|c| c.len() != sprites.len())
         {
@@ -848,7 +826,7 @@ impl DrawBatcher {
             }
         };
         if !mode.is_advanced() && !sprites.is_empty() {
-            // Validate all sprite quads before mutating `segment` so an invalid
+            // Validate all sprite quads before mutating the open segment so an invalid
             // trailing sprite still drops the whole `draw_atlas` op atomically.
             let mut valid_all = true;
             for (src, transform) in sprites.iter().zip(transforms) {
@@ -868,7 +846,7 @@ impl DrawBatcher {
             if !valid_all {
                 return;
             }
-            let clip_id = Self::intern_state_clip(segment, order, state);
+            let clip_id = Self::intern_state_clip(target, state);
             for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
                 let matrix = state.current_transform_matrix() * *transform;
                 let Some(quad) = ImageQuad::try_new(
@@ -887,7 +865,7 @@ impl DrawBatcher {
                     .unwrap_or(Color::WHITE);
                 let tint = paint.map_or(tint, |p| tint.multiply(p.color));
                 if !append_image(
-                    segment,
+                    target.segment,
                     key.clone(),
                     quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
                     state,
@@ -899,7 +877,7 @@ impl DrawBatcher {
             }
             return;
         }
-        let recorded = segment.try_record_sibling(|content| {
+        let recorded = target.segment.try_record_sibling(|content| {
             let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
             let mut bounds = None;
             for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
@@ -930,20 +908,19 @@ impl DrawBatcher {
             bounds
         });
         if let Some((content, bounds)) = recorded {
-            publish(segment, order, content, bounds, mode);
+            publish(target, content, bounds, mode);
         }
     }
     /// Record an already resolved allocation and effective sampling policy.
     pub(crate) fn draw_texture(
-        segment: &mut DrawSegment,
-        order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         lease: crate::resources::external_textures::ExternalAllocationLease,
         sampling: crate::resources::external_textures::ExternalSampling,
         placement: ExternalTexturePlacement,
     ) {
         let ExternalTexturePlacement { dst, src, opacity } = placement;
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
         let (width, height) = lease.size();
@@ -962,10 +939,12 @@ impl DrawBatcher {
         let Some(quad) =
             ImageQuad::try_new(state.current_transform_matrix(), dst, state.fit_edges(dst))
         else {
-            segment.record_external_error(crate::error::ExternalTextureError::InvalidDestination);
+            target
+                .segment
+                .record_external_error(crate::error::ExternalTextureError::InvalidDestination);
             return;
         };
-        let clip_id = Self::intern_state_clip(segment, order, state);
+        let clip_id = Self::intern_state_clip(target, state);
         let instance = crate::record::instancing::TextureInstance::with_uv_tint_f32(
             quad.bounds,
             src_uv.map(|v| v as f32),
@@ -983,13 +962,14 @@ impl DrawBatcher {
             ) => instance.with_linear_straight_source(),
             _ => instance,
         };
-        segment.external_images.push(
-            &mut segment.budget,
+        target.segment.external_images.push(
+            &mut target.segment.budget,
             (lease, instance, state.current_scissor(), sampling),
         );
-        segment.record_run(
+        target.segment.record_run(
             DrawRun::ExternalImage(
-                segment.external_images.len().saturating_sub(1)..segment.external_images.len(),
+                target.segment.external_images.len().saturating_sub(1)
+                    ..target.segment.external_images.len(),
             ),
             state.clip_chain_ref(),
         );

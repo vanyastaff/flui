@@ -1825,7 +1825,7 @@ fn covers(patch: DamageRegion, diff: DamageRegion, closures: &Closures) -> bool 
 fn backdrops(tree: &LayerTree, id: LayerId, parent: Matrix4, out: &mut Closures) {
     let layer = tree.layer(id).expect("a node of the tree");
     let ctm = if let Layer::Transform(transform) = layer {
-        parent * *transform.transform()
+        parent * transform.transform()
     } else {
         let offset = layer.local_translation();
         parent * Matrix4::translation(offset.dx, offset.dy, 0.0)
@@ -3060,5 +3060,100 @@ pub(crate) fn a_repaint_inside_a_mesh_surface_damages_its_viewport() {
             && rect.right() <= 301
             && rect.bottom() <= 251),
         "nothing outside the viewport: {damage:?}"
+    );
+}
+
+/// Once warm, `LayerDiffer::diff` over 200 stamped boundaries with ancestor clips, filters,
+/// backdrop closures, and swapped paint order allocates zero heap blocks.
+pub(crate) fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+
+    let root_token = ContentToken::mint();
+    let tokens: Vec<ContentToken> = (0..200).map(|_| ContentToken::mint()).collect();
+    let mut swapped_token = ContentToken::mint();
+
+    let build_scene = |swap_front_pair: bool, active_token: &ContentToken| -> StampedTree {
+        let mut tree = StampedTree::new(
+            LayerNode::new(Layer::from(OffsetLayer::new(Offset::ZERO)))
+                .with_boundary(RenderId::new(1), root_token.clone()),
+        );
+        let root = tree.root();
+        let clipped = tree.push_child(
+            root,
+            LayerNode::new(Layer::from(flui_layer::ClipRectLayer::new(
+                Rect::from_xywh(0.0, 0.0, 800.0, 600.0),
+                flui_painting::paint::Clip::HardEdge,
+            ))),
+        );
+        let filtered = tree.push_child(
+            clipped,
+            LayerNode::new(Layer::from(ImageFilterLayer::new(ImageFilter::blur(2.0)))),
+        );
+        let _backdrop = tree.push_child(
+            filtered,
+            LayerNode::new(Layer::from(BackdropFilterLayer::new(
+                ImageFilter::blur(1.5),
+                BlendMode::SrcOver,
+                Rect::from_xywh(0.0, 0.0, 120.0, 120.0),
+            ))),
+        );
+
+        let mut order: Vec<usize> = (0..200).collect();
+        if swap_front_pair {
+            order.swap(0, 1);
+        }
+        for idx in order {
+            let mut canvas = Canvas::new();
+            let x = f64::from((idx % 20) as u32 * 30);
+            let y = f64::from((idx / 20) as u32 * 30);
+            canvas.draw_rect(
+                Rect::from_xywh(x, y, 24.0, 24.0),
+                &flui_painting::paint::Paint::fill(flui_painting::styling::Color::RED),
+            );
+            let pic = canvas.finish();
+            let token = if idx == 42 {
+                active_token.clone()
+            } else {
+                tokens[idx].clone()
+            };
+            tree.push_child(
+                filtered,
+                LayerNode::new(Layer::from(PictureLayer::new(pic)))
+                    .with_boundary(RenderId::new(idx + 2), token),
+            );
+        }
+        tree
+    };
+
+    let scene_a = build_scene(false, &tokens[42]);
+    let scene_b = build_scene(true, &swapped_token);
+    swapped_token = ContentToken::mint();
+    let scene_c = build_scene(false, &swapped_token);
+
+    let mut differ = LayerDiffer::new(DamageMode::On { full_above: 1.0 });
+    let _ = differ.diff(&scene_a, (800, 600));
+    let _ = differ.diff(&scene_b, (800, 600));
+
+    let before = HeapCounts::now();
+    let r1 = differ.diff(&scene_c, (800, 600));
+    let r2 = differ.diff(&scene_b, (800, 600));
+    let counts = HeapCounts::now().since(before);
+
+    assert!(
+        matches!(r1, DamageRegion::Region(_)),
+        "expected partial damage, got {r1:?}"
+    );
+    assert!(
+        matches!(r2, DamageRegion::Region(_)),
+        "expected partial damage, got {r2:?}"
+    );
+    assert_eq!(
+        counts.allocations, 0,
+        "warm LayerDiffer::diff over 200 boundaries must allocate 0 heap blocks, got {counts:?}"
     );
 }

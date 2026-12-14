@@ -23,6 +23,9 @@
   [ADR-0287](ADR-0287-owner-state-is-committed-before-user-code-runs.md) §1 (state is committed
   before user code runs); [ADR-0006](ADR-0006-c-ir-record-replay-seam.md) §4 (the one
   `Matrix4`-to-glam edge, now crossed once per interned transform)
+- **Revised:** 2026-12-13: §1 holds a list's first command inline, as its first transform, and
+  grows its buffer from there as a `Vec` would; §7 states how `clear` empties that buffer, since a
+  small vector drops its items one at a time.
 
 ## Context and problem statement
 
@@ -91,7 +94,8 @@ pub struct DisplayList {
     transforms: SmallVec<[Matrix4; 1]>,     // finite, none of them the identity; one
                                             // entry inline, since most lists of a
                                             // translated child have just one
-    commands: Vec<RecordedOp>,
+    commands: SmallVec<[RecordedOp; 1]>,    // one command inline, since a render
+                                            // object's run is often one draw
     bounds: Option<Rect<f64>>,
     damage: Option<DamageExtent>,
     volatile: Option<DamageExtent>,
@@ -115,6 +119,15 @@ that only draws as `append` does, since a scope around it changes nothing. No pu
 `TransformId` or `RecordedOp`, so the ids of two lists cannot be compared or mixed. `record`, `append`, `append_isolated` and `clear` each update all
 six fields.
 
+A run of one command records with no buffer of its own. A list that leaves its inline command
+takes room for at least four, the first capacity a `Vec` takes, rather than the small vector's
+doubling from one, so no list asks the heap more often than a `Vec` of its commands would. The
+inline command makes a list 56 bytes larger, which everything that holds a list inline pays (a
+recorder's fragment op, a scene chunk), and a list of two commands or more pays beside its buffer.
+The tests `display_list::tests::a_list_keeps_one_command_inline_and_then_grows_as_a_vec_does` and
+`display_list::tests::an_append_that_leaves_the_inline_command_takes_a_vecs_first_room`, and the
+`recording` contract `an_isolated_first_run_of_one_command_spills_once`, hold the growth.
+
 §2. **Geometry is local and `f64`; no op holds its render object's position.** `DrawOp`'s geometry
 fields keep their types (`Rect<f64>`, `RRect`, `RSuperellipse`, `Point<f64>`, `Offset<f64>`,
 `f64`): no `f32` geometry type and no local twin of a geometry type exists, the engine stays the one
@@ -135,12 +148,12 @@ intersected with the entry scissor, the entry SDF clip fills the instances that 
 chunk's own clip links are re-appended over the entry clip chain with their affines moved by the
 whole-pixel difference between the two origins (exact in `f64`), and the glyphs wholly outside
 the scissor that results are left out, by the rule recording culls them with. What the IR bakes
-from outside the chunk is then its device transform, the opacity it is entered at and the size of
-the target, and nothing of the clip: a chunk scrolled by whole pixels under a fixed clip, and a
+from outside the chunk is then its device transform and the size of the target, and nothing of
+the clip or of the opacity it is entered at (a translucent layer is a group composited at replay): a chunk scrolled by whole pixels under a fixed clip, and a
 chunk drawn under two clips, replay one recording.
 
 ```rust
-struct AmbientKey { opacity: u32, viewport: (u32, u32) }
+struct AmbientKey { viewport: (u32, u32) }
 
 struct SpliceAmbient<'a> {
     scissor: ScissorRect,
@@ -247,8 +260,11 @@ destructors: a paragraph's font blob holds `FontBytes = Arc<dyn AsRef<[u8]> + Se
 (`crates/flui-painting/src/glyphs/registry.rs:12`), and its last owner may be a recorded paragraph.
 `Canvas::reset` takes the contents out with `std::mem::take`, resets every
 field (its transform, save stack and paint pool) and drops what it took last; `DisplayList::clear`
-resets every cached field first and then empties its command buffer in place, keeping its room
-(`Vec::clear` sets the length before it drops an op). Either way a
+resets every cached field first and then takes its command buffer out with `std::mem::take`,
+empties it and puts it back, keeping its room. A small vector's `clear` drops its ops one at a time
+and lowers its length as it goes, so a panic in place would leave the ops not yet dropped in the
+list; taken out, the list already holds a fresh empty buffer, and the ops still standing drop as
+the taken buffer unwinds, which costs the list its room only on that path. Either way a
 destructor that panics leaves an empty list with no cached extent and a reset canvas (ADR-0287 §1's
 order). Nothing else in the list runs user code: `record` and `append` call no callback,
 `Canvas::transform` runs the caller's `Into<Matrix4>` before it changes the canvas
@@ -378,7 +394,5 @@ code, after the list is complete.
   chunk (ADR-0304), where the composed device scale is known. Revisit option 4 for the list itself
   only if a measured scene of 100,000 nodes, with retained chunks in place, holds more than a third
   of its resident bytes in commands.
-- `Matrix4` implements `Eq` over `f64`
-  (`crates/flui-foundation/src/geometry/matrix4.rs:812-818`), which ADR-0098 §4 forbids. The
-  transform table compares only matrices the canvas has already refused to record when
-  non-finite, so nothing here relies on that impl; removing it is a separate fix.
+- `Matrix4` no longer implements `Eq` over `f64` (ADR-0098 §4); the transform table compares only
+  matrices the canvas has already refused to record when non-finite.

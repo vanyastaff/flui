@@ -580,3 +580,33 @@ fn query_only_insert_answers_from_the_selection() {
         }),
     ]);
 }
+
+#[test]
+fn get_text_run_info_only_advances_next_acp_and_rejects_null_non_empty_buffers() {
+    use super::{GetTextAnswer, get_text};
+
+    assert_eq!(
+        reading(|s| get_text(s, 0, -1, false, 4, true, 1)),
+        Err(Hresult::E_INVALIDARG),
+        "NULL pchPlain with non-zero cchPlainReq must return E_INVALIDARG"
+    );
+    assert_eq!(
+        reading(|s| get_text(s, 0, -1, false, 0, false, 1)),
+        Err(Hresult::E_INVALIDARG),
+        "NULL prgRunInfo with non-zero cRunInfoReq must return E_INVALIDARG"
+    );
+    assert_eq!(
+        reading(|s| get_text(s, 0, -1, false, 0, true, 1)),
+        Ok(GetTextAnswer {
+            plain: Vec::new(),
+            run_count: Some(7),
+            next_acp: 7,
+        }),
+        "run-info-only GetText (pchPlain == NULL, cchPlainReq == 0) must report the TS_RT_PLAIN span and advance pacpNext"
+    );
+    assert_eq!(
+        reading(|s| get_text(s, 0, 2, false, 0, false, 0)),
+        Err(Hresult::TS_E_INVALIDPOS),
+        "zero-length GetText position validation must still reject split-surrogate ranges"
+    );
+}

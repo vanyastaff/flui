@@ -306,6 +306,7 @@ fn text_editing() {
             ("keyboard_modifiers::locks_release_repeat_and_next_operation_preserve_existing_behavior", crate::keyboard_modifiers::locks_release_repeat_and_next_operation_preserve_existing_behavior),
             ("keyboard_modifiers::altgraph_word_aliases_preserve_character_movement", crate::keyboard_modifiers::altgraph_word_aliases_preserve_character_movement),
             ("keyboard_modifiers::source_composition_preserves_editing_and_submit", crate::keyboard_modifiers::source_composition_preserves_editing_and_submit),
+            ("keyboard_modifiers::extra_command_modifiers_are_ignored_on_text_editing_keys", crate::keyboard_modifiers::extra_command_modifiers_are_ignored_on_text_editing_keys),
             ("editable_text::a_tap_on_the_focused_field_asks_for_the_keyboard", crate::editable_text::a_tap_on_the_focused_field_asks_for_the_keyboard),
             ("editable_text::a_fields_bounds_are_its_box", crate::editable_text::a_fields_bounds_are_its_box),
             ("editable_text::inherited_text_sizing_updates_editable_glyphs_and_caret", crate::editable_text::inherited_text_sizing_updates_editable_glyphs_and_caret),
@@ -498,6 +499,7 @@ fn pointer_and_gesture_recognition() {
             ("interactive_viewer::viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back", crate::interactive_viewer::viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back),
             ("interactive_viewer::viewer_touch_twist_rotates_only_when_rotation_is_enabled", crate::interactive_viewer::viewer_touch_twist_rotates_only_when_rotation_is_enabled),
             ("interactive_viewer::viewer_contact_gives_it_the_keys", crate::interactive_viewer::viewer_contact_gives_it_the_keys),
+            ("interactive_viewer::viewer_preserves_surrounding_semantics_label_when_panned_away", crate::interactive_viewer::viewer_preserves_surrounding_semantics_label_when_panned_away),
             ("interactive_viewer::viewer_key_sequence_ends_when_focus_moves_before_the_release", crate::interactive_viewer::viewer_key_sequence_ends_when_focus_moves_before_the_release),
             ("gesture_detector::clearing_pan_callbacks_mid_drag_still_finishes_the_drag", crate::gesture_detector::clearing_pan_callbacks_mid_drag_still_finishes_the_drag as fn()),
             ("gesture_detector::mounted_drag_policy_replaces_targets_before_cancellation_and_recovers", crate::gesture_detector::mounted_drag_policy_replaces_targets_before_cancellation_and_recovers),
@@ -745,6 +747,10 @@ fn keyboard_focus_contracts() {
             (
                 "keyboard_focus::routes::back_keys_leave_a_page_with_nothing_focusable",
                 crate::keyboard_focus::routes::back_keys_leave_a_page_with_nothing_focusable,
+            ),
+            (
+                "keyboard_focus::routes::go_back_pops_and_honours_root_pop_scope",
+                crate::keyboard_focus::routes::go_back_pops_and_honours_root_pop_scope,
             ),
             (
                 "raw_button::raw_button_activates_from_the_keyboard",
@@ -997,6 +1003,7 @@ fn selection_area_input() {
             ("selection_area_input::the_nearest_text_is_nearest_on_screen", crate::selection_area_input::the_nearest_text_is_nearest_on_screen),
             ("selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss", crate::selection_area_input::esc_clears_then_reaches_the_enclosing_dismiss),
             ("selection_area_input::a_panicking_listener_keeps_what_the_keys_remember", crate::selection_area_input::a_panicking_listener_keeps_what_the_keys_remember),
+            ("selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled", crate::selection_area_input::blank_lines_are_preserved_when_selecting_with_semantics_enabled),
         ],
     );
 }
@@ -1421,6 +1428,7 @@ fn router_and_widgets_app() {
             ("url_owner::a_url_opened_before_the_first_frame_opens_the_router_on_it", crate::url_owner::a_url_opened_before_the_first_frame_opens_the_router_on_it),
             ("url_owner::a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame", crate::url_owner::a_cold_url_no_route_matches_reaches_on_unknown_after_the_frame),
             ("url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame", crate::url_owner::a_cold_url_no_router_took_is_dropped_after_the_first_frame),
+            ("url_owner::system_back_updates_window_state_and_honours_root_pop_scope", crate::url_owner::system_back_updates_window_state_and_honours_root_pop_scope),
         ],
     );
 }
@@ -1778,6 +1786,7 @@ fn forms_and_async_builders() {
         &[
             ("form::reset_restores_initial_values_and_clears_errors_and_interaction", crate::form::reset_restores_initial_values_and_clears_errors_and_interaction as fn()),
             ("form::validate_shows_the_validator_error_and_revalidating_a_valid_value_clears_it", crate::form::validate_shows_the_validator_error_and_revalidating_a_valid_value_clears_it),
+            ("form::disabled_fields_skip_form_autovalidation_across_modes_and_rebuilds", crate::form::disabled_fields_skip_form_autovalidation_across_modes_and_rebuilds),
             ("future_builder::future_builder_pending_then_error", crate::future_builder::future_builder_pending_then_error),
             ("future_builder::future_builder_accepts_an_owner_local_future", crate::future_builder::future_builder_accepts_an_owner_local_future),
             ("stream_builder::stream_builder_data_error_data_then_done", crate::stream_builder::stream_builder_data_error_data_then_done),
@@ -2332,6 +2341,10 @@ fn scrollbar() {
             (
                 "scrollbar::a_shown_thumb_without_a_scroll_view_fails_loudly",
                 crate::scrollbar::a_shown_thumb_without_a_scroll_view_fails_loudly,
+            ),
+            (
+                "scrollbar::hovering_or_dragging_the_scrollbar_uses_the_basic_cursor",
+                crate::scrollbar::hovering_or_dragging_the_scrollbar_uses_the_basic_cursor,
             ),
         ],
     );

@@ -174,13 +174,6 @@ impl RasterHost {
     /// or its request's deadline), for the
     /// loop's wake;
     /// `None` once it died, since a dead executor rebuilds nothing.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the browser's animation frames wake the page; no deadline does"
-        )
-    )]
     pub(crate) fn device_retry_at(&self) -> Option<web_time::Instant> {
         self.placed
             .as_ref()
@@ -189,10 +182,6 @@ impl RasterHost {
     }
 
     /// Whether the executor died (ADR-0305 §9): terminal for every window.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "the web has no raster thread to die")
-    )]
     pub(super) fn executor_died(&self) -> bool {
         self.placed.as_ref().is_some_and(|placed| {
             placed.sender.health() == flui_engine::executor::ExecutorHealth::Died

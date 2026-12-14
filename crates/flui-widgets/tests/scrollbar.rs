@@ -872,6 +872,97 @@ pub(crate) fn a_scroll_behavior_builds_the_bar_of_its_scroll_views() {
     t.finish();
 }
 
+/// Two scroll views under one `Scrollbar`: only the one the bar actually
+/// follows (the latest attached) suppresses its `ScrollBehavior` bar; the
+/// earlier one keeps its behavior bar, and drops it again if the later scroll
+/// view unmounts so the outer bar takes over.
+#[test]
+fn a_scrollbar_over_two_scroll_views_leaves_the_earlier_one_its_behavior_bar() {
+    #[derive(Debug)]
+    struct Bars;
+    impl ScrollBehavior for Bars {
+        fn build_scrollbar(
+            &self,
+            _ctx: &dyn BuildContext,
+            child: BoxedView,
+            details: &ScrollableDetails,
+        ) -> BoxedView {
+            Scrollbar::for_scrollable(details, child)
+                .thumb_visibility(true)
+                .thumb_color(INNER_THUMB)
+                .boxed()
+        }
+    }
+    let behavior: Rc<dyn ScrollBehavior> = Rc::new(Bars);
+    let first = ScrollController::new();
+    let second = ScrollController::new();
+    let mut t = mount(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        shown(flui_widgets::Row::new((
+            SizedBox::new(150.0, 300.0).child(column(&first, 3000.0)),
+            SizedBox::new(150.0, 300.0).child(column(&second, 3000.0)),
+        ))),
+    ));
+    t.pump();
+
+    // The outer bar follows `second` (right edge x=300), and `first` keeps its
+    // behavior bar (right edge x=150).
+    let inner = thumb(&mut t, INNER_THUMB);
+    assert_close(
+        inner.right(),
+        150.0,
+        "behavior bar is on the earlier scroll view",
+    );
+    assert_eq!(
+        painted(&mut t, INNER_THUMB).len(),
+        1,
+        "only the unobserved scroll view gets a behavior bar"
+    );
+    let outer = thumb(&mut t, THUMB);
+    assert_close(outer.right(), 300.0, "outer bar paints on the outer edge");
+
+    first.jump_to(1350.0).expect("no build is running");
+    t.pump();
+    assert_close(
+        thumb(&mut t, INNER_THUMB).top(),
+        135.0,
+        "behavior bar follows the earlier scroll view",
+    );
+    assert_close(
+        thumb(&mut t, THUMB).top(),
+        0.0,
+        "outer bar still follows the later scroll view",
+    );
+
+    second.jump_to(1350.0).expect("no build is running");
+    t.pump();
+    assert_close(
+        thumb(&mut t, THUMB).top(),
+        135.0,
+        "outer bar follows the later scroll view",
+    );
+
+    // Unmount `second`: the outer bar now follows `first`, so `first` drops
+    // its behavior bar.
+    t.replace_root(root(ScrollConfiguration::new(
+        Rc::clone(&behavior),
+        shown(flui_widgets::Row::new((
+            SizedBox::new(150.0, 300.0).child(column(&first, 3000.0)),
+        ))),
+    )));
+    t.pump();
+    assert!(
+        painted(&mut t, INNER_THUMB).is_empty(),
+        "once the later scroll view unmounts, the earlier one drops its behavior bar"
+    );
+    assert_close(
+        thumb(&mut t, THUMB).top(),
+        135.0,
+        "the outer bar now follows the remaining scroll view",
+    );
+    t.finish();
+}
+
 /// A bar told to show its thumb with no scroll view under it is a mistake
 /// debug builds report.
 #[cfg(debug_assertions)]
@@ -1117,4 +1208,116 @@ pub(crate) fn a_bar_that_turns_to_another_controller_gives_the_scroll_view_back_
         "and loses it when the explicit bar follows it again"
     );
     t.finish();
+}
+
+/// Hovering the thumb or track, or dragging the thumb across the content,
+/// shows the basic arrow cursor even when an ancestor or descendant sets
+/// `CursorIcon::Text`; over the content itself, the text cursor stays.
+pub(crate) fn hovering_or_dragging_the_scrollbar_uses_the_basic_cursor() {
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::{
+        Cursor, CursorIcon, PointerButton, PointerButtons, PointerEvent, PointerKind,
+        make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
+    };
+    use flui_interaction::ids::PointerId;
+    use flui_platform::PlatformInput;
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_widgets::MouseRegion;
+
+    let mouse = PointerId::try_from(1).expect("nonzero pointer id");
+    let hover = |host: &mut HeadlessHost, x: f64, y: f64, buttons: PointerButtons| {
+        let mut event = make_move_event_for_id(mouse, Offset::new(x, y), PointerKind::Mouse)
+            .expect("finite position");
+        if let PointerEvent::Move(update) = &mut event {
+            update.buttons = buttons;
+        }
+        host.dispatch(PlatformInput::Pointer(event));
+    };
+
+    // Case 1: ancestor cursor (like a multiline TextField wrapping a Scrollbar).
+    let scroll = ScrollController::new();
+    let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300));
+    host.attach(
+        &root(
+            MouseRegion::new()
+                .cursor(CursorIcon::Text)
+                .child(shown(column(&scroll, 3000.0))),
+        )
+        .into_view()
+        .boxed(),
+    )
+    .expect("attaches");
+    let _ = host.pump(Duration::from_millis(16));
+
+    hover(&mut host, 100.0, 100.0, PointerButtons::NONE);
+    assert_eq!(
+        host.window().cursor(),
+        Cursor::Icon(CursorIcon::Text),
+        "content area keeps ancestor text cursor"
+    );
+
+    hover(&mut host, 297.0, 15.0, PointerButtons::NONE);
+    assert_eq!(
+        host.window().cursor(),
+        Cursor::Icon(CursorIcon::Default),
+        "hovering the thumb uses the basic cursor"
+    );
+
+    hover(&mut host, 297.0, 150.0, PointerButtons::NONE);
+    assert_eq!(
+        host.window().cursor(),
+        Cursor::Icon(CursorIcon::Default),
+        "hovering the track uses the basic cursor"
+    );
+
+    // Drag the thumb sideways across the text area: cursor stays basic while dragging.
+    let down = make_down_event_for_id(mouse, Offset::new(297.0, 15.0), PointerKind::Mouse)
+        .expect("finite position");
+    host.dispatch(PlatformInput::Pointer(down));
+    let primary = PointerButtons::only(PointerButton::PRIMARY);
+    hover(&mut host, 297.0, 35.0, primary);
+    hover(&mut host, 100.0, 60.0, primary);
+    assert_eq!(
+        host.window().cursor(),
+        Cursor::Icon(CursorIcon::Default),
+        "dragging the thumb keeps the basic cursor even over the content area"
+    );
+    let up = make_up_event_for_id(mouse, Offset::new(100.0, 60.0), PointerKind::Mouse)
+        .expect("finite position");
+    host.dispatch(PlatformInput::Pointer(up));
+    hover(&mut host, 100.0, 60.0, PointerButtons::NONE);
+    assert_eq!(
+        host.window().cursor(),
+        Cursor::Icon(CursorIcon::Text),
+        "after release over content, ancestor text cursor returns"
+    );
+
+    // Case 2: descendant cursor (like a SelectionArea inside a Scrollbar).
+    let scroll2 = ScrollController::new();
+    let mut host2 = HeadlessHost::new(HeadlessWindow::new(300, 300));
+    host2
+        .attach(
+            &root(shown(
+                MouseRegion::new()
+                    .cursor(CursorIcon::Text)
+                    .child(column(&scroll2, 3000.0)),
+            ))
+            .into_view()
+            .boxed(),
+        )
+        .expect("attaches");
+    let _ = host2.pump(Duration::from_millis(16));
+
+    hover(&mut host2, 100.0, 100.0, PointerButtons::NONE);
+    assert_eq!(
+        host2.window().cursor(),
+        Cursor::Icon(CursorIcon::Text),
+        "content area keeps descendant text cursor"
+    );
+    hover(&mut host2, 297.0, 15.0, PointerButtons::NONE);
+    assert_eq!(
+        host2.window().cursor(),
+        Cursor::Icon(CursorIcon::Default),
+        "hovering the thumb overrides descendant text cursor with basic cursor"
+    );
 }

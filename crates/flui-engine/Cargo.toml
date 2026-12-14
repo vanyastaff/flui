@@ -195,6 +195,11 @@ path = "tests/warm_frame_allocations.rs"
 required-features = ["testing"]
 
 [[test]]
+name = "scaling_and_complexity"
+path = "tests/scaling_and_complexity.rs"
+required-features = ["testing"]
+
+[[test]]
 name = "engine_it"
 path = "tests/main.rs"
 # The raster executor's protocol suite drives the `testing` kit's backend.
@@ -230,6 +235,11 @@ required-features = ["testing"]
 [[bench]]
 name = "first_frame"
 harness = false
+
+[[bench]]
+name = "engine_subsystems"
+harness = false
+required-features = ["testing"]
 
 [lints]
 workspace = true

@@ -487,6 +487,9 @@ impl Tessellator {
         self.geometry.indices.clear();
 
         // Extract stroke info from Paint; width 0.0 is a 1-device-pixel hairline (ADR-0098 §6).
+        if !paint.stroke_width.is_finite() {
+            return Ok((&[], &[]));
+        }
         let effective_width = if paint.stroke_width <= 0.0 {
             1.0 / self.max_scale.max(f32::EPSILON)
         } else {
@@ -558,6 +561,9 @@ impl Tessellator {
         radius: f32,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
+        if !center.x.is_finite() || !center.y.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            return Ok((&[], &[]));
+        }
         let mut path_builder = Path::builder();
 
         path_builder.add_circle(
@@ -578,6 +584,14 @@ impl Tessellator {
         radii: Point<f64>,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
+        if ![center.x, center.y, radii.x, radii.y]
+            .into_iter()
+            .all(f64::is_finite)
+            || radii.x <= 0.0
+            || radii.y <= 0.0
+        {
+            return Ok((&[], &[]));
+        }
         let mut path_builder = Path::builder();
 
         path_builder.add_ellipse(
@@ -614,16 +628,32 @@ impl Tessellator {
         use_center: bool,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
-        let mut path_builder = Path::builder();
-
         let center = rect.center();
-        let rx = rect.width() / 2.0;
-        let ry = rect.height() / 2.0;
+        let rx_f64 = rect.max.x * 0.5 - rect.min.x * 0.5;
+        let ry_f64 = rect.max.y * 0.5 - rect.min.y * 0.5;
+        let (cx, cy, rx, ry) = (
+            center.x as f32,
+            center.y as f32,
+            rx_f64 as f32,
+            ry_f64 as f32,
+        );
+        if ![cx, cy, rx, ry, start_angle, sweep_angle]
+            .into_iter()
+            .all(f32::is_finite)
+            || rx <= 0.0
+            || ry <= 0.0
+        {
+            return Ok((&[], &[]));
+        }
+        let tau = std::f32::consts::TAU;
+        let sweep_angle = sweep_angle.clamp(-tau, tau);
+
+        let mut path_builder = Path::builder();
 
         // Handle near-zero sweep: emit a degenerate path (just the start point)
         if sweep_angle.abs() < 1e-6 {
-            let start_x = center.x + rx * f64::from(start_angle.cos());
-            let start_y = center.y + ry * f64::from(start_angle.sin());
+            let start_x = center.x + rx_f64 * f64::from(start_angle.cos());
+            let start_y = center.y + ry_f64 * f64::from(start_angle.sin());
             path_builder.begin(lyon::geom::point(start_x as f32, start_y as f32));
             path_builder.end(false);
             let path = path_builder.build();
@@ -636,8 +666,8 @@ impl Tessellator {
 
         // Build a lyon Arc and convert to cubic Bezier curves
         let arc = lyon::geom::Arc {
-            center: lyon::geom::point(center.x as f32, center.y as f32),
-            radii: lyon::geom::vector(rx as f32, ry as f32),
+            center: lyon::geom::point(cx, cy),
+            radii: lyon::geom::vector(rx, ry),
             start_angle: lyon::geom::Angle::radians(start_angle),
             sweep_angle: lyon::geom::Angle::radians(sweep_angle),
             x_rotation: lyon::geom::Angle::radians(0.0),
@@ -647,7 +677,7 @@ impl Tessellator {
 
         if use_center {
             // Pie slice: start from center, line to arc start
-            path_builder.begin(lyon::geom::point(center.x as f32, center.y as f32));
+            path_builder.begin(lyon::geom::point(cx, cy));
             path_builder.line_to(arc_start);
         } else {
             path_builder.begin(arc_start);
@@ -660,7 +690,7 @@ impl Tessellator {
 
         if use_center {
             // Pie slice: close back to center
-            path_builder.line_to(lyon::geom::point(center.x as f32, center.y as f32));
+            path_builder.line_to(lyon::geom::point(cx, cy));
             path_builder.close();
         } else {
             path_builder.end(false);
@@ -892,6 +922,9 @@ impl Tessellator {
         use lyon::path::iterator::PathIterator;
         use lyon::tessellation::{LineCap, LineJoin};
 
+        if !paint.stroke_width.is_finite() {
+            return Ok((&[], &[]));
+        }
         if !dash_pattern.is_valid() {
             return self.tessellate_stroke_events(make_events(), paint);
         }
@@ -1632,5 +1665,77 @@ mod tests {
                 .is_err(),
             "stalled phase walk must refuse the stroke"
         );
+    }
+
+    #[test]
+    fn non_finite_and_non_positive_inputs_return_empty_geometry() {
+        let mut tessellator = Tessellator::new();
+        let mut line = flui_painting::paint::Path::new();
+        line.move_to(Point::new(0.0, 0.0));
+        line.line_to(Point::new(20.0, 0.0));
+
+        // Solid stroke with NaN / Inf width.
+        for bad_width in [f64::NAN, f64::INFINITY] {
+            let mut paint = Paint::stroke(Color::WHITE, 2.0);
+            paint.stroke_width = bad_width;
+            let (v, i) = tessellator
+                .tessellate_line(Point::new(0.0, 0.0), Point::new(20.0, 0.0), &paint)
+                .expect("non-finite solid stroke returns empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+
+            // Dashed stroke with NaN / Inf width.
+            let dash = flui_painting::paint::DashPattern::new(vec![4.0, 4.0], 0.0);
+            let dashed_paint = paint.with_dash(vec![4.0, 4.0], 0.0);
+            let (v, i) = tessellator
+                .tessellate_flui_path_dashed_stroke(&line, &dashed_paint, &dash)
+                .expect("non-finite dashed stroke returns empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+        }
+
+        // Circle with NaN or non-positive radius.
+        let fill = Paint::fill(Color::WHITE);
+        for bad_radius in [f32::NAN, 0.0, -5.0] {
+            let (v, i) = tessellator
+                .tessellate_circle(Point::new(10.0, 10.0), bad_radius, &fill)
+                .expect("invalid circle radius returns empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+        }
+
+        // Ellipse with NaN or non-positive radii.
+        for bad_radii in [
+            Point::new(f64::NAN, 5.0),
+            Point::new(5.0, 0.0),
+            Point::new(-1.0, 5.0),
+        ] {
+            let (v, i) = tessellator
+                .tessellate_ellipse(Point::new(10.0, 10.0), bad_radii, &fill)
+                .expect("invalid ellipse radii return empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+        }
+
+        // Arc with unbounded finite sweep must clamp to [-TAU, TAU] without OOM.
+        let arc_rect = Rect::from_xywh(0.0, 0.0, 40.0, 40.0);
+        for huge_sweep in [1e9_f32, -1e9_f32] {
+            let (v, i) = tessellator
+                .tessellate_arc(arc_rect, 0.0, huge_sweep, true, &fill)
+                .expect("clamped large sweep tessellates cleanly");
+            assert!(!v.is_empty() && !i.is_empty());
+            assert!(v.len() < 4096, "clamped sweep must stay bounded");
+        }
+
+        // Arc with non-finite angles or degenerate / inverted / overflowing rect returns empty.
+        let stroke = Paint::stroke(Color::WHITE, 2.0);
+        for (rect, start, sweep, paint) in [
+            (arc_rect, 0.0, f32::INFINITY, &fill),
+            (arc_rect, f32::NAN, 1.0, &fill),
+            (Rect::from_xywh(0.0, 0.0, 0.0, 40.0), 0.0, 1.0, &stroke),
+            (Rect::from_ltrb(40.0, 0.0, 0.0, 40.0), 0.0, 1.0, &stroke),
+            (Rect::from_ltrb(-1e308, 0.0, 1e308, 40.0), 0.0, 1.0, &fill),
+        ] {
+            let (v, i) = tessellator
+                .tessellate_arc(rect, start, sweep, false, paint)
+                .expect("invalid arc returns empty geometry");
+            assert!(v.is_empty() && i.is_empty());
+        }
     }
 }

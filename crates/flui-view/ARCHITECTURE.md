@@ -220,10 +220,12 @@ outside this boundary.
 `BuildPremise` binds a checked admission stamp to the existing external inbox
 allocation. Local BuildOwner and ElementOwner scheduling and external batches
 advance that stamp before queue dedup and frame wake, including an already
-pending element whose state changes. The stamp and external queue admission
-commit under the inbox's pending mutex; no wake or external iterator runs under
-that guard. Absorbing, capping, returning or requeuing already admitted work
-does not advance it. Closed inboxes refuse compatibility.
+pending element whose state changes. The stamp advances atomically (`AtomicU64`,
+lock-free for local scheduling, `premise()`, and `accepts_premise()`), while
+external batch queue admission commits under the inbox's pending mutex; no wake
+or external iterator runs under that guard. Absorbing, capping, returning or
+requeuing already admitted work does not advance it. Closed inboxes refuse
+compatibility.
 
 Counter exhaustion makes compatibility permanently false, including a token
 compared with the same current untrackable state. It does not refuse subsequent
@@ -411,8 +413,9 @@ mapped every consumer family of such a seam, including the hard cases
   render object's child list until the batch ends and compacts the
   list once, so dropping `k` of `n` children costs `O(n + k)`, not
   `O(k·n)`.
-  `ElementTree::reorder_render_children_after_build`, settles render
-  children into slot order after a build.
+  `ElementTree::reorder_render_children_after_build` settles only dirty
+  render parents' direct frontiers into slot order in top-down depth order
+  after a build.
 - *Attach/detach* — pipeline-owner wiring at mount/unmount (`on_mount` /
   `on_unmount`) and, for GlobalKey reparent, the render-relocation tokens
   (`PipelineOwner::detach_render_subtrees` / `attach_render_subtrees`,

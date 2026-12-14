@@ -3,7 +3,7 @@
 //! A window the window system keeps off the screen draws no frame: its
 //! presentation's clock is hidden, and what changes in its tree waits. Where
 //! the window system keeps a covered window's last frame and shows it again the
-//! moment the window is uncovered ([`OccludedSurface::Kept`], AppKit), a window
+//! moment the window is uncovered ([`OccludedSurface::Kept`], AppKit and Win32), a window
 //! that drew nothing while covered shows the content of before the covering
 //! for that moment. Such a window owes its surface a frame: once it has drawn
 //! nothing for [`OCCLUDED_FRAME_QUIET`] with work waiting, it draws one, so the
@@ -125,35 +125,40 @@ impl Session {
     }
 }
 
-/// What an unseen window's frame would reach, from its state, its surface and
-/// its session.
+/// What an unseen window's frame would reach, from its state, its surface,
+/// whether an assistive client is attached, and its session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Sight {
     covered: bool,
     surface: flui_platform::OccludedSurface,
+    assistive_active: bool,
     session: Session,
 }
 
 impl Sight {
     /// The sight of a window in `state` whose host names its occluded surface
-    /// `surface`, in `session`.
+    /// `surface`, with `assistive_active` indicating an attached platform
+    /// screen reader, in `session`.
     pub(crate) fn of(
         state: &flui_platform::WindowState,
         surface: flui_platform::OccludedSurface,
+        assistive_active: bool,
         session: Session,
     ) -> Self {
         Self {
             covered: may_be_covered(state),
             surface,
+            assistive_active,
             session,
         }
     }
 
-    /// Whether a frame drawn now would be shown when the window is uncovered:
-    /// it may be covered, its surface is kept, and its session shows windows.
+    /// Whether a frame drawn now would be shown when the window is uncovered
+    /// or reach an attached assistive client: it may be covered, its surface
+    /// is kept or a screen reader is attached, and its session shows windows.
     pub(crate) fn owes(self) -> bool {
         self.covered
-            && self.surface == flui_platform::OccludedSurface::Kept
+            && (self.surface == flui_platform::OccludedSurface::Kept || self.assistive_active)
             && self.session.shows_windows()
     }
 }
@@ -371,6 +376,50 @@ mod tests {
             reads.get(),
             6,
             "the outcome is read only while an instant is held"
+        );
+    }
+
+    #[test]
+    fn discarded_surface_owes_a_frame_only_when_assistive_client_is_attached() {
+        use flui_platform::OccludedSurface;
+
+        use super::{Session, Sight};
+
+        let without_a11y = Sight {
+            covered: true,
+            surface: OccludedSurface::Discarded,
+            assistive_active: false,
+            session: Session::default(),
+        };
+        assert!(
+            !without_a11y.owes(),
+            "discarded surface owes nothing without assistive technology"
+        );
+
+        let with_a11y = Sight {
+            covered: true,
+            surface: OccludedSurface::Discarded,
+            assistive_active: true,
+            session: Session::default(),
+        };
+        assert!(
+            with_a11y.owes(),
+            "discarded surface owes a 1 Hz refresh while an assistive client is attached"
+        );
+
+        let locked = Session {
+            locked: true,
+            asleep: false,
+        };
+        assert!(
+            !(Sight {
+                covered: true,
+                surface: OccludedSurface::Discarded,
+                assistive_active: true,
+                session: locked,
+            })
+            .owes(),
+            "locked session still suppresses covered refreshes"
         );
     }
 }

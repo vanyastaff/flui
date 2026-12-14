@@ -1,6 +1,6 @@
 # ADR-0428: A path's drop shadow is its silhouette blurred by a render-graph chain
 
-- **Status:** Accepted (owner-approved roadmap step P1.3, 2026-12-09)
+- **Status:** Accepted (2026-12-09)
 - **Date:** 2026-12-09
 - **Superseded-by:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) for §2 the graph the passes join (the frame graph) and the tile (a transient of that graph)
 - **Related:** [ADR-0414](ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md) (the
@@ -24,7 +24,7 @@ with less alpha. That shadow has hard edges, no penumbra above or left of the sh
 alpha and a different reach from the analytic one, so one shape drawn two ways casts two shadows.
 
 Scope: `flui-engine` (`record/batches/paths.rs`, `record/command_ir.rs`, `replay/path_shadow.rs`,
-`shaders/effects/path_shadow.wgsl`, `pipelines/set.rs`). How does a path no analytic instance fits
+`shaders/effects/path_shadow.wgsl`, `pipelines/set.rs`, `pipelines/deferred.rs`). How does a path no analytic instance fits
 cast the shadow the analytic instance casts?
 
 ## Decision drivers

@@ -53,8 +53,15 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
 };
 
-use super::tracks::{self, IntrinsicQuery, TrackSize};
+use super::tracks::{self, INLINE_TRACKS, IntrinsicQuery, TrackExtents, TrackSize};
 use crate::shown::OverflowClip;
+use smallvec::{SmallVec, smallvec};
+
+/// Inline cell capacity for stack-resident placement and span scratch buffers.
+const INLINE_CELLS: usize = 16;
+
+type AxisTracks<'a> = SmallVec<[&'a TrackSize; INLINE_TRACKS]>;
+type CellSpans = SmallVec<[(usize, usize); INLINE_CELLS]>;
 
 /// The most tracks a [`RenderGrid`] holds on one axis, declared and implicit together. A grid
 /// that declares more, or a child whose cell or span reaches past it, is a layout error: each
@@ -204,7 +211,7 @@ impl Area {
 /// Where each child sits, in child order, and how many tracks the grid holds on each axis.
 #[derive(Debug)]
 struct Placement {
-    areas: Vec<Area>,
+    areas: SmallVec<[Area; INLINE_CELLS]>,
     columns: usize,
     rows: usize,
 }
@@ -219,9 +226,9 @@ fn place(
     if declared_columns > MAX_GRID_TRACKS || declared_rows > MAX_GRID_TRACKS {
         return Err(past_the_limit());
     }
-    let mut areas: Vec<Option<Area>> = vec![None; specs.len()];
+    let mut areas: SmallVec<[Option<Area>; INLINE_CELLS]> = smallvec![None; specs.len()];
     // The areas the children name, with their child, which no other area may overlap.
-    let mut named: Vec<(usize, Area)> = Vec::new();
+    let mut named: SmallVec<[(usize, Area); INLINE_CELLS]> = SmallVec::new();
     let mut columns = declared_columns;
 
     for (child, spec) in specs.iter().enumerate() {
@@ -263,7 +270,7 @@ fn place(
     // The flowed areas that reach past the cursor's row. A flowed area that ends at or before
     // that row lies behind the cursor and cannot block it, so it leaves this list when the
     // cursor moves to a new row; a search for a free run reads the named areas and these only.
-    let mut open: Vec<Area> = Vec::new();
+    let mut open: SmallVec<[Area; INLINE_CELLS]> = SmallVec::new();
     let (mut row, mut column) = (0_usize, 0_usize);
     for (child, spec) in specs.iter().enumerate() {
         if spec.names_a_cell() {
@@ -317,10 +324,10 @@ fn place(
         areas[child] = Some(area);
     }
 
-    let areas = areas
+    let areas: SmallVec<[Area; INLINE_CELLS]> = areas
         .into_iter()
         .map(|area| area.expect("BUG: every child is placed by one of the two passes"))
-        .collect::<Vec<Area>>();
+        .collect();
     let rows = areas
         .iter()
         .map(Area::row_end)
@@ -414,8 +421,8 @@ fn content_extents(
     spans: &[(usize, usize)],
     kind: IntrinsicQuery,
     extent_of: &mut impl FnMut(usize, IntrinsicQuery) -> RenderResult<f64>,
-) -> RenderResult<Vec<f64>> {
-    let mut content = vec![0.0_f64; tracks.len()];
+) -> RenderResult<TrackExtents> {
+    let mut content: TrackExtents = smallvec![0.0_f64; tracks.len()];
     let mut finite_extent_of = |child: usize| -> RenderResult<f64> {
         let extent = extent_of(child, kind)?;
         Ok(if extent.is_finite() { extent } else { 0.0 })
@@ -427,7 +434,7 @@ fn content_extents(
         }
     }
 
-    let mut spanning: Vec<usize> = (0..spans.len())
+    let mut spanning: SmallVec<[usize; INLINE_CELLS]> = (0..spans.len())
         .filter(|&child| {
             let (start, span) = spans[child];
             span > 1
@@ -470,8 +477,8 @@ fn span_extent(extents: &[f64], start: usize, span: usize, gap: f64) -> f64 {
 }
 
 /// The start of each track, from 0, with `gap` between neighbours.
-fn starts(extents: &[f64], gap: f64) -> Vec<f64> {
-    let mut starts = Vec::with_capacity(extents.len());
+fn starts(extents: &[f64], gap: f64) -> TrackExtents {
+    let mut starts = TrackExtents::with_capacity(extents.len());
     let mut at = 0.0_f64;
     for extent in extents {
         starts.push(at);
@@ -484,8 +491,8 @@ fn starts(extents: &[f64], gap: f64) -> Vec<f64> {
 #[derive(Debug)]
 struct SizedTracks {
     placement: Placement,
-    widths: Vec<f64>,
-    heights: Vec<f64>,
+    widths: TrackExtents,
+    heights: TrackExtents,
 }
 
 impl SizedTracks {
@@ -496,6 +503,16 @@ impl SizedTracks {
             span_extent(&self.heights, 0, self.heights.len(), row_gap),
         )
     }
+}
+
+/// Vertical interval and contiguous child range of one row in row-major order,
+/// stored in ascending `top` order for binary-search hit testing (ADR-0440).
+#[derive(Debug, Clone, Copy)]
+struct HitRow {
+    top: f64,
+    height: f64,
+    first_child: usize,
+    child_count: usize,
 }
 
 /// Lays its children out on a grid of column and row tracks (the module documentation gives the
@@ -519,6 +536,10 @@ pub struct RenderGrid {
     overflow: OverflowClip,
     /// The highest child baseline of the last layout, alphabetic and ideographic.
     reported_baselines: [Option<f64>; 2],
+    /// Row intervals from the last layout when every child has a single-row
+    /// span, stays inside its cell, and appears in row-major order, used by
+    /// `hit_test` (ADR-0440).
+    hit_rows: SmallVec<[HitRow; 8]>,
 }
 
 impl RenderGrid {
@@ -535,6 +556,7 @@ impl RenderGrid {
             clip_behavior: Clip::HardEdge,
             overflow: OverflowClip::new(),
             reported_baselines: [None; 2],
+            hit_rows: SmallVec::new(),
         }
     }
 
@@ -676,10 +698,10 @@ impl RenderGrid {
     }
 
     /// The tracks of an axis that holds `count`: the declared ones, then implicit ones.
-    fn axis_tracks<'a>(&'a self, declared: &'a [TrackSize], count: usize) -> Vec<&'a TrackSize> {
+    fn axis_tracks<'a>(&'a self, declared: &'a [TrackSize], count: usize) -> AxisTracks<'a> {
         (0..count)
             .map(|index| declared.get(index).unwrap_or(&self.implicit_track))
-            .collect::<Vec<&TrackSize>>()
+            .collect()
     }
 
     /// Refuses a flexing track on an axis whose maximum is unbounded.
@@ -689,7 +711,9 @@ impl RenderGrid {
         constraints: BoxConstraints,
     ) -> RenderResult<()> {
         let unbounded_flex = |declared: &[TrackSize], count: usize, max: f64| {
-            !max.is_finite() && self.axis_tracks(declared, count).iter().any(|t| t.flexes())
+            !max.is_finite()
+                && (0..count)
+                    .any(|index| declared.get(index).unwrap_or(&self.implicit_track).flexes())
         };
         if unbounded_flex(&self.columns, placement.columns, constraints.max_width)
             || unbounded_flex(&self.rows, placement.rows, constraints.max_height)
@@ -763,7 +787,7 @@ impl RenderGrid {
         min_width: f64,
         max_width: f64,
         measure: &mut impl FnMut(usize, ChildExtent) -> RenderResult<f64>,
-    ) -> RenderResult<Vec<f64>> {
+    ) -> RenderResult<TrackExtents> {
         let columns = self.axis_tracks(&self.columns, placement.columns);
         let column_spans = column_spans(placement);
         let column_room = tracks::room(columns.len(), self.column_gap, max_width);
@@ -803,24 +827,22 @@ impl RenderGrid {
         span_extent(widths, area.column, area.columns, self.column_gap)
     }
 
-    /// Each child's cell, in the box of `size`, in child order.
-    fn cells(&self, sized: &SizedTracks, size: Size) -> Vec<Rect> {
-        let lefts = starts(&sized.widths, self.column_gap);
-        let tops = starts(&sized.heights, self.row_gap);
-        sized
-            .placement
-            .areas
-            .iter()
-            .map(|area| {
-                let width = span_extent(&sized.widths, area.column, area.columns, self.column_gap);
-                let height = span_extent(&sized.heights, area.row, area.rows, self.row_gap);
-                let left = match self.text_direction {
-                    TextDirection::Ltr => lefts[area.column],
-                    TextDirection::Rtl => size.width - lefts[area.column] - width,
-                };
-                Rect::from_ltwh(left, tops[area.row], width, height)
-            })
-            .collect::<Vec<Rect>>()
+    /// The cell for `area` in the box of `size`, given precomputed `lefts` and `tops`.
+    fn cell_rect(
+        &self,
+        sized: &SizedTracks,
+        size: Size,
+        lefts: &[f64],
+        tops: &[f64],
+        area: Area,
+    ) -> Rect {
+        let width = span_extent(&sized.widths, area.column, area.columns, self.column_gap);
+        let height = span_extent(&sized.heights, area.row, area.rows, self.row_gap);
+        let left = match self.text_direction {
+            TextDirection::Ltr => lefts[area.column],
+            TextDirection::Rtl => size.width - lefts[area.column] - width,
+        };
+        Rect::from_ltwh(left, tops[area.row], width, height)
     }
 
     /// Where a child of `child_size` sits in `cell` under its parent data `spec`, each
@@ -915,13 +937,64 @@ impl RenderGrid {
         let sized = self.size_tracks(&specs, constraints, &mut measure_with!(ctx))?;
         let size = constraints.constrain(sized.content_size(self.column_gap, self.row_gap));
 
+        let lefts = starts(&sized.widths, self.column_gap);
+        let tops = starts(&sized.heights, self.row_gap);
         let mut overflows = false;
         let mut baselines: [Option<f64>; 2] = [None; 2];
-        for (child, cell) in self.cells(&sized, size).into_iter().enumerate() {
+        let mut hit_rows: SmallVec<[HitRow; 8]> = SmallVec::new();
+        let mut row_ordered = true;
+        let mut prev_pos: Option<(usize, usize)> = None;
+        for (child, &area) in sized.placement.areas.iter().enumerate() {
+            let cell = self.cell_rect(&sized, size, &lefts, &tops, area);
             let child_size = ctx.layout_child(child, BoxConstraints::loose(cell.size()))?;
             let offset = self.child_offset(&specs[child], cell, child_size);
             ctx.position_child(child, offset);
             overflows |= OverflowClip::leaves(size, offset, child_size);
+            if row_ordered {
+                let alignment = specs[child]
+                    .alignment
+                    .unwrap_or(self.alignment)
+                    .resolve(self.text_direction);
+                let stays_in_cell = alignment.x >= -1.0
+                    && alignment.x <= 1.0
+                    && alignment.y >= -1.0
+                    && alignment.y <= 1.0
+                    && child_size.width <= cell.width()
+                    && child_size.height <= cell.height();
+                if area.rows != 1 || !stays_in_cell {
+                    row_ordered = false;
+                } else {
+                    match prev_pos {
+                        None => {
+                            hit_rows.push(HitRow {
+                                top: tops[area.row],
+                                height: sized.heights[area.row],
+                                first_child: child,
+                                child_count: 1,
+                            });
+                        }
+                        Some((prev_row, prev_col))
+                            if area.row == prev_row && area.column > prev_col =>
+                        {
+                            if let Some(last) = hit_rows.last_mut() {
+                                last.child_count += 1;
+                            }
+                        }
+                        Some((prev_row, _)) if area.row > prev_row => {
+                            hit_rows.push(HitRow {
+                                top: tops[area.row],
+                                height: sized.heights[area.row],
+                                first_child: child,
+                                child_count: 1,
+                            });
+                        }
+                        _ => {
+                            row_ordered = false;
+                        }
+                    }
+                    prev_pos = Some((area.row, area.column));
+                }
+            }
             for (slot, kind) in [TextBaseline::Alphabetic, TextBaseline::Ideographic]
                 .into_iter()
                 .enumerate()
@@ -933,6 +1006,9 @@ impl RenderGrid {
             }
         }
         self.reported_baselines = baselines;
+        if row_ordered {
+            self.hit_rows = hit_rows;
+        }
         Ok((size, overflows))
     }
 }
@@ -958,21 +1034,21 @@ fn highest(found: Option<f64>, line: f64) -> f64 {
 }
 
 /// Each child's first column and span.
-fn column_spans(placement: &Placement) -> Vec<(usize, usize)> {
+fn column_spans(placement: &Placement) -> CellSpans {
     placement
         .areas
         .iter()
         .map(|area| (area.column, area.columns))
-        .collect::<Vec<(usize, usize)>>()
+        .collect()
 }
 
 /// Each child's first row and span.
-fn row_spans(placement: &Placement) -> Vec<(usize, usize)> {
+fn row_spans(placement: &Placement) -> CellSpans {
     placement
         .areas
         .iter()
         .map(|area| (area.row, area.rows))
-        .collect::<Vec<(usize, usize)>>()
+        .collect()
 }
 
 /// The content extent of `track` for `kind`.
@@ -988,10 +1064,10 @@ fn pick(min: &[f64], max: &[f64], track: usize, kind: IntrinsicQuery) -> f64 {
 fn specs_of<'a>(
     count: usize,
     read: impl Fn(usize) -> Option<&'a GridParentData>,
-) -> Vec<GridParentData> {
+) -> SmallVec<[GridParentData; INLINE_CELLS]> {
     (0..count)
         .map(|child| read(child).copied().unwrap_or_default())
-        .collect::<Vec<GridParentData>>()
+        .collect()
 }
 
 impl flui_foundation::inspect::Inspect for RenderGrid {
@@ -1053,6 +1129,7 @@ impl flui_foundation::inspect::Inspect for RenderGrid {
 impl RenderBox for RenderGrid {
     type Arity = Variable;
     type ParentData = GridParentData;
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("has_visual_overflow", &self.overflow.clips());
@@ -1063,8 +1140,13 @@ impl RenderBox for RenderGrid {
         ctx: &mut BoxLayoutContext<'_, Variable, GridParentData>,
     ) -> RenderResult<Size> {
         self.overflow.begin();
+        self.hit_rows.clear();
         let laid_out = self.lay_out(ctx);
-        self.overflow.commit(ctx, laid_out)
+        let result = self.overflow.commit(ctx, laid_out);
+        if result.is_err() {
+            self.hit_rows.clear();
+        }
+        result
     }
 
     fn compute_dry_layout(
@@ -1090,8 +1172,11 @@ impl RenderBox for RenderGrid {
         });
         let sized = self.size_tracks(&specs, constraints, &mut measure_with!(ctx))?;
         let size = constraints.constrain(sized.content_size(self.column_gap, self.row_gap));
+        let lefts = starts(&sized.widths, self.column_gap);
+        let tops = starts(&sized.heights, self.row_gap);
         let mut found = None;
-        for (child, cell) in self.cells(&sized, size).into_iter().enumerate() {
+        for (child, &area) in sized.placement.areas.iter().enumerate() {
+            let cell = self.cell_rect(&sized, size, &lefts, &tops, area);
             let child_constraints = BoxConstraints::loose(cell.size());
             let Some(line) = ctx.child_dry_baseline(child, child_constraints, baseline)? else {
                 continue;
@@ -1176,8 +1261,49 @@ impl RenderBox for RenderGrid {
         if !ctx.is_within_own_size() {
             return false;
         }
+        if !self.hit_rows.is_empty()
+            && let Some(hit) = self.hit_test_rows_in_sequence(ctx)
+        {
+            return hit;
+        }
         (0..ctx.child_count())
             .rev()
             .any(|child| ctx.hit_test_child_at_layout_offset(child))
+    }
+}
+
+impl RenderGrid {
+    /// Binary-searches `self.hit_rows` vertically and searches each candidate
+    /// row's children along the horizontal axis when the walk lent laid-out
+    /// child rects (ADR-0440). Returns `None` when rects are not lent or a
+    /// child has no rect, telling `hit_test` to fall back to scanning.
+    fn hit_test_rows_in_sequence(
+        &self,
+        ctx: &mut BoxHitTestContext<'_, Variable, GridParentData>,
+    ) -> Option<bool> {
+        let dy = ctx.position().dy;
+        let first_after = self.hit_rows.partition_point(|row| row.top <= dy);
+        if first_after == 0 {
+            return ctx.try_hit_test_children_in_sequence(
+                0..0,
+                flui_foundation::geometry::Axis::Horizontal,
+            );
+        }
+        let mut rank = first_after;
+        let mut non_empty = 0;
+        while rank > 0 && non_empty < 2 {
+            rank -= 1;
+            let row = self.hit_rows[rank];
+            if row.height > 0.0 {
+                non_empty += 1;
+            }
+            if ctx.try_hit_test_children_in_sequence(
+                row.first_child..row.first_child + row.child_count,
+                flui_foundation::geometry::Axis::Horizontal,
+            )? {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 }

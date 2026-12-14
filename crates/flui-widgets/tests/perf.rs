@@ -2030,12 +2030,12 @@ const OBSERVED_ROWS: [usize; 2] = [100, 300];
 ///
 /// Each observer's leader is a layer of the content the spinner's tick
 /// patches, so the patch copies and indexes every leader and the damage pass
-/// and the overlay-style walk visit each: a steady frame's heap use grows with
-/// the observers, and past 256 layer elements the patched content is no
-/// longer recycled. Each count is held in its file, and the entry "A
+/// and the overlay-style walk visit each: a steady frame asks the heap for
+/// nothing, as over plain rows, but its instructions grow with the
+/// observers. Each count is held in its file, and the entry "A
 /// composited-layer update copies every observer's leader in its boundary" of
 /// `docs/gaps.md` records it. Once that patch costs nothing per leader, both
-/// windows are held by `hold_scaling` with an empty heap.
+/// windows are held by `hold_scaling`.
 #[test]
 fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
     let [small_rows, large_rows] = OBSERVED_ROWS;
@@ -2073,6 +2073,11 @@ fn perf_observers_under_a_spinner_report_nothing_while_nothing_moves() {
         plain_cost.heap(),
         HeapCounts::default(),
         "premise: a steady spinner frame over plain rows allocates nothing"
+    );
+    assert_eq!(
+        (small_cost.heap(), large_cost.heap()),
+        (HeapCounts::default(), HeapCounts::default()),
+        "a steady spinner frame over observed rows allocates nothing either"
     );
 }
 
@@ -2327,4 +2332,44 @@ fn perf_a_change_in_a_window_without_boundaries_damages_only_its_row() {
     );
     assert_eq!(counter(&report, "damage_full"), 0, "{report:#?}");
     assert_eq!(counter(&report, "damage_rects"), 1, "{report:#?}");
+}
+
+#[test]
+fn overlay_rebuild_avoids_cloning_covered_offstage_entries() {
+    use flui_testing::heap::HeapCounts;
+    use flui_widgets::__test_access::OverlayEntryProbe;
+    use flui_widgets::{InsertPosition, Overlay, OverlayEntry, OverlayHandle};
+
+    let measure_overlay_rebuild = |covered_count: usize| -> HeapCounts {
+        let handle = OverlayHandle::new();
+        for _ in 0..covered_count {
+            let entry = OverlayEntry::new(|_ctx| SizedBox::new(10.0, 10.0).boxed());
+            handle.insert(&entry, &InsertPosition::Top);
+        }
+        let top = OverlayEntry::new(|_ctx| SizedBox::new(20.0, 20.0).boxed()).with_opaque(true);
+        handle.insert(&top, &InsertPosition::Top);
+
+        let mut t = Tester::mount_unobserved(Overlay::new(handle.clone()), TestWindow::default());
+        for _ in 0..2 {
+            let extra = OverlayEntry::new(|_ctx| SizedBox::new(8.0, 8.0).boxed());
+            handle.insert(&extra, &InsertPosition::Top);
+            t.pump();
+            extra.remove();
+            t.pump();
+        }
+        let extra = OverlayEntry::new(|_ctx| SizedBox::new(8.0, 8.0).boxed());
+        let (counts, ()) = HeapCounts::during(|| {
+            handle.insert(&extra, &InsertPosition::Top);
+            t.pump();
+        });
+        t.finish();
+        counts
+    };
+
+    let one_covered = measure_overlay_rebuild(1);
+    let many_covered = measure_overlay_rebuild(64);
+    assert_eq!(
+        many_covered.allocated_bytes, one_covered.allocated_bytes,
+        "OverlayState::build must not clone 64 covered non-maintained OverlayEntry handles on rebuild: many={many_covered:?} vs one={one_covered:?}"
+    );
 }

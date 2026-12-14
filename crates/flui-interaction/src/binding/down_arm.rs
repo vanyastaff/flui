@@ -98,12 +98,18 @@ impl GestureBinding {
         // the cap, spends no sequence identity, reaches no target or region and has its tail
         // refused. One a box holds reaches only the box's subtree, and is classified from
         // the whole path.
+        let retire_first_click = |found: (HitTestResult, Option<Rc<TapContact>>),
+                                  first_panic: &mut FirstPanic| {
+            let (result, record) = found;
+            result.retire_metadata(first_panic);
+            let drop_record = crate::containment::caught(|| drop(record));
+            keep_first(first_panic, drop_record, "first-click tap record drop");
+        };
         let first_click_path = if down.is_first_click() {
             let (mut result, record) = hit_test(&mut first_panic);
             let Some(route) = first_click_route(&result) else {
                 self.contacts.refuse(pointer_id);
-                drop(record);
-                drop(result);
+                retire_first_click((result, record), &mut first_panic);
                 tracing::debug!(
                     ?pointer_id,
                     "a first click whose hit path holds no first-click box only activated its window"
@@ -120,6 +126,9 @@ impl GestureBinding {
         // target or region sees it, and never reissues an id.
         let Ok(sequence) = self.sequences.next().map(PointerSequence) else {
             self.contacts.refuse(pointer_id);
+            if let Some(found) = first_click_path {
+                retire_first_click(found, &mut first_panic);
+            }
             tracing::warn!(
                 ?pointer_id,
                 "dropping Down: input sequence identities are exhausted"
@@ -153,6 +162,9 @@ impl GestureBinding {
         let active = self.contacts.len();
         if active >= MAX_SIMULTANEOUS_POINTERS {
             self.contacts.refuse(pointer_id);
+            if let Some(found) = first_click_path {
+                retire_first_click(found, &mut first_panic);
+            }
             tracing::warn!(
                 ?pointer_id,
                 active,

@@ -33,7 +33,7 @@ const MAX_COLR_LAYER_PIXELS: usize = 512 * 512 * 4;
 
 /// OpenType `CPAL` special index meaning "use caller foreground colour".
 const FOREGROUND_PALETTE_INDEX: u16 = 0xFFFF;
-const DEFAULT_FOREGROUND_RGBA: [u8; 4] = [128, 128, 128, 255];
+pub(super) const DEFAULT_FOREGROUND_RGBA: [u8; 4] = [128, 128, 128, 255];
 
 /// 2D affine matrix `[xx, yx, xy, yy, dx, dy]` mapping Y-up font coordinates
 /// into Y-up pixel coordinates:
@@ -155,6 +155,7 @@ impl Aabb {
 /// Reusable scratch buffers borrowed from [`super::FontRasterizer`] during
 /// `COLRv0` / `COLRv1` glyph composition.
 pub(super) struct ColrScratch<'a> {
+    pub foreground: [u8; 4],
     pub outline: &'a mut OutlineBuf,
     pub scratch: &'a mut Scratch,
     pub mask_buf: &'a mut Vec<u8>,
@@ -170,6 +171,7 @@ pub(super) fn rasterize_color_glyph(
     work: ColrScratch<'_>,
 ) -> Option<GlyphImage> {
     let ColrScratch {
+        foreground,
         outline,
         scratch,
         mask_buf,
@@ -236,6 +238,7 @@ pub(super) fn rasterize_color_glyph(
         outlines: &outlines,
         location,
         palette: palette.as_ref(),
+        foreground,
         outline,
         scratch,
         mask_buf,
@@ -390,6 +393,7 @@ struct ColrCanvas<'a, 'b> {
     outlines: &'b OutlineGlyphCollection<'a>,
     location: LocationRef<'a>,
     palette: Option<&'b ColorPalette<'a>>,
+    foreground: [u8; 4],
     outline: &'b mut OutlineBuf,
     scratch: &'b mut Scratch,
     mask_buf: &'b mut Vec<u8>,
@@ -414,7 +418,7 @@ impl ColrCanvas<'_, '_> {
 
     fn resolve_palette_color(&self, palette_index: u16, alpha_mul: f32) -> [f32; 4] {
         let [r, g, b, a] = if palette_index == FOREGROUND_PALETTE_INDEX {
-            DEFAULT_FOREGROUND_RGBA
+            self.foreground
         } else if let Some(rec) = self
             .palette
             .and_then(|pal| pal.colors().get(usize::from(palette_index)))
@@ -435,11 +439,10 @@ impl ColrCanvas<'_, '_> {
     fn rasterize_transformed_outline(&mut self, ctm: Affine2d) -> Vec<u8> {
         let pixel_count = (self.width * self.height) as usize;
         let mut full_mask = vec![0u8; pixel_count];
-        if self.outline.is_empty() {
+        if self.outline.is_empty()
+            || !transform_outline_within_bounds(&mut self.outline.points, ctm)
+        {
             return full_mask;
-        }
-        for pt in &mut self.outline.points {
-            *pt = ctm.apply(pt.x, pt.y);
         }
         self.mask_buf.clear();
         let placement = Mask::with_scratch(self.outline.path(), self.scratch)
@@ -451,16 +454,18 @@ impl ColrCanvas<'_, '_> {
             })
             .render_into(&mut self.mask_buf[..], None);
 
-        let dst_x0 = placement.left - self.left;
-        let dst_y0 = self.top - placement.top;
-        for sy in 0..(placement.height as i32) {
+        let dst_x0 = i64::from(placement.left) - i64::from(self.left);
+        let dst_y0 = i64::from(self.top) - i64::from(placement.top);
+        let target_w = i64::from(self.width);
+        let target_h = i64::from(self.height);
+        for sy in 0..i64::from(placement.height) {
             let dy = dst_y0 + sy;
-            if dy < 0 || dy >= self.height as i32 {
+            if dy < 0 || dy >= target_h {
                 continue;
             }
-            for sx in 0..(placement.width as i32) {
+            for sx in 0..i64::from(placement.width) {
                 let dx = dst_x0 + sx;
-                if dx < 0 || dx >= self.width as i32 {
+                if dx < 0 || dx >= target_w {
                     continue;
                 }
                 let src_idx = (sy as usize) * (placement.width as usize) + (sx as usize);
@@ -914,5 +919,86 @@ fn composite_premul(src: [f32; 4], dst: [f32; 4], mode: CompositeMode) -> [f32; 
             sb + db * (1.0 - sa),
             sa + da * (1.0 - sa),
         ],
+    }
+}
+
+const MAX_COLR_MASK_AXIS: f32 = 2048.0;
+
+/// Transforms `points` by `ctm` in place and returns `false` if any transformed
+/// point is non-finite or if the transformed extent exceeds `MAX_COLR_MASK_AXIS`.
+fn transform_outline_within_bounds(points: &mut [Point], ctm: Affine2d) -> bool {
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for pt in points {
+        let transformed = ctm.apply(pt.x, pt.y);
+        if !transformed.x.is_finite() || !transformed.y.is_finite() {
+            return false;
+        }
+        min_x = min_x.min(transformed.x);
+        max_x = max_x.max(transformed.x);
+        min_y = min_y.min(transformed.y);
+        max_y = max_y.max(transformed.y);
+        *pt = transformed;
+    }
+    let span_x = max_x - min_x;
+    let span_y = max_y - min_y;
+    span_x.is_finite()
+        && span_y.is_finite()
+        && span_x <= MAX_COLR_MASK_AXIS
+        && span_y <= MAX_COLR_MASK_AXIS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colr_transform_rejects_non_finite_and_oversized_outlines() {
+        let mut huge = [Point::new(0.0, 0.0), Point::new(10.0, 10.0)];
+        assert!(
+            !transform_outline_within_bounds(
+                &mut huge,
+                Affine2d::scale_translate(500.0, 1.0, 0.0, 0.0)
+            ),
+            "transformed extent > MAX_COLR_MASK_AXIS must be rejected"
+        );
+
+        let mut non_finite = [Point::new(0.0, 0.0), Point::new(1.0, 1.0)];
+        assert!(
+            !transform_outline_within_bounds(
+                &mut non_finite,
+                Affine2d::scale_translate(f32::INFINITY, 1.0, 0.0, 0.0)
+            ),
+            "non-finite transformed points must be rejected"
+        );
+
+        let mut valid = [Point::new(0.0, 0.0), Point::new(32.0, 32.0)];
+        assert!(
+            transform_outline_within_bounds(
+                &mut valid,
+                Affine2d::scale_translate(2.0, 2.0, 1.0, -1.0)
+            ),
+            "in-bounds finite transform must be accepted"
+        );
+    }
+
+    #[test]
+    fn glyph_key_foreground_color_distinguishes_colr_variants() {
+        use crate::glyphs::{FaceKey, GlyphKey, SubpixelBin};
+
+        let face = FaceKey {
+            blob_id: 7,
+            index: 0,
+        };
+        let base = GlyphKey::new(face, 42, 24.0, SubpixelBin::Zero);
+        let red = base.with_foreground([255, 0, 0, 255]);
+        let blue = base.with_foreground([0, 0, 255, 255]);
+
+        assert_eq!(base.foreground(), None);
+        assert_eq!(red.foreground(), Some([255, 0, 0, 255]));
+        assert_ne!(base, red);
+        assert_ne!(red, blue);
     }
 }

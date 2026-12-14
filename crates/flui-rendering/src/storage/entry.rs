@@ -268,6 +268,37 @@ impl<P: Protocol> RenderEntry<P> {
 // ============================================================================
 
 impl<P: Protocol> RenderEntry<P> {
+    /// Returns an immutable reference to the render object, or `None` while
+    /// checked out for an unborrowed update.
+    #[inline]
+    pub(crate) fn try_render_object(&self) -> Option<&dyn RenderObject<P>> {
+        self.render_object.as_deref()
+    }
+
+    /// Returns a mutable reference to the render object, or `None` while
+    /// checked out for an unborrowed update.
+    #[inline]
+    pub(crate) fn try_render_object_mut(&mut self) -> Option<&mut dyn RenderObject<P>> {
+        self.render_object.as_deref_mut()
+    }
+
+    /// Checks out the render object from this entry, leaving the slot empty
+    /// until [`restore_render_object`](Self::restore_render_object) returns it.
+    #[inline]
+    pub(crate) fn take_render_object(&mut self) -> Option<Box<dyn RenderObject<P>>> {
+        self.render_object.take()
+    }
+
+    /// Returns a checked-out render object to this entry. Returns `Some(prev)`
+    /// only if another render object was already present.
+    #[inline]
+    pub(crate) fn restore_render_object(
+        &mut self,
+        object: Box<dyn RenderObject<P>>,
+    ) -> Option<Box<dyn RenderObject<P>>> {
+        self.render_object.replace(object)
+    }
+
     /// Returns an immutable reference to the render object.
     ///
     /// Always succeeds. No locking; the borrow checker enforces that no
@@ -485,6 +516,31 @@ impl<P: Protocol> RenderEntry<P> {
         P::Geometry: Clone,
         P::Constraints: Clone,
     {
+        let mut dry_cache_invalidated = false;
+        let mut provisional = false;
+        self.layout_leaf_only_tracking(
+            constraints,
+            text,
+            has_parent,
+            &mut dry_cache_invalidated,
+            &mut provisional,
+        )
+    }
+
+    /// Runs leaf layout like [`Self::layout_leaf_only`] and sets
+    /// `dry_cache_invalidated` / `provisional` when the node signalled them.
+    pub(crate) fn layout_leaf_only_tracking(
+        &mut self,
+        constraints: P::Constraints,
+        text: crate::pipeline::TextSource<'_>,
+        has_parent: bool,
+        dry_cache_invalidated: &mut bool,
+        provisional: &mut bool,
+    ) -> crate::error::RenderResult<P::Geometry>
+    where
+        P::Geometry: Clone,
+        P::Constraints: Clone,
+    {
         // Capture the kind BEFORE the &mut reborrow -- a shared
         // borrow against `&*self.render_object` cannot coexist with the
         // &mut needed inside the unwind closure, so we read the name
@@ -534,56 +590,72 @@ impl<P: Protocol> RenderEntry<P> {
         // becomes the closure's return) and maps `Err(panic_payload)`
         // into `Err(RenderError::Poisoned)` after logging the payload
         // message. Net: closure returns `Result<G, RenderError>`.
-        let geometry = <P as crate::protocol::Protocol>::with_leaf_erased_ctx(
-            constraints_for_ctx,
-            text,
-            |erased_ctx| {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: a leaf's perform_layout runs contained; a panic poisons the node"
-                )]
-                let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    render_object.perform_layout_raw(erased_ctx)
-                }));
-                match unwind_result {
-                    // Inner Result propagates verbatim — Ok(geometry)
-                    // or Err(RenderError::ContractViolation { ... } /
-                    // any other typed error the bridge returns).
-                    Ok(inner) => inner,
-                    // Catch_unwind caught a panic — log the payload
-                    // message to tracing for diagnostics, then surface
-                    // as Poisoned. Distinct from ContractViolation:
-                    // panics are unstructured (third-party `panic!` /
-                    // `unwrap()` in user widget code), Poisoned is the
-                    // catch-all bucket for "we don't know more".
-                    Err(payload) => {
-                        let msg = payload_text(&*payload).unwrap_or("(non-string panic payload)");
-                        #[expect(
-                            clippy::disallowed_methods,
-                            reason = "ADR-0287: reporting a layout panic runs tracing subscribers, contained"
-                        )]
-                        if let Err(reporting_payload) =
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                tracing::error!(
-                                    render_object = kind,
-                                    panic_msg = msg,
-                                    "perform_layout panicked — surfacing as RenderError::Poisoned",
-                                );
-                            }))
-                        {
-                            // Reporting is secondary; do not retire its opaque failure or report it again.
-                            flui_foundation::panic::discard_payload(reporting_payload);
+        let (geometry_result, invalidated_dry, was_provisional) =
+            <P as crate::protocol::Protocol>::with_leaf_erased_ctx(
+                constraints_for_ctx,
+                text,
+                |erased_ctx| {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0287: a leaf's perform_layout runs contained; a panic poisons the node"
+                    )]
+                    let unwind_result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            render_object.perform_layout_raw(erased_ctx)
+                        }));
+                    let invalidated =
+                        <P as crate::protocol::Protocol>::layout_invalidated_dry_cache(erased_ctx);
+                    let provisional_flag =
+                        <P as crate::protocol::Protocol>::layout_was_provisional(erased_ctx);
+                    let result = match unwind_result {
+                        // Inner Result propagates verbatim: Ok(geometry)
+                        // or Err(RenderError::ContractViolation { ... } /
+                        // any other typed error the bridge returns).
+                        Ok(inner) => inner,
+                        // Catch_unwind caught a panic: log the payload
+                        // message to tracing for diagnostics, then surface
+                        // as Poisoned. Distinct from ContractViolation:
+                        // panics are unstructured (third-party `panic!` /
+                        // `unwrap()` in user widget code), Poisoned is the
+                        // catch-all bucket for "we don't know more".
+                        Err(payload) => {
+                            let msg =
+                                payload_text(&*payload).unwrap_or("(non-string panic payload)");
+                            #[expect(
+                                clippy::disallowed_methods,
+                                reason = "ADR-0287: reporting a layout panic runs tracing subscribers, contained"
+                            )]
+                            if let Err(reporting_payload) = std::panic::catch_unwind(
+                                std::panic::AssertUnwindSafe(|| {
+                                    tracing::error!(
+                                        render_object = kind,
+                                        panic_msg = msg,
+                                        "perform_layout panicked — surfacing as RenderError::Poisoned",
+                                    );
+                                }),
+                            ) {
+                                // Reporting is secondary; do not retire its opaque failure or report it again.
+                                flui_foundation::panic::discard_payload(reporting_payload);
+                            }
+                            // The reporting borrow has ended (ADR-0281 §2).
+                            flui_foundation::panic::discard_payload(payload);
+                            Err(crate::error::RenderError::poisoned(
+                                kind,
+                                crate::error::PoisonPhase::Layout,
+                            ))
                         }
-                        // The reporting borrow has ended (ADR-0281 §2).
-                        flui_foundation::panic::discard_payload(payload);
-                        Err(crate::error::RenderError::poisoned(
-                            kind,
-                            crate::error::PoisonPhase::Layout,
-                        ))
-                    }
-                }
-            },
-        )?;
+                    };
+                    (result, invalidated, provisional_flag)
+                },
+            );
+        if invalidated_dry {
+            self.state.clear_dry_layout_cache();
+            *dry_cache_invalidated = true;
+        }
+        if was_provisional {
+            *provisional = true;
+        }
+        let geometry = geometry_result?;
 
         // Update state -- only on the success path. On panic, state remains
         // untouched and NEEDS_LAYOUT stays set so a retry is possible.

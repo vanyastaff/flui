@@ -509,12 +509,46 @@ impl DragOwner {
                 tracker.withdrawal_passed_on(owed);
             }
             // Content scrolled under a pointer that rests: find what is under
-            // it now, as a move there would.
-            if ticked.scrolled
-                && let Hovered::Session(slot, id) = hovered
-                && let Some(global) = self.resting_position(slot, id)
-            {
-                failure.invoke(|| move_session(&self.shared, slot, id, global, Some(now)));
+            // it now, as a move there would, for both in-window sessions and
+            // incoming OS drags (ADR-0211 §16).
+            if ticked.scrolled {
+                match hovered {
+                    Hovered::Session(slot, id) => {
+                        if let Some(global) = self.resting_position(slot, id) {
+                            failure
+                                .invoke(|| move_session(&self.shared, slot, id, global, Some(now)));
+                        }
+                    }
+                    Hovered::Offer(presentation, id) => {
+                        let resting = {
+                            let state = self.shared.borrow();
+                            let pos = state
+                                .incoming
+                                .iter()
+                                .find(|inc| {
+                                    inc.presentation == presentation && inc.offer.id() == id
+                                })
+                                .filter(|inc| !inc.dropped && inc.held_position.is_none())
+                                .and_then(|inc| inc.position);
+                            let hit_test = state
+                                .presentations
+                                .iter()
+                                .find(|s| s.presentation == presentation)
+                                .map(|s| s.hit_test.clone());
+                            pos.zip(hit_test)
+                        };
+                        if let Some((pos, hit_test)) = resting {
+                            failure.invoke(|| {
+                                self.update_incoming(presentation, id, pos, &mut |p, kind| {
+                                    hit_test
+                                        .hit_test_at(p, kind)
+                                        .ok()
+                                        .map(|snap| snap.path().to_vec())
+                                });
+                            });
+                        }
+                    }
+                }
             }
         }
         failure.invoke(|| self.conclude_resolved_drops());
@@ -649,16 +683,27 @@ impl DragOwner {
                 // A receiver failing in the drop's last hover does not keep the
                 // drop from running: the OS waits for its conclusion, and no
                 // leave follows a drop.
+                //
+                // When the pointer is resting at the same position as the last
+                // delivered hover (ADR-0211 §16), do not re-hit-test against a
+                // tree that may have shifted after the OS cached DropFeedback:
+                // deliver directly to the receiver that answered the OS.
                 let mut failure = ClosePanic::new();
                 if let Some(position) = position {
-                    failure.invoke(|| {
-                        self.update_incoming(
-                            presentation,
-                            id,
-                            Offset::new(position.x, position.y),
-                            hit,
-                        );
-                    });
+                    let drop_pos = Offset::new(position.x, position.y);
+                    let resting_at_same_point = {
+                        let state = self.shared.borrow();
+                        state
+                            .incoming
+                            .iter()
+                            .find(|inc| inc.presentation == presentation && inc.offer.id() == id)
+                            .is_some_and(|inc| inc.position == Some(drop_pos))
+                    };
+                    if !resting_at_same_point {
+                        failure.invoke(|| {
+                            self.update_incoming(presentation, id, drop_pos, hit);
+                        });
+                    }
                 }
                 failure.invoke(|| self.drop_incoming(presentation, id, action));
                 failure.finish();
@@ -778,6 +823,76 @@ impl DragOwner {
                 incoming.presentation == presentation && incoming.held_position.is_some()
             })
             .count()
+    }
+
+    /// Number of active resting (unheld, undropped) incoming OS drags over
+    /// `presentation` that have a delivered position (ADR-0211 §16).
+    #[must_use]
+    pub fn resting_offer_count(&self, presentation: PresentationId) -> usize {
+        self.shared
+            .borrow()
+            .incoming
+            .iter()
+            .filter(|incoming| {
+                incoming.presentation == presentation
+                    && !incoming.dropped
+                    && incoming.held_position.is_none()
+                    && incoming.position.is_some()
+            })
+            .count()
+    }
+
+    /// Re-hit-test every resting incoming OS drag over `presentation` after a
+    /// committed frame changed the tree, updating `DropFeedback` in the OS only
+    /// when the receivers or local positions under the resting pointer actually
+    /// changed (ADR-0211 §16).
+    ///
+    /// Returns `true` if at least one resting offer changed targets and ran
+    /// receiver callbacks.
+    pub fn recheck_resting_offers(
+        &self,
+        presentation: PresentationId,
+        hit: &mut dyn FnMut(Offset<f64>, PointerKind) -> Option<Vec<HitTestEntry>>,
+    ) -> bool {
+        let offers: Vec<(DataTransferId, Offset<f64>, DropTracker, PointerKind)> = {
+            let state = self.shared.borrow();
+            state
+                .incoming
+                .iter()
+                .filter(|incoming| {
+                    incoming.presentation == presentation
+                        && !incoming.dropped
+                        && incoming.held_position.is_none()
+                })
+                .filter_map(|incoming| {
+                    let pos = incoming.position?;
+                    Some((
+                        incoming.offer.id(),
+                        pos,
+                        incoming.tracker.clone(),
+                        incoming.pointer,
+                    ))
+                })
+                .collect()
+        };
+        let mut changed = false;
+        let mut failure = ClosePanic::new();
+        for (id, pos, tracker, pointer) in offers {
+            let path = hit(pos, pointer);
+            let hits = path
+                .as_ref()
+                .and_then(|p| receivers_on_path(p, pos).ok())
+                .unwrap_or_default();
+            if tracker.matches_entered(&hits) {
+                continue;
+            }
+            changed = true;
+            failure.invoke(|| {
+                self.update_incoming(presentation, id, pos, &mut |_, _| path.clone());
+            });
+        }
+        failure.finish();
+        changed
     }
 
     /// Deliver the first hover [`hold`](Self::hold) kept for `presentation`, in the order the

@@ -658,7 +658,7 @@ pub struct EditableTextState {
     /// The single notifier that drives the inner `AnimatedBuilder`.  Fires on
     /// text changes (forwarded from the controller listener) **and** on focus
     /// changes (forwarded from the FocusManager listener).
-    rebuild_notifier: flui_foundation::ChangeNotifier,
+    rebuild_notifier: Rc<flui_foundation::ChangeNotifier>,
     /// ID for the focus-change listener we added to the [`FocusManager`], so
     /// dispose removes exactly ours.
     focus_listening: Option<flui_foundation::Subscription>,
@@ -812,7 +812,7 @@ impl StatefulView for EditableText {
             parent: None,
             controller: Rc::new(RefCell::new(self.controller.clone())),
             controller_listener_id: None,
-            rebuild_notifier: flui_foundation::ChangeNotifier::new(),
+            rebuild_notifier: Rc::new(flui_foundation::ChangeNotifier::new()),
             focus_listening: None,
             eligibility_listening: None,
             ime_focus_listening: None,

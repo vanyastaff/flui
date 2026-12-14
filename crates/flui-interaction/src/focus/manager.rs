@@ -6,6 +6,7 @@
 
 use crate::containment::keep_first;
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -780,28 +781,41 @@ impl FocusManager {
         new: Option<&Rc<FocusNode>>,
         round: &mut PanicRecovery,
     ) {
-        let previous_path: Vec<_> = previous
+        let mut previous_path: SmallVec<[Rc<FocusNode>; 16]> = previous
             .into_iter()
             .flat_map(|node| node.ancestors())
             .collect();
-        let new_path: Vec<_> = new.into_iter().flat_map(|node| node.ancestors()).collect();
-        let previous_ids: FxHashSet<_> = previous_path.iter().map(|node| node.id()).collect();
-        let new_ids: FxHashSet<_> = new_path.iter().map(|node| node.id()).collect();
+        let mut new_path: SmallVec<[Rc<FocusNode>; 16]> =
+            new.into_iter().flat_map(|node| node.ancestors()).collect();
+        // Ancestors above the lowest common ancestor remain focused across the
+        // transition; popping the shared root suffix skips scanning them.
+        while let (Some(a), Some(b)) = (previous_path.last(), new_path.last())
+            && a.id() == b.id()
+        {
+            previous_path.pop();
+            new_path.pop();
+        }
 
-        let mut seen = FxHashSet::default();
-        let mut changed = Vec::new();
-        for node in previous_path {
-            if !new_ids.contains(&node.id()) && seen.insert(node.id()) {
-                changed.push(node);
+        let mut changed: SmallVec<[Rc<FocusNode>; 16]> = SmallVec::new();
+        for node in &previous_path {
+            let id = node.id();
+            if !new_path.iter().any(|candidate| candidate.id() == id)
+                && !changed.iter().any(|existing| existing.id() == id)
+            {
+                changed.push(Rc::clone(node));
             }
         }
-        for node in new_path {
-            if !previous_ids.contains(&node.id()) && seen.insert(node.id()) {
-                changed.push(node);
+        for node in &new_path {
+            let id = node.id();
+            if !previous_path.iter().any(|candidate| candidate.id() == id)
+                && !changed.iter().any(|existing| existing.id() == id)
+            {
+                changed.push(Rc::clone(node));
             }
         }
         for endpoint in [previous, new].into_iter().flatten() {
-            if seen.insert(endpoint.id()) {
+            let id = endpoint.id();
+            if !changed.iter().any(|existing| existing.id() == id) {
                 changed.push(Rc::clone(endpoint));
             }
         }
@@ -976,8 +990,8 @@ impl FocusManager {
         let removed = {
             let mut handlers = self.global_key_handlers.borrow_mut();
             handlers
-                .iter()
-                .position(|(id, _)| *id == registration)
+                .binary_search_by_key(&registration, |(id, _)| *id)
+                .ok()
                 .map(|index| handlers.remove(index))
         };
         let mut failure = FocusClosePanic::for_rejection(self.notification_failure_mode());
@@ -1050,7 +1064,7 @@ impl FocusManager {
         }
         self.settle_orphaned_focus();
 
-        let registrations: Vec<u64> = self
+        let registrations: SmallVec<[u64; 8]> = self
             .global_key_handlers
             .borrow()
             .iter()
@@ -1060,12 +1074,13 @@ impl FocusManager {
             if self.closed.get() {
                 return KeyEventResult::Ignored;
             }
-            let handler = self
-                .global_key_handlers
-                .borrow()
-                .iter()
-                .find(|(live, _)| *live == registration)
-                .map(|(_, handler)| Rc::clone(handler));
+            let handler = {
+                let handlers = self.global_key_handlers.borrow();
+                handlers
+                    .binary_search_by_key(&registration, |(live, _)| *live)
+                    .ok()
+                    .map(|index| Rc::clone(&handlers[index].1))
+            };
             let Some(handler) = handler else {
                 continue;
             };

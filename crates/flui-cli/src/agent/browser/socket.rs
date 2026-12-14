@@ -211,11 +211,17 @@ fn loopback_address(url: &str) -> Result<SocketAddr, LinkError> {
     };
     let rest = url.strip_prefix("ws://").ok_or_else(refused)?;
     let authority = rest.split('/').next().unwrap_or(rest);
-    let host = authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _)| host)
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let (inside, tail) = after_open.split_once(']').ok_or_else(refused)?;
+        if !tail.is_empty() && !tail.starts_with(':') {
+            return Err(refused());
+        }
+        inside
+    } else {
+        authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host)
+    };
     if host != "localhost" && !host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
         return Err(refused());
     }
@@ -409,6 +415,7 @@ mod tests {
             ("ws://127.0.0.1:9222/devtools/browser/abc", true),
             ("ws://localhost:9222/session", true),
             ("ws://[::1]:9222/session", true),
+            ("ws://[::1]evil:9222/session", false),
             ("ws://10.0.0.2:9222/session", false),
             ("ws://example.com:9222/session", false),
             ("wss://127.0.0.1:9222/session", false),

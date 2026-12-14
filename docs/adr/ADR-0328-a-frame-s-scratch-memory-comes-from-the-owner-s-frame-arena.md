@@ -92,9 +92,11 @@ unsafe impl Allocator for &FrameArena { /* bump; free and grow the last block in
   none, it frees its list of chunks as well, so nothing of a grown chain stays live. A
   reset that follows no allocation changes nothing, so passes with no scratch to list neither age
   the recent peaks nor release the chunk they sized. `reset` never allocates: when it keeps no
-  chunk, the next allocation opens one sized for the largest recent peak. So a steady frame bumps
-  through one kept chunk, an idle frame touches the global allocator not at all, and a chunk a
-  spike grew is released once 120 busy resets have passed without needing it.
+  chunk, the next allocation opens one sized for the second-largest recent peak (at least
+  `MIN_CHUNK`), so a one-off startup or navigation spike does not force the next light frame to
+  allocate a spike-sized chunk while two heavy frames still converge to one kept chunk. So a steady
+  frame bumps through one kept chunk, an idle frame touches the global allocator not at all, and a
+  chunk a spike grew is released once 120 busy resets have passed without needing it.
 - `FrameArena` is `!Send` and `!Sync` (it holds `Cell`s and pointers); no `unsafe impl` changes
   that. It holds no `static` and no thread-local.
 

@@ -201,12 +201,28 @@ pub(crate) fn measured_positions(event: &PointerEvent) -> impl Iterator<Item = O
 /// collapses the local motion leaves the root displacement itself. Non-finite
 /// input stays non-finite, which every tolerance treats as exceeded.
 pub(crate) fn slop_travel(local: Offset<f64>, global: Offset<f64>) -> Offset<f64> {
+    if !local.is_finite() || !global.is_finite() {
+        return Offset::new(f64::INFINITY, f64::INFINITY);
+    }
     let local_length = local.dx.hypot(local.dy);
     if local_length == 0.0 {
         return global;
     }
-    let scale = global.dx.hypot(global.dy) / local_length;
-    Offset::new(local.dx * scale, local.dy * scale)
+    let global_length = global.dx.hypot(global.dy);
+    if !local_length.is_finite() || !global_length.is_finite() {
+        return Offset::new(f64::INFINITY, f64::INFINITY);
+    }
+    // Normalize `local` before scaling by `global_length` so a subnormal
+    // `local_length` and a zero axis cannot form `0.0 * Inf = NaN`.
+    let result = Offset::new(
+        (local.dx / local_length) * global_length,
+        (local.dy / local_length) * global_length,
+    );
+    if result.is_finite() {
+        result
+    } else {
+        Offset::new(f64::INFINITY, f64::INFINITY)
+    }
 }
 
 /// [`slop_travel`] for each measured sample of `dispatch` from the Down at
@@ -272,8 +288,20 @@ pub enum GestureRecognizerState {
 
 #[cfg(test)]
 mod event_timeline_tests {
-    use super::EventTimeline;
+    use super::{EventTimeline, slop_travel};
+    use flui_foundation::geometry::Offset;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn slop_travel_avoids_nan_on_subnormal_local_and_zero_axis() {
+        let travel = slop_travel(Offset::new(1e-310, 0.0), Offset::new(100.0, 0.0));
+        assert!(travel.is_finite(), "expected finite travel, got {travel:?}");
+        assert!((travel.dx - 100.0).abs() < 1e-9 && travel.dy == 0.0);
+
+        let non_finite = slop_travel(Offset::new(f64::NAN, 0.0), Offset::new(10.0, 0.0));
+        assert!(!non_finite.dx.is_nan() && !non_finite.dy.is_nan());
+        assert!(non_finite.dx.is_infinite() && non_finite.dy.is_infinite());
+    }
 
     #[test]
     fn mixed_stamped_and_unstamped_events_stay_monotonic() {

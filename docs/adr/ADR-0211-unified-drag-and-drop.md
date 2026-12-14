@@ -193,9 +193,11 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
     (`DragOwner::withdraw_unregistered_answers`), one drag at a time. A failing one stays owed
     until an answer reaches the OS, and the owner asks for its next turn at once to tell it again.
     The OS refuses a drop rather than report an action no receiver takes. A committed
-    window's drop first runs its last hover at the drop's position, as delivered drops always
-    have; a receiver change under a resting pointer that no hover saw is an open gap
-    ([gaps](../gaps.md#an-os-drop-on-a-committed-window-can-land-on-a-receiver-the-os-did-not-ask)).
+    window's drop at the resting pointer position delivers directly to the receiver that
+    answered the OS without re-hit-testing a shifted tree, `DropTracker::finish` checks the
+    drop's action against that receiver's accepted mask, and both autoscroll (`DragOwner::tick`)
+    and committed frames (`DragOwner::recheck_resting_offers`) re-hit-test resting OS drags
+    when the receivers under them change.
 
 ## Consequences and verification
 

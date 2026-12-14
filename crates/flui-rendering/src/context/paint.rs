@@ -76,6 +76,10 @@ use crate::traits::{PaintClip, PaintOpacity, PaintTransform};
         reason = "the recorder handles each op, and a `_` arm would drop paint"
     )
 )]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a run is the op the recorder writes most, and a boxed list would cost every run the allocation its inline first command saves; the buffer of ops is kept across frames"
+)]
 pub enum FragmentOp {
     /// A sealed run of draw commands in the current layer space
     /// (node origin already baked into each command's transform).

@@ -119,6 +119,19 @@ impl RetainedTarget {
             .checked_mul(size.1.div_ceil(block_height) as usize)
             .and_then(|blocks| blocks.checked_mul(block_bytes))
             .ok_or(Error::PreparedResourceOverflow)?;
+        let dropped_obsolete = if !partial
+            && self.slot.as_ref().is_some_and(|slot| {
+                !self.valid
+                    || slot.size != size
+                    || slot.format != format
+                    || !Arc::ptr_eq(&slot.domain, domain)
+            }) {
+            self.slot = None;
+            self.valid = false;
+            true
+        } else {
+            false
+        };
         // Validate the committed source before taking ownership of the spare:
         // a stale partial plan must leave both live allocations intact for retry.
         let source = if partial {
@@ -138,9 +151,10 @@ impl RetainedTarget {
         let reusable = self.spare.take().filter(|slot| {
             slot.size == size && slot.format == format && Arc::ptr_eq(&slot.domain, domain)
         });
-        // Discarded incompatible spare may have registered an already-ready
-        // retirement callback; offer nonblocking progress before fresh admission.
-        if reusable.is_none() {
+        // Discarded incompatible spare or obsolete slot may have registered an
+        // already-ready retirement callback; offer nonblocking progress before
+        // fresh admission.
+        if reusable.is_none() || dropped_obsolete {
             domain.poll()?;
         }
         let previous_bytes = self
@@ -180,6 +194,7 @@ impl RetainedTarget {
                         | wgpu::TextureUsages::COPY_SRC
                         | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 Slot {
@@ -219,12 +234,74 @@ impl RetainedTarget {
     }
 
     pub(crate) fn commit(&mut self, candidate: CandidateTarget) {
-        self.spare = self.slot.replace(candidate.0);
+        let replaced = self.slot.replace(candidate.0);
+        let current = self.slot.as_ref().expect("BUG: slot just inserted");
+        self.spare = replaced.filter(|old| {
+            old.size == current.size
+                && old.format == current.format
+                && Arc::ptr_eq(&old.domain, &current.domain)
+        });
         self.valid = true;
     }
 
     #[cfg(test)]
     pub(crate) fn texture(&self) -> Option<&wgpu::Texture> {
         self.slot.as_ref().map(|slot| &slot.texture)
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_drops_incompatible_replaced_slot_instead_of_parking_in_spare() {
+        let Some((device, queue)) =
+            crate::tests::support::try_test_device_and_queue("RetainedTarget spare compat")
+        else {
+            return;
+        };
+        let domain = Arc::new(DeviceDomain::new(device, queue));
+        let mut target = RetainedTarget::default();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+
+        let mut enc1 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let c1 = target
+            .begin_encoded(&domain, (64, 64), format, false, &mut enc1)
+            .expect("first candidate");
+        target.commit(c1);
+        assert!(target.spare.is_none());
+
+        // Same size/format: replaced slot is reusable and parked in spare.
+        let mut enc2 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let c2 = target
+            .begin_encoded(&domain, (64, 64), format, false, &mut enc2)
+            .expect("second candidate");
+        target.commit(c2);
+        assert!(
+            target.spare.is_some(),
+            "same-size replaced slot stays reusable in spare"
+        );
+
+        // Different size: begin c3 at 128x64, then put a 64x64 slot back in place
+        // before committing c3 so commit() itself receives an incompatible replaced slot.
+        let mut enc3 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let c3 = target
+            .begin_encoded(&domain, (128, 64), format, false, &mut enc3)
+            .expect("resized candidate");
+        assert!(
+            !target.is_valid(),
+            "dropping incompatible slot in begin_encoded must also clear valid"
+        );
+        let mut enc4 = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
+        let c4 = target
+            .begin_encoded(&domain, (64, 64), format, false, &mut enc4)
+            .expect("old-size candidate");
+        target.commit(c4);
+        target.commit(c3);
+        assert!(
+            target.spare.is_none(),
+            "incompatible old-size slot replaced in commit() must not be parked in spare"
+        );
     }
 }

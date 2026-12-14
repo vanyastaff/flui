@@ -227,6 +227,10 @@ impl PlatformWindow for X11Window {
         Some(Rc::clone(&self.facets.chrome))
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        None
+    }
+
     /// Its sessions run over XDND on the loop's transfer.
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         Some(Rc::clone(&self.drag).drag_source(self.window_ref()))

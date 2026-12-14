@@ -30,7 +30,7 @@ use super::{
         ColorTarget, DepthTarget, MeshBatch, PbrPass, Scene3dPass, ShadowBatch, ShadowPass,
         TimestampSlots, WboitAccumPass, WboitResolvePass,
     },
-    resources::{AttachmentKey, CachedAttachment, MaterialViews, Scene3dResources},
+    resources::{AttachmentKey, MaterialViews, Scene3dResources},
     uniforms::{MESH_INSTANCE_SIZE, MeshInstance, SCENE_UNIFORMS_STRIDE, Scene3dUniforms},
 };
 
@@ -50,10 +50,19 @@ impl GpuReplay {
         let (vp_w, vp_h) = viewport.px;
         let logical_size = viewport.logical;
         let clear = scene.clear_color().to_rgba_f32_array();
+        let [cr, cg, cb] = if ctx.surface_format.has_srgb_suffix() {
+            [
+                flui_painting::styling::srgb_to_linear(clear[0].clamp(0.0, 1.0)),
+                flui_painting::styling::srgb_to_linear(clear[1].clamp(0.0, 1.0)),
+                flui_painting::styling::srgb_to_linear(clear[2].clamp(0.0, 1.0)),
+            ]
+        } else {
+            [clear[0], clear[1], clear[2]]
+        };
         let clear_wgpu = wgpu::Color {
-            r: f64::from(clear[0] * clear[3]),
-            g: f64::from(clear[1] * clear[3]),
-            b: f64::from(clear[2] * clear[3]),
+            r: f64::from(cr * clear[3]),
+            g: f64::from(cg * clear[3]),
+            b: f64::from(cb * clear[3]),
             a: f64::from(clear[3]),
         };
 
@@ -150,9 +159,12 @@ impl GpuReplay {
 
         // Step 2: Declare and compile the 3D pass DAG in `RenderGraph`
         // (`Shadow` -> `PBR` -> `WBOIT Accum` -> `WBOIT Resolve`).
+        // Only the first 4 lights are uploaded to `SceneUniforms`; scanning past
+        // index 3 would encode a 1024x1024 shadow pass that no light samples.
         let shadow_light = scene
             .lights()
             .iter()
+            .take(4)
             .enumerate()
             .find(|(_, l)| l.casts_shadows && l.intensity > 0.0);
         let has_shadow = shadow_light.is_some() && !instances.is_empty();
@@ -379,7 +391,7 @@ impl GpuReplay {
         }
         let output_mode = if surface_format == wgpu::TextureFormat::Rgba16Float {
             2.0
-        } else if surface_format.is_srgb() {
+        } else if surface_format.has_srgb_suffix() {
             1.0
         } else {
             0.0
@@ -451,8 +463,11 @@ impl GpuReplay {
                 continue;
             };
             let at = region_index(SCENE_UNIFORMS_STRIDE + u64::from(position) * MESH_INSTANCE_SIZE);
-            region[at..at + std::mem::size_of::<MeshInstance>()]
-                .copy_from_slice(bytes_of(&mesh_instance(inst, views)));
+            let surface_samples_linear = ctx.surface_format.has_srgb_suffix()
+                || matches!(ctx.surface_format, wgpu::TextureFormat::Rgba16Float);
+            region[at..at + std::mem::size_of::<MeshInstance>()].copy_from_slice(bytes_of(
+                &mesh_instance(inst, views, surface_samples_linear),
+            ));
         }
         let written = s3d.frame_data.write(device, queue, &region);
         recording.scene_offset = u32::try_from(written.offset)
@@ -528,7 +543,7 @@ impl GpuReplay {
         let (depth_view, msaa_view, wboit_views) = {
             let s3d = resources.scene3d_mut();
             let frame = s3d.current_frame();
-            let attachment = |slot: &mut Option<CachedAttachment>,
+            let attachment = |slot: &mut super::resources::AttachmentCache,
                               label: &'static str,
                               format: wgpu::TextureFormat,
                               samples: u32,
@@ -770,10 +785,14 @@ fn region_index(bytes: u64) -> usize {
 }
 
 /// The per-instance vertex data of `inst`, whose material resolved to `views`.
-fn mesh_instance(inst: &MeshInstance3d, views: &MaterialViews) -> MeshInstance {
+fn mesh_instance(
+    inst: &MeshInstance3d,
+    views: &MaterialViews,
+    surface_samples_linear: bool,
+) -> MeshInstance {
     let normal_cols = normal_matrix_cols(&inst.transform);
     let base_tex_mode = if views.is_live_premul {
-        2.0
+        if surface_samples_linear { 3.0 } else { 2.0 }
     } else if views.base.is_some() {
         1.0
     } else {

@@ -621,6 +621,20 @@ struct PublishedState {
     /// What each published node offered beyond its payload; a node with
     /// nothing to record has no entry.
     offers: FxHashMap<accesskit::NodeId, OfferRecord>,
+    /// The lists an incremental publish fills, kept empty between flushes.
+    scratch: PublishScratch,
+}
+
+/// The lists an incremental publish fills and empties on every flush. The
+/// mirror keeps them, so a steady flush reuses what the last one grew instead
+/// of allocating both again; a full publish builds a new mirror and starts
+/// them over.
+#[derive(Default)]
+struct PublishScratch {
+    /// The nodes whose translation differs from the mirror, in delivery order.
+    changed: Vec<(accesskit::NodeId, accesskit::Node)>,
+    /// What each examined node now offers beyond its payload.
+    offers: Vec<(accesskit::NodeId, OfferRecord)>,
 }
 
 impl PublishedState {
@@ -640,6 +654,7 @@ impl PublishedState {
             focus: update.focus,
             nodes: update.nodes.into_iter().collect(),
             offers: FxHashMap::default(),
+            scratch: PublishScratch::default(),
         }
     }
 
@@ -863,20 +878,38 @@ impl SemanticsOwner {
             && let Some((update, announced)) = self.full_update(None, None)
         {
             callback(&update);
-            self.commit_announcements(announced.as_ref(), self.revision);
+            let revision = self.next_revision();
+            self.commit_announcements(announced.as_ref(), revision);
+            self.revision = revision;
             let mut mirror = PublishedState::mirror_of(update);
             mirror.record_offers(&self.tree);
             self.published = Some(mirror);
+            self.full_publish_pending = false;
             // Same wholesale reset a full publish performs: claimants
             // re-seeded from the tree, stale removal notices discarded.
             self.focus_claimants = Self::scan_focus_claimants(&self.tree);
             self.relations = RelationIndex::scan(&self.tree);
             let _ = self.tree.take_removed_accessibility_ids();
+            let findings: Vec<SemanticsDiagnostic> = self
+                .tree
+                .rooted_nodes()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|sid| self.tree.get(sid))
+                .filter(|node| node.is_dirty())
+                .flat_map(findings_of)
+                .collect();
+            self.queue_diagnostics(findings);
+            #[cfg(debug_assertions)]
+            self.check_identifier_clashes();
+            self.tree.mark_all_clean();
             // The new adapter holds this route, which raises nothing.
             self.routes.reseed(&self.tree);
         } else {
-            // The new adapter was told nothing.
+            // The new adapter was told nothing; schedule a full publish once
+            // enabled if a tree exists.
             self.published = None;
+            self.full_publish_pending = self.tree.root().is_some();
             self.routes.forget();
         }
         self.callback = Some(callback);
@@ -1290,10 +1323,11 @@ impl SemanticsOwner {
         // The node as publication shows it: a state its role does not support
         // was not offered, so no request is resolved through it.
         let published = crate::applicability::retain_applicable(config.attributes());
-        // A disabled control takes no user action, whoever asks: the agent
-        // surface refuses it the same way. Focus, blur and reveal move the
-        // cursor or the viewport and stay available.
-        if (published.states.enabled == Some(false) || delivered.is_disabled())
+        // A disabled control, or a control inside a disabled ancestor, takes
+        // no user action, whoever asks: the agent surface refuses it the same
+        // way. Focus, blur and reveal move the cursor or the viewport and stay
+        // available.
+        if self.is_node_or_ancestor_disabled(target_id)
             && !matches!(
                 requested,
                 SemanticsAction::Focus | SemanticsAction::Blur | SemanticsAction::ScrollIntoView
@@ -1318,6 +1352,7 @@ impl SemanticsOwner {
             let mut steps = Vec::new();
             let mut current = Some(target_id);
             let mut target_rect = node.reveal_rect();
+            let mut target_render_object = render_object;
             let mut ancestors = FxHashSet::default();
             while let Some(id) = current {
                 if !ancestors.insert(id) {
@@ -1345,9 +1380,13 @@ impl SemanticsOwner {
                             target_rect,
                             viewport_rect,
                             scroll_position: ancestor.config().scroll_position(),
+                            target_render_object,
                         },
                     ));
                     target_rect = viewport_rect;
+                    target_render_object = ancestor
+                        .source_render_id()
+                        .or_else(|| ancestor.hosted_region().map(|(host, _)| host));
                 }
                 if id == root {
                     if !steps.is_empty() {
@@ -1649,11 +1688,46 @@ impl SemanticsOwner {
         }
     }
 
+    /// Whether `target_id` or any ancestor up to the tree root is disabled in
+    /// the published applicability attributes or delivered state. Bounded by
+    /// `self.tree.len()` so malformed cyclic hand-built trees terminate with
+    /// zero heap allocation.
+    pub(crate) fn is_node_or_ancestor_disabled(&self, target_id: SemanticsId) -> bool {
+        let root = self.tree.root();
+        let max_steps = self.tree.len();
+        let mut cursor = Some(target_id);
+        for _ in 0..max_steps {
+            let Some(current_id) = cursor else {
+                break;
+            };
+            let Some(current) = self.tree.get(current_id) else {
+                break;
+            };
+            let published = crate::applicability::retain_applicable(current.config().attributes());
+            let delivered_disabled = current
+                .accessibility_id()
+                .and_then(|aid| self.delivered(aid))
+                .is_some_and(Delivered::is_disabled);
+            if published.states.enabled == Some(false) || delivered_disabled {
+                return true;
+            }
+            if Some(current_id) == root {
+                break;
+            }
+            cursor = current.parent();
+        }
+        false
+    }
+
+    pub(crate) fn is_element_or_ancestor_disabled(&self, raw_id: u64) -> bool {
+        AccessibilityNodeId::from_u64(raw_id)
+            .and_then(|aid| self.tree.find_by_accessibility_id(aid))
+            .is_some_and(|sid| self.is_node_or_ancestor_disabled(sid))
+    }
+
     /// Marks a specific node as dirty.
     pub fn mark_dirty(&mut self, id: SemanticsId) {
-        if let Some(node) = self.tree.get_mut(id) {
-            node.mark_dirty();
-        }
+        self.tree.mark_dirty(id);
     }
 
     // ========== Flush to Platform ==========
@@ -2016,10 +2090,22 @@ impl SemanticsOwner {
         // resolution reads the mirror as what it holds. The liveness re-check
         // protects a node that returned: its removal notice is stale, not its
         // entry.
+        // Taken before `held` borrows the mirror, and returned on every path
+        // that keeps this mirror; the full publish builds a new one.
+        let PublishScratch {
+            mut changed,
+            offers: mut offer_updates,
+        } = std::mem::take(&mut state.scratch);
+        debug_assert!(
+            changed.is_empty() && offer_updates.is_empty(),
+            "BUG: a flush left its publish lists filled"
+        );
+
         let pruned: FxHashSet<accesskit::NodeId> = self
             .tree
-            .take_removed_accessibility_ids()
-            .into_iter()
+            .removed_accessibility_ids()
+            .iter()
+            .copied()
             .filter(|&raw| !self.tree.is_accessibility_id_live(raw))
             .map(accesskit::NodeId)
             .collect();
@@ -2045,7 +2131,11 @@ impl SemanticsOwner {
             }
         }
         self.relations.retain_live(&self.tree);
-        let mut anchors = self.relations.anchor_index(&self.tree);
+        let mut anchors = if self.relations.anchored.is_empty() {
+            crate::accesskit_translation::AnchorIndex::default()
+        } else {
+            self.relations.anchor_index(&self.tree)
+        };
         // A relation names only nodes the adapter holds: an anchored node the
         // last publication did not carry (an unattached one) is no target, or
         // the consumer would resolve an id it never received.
@@ -2059,10 +2149,9 @@ impl SemanticsOwner {
             examined += self.relations.anchored.len();
         }
 
-        let mut changed: Vec<(accesskit::NodeId, accesskit::Node)> = Vec::new();
-        // What each examined node now offers beyond its payload, recorded once
+        // `changed` collects what differs from the mirror; `offer_updates`
+        // what each examined node now offers beyond its payload, recorded once
         // the update carrying it is delivered (or found unchanged).
-        let mut offer_updates: Vec<(accesskit::NodeId, OfferRecord)> = Vec::new();
         let mut findings: Vec<SemanticsDiagnostic> = Vec::new();
         for sid in dirty {
             // The set is a conservative superset: skip members that died
@@ -2092,6 +2181,15 @@ impl SemanticsOwner {
                 continue;
             };
             let id = accesskit::NodeId(identity.as_u64());
+            // Skip unattached/orphaned dirty nodes that were never published:
+            // pushing them into `changed` would trigger a spurious full publish
+            // even though no attached ancestor references them.
+            if held(&id).is_none()
+                && !self.tree.has_unchecked_edges()
+                && !Self::is_rooted_in_tree(&self.tree, sid)
+            {
+                continue;
+            }
             offer_updates.push((id, OfferRecord::of(node)));
             let Some(data) = self.tree.publish_view(node) else {
                 continue;
@@ -2180,6 +2278,12 @@ impl SemanticsOwner {
             held(id).is_none_or(|published| published.children() != node.children())
         });
         if reshaped {
+            changed.clear();
+            offer_updates.clear();
+            state.scratch = PublishScratch {
+                changed,
+                offers: offer_updates,
+            };
             return self.publish_full(transient);
         }
         // Resolution mirrors `tree_to_update`'s `focused_node` + stable-id
@@ -2213,18 +2317,23 @@ impl SemanticsOwner {
             // a rebuild that reproduced the same tree. The adapter hears
             // nothing; the dirt is simply consumed. A rebuilt handler behind
             // an unchanged action is still that action.
+            let _ = self.tree.take_removed_accessibility_ids();
             for id in &pruned {
                 state.forget(*id);
             }
-            for (id, record) in offer_updates {
+            for (id, record) in offer_updates.drain(..) {
                 state.update_offers(id, record);
             }
+            state.scratch = PublishScratch {
+                changed,
+                offers: offer_updates,
+            };
             self.tree.mark_all_clean();
             self.queue_diagnostics(findings);
             return Some(0);
         }
 
-        let update = crate::TreeUpdate {
+        let mut update = crate::TreeUpdate {
             nodes: changed,
             tree: None,
             tree_id: accesskit::TreeId::ROOT,
@@ -2246,16 +2355,22 @@ impl SemanticsOwner {
         });
         // The mirror describes delivery, not the attempted update. A failed
         // callback leaves the dirty nodes available to retry unchanged input.
-        for (id, node) in &update.nodes {
-            state.nodes.insert(*id, node.clone());
-        }
+        // Delivered, the nodes move into the mirror: the adapter read them by
+        // reference, so the update has no further use for them.
+        let delivered = update.nodes.len();
+        state.nodes.extend(update.nodes.drain(..));
+        let _ = self.tree.take_removed_accessibility_ids();
         for id in &pruned {
             state.forget(*id);
         }
-        for (id, record) in offer_updates {
+        for (id, record) in offer_updates.drain(..) {
             state.update_offers(id, record);
         }
         state.focus = focus;
+        state.scratch = PublishScratch {
+            changed: update.nodes,
+            offers: offer_updates,
+        };
 
         self.tree.mark_all_clean();
         self.queue_diagnostics(findings);
@@ -2264,7 +2379,7 @@ impl SemanticsOwner {
             self.check_identifier_clashes();
         }
         self.revision = self.next_revision();
-        Some(update.nodes.len())
+        Some(delivered)
     }
 
     /// How many arena entries the last flush inspected — the scaling
@@ -2326,13 +2441,17 @@ impl SemanticsOwner {
     /// so the next [`Self::flush`] republishes the root with the new
     /// transform (the descendants inherit it and are not resent).
     ///
-    /// A non-finite or non-positive ratio is ignored, keeping the previous
-    /// one: it would publish degenerate or non-finite bounds.
+    /// A non-finite, non-positive, or subnormal ratio (or one whose reciprocal
+    /// is subnormal) is ignored, keeping the previous one: it would publish
+    /// degenerate or non-finite bounds.
     pub fn set_device_pixel_ratio(&mut self, device_pixel_ratio: f64) {
-        if !(device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0) {
+        if !(device_pixel_ratio.is_normal()
+            && device_pixel_ratio > 0.0
+            && device_pixel_ratio.recip().is_normal())
+        {
             tracing::warn!(
                 device_pixel_ratio,
-                "ignoring a non-finite or non-positive device pixel ratio for semantics"
+                "ignoring a non-finite, non-positive, or subnormal device pixel ratio for semantics"
             );
             return;
         }
@@ -2347,6 +2466,34 @@ impl SemanticsOwner {
         if let Some(root) = self.tree.root() {
             self.mark_dirty(root);
         }
+    }
+
+    /// Whether `sid` reaches `tree.root()` along reciprocal addressable
+    /// `parent()`/`children()` links, bounded by `tree.len()` to stay
+    /// cycle-safe.
+    fn is_rooted_in_tree(tree: &SemanticsTree, sid: SemanticsId) -> bool {
+        let Some(root) = tree.root() else {
+            return false;
+        };
+        let mut current = sid;
+        for _ in 0..=tree.len() {
+            if current == root {
+                return tree
+                    .get(root)
+                    .is_some_and(|node| node.accessibility_id().is_some());
+            }
+            let Some(parent_id) = tree.get(current).and_then(SemanticsNode::parent) else {
+                return false;
+            };
+            let Some(parent) = tree.get(parent_id) else {
+                return false;
+            };
+            if parent.accessibility_id().is_none() || !parent.children().contains(&current) {
+                return false;
+            }
+            current = parent_id;
+        }
+        false
     }
 
     /// The device pixel ratio the published root is scaled by.
@@ -2459,6 +2606,94 @@ mod tests {
             owner.examined_last_flush(),
             1 + 1 + sources.len(),
             "one dirty node, the anchored title and every clean relation source"
+        );
+    }
+
+    /// An incremental flush hands its lists back to the mirror empty, so the
+    /// next flush fills what this one grew, and the mirror then holds exactly
+    /// the nodes the adapter was given: moved there, not copied.
+    #[test]
+    fn an_incremental_flush_keeps_its_lists_and_moves_what_it_delivered() {
+        let delivered = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = Rc::clone(&delivered);
+        let mut owner = SemanticsOwner::new(Rc::new(move |update: &crate::TreeUpdate| {
+            sink.borrow_mut().push(update.nodes.clone());
+        }));
+        let labelled = |render: usize, label: &str| {
+            let mut node = SemanticsNode::new().with_source_render_id(RenderId::new(render));
+            node.config_mut().set_label(label);
+            node
+        };
+        let root = owner.insert(labelled(1, "List"));
+        let rows: Vec<SemanticsId> = (2..5)
+            .map(|render| owner.insert(labelled(render, "Row")))
+            .collect();
+        for &row in &rows {
+            owner.add_child(root, row);
+        }
+        owner.set_root(Some(root));
+        owner.flush();
+        assert_eq!(
+            owner
+                .published
+                .as_ref()
+                .map(|state| state.scratch.changed.capacity()),
+            Some(0),
+            "a full publish starts the lists over"
+        );
+
+        let scratch_of = |owner: &SemanticsOwner| {
+            let scratch = &owner.published.as_ref().expect("published").scratch;
+            assert!(
+                scratch.changed.is_empty() && scratch.offers.is_empty(),
+                "a flush hands its lists back empty"
+            );
+            (scratch.changed.as_ptr(), scratch.offers.as_ptr())
+        };
+        let mirrored = |owner: &SemanticsOwner, render: usize| {
+            let id = accesskit::NodeId(AccessibilityNodeId::from(RenderId::new(render)).as_u64());
+            owner
+                .published
+                .as_ref()
+                .expect("published")
+                .nodes
+                .get(&id)
+                .cloned()
+        };
+
+        owner.tree_mut().replace_node(rows[0], labelled(2, "First"));
+        assert_eq!(owner.flush(), 1, "one changed node is delivered");
+        let grown = scratch_of(&owner);
+        let kept = &owner.published.as_ref().expect("published").scratch;
+        assert!(
+            kept.changed.capacity() > 0 && kept.offers.capacity() > 0,
+            "the lists keep what the flush grew"
+        );
+        let sent = delivered.borrow().last().cloned().expect("an update");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            mirrored(&owner, 2).as_ref(),
+            Some(&sent[0].1),
+            "the mirror holds the node the adapter was given"
+        );
+
+        owner.mark_dirty(rows[1]);
+        assert_eq!(owner.flush(), 0, "an unchanged node delivers nothing");
+        assert_eq!(scratch_of(&owner), grown, "an empty diff keeps the lists");
+
+        owner.tree_mut().replace_node(rows[2], labelled(4, "Last"));
+        assert_eq!(owner.flush(), 1);
+        assert_eq!(
+            scratch_of(&owner),
+            grown,
+            "the next change fills the lists the last one grew"
+        );
+        let sent = delivered.borrow().last().cloned().expect("an update");
+        assert_eq!(mirrored(&owner, 4).as_ref(), Some(&sent[0].1));
+        assert_eq!(
+            mirrored(&owner, 2).as_ref(),
+            Some(&delivered.borrow()[1][0].1),
+            "an earlier delivery stays mirrored"
         );
     }
 
@@ -2718,6 +2953,135 @@ mod tests {
             owner.resolve_action(request(archive)).err(),
             refused,
             "an action the last update did not offer is not run"
+        );
+    }
+
+    #[test]
+    fn publish_incremental_retains_removed_ids_across_callback_panic() {
+        let should_panic = Rc::new(std::cell::Cell::new(false));
+        let flag = Rc::clone(&should_panic);
+        let mut owner = SemanticsOwner::new(Rc::new(move |_: &crate::TreeUpdate| {
+            assert!(!flag.get(), "injected semantics callback panic");
+        }));
+        let root_render = RenderId::new(1);
+        let removed_render = RenderId::new(2);
+        let sibling_render = RenderId::new(3);
+
+        let root_node = SemanticsNode::new().with_source_render_id(root_render);
+        let root = owner.insert(root_node);
+        owner.set_root(Some(root));
+
+        let mut doomed = SemanticsNode::new().with_source_render_id(removed_render);
+        doomed
+            .config_mut()
+            .add_custom_action("Archive", Rc::new(|_| {}));
+        let doomed_sid = owner.insert(doomed);
+        owner.add_child(root, doomed_sid);
+
+        let mut sibling = SemanticsNode::new().with_source_render_id(sibling_render);
+        sibling.config_mut().set_label("s1");
+        let sibling_sid = owner.insert(sibling);
+        owner.add_child(root, sibling_sid);
+
+        owner.flush();
+
+        // Replace `doomed_sid` in place with an unbound node (`accessibility_id() == None`, zero
+        // children so `unchecked_edges` remains false and `root` stays clean), recording
+        // `removed_render` in `removed_stable`, and mutate `sibling_sid` so `publish_incremental`
+        // enters callback delivery without escalating to `publish_full`.
+        owner
+            .tree_mut()
+            .replace_node(doomed_sid, SemanticsNode::new());
+        let mut updated_sibling = SemanticsNode::new().with_source_render_id(sibling_render);
+        updated_sibling.config_mut().set_label("s2");
+        owner.tree_mut().replace_node(sibling_sid, updated_sibling);
+
+        should_panic.set(true);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.flush();
+        }));
+        assert!(caught.is_err(), "panicking callback must unwind flush");
+
+        // Disarm the panic and retry `flush()`. The mirror (`published`) must prune the removed
+        // node's stable identity even though the first incremental attempt panicked before commit.
+        should_panic.set(false);
+        owner.flush();
+
+        let doomed_ak = accesskit::NodeId(AccessibilityNodeId::from(removed_render).as_u64());
+        let mirror = owner.published.as_ref().expect("published state");
+        assert!(
+            !mirror.nodes.contains_key(&doomed_ak),
+            "retry after callback panic must still prune removed accessibility IDs from the mirror"
+        );
+    }
+
+    #[test]
+    fn set_device_pixel_ratio_rejects_subnormal_values() {
+        let mut owner = SemanticsOwner::new(std::rc::Rc::new(|_| {}));
+        owner.set_device_pixel_ratio(2.0);
+        owner.set_device_pixel_ratio(f64::MIN_POSITIVE / 2.0);
+        owner.set_device_pixel_ratio(1e-310);
+        owner.set_device_pixel_ratio(f64::MAX);
+        assert_eq!(owner.device_pixel_ratio(), 2.0);
+    }
+
+    #[test]
+    fn set_callback_synchronizes_revision_and_clears_pending_flush() {
+        let mut owner = SemanticsOwner::new(std::rc::Rc::new(|_| {}));
+        owner.enable();
+        let root_render = flui_foundation::RenderId::new(1);
+        let root = owner
+            .tree_mut()
+            .insert(SemanticsNode::new().with_source_render_id(root_render));
+        owner.tree_mut().set_root(Some(root));
+
+        let deliveries = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let deliveries_cb = std::rc::Rc::clone(&deliveries);
+        let rev_before = owner.revision;
+        owner.set_callback(std::rc::Rc::new(move |_| {
+            deliveries_cb.set(deliveries_cb.get() + 1);
+        }));
+        assert_eq!(deliveries.get(), 1);
+        assert!(owner.revision > rev_before);
+        assert!(!owner.needs_flush());
+        owner.flush();
+        assert_eq!(
+            deliveries.get(),
+            1,
+            "flush immediately after set_callback must not emit a redundant full update"
+        );
+    }
+
+    #[test]
+    fn publish_incremental_skips_unattached_dirty_nodes() {
+        let mut owner = SemanticsOwner::new(std::rc::Rc::new(|_| {}));
+        owner.enable();
+        let root_render = flui_foundation::RenderId::new(1);
+        let orphan_render = flui_foundation::RenderId::new(2);
+        let root = owner
+            .tree_mut()
+            .insert(SemanticsNode::new().with_source_render_id(root_render));
+        owner.tree_mut().set_root(Some(root));
+
+        let full_updates = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let full_cb = std::rc::Rc::clone(&full_updates);
+        owner.set_callback(std::rc::Rc::new(move |update| {
+            if update.tree.is_some() {
+                full_cb.set(full_cb.get() + 1);
+            }
+        }));
+        assert_eq!(full_updates.get(), 1);
+
+        // Insert an unattached node and dirty it without attaching to root.
+        let orphan = owner
+            .tree_mut()
+            .insert(SemanticsNode::new().with_source_render_id(orphan_render));
+        owner.mark_dirty(orphan);
+        owner.flush();
+        assert_eq!(
+            full_updates.get(),
+            1,
+            "unattached dirty node must not trigger a spurious full publish"
         );
     }
 }

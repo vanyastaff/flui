@@ -10,15 +10,18 @@
 //! clamps, past a decal rect the caller gives it, and at or behind the camera
 //! plane (nearer than `homography::W_MIN`), it reads transparent black.
 
-use std::sync::Arc;
-
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::{ImageSampling, ImageTransform};
 
 pub(crate) use pipeline::ResamplePipeline;
 
-use crate::{error::GeometryError, graph::PassTarget, resources::uniform_pool::UniformPool};
+use crate::{
+    error::GeometryError,
+    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
+    graph::PassTarget,
+    resources::uniform_pool::UniformPool,
+};
 
 mod generated;
 mod homography;
@@ -48,13 +51,26 @@ pub(crate) fn apply_resample(
     target: &PassTarget,
     pipeline: &ResamplePipeline,
     uniform_pool: &mut UniformPool,
-    device: &Arc<wgpu::Device>,
+    device: &wgpu::Device,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) {
     let (x_axis, y_axis, origin) = (map.x_axis, map.y_axis, map.z_axis);
     let (mode, cubic_bc) = match filter {
         ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
         ResampleFilter::Cubic(cubic) => (1_u32, [cubic.b(), cubic.c()]),
+    };
+    // `resample.wgsl` tests `all(source >= decal.xy) && all(source <= decal.zw)`
+    // inclusively; emit inverted bounds for an empty decal so even `(0, 0)`
+    // decals to transparent black.
+    let decal_bounds = if decal.is_empty() {
+        [1.0_f32, 1.0, -1.0, -1.0]
+    } else {
+        [
+            decal.left() as f32,
+            decal.top() as f32,
+            decal.right() as f32,
+            decal.bottom() as f32,
+        ]
     };
     let uniform = resample::ResampleUniforms::new(
         [
@@ -65,12 +81,7 @@ pub(crate) fn apply_resample(
         ],
         [origin.x as f32, origin.y as f32],
         [source_size.0 as f32, source_size.1 as f32],
-        [
-            decal.left() as f32,
-            decal.top() as f32,
-            decal.right() as f32,
-            decal.bottom() as f32,
-        ],
+        decal_bounds,
         cubic_bc,
         mode,
         0,
@@ -81,47 +92,25 @@ pub(crate) fn apply_resample(
             homography::W_MIN as f32,
         ],
     );
-    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
     let sampler = match filter.filter_mode() {
         wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
         wgpu::FilterMode::Linear => &pipeline.linear_sampler,
     };
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Resample Bind Group"),
-        layout: &pipeline.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    {
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("FLUI Resample Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: target.ops,
-            })],
-            depth_stencil_attachment: None,
+    encode_single_source_filter(
+        SingleSourceFilterPass {
+            label: "FLUI Resample Pass",
+            pipeline: &pipeline.pipeline,
+            bind_group_layout: &pipeline.bind_group_layout,
+            sampler,
+            uniform_bytes: cast_slice(&[uniform]),
+            source,
+            target,
             timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, &bind_group, &[]);
-        render_pass.draw(0..6, 0..1);
-    }
+        },
+        uniform_pool,
+        device,
+        encoder,
+    );
 }
 
 /// How a resample reads between texels.

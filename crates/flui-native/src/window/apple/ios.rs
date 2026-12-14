@@ -47,9 +47,9 @@ use objc2_ui_kit::{
     UIKeyboardAnimationDurationUserInfoKey, UIKeyboardDidChangeFrameNotification,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
     UIKeyboardWillHideNotification, UIKeyboardWillShowNotification, UIPanGestureRecognizer,
-    UIPinchGestureRecognizer, UIRectEdge, UIRotationGestureRecognizer, UIScreen, UIScrollTypeMask,
-    UITouch, UITouchType, UITraitCollection, UITraitEnvironment, UIUserInterfaceStyle, UIView,
-    UIWindow, UIWindowScene,
+    UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIRectEdge, UIRotationGestureRecognizer,
+    UIScreen, UIScrollTypeMask, UITouch, UITouchType, UITraitCollection, UITraitEnvironment,
+    UIUserInterfaceStyle, UIView, UIWindow, UIWindowScene,
 };
 
 use crate::host;
@@ -341,6 +341,71 @@ define_class!(
                 self.pin_for_native_callback();
                 self.dispatch_trackpad(recognizer, TrackpadGesture::Hover);
             });
+        }
+
+        #[unsafe(method(canBecomeFirstResponder))]
+        fn can_become_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(pressesBegan:withEvent:))]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry("pressesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
+                self.pin_for_native_callback();
+                let handled = self.with_input_frame(|| {
+                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Began)
+                });
+                if !handled {
+                    // SAFETY: forwarding unhandled presses to `super` lets UIKit
+                    // handle system shortcuts and non-keyboard presses.
+                    unsafe {
+                        let _: () = msg_send![super(self), pressesBegan: presses, withEvent: event];
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(pressesEnded:withEvent:))]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry("pressesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
+                self.pin_for_native_callback();
+                let handled = self.with_input_frame(|| {
+                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Ended)
+                });
+                if !handled {
+                    // SAFETY: forwarding unhandled presses to `super` matches UIKit's
+                    // responder contract.
+                    unsafe {
+                        let _: () = msg_send![super(self), pressesEnded: presses, withEvent: event];
+                    }
+                }
+            });
+        }
+
+        #[unsafe(method(pressesCancelled:withEvent:))]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            os_entry(
+                "pressesCancelled:withEvent:",
+                (),
+                AfterPanic::Answer(|()| ()),
+                || {
+                    self.pin_for_native_callback();
+                    let handled = self.with_input_frame(|| {
+                        self.dispatch_presses(
+                            presses,
+                            crate::input::apple::ios_keys::PressPhase::Cancelled,
+                        )
+                    });
+                    if !handled {
+                        // SAFETY: forwarding unhandled presses to `super` matches UIKit's
+                        // responder contract.
+                        unsafe {
+                            let _: () =
+                                msg_send![super(self), pressesCancelled: presses, withEvent: event];
+                        }
+                    }
+                },
+            );
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
@@ -775,6 +840,31 @@ impl FluiView {
                 self.delivery().dispatch_input(event);
             }
         });
+    }
+
+    /// Translate each hardware keyboard `UIPress` in `presses` and deliver it
+    /// to the window handler; returns `true` if any press produced a keyboard
+    /// event so the caller knows whether to forward to `super`.
+    fn dispatch_presses(
+        &self,
+        presses: &NSSet<UIPress>,
+        phase: crate::input::apple::ios_keys::PressPhase,
+    ) -> bool {
+        let mtm = self.mtm();
+        let mut events = Vec::new();
+        {
+            let mut input = self.ivars().input.borrow_mut();
+            for press in presses.to_vec() {
+                events.extend(input.press(&press, phase, mtm));
+            }
+        }
+        if events.is_empty() {
+            return false;
+        }
+        for event in events {
+            self.delivery().dispatch_input(event);
+        }
+        true
     }
 
     /// The view's traits changed, or it moved to another window: what the
@@ -1413,8 +1503,11 @@ pub struct IOSWindow {
     /// The screen the scene is on, kept by the view; read by `display_id`.
     screen: Rc<Cell<ScreenIdentity>>,
     id: WindowId,
-    /// Why the window does not set the pointer's shape on this device.
-    pointer: flui_platform::CapabilityAbsence,
+    /// Why the window does not set the pointer's shape on this device; `None`
+    /// on an iPad running iOS 13.4 or later.
+    pointer: Option<flui_platform::CapabilityAbsence>,
+    /// The `UIPointerInteraction` installed on the view when `pointer.is_none()`.
+    pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
     /// Why the window does not lock the pointer on this device; `None` where
     /// it does ([`pointer_lock_absence`]).
     pointer_lock: Option<flui_platform::CapabilityAbsence>,
@@ -1523,6 +1616,9 @@ impl IOSWindow {
             view: Arc::new(NativeOwner::new(objc2::rc::Weak::from_retained(&view), mtm)),
         });
         let _ = view.ivars().text.set(Rc::clone(&facets.text));
+        let pointer_cursor = pointer
+            .is_none()
+            .then(|| crate::window::mobile_cursor::ios::uikit::PointerCursor::install(&view, mtm));
         Self {
             facets,
             native: NativeOwner::new(
@@ -1541,6 +1637,7 @@ impl IOSWindow {
             screen,
             id,
             pointer,
+            pointer_cursor,
             pointer_lock,
             locks: Rc::clone(locks),
             input_regions: RefCell::default(),
@@ -2409,16 +2506,31 @@ impl PlatformWindow for IOSWindow {
         Some(Rc::clone(&self.facets.chrome))
     }
 
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        None
+    }
+
     /// UIKit starts no OS drag session from this window yet; its input
     /// capabilities say so.
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
         None
     }
 
-    /// Not set, whichever cursor: an iPhone shows no pointer, and an iPad's
-    /// pointer style is not chosen by this host yet (`pointer_absence`).
-    fn set_cursor(&self, _cursor: &Cursor) -> Result<(), CursorError> {
-        Err(flui_platform::Unsupported::from(self.pointer).into())
+    /// Apply a `UIPointerStyle` on an iPad running iOS 13.4+ through the
+    /// view's `UIPointerInteraction`; refuses on iPhone, below iOS 13.4, or
+    /// for custom RGBA cursor images.
+    fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError> {
+        if self.admission.closed.get() {
+            return Err(flui_platform::Unsupported::new(
+                flui_platform::UnsupportedReason::NoWindow,
+            )
+            .into());
+        }
+        let style = crate::window::mobile_cursor::ios::decide(self.pointer, cursor)?;
+        if let Some(pointer_cursor) = &self.pointer_cursor {
+            pointer_cursor.set(style);
+        }
+        Ok(())
     }
 
     fn apply(&self, command: AdmittedCommand) -> Result<(), ApplyError> {

@@ -659,6 +659,11 @@ root's coordinates. A device a window leave swept is not probed until its next
 motion, and a surface that is rebound or released has no devices left to
 probe: the end of its input exits what they hovered and forgets them
 (`rebinding_or_releasing_a_surface_ends_what_it_had_open`).
+The refresh is told the presentation's hit revision at the time its hit tests read tracks
+(`PipelineOwner::hit_revision`), so after a frame that changed nothing a resting pointer is not
+probed. A surface's binding is not part of that revision, since a rebind or a release already
+ended its devices' hover. A refresh whose hit test failed, panicked in a render object or found
+the tree unreadable is forgotten, and the next frame probes again.
 
 The public `flui-testing` rows
 `a_secondary_contact_move_is_delivered_by_the_next_frame`,
@@ -831,7 +836,7 @@ A covered window owes its surface a frame where that frame would be shown on unc
 (`occluded_frame::Sight::owes`): the window may be covered (shown, unminimized, running,
 occluded, on a host whose `reports_occlusion` is available), its host keeps a covered window's
 last frame (`OccludedSurface::Kept`, which the host names through `PresentationWindow`: AppKit
-alone; X11 without a compositing manager keeps no image, a suspended Wayland toplevel's frames
+and Win32; X11 without a compositing manager keeps no image, a suspended Wayland toplevel's frames
 are held), and its session shows windows (`occluded_frame::Session`: the lock and the machine's
 sleep are two flags, set and cleared by `SessionLocked`/`SessionUnlocked` and `Sleep`/`Wake`, so
 a lock that outlasts a sleep still counts). The frame is the window's own (ADR-0389): its instant,

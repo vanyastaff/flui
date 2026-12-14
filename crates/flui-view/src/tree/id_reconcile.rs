@@ -461,9 +461,9 @@ pub(crate) fn reconcile_children_by_id(
     if render_children_changed {
         // A retake installs its destination-local provisional order before
         // update/observer callbacks. Later keyed claims may still permute the
-        // suffix, so request one authoritative full-tree synchronization after
-        // the entire build drain instead of scanning globally per parent.
-        tree.mark_render_reorder_needed();
+        // suffix, so record this parent's enclosing render frontier for
+        // post-build synchronization.
+        tree.mark_render_reorder_needed_for(parent_id);
     }
     if render_children_changed && let Some(parent_node) = tree.get(parent_id) {
         let element = parent_node.element();

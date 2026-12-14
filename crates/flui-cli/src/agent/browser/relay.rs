@@ -50,6 +50,12 @@ const CONNECT_RETRY: Duration = Duration::from_millis(100);
 /// How long a client waits for the page's export before it is closed.
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
 
+/// The most clients the relay holds at once; one past them is closed as it connects.
+pub(super) const MAX_CLIENTS: usize = 8;
+
+/// Maximum `accept` attempts in a single turn so a reconnect storm cannot starve active turns.
+const MAX_ACCEPTS_PER_TURN: usize = MAX_CLIENTS * 2;
+
 /// The most lines a client sends before its page connection is open.
 const MAX_QUEUED: usize = 16;
 
@@ -195,11 +201,24 @@ enum Outcome {
 }
 
 impl Turns {
+    /// Snapshots active client IDs on the stack without heap allocation.
+    fn snapshot_ids(&self, mut keep: impl FnMut(&Client) -> bool) -> ([u64; MAX_CLIENTS], usize) {
+        let mut ids = [0_u64; MAX_CLIENTS];
+        let mut len = 0;
+        for (&id, client) in &self.clients {
+            if len < MAX_CLIENTS && keep(client) {
+                ids[len] = id;
+                len += 1;
+            }
+        }
+        (ids, len)
+    }
+
     fn run(&mut self, listener: &Listener, stop: &AtomicBool) -> Result<(), LinkError> {
         while !stop.load(Ordering::SeqCst) {
             self.accept(listener);
-            let ids = self.clients.keys().copied().collect::<Vec<u64>>();
-            for id in ids {
+            let (ids, len) = self.snapshot_ids(|_| true);
+            for &id in &ids[..len] {
                 if let Outcome::Leave = self.turn(id)? {
                     self.leave(id);
                 }
@@ -216,9 +235,9 @@ impl Turns {
         Ok(())
     }
 
-    /// Takes every client waiting on the listener.
+    /// Takes waiting clients from the listener, bounded per turn.
     fn accept(&mut self, listener: &Listener) {
-        loop {
+        for _ in 0..MAX_ACCEPTS_PER_TURN {
             let stream = match listener.accept() {
                 Ok(stream) => stream,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
@@ -228,6 +247,11 @@ impl Turns {
                     return;
                 }
             };
+            if self.clients.len() >= MAX_CLIENTS {
+                // Dropped: the client reads the end of its connection.
+                crate::ui::debug("the agent relay closed a client past MAX_CLIENTS");
+                continue;
+            }
             let stream = match polled(stream) {
                 Ok(stream) => stream,
                 Err(error) => {
@@ -238,7 +262,7 @@ impl Turns {
             };
             let Some(next) = self.next_id.checked_add(1) else {
                 // Refused: an ID is never used twice.
-                return;
+                continue;
             };
             let id = self.next_id;
             self.next_id = next;
@@ -433,21 +457,16 @@ impl Turns {
             // whose every try the browser refused stays owed ([`Abandons::clear_sent`]).
             LinkEvent::Navigated => {
                 self.abandons.clear_sent();
-                let open = self
-                    .clients
-                    .iter()
-                    .filter(|(_, client)| {
-                        matches!(
-                            client.page,
-                            Page::Connected {
-                                state: Connection::Open | Connection::Refused { .. },
-                                ..
-                            }
-                        )
-                    })
-                    .map(|(id, _)| *id)
-                    .collect::<Vec<u64>>();
-                for id in open {
+                let (ids, len) = self.snapshot_ids(|client| {
+                    matches!(
+                        client.page,
+                        Page::Connected {
+                            state: Connection::Open | Connection::Refused { .. },
+                            ..
+                        }
+                    )
+                });
+                for &id in &ids[..len] {
                     self.leave(id);
                 }
             }
@@ -473,8 +492,8 @@ impl Turns {
     /// abandons owed get one try in all, and the closes and releases owed what fits, the last
     /// the relay can make, each waiting no longer than [`HOUSEKEEPING_TIMEOUT`].
     fn end(&mut self) {
-        let ids = self.clients.keys().copied().collect::<Vec<u64>>();
-        for id in ids {
+        let (ids, len) = self.snapshot_ids(|_| true);
+        for &id in &ids[..len] {
             self.leave(id);
         }
         if !self.abandons.is_empty() {

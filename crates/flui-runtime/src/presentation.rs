@@ -473,6 +473,9 @@ pub struct PresentationState {
     pub(super) keyboard: Cell<flui_platform::SoftKeyboard>,
     /// The system-bar overlay style its frames ask for, delivered on change.
     pub(crate) overlay_style: crate::overlay_style::OverlayStyleCoalescer,
+    /// The system-Back readiness and route location its route tree reports,
+    /// delivered on change.
+    pub(crate) system_navigation: crate::system_navigation::SystemNavigationCoalescer,
     /// The retained scene its frames patch and its sink draws (ADR-0304 §8).
     pub(crate) scene: crate::presentation_scene::SceneSlot,
     /// External textures its widgets register; the host drains it before each frame renders.
@@ -900,6 +903,14 @@ impl PresentationState {
         self.window.upgrade().map(|window| f(window.as_ref()))
     }
 
+    /// Report the presentation's current system-Back readiness and route
+    /// location to its window, deduplicated across frames and edits.
+    pub(crate) fn sync_system_navigation(&self) {
+        self.with_window(|window| {
+            self.system_navigation.sync(window, &self.url_owner);
+        });
+    }
+
     /// Total frames rendered successfully.
     pub(crate) fn frames_rendered(&self) -> u64 {
         self.frames_rendered.get()
@@ -962,11 +973,13 @@ impl PresentationState {
     pub(crate) fn has_pending_work_snapshot(&self) -> bool {
         self.widgets.has_pending_builds()
             || self.has_pending_layout_builder_work()
+            || self.semantics.has_full_republish_request()
             || self
                 .renderer
                 .root_pipeline_owner()
                 .try_with(|owner| {
-                    owner.has_pending_invalidations()
+                    owner.semantics_enabled() != self.semantics.semantics_enabled()
+                        || owner.has_pending_invalidations()
                         || (owner.has_dirty_nodes() || owner.has_stale_semantics())
                             && !owner.layout_waits_for_input()
                         || owner.has_pending_announcements()

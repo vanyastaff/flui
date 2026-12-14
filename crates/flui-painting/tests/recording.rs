@@ -127,6 +127,26 @@ pub(crate) fn isolated_append_scopes_only_a_run_that_changes_replay_state() {
     assert_eq!(combined.bounds(), Some(first.union(&last)));
 }
 
+/// A first run of one clip becomes the list's own buffer: its scope leaves
+/// the inline command for one buffer with room for all three commands.
+pub(crate) fn an_isolated_first_run_of_one_command_spills_once() {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the painting contracts count allocations"
+    );
+    let run = flui_painting::testing::record(|canvas| {
+        canvas.clip_rect(Rect::from_xywh(0.0, 0.0, 10.0, 10.0));
+    });
+    let mut combined = DisplayList::new();
+    let (spent, ()) = HeapCounts::during(|| combined.append_isolated(run));
+    assert_eq!(
+        (combined.len(), spent.allocations, spent.reallocations),
+        (3, 1, 0)
+    );
+}
+
 fn rect_paint(cmd: DrawCommand<'_>) -> &Arc<Paint> {
     match cmd.op {
         DrawOp::Rect { paint, .. } => paint,
@@ -615,6 +635,48 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             }),
             Refusal::Unbounded,
         ),
+        (
+            "save_layer (paint stroke_width)",
+            Box::new(move |c| {
+                let mut paint = Paint::fill(Color::rgba(10, 20, 30, 128))
+                    .with_blend_mode(BlendMode::Multiply)
+                    .with_anti_alias(false);
+                paint.stroke_width = NAN;
+                c.save_layer(Some(rect), &paint);
+                c.restore();
+            }),
+            Refusal::Unbounded,
+        ),
+        (
+            "save_layer (paint dash)",
+            Box::new(move |c| {
+                let mut paint = Paint::fill(Color::rgba(10, 20, 30, 128))
+                    .with_blend_mode(BlendMode::Multiply)
+                    .with_anti_alias(false);
+                paint.dash_pattern = Some(DashPattern::new(vec![2.0, NAN], 0.0));
+                c.save_layer(Some(rect), &paint);
+                c.restore();
+            }),
+            Refusal::Unbounded,
+        ),
+        (
+            "save_layer (paint shader)",
+            Box::new(move |c| {
+                let paint = Paint::fill(Color::rgba(10, 20, 30, 128))
+                    .with_blend_mode(BlendMode::Multiply)
+                    .with_anti_alias(false)
+                    .with_shader(Shader::linear_gradient(
+                        Offset::ZERO,
+                        Offset::new(NAN, 10.0),
+                        vec![Color::RED, Color::BLUE],
+                        None,
+                        TileMode::Clamp,
+                    ));
+                c.save_layer(Some(rect), &paint);
+                c.restore();
+            }),
+            Refusal::Unbounded,
+        ),
     ];
     rows
 }
@@ -690,10 +752,16 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
                 ops.as_slice(),
                 [
                     DrawOp::Save,
-                    DrawOp::SaveLayer { bounds: None, .. },
+                    DrawOp::SaveLayer { bounds: None, paint },
                     DrawOp::RestoreLayer,
                     DrawOp::Restore,
-                ]
+                ] if paint.stroke_width.is_finite()
+                    && paint.dash_pattern.is_none()
+                    && paint.shader.is_none()
+                    && (!name.starts_with("save_layer (paint")
+                        || (paint.color == Color::rgba(10, 20, 30, 128)
+                            && paint.blend_mode == flui_painting::paint::BlendMode::Multiply
+                            && !paint.anti_alias))
             ),
         };
         let counted = list.non_finite().geometry == 1 && list.non_finite().transform == 0;
@@ -702,6 +770,51 @@ pub(crate) fn a_non_finite_op_is_refused_by_kind() {
         }
     }
     assert!(failures.is_empty(), "refused by kind: {failures:#?}");
+
+    // When `save_layer` is refused for non-finite bounds while its `Paint` is finite,
+    // the replacement `DrawOp::SaveLayer` keeps the original `Arc<Paint>` (including finite shader and anti_alias).
+    let finite_shaded = Paint::fill(Color::rgba(40, 80, 120, 200))
+        .with_blend_mode(flui_painting::paint::BlendMode::Screen)
+        .with_anti_alias(false)
+        .with_shader(flui_painting::paint::Shader::linear_gradient(
+            Offset::ZERO,
+            Offset::new(10.0, 0.0),
+            vec![Color::RED, Color::BLUE],
+            None,
+            flui_painting::paint::TileMode::Clamp,
+        ));
+    let finite_paint_refused = flui_painting::testing::record(|canvas| {
+        canvas.draw_rect(Rect::from_xywh(0.0, 0.0, 4.0, 4.0), &finite_shaded);
+        canvas.save_layer(
+            Some(Rect::from_xywh(f64::NAN, 0.0, 10.0, 10.0)),
+            &finite_shaded,
+        );
+        canvas.restore();
+    });
+    let kept_cmds: Vec<DrawCommand<'_>> = finite_paint_refused.iter().collect();
+    match (kept_cmds[0].op, kept_cmds[1].op) {
+        (
+            DrawOp::Rect {
+                paint: drawn_paint, ..
+            },
+            DrawOp::SaveLayer {
+                bounds: None,
+                paint: layer_paint,
+            },
+        ) => {
+            assert!(
+                Arc::ptr_eq(drawn_paint, layer_paint),
+                "finite SaveLayer paint must keep its interned Arc<Paint> when refused for bounds"
+            );
+            assert!(layer_paint.shader.is_some());
+            assert_eq!(
+                layer_paint.blend_mode,
+                flui_painting::paint::BlendMode::Screen
+            );
+            assert!(!layer_paint.anti_alias);
+        }
+        other => panic!("expected Rect + unbounded SaveLayer, got {other:?}"),
+    }
 
     // Under a non-finite transform: the draw, the clip and the save-layer are
     // refused for the transform, and the markers stay, under the identity.
@@ -1769,4 +1882,104 @@ pub(crate) fn a_canvas_reports_that_its_placement_was_used_until_its_recording_e
     assert!(canvas.placement_used());
     let _ = canvas.take_recording();
     assert!(!canvas.placement_used());
+}
+
+/// Interning hundreds of distinct paints deduplicates equal paints (including
+/// `-0.0` vs `+0.0` floats, shaders, and dash patterns) without quadratic pool
+/// scans, keeps distinct middle-element dashes/stops apart, and releases the
+/// auxiliary index capacity on `take_recording` / `reset`.
+pub(crate) fn interning_many_paints_deduplicates_across_signed_zero_and_shaders() {
+    use flui_foundation::geometry::Offset;
+    use flui_painting::paint::{
+        DashPattern, GradientColorSpace, Image, ImageShader, Shader, TileMode,
+    };
+
+    let rect = Rect::from_xywh(0.0, 0.0, 8.0, 8.0);
+    let tile_img = Image::solid_color(4, 4, Color::GREEN);
+    let mut canvas = Canvas::new();
+
+    let build_paint = |i: u8, zero: f64, img: &Image| {
+        let mut paint = Paint::fill(Color::rgb(i, 255 - i, i / 2));
+        paint.stroke_width = zero;
+        if i.is_multiple_of(8) {
+            paint.dash_pattern = Some(DashPattern::new(vec![4.0, zero, 2.0], zero));
+        }
+        paint.shader = match i % 16 {
+            0 => Some(Shader::linear_gradient(
+                Offset::new(zero, zero),
+                Offset::new(10.0, zero),
+                vec![Color::rgb(i, 0, 0), Color::GREEN, Color::BLUE],
+                Some(vec![zero, 0.5, 1.0]),
+                TileMode::Clamp,
+            )),
+            1 => Some(Shader::radial_gradient(
+                Offset::new(zero, 4.0),
+                8.0,
+                vec![Color::RED, Color::BLUE],
+                Some(vec![zero, 1.0]),
+                TileMode::Mirror,
+                Some(Offset::new(zero, 1.0)),
+                Some(zero),
+            )),
+            2 => Some(Shader::sweep_gradient(
+                Offset::new(zero, zero),
+                vec![Color::RED, Color::BLUE],
+                Some(vec![zero, 1.0]),
+                TileMode::Repeat,
+                zero,
+                std::f64::consts::TAU,
+            )),
+            3 => Some(Shader::solid(Color::rgb(i, 10, 20))),
+            4 => Some(Shader::image(
+                ImageShader::from_image(img.clone(), TileMode::Clamp, TileMode::Repeat)
+                    .with_transform([[1.0, zero, zero], [zero, 1.0, zero], [zero, zero, 1.0]]),
+            )),
+            5 => Some(Shader::InColorSpace {
+                shader: Box::new(Shader::linear_gradient(
+                    Offset::new(zero, zero),
+                    Offset::new(8.0, zero),
+                    vec![Color::RED, Color::BLUE],
+                    None,
+                    TileMode::Clamp,
+                )),
+                color_space: GradientColorSpace::Oklab,
+            }),
+            _ => None,
+        };
+        paint
+    };
+
+    for i in 0..=u8::MAX {
+        canvas.draw_rect(rect, &build_paint(i, 0.0, &tile_img));
+    }
+    for i in 0..=u8::MAX {
+        canvas.draw_rect(rect, &build_paint(i, -0.0, &tile_img));
+    }
+
+    // Two paints that differ only in a middle dash interval or middle gradient stop must NOT share an Arc.
+    let mut dash_a = Paint::stroke(Color::WHITE, 2.0);
+    dash_a.dash_pattern = Some(DashPattern::new(vec![4.0, 1.0, 2.0, 4.0], 0.0));
+    let mut dash_b = Paint::stroke(Color::WHITE, 2.0);
+    dash_b.dash_pattern = Some(DashPattern::new(vec![4.0, 3.0, 2.0, 4.0], 0.0));
+    canvas.draw_rect(rect, &dash_a);
+    canvas.draw_rect(rect, &dash_b);
+
+    let list = canvas.take_recording();
+    let cmds: Vec<DrawCommand<'_>> = list.iter().collect();
+    assert_eq!(cmds.len(), 514);
+    for i in 0..256 {
+        assert!(
+            Arc::ptr_eq(rect_paint(cmds[i]), rect_paint(cmds[i + 256])),
+            "paint {i} must share one Arc across +0.0 and -0.0 fields"
+        );
+    }
+    assert!(
+        !Arc::ptr_eq(rect_paint(cmds[512]), rect_paint(cmds[513])),
+        "paints differing in middle dash intervals must keep distinct Arcs"
+    );
+    let (paints, _) = canvas.kept_room();
+    assert!(
+        paints <= 4,
+        "take_recording shrinks paint pool room to {paints}"
+    );
 }

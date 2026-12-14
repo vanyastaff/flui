@@ -232,8 +232,9 @@ pub(crate) struct ViewContext {
     text: Box<dyn ViewText>,
     /// The `keyDown:` event inside `interpretKeyEvents:`, null otherwise: what
     /// `doCommandBySelector:`, which the input method calls during it, hands
-    /// back to the input.
-    pending_key_event: Cell<*const NSEvent>,
+    /// back to the input, paired with whether marked text was active when the
+    /// press arrived.
+    pending_key_event: Cell<PendingKey>,
     /// The appearance last reported to the window's snapshot; AppKit also
     /// re-resolves the effective appearance for changes that keep the theme,
     /// such as the accent colour.
@@ -419,6 +420,16 @@ define_class!(
         #[unsafe(method(pressureChangeWithEvent:))]
         fn pressure_change_with_event(&self, event: &NSEvent) {
             Self::input(self, "pressureChangeWithEvent:", event);
+        }
+
+        #[unsafe(method(tabletPoint:))]
+        fn tablet_point(&self, event: &NSEvent) {
+            Self::input(self, "tabletPoint:", event);
+        }
+
+        #[unsafe(method(tabletProximity:))]
+        fn tablet_proximity(&self, event: &NSEvent) {
+            Self::input(self, "tabletProximity:", event);
         }
 
         #[unsafe(method(beginGestureWithEvent:))]
@@ -724,12 +735,21 @@ define_class!(
                 // keeps alive across the `interpretKeyEvents:` call whose
                 // dispatch is on this stack, the only window in which this
                 // runs with it set (`PendingKeyEvent`).
-                let Some(event) = (unsafe { pending.as_ref() }) else {
+                let Some(event) = (unsafe { pending.event.as_ref() }) else {
                     tracing::trace!(
                         "doCommandBySelector: outside a pending key press; command dropped"
                     );
                     return;
                 };
+                if crate::input::apple::keys::ends_marked_text(
+                    event.keyCode(),
+                    pending.had_marked_text,
+                ) {
+                    tracing::trace!(
+                        "doCommandBySelector: Enter ended a dead-key composition; key press dropped"
+                    );
+                    return;
+                }
                 self.deliver(event);
             });
         }
@@ -787,7 +807,8 @@ impl FluiContentView {
             self.deliver(event);
             return;
         }
-        let _restore = PendingKeyEvent::hold(&context.pending_key_event, event);
+        let had_marked_text = context.text.marked_range().is_some();
+        let _restore = PendingKeyEvent::hold(&context.pending_key_event, event, had_marked_text);
         self.interpretKeyEvents(&NSArray::from_slice(&[event]));
     }
 
@@ -827,17 +848,35 @@ impl FluiContentView {
     }
 }
 
+/// A `keyDown:` event in flight through `interpretKeyEvents:` and whether
+/// marked text was active when it arrived.
+#[derive(Clone, Copy)]
+struct PendingKey {
+    event: *const NSEvent,
+    had_marked_text: bool,
+}
+
+impl PendingKey {
+    const EMPTY: Self = Self {
+        event: std::ptr::null(),
+        had_marked_text: false,
+    };
+}
+
 /// The `keyDown:` event `interpretKeyEvents:` is dispatching, until it
 /// returns or unwinds: the event before it is put back on drop.
 struct PendingKeyEvent<'a> {
-    slot: &'a Cell<*const NSEvent>,
-    previous: *const NSEvent,
+    slot: &'a Cell<PendingKey>,
+    previous: PendingKey,
 }
 
 impl<'a> PendingKeyEvent<'a> {
-    fn hold(slot: &'a Cell<*const NSEvent>, event: &NSEvent) -> Self {
+    fn hold(slot: &'a Cell<PendingKey>, event: &NSEvent, had_marked_text: bool) -> Self {
         Self {
-            previous: slot.replace(std::ptr::from_ref(event)),
+            previous: slot.replace(PendingKey {
+                event: std::ptr::from_ref(event),
+                had_marked_text,
+            }),
             slot,
         }
     }
@@ -867,7 +906,7 @@ pub(crate) fn create(
         delivery,
         input: (hooks.input)(),
         text: (hooks.text)(),
-        pending_key_event: Cell::new(std::ptr::null()),
+        pending_key_event: Cell::new(PendingKey::EMPTY),
         // Read from the view once it exists, below.
         appearance: Cell::new(Brightness::Light),
     };

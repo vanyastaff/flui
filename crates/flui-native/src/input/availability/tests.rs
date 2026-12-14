@@ -38,7 +38,7 @@ fn every_backend_states_its_availability() {
         (
             "macos",
             table::macos(),
-            [Unavailable, Native, Native, Unavailable, Unavailable],
+            [Native, Native, Native, Unavailable, Unavailable],
         ),
         (
             "ios",

@@ -224,6 +224,16 @@ destroyed under the same `FirstPanic` containment (ADR-0281 §3).
 `harness_viewport_replacement_finishes_subscription_migration_after_failure`
 cover both viewport types, competing failures, stale callbacks and recovery.
 
+### A viewport is a repaint boundary
+
+`RenderViewport` and `RenderShrinkWrappingViewport` answer `true` from
+`is_repaint_boundary`, as Flutter's `RenderViewportBase` does (ADR-0441). A
+scroll view's slivers record into the viewport's own content, so a repaint above
+the viewport places its slot without walking the rows the clip hides, and a
+repaint inside it stays in its content. `harness_viewport_is_a_repaint_boundary`
+checks both types and that a sibling's repaint paints as many nodes over 400 rows
+as over 4.
+
 ### Delegate subscriptions own cancellation and revoke callbacks before callouts
 
 CustomPaint and Flow retain the actual listenable and registration ID. Cleanup
@@ -292,6 +302,35 @@ baseline use the same positioned-child calculation.
 `harness_flex_vertical_direction_positions_and_reports_baselines` covers both
 axes and RTL, while `vertical_direction_updates_mounted_flex_children` covers
 the widget configuration path and updates without remounting.
+
+### A flex searches its children's rects when they stay in their sizes
+
+`RenderFlex::hit_test` calls `hit_test_children_in_sequence` along its main axis when its spacing
+is not negative: `compute_child_offsets` clamps the free space, so alignment only adds space
+between children, and each child starts after the one before it in index order or, for `Rtl` or
+`Up`, in reverse. With negative spacing the children overlap, and it tests them from the last, as
+before; NaN spacing fails the comparison and scans the same way. The search runs only while every
+child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
+([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
+`RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
+`RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
+`RenderTable`, `RenderWrap`, `RenderGrid`, `RenderParagraph`, `RenderRepaintBoundary` and
+`RenderOpacity` declare it: each one's `hit_test` misses outside its size before anything else,
+and none has a hit-test transform or an expanded hit area. A type that is hit outside its size on
+purpose (`RenderTransform`, `RenderFractionalTranslation`, `RenderRotatedBox`,
+`RenderAnimatedTransform`, a follower, `RenderContainer` with a transform, `RenderHitSlop`) must
+not declare it. `RenderTable::hit_test` binary-searches its `row_tops` and calls
+`try_hit_test_children_in_sequence` on each candidate row's horizontal range while every cell
+stayed inside its row interval, falling back to scanning otherwise. `RenderWrap::hit_test` tests
+any shown overflow indicator first, then binary-searches its committed cross-axis run intervals
+and calls `try_hit_test_children_in_sequence` on each candidate run's leading children along its
+main axis. `RenderGrid::hit_test` binary-searches its committed row intervals and calls
+`try_hit_test_children_in_sequence` on each candidate row's horizontal range when every child has
+a single-row span, stays inside its cell, and appears in row-major order, falling back to scanning
+otherwise. The slivers still test every child. The rows of
+[`tests/harness/flex_hit.rs`](tests/harness/flex_hit.rs) compare the search with a scan on both
+axes and directions, all six main and three cross alignments, two spacings, whole and fractional
+sizes, tables, wraps, grids and children overflowing the flex, and pin the fallbacks.
 
 ### An overflow bar decides its form once, and its intrinsic heights estimate it
 
@@ -387,11 +426,11 @@ fills never fits and belongs last.
 The shown child and its baselines are one record, cleared when a layout starts and written when
 it returns a size the walk accepts, so a layout that fails or is refused shows nothing until one
 succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. A
-pass in which a probe fails commits the last alternative while the walk keeps the object needing
-layout, so until the probe is poisoned or recovers paint skips the object and hit testing and
-semantics reach the last alternative; the object cannot tell that pass from one that serves a
-poisoned probe's stand-in, which it should show
-([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+pass in which a probe fails commits the last alternative; while the direct probe child itself has
+open retriable failures the walk keeps the object unsettled (`RenderFlags::LAYOUT_UNSETTLED`), so
+paint, hit testing and semantics all skip it until the probe poisons or recovers, whereas a
+deeper failure contained by a wrapper probe leaves the wrapper unsettled while this object settles
+on and paints the last alternative.
 The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
 `tests/harness/first_that_fits.rs` and the shared row
 `harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` pin each rule, and
@@ -575,8 +614,8 @@ box hit test rejects a point outside the box's own size, so the child is hit
 only inside the box (Flutter #19445). A parent sized to contain the child is
 the remedy, not a hit test that reaches outside the box.
 
-`RenderToolbarItems` still clips its paint from a flag of its own and reports
-no clip to the walks ([gaps](../../docs/gaps.md#a-toolbars-overflow-clip-cuts-off-paint-but-not-semantics-or-input-regions)).
+`RenderToolbarItems` keeps its overflow clip in `OverflowClip` and reports it
+to the semantics and input-region walks through `describe_approximate_paint_clip`.
 
 Tests: the `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`
 and `harness_<object>_cuts_semantics_and_regions_at_its_overflow_clip` rows,
@@ -1091,8 +1130,9 @@ else of the tree.
   the cross axis runs backward the inset is on the far side and the row starts
   at the leading edge.
 
-The rows a block hides are still built while it animates
-([gaps](../../docs/gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)). The rows
+Rows hidden whole by a reveal clip are skipped during band cutting and
+absent-row requests, so a large revealing block does not build hidden rows or
+starve visible rows after it. The rows
 of `tests/harness/tree_sliver.rs` (`family_tree_sliver`)
 pin these rules, and the tree sliver is one of the shown family's lazy slivers
 (`tests/harness/shown.rs`).
@@ -1133,7 +1173,9 @@ no child is hit or published until a layout succeeds. A panic poisons the sliver
 a descendant is marked as needing layout, and a later pass that skips it serves its parent
 the last geometry it committed: the sliver paints a blank band of that extent, and the
 slivers after it keep their places. A pass in which a child's layout
-failed and was handed a stand-in still commits ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+failed and was handed a stand-in still commits: while the child remains unpoisoned, the pipeline
+keeps the sliver unsettled (`RenderFlags::LAYOUT_UNSETTLED`) so paint, hit testing and semantics
+all skip it until the child poisons or recovers.
 A hit is read back into
 the sliver's paint coordinates through the directions and paint extent of the
 committed layout, so a child is hit where it is painted in every axis and growth
@@ -1186,9 +1228,9 @@ raised to the minimum. The child is laid out between the minimum and what the sc
 the maximum, and the obstruction is the minimum. Prototypes are laid out and have no part in
 the header's `SliverParts`, so they are not painted, hit or published. A size the walk
 substituted (`BoxChildSize::StandIn`), an intrinsic query after which the pass is degraded and
-a non-finite intrinsic measure nothing (ADR-0054). A poisoned child answers an intrinsic query
-without degrading the pass, so the child's answer counts only when its last layout under the
-header was measured in a pass that had not degraded ([gaps](../../docs/gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+a non-finite intrinsic measure nothing (ADR-0054). A poisoned node counts a degradation when
+answering an intrinsic query and ancestors do not cache degraded intrinsic answers, so the child's
+answer counts only when measured without degradation.
 Over a stand-in for a measure the header writes nothing, its `Layout` facts say
 `measured=false`, and it lays out with both extents of the last layout it wrote, or zero for
 each stand-in before it has one. The resizing header's own child is not one of its measures:
@@ -1241,10 +1283,10 @@ record beside `OverflowClip` and `SliverParts`: `every_keeper_of_a_shown_record_
 names all three, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
-stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
-once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
-over the serving pass's constraints, so after a scroll the shape and the content the served child
-paints part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)).
+stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
+once poisoned,
+over the served child's constraints (`SliverLayoutContext::served_child_constraints`), so after a
+scroll the shape still matches where the served child paints.
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
 the record without a shape: the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
@@ -1267,8 +1309,9 @@ axis direction, not at the visible slice (flutter/flutter#107498), and a child t
 itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
 that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
 zero geometry in the pass that fails, which is not painted, and the geometry it last committed
-once poisoned, which the rectangle covers over the serving pass's constraints, so after a scroll
-the decoration and the content part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)). A rectangle
+once poisoned, which the rectangle covers over the served child's constraints
+(`SliverLayoutContext::served_child_constraints`), so after a scroll the decoration still covers
+where the served child paints. A rectangle
 that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
 painted without the decoration. The geometry is the child's, so a child that is not visible
 paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the
@@ -1500,11 +1543,9 @@ as follows.
   a residual the list leaves at its edge goes on in the header or in the scrollable around it
   under the same sequence (§4): `collapsing_header_inherits_the_fling_across_its_collapse`,
   `fling_handoff_inherits_sequence_across_three_levels`. The residual is the run's speed at the
-  edge and the outer list's first moving frame goes at it
-  (`a_fling_handed_across_the_boundary_keeps_its_speed`), but neither list moves in the frame
-  after the crossing
-  ([gaps](../../docs/gaps.md#a-fling-handed-to-the-scrollable-around-it-stands-still-for-a-frame)),
-  and no fling is handed the other way, from the outer list to the inner one
+  edge and the outer list moves at it on the frame right after the crossing
+  (`a_fling_handed_across_the_boundary_keeps_its_speed`), though no fling is handed the other way,
+  from the outer list to the inner one
   ([gaps](../../docs/gaps.md#a-fling-is-never-handed-from-a-scrollable-to-the-one-inside-it)).
 - **A snapping header under a pull to refresh**. `post_scroll` runs leaf to root, so a
   pull at the list's start opens the header before it reaches the indicator. The indicator decides at

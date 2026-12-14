@@ -482,7 +482,7 @@ fn win32_pen() -> Profile {
 fn appkit() -> Profile {
     Profile {
         clock: ClockShape::UptimeSeconds,
-        kinds: &[PointerKind::Mouse],
+        kinds: &[PointerKind::Mouse, PEN],
         names_devices: false,
         capabilities: input_availability::macos(),
         haptics: Some(HapticsTable::AppKit),

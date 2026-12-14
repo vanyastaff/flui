@@ -113,6 +113,9 @@ struct Accepting {
     key: LocalPayloadTarget,
     receiver: Rc<dyn DropReceiver>,
     action: TransferActions,
+    /// Full bitmask of actions (`answer.accept & view.allowed()`) the receiver
+    /// agreed to accept, validated when the OS delivers `Dropped` (ADR-0211 §16).
+    accepted_mask: TransferActions,
 }
 
 /// What a finished tracker did with a drop.
@@ -133,8 +136,18 @@ pub(crate) struct Ticked {
 }
 
 enum Step {
-    Enter(Rc<dyn DropReceiver>, LocalPayloadTarget, DragPoint),
-    Move(Rc<dyn DropReceiver>, LocalPayloadTarget, DragPoint),
+    Enter(
+        Rc<dyn DropReceiver>,
+        LocalPayloadTarget,
+        InteractionDispatchHandle,
+        DragPoint,
+    ),
+    Move(
+        Rc<dyn DropReceiver>,
+        LocalPayloadTarget,
+        InteractionDispatchHandle,
+        DragPoint,
+    ),
 }
 
 /// The single action a hover answer names: when a target answers several the
@@ -183,6 +196,7 @@ impl DropTracker {
         let mut failure = ClosePanic::new();
         let mut leaving = Vec::new();
         let mut steps = Vec::new();
+        let this_move;
         {
             let mut state = self.0.borrow_mut();
             if state.ended {
@@ -202,7 +216,12 @@ impl DropTracker {
                 {
                     let mut entered = previous.swap_remove(index);
                     entered.point = point;
-                    steps.push(Step::Move(Rc::clone(&hit.receiver), hit.key.clone(), point));
+                    steps.push(Step::Move(
+                        Rc::clone(&hit.receiver),
+                        hit.key.clone(),
+                        hit.lane.clone(),
+                        point,
+                    ));
                     current.push(entered);
                 } else {
                     current.push(Entered {
@@ -216,6 +235,7 @@ impl DropTracker {
                     steps.push(Step::Enter(
                         Rc::clone(&hit.receiver),
                         hit.key.clone(),
+                        hit.lane.clone(),
                         point,
                     ));
                 }
@@ -231,6 +251,7 @@ impl DropTracker {
                 .moves
                 .checked_add(1)
                 .expect("BUG: fewer than 2^64 moves per drag");
+            this_move = state.moves;
             if state.entered.is_empty() {
                 state.autoscroll = None;
             } else {
@@ -248,13 +269,18 @@ impl DropTracker {
         for receiver in leaving {
             failure.invoke(|| receiver.drag_left(view));
         }
-        let mut answers: Vec<(LocalPayloadTarget, Rc<dyn DropReceiver>, DropFeedback)> = Vec::new();
+        let mut answers: Vec<(
+            LocalPayloadTarget,
+            Rc<dyn DropReceiver>,
+            InteractionDispatchHandle,
+            DropFeedback,
+        )> = Vec::new();
         for step in steps {
             if self.is_ended() {
                 break;
             }
             match step {
-                Step::Enter(receiver, key, point) => {
+                Step::Enter(receiver, key, lane, point) => {
                     let answer = failure.invoke(|| receiver.drag_entered(view, point));
                     let spring = failure.invoke(|| receiver.spring_loading()).flatten();
                     let removed = {
@@ -277,37 +303,60 @@ impl DropTracker {
                         // unannounced, so the leave is owed here.
                         failure.invoke(|| receiver.drag_left(view));
                     } else if let Some(answer) = answer {
-                        answers.push((key, receiver, answer));
+                        answers.push((key, receiver, lane, answer));
                     }
                 }
-                Step::Move(receiver, key, point) => {
+                Step::Move(receiver, key, lane, point) => {
                     if let Some(answer) = failure.invoke(|| receiver.drag_moved(view, point)) {
-                        answers.push((key, receiver, answer));
+                        answers.push((key, receiver, lane, answer));
                     }
                 }
             }
         }
-        let accepted = answers.into_iter().find_map(|(key, receiver, answer)| {
-            let action = answer
-                .accept
-                .map(|accept| accept & view.allowed())
-                .and_then(single_action)?;
-            Some(Accepting {
-                key,
-                receiver,
-                action,
-            })
-        });
-        let action = accepted.as_ref().map(|accepting| accepting.action);
-        {
+        let mut accepted = None;
+        for (key, receiver, lane, answer) in answers {
+            if accepted.is_none()
+                && still_registered(&lane, &key, &receiver)
+                && let Some(accepted_mask) = answer.accept.map(|accept| accept & view.allowed())
+                && let Some(action) = single_action(accepted_mask)
+            {
+                accepted = Some(Accepting {
+                    key,
+                    receiver,
+                    action,
+                    accepted_mask,
+                });
+            } else {
+                failure.retire(receiver);
+            }
+        }
+        let (action, retired_old, retired_new) = {
             let mut state = self.0.borrow_mut();
             if state.ended {
-                drop(state);
-                failure.finish();
-                return None;
+                (None, None, accepted)
+            } else if state.moves == this_move {
+                let is_entered = accepted.as_ref().is_some_and(|cand| {
+                    state
+                        .entered
+                        .iter()
+                        .any(|entered| entered.is(&cand.key, &cand.receiver))
+                });
+                let (next, rejected) = if is_entered {
+                    (accepted, None)
+                } else {
+                    (None, accepted)
+                };
+                let old = std::mem::replace(&mut state.accepting, next);
+                let act = state.accepting.as_ref().map(|accepting| accepting.action);
+                (act, old, rejected)
+            } else {
+                let act = state.accepting.as_ref().map(|accepting| accepting.action);
+                (act, None, accepted)
             }
-            state.accepting = accepted;
-        }
+        };
+        failure.retire(retired_old);
+        failure.retire(retired_new);
+        failure.retire(hits);
         failure.finish();
         action
     }
@@ -328,14 +377,18 @@ impl DropTracker {
             let accepting = state.accepting.take();
             let mut entered = std::mem::take(&mut state.entered);
             let recipient = match (drop, accepting) {
-                (Some(action), Some(accepting)) if !action.is_empty() => entered
-                    .iter()
-                    .position(|e| {
-                        e.is(&accepting.key, &accepting.receiver)
-                            && e.announced
-                            && e.is_registered()
-                    })
-                    .map(|index| (entered.remove(index), action)),
+                (Some(action), Some(accepting))
+                    if !action.is_empty() && accepting.accepted_mask.contains(action) =>
+                {
+                    entered
+                        .iter()
+                        .position(|e| {
+                            e.is(&accepting.key, &accepting.receiver)
+                                && e.announced
+                                && e.is_registered()
+                        })
+                        .map(|index| (entered.remove(index), action))
+                }
                 _ => None,
             };
             (recipient, entered)
@@ -367,6 +420,21 @@ impl DropTracker {
         let scrolled = self.autoscroll_frame(view, now, &mut failure);
         failure.finish();
         Ticked { scrolled }
+    }
+
+    /// Whether `hits` names the exact same entered receivers at the same local
+    /// positions as the last move, so a resting-pointer recheck after a repaint
+    /// does not trigger redundant `drag_moved` callbacks or frame loops.
+    pub(crate) fn matches_entered(&self, hits: &[ResolvedReceiver]) -> bool {
+        let state = self.0.borrow();
+        if state.ended || state.entered.len() != hits.len() {
+            return false;
+        }
+        state.entered.iter().zip(hits.iter()).all(|(entered, hit)| {
+            entered.is(&hit.key, &hit.receiver)
+                && entered.point.local == hit.local
+                && entered.is_registered()
+        })
     }
 
     /// Forget the receiver that accepted the last move once its ticket no longer holds it, so no
@@ -552,5 +620,228 @@ impl DropTracker {
                     .map_or(Some(at_once), |since| since.checked_add(AUTOSCROLL_FRAME))
             });
         springs.chain(frame).flatten().min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drag::receiver::DropReceiverSlot;
+    use crate::drag::view::DragScope;
+    use crate::events::PointerKind;
+    use crate::pointer::InteractionLane;
+    use flui_foundation::geometry::Offset;
+
+    struct ReentrantDecliningReceiver {
+        tracker: DropTracker,
+        hit_slot: RefCell<Option<ResolvedReceiver>>,
+        reentered: std::cell::Cell<bool>,
+    }
+
+    impl DropReceiver for ReentrantDecliningReceiver {
+        fn drag_entered(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+            DropFeedback {
+                accept: Some(TransferActions::COPY),
+            }
+        }
+
+        fn drag_moved(&self, view: &DragView<'_>, _: DragPoint) -> DropFeedback {
+            if self.reentered.replace(true) {
+                // Newer inner move: decline!
+                DropFeedback { accept: None }
+            } else {
+                // Outer move: re-entrantly deliver a newer move over this same receiver where it
+                // declines (`accept: None`), then return `COPY` from the stale outer move!
+                let hit = self.hit_slot.borrow().clone().expect("hit");
+                let inner = self
+                    .tracker
+                    .update(vec![hit], view, Offset::new(18.0, 18.0), None);
+                assert_eq!(inner, None);
+                DropFeedback {
+                    accept: Some(TransferActions::COPY),
+                }
+            }
+        }
+
+        fn drag_left(&self, _: &DragView<'_>) {}
+
+        fn dropped(&self, _: &DragView<'_>, _: DragPoint, _: TransferActions) {}
+    }
+
+    #[test]
+    fn reentrant_move_inside_callback_is_not_overwritten_by_outer_update() {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let tracker = DropTracker::default();
+        let receiver_concrete = Rc::new(ReentrantDecliningReceiver {
+            tracker: tracker.clone(),
+            hit_slot: RefCell::new(None),
+            reentered: std::cell::Cell::new(false),
+        });
+        let receiver: Rc<dyn DropReceiver> = receiver_concrete.clone();
+        let view = DragView {
+            data: None,
+            offer: None,
+            key: None,
+            scope: DragScope::External,
+            allowed: TransferActions::COPY,
+            source: None,
+            in_flight: None,
+            pointer: PointerKind::Mouse,
+        };
+
+        lane.enter(|| {
+            let key = handle
+                .register_local_payload(Rc::new(DropReceiverSlot(Rc::clone(&receiver))))
+                .expect("register receiver");
+            let hit = || ResolvedReceiver {
+                key: key.clone(),
+                receiver: Rc::clone(&receiver),
+                lane: handle.clone(),
+                local: Offset::new(10.0, 10.0),
+            };
+            *receiver_concrete.hit_slot.borrow_mut() = Some(hit());
+            assert_eq!(
+                tracker.update(vec![hit()], &view, Offset::new(10.0, 10.0), None),
+                Some(TransferActions::COPY)
+            );
+            // Second move triggers `drag_moved`, which re-entrantly declines on a newer move.
+            let _ = tracker.update(vec![hit()], &view, Offset::new(12.0, 12.0), None);
+            // Finishing with COPY now must deliver to NO recipient because the newer
+            // inner move declined!
+            assert_eq!(
+                tracker.finish(&view, Some(TransferActions::COPY)),
+                Dropped::NoRecipient,
+                "outer DropTracker::update must not overwrite state.accepting from a newer re-entrant move"
+            );
+
+            // Also verify a target that unregisters itself inside `drag_moved` while returning
+            // `COPY` is filtered out by `still_registered` rather than accepted!
+            struct SelfUnregisteringReceiver {
+                handle: InteractionDispatchHandle,
+                key_slot: RefCell<Option<LocalPayloadTarget>>,
+            }
+            impl DropReceiver for SelfUnregisteringReceiver {
+                fn drag_entered(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+                    if let Some(key) = self.key_slot.borrow().as_ref() {
+                        self.handle
+                            .unregister_local_payload(key.clone())
+                            .expect("unregister");
+                    }
+                    DropFeedback {
+                        accept: Some(TransferActions::COPY),
+                    }
+                }
+                fn drag_moved(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+                    DropFeedback {
+                        accept: Some(TransferActions::COPY),
+                    }
+                }
+                fn drag_left(&self, _: &DragView<'_>) {}
+                fn dropped(&self, _: &DragView<'_>, _: DragPoint, _: TransferActions) {}
+            }
+            let tracker2 = DropTracker::default();
+            let unregistering = Rc::new(SelfUnregisteringReceiver {
+                handle: handle.clone(),
+                key_slot: RefCell::new(None),
+            });
+            let receiver2: Rc<dyn DropReceiver> = unregistering.clone();
+            let key2 = handle
+                .register_local_payload(Rc::new(DropReceiverSlot(Rc::clone(&receiver2))))
+                .expect("register receiver 2");
+            *unregistering.key_slot.borrow_mut() = Some(key2.clone());
+            let hit2 = ResolvedReceiver {
+                key: key2,
+                receiver: receiver2,
+                lane: handle.clone(),
+                local: Offset::new(5.0, 5.0),
+            };
+            assert_eq!(
+                tracker2.update(vec![hit2], &view, Offset::new(5.0, 5.0), None),
+                None,
+                "a receiver that unregisters during its callback must not become accepting"
+            );
+            assert_eq!(
+                tracker2.finish(&view, Some(TransferActions::COPY)),
+                Dropped::NoRecipient
+            );
+        });
+    }
+
+    /// `DropTracker::finish` validates the OS-resolved drop action against the
+    /// accepting receiver's accepted mask (ADR-0211 §16): an action the
+    /// receiver never accepted delivers `drag_left` and never calls `dropped`.
+    #[test]
+    fn finish_refuses_action_not_accepted_by_receiver() {
+        struct CopyOnlyReceiver {
+            dropped: std::cell::Cell<bool>,
+            left: std::cell::Cell<bool>,
+        }
+        impl DropReceiver for CopyOnlyReceiver {
+            fn drag_entered(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+                DropFeedback {
+                    accept: Some(TransferActions::COPY),
+                }
+            }
+            fn drag_moved(&self, _: &DragView<'_>, _: DragPoint) -> DropFeedback {
+                DropFeedback {
+                    accept: Some(TransferActions::COPY),
+                }
+            }
+            fn drag_left(&self, _: &DragView<'_>) {
+                self.left.set(true);
+            }
+            fn dropped(&self, _: &DragView<'_>, _: DragPoint, _: TransferActions) {
+                self.dropped.set(true);
+            }
+        }
+
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let tracker = DropTracker::default();
+        let concrete = Rc::new(CopyOnlyReceiver {
+            dropped: std::cell::Cell::new(false),
+            left: std::cell::Cell::new(false),
+        });
+        let receiver: Rc<dyn DropReceiver> = concrete.clone();
+        let view = DragView {
+            data: None,
+            offer: None,
+            key: None,
+            scope: DragScope::External,
+            allowed: TransferActions::COPY | TransferActions::MOVE,
+            source: None,
+            in_flight: None,
+            pointer: PointerKind::Mouse,
+        };
+
+        lane.enter(|| {
+            let key = handle
+                .register_local_payload(Rc::new(DropReceiverSlot(Rc::clone(&receiver))))
+                .expect("register");
+            let hit = ResolvedReceiver {
+                key,
+                receiver: Rc::clone(&receiver),
+                lane: handle.clone(),
+                local: Offset::new(4.0, 4.0),
+            };
+            assert_eq!(
+                tracker.update(vec![hit], &view, Offset::new(4.0, 4.0), None),
+                Some(TransferActions::COPY)
+            );
+            assert_eq!(
+                tracker.finish(&view, Some(TransferActions::MOVE)),
+                Dropped::NoRecipient,
+                "receiver only accepted COPY, so MOVE must be rejected"
+            );
+            assert!(
+                !concrete.dropped.get(),
+                "dropped must not run on unaccepted action"
+            );
+            assert!(
+                concrete.left.get(),
+                "receiver must receive drag_left when drop is rejected"
+            );
+        });
     }
 }

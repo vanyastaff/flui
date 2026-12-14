@@ -66,6 +66,7 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut painter =
@@ -106,4 +107,29 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
         .expect("all measured path draws must encode, without a latched budget refusal");
     drop(encoder);
     painter.finish_frame();
+}
+
+#[test]
+fn rejected_path_cache_insert_slices_allocates_zero_heap() {
+    use flui_engine::testing::PathCache;
+    use flui_foundation::geometry::Point;
+    use flui_painting::{paint::Paint, paint::Path, styling::Color};
+
+    let mut zero_cache = PathCache::new(0);
+    let mut tri = Path::new();
+    tri.move_to(Point::new(0.0, 0.0));
+    tri.line_to(Point::new(10.0, 0.0));
+    tri.line_to(Point::new(5.0, 10.0));
+    tri.close();
+    let fill = Paint::fill(Color::RED);
+    let key = zero_cache.key(&tri, &fill, 1.0);
+    let sample_positions = [[0.0_f32, 0.0], [10.0, 0.0], [5.0, 10.0]];
+    let sample_indices = [0_u32, 1, 2];
+    let before_zero = HeapCounts::now();
+    zero_cache.insert_slices(&key, &sample_positions, &sample_indices);
+    let zero_delta = HeapCounts::now().since(before_zero);
+    assert_eq!(
+        zero_delta.allocations, 0,
+        "rejected zero-capacity PathCache::insert_slices must allocate 0 heap blocks, got {zero_delta:?}"
+    );
 }

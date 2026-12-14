@@ -411,6 +411,7 @@ mod synthetic_op_tests {
                     | wgpu::TextureUsages::COPY_DST
                     | usage_extra,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &texels,
@@ -464,6 +465,7 @@ mod synthetic_op_tests {
                     | wgpu::TextureUsages::COPY_DST
                     | usage_extra,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &texels,
@@ -559,6 +561,7 @@ mod synthetic_op_tests {
             format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             texture.as_image_copy(),
@@ -670,10 +673,12 @@ mod synthetic_op_tests {
         let mask_layout = clip_fixture_layout(&device);
         let disabled_mask = clip_fixture(&device, &queue, &mask_layout, None);
         let half_mask = clip_fixture(&device, &queue, &mask_layout, Some(128));
+        let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = AdvancedBlendPipeline::new(
             crate::pipelines::PipelineDevice::uncached(&device),
             TEST_FORMAT,
             &mask_layout,
+            &filter_samplers,
         );
         let mut pool = TexturePool::with_capacity(Arc::clone(&device), 16);
         let mut resources = GpuResources::new(crate::device::domain::DeviceDomain::new(

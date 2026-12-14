@@ -300,7 +300,7 @@ fn the_banner_and_the_performance_overlay_show_apart() {
             panic!("the banner is a scale over a clip: {layers:?}");
         };
         assert_eq!(
-            *scale.transform(),
+            scale.transform(),
             flui_foundation::geometry::Matrix4::scaling(2.0, 2.0, 1.0)
         );
         assert!(

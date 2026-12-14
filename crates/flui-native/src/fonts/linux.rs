@@ -262,12 +262,19 @@ impl Fontconfig {
             if set.is_null() {
                 return faces;
             }
+            if (*set).fonts.is_null() {
+                (self.font_set_destroy)(set);
+                return faces;
+            }
             let count = usize::try_from((*set).nfont).unwrap_or(0);
             for slot in 0..count {
                 if faces.len() == FACES_PER_SCRIPT {
                     break;
                 }
                 let font = *(*set).fonts.add(slot);
+                if font.is_null() {
+                    continue;
+                }
                 if let Some(face) = self.covering_file(font, sample)
                     && !faces.contains(&face)
                 {
@@ -292,6 +299,7 @@ impl Fontconfig {
             let mut chars: *mut FcCharSet = std::ptr::null_mut();
             if (self.pattern_get_char_set)(font, c"charset".as_ptr(), 0, &raw mut chars)
                 != FC_RESULT_MATCH
+                || chars.is_null()
                 || !sample
                     .chars()
                     .all(|c| (self.char_set_has_char)(chars, u32::from(c)) != 0)

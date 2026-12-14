@@ -222,10 +222,40 @@ mod text_overflow_unit;
 mod text_paint_attributes;
 #[path = "text_painter_unit.rs"]
 mod text_painter_unit;
+#[path = "text_rewrap.rs"]
+mod text_rewrap;
 #[path = "values.rs"]
 mod values;
 
 use cases::run_cases;
+
+/// A painter laid out again at another width breaks the text it shaped into
+/// new lines, and lays out what a fresh shaping at that width does.
+#[test]
+fn text_rewrap_contract() {
+    use text_rewrap as tr;
+    run_cases(
+        "text_rewrap",
+        &[
+            (
+                "a_new_width_breaks_the_shaped_text_again_without_shaping",
+                tr::a_new_width_breaks_the_shaped_text_again_without_shaping,
+            ),
+            (
+                "new_text_at_a_new_width_is_shaped",
+                tr::new_text_at_a_new_width_is_shaped,
+            ),
+            (
+                "a_layout_broken_again_lays_out_what_a_fresh_one_does",
+                tr::a_layout_broken_again_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "a_recoloured_layout_broken_again_paints_its_new_colours",
+                tr::a_recoloured_layout_broken_again_paints_its_new_colours,
+            ),
+        ],
+    );
+}
 
 #[test]
 fn path_geometry_contract() {
@@ -267,6 +297,10 @@ fn path_geometry_contract() {
             (
                 "a_shape_reads_alike_before_and_after_its_curves_are_built",
                 path_geometry::a_shape_reads_alike_before_and_after_its_curves_are_built,
+            ),
+            (
+                "boolean_union_of_dense_comb_keeps_its_crossings_and_gaps",
+                path_geometry::boolean_union_of_dense_comb_keeps_its_crossings_and_gaps,
             ),
         ],
     );
@@ -608,6 +642,10 @@ fn recording_contract() {
                 recording::isolated_append_scopes_only_a_run_that_changes_replay_state,
             ),
             (
+                "an_isolated_first_run_of_one_command_spills_once",
+                recording::an_isolated_first_run_of_one_command_spills_once,
+            ),
+            (
                 "ops_under_one_transform_share_its_entry",
                 recording::ops_under_one_transform_share_its_entry,
             ),
@@ -618,6 +656,10 @@ fn recording_contract() {
             (
                 "interning_shares_arc_for_identical_paints",
                 recording::interning_shares_arc_for_identical_paints,
+            ),
+            (
+                "interning_many_paints_deduplicates_across_signed_zero_and_shaders",
+                recording::interning_many_paints_deduplicates_across_signed_zero_and_shaders,
             ),
             (
                 "a_taken_recording_shares_its_plain_paints_with_the_next",
@@ -1267,6 +1309,14 @@ fn shape_cache_contract() {
             (
                 "a_kept_paragraph_under_another_root_colour_is_painted_apart",
                 sc::a_kept_paragraph_under_another_root_colour_is_painted_apart,
+            ),
+            (
+                "same_text_with_distinct_styles_coexists_in_shape_cache",
+                sc::same_text_with_distinct_styles_coexists_in_shape_cache,
+            ),
+            (
+                "oversized_offer_does_not_evict_live_entries",
+                sc::oversized_offer_does_not_evict_live_entries,
             ),
         ],
     );

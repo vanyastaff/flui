@@ -195,10 +195,14 @@ impl KeepAliveHolds {
     pub(crate) fn forget_holder(&self, holder: ElementId) {
         let had_pins = {
             let mut inner = self.inner.borrow_mut();
-            inner.holders.remove(&holder);
+            if !inner.holders.is_empty() {
+                inner.holders.remove(&holder);
+            }
             // A lazy sliver's host unmounting stops watching for pins.
-            inner.pin_watchers.remove(&holder);
-            inner.pins.remove(&holder).is_some()
+            if !inner.pin_watchers.is_empty() {
+                inner.pin_watchers.remove(&holder);
+            }
+            !inner.pins.is_empty() && inner.pins.remove(&holder).is_some()
         };
         if had_pins {
             notify_pin_watchers(&self.inner);

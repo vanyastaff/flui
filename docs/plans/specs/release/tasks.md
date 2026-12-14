@@ -15,11 +15,11 @@
 
 | Ворота | Состояние на main | Статус |
 |---|---|---|
-| Рендер (render-scaling G1–G7) | [render-scaling/tasks.md](../render-scaling/tasks.md): сделаны RS1, RS3–RS8, RS14, RS15a, RS15c1, RS15c2; дальше RS8c, RS19, RS9, RS16, RS15b. У ADR-0304, ADR-0305 и ADR-0306 остаются пункты в `docs/gaps.md`: движок рисует версию сцены целиком, ни один runner не вызывает `GpuContext::bootstrap`, команды хранят свою `Matrix4` | в работе |
+| Рендер | спека render-scaling закрыта; остаток в `docs/gaps.md` (пункты ADR-0304 и ADR-0305) и в `crates/flui-native/platform-parity.toml` | закрыта |
 | Цена контрола | `RawButton` и `InkWell` на узле ADR-0322; `RawButton` поверх `Text` добавляет 2 элемента, 1 узел рендера, 28 аллокаций и 3623 байта (`perf_raw_button_over_text`, базовая линия в `crates/flui-widgets/perf/baseline/raw_button_over_text.toml`). Все интерактивные контролы Material и Cupertino на узле; контрол, чьи провайдеры вложены меньше чем на четыре уровня, не копирует таблицу наследуемой области, сколько бы провайдеров ни стояло над ним (`a_provider_any_number_of_providers_up_is_found_and_the_nearest_shadows_it`, правило в `crates/flui-view/ARCHITECTURE.md`); слот слаба рендера `RenderNode` — 216 байт в отладочной сборке, 208 в выпускной (`render_node_slot_stays_within_its_budget`); байты держит базовая линия, которая только падает (ADR-0322, «Decision drivers»); цель 3 КБ снята владельцем | сделано |
 | Снимок публичного API (R3) | до первого релиза снимка нет: ADR-0375 снял `cargo xtask public-api` и `api-closure`, поверхность фасада читается в диффе кода; фасад ещё реэкспортирует внутренние крейты целиком | контракт API возвращается отдельным ADR перед публикацией |
 | Тестовый API авторов (R19) | `src/testing.rs` отдаёт `Tester`, `find` и `rendering`; драйверов фреймворка три: `widgets::lay_out`, `widgets::harness::mount` и `HeadlessHost`, все кадры которых — `UiRuntime::pump`. Тест шаблона `flui create` (`crates/flui-cli/src/templates/counter.rs`) идёт через `Tester`. | в работе |
-| Имена крейтов (R21) | на crates.io занято одно имя, `flui-cli`; публикуемые манифесты — `rg -l '^publish = \["crates-io"\]' --glob '**/Cargo.toml'`. Заглушки публикуются с машины владельца после того, как он подтвердит список | в работе |
+| Имена крейтов (R21) | на crates.io занято одно имя, `flui-cli` (`0.1.0`, поэтому в поезде `0.1` пакет `flui-cli` выходит как `0.1.1`, остальные пакеты поезда, `flui-sdk` и `flui-driver` как `0.1.0`, D7); публикуемые манифесты: `rg -l '^publish = \["crates-io"\]' --glob '**/Cargo.toml'`. Заглушки публикуются с машины владельца после того, как он подтвердит список | в работе |
 
 ## Требования
 
@@ -32,12 +32,12 @@
 | R5, R6 persistence | [persistence/tasks.md](../persistence/tasks.md): P1–P6, P10, P11 | P12, нативный прогон через `flui-driver` FD11 | спека `persistence` | ждёт прогона |
 | R7 IME | [text-ime/tasks.md](../text-ime/tasks.md): T1–T6, T9 | T11 (строки IME на приложении приёмки), T10 (нативное доказательство после FD11) | спека `text-ime` | в работе |
 | R8 клавиатура | [focus-keyboard/tasks.md](../focus-keyboard/tasks.md): T1, T3, T5–T8, T10 | T2, T4, T9, T11–T13, T17 в PR; T14–T16; T15 ждёт FD11 | спека `focus-keyboard` | в работе |
-| R9 readback | readback есть только у композитного слоя (`tests/composited_layer_update_readback.rs`); экраны приложения приёмки не сверяются | readback экранов приёмки через путь окна; файлы движка заняты render-scaling, поэтому после ворот рендера | после ворот рендера | не начато |
+| R9 readback | readback есть только у композитного слоя (`tests/composited_layer_update_readback.rs`); экраны приложения приёмки не сверяются | readback экранов приёмки через путь окна; после закрытия пунктов ADR-0304 и ADR-0305 в `docs/gaps.md` | после закрытия пунктов рендера | не начато |
 | R10, R11 teardown и паники | [teardown/tasks.md](../teardown/tasks.md): всё, кроме T19 | T19, нативный прогон через лейн `os` драйвера (FD11) | спека `teardown` | ждёт прогона |
 | R12 скринридер | дерево доступности публикуется без фичи на трёх десктопах; датированного прогона Narrator нет | прогон Narrator на Windows | владелец (устройство), сценарий драйвера | ждёт прогона |
 | R13 бюджеты | задание `test` держит аллокации, байты и узлы; бюджетов времени кадра, памяти и старта на эталонной машине нет | замер и публикация бюджетов, профиль фаз кадра | тред perf-гейтов, после ворот рендера | не начато |
 | R14 платформы | Windows: нативные строки идут через `flui-driver` (FD11 не сделан; `cargo xtask device` удалён); Linux: нативный хост, CI; статусы — [`platform-parity.md`](../../../platform-parity.md) | нативный прогон приёмки на Windows на SHA релиза | тред драйвера, владелец (устройство) | не начато |
-| R15 CI | CI main и ночные прогоны сейчас красные: #2454, #2455 | зелёные 7 дней до тега; версия во всех манифестах; `CHANGELOG.md` из `changelog.d/` | координатор перед тегом | не начато |
+| R15 CI | CI main и ночные прогоны сейчас красные: #2454, #2455 | зелёные 7 дней до тега; версия `0.1.0` во всех манифестах поезда (`0.1.1` для `flui-cli`, D7); `CHANGELOG.md` из `changelog.d/` | координатор перед тегом | не начато |
 | R16 issue | таблица ниже: #1043, #551, #1092, #1040 закрыты с тестами, зонтик #566 закрыт; 14 открыты и стоят у ворот и требований | release notes для оставшихся | координатор | в работе |
 | R17 книга | 529 строк в `book/src`; фрагменты `rust,ignore` учат удалённым формам (`column!`, сигналы в `init_state`); учебника нет | включения из компилируемых файлов и сборка в CI; учебник по приложению приёмки после R14, R15 и R19 | тред «Сделать книгу компилируемой и написать учебник» | не начато |
 | R18 форма виджета | конструктор с setter'ами, дети как `ViewSeq` (`Column::new((a, b))`); обязательный ребёнок в `new`, необязательный через `.child(…)` (#2484, #2506); колбэки с именами Flutter (`on_pressed`); контекст везде `ctx` (`xtask context-names`), методы описаний без `with_` (`xtask builder-names`, ADR-0325) | — | тред «Привести имена и форму child к одному правилу» | готово |
@@ -71,13 +71,13 @@
 
 | Issue | О чём | Состояние на main | Ворота или требование | Кто ведёт |
 |---|---|---|---|---|
-| #1037 | частичный damage по идентичности слоя | на нативных хостах есть (ADR-0304); веб рисует кадр целиком (`DirectSink`) | ворота «Рендер» (пункт ADR-0304 в `docs/gaps.md`) | спека `render-scaling` |
+| #1037 | частичный damage по идентичности слоя | на нативных хостах есть (ADR-0304); веб рисует кадр целиком (`DirectSink`) | пункт ADR-0304 в `docs/gaps.md` | закрытая спека render-scaling |
 | #559 | поток растра и политика задержки | ADR-0045 заменён ADR-0305; остаток — пункт ADR-0305 в `docs/gaps.md` | ворота «Рендер» | тред «Один GpuContext» |
 | #565 | выпуск проверенного публичного API | нет одного теста: это ревью поверхности | ворота «Снимок публичного API» (R3) | тред «Снять снимок публичного API» |
 | #563 (critical) | инфраструктура соответствия native и headless | `HeadlessHost`, записи и повтор в `flui-testing`; прогоны — запись [Most implemented rows never ran on their environment](../../../gaps.md#most-implemented-rows-never-ran-on-their-environment) | R14 | тред драйвера (FD11), ночные прогоны |
 | #542 | именованные маршруты, PopScope с результатом | ADR-0093 убирает именованные маршруты; `push_for_result` и `pop_with` есть, `PageHandle` и `maybe_pop` нет | R25 | тред «Оставить одну форму навигации»; закрыть с указателем на ADR-0093, когда R25 готово |
 | #558 | жизненные циклы Task, Worker, Service | ADR-0049; сервисы, протокол закрытия и `Persisted` есть; `ProcessWorker` отложен; одного теста на весь issue нет | R10, R11 | спека `teardown`; переписать issue под остаток |
-| #1039 | локальные линейные коммиты топологии рендера | квадратичное удаление ушло; глобальный `needs_render_reorder` и обход леса остались (`crates/flui-view/src/tree/element_tree.rs`) | R13 | тред perf-гейтов |
+| #1039 | локальные линейные коммиты топологии рендера | квадратичное удаление и глобальный `needs_render_reorder` ушли: `DirtyRenderOrder` обходит только грязные фронтиры рендер-родителей (`crates/flui-view/src/tree/element_tree/render_children.rs`) | R13 | тред perf-гейтов |
 | #1041 | обход всей арены при заимствовании грязных поддеревьев | `collect_disjoint_mut` обходит slab на каждый корень (`crates/flui-rendering/src/storage/tree.rs`) | R13 | тред perf-гейтов |
 | #540 | выделение, многострочность, скрытый ввод в `EditableText` | выделение, скрытие и ручки есть; многострочного поля нет ни на одном хосте ([No text input on mobile and the Web](../../../gaps.md#no-text-input-on-mobile-and-the-web)): недостающая возможность, не дефект | известное ограничение первого выпуска в release notes; поле — после ворот «Рендер» | тред инвентаря |
 | #546 (critical) | корпус верности виджетов Flutter (issue сверяет с 3.44; с 3.50 виджеты Material и Cupertino — пакеты `material_ui` и `cupertino_ui` из `flutter/packages`, корпус берёт их оттуда) | чек-лист вехи над #540, #542 | release notes | координатор |
@@ -100,8 +100,8 @@
 
 | Карточка | Доказательство | Статус |
 |---|---|---|
-| Док `flui-widgets` описывает `bon`-builder'ы, которых нет | `crates/flui-widgets/src/lib.rs:32` | не начато |
-| Rebuild любого UI-рантайма будит только последнее открытое окно (выведено чтением 2026-10-05, не перепроверено) | `crates/flui-app/src/app/runtime.rs`, `wake_frame` | сверить |
+| Док `flui-widgets` описывает `bon`-builder'ы, которых нет | `crates/flui-widgets/src/lib.rs` (описывает конструктор с setter'ами, R18) | готово |
+| Rebuild любого UI-рантайма будит только последнее открытое окно (выведено чтением 2026-10-05, не перепроверено) | `runtime_frame_wake_reaches_its_window_after_sibling_installation` и `loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling` (`crates/flui-app/src/app/runner/host_delivery_tests.rs`) | готово |
 
 Номера ADR-0128–ADR-0134 и ADR-0137–ADR-0141, которые прежняя редакция этой спеки
 резервировала, не заняты и не переиспользуются.

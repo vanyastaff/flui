@@ -298,7 +298,8 @@ generated-file header is refused untouched rather than overwritten
 
 The base names `FluiActivity` with `hasCode`, `singleTop` and the back flag
 (`the_base_names_flui_activity_with_the_code_it_needs`), whose comment says what the host does: it
-registers no back callback, so every back from Android 13 is the system's; a launch in another
+registers an `OnBackInvokedCallback` only while the route tree handles Back, so the root route's
+back is the system's; a launch in another
 application's task is forwarded to the application's own task (ADR-0366). Its class comes from the dex
 `flui-native` declares (`android.dex`, schema 2), which the packager without Gradle stores in the
 APK as `classes.dex` (then `classes2.dex`, … for further crates), and Gradle compiles the declared
@@ -606,7 +607,8 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   read from the same Cargo metadata that admits the project; a package with
   neither is refused. It creates a `Session`: a `0700` temp directory holding
   the socket (a pipe name on Windows), `MIN_TOKEN_LEN` random bytes as hex for
-  the token, and the session file written `0600` and removed with the session
+  the token, and the session file staged in a fresh `create_new` sibling (`0600`
+  on Unix, a protected current-user DACL on Windows) and removed with the session
   unless a newer run replaced it. Every cargo command of the run gets the same
   feature, or cargo would build twice. The token is in the app's
   environment and the file, never in the `--json` stream.
@@ -640,7 +642,9 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   reports no commit, is refused at `session.new`. The preload installs
   `PAGE_LAUNCH_GLOBAL` in top-level documents only, so every reload is given
   the launch again. The relay (`agent::browser::relay`) serves the session's
-  usual local endpoint on one polling thread and carries each client to a
+  usual local endpoint on one polling thread, holding at most `MAX_CLIENTS`
+  connections at once and closing any connection past that bound as it connects,
+  and carries each client to a
   connection of the export the launch names, its lines queued until the export
   appears. What the relay holds of each connection in the page is one state per
   client (`relay::Page`), and letting a client go does what that state says: a
@@ -931,13 +935,16 @@ reports every watched path.
 
 ### Finishing a probe transfers its captured output
 
-The pipe reader owns a mutex-protected byte buffer shared with its drain thread.
-At the deadline, finishing takes those bytes under the same lock rather than
-cloning an entire output stream. A detached reader may subsequently append to
-the empty buffer; it cannot change the returned snapshot. The existing
-`grandchild_holding_the_pipe_does_not_hang_the_probe` checks the deadline and
-captured prefix on Unix. CLI output integration tests check the delivered bytes;
-no allocation-count claim is inferred from those behavior tests.
+The pipe reader owns a mutex-protected byte buffer shared with its drain thread,
+retaining at most `MAX_CAPTURE_BYTES` (`8 MiB`) per stream and draining and
+discarding any bytes past that bound so the child never blocks on a full pipe.
+At the deadline (or when a timed-out probe drops the reader), the reader marks
+capture closed and takes or frees the buffered bytes under the same lock, so a
+detached grandchild holding the pipe open never accumulates further memory. The
+existing `grandchild_holding_the_pipe_does_not_hang_the_probe` checks the
+deadline and captured prefix on Unix, and
+`pipe_reader_caps_captured_bytes_and_discards_late_writes_after_finish_or_drop`
+holds the byte cap and post-finish/drop discard.
 
 ### Build selectors reach the selected platform unit
 

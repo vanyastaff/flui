@@ -1,33 +1,20 @@
-//! Offscreen-layer render helpers for opacity and compositing layers.
+//! Offscreen layers: an opacity or compositing layer drawn into an
+//! attachment of its own and composited onto its parent.
 //!
-//! This module provides three `GpuReplay` methods:
+//! - `GpuReplay::render_segment_to_offscreen` replays one `DrawSegment` into
+//!   the destination its caller bound, cleared to transparent: an image
+//!   filter's input and an advanced shape's foreground.
+//! - `GpuReplay::render_layer_to_offscreen` replays a `PendingOpacityLayer`'s
+//!   items and final segment into the attachment its caller bound, through
+//!   the same item loop as the frame (`replay/items.rs`), with a transparent
+//!   clear as the run's first load.
+//! - `GpuReplay::flush_opacity_layer` composites a rendered layer onto its
+//!   parent, through the advanced-blend path or the premultiplied `SrcOver`
+//!   path.
 //!
-//! - `GpuReplay::render_segment_to_offscreen` renders a single
-//!   `DrawSegment` into the destination its caller bound.  Used by the
-//!   `DrawItem::AdvancedShape` arm in `submit` to build the foreground for
-//!   `flush_advanced_layer`.
-//!
-//! - `GpuReplay::render_layer_to_offscreen` renders all items in a
-//!   `PendingOpacityLayer` (including its `final_segment`) into the texture
-//!   its caller bound.  Called by `GpuReplay::flush_opacity_layer`.  It flushes the
-//!   layer's full draw-item list (not a single segment), so it keeps its own
-//!   `LoadOp::Clear(TRANSPARENT)` pass rather than delegating to
-//!   `render_segment_to_offscreen`; both paths use the identical
-//!   clear-then-`LoadOp::Load` sequence.
-//!
-//! - `GpuReplay::flush_opacity_layer` — composite a rendered layer onto the
-//!   main surface, dispatching to the advanced-blend path or the premultiplied
-//!   SrcOver path as appropriate.
-//!
-//! ## Invariants preserved from `flush_opacity_layer`
-//!
-//! - **R1** — arm order (Segment / Backdrop / OpacityLayer /
-//!   AdvancedShape) is load-bearing; it is preserved verbatim.
-//! - **R2** — `texture_batch` drain: every `flush_texture_batch*` call drains
-//!   and clears `self.texture_batch` before returning so depth-N+1 content
-//!   cannot leak into depth-N.
-//! - **R3** — `LoadOp::Clear(TRANSPARENT)` on every offscreen pass; all inner
-//!   passes use `LoadOp::Load`.
+//! `&mut self` serializes the recursion through nested layers, and every
+//! `flush_texture_batch*` drains `self.texture_batch` before it returns, so a
+//! nested layer's instances never reach its parent's composite.
 
 use crate::pixel_space::AttachmentOrigin;
 use std::sync::Arc;
@@ -42,9 +29,7 @@ use crate::{
     frame::RenderTarget,
     graph::PassTarget,
     pipelines::set::PipelineSet,
-    record::command_ir::{
-        DrawItem, DrawSegment, LayerFilter, LayerFilterChain, PendingOpacityLayer,
-    },
+    record::command_ir::{DrawSegment, LayerFilter, LayerFilterChain, PendingOpacityLayer},
     replay::GpuReplay,
     resources::GpuResources,
 };
@@ -71,6 +56,9 @@ impl GpuReplay {
             && bounds.right().is_finite()
             && bounds.bottom().is_finite()
         {
+            if bounds.is_empty() {
+                return None;
+            }
             let att_left = attachment_origin.x;
             let att_top = attachment_origin.y;
             let att_right = att_left + i64::from(vp_w);
@@ -187,7 +175,7 @@ impl GpuReplay {
     /// - `render_filter_input` in `layers/image_filter.rs` (an image filter's input),
     /// - [`GpuReplay::submit`] for [`DrawItem::AdvancedShape`] (foreground texture).
     ///
-    /// ## R3 — `LoadOp` correctness
+    /// ## Load operations
     ///
     /// The destination is cleared to `TRANSPARENT` in the segment's first
     /// pass. Only actually-drawn pixels carry non-zero alpha, which is
@@ -239,7 +227,7 @@ impl GpuReplay {
         }
         // Tessellated geometry carries its clip on the BATCH, not on instances
         // — and unlike shadows/gradients/images it IS repositioned into a
-        // shrunken intermediate (`content_aabb` returns `Some` for a
+        // shrunken intermediate (`segment_content_aabb` returns `Some` for a
         // vertices-only segment), so it needs the rebase just as much.
         for batch in &mut segment.tess_batches {
             let mut m = [
@@ -312,7 +300,7 @@ impl GpuReplay {
     /// graph make every texture with `TEXTURE_BINDING | COPY_SRC |
     /// RENDER_ATTACHMENT`.
     ///
-    /// ## R3 — `LoadOp` correctness
+    /// ## Load operations
     ///
     /// The offscreen clear pass uses `LoadOp::Clear(TRANSPARENT)` so only
     /// actually-drawn pixels contribute to the composite.  All inner render
@@ -332,207 +320,31 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
+        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         if self.filter_attachment_depth != 0 {
             resources.admit_foreground_target(viewport_size, surface_format, 1)?;
         }
 
-        // R3: Clear the offscreen target to fully transparent BEFORE drawing
-        // any layer content. When the first item is a `DrawItem::Segment`, it
-        // owns `LoadOp::Clear(TRANSPARENT)` in its first render pass, avoiding
-        // an empty clear-only render pass on every opacity/mask layer.
-        let mut pending_clear = true;
-        let first_is_segment = matches!(layer.items.first(), Some(DrawItem::Segment(_)));
-        if !first_is_segment {
-            let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Opacity Layer Clear Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: offscreen_target.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pending_clear = false;
-        }
-
-        // Flush all inner draw items to the offscreen texture.
-        // R1: arm order is preserved (Segment / Backdrop / OpacityLayer
-        //     / AdvancedShape).
-        for item in layer.items.drain(..) {
-            match item {
-                DrawItem::Backdrop(op) => self.replay_backdrop(
-                    &op,
-                    viewport_size,
-                    surface_format,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    encoder,
-                    offscreen_target,
-                )?,
-                DrawItem::Segment(seg) => {
-                    let load_op = if std::mem::take(&mut pending_clear) {
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                    } else {
-                        wgpu::LoadOp::Load
-                    };
-                    self.flush_segment(
-                        &seg,
-                        viewport_size,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        offscreen_target,
-                        load_op,
-                    )?;
-                }
-                DrawItem::OpacityLayer(nested) => {
-                    // Recursively handle nested opacity layers.
-                    // R2: &mut self serializes access to texture_batch.
-                    self.flush_opacity_layer(
-                        nested,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        offscreen_target,
-                    )?;
-                }
-                DrawItem::AdvancedShape(op) => {
-                    if let Some(backdrop_texture) = offscreen_target.texture {
-                        self.flush_advanced_shape(
-                            &op,
-                            backdrop_texture,
-                            offscreen_target.view,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        )?;
-                        tracing::trace!(
-                            mode = ?op.mode,
-                            bounds = ?op.device_bounds,
-                            "GpuReplay: advanced shape composited onto layer offscreen"
-                        );
-                    } else {
-                        tracing::warn!(
-                            mode = ?op.mode,
-                            "Advanced shape inside layer: offscreen target lacks COPY_SRC; \
-                             falling back to SrcOver (invariant violation - pool textures \
-                             should always have COPY_SRC)"
-                        );
-                        self.flush_segment(
-                            &op.segment,
-                            viewport_size,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            offscreen_target,
-                            wgpu::LoadOp::Load,
-                        )?;
-                    }
-                }
-                DrawItem::PathShadow(op) => {
-                    let mut ctx = crate::replay::ReplayContext {
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                    };
-                    self.render_path_shadow(&op, &mut ctx, offscreen_target)?;
-                }
-                DrawItem::ShaderFill(op) => {
-                    let mut ctx = crate::replay::ReplayContext {
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                    };
-                    self.replay_shader_fill(&op, &mut ctx, offscreen_target)?;
-                }
-                DrawItem::Spatial(mut op) => {
-                    let mut ctx = crate::replay::ReplayContext {
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                    };
-                    self.replay_spatial(&mut op, None, None, &mut ctx, offscreen_target)?;
-                }
-                DrawItem::Filter(mut op) => self.replay_filter(
-                    &mut op,
-                    viewport_size,
-                    surface_format,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    encoder,
-                    offscreen_target,
-                )?,
-                DrawItem::SsaaPath(op) => {
-                    self.render_ssaa_path(
-                        &op,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        offscreen_target.view,
-                        offscreen_target.texture,
-                    )?;
-                    tracing::trace!(
-                        mode = ?op.blend,
-                        bounds = ?op.device_bounds,
-                        "GpuReplay: SSAA path tile composited onto layer offscreen"
-                    );
-                }
-            }
-        }
-        if !layer.final_segment.is_empty() {
-            self.flush_segment(
-                &layer.final_segment,
+        self.replay_items(
+            &mut layer.items,
+            Some(&layer.final_segment),
+            &mut crate::replay::ReplayContext {
                 viewport_size,
+                surface_format,
                 device,
                 queue,
                 pipelines,
                 resources,
                 encoder,
-                offscreen_target,
-                wgpu::LoadOp::Load,
-            )?;
-        }
-        Ok(())
+            },
+            crate::replay::items::ItemRun {
+                target: offscreen_target,
+                first_load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                pool: segment_pool,
+                ahead: None,
+            },
+        )
     }
 
     // =========================================================================
@@ -547,15 +359,16 @@ impl GpuReplay {
     /// alpha. This avoids the incorrect per-primitive alpha that would result
     /// from blending each child independently.
     ///
-    /// ## R3 — LoadOp correctness
+    /// ## Load operations
     ///
-    /// - The offscreen clear pass uses `LoadOp::Clear(TRANSPARENT)` so only
-    ///   actually-drawn pixels contribute to the composite.
-    /// - All other render passes (flush_segment, flush_texture_batch) use
-    ///   `LoadOp::Load` — preserving prior content in the target.
-    ///   A Clear↔Load swap here would blank or ghost a layer.
+    /// - When the first draw is a segment (either `items.first()` is a
+    ///   `DrawItem::Segment` or `items` is empty and `final_segment` is
+    ///   non-empty), that first segment owns `LoadOp::Clear(TRANSPARENT)`;
+    ///   otherwise an initial clear pass clears the offscreen target first.
+    /// - Every subsequent render pass uses `LoadOp::Load` so prior content in
+    ///   the offscreen target is preserved.
     ///
-    /// ## R2 — `texture_batch` invariant in recursion
+    /// ## The `texture_batch` in recursion
     ///
     /// `&mut self` serializes the recursion.  Every `flush_texture_batch*`
     /// call drains and clears `self.texture_batch` before returning, so a
@@ -576,6 +389,7 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         main_target: RenderTarget<'_>,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         // Zero-size viewports produce no visible pixels; skip GPU work entirely.
         // The UV composite below divides by vp_w/vp_h, so proceeding would push
@@ -585,6 +399,9 @@ impl GpuReplay {
         let Some((tight_origin, tight_dim)) =
             Self::tight_attachment_bounds(layer.bounds, self.attachment_origin, viewport_size)
         else {
+            if let Some(pool) = segment_pool {
+                pool.park_segment(layer.final_segment.into_boxed());
+            }
             return Ok(());
         };
 
@@ -603,6 +420,7 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
+            segment_pool.as_deref_mut(),
         );
         self.attachment_origin = previous_origin;
         self.uniform_size = previous_size;
@@ -661,13 +479,12 @@ impl GpuReplay {
             (local_bounds.right() / f64::from(tight_dim.0)) as f32,
             (local_bounds.bottom() / f64::from(tight_dim.1)) as f32,
         ];
-        self.composite_group_texture(
+        let composite_result = self.composite_group_texture(
             &offscreen.view,
             composite_bounds,
             uv,
             wgpu::FilterMode::Nearest,
             layer.opacity,
-            layer.tint_rgb,
             layer.blend,
             layer.composite_clip.as_ref(),
             &layer.final_segment,
@@ -680,7 +497,11 @@ impl GpuReplay {
             encoder,
             main_target,
             None,
-        )
+        );
+        if let Some(pool) = segment_pool {
+            pool.park_segment(layer.final_segment.into_boxed());
+        }
+        composite_result
     }
 }
 
@@ -741,4 +562,41 @@ fn fold_layer_filter_chain(
         acc = next;
     }
     acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tight_attachment_bounds_rejects_empty_and_inverted_fractional_rects() {
+        let origin = AttachmentOrigin::ROOT;
+        let viewport = (100, 100);
+        assert_eq!(
+            GpuReplay::tight_attachment_bounds(
+                flui_foundation::geometry::Rect::from_ltrb(10.6, 20.6, 10.4, 20.4),
+                origin,
+                viewport,
+            ),
+            None,
+            "inverted sub-pixel rect must not round outward to a 1x1 attachment"
+        );
+        assert_eq!(
+            GpuReplay::tight_attachment_bounds(
+                flui_foundation::geometry::Rect::from_ltrb(10.3, 20.3, 10.3, 30.0),
+                origin,
+                viewport,
+            ),
+            None,
+            "zero-width fractional rect must not round outward to a 1px-wide attachment"
+        );
+        assert_eq!(
+            GpuReplay::tight_attachment_bounds(
+                flui_foundation::geometry::Rect::from_ltrb(10.3, 20.3, 10.7, 20.7),
+                origin,
+                viewport,
+            ),
+            Some((AttachmentOrigin::new(10, 20), (1, 1))),
+        );
+    }
 }

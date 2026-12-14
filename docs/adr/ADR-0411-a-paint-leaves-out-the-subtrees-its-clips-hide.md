@@ -5,6 +5,10 @@
 - **Superseded-by:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md) for §3's edge at a content's root and
   the Consequences bullet on a scale below 1 only: the edge comes from the factors the boundaries
   above the content keep.
+- **Superseded-by:** [ADR-0442](ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md)
+  for §1's repaint boundary child, §3's exception for a repaint boundary and the Consequences bullet
+  on a child that holds a repaint boundary of its own: a parent places a boundary by its content's
+  reach, grown by a viewport's cache extent, and leaves it out past that.
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
   (the scene a paint writes, and the engine walk that skips what damage cannot reach),
   [ADR-0406](ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md)
@@ -203,8 +207,9 @@ the content is the one case the walk cannot see (Consequences).
   at all.
 - Any other child is painted, its reach is kept, and when that reach is hidden the composer
   returns to the mark taken before the child (`Composer::mark`, `Composer::leave_out`,
-  `ContentBuilder::truncate` in `flui-layer`), which drops the pictures and effect entries the
-  child added.
+  `SceneWriter::truncate` in `flui-layer`), which drops the pictures and effect entries the
+  child added and keeps each run it drops that nothing else holds as a spare chunk, so the next
+  run of the frame records into that run's buffers instead of allocating.
 
 Both paths decide by the kept value, so a scene holds a subtree exactly when its reach meets the
 clips, whichever paints came before. A reach is kept relative to the child's paint origin as
@@ -280,7 +285,7 @@ Tests of `flui-rendering` (`tests/paint_reach.rs`, run by `paint_matrix`):
 `a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides` (the scrolled scene equals a
 first paint under that scroll),
 `a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip`,
-`a_hidden_repaint_boundary_keeps_its_layer`,
+`a_hidden_repaint_boundary_is_left_out_with_its_layer` (ADR-0442),
 `a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view`,
 `a_layer_update_below_a_hidden_child_of_a_boundary_is_served_by_a_paint`,
 `a_clip_that_does_not_bound_the_children_hides_none_of_them`,
@@ -303,7 +308,9 @@ first paint under that scroll),
 `a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again` (§2's rule for the cut),
 `a_clip_that_is_an_effect_leaves_no_child_out` (§2's effect clip) and
 `a_clip_under_a_transform_hides_by_the_device_pixel_there` (§3's edge); the unit tests of
-`reach.rs`; and `a_content_truncated_to_a_mark_drops_what_followed_it` in `flui-layer`.
+`reach.rs`; and `a_content_truncated_to_a_mark_drops_what_followed_it`,
+`a_run_left_out_of_a_content_is_written_as_the_next_run` and
+`runs_left_out_of_a_content_are_kept_up_to_the_spare_chunks` in `flui-layer`.
 `flui-widgets` holds the widget scenarios: `a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation`
 counts the nodes a scroll frame paints and compares each scene with its recomputation
 (ADR-0406), and the perf baselines `replace_one_of_3000_equal_rows` and `sort_3000_equal_rows`

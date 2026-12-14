@@ -513,8 +513,9 @@ pub(crate) struct TextureInstance {
     pub axis_y: [f32; 2],
 
     /// `[clip_id, source_mode]` where `clip_id` indexes `@group(2)` `clip_table`
-    /// (`0` = unclipped) and `source_mode` is `0` (default), `1` (opaque), or
-    /// `2` (premultiply straight texels before bilinear filtering).
+    /// (`0` = unclipped) and `source_mode` is `0` (premultiplied/default), `1` (opaque),
+    /// `2` (premultiply straight mip-0 texels before software bilinear filtering), or
+    /// `3` (hardware trilinear/compressed straight-alpha texels premultiplied post-fetch).
     pub clip_and_mode: [u32; 2],
 
     /// Original decoded image region in texture UVs, independent of source crop.
@@ -539,10 +540,10 @@ impl TextureInstance {
         self
     }
 
-    /// Bilinear straight sources interpolate premultiplied coverage, so the
-    /// shader output and opacity tint must both use the premultiplied path.
-    pub(crate) fn with_linear_straight_source(mut self) -> Self {
-        self.clip_and_mode[1] = 2;
+    #[must_use]
+    #[inline]
+    fn with_straight_source(mut self, mode: u32) -> Self {
+        self.clip_and_mode[1] = mode;
         let alpha = self.tint[3];
         self.tint = [
             self.tint[0] * alpha,
@@ -553,8 +554,23 @@ impl TextureInstance {
         self
     }
 
+    /// Bilinear straight sources interpolate premultiplied coverage, so the
+    /// shader output and opacity tint must both use the premultiplied path.
+    #[must_use]
+    pub(crate) fn with_linear_straight_source(self) -> Self {
+        self.with_straight_source(2)
+    }
+
+    /// Hardware-sampled straight-alpha sources (mipmapped `Rgba8Unorm` pyramids and
+    /// block-compressed `KTX2` textures) sample via `textureSampleGrad` and convert
+    /// straight RGBA to premultiplied RGBA through `filterSourceTexel`.
+    #[must_use]
+    pub(crate) fn with_hardware_straight_source(self) -> Self {
+        self.with_straight_source(3)
+    }
+
     pub(crate) fn filters_straight_as_premultiplied(&self) -> bool {
-        self.clip_and_mode[1] == 2
+        matches!(self.clip_and_mode[1], 2 | 3)
     }
 
     /// Create a simple textured quad instance.

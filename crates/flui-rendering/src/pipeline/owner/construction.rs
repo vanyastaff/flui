@@ -53,6 +53,7 @@ impl PipelineOwner {
             relocation_owner_seal: std::rc::Rc::new(super::relocation::RelocationOwnerSeal),
             render_tree: RenderTree::new(),
             transform_paths: super::buffer_pool::BufferPool::default(),
+            child_edit_marks: super::tree_edit::ChildEditMarks::default(),
             root_id: None,
             notifier,
             scheduler,
@@ -91,6 +92,8 @@ impl PipelineOwner {
             retained_pixel_ratio: flui_foundation::geometry::DevicePixelRatio::ONE,
             unrecorded_paint: false,
             last_hidden_follower_ids: FxHashSet::default(),
+            hit_records_revision: 0,
+            tracks_settle_at: None,
             device_pixel_ratio: std::rc::Rc::new(std::cell::Cell::new(
                 flui_foundation::geometry::DevicePixelRatio::ONE,
             )),

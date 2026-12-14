@@ -249,8 +249,8 @@ impl TapContact {
 
     /// Tells the members the `Down`, one at a time, each only while the record is open and
     /// `withheld` answers no. A callback that ends the contact commits its end here; the
-    /// members that heard the `Down` then hear its `Cancel`, in the order they heard it,
-    /// after that callback returned.
+    /// members that heard the `Down` then hear that committed terminal (`Up` + `Tap` or
+    /// `Cancel`), in the order they heard it, after that callback returned.
     pub(super) fn deliver_down(&self, withheld: impl Fn() -> bool, first: &mut FirstPanic) {
         self.delivering.set(true);
         let event = self.event(TapPhase::Down);
@@ -268,7 +268,7 @@ impl TapContact {
         }
         self.delivering.set(false);
         if self.is_ended() {
-            self.tell(TapPhase::Cancel, first);
+            self.tell_committed(first);
         }
     }
 
@@ -295,6 +295,20 @@ impl TapContact {
         (!self.delivering.get()).then(|| OwedTap(Rc::clone(self)))
     }
 
+    /// Tells the committed terminal (`Up`, then `Tap` where owed, or `Cancel`)
+    /// to every member that heard the `Down`.
+    fn tell_committed(&self, first: &mut FirstPanic) {
+        match self.end.get() {
+            Some(Committed::Up { tap }) => {
+                self.tell(TapPhase::Up, first);
+                if tap {
+                    self.tell(TapPhase::Tap, first);
+                }
+            }
+            Some(Committed::Cancel) | None => self.tell(TapPhase::Cancel, first),
+        }
+    }
+
     /// Tells `phase` to every member that heard the `Down`, in order.
     fn tell(&self, phase: TapPhase, first: &mut FirstPanic) {
         let event = self.event(phase);
@@ -315,19 +329,95 @@ pub(super) struct OwedTap(Rc<TapContact>);
 impl OwedTap {
     /// Tells the committed end: `Up`, then `Tap` where it is owed, or `Cancel`.
     pub(super) fn tell(self, first: &mut FirstPanic) {
-        match self.0.end.get() {
-            Some(Committed::Up { tap }) => {
-                self.0.tell(TapPhase::Up, first);
-                if tap {
-                    self.0.tell(TapPhase::Tap, first);
-                }
-            }
-            Some(Committed::Cancel) | None => self.0.tell(TapPhase::Cancel, first),
-        }
+        self.0.tell_committed(first);
     }
 
     /// Tells `Cancel` whatever end was committed: a terminal a close took over.
     pub(super) fn tell_cancel(self, first: &mut FirstPanic) {
         self.0.tell(TapPhase::Cancel, first);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::PointerButton;
+    use crate::pointer::HitTestEntry;
+
+    struct ReentrantUpCell {
+        group: TapRegionGroup,
+        contact_slot: RefCell<Option<Rc<TapContact>>>,
+        phases: RefCell<Vec<TapPhase>>,
+    }
+
+    impl TapRegionCell for ReentrantUpCell {
+        fn group(&self) -> TapRegionGroup {
+            self.group
+        }
+        fn consumes_outside(&self) -> bool {
+            false
+        }
+        fn render_id(&self) -> Option<RenderId> {
+            None
+        }
+        fn is_live(&self, _: &[RenderId]) -> bool {
+            true
+        }
+        fn deliver(&self, event: &TapRegionEvent, _: TapSide) {
+            self.phases.borrow_mut().push(event.phase);
+            if event.phase == TapPhase::Down
+                && let Some(contact) = self.contact_slot.borrow().as_ref()
+            {
+                let owed = contact.end(TapEnd::Up {
+                    at: Some(Offset::new(5.0, 5.0)),
+                });
+                assert!(
+                    owed.is_none(),
+                    "deliver_down on stack takes responsibility for terminal delivery"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn up_committed_reentrantly_during_deliver_down_tells_up_and_tap() {
+        let registry = TapRegionRegistry::new();
+        let group = registry.mint_group().expect("group");
+        let cell = Rc::new(ReentrantUpCell {
+            group,
+            contact_slot: RefCell::new(None),
+            phases: RefCell::new(Vec::new()),
+        });
+        let cell_dyn: Rc<dyn TapRegionCell> = cell.clone();
+        let registration = registry
+            .register(Rc::downgrade(&cell_dyn))
+            .expect("register");
+        let mut hit = HitTestResult::new();
+        hit.add(
+            HitTestEntry::new(RenderId::new(1))
+                .metadata(HitMetadata::new(TapRegionMember::new(registration.id()))),
+        );
+        let mut first = FirstPanic::new();
+        let contact = TapContact::build(
+            &registry,
+            (&hit, &[], false),
+            (
+                PointerKind::Mouse,
+                PointerButtons::only(PointerButton::PRIMARY),
+                Offset::new(5.0, 5.0),
+            ),
+            GestureSettings::default,
+            &mut first,
+        )
+        .expect("contact built");
+        *cell.contact_slot.borrow_mut() = Some(Rc::clone(&contact));
+        contact.deliver_down(|| false, &mut first);
+        first.resume();
+
+        assert_eq!(
+            *cell.phases.borrow(),
+            vec![TapPhase::Down, TapPhase::Up, TapPhase::Tap],
+            "TapEnd::Up committed during deliver_down must deliver Up + Tap rather than Cancel"
+        );
     }
 }

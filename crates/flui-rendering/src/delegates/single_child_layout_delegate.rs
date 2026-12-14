@@ -98,6 +98,17 @@ pub trait SingleChildLayoutDelegate: Any + Debug {
         Offset::ZERO
     }
 
+    /// Position of the child during a dry query (such as
+    /// `compute_dry_baseline`), without committing stateful side-effects like
+    /// remembered placement sides or watches.
+    ///
+    /// Defaults to [`Self::position_for_child`], which is right for stateless
+    /// delegates. Stateful delegates override this to compute the offset
+    /// without mutating their remembered state.
+    fn dry_position_for_child(&self, size: Size, child_size: Size) -> Offset {
+        self.position_for_child(size, child_size)
+    }
+
     /// Whether to relayout when the delegate changes.
     ///
     /// Called when a new instance of the delegate is provided, to check if

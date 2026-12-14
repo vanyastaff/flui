@@ -66,6 +66,26 @@ impl OnOutputs {
     }
 }
 
+/// The first live output in `live` whose display is `display`, for targeting
+/// `xdg_toplevel.set_fullscreen` at the requested monitor when opening a
+/// fullscreen window.
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "wayland")),
+    allow(
+        dead_code,
+        reason = "off Wayland the output lookup is compiled for its tests"
+    )
+)]
+pub(crate) fn output_for_display<O: Copy>(
+    display: DisplayId,
+    live: &[O],
+    display_of: impl Fn(O) -> Option<DisplayId>,
+) -> Option<O> {
+    live.iter()
+        .copied()
+        .find(|&output| display_of(output) == Some(display))
+}
+
 #[cfg(test)]
 mod tests {
     use flui_platform::{DisplayKey, DisplayRegistry};
@@ -130,6 +150,32 @@ mod tests {
             let on = OnOutputs::read(entered, live, facts);
             assert_eq!(on.first.map(|facts| facts.display), first, "{case}");
             assert_eq!(on.densest.map(DevicePixelRatio::get), densest, "{case}");
+        }
+    }
+
+    #[test]
+    fn output_for_display_resolves_a_live_output_for_the_requested_display() {
+        let registry = DisplayRegistry::new();
+        let primary = registry.mint(&DisplayKey::Unkeyed).expect("an id");
+        let secondary = registry.mint(&DisplayKey::Unkeyed).expect("an id");
+        let gone = registry.mint(&DisplayKey::Unkeyed).expect("an id");
+        let display_of = |output: u32| match output {
+            10 => Some(primary),
+            20 => Some(secondary),
+            _ => None,
+        };
+        for (case, requested, live, expected) in [
+            ("primary monitor", primary, &[10, 20][..], Some(10)),
+            ("secondary monitor", secondary, &[10, 20][..], Some(20)),
+            ("disconnected display", gone, &[10, 20][..], None),
+            ("unmapped output only", primary, &[30][..], None),
+            ("no live outputs", primary, &[][..], None),
+        ] {
+            assert_eq!(
+                output_for_display(requested, live, display_of),
+                expected,
+                "{case}"
+            );
         }
     }
 }

@@ -14,10 +14,11 @@
 //!   (compiler identity + crate version + payload size/align) differs from
 //!   the host's. Same-token builds from one worktree are the only supported
 //!   configuration.
-//! * Scene memory is allocated AND deallocated inside the plugin image: the
-//!   host moves the value out with `ptr::read` and returns the emptied box
-//!   through `flui_*_free`, so no cross-image allocator or drop-glue pairing
-//!   is assumed.
+//! * Scene memory is allocated, dropped, and deallocated inside the plugin
+//!   image: [`PluginScene`] holds the returned `Box<Scene>` pointer in place
+//!   behind `Deref<Target = Scene>` and hands it back to `flui_*_drop` on
+//!   `Drop`, so both `Scene`'s internal heap buffers and its outer box are
+//!   freed by the plugin's own allocator and drop glue.
 //! * An application's images (ADR-0394) remain mapped until process exit (ADR-0111): escaped
 //!   host-tree views, callbacks and state can retain image-owned code,
 //!   vtables or storage, so each distinct image retains memory and can keep
@@ -52,11 +53,10 @@
 //!
 //! The plugin builds a real [`Scene`] using normal FLUI APIs.
 //! The macro wraps it with `extern "C"` functions that pass an opaque pointer
-//! (`Box::into_raw`) across the FFI boundary. The host moves the value out
-//! with `ptr::read` and hands the emptied box back to the plugin's
-//! `flui_*_free`, after the load-time ABI-token handshake has established
-//! that both sides agree on the layout. No serialization, no `#[repr(C)]`
-//! types needed.
+//! (`Box::into_raw`) across the FFI boundary. [`PluginScene`] borrows that
+//! allocation in place and returns it to the plugin's `flui_*_drop` on `Drop`,
+//! after the load-time ABI-token handshake has established that both sides
+//! agree on the layout. No serialization, no `#[repr(C)]` types needed.
 //!
 //! ## Cross-Platform
 //!

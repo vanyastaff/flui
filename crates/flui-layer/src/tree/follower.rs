@@ -188,7 +188,7 @@ fn chain_transform(
     depth: usize,
 ) -> Result<Matrix4, Unresolved> {
     match layer {
-        Layer::Transform(transform) => finite(*transform.transform()),
+        Layer::Transform(transform) => finite(transform.transform()),
         Layer::Follower(_) => resolve_at_depth(tree, id, depth + 1),
         _ => {
             let offset = layer.local_translation();

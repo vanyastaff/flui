@@ -1018,15 +1018,11 @@ pub(crate) fn the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare
         ] {
             let what = format!("{look}, {what}");
             scroll.jump_to(offset).expect("no build is running");
-            if look == "painted with the toolbar" {
-                // A painter of the toolbar's own draws each placement in the
-                // frame that made it.
-                for frame in 0..4 {
-                    scene.t.pump_for(Duration::from_millis(16));
-                    scene.assert_mark_beside_toolbar(&format!("{what}, frame {frame}"));
-                }
-            } else {
-                scene.settle();
+            // Both a direct painter and one behind a repaint boundary draw
+            // each placement in the frame that made it.
+            for frame in 0..4 {
+                scene.t.pump_for(Duration::from_millis(16));
+                scene.assert_mark_beside_toolbar(&format!("{what}, frame {frame}"));
             }
             assert_eq!(scene.toolbar(), strings(&EDITING), "{what}");
             scene.assert_toolbar_stands(stands, &what);

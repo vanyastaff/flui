@@ -145,13 +145,12 @@ pub(crate) enum Reservation {
 }
 
 impl Reservation {
-    /// The slot, once the queue reaches this reservation.
-    pub(crate) async fn granted(self) -> Slot {
+    /// The slot, once the queue reaches this reservation, or `None` if the
+    /// reservation was cancelled before a slot was granted.
+    pub(crate) async fn granted(self) -> Option<Slot> {
         match self {
-            Self::Granted(slot) => slot,
-            Self::Queued(rx) => rx
-                .await
-                .expect("BUG: a queued waiter is only dropped after it is handed a slot"),
+            Self::Granted(slot) => Some(slot),
+            Self::Queued(rx) => rx.await.ok(),
         }
     }
 }
@@ -168,8 +167,12 @@ impl OrderedSlots {
     }
 
     /// Waits for a slot, behind every waiter of a higher level and every
-    /// waiter of its level admitted before `order`.
-    pub(crate) async fn acquire(self: &Arc<Self>, order: AdmissionOrder, rank: &Rank) -> Slot {
+    /// waiter of its level admitted before `order`; `None` if cancelled first.
+    pub(crate) async fn acquire(
+        self: &Arc<Self>,
+        order: AdmissionOrder,
+        rank: &Rank,
+    ) -> Option<Slot> {
         self.reserve(order, rank).granted().await
     }
 
@@ -219,6 +222,25 @@ impl OrderedSlots {
         }
     }
 
+    /// Removes the queued waiter of `order`, if it has not been granted a slot
+    /// yet, and drops its grant outside the queue's lock.
+    pub(crate) fn cancel(&self, order: AdmissionOrder) {
+        let removed = {
+            let mut state = self.state.lock();
+            state
+                .visible
+                .remove(&order)
+                .or_else(|| state.prefetch.remove(&order))
+        };
+        drop(removed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued_len(&self) -> usize {
+        let state = self.state.lock();
+        state.visible.len() + state.prefetch.len()
+    }
+
     /// A free slot, while no one waits for one.
     fn take_free(self: &Arc<Self>, state: &mut QueueState) -> Option<Slot> {
         if state.free == 0 || !state.is_empty() {
@@ -231,13 +253,18 @@ impl OrderedSlots {
     }
 
     /// Hands the freed slot to the first live waiter, or returns it.
+    ///
+    /// Runs inside [`Slot::drop`]: waiter hand-off panics are contained so an
+    /// active unwind never double-panics (ADR-0281), and the first panic is
+    /// resumed only when not already unwinding.
     fn release(queue: &Arc<Self>) {
+        let mut first = flui_foundation::panic::FirstPanic::new();
         loop {
             let grant = {
                 let mut state = queue.state.lock();
                 let Some(grant) = state.pop() else {
                     state.free += 1;
-                    return;
+                    break;
                 };
                 grant
             };
@@ -247,16 +274,57 @@ impl OrderedSlots {
             // Handed over outside the lock: a start spawns its load, and a
             // waiter abandoned after the send drops the slot with its
             // channel, which releases it again.
-            let refused = match grant {
+            let outcome = first.contain(|| match grant {
                 Grant::Send(tx) => tx.send(slot).err(),
                 Grant::Start(start) => start(slot),
-            };
-            match refused {
-                None => return,
+            });
+            match outcome {
                 // Abandoned before the hand-over: disarm the slot it refused
                 // and try the next waiter.
-                Some(mut refused) => refused.queue = None,
+                Some(Some(mut refused)) => refused.queue = None,
+                // Handed over (`Some(None)`), or the grant panicked (`None`, so
+                // any slot it still owned was dropped under containment).
+                Some(None) | None => break,
             }
         }
+        first.resume();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_contains_panicking_start_during_unwind_without_aborting() {
+        let slots = Arc::new(OrderedSlots::new(1));
+        let rank = Rank::default();
+        rank.raise();
+
+        let (held, _) = slots
+            .reserve_start(1, &rank, Box::new(Some))
+            .expect("first slot should be granted immediately");
+
+        // Queue a waiter whose `start` callback panics when handed the slot.
+        let queued = slots.reserve_start(
+            2,
+            &rank,
+            Box::new(|_slot| {
+                panic!("waiter start panicked");
+            }),
+        );
+        assert!(queued.is_none());
+
+        // Drop `held` while already unwinding: `OrderedSlots::release` must
+        // contain the waiter panic instead of double-panicking and aborting.
+        let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = held;
+            panic!("outer unwind");
+        }));
+        assert!(unwind_result.is_err());
+
+        // Capacity must still be intact for subsequent reservations.
+        let recovered = slots.reserve_start(3, &rank, Box::new(Some));
+        assert!(recovered.is_some());
     }
 }

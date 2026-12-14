@@ -1350,10 +1350,9 @@ record keeps no earlier pass for that band, since the failed pass may have moved
 laid out; R2 states the error and the panic apart, and the failed-layout row reads the frame of
 the panic and a later pass.
 
-A pass in which a child's layout fails and is handed a stand-in still commits, and the sliver is
-hit and published before it is painted again: the layout context cannot tell that pass from one
-that serves a poisoned child its stand-in, so the fix waits on `flui-rendering`
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+A pass in which a child's layout fails and is handed a stand-in still commits, and while the child
+remains unpoisoned `flui-rendering` keeps the sliver unsettled (`RenderFlags::LAYOUT_UNSETTLED`) so
+paint, hit testing and semantics all skip it until the child poisons or recovers.
 
 The rows, in `tests/harness/shown.rs` and the `family_shown` table: the shared row
 `harness_<object>_hits_and_publishes_a_child_only_where_it_paints` for `sliver_list`,
@@ -1779,10 +1778,6 @@ states which those are). The fraction of
 `SliverFractionalPadding` is not capped at 0.5: above it, the two insets together are longer
 than the viewport.
 
-Not built: a scroll offset set before the first frame is lost under a sliver builder, as under a
-box `LayoutBuilder` in a `SliverToBoxAdapter`; [gaps](../../../gaps.md#a-layout-builder-in-a-scroll-view-loses-the-scroll-offset-set-before-the-first-frame)
-holds it with what a fix needs.
-
 Tests. Harness (`crates/flui-objects/tests/harness/sliver_layout_builder.rs`, the family
 `family_sliver_layout_builder`): `harness_sliver_layout_builder_passes_its_dimensions_to_its_cell`
 (four axes, both inputs, a scroll and a resize),
@@ -1893,9 +1888,9 @@ since a box layout context answers only whether some layout of the pass was degr
 no stand-in of this pass from an old degraded cache or a poisoned child's stand-in. An
 alternative that recovers below a relayout boundary is probed again in the frame it recovers
 in, since the pipeline lays out every degraded node above a recovered relayout root.
-A pass whose probe fails commits the last alternative while the walk keeps the object needing
-layout, so hit testing and semantics reach the last alternative before paint does
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+A pass whose probe fails commits the last alternative while the walk keeps the object unsettled
+(`RenderFlags::LAYOUT_UNSETTLED`), so paint, hit testing and semantics all skip it until the probe
+poisons or recovers.
 Under tight constraints the object is a relayout boundary of one size whatever it shows; a new
 choice that moves the baseline still lays out a baseline-aligned parent that read it, since the
 read is a layout dependency (ADR-0433).
@@ -2039,14 +2034,10 @@ group rows passed over the existing groups, so `sliver_main_axis_group.rs` and
 The child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge` is built with RC3,
 in its table (see RC3 below). The refusal of a child count states it only up to three (R7 asks
 for both numbers): `RenderError::ContractViolation` carries a static message, and an owned one is a
-change to `flui-rendering`. A defect found here that predates this task is in `docs/gaps.md`: a
-sliver under a pinned header in a main-axis group publishes the part the header covers
-([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)).
-A poisoned node answers an intrinsic query without degrading the pass, and only a change to
-`flui-rendering` can tell a parent so. The resizing header covers a poisoned child and a
-descendant that stays poisoned; a descendant of the child that recovers in the pass its poison
-answered is in `docs/gaps.md`
-([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+change to `flui-rendering`.
+A poisoned node now counts a degradation on intrinsic queries and ancestors skip caching degraded
+intrinsic results (`box_intrinsic_query_borrowed_impl`), so a descendant that recovers on resize
+does not leave a stale zero-based intrinsic answer cached.
 
 Tests. Harness (`crates/flui-objects/tests/harness/child_sized_header.rs`, the family
 `family_child_sized_header`): `harness_pinned_header_takes_its_extent_from_its_child` (four
@@ -2551,15 +2542,10 @@ No frozen crate changed. Recorded in `docs/gaps.md`: a `Wrap` with `max_runs` an
 stays stateless and never reads the split, so its hidden children stay in the focus order and
 their tickers run (a Tab reached a hidden button, which keeps the offset (0, 0) and sorts first)
 ([gaps](../../../gaps.md#a-wrap-that-stops-without-an-indicator-leaves-its-hidden-children-in-the-focus-order));
-a dry answer cached between a wrap's mark and its layout, or under an earlier layout's
-constraints, keeps the room it was computed from, since `flui-rendering` clears a node's layout
-cache only when the node is marked
-([gaps](../../../gaps.md#a-wraps-dry-query-answered-before-its-layout-keeps-the-room-that-layout-replaced));
-and a wrap commits what it shows from a pass whose child failed, which the hit and semantics
-walks reach before paint, and while a child its runs read stays poisoned what it shows follows
+and while a child its runs read stays poisoned what it shows follows
 each layout while the split, and the focus and ticker exclusion the widget builds from it, keep
 the last measured pass
-([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+([gaps](../../../gaps.md#a-wrap-whose-child-stays-poisoned-keeps-the-older-split-for-its-indicator-focus-and-tickers)).
 
 Decisions the spec left open: the wake runs on a change of either count, not the hidden count
 alone, since the rebuild also decides each child's focus and ticker exclusion, which follows the
@@ -3241,13 +3227,7 @@ the entries on a lazy sliver's corrections restated for the settlement's rule, a
 about a correction carried over a stopped pass removed, since the viewport applies it in that
 pass; the refusal of an authored extent names no index in its error, for
 the tree as for the varied-extent list
-([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)); a tree sliver
-builds the rows a reveal hides, and a block of more than a thousand rows cuts the band while it
-animates ([gaps](../../../gaps.md#a-tree-sliver-builds-the-rows-a-reveal-hides)); the list
-publishes an unknown size, not a tree, no row publishes its set size, and the development
-agent's outline carries a level only on a heading
-([gaps](../../../gaps.md#a-tree-sliver-publishes-a-list-of-unknown-size-not-a-tree)); the tree
-has no keyboard traversal ([gaps](../../../gaps.md#a-tree-sliver-has-no-keyboard-traversal)).
+([gaps](../../../gaps.md#a-lazy-slivers-refusal-of-an-authored-extent-does-not-name-the-index-in-its-error)).
 
 Decisions the spec left open: the correction an edit, a reveal's progress or a walk's answers
 owe is one owner's, the `AnswerSettlement` the list already had. A layout takes the row its own
@@ -3861,10 +3841,9 @@ Decisions the spec left open, taken here:
 - `covers_anchor` is computed: the child's rectangle overlaps the anchor's interior, a
   zero-size anchor (the menu's pointer) included. A child with room on no side that ends in the
   gap covers nothing and says so.
-- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `position_for_child` too,
-  which writes the memory; the delegate cannot tell it from a layout without a hook in the frozen
-  `flui-rendering`, so it is the `docs/gaps.md` entry "A dry baseline query of an anchored
-  placement writes the side it remembers".
+- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `dry_position_for_child`,
+  so `AnchoredLayout` and `WatchedLayout` compute the offset without writing `PlacementMemory`
+  or `ToolbarPlacementWatch`.
 - `NoFit::Shrink` is the default of `AnchoredPlacement::new`, so a caller asks for a covered
   anchor by name.
 - The tests are integration tests (`crates/flui-widgets/tests/anchored_placement.rs`), as the

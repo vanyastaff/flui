@@ -363,6 +363,38 @@ impl Constraints for SliverConstraints {
     }
 }
 
+impl SliverConstraints {
+    /// Computes how much of the `[from, to]` range lies inside the viewport
+    /// paint window `[scroll_offset, scroll_offset + remaining_paint_extent]`.
+    #[inline]
+    #[must_use]
+    pub fn calculate_paint_offset(&self, from: f64, to: f64) -> f64 {
+        debug_assert!(
+            from <= to,
+            "calculate_paint_offset: from ({from}) must be <= to ({to})"
+        );
+        let a = self.scroll_offset;
+        let b = self.scroll_offset + self.remaining_paint_extent;
+        (to.min(b) - from.max(a)).max(0.0)
+    }
+
+    /// Computes how much of the `[from, to]` range lies inside the cache window
+    /// `[scroll_offset + cache_origin, scroll_offset + cache_origin + remaining_cache_extent]`.
+    #[inline]
+    #[must_use]
+    pub fn calculate_cache_offset(&self, from: f64, to: f64) -> f64 {
+        debug_assert!(
+            from <= to,
+            "calculate_cache_offset: from ({from}) must be <= to ({to})"
+        );
+        let a = self.scroll_offset + self.cache_origin;
+        let b = a + self.remaining_cache_extent;
+        (to.min(b) - from.max(a))
+            .max(0.0)
+            .min(self.remaining_cache_extent)
+    }
+}
+
 impl Default for SliverConstraints {
     fn default() -> Self {
         Self {

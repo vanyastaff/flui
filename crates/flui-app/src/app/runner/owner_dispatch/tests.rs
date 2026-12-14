@@ -1335,7 +1335,9 @@ fn preferences_wake_each_isolated_window() {
                         resize: None,
                     }))
                     .expect("driver");
-                APP_RUNTIME.with(|slot| slot.borrow().set_redraw_window(Rc::clone(&window)));
+                let displaced = APP_RUNTIME
+                    .with(|slot| slot.borrow().register_redraw_window(Rc::clone(&window)));
+                drop(displaced);
                 installation
                     .submit()
                     .outcome()
@@ -3328,4 +3330,78 @@ fn window_metrics(width: f64, height: f64, scale: f64) -> flui_foundation::geome
         flui_foundation::geometry::DevicePixelRatio::try_new(scale).expect("a ratio in range"),
     )
     .expect("valid window metrics")
+}
+
+/// What the exit watchdog writes of one value published to a storage whose
+/// writes are held, then released after `release`, or never, and how long
+/// the write took.
+#[cfg(not(target_os = "ios"))]
+fn watchdog_write(
+    release: Option<std::time::Duration>,
+) -> (flui_view::__runtime::FlushReport, std::time::Duration) {
+    use flui_view::__runtime::{FlushHost, OwnerNotify};
+
+    let storage = flui_platform::testing::MemoryStorage::new();
+    let hold = storage.hold_writes();
+    // A host with no IO pool: the watchdog's flush writes every value.
+    let host = FlushHost::new(Box::new(Err), OwnerNotify::new(|_| Ok(())));
+    host.registry()
+        .publisher(
+            flui_platform::StorageName::from_static("notes"),
+            Arc::new(storage),
+        )
+        .publish(
+            Arc::from(&b"notes"[..]),
+            flui_platform::WriteMode::Replace,
+            flui_view::persist::Revision::NONE,
+        );
+    let began = std::time::Instant::now();
+    // Never released: the hold stays alive across the flush.
+    let (released, kept) = match release {
+        Some(after) => {
+            let released = std::thread::spawn(move || {
+                std::thread::sleep(after);
+                drop(hold);
+            });
+            (Some(released), None)
+        }
+        None => (None, Some(hold)),
+    };
+    let report = watchdog_flush(&host);
+    let took = began.elapsed();
+    drop(kept);
+    if let Some(released) = released {
+        released.join().expect("the release");
+    }
+    (report, took)
+}
+
+/// The exit watchdog writes for one second before it ends the process: a
+/// storage that answers within it is written, and one that never answers is
+/// left unfinished once the second is up, so a hung storage cannot hold the
+/// hung exit open.
+///
+/// If reverted: a deadline already past leaves the slow write unfinished,
+/// and a longer one keeps the hung write waiting past the second.
+#[cfg(not(target_os = "ios"))]
+#[test]
+fn the_exit_watchdog_writes_for_its_second_and_no_longer() {
+    use std::time::Duration;
+
+    let (answered, _) = watchdog_write(Some(Duration::from_millis(200)));
+    assert!(
+        answered.is_complete(),
+        "a write that answers within the second is stored: {answered:?}"
+    );
+
+    let (hung, took) = watchdog_write(None);
+    assert_eq!(
+        hung.unfinished,
+        [flui_platform::StorageName::from_static("notes")],
+        "a write that never answers is reported unfinished"
+    );
+    assert!(
+        took >= Duration::from_secs(1) && took < Duration::from_secs(2),
+        "the watchdog waited {took:?} for a hung storage"
+    );
 }

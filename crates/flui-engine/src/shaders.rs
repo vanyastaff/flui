@@ -353,6 +353,8 @@ shader_texts! {
     BOX_DOWNSAMPLE = wgsl_source!("effects/box_downsample.wgsl");
     /// Fullscreen blit of an intermediate texture onto the surface (`blit`).
     BLIT = wgsl_source!("effects/blit.wgsl");
+    /// Premultiplied box/bilinear mipmap downsample (`resources::mipmap`).
+    MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     /// Presentation blit with conversion to the surface's gamut and transfer
     /// function (`blit::transform`).
     PRESENT_TRANSFORM = wgsl_source!("effects/present_transform.wgsl");

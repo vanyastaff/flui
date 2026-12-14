@@ -463,7 +463,8 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
 /// A transform that states a track (ADR-0439 §2, §4) paints one layer that carries it, and a
 /// hit test that names a time finds the child where the layer's sample at that time draws it,
 /// to within half a pixel on each edge: mid-flight, at the start and at rest. A track that
-/// replaces a moving one patches the layer and keeps the place the child is hit at.
+/// replaces a moving one patches the layer and keeps the place the child is hit at. While the
+/// track moves at the time asked about, the tree names no hit revision.
 pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::PointerKind;
@@ -533,8 +534,15 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     let tracked = layer(&run);
     assert_eq!(tracked.track(), Some(&track));
     assert_eq!(tracked.motion(), Motion::Moving);
-
+    // A hit revision promises nothing while the track moves at the time asked about: the same
+    // revision answers differently a tick later (issue #3589).
     let mid = start.saturating_add(Duration::from_millis(60));
+    assert_eq!(run.owner().hit_revision(mid), None, "mid-flight");
+    assert!(
+        run.owner().hit_revision(track.settles_at()).is_some(),
+        "once the track settles"
+    );
+
     for (at, name) in [
         (start, "at the start"),
         (mid, "mid-flight"),
@@ -598,4 +606,8 @@ pub(super) fn harness_a_tracked_transform_is_hit_where_its_track_puts_it() {
     );
     pump(&mut run);
     assert!(layer_motions(&run).is_empty(), "no track, no layer");
+    assert!(
+        run.owner().hit_revision(mid).is_some(),
+        "no track left to move at any time"
+    );
 }

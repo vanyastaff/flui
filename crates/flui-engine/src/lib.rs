@@ -11,7 +11,9 @@
 // statistics (`surface::present::dxgi_frame_statistics`), whose swap chain wgpu hands
 // out only through its hal escape, the creation of the pipeline cache
 // from stored data (`pipelines::store::create_cache`), which wgpu offers only as
-// an `unsafe fn`, and the import of a producer's memory as a texture
+// an `unsafe fn`, and whose contract only the storage's writer can keep, so
+// `GpuContext::load_pipeline_cache` passes it on as an `unsafe fn` of its own,
+// and the import of a producer's memory as a texture
 // (`resources::external_textures::import`, ADR-0440), which wgpu offers only
 // through its hal; each carries its own `expect`. `deny` rather than `forbid` because
 // wgsl_bindgen's generated wrappers (`*/generated.rs`) declare an
@@ -193,6 +195,8 @@ pub use executor::ExecutorHandle;
 pub use executor::{RasterExecutor, RasterPlacement, RasterSender};
 pub use gpu_context::GpuContext;
 pub use headless::HeadlessRenderer;
+#[cfg(not(target_arch = "wasm32"))]
+pub use pipelines::store::PIPELINE_CACHE;
 pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
 
 /// Common entry points and protocol types for driving the GPU engine.

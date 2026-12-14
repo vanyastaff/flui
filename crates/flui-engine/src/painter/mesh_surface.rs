@@ -50,13 +50,6 @@ impl FramePainter {
     /// Starts recording apart from the frame, into a `width` x `height` offscreen, from a fresh
     /// transform, clip and opacity; [`Self::close_isolation`] finishes it.
     pub(crate) fn open_isolation(&mut self, width: u32, height: u32) -> OpenIsolation {
-        let budget = self.current_segment.budget.clone();
-        let sub_segment = if let Some(mut recycled) = self.batcher.pool.take_segment() {
-            recycled.clear_for_reuse(budget);
-            recycled
-        } else {
-            Box::new(DrawSegment::with_budget(budget))
-        };
         let (mut state, mut compositor) = self
             .batcher
             .isolated_state
@@ -65,7 +58,7 @@ impl FramePainter {
         state.reset();
         compositor.reset();
         OpenIsolation {
-            segment: std::mem::replace(&mut self.current_segment, sub_segment),
+            segment: self.take_current_segment(),
             order: std::mem::take(&mut self.draw_order),
             size: std::mem::replace(&mut self.size, (width, height)),
             state: std::mem::replace(&mut self.state, state),

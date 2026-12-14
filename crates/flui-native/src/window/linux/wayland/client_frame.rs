@@ -637,6 +637,16 @@ pub(crate) enum ContentAnswer {
 /// (`WindowFrame::AppTitleBar`, ADR-0286 §11), as the last composited frame
 /// handed them to the window: what a press on its own surface is answered
 /// from.
+/// Window state needed by [`PointerOnContent`] when the window has no frame
+/// (`WindowFrame::None`), so marked `WindowMove`/`WindowResize` regions still
+/// answer without a client-drawn frame (ADR-0286 §9, §11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FramelessChrome {
+    pub(crate) resizable: bool,
+    pub(crate) maximized: bool,
+    pub(crate) offers: Offers,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ContentChrome {
     /// The regions, in device pixels.
@@ -644,6 +654,8 @@ pub(crate) struct ContentChrome {
     /// The scale the regions were projected at, which a press is measured
     /// at too.
     pub(crate) scale: DevicePixelRatio,
+    /// Present while the window is frameless (`WindowFrame::None`).
+    pub(crate) frameless: Option<FramelessChrome>,
 }
 
 /// One seat's pointer on the window's own surface, where the application
@@ -696,8 +708,15 @@ impl PointerOnContent {
         // A press whose release the compositor kept (it took the pointer for
         // a move) holds nothing any more.
         self.held = None;
-        let Some(frame) = frame.filter(|frame| !frame.title_bar) else {
-            return ContentAnswer::App;
+        let (offers, resizable, maximized) = match frame {
+            Some(frame) if !frame.title_bar => {
+                (frame.offers, frame.resizable, frame.states.maximized)
+            }
+            None => match chrome.frameless {
+                Some(frameless) => (frameless.offers, frameless.resizable, frameless.maximized),
+                None => return ContentAnswer::App,
+            },
+            Some(_) => return ContentAnswer::App,
         };
         let button = match code {
             BTN_LEFT => PressButton::Primary,
@@ -722,18 +741,16 @@ impl PointerOnContent {
             ChromePress::App => return ContentAnswer::App,
             ChromePress::Move => None,
             ChromePress::Resize(edge) => match Edge::of(edge) {
-                Some(edge) => Some(Action::Resize(edge)),
-                None => return ContentAnswer::App,
+                Some(edge) if resizable => Some(Action::Resize(edge)),
+                _ => return ContentAnswer::App,
             },
-            ChromePress::ToggleMaximize => {
-                (frame.offers.maximize && frame.resizable).then_some(if frame.states.maximized {
-                    Action::Restore
-                } else {
-                    Action::Maximize
-                })
-            }
+            ChromePress::ToggleMaximize => (offers.maximize && resizable).then_some(if maximized {
+                Action::Restore
+            } else {
+                Action::Maximize
+            }),
             ChromePress::WindowMenu => {
-                if !frame.offers.window_menu {
+                if !offers.window_menu {
                     return ContentAnswer::App;
                 }
                 Some(Action::Menu {
@@ -1680,8 +1697,8 @@ pub(crate) mod surfaces {
     use super::title::TitleText;
     use super::{
         Action, BufferScale, BufferSet, Button, ContentAnswer, ContentChrome, ContentPress, Damage,
-        Frame, FramePointers, HeaderLook, Lent, Look, Piece, Pixels, Rect, TitleMask, margin_size,
-        paint_header, paint_margin, rounded,
+        Frame, FramePointers, FramelessChrome, HeaderLook, Lent, Look, Piece, Pixels, Rect,
+        TitleMask, margin_size, paint_header, paint_margin, rounded,
     };
     use crate::executor::NativeExecutor;
     use crate::owner::linux::wayland::{FramePointer, LoopWaker, WaylandState};
@@ -1771,6 +1788,12 @@ pub(crate) mod surfaces {
             let mut pointing = self.0.borrow_mut();
             pointing.chrome.projected = projected;
             pointing.chrome.scale = scale;
+        }
+
+        /// Update whether the window is frameless (`WindowFrame::None`), so
+        /// marked chrome regions answer without a client-drawn frame.
+        pub(crate) fn set_frameless(&self, frameless: Option<FramelessChrome>) {
+            self.0.borrow_mut().chrome.frameless = frameless;
         }
 
         /// The action the pointer asked for since the last look.

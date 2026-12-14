@@ -67,13 +67,13 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
 }
 
-// Full-viewport quad: 6 vertices from vertex_index, two CCW triangles.
+// Fullscreen oversized CCW triangle synthesized from `vertex_index` (0..3).
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
-    let xs = array<f32,6>(-1.0,  1.0, -1.0,  1.0,  1.0, -1.0);
-    let ys = array<f32,6>(-1.0, -1.0,  1.0, -1.0,  1.0,  1.0);
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    let x = f32(vertex_index & 2u);
+    let y = f32((vertex_index << 1u) & 2u);
     var out: VertexOutput;
-    out.position = vec4<f32>(xs[vi], ys[vi], 0.0, 1.0);
+    out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
     return out;
 }
 

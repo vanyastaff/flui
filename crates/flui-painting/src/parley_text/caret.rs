@@ -70,6 +70,9 @@ pub(super) struct PlacedLine {
     text_start: usize,
     /// Every kept cluster, in visual order.
     clusters: Vec<Placed>,
+    /// True when `clusters` is already sorted and non-overlapping in logical
+    /// text order, allowing binary search in [`ParagraphLayout::caret_at`].
+    logical_order: bool,
 }
 
 impl ParagraphLayout {
@@ -95,24 +98,44 @@ impl ParagraphLayout {
                     for cluster in run.visual_clusters() {
                         let left = x;
                         x += cluster.advance();
-                        let range = cluster.text_range();
+                        let mut range = cluster.text_range();
                         if range.start < self.kept_text {
-                            clusters.push(Placed {
-                                range,
+                            let mut placed = Placed {
+                                range: range.clone(),
                                 left,
                                 right: x,
                                 rtl,
                                 hard_break: cluster.is_hard_line_break(),
-                            });
+                            };
+                            // An appended ellipsis can merge with the last kept
+                            // character into one cluster (e.g., a ligature or
+                            // combining mark). Clamp the cluster to `kept_text`
+                            // so queries never expose bytes past the kept text.
+                            if range.end > self.kept_text {
+                                let edge = placed.x_at(self.kept_text);
+                                range.end = self.kept_text;
+                                if rtl {
+                                    placed.left = edge;
+                                } else {
+                                    placed.right = edge;
+                                }
+                                placed.range = range;
+                                placed.hard_break = false;
+                            }
+                            clusters.push(placed);
                         }
                     }
                 }
+                let logical_order = clusters
+                    .windows(2)
+                    .all(|pair| pair[0].range.end <= pair[1].range.start);
                 PlacedLine {
                     top: metrics.block_min_coord,
                     bottom: metrics.block_max_coord,
                     start,
                     text_start: line.text_range().start.min(self.kept_text),
                     clusters,
+                    logical_order,
                 }
             })
             .collect()
@@ -136,16 +159,42 @@ impl ParagraphLayout {
         let offset = self.clamp_offset(position.offset);
         let mut before: Option<(usize, &Placed)> = None;
         let mut after: Option<(usize, &Placed)> = None;
-        for (index, line) in lines.iter().enumerate() {
-            for cluster in &line.clusters {
-                if cluster.range.start < offset && offset < cluster.range.end {
-                    return (cluster.x_at(offset), index);
+        let hi = lines.partition_point(|line| line.text_start <= offset);
+        let lo = lines[..hi]
+            .partition_point(|line| line.text_start < offset)
+            .saturating_sub(1);
+        for (index, line) in lines.iter().enumerate().take(hi).skip(lo) {
+            if line.logical_order {
+                let pivot = line.clusters.partition_point(|c| c.range.end <= offset);
+                let mut prev = pivot;
+                while prev > 0 && line.clusters[prev - 1].range.end == offset {
+                    prev -= 1;
                 }
-                if cluster.range.end == offset {
+                for cluster in &line.clusters[prev..pivot] {
                     before = Some((index, cluster));
+                    if cluster.range.start == offset {
+                        after = Some((index, cluster));
+                    }
                 }
-                if cluster.range.start == offset {
-                    after = Some((index, cluster));
+                if let Some(cluster) = line.clusters.get(pivot) {
+                    if cluster.range.start < offset && offset < cluster.range.end {
+                        return (cluster.x_at(offset), index);
+                    }
+                    if cluster.range.start == offset {
+                        after = Some((index, cluster));
+                    }
+                }
+            } else {
+                for cluster in &line.clusters {
+                    if cluster.range.start < offset && offset < cluster.range.end {
+                        return (cluster.x_at(offset), index);
+                    }
+                    if cluster.range.end == offset {
+                        before = Some((index, cluster));
+                    }
+                    if cluster.range.start == offset {
+                        after = Some((index, cluster));
+                    }
                 }
             }
         }
@@ -376,13 +425,19 @@ impl ParagraphLayout {
     fn line_run(&self, clusters: &[&Placed]) -> TextLineRun {
         let start = clusters[0].range.start;
         let end = clusters[clusters.len() - 1].range.end;
+        let mut cluster_idx = 0;
         let characters = graphemes(&self.shaping.text[start..end])
             .map(|grapheme| {
                 let range = start + grapheme.start..start + grapheme.end;
+                while cluster_idx < clusters.len() && clusters[cluster_idx].range.end <= range.start
+                {
+                    cluster_idx += 1;
+                }
                 let (mut left, mut right) = (f32::INFINITY, f32::NEG_INFINITY);
-                for cluster in clusters.iter().filter(|cluster| {
-                    cluster.range.start < range.end && range.start < cluster.range.end
-                }) {
+                for cluster in &clusters[cluster_idx..] {
+                    if cluster.range.start >= range.end {
+                        break;
+                    }
                     for x in [
                         cluster.x_at(range.start.max(cluster.range.start)),
                         cluster.x_at(range.end.min(cluster.range.end)),

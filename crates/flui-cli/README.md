@@ -35,7 +35,7 @@ cargo install flui-cli --locked
 Prebuilt binaries for Linux (x86_64, aarch64), macOS (Intel, Apple
 silicon) and Windows (x86_64) are attached to every
 [GitHub release](https://github.com/vanyastaff/flui/releases), with a
-`SHA256SUMS` file. From 0.2.0, [`cargo binstall`](https://github.com/cargo-bins/cargo-binstall)
+`SHA256SUMS` file. From 0.1.1, [`cargo binstall`](https://github.com/cargo-bins/cargo-binstall)
 installs the right one:
 
 ```bash

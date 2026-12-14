@@ -499,63 +499,47 @@ fn clipped_out_ssaa_path_needs_no_tile_or_mask_allocation() {
     );
 }
 
+/// One rounded clip over sixteen segments that reach its corners resolves one
+/// mask, which every segment reads: the mask budget holds one.
 #[test]
 fn shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget() {
-    use flui_painting::{paint::Clip, paint::Paint, styling::Color};
-    let (device, queue) = test_device_and_queue();
-    let domain = crate::device::domain::DeviceDomain::with_limits(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        crate::device::domain::PreparedIrLimits {
-            cost: crate::device::domain::PreparedCost {
-                gpu_bytes: 40_000,
-                cpu_bytes: 4_000_000,
-                objects: 1000,
-            },
-            ..Default::default()
+    use flui_foundation::geometry::RRect;
+    use flui_painting::paint::Clip;
+    let (work, pixels) = segments_under_one_clip(
+        |painter| {
+            painter.clip_rrect(
+                RRect::from_rect_circular(Rect::from_xywh(4.0, 4.0, 56.0, 56.0), 12.0),
+                Clip::AntiAlias,
+            );
         },
+        1000,
+    )
+    .expect("one immutable clip snapshot fits its mask budget across segment barriers");
+    assert_eq!(
+        work.clip_masks, 1,
+        "every segment reads the one mask: {work:?}"
     );
-    let (target, view) = crate::tests::support::create_target(
-        &device,
-        "shared mask",
-        64,
-        64,
-        READBACK_FORMAT,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
+    assert_eq!(
+        pixel_at(&pixels, 64, 5, 5),
+        [0, 0, 0, 255],
+        "the corner outside the curve stays clear"
     );
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-    {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-    }
-    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
-    painter.begin_frame().expect("mask frame");
-    painter.clip_rect(Rect::from_xywh(16.0, 16.0, 32.0, 32.0), Clip::AntiAlias);
-    for _ in 0..16 {
-        painter.draw_rect(
-            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-            &Paint::fill(Color::RED),
-        );
-        // The quota failure matrix needs explicit segment barriers; ordinary
-        // draw families may coalesce, and must not dictate mask ownership.
-        painter.finish_current_segment();
-    }
-    painter
-        .render_to_view(&view, &mut encoder)
-        .expect("one immutable clip snapshot fits its mask budget across segment barriers");
-    painter.submit_encoder(encoder).expect("submit masks");
-    painter.finish_frame();
-    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
+}
+
+/// A clip that contains the draws of sixteen segments is lowered once: the
+/// first segment keeps the verdict and the others take it. Each lowering
+/// reserves three prepared objects, so sixteen would not fit the sixteen the
+/// domain admits beside the frame's own.
+#[test]
+fn a_contained_clip_is_lowered_once_across_segment_barriers() {
+    use flui_painting::paint::Clip;
+    let (work, pixels) = segments_under_one_clip(
+        |painter| painter.clip_rect(Rect::from_xywh(16.0, 16.0, 32.0, 32.0), Clip::AntiAlias),
+        16,
+    )
+    .expect("the contained verdict is lowered once and fits sixteen prepared objects");
+    assert_eq!(work.clip_masks, 0, "the clip contains its draws: {work:?}");
     assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
     assert_eq!(pixel_at(&pixels, 64, 8, 32), [0, 0, 0, 255]);
 }
@@ -2431,6 +2415,7 @@ fn external_pixels_in_format(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
@@ -2786,6 +2771,7 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let error = registry
@@ -3136,7 +3122,7 @@ fn external_repeated_submission_keeps_allocation() {
         }
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
+                submission_index: index,
                 timeout: Some(std::time::Duration::from_secs(10)),
             })
             .expect("bounded completion");
@@ -3537,6 +3523,7 @@ fn invalid_texture_target_recovers() {
         format: READBACK_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor {
         mip_level_count: Some(1),
@@ -4421,6 +4408,7 @@ fn trim_evicts_image_textures_by_level() {
                 )
                 .expect("texture uploads");
         }
+        cache.end_frame_maintenance();
         // The last frame drew `drawn` and the icon, not `hidden`.
         cache.get(&TextureKey::from_image(&drawn));
         cache.get(&TextureKey::from_image(&icon));
@@ -4456,6 +4444,62 @@ fn trim_evicts_image_textures_by_level() {
     }
 }
 
+#[test]
+fn reclaim_critical_releases_glyph_bind_group_and_replay_scratch() {
+    use flui_foundation::memory::MemoryPressureLevel;
+    use flui_painting::{paint::Paint, styling::Color};
+
+    let (device, queue) = test_device_and_queue();
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 64),
+    );
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "Reclaim Scratch Target",
+        64,
+        64,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let _ = &target;
+
+    // Render a frame with rects so replay populates its glyph bind group and
+    // scratch capacities.
+    painter.begin_frame().expect("begin frame");
+    painter.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
+        &Paint::fill(Color::RED),
+    );
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_view(&view, &mut encoder)
+        .expect("render frame");
+    painter.submit_encoder(encoder).expect("submit");
+    painter.finish_frame();
+    painter.end_frame_maintenance();
+
+    assert!(
+        painter.replay.glyph_bind_group.is_none(),
+        "finish_external_frame must release glyph_bind_group so atlas grows/resets drop old VRAM"
+    );
+
+    // Simulate retained scratch capacity before Critical reclaim.
+    painter.replay.glyph_bind_group = Some(painter.glyph_atlas.bind_group().clone());
+    painter.replay.reserve_scratch_for_test();
+    assert!(painter.replay.retained_scratch_capacity() > 0);
+
+    painter.reclaim(MemoryPressureLevel::Critical);
+
+    assert!(
+        painter.replay.glyph_bind_group.is_none(),
+        "Critical reclaim must drop glyph_bind_group alongside glyph_atlas.reset()"
+    );
+    assert_eq!(painter.replay.retained_scratch_capacity(), 0);
+}
+
 /// An arc drawn under a rounded clip names that clip's slot of the segment's
 /// clip table, as every other instanced shape does, and one drawn outside it
 /// names slot 0; the clipped arc draws inside the clip and not outside it
@@ -4487,4 +4531,152 @@ fn arc_reads_its_rounded_clip_from_the_table() {
     assert_ne!(clip_ids[1], 0, "the clipped arc names its clip's slot");
     assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
     assert_eq!(pixel_at(&pixels, 64, 10, 32), [0, 0, 0, 255]);
+}
+
+/// Sixteen full-surface rectangles, each in a segment of its own, under the
+/// one clip `clip` installs, on a domain that admits `objects` prepared
+/// objects: what the frame encoded and its pixels, or the refusal.
+fn segments_under_one_clip(
+    clip: impl FnOnce(&mut FramePainter),
+    objects: usize,
+) -> crate::error::Result<(crate::frame::encoder::GpuWork, Vec<u8>)> {
+    use flui_painting::{paint::Paint, styling::Color};
+    let (device, queue) = test_device_and_queue();
+    let domain = crate::device::domain::DeviceDomain::with_limits(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        crate::device::domain::PreparedIrLimits {
+            cost: crate::device::domain::PreparedCost {
+                gpu_bytes: 40_000,
+                cpu_bytes: 4_000_000,
+                objects,
+            },
+            ..Default::default()
+        },
+    );
+    let (target, view) = crate::tests::support::create_target(
+        &device,
+        "segments under one clip",
+        64,
+        64,
+        READBACK_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    {
+        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+    }
+    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
+    painter.begin_frame()?;
+    clip(&mut painter);
+    for _ in 0..16 {
+        painter.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+            &Paint::fill(Color::RED),
+        );
+        painter.finish_current_segment();
+    }
+    let rendered = painter.render_to_view(&view, &mut encoder);
+    let work = encoder.work();
+    rendered?;
+    painter.submit_encoder(encoder)?;
+    painter.finish_frame();
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
+    Ok((work, pixels))
+}
+
+#[test]
+fn degenerate_shapes_draw_no_pixels_and_non_finite_shapes_refuse() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::{paint::Paint, styling::Color};
+
+    let (device, queue) = test_device_and_queue();
+    let fill = Paint::fill(Color::RED);
+    let pixels = render_to_rgba(&device, &queue, 64, wgpu::Color::BLACK, |painter| {
+        painter.draw_circle(Point::new(32.0, 32.0), 0.0, &fill);
+        painter.draw_circle(Point::new(16.0, 16.0), -4.0, &fill);
+        painter.draw_oval(Rect::from_xywh(20.0, 20.0, 0.0, 24.0), &fill);
+        painter.draw_oval(Rect::from_xywh(20.0, 20.0, 24.0, -2.0), &fill);
+        painter.draw_arc(Rect::from_xywh(8.0, 8.0, 48.0, 48.0), 0.0, 0.0, true, &fill);
+        painter.draw_arc(Rect::from_xywh(8.0, 8.0, 0.0, 48.0), 0.0, 1.5, true, &fill);
+    });
+    for y in 0..64 {
+        for x in 0..64 {
+            assert_eq!(
+                pixel_at(&pixels, 64, x, y),
+                [0, 0, 0, 255],
+                "degenerate shape painted ghost pixel at ({x}, {y})"
+            );
+        }
+    }
+
+    let (_target, view) = crate::tests::support::create_target(
+        &device,
+        "non-finite shape refusal",
+        64,
+        64,
+        READBACK_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        READBACK_FORMAT,
+        (64, 64),
+    );
+    for draw_bad in [
+        (|p: &mut FramePainter, paint: &Paint| {
+            p.draw_circle(Point::new(f64::NAN, 16.0), 8.0, paint);
+        }) as fn(&mut FramePainter, &Paint),
+        |p, paint| {
+            p.draw_oval(Rect::from_xywh(f64::INFINITY, 0.0, 16.0, 16.0), paint);
+        },
+        |p, paint| {
+            p.draw_arc(
+                Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+                0.0,
+                f32::NAN,
+                true,
+                paint,
+            );
+        },
+        |p, paint| {
+            p.save_layer(None, paint);
+            p.draw_circle(Point::new(f64::NAN, 16.0), 8.0, paint);
+            p.restore_layer();
+        },
+        |p, paint| {
+            let translucent = Paint::fill(Color::RED.with_opacity(0.5));
+            p.save_layer(None, &translucent);
+            p.draw_circle(Point::new(f64::NAN, 16.0), 8.0, paint);
+            p.restore_layer();
+        },
+    ] {
+        painter.begin_frame().expect("frame begins");
+        draw_bad(&mut painter, &fill);
+        let mut enc = crate::frame::encoder::FrameEncoder::new(&device, None);
+        let err = painter.render_to_view(&view, &mut enc);
+        assert!(
+            matches!(
+                err,
+                Err(crate::error::Error::InvalidGeometry(
+                    crate::error::GeometryError::NonFinite { .. }
+                ))
+            ),
+            "expected NonFinite refusal, got {err:?}"
+        );
+        drop(enc);
+        painter.finish_frame();
+    }
 }

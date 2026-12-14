@@ -298,25 +298,26 @@ impl CustomPainter for BarPainter {
         if !size.width.is_finite() || !size.height.is_finite() || size.width <= 0.0 {
             return;
         }
-        let (spans, stop) = match &self.progress {
-            Progress::Determinate(fraction) => (vec![(0.0, *fraction)], Some(self.bar)),
+        let (buf, len, stop) = match &self.progress {
+            Progress::Determinate(fraction) => ([(0.0, *fraction), (0.0, 0.0)], 1, Some(self.bar)),
             // A centered segment conveys activity without suggesting a known
             // percentage. Full-mode keyframe samples keep their original shape.
-            Progress::StaticIndeterminate => (vec![STILL_SPAN], None),
+            Progress::StaticIndeterminate => ([STILL_SPAN, (0.0, 0.0)], 1, None),
             Progress::AnimatedIndeterminate { controller, bars } => {
-                (bars.spans(controller.value()).to_vec(), None)
+                (bars.spans(controller.value()), 2, None)
             }
         };
+        let spans = &buf[..len];
         paint_linear_track(
             canvas,
             size.width,
             size.height,
-            &spans,
+            spans,
             stop,
             self.track,
             self.rtl,
         );
-        for (from, to) in spans {
+        for &(from, to) in spans {
             if to > from {
                 let left = if self.rtl { 1.0 - to } else { from };
                 canvas.draw_rect(

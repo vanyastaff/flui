@@ -19,8 +19,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_foundation::Subscription;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{RenderId, Subscription};
 use flui_interaction::focus::{
     FocusAttachment, FocusCause, FocusManager, FocusNode, FocusNodeRegistration,
     FocusTraversalOverrides, KeyEventHandler, KeyEventResult, NodeContext, RectProvider,
@@ -411,13 +411,17 @@ fn report_edge(
     });
 }
 
+/// Looks up the focused widget's live render node, when anchored.
+pub(crate) type RenderIdProvider = Rc<dyn Fn() -> Option<RenderId>>;
+
 /// What a shown focus on a hosted node is revealed through: the nearest
-/// reveal scope above the element and the node's live geometry, both acquired
-/// in lifecycle hooks.
+/// reveal scope above the element, the node's live geometry and its render
+/// node, all acquired in lifecycle hooks.
 #[derive(Default)]
 struct RevealSlot {
     target: Cell<Option<SharedRevealTarget>>,
     rect: Cell<Option<RectProvider>>,
+    render_id: Cell<Option<RenderIdProvider>>,
 }
 
 impl RevealSlot {
@@ -427,11 +431,12 @@ impl RevealSlot {
     fn reveal(&self) {
         let target = cloned(&self.target);
         let provider = cloned(&self.rect);
+        let render_id = cloned(&self.render_id).and_then(|get| get());
         let (Some(target), Some(provider)) = (target, provider) else {
             return;
         };
         if let Some(rect) = provider() {
-            target.reveal(rect);
+            target.reveal(rect, render_id);
         }
     }
 }
@@ -653,6 +658,7 @@ impl FocusHost {
         &mut self,
         ctx: &dyn LifecycleContext,
         rect_provider: RectProvider,
+        render_id_provider: RenderIdProvider,
         record: Option<FocusRecord>,
     ) {
         let parent = enclosing_focus_parent(ctx);
@@ -662,6 +668,7 @@ impl FocusHost {
         // Kept here for the reveal, and for a replacement node to receive
         // the same one without reacquiring lifecycle-only context.
         self.shared.reveal.rect.set(Some(rect_provider));
+        self.shared.reveal.render_id.set(Some(render_id_provider));
         self.shared.reveal.target.set(FocusRevealScope::of(ctx));
         self.rect_provider_registration = Some(rect_provider_registration);
         let attachment = parent

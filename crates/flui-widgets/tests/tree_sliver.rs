@@ -563,6 +563,8 @@ fn a_toggle_during_a_layout_builder_pass_keeps_rows_and_extents_in_step() {
 /// toggle.
 #[test]
 fn a_tree_row_publishes_its_level_and_expanded_state() {
+    use flui_semantics::SetSize;
+
     let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
     let controller = TreeSliverController::new();
     let mut t = Tester::mount(scrolled(
@@ -570,13 +572,25 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
         &ScrollController::new(),
     ));
     t.pump();
-    let mut items: Vec<(Option<u32>, Option<usize>, Option<bool>)> = t
+
+    // The tree sliver publishes a `Tree` collection whose members are the 4
+    // visible `TreeItem` rows, and the outline carries each row's level.
+    t.expect(&find::role(Role::Tree), matcher::exists());
+    t.expect(&find::role(Role::TreeItem).all(), matcher::count(4));
+    let a = t.read(&find::text("A"));
+    assert_eq!(a.level, Some(1), "A node: {a:?}");
+    assert_eq!(t.read(&find::text("B")).level, Some(1));
+    assert_eq!(t.read(&find::text("A1")).level, Some(2));
+    assert_eq!(t.read(&find::text("A2")).level, Some(2));
+
+    let mut items: Vec<_> = t
         .frame()
         .read_all::<RenderSemanticsAnnotations, _>(|annotations| {
             let configuration = annotations.configuration();
             (
                 configuration.level().map(std::num::NonZeroU32::get),
                 configuration.position_in_set(),
+                configuration.size_of_set(),
                 configuration.expanded(),
             )
         })
@@ -584,17 +598,16 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
         .map(|(_, item)| item)
         .filter(|(level, ..)| level.is_some())
         .collect();
-    items.sort_unstable();
+    items.sort_unstable_by_key(|&(level, pos, _, expanded)| (level, pos, expanded));
     assert_eq!(
         items,
         vec![
-            (Some(1), Some(0), Some(true)),
-            (Some(1), Some(1), None),
-            (Some(2), Some(0), None),
-            (Some(2), Some(1), None),
+            (Some(1), Some(0), Some(SetSize::Known(2)), Some(true)),
+            (Some(1), Some(1), Some(SetSize::Known(2)), None),
+            (Some(2), Some(0), Some(SetSize::Known(2)), None),
+            (Some(2), Some(1), Some(SetSize::Known(2)), None),
         ]
     );
-    t.expect(&find::role(Role::TreeItem).all(), matcher::count(4));
     let expanded = t.read(&find::text("A")).expanded;
     assert_eq!(expanded, Some(true));
     controller.collapse(&"A".to_owned()).expect("attached");
@@ -2019,5 +2032,59 @@ fn a_new_roster_keeps_the_row_at_the_top_by_its_node() {
     assert_eq!(row_count(&mut t), 150, "precondition: seventy rows more");
     assert_eq!(scroll.pixels(), 7_000.0, "more edits than the log keeps");
     assert_eq!(top(&mut t, "R70"), 0.0, "more edits than the log keeps");
+    t.finish();
+}
+
+/// A `TreeSliver` wrapped in `FocusableSliver` inside a `CustomScrollView` is
+/// one Tab stop whose Up/Down arrows move between rows, Right/Left arrows
+/// expand and collapse the focused node, and End scrolls to and focuses an
+/// unbuilt row.
+#[test]
+fn a_focusable_tree_sliver_traverses_expands_collapses_and_reaches_unbuilt_rows() {
+    use flui_widgets::{Column, FocusableSliver, RawButton, SizedBox, SliverToBoxAdapter};
+
+    let mut roots: Vec<String> = vec!["A".to_owned()];
+    roots.extend((0..200).map(|i| format!("R{i}")));
+    let root_names: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let source = Folders::new(&root_names, &[("A", &["A1", "A2"])]);
+    let controller = TreeSliverController::new();
+    let tree = TreeSliver::new(Rc::clone(&source), TreeRowExtent::fixed(40.0), |row| {
+        RawButton::new(Text::new(row.node.clone()))
+            .on_pressed(|_ctx| {})
+            .boxed()
+    })
+    .controller(controller)
+    .duration(Duration::ZERO);
+
+    let view = Column::new((
+        SizedBox::new(400.0, 200.0).child(CustomScrollView::new((
+            SliverToBoxAdapter::new().child(RawButton::new(Text::new("Header")).on_pressed(|_| {})),
+            FocusableSliver::new(tree),
+        ))),
+        RawButton::new(Text::new("After")).on_pressed(|_| {}),
+    ));
+    let mut t = Tester::mount(Constrain::tight(Size::new(400.0, 300.0)).child(view));
+    t.pump();
+
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Header"), matcher::focused());
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("A"), matcher::focused());
+
+    // Expand A with ArrowRight, move into its child A1, then back up and collapse.
+    t.press_keys(&["ArrowRight"]);
+    t.expect(&find::button("A1"), matcher::visible());
+    t.press_keys(&["ArrowDown"]);
+    t.expect(&find::button("A1"), matcher::focused());
+    t.press_keys(&["ArrowUp"]);
+    t.expect(&find::button("A"), matcher::focused());
+    t.press_keys(&["ArrowLeft"]);
+    t.expect(&find::button("A1"), matcher::gone());
+
+    // Reach unbuilt last row R199 with End, then Tab exits in one stop to After.
+    t.press_keys(&["End"]);
+    t.expect(&find::button("R199"), matcher::focused());
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("After"), matcher::focused());
     t.finish();
 }

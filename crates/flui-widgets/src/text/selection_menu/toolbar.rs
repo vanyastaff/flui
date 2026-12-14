@@ -248,6 +248,10 @@ impl SingleChildLayoutDelegate for WatchedLayout {
         offset
     }
 
+    fn dry_position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
+        self.placed.dry_position_for_child(size, child_size)
+    }
+
     fn should_relayout(&self, old_delegate: &dyn SingleChildLayoutDelegate) -> bool {
         (old_delegate as &dyn std::any::Any)
             .downcast_ref::<Self>()

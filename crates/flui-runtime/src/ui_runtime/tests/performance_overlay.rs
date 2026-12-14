@@ -150,7 +150,7 @@ fn the_overlay_is_one_chunk_under_a_clip_to_its_bounds() {
             [Layer::ClipRect(clip)] if device_pixel_ratio == 1.0 => clip,
             [Layer::Transform(scale), Layer::ClipRect(clip)] if device_pixel_ratio == 2.0 => {
                 assert_eq!(
-                    *scale.transform(),
+                    scale.transform(),
                     flui_foundation::geometry::Matrix4::scaling(2.0, 2.0, 1.0),
                     "the readout is scaled to device pixels"
                 );

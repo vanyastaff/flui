@@ -78,6 +78,8 @@ public final class FluiView extends View {
 
     static native void nativeImeCursorUpdates(long handle, int mode);
 
+    static native void nativeImeEditCommand(long handle, int command);
+
     /** A setting FLUI reads that no configuration change reports has changed. */
     static native void nativeSettingsChanged(long handle);
 
@@ -580,13 +582,18 @@ public final class FluiView extends View {
         return (inputType & EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) == 0;
     }
 
-    /**
-     * Whether the field is protected: its text is mirrored as bullets, and
-     * neither the bullets nor the text leave it through Cut or Copy.
-     */
-    boolean isProtected() {
-        int variation = inputType & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_MASK_VARIATION);
-        return variation == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD);
+    /** Wire codes for {@link #nativeImeEditCommand}, matching {@code text::android::ime}. */
+    static final int EDIT_COMMAND_CUT = 1;
+    static final int EDIT_COMMAND_COPY = 2;
+    static final int EDIT_COMMAND_PASTE = 3;
+    static final int EDIT_COMMAND_SELECT_ALL = 4;
+
+    void editCommand(int command) {
+        if (handle != 0 && editing) {
+            // Flush any pending mirror edits first so they replay before the command.
+            report();
+            nativeImeEditCommand(handle, command);
+        }
     }
 
     /**

@@ -191,6 +191,22 @@ where
         crate::protocol::ErasedBoxLayoutContext::descendant_layout_degraded(&self.inner)
     }
 
+    /// Marks this node's layout pass as provisional (for example, a layout
+    /// builder whose child build is still pending in this frame's fixpoint),
+    /// so an enclosing viewport withholds publishing scroll dimensions until
+    /// the real child is laid out.
+    #[inline]
+    pub fn note_provisional_layout(&mut self) {
+        crate::protocol::ErasedBoxLayoutContext::note_provisional_layout(&mut self.inner);
+    }
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    #[must_use]
+    pub fn descendant_layout_provisional(&self) -> bool {
+        crate::protocol::ErasedBoxLayoutContext::descendant_layout_provisional(&self.inner)
+    }
+
     /// The presentation's device pixel ratio, for a border or stroke width
     /// this node resolves in layout (ADR-0425 §5), so the inset it lays a
     /// child out at and the band it paints are one number. Reading it records
@@ -202,6 +218,17 @@ where
     #[must_use]
     pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
         crate::protocol::ErasedBoxLayoutContext::device_pixel_ratio(&self.inner)
+    }
+
+    /// Drops cached dry-layout and dry-baseline answers on this node and its
+    /// ancestors once this layout pass finishes.
+    ///
+    /// Call this when `perform_layout` writes state that `compute_dry_layout`
+    /// or `compute_dry_baseline` reads, so a dry query cached before this
+    /// layout is not served with the replaced state.
+    #[inline]
+    pub fn invalidate_dry_cache(&mut self) {
+        crate::protocol::ErasedBoxLayoutContext::invalidate_dry_cache(&mut self.inner);
     }
 
     /// The text context to measure with: the UI runtime's, lent through the
@@ -583,6 +610,30 @@ where
     #[must_use]
     pub fn descendant_layout_degraded(&self) -> bool {
         crate::protocol::ErasedSliverLayoutContext::descendant_layout_degraded(&self.inner)
+    }
+
+    /// Marks this sliver's layout pass as provisional (for example, a layout
+    /// builder whose child build is still pending in this frame's fixpoint).
+    #[inline]
+    pub fn note_provisional_layout(&mut self) {
+        crate::protocol::ErasedSliverLayoutContext::note_provisional_layout(&mut self.inner);
+    }
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    #[must_use]
+    pub fn descendant_layout_provisional(&self) -> bool {
+        crate::protocol::ErasedSliverLayoutContext::descendant_layout_provisional(&self.inner)
+    }
+
+    /// When the walk served sliver child `index`'s last committed geometry
+    /// instead of laying it out (because the child is layout-poisoned),
+    /// returns the constraints that served geometry was computed under;
+    /// returns `None` when the child laid out in this pass or never
+    /// committed a layout.
+    #[must_use]
+    pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
+        crate::protocol::ErasedSliverLayoutContext::served_child_constraints(&self.inner, index)
     }
 
     /// Emits the retained logical-index band `[first, last)` for this

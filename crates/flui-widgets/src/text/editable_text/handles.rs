@@ -902,16 +902,16 @@ impl FieldHandles {
     fn word_at(&self, global: Offset<f64>) -> Option<Range<usize>> {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
-        let source = parts.controller.borrow().text();
         let obscuring = parts.obscure.get().then(|| parts.obscuring_character.get());
+        let source = obscuring.map(|_| parts.controller.borrow().text());
         let word = source_word_range_at_global(
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
             global,
             obscuring,
-            &source,
+            source.as_deref().unwrap_or(""),
         )?;
-        Some(if obscuring.is_some() {
+        Some(if let Some(source) = source {
             0..source.len()
         } else {
             word
@@ -1039,14 +1039,14 @@ impl FieldHandles {
     fn source_offset_at(&self, global: Offset<f64>) -> Option<usize> {
         let parts = self.parts.borrow();
         let parts = parts.as_ref()?;
-        let source = parts.controller.borrow().text();
         let obscuring = parts.obscure.get().then(|| parts.obscuring_character.get());
+        let source = obscuring.map(|_| parts.controller.borrow().text());
         source_offset_at_global(
             parts.pipeline.as_ref()?,
             &parts.inner_anchor,
             global,
             obscuring,
-            &source,
+            source.as_deref().unwrap_or(""),
         )
     }
 

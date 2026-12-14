@@ -148,17 +148,31 @@ impl RevealMap {
     /// without nesting in it is left out, and its rows are laid out as shown whole: blocks
     /// are the descendants of nodes, which nest or are apart.
     pub(super) fn new(reveals: &[(Range<usize>, f64)], virtualizer: &Virtualizer) -> Self {
+        if reveals.is_empty() {
+            return Self {
+                blocks: Vec::new(),
+                hidden_before: Vec::new(),
+            };
+        }
         let len = virtualizer.len();
-        let mut ordered: Vec<(Range<usize>, f64)> = reveals
+        let mut ordered: smallvec::SmallVec<[(Range<usize>, f64); 8]> = reveals
             .iter()
             .filter(|(rows, _)| rows.start < rows.end && rows.end <= len)
             .map(|(rows, shown)| (rows.clone(), shown.clamp(0.0, 1.0)))
             .collect();
+        if ordered.is_empty() {
+            return Self {
+                blocks: Vec::new(),
+                hidden_before: Vec::new(),
+            };
+        }
         ordered.sort_by(|(a, _), (b, _)| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
 
         // The enclosing block of each kept one, by its position among the kept.
-        let mut kept: Vec<(Range<usize>, f64, Option<usize>)> = Vec::with_capacity(ordered.len());
-        let mut open: Vec<usize> = Vec::new();
+        type KeptReveal = (Range<usize>, f64, Option<usize>);
+        let mut kept: smallvec::SmallVec<[KeptReveal; 8]> =
+            smallvec::SmallVec::with_capacity(ordered.len());
+        let mut open: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
         for (rows, shown) in ordered {
             while open
                 .last()
@@ -182,9 +196,10 @@ impl RevealMap {
         }
 
         // Inner blocks first: each adds what it hides in all to its enclosing block.
-        let mut nested_hidden = vec![0.0_f64; kept.len()];
-        let mut hidden = vec![0.0_f64; kept.len()];
-        let mut content = vec![0.0_f64; kept.len()];
+        let mut nested_hidden: smallvec::SmallVec<[f64; 8]> =
+            smallvec::smallvec![0.0_f64; kept.len()];
+        let mut hidden: smallvec::SmallVec<[f64; 8]> = smallvec::smallvec![0.0_f64; kept.len()];
+        let mut content: smallvec::SmallVec<[f64; 8]> = smallvec::smallvec![0.0_f64; kept.len()];
         for k in (0..kept.len()).rev() {
             let (rows, shown, enclosing) = &kept[k];
             let own = virtualizer.offset_of(rows.end) - virtualizer.offset_of(rows.start);
@@ -223,6 +238,9 @@ impl RevealMap {
 
     /// The sum of `h` over the blocks that start at or before `row`.
     fn shift(&self, row: usize) -> f64 {
+        if self.blocks.is_empty() {
+            return 0.0;
+        }
         let through = self.blocks.partition_point(|block| block.start <= row);
         self.hidden_before[through]
     }
@@ -259,6 +277,76 @@ impl RevealMap {
     /// The extent of every row as laid out: the index's total less what the blocks hide.
     pub(super) fn total(&self, virtualizer: &Virtualizer) -> f64 {
         virtualizer.total_extent().value() - self.hidden_before.last().copied().unwrap_or(0.0)
+    }
+
+    /// The first row in `index..last` not hidden whole by a reveal clip, or `last`.
+    ///
+    /// Complexity: `O((log n + R) log n)` when crossing a hidden run, `O(1)` when no reveal
+    /// is active.
+    pub(super) fn next_visible(
+        &self,
+        virtualizer: &Virtualizer,
+        mut index: usize,
+        last: usize,
+    ) -> usize {
+        if self.is_identity() || index >= last {
+            return index.min(last);
+        }
+        while index < last {
+            let place = self.row(virtualizer, index);
+            if !place.hidden() {
+                return index;
+            }
+            let pos = place.visible().1;
+            let (mut low, mut high) = (index + 1, last);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if self.row(virtualizer, middle).visible().1 > pos {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            index = low;
+        }
+        last
+    }
+
+    /// The last row in `first..index` not hidden whole by a reveal clip.
+    ///
+    /// Complexity: `O((log n + R) log n)` when crossing a hidden run, `O(1)` when no reveal
+    /// is active.
+    pub(super) fn previous_visible(
+        &self,
+        virtualizer: &Virtualizer,
+        mut index: usize,
+        first: usize,
+    ) -> Option<usize> {
+        if index <= first {
+            return None;
+        }
+        if self.is_identity() {
+            return Some(index - 1);
+        }
+        while index > first {
+            let before = index - 1;
+            let place = self.row(virtualizer, before);
+            if !place.hidden() {
+                return Some(before);
+            }
+            let pos = place.visible().0;
+            let (mut low, mut high) = (first, before);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if self.row(virtualizer, middle).visible().0 < pos {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            index = low;
+        }
+        None
     }
 
     /// The offset in the index that lies where the rows as laid out reach `position`: inside

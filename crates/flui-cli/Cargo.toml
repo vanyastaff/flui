@@ -1,7 +1,9 @@
 [package]
 publish = ["crates-io"]
 name = "flui-cli"
-version.workspace = true
+# `flui-cli 0.1.0` was published on crates.io on 2026-09-22, so `flui-cli` ships
+# as `0.1.1` alongside the `0.1.0` framework release train.
+version = "0.1.1-dev"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -171,11 +173,19 @@ rustix = { version = "1.1", default-features = false, features = [
 ] }
 
 # `SetHandleInformation`: the CLI's own stdio handles are made
-# non-inheritable at startup (see `proc::keep_own_stdio_private`), the one
-# `unsafe` call in the crate; std has no safe way to do it. `widestring` spells
-# the DACL of the pipe `flui run --agent` serves a page's app on.
+# non-inheritable at startup (see `proc::keep_own_stdio_private`), the current
+# user's SID is read from the process token (`agent::listener::current_user_sid`),
+# and `CreateFileW` opens a session's staged credentials file with a protected
+# DACL granting that SID alone (`agent::write_private`). `widestring` spells the
+# SDDL of that file and of the pipe `flui run --agent` serves a page's app on.
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
 widestring = { workspace = true }
 
 [dev-dependencies]

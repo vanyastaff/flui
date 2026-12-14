@@ -221,18 +221,18 @@ impl LayoutPoison {
     /// `NEEDS_LAYOUT` where appropriate) and log the transition once.
     pub(super) fn note_failures(
         &mut self,
-        records: Vec<(
+        records: &[(
             RenderId,
             RenderId,
             LayoutFailureKind,
             Option<ErasedConstraints>,
-        )>,
+        )],
     ) -> Vec<(RenderId, RenderId, LayoutFailureKind, bool)> {
         let mut merged: FxHashMap<
             RenderId,
             (RenderId, LayoutFailureKind, Option<ErasedConstraints>),
         > = FxHashMap::default();
-        for (parent, failed, kind, attempt) in records {
+        for &(parent, failed, kind, attempt) in records {
             merged
                 .entry(failed)
                 .and_modify(|(_, existing_kind, existing_attempt)| {

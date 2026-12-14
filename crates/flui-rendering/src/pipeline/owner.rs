@@ -34,6 +34,7 @@ mod query;
 #[cfg(any(test, feature = "testing"))]
 mod queues_for_testing;
 mod reassemble;
+mod reclaim;
 mod relocation;
 mod semantics;
 mod semantics_enablement;
@@ -172,6 +173,9 @@ pub struct PipelineOwner {
     /// Ancestry buffers checked out by read-only transform queries. A pool
     /// allows reentrant queries without borrowing across authored transforms.
     transform_paths: buffer_pool::BufferPool<RenderId>,
+    /// The parents a batch of child-list edits changed, kept with their room
+    /// between batches.
+    child_edit_marks: tree_edit::ChildEditMarks,
 
     /// The root render object ID of this pipeline.
     root_id: Option<RenderId>,
@@ -302,6 +306,15 @@ pub struct PipelineOwner {
     /// presented walks visit children in this order, so a region painted over another is
     /// reported after it and a child left out is not reported.
     last_child_paint_orders: FxHashMap<RenderId, paint::ChildPaintOrder>,
+
+    /// How many times what the hit-test walk reads beside the tree changed: the root slot,
+    /// the child paint orders a paint pass committed, and the follower tables an applied
+    /// scene refilled. Joined with the tree's own revision in [`Self::hit_revision`].
+    hit_records_revision: u64,
+
+    /// When the last track of the scene last applied comes to rest, `None` when it states
+    /// none (ADR-0439 §4): until then a hit test's answer depends on the time it asks about.
+    tracks_settle_at: Option<flui_layer::TrackTime>,
 
     /// The live [`LeaderWatch`]es of this pipeline, checked against each
     /// layer tree paint commits. Shared with the [`PipelineCell`], which
@@ -636,6 +649,71 @@ mod tests {
 
         fn excludes_semantics_subtree(&self) -> bool {
             self.exclude_descendants
+        }
+    }
+
+    /// A fixed-size leaf that is its own repaint boundary.
+    #[derive(Debug)]
+    struct BoundaryLeaf;
+
+    impl flui_foundation::inspect::Inspect for BoundaryLeaf {
+        fn kind(&self) -> &'static str {
+            "BoundaryLeaf"
+        }
+
+        fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+    }
+
+    impl RenderBox for BoundaryLeaf {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> crate::RenderResult<Size> {
+            Ok(ctx.constraints().constrain(Size::new(10.0, 10.0)))
+        }
+
+        fn is_repaint_boundary(&self) -> bool {
+            true
+        }
+    }
+
+    /// A layout walk records the repaint boundaries it laid out into the list
+    /// the owner keeps, and the owner gives the list back empty once it has
+    /// marked them for paint, so a steady relayout allocates none.
+    #[test]
+    fn a_relayout_records_its_boundaries_into_the_list_the_owner_keeps() {
+        let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(SemanticBox::empty()));
+        owner.set_root_constraints(Some(crate::constraints::BoxConstraints::tight(Size::new(
+            100.0, 100.0,
+        ))));
+        let leaf = owner
+            .insert_child_render_object(root, Box::new(BoundaryLeaf))
+            .expect("BUG: the root is live");
+        let mut scene = crate::testing::SceneHost::new();
+        let mut frame = |owner: &mut PipelineOwner| {
+            scene
+                .run_frame(owner)
+                .expect("BUG: the leaf lays out and paints");
+        };
+        frame(&mut owner);
+
+        owner.mark_needs_layout(leaf);
+        frame(&mut owner);
+        let kept = owner.layout_buffers.laid_out_list();
+        assert!(kept.1 > 0, "the walk handed back the list it recorded into");
+
+        for _ in 0..3 {
+            owner.mark_needs_layout(leaf);
+            frame(&mut owner);
+            assert_eq!(
+                owner.layout_buffers.laid_out_list(),
+                (kept.0, kept.1, 0),
+                "a relayout records into the same list and leaves it empty"
+            );
         }
     }
 

@@ -88,9 +88,10 @@ and spends none on a window the host knows is refused.
   refused window costs none.
 - Bad, because a failure that is permanent and that the host cannot name (a detached slot) is
   retried once per second until the presentation goes. The cost is one paint, and the frame
-  driver's wait keeps the host asleep in between, except while the presentation has completion
-  demand (a callback its dropped frame left waiting): the commit anchor re-arms it at every owner turn of the
-  wait ([gaps](../gaps.md#the-web-never-wakes-when-a-dropped-frames-backoff-ends)).
+  driver's wait keeps every host asleep in between (`WebLoop` arms a cancelable page timer for
+  `AppHandler::wake_deadline` while its animation-frame loop stands idle, and
+  `PresentationState::rearm_completion` withholds completion re-arm while the failure backoff
+  holds).
 - Bad, because a refused window holds its pointer input until it changes, as before this record.
   A renderer whose panic would not repeat leaves its window on the last frame until then, since
   the host cannot tell such a panic from one that would.
@@ -124,7 +125,8 @@ frame ends the wait. In the same file,
 `a_dropped_frame_whose_wake_panics_still_waits_out_the_backoff` pins that a `Failed` or
 `DeviceLost` frame whose platform wake panics keeps its backoff and records its telemetry, and
 `a_refused_frame_waits_for_its_windows_next_change` pins §4: no wait, no frame, until the host
-asks again. `redraw_wake_routing::a_tail_panic_whose_wake_panics_keeps_its_report_and_backoff`
+asks again, and `completion_demand_waits_out_failure_backoff_without_spinning` pins that standing
+completion demand sleeps until `next_wake` rather than re-arming on every turn. `redraw_wake_routing::a_tail_panic_whose_wake_panics_keeps_its_report_and_backoff`
 (`crates/flui-runtime/src/ui_runtime/tests/`) pins the same order for a segment that panics in its
 tail.
 

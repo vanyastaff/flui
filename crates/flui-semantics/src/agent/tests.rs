@@ -300,7 +300,7 @@ fn wire_role_matches_the_windows_adapter_for_every_role_flui_publishes() {
     }
 }
 
-/// Every tool of the ADR-0080 wire vocabulary, as accesskit_windows 0.35.2
+/// Every tool of the ADR-0080 wire vocabulary, as accesskit_windows 0.35.3
 /// turns its UI Automation call into an AccessKit action (`node.rs`), and the
 /// FLUI action that action reaches. The in-process route
 /// (`semantics_action_for_wire`) must reach the same FLUI action, so an
@@ -1202,5 +1202,64 @@ fn a_changed_level_or_selection_is_a_change_of_state() {
             .map(|change| (change.node.id, change.changed.clone()))
             .collect();
         assert_eq!(changed, [(e(2), vec![ChangedField::State])], "{name}");
+    }
+}
+
+#[test]
+fn disabled_ancestor_refuses_descendant_user_actions_in_owner_and_agent() {
+    use crate::action::{ActionCall, SemanticsAction, SemanticsActionRequest};
+    use crate::owner::SemanticsActionError;
+
+    let mut f = Fixture::new();
+    let root = f.add(None, 1, |_| {});
+    let group = f.add(Some(root), 2, |c| {
+        c.set_role(SemanticsRole::Group);
+        c.set_enabled(Some(false));
+    });
+    let _child = f.add(Some(group), 3, |c| {
+        c.set_role(SemanticsRole::Button);
+        c.set_label("Inner");
+        c.add_action(SemanticsAction::Click, noop());
+        c.add_action(SemanticsAction::Focus, noop());
+        c.add_action(SemanticsAction::ScrollIntoView, noop());
+    });
+    f.owner.flush();
+
+    let child_node_id = AccessibilityNodeId::from(render_id(3));
+    assert_eq!(
+        f.owner
+            .resolve_action(SemanticsActionRequest::new(
+                child_node_id,
+                ActionCall::Click
+            ))
+            .err(),
+        Some(SemanticsActionError::Disabled {
+            node_id: child_node_id
+        }),
+        "SemanticsOwner::resolve_action must refuse user actions on a descendant of a disabled ancestor"
+    );
+    for allowed in [ActionCall::Focus, ActionCall::ScrollIntoView(None)] {
+        assert!(
+            f.owner
+                .resolve_action(SemanticsActionRequest::new(child_node_id, allowed))
+                .is_ok(),
+            "Focus and ScrollIntoView remain allowed in resolve_action under a disabled ancestor"
+        );
+    }
+
+    assert_eq!(
+        f.owner
+            .resolve_wire_action(&ActionRequest::new(e(3), ActionName::Invoke))
+            .err(),
+        Some(WireActionError::Disabled { element: e(3) }),
+        "resolve_wire_action must refuse user actions on a descendant of a disabled ancestor"
+    );
+    for allowed in [ActionName::Focus, ActionName::ScrollIntoView] {
+        assert!(
+            f.owner
+                .resolve_wire_action(&ActionRequest::new(e(3), allowed))
+                .is_ok(),
+            "{allowed:?} remains allowed in resolve_wire_action under a disabled ancestor"
+        );
     }
 }

@@ -1291,7 +1291,7 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
         sender.drain_outcomes(slot, &mut settled);
         settled[0].status
     };
-    let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes.get();
+    let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes();
 
     assert_eq!(draw(&mut executor, Some(10)), FrameStatus::Presented);
     assert_eq!(
@@ -1787,7 +1787,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                 )
             };
             assert_eq!(
-                (context.texture_writes, context.texture_flushes.get()),
+                (context.texture_writes(), context.texture_flushes()),
                 (0, 0),
                 "window {window}: a refused frame writes nothing to flush"
             );
@@ -2397,6 +2397,7 @@ fn a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices() {
 /// A context whose pipeline cache `storage` keeps, with its adapter's
 /// cache key; `None` off Vulkan, where no device has a pipeline cache.
 #[cfg(not(target_arch = "wasm32"))]
+#[expect(unsafe_code, reason = "loads a stored pipeline cache, an `unsafe fn`")]
 pub(super) fn cached_context_or_skip(
     storage: &flui_platform::testing::MemoryStorage,
 ) -> Option<(GpuContext, String)> {
@@ -2413,7 +2414,13 @@ pub(super) fn cached_context_or_skip(
         eprintln!("skipping: the Vulkan adapter offers no pipeline cache");
         return None;
     }
-    pollster::block_on(context.load_pipeline_cache(std::sync::Arc::new(storage.clone())));
+    // SAFETY: the tests put under the pipeline cache's name only what the
+    // engine saved, an empty value, bytes that are not an envelope, or an
+    // envelope whose digest no longer matches its payload; `decode` refuses
+    // all but the first.
+    pollster::block_on(unsafe {
+        context.load_pipeline_cache(std::sync::Arc::new(storage.clone()))
+    });
     assert!(
         context.is_pipeline_cache_seeded().is_some(),
         "a device on an adapter that offers PIPELINE_CACHE asks for it and keeps a cache"
@@ -3243,10 +3250,10 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 /// back to the layer texture pool before it trims the pool, so the pool ends
 /// empty: on a critical reclaim and on the one when every slot is hidden.
 ///
-/// Red-check: trim the layer texture pool before `reclaim_auxiliary` and
-/// `GpuReplay::reclaim` in `FramePainter::reclaim` and the critical case
-/// keeps idle textures; do so in `reclaim_transient_pools` and the hidden
-/// case does.
+/// Red-check: trim `layer_texture_pool` before `frame_graph.release` and
+/// `release_replay` in `GpuResources::reclaim` and the critical
+/// (`ReclaimMode::Pressure`) or hidden (`ReclaimMode::HiddenTransient`) case
+/// keeps idle textures.
 #[cfg(feature = "testing")]
 #[test]
 fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {
@@ -3291,6 +3298,27 @@ fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {
             .map(|(textures, _)| textures),
         Some(0),
         "hiding every slot leaves no idle texture"
+    );
+
+    context.set_visibility(slot, SlotVisibility::Shown);
+    render_opacity_over_text(&mut context, slot);
+    context
+        .painter
+        .as_mut()
+        .expect("the painter is kept")
+        .hold_frame_textures();
+    assert!(context.detach(slot), "detaching the last slot succeeds");
+    assert_eq!(
+        context
+            .transient_scratch_bytes()
+            .map(|(textures, _)| textures),
+        Some(0),
+        "detaching the last slot also reclaims transient pools"
+    );
+    assert!(
+        std::mem::size_of::<GpuContext>() < 4096,
+        "GpuContext stays compact on the stack with boxed FramePainter (got {} B)",
+        std::mem::size_of::<GpuContext>()
     );
 }
 

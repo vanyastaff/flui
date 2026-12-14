@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-11-24)
 - **Date:** 2026-11-24
+- **Amended:** 2026-12-12, §7: a window the application closed is settled on the host's own
+  list and not audited, since no agent answers for it and it holds no tree.
 - **Supersedes in part:**
   [ADR-0243](ADR-0243-one-testing-kit-per-layer.md): D2's list of the kit's harnesses, D5 and D6
   (§8; D1, D3, D4 and D7's naming rules stand);
@@ -560,7 +562,9 @@ the `TestError`s still alive. Every exit reads it:
   behind) and that no node is left in the window's element, render or semantics tree or in its
   retained scene, its root and the debug overlays' nodes aside (a window that runs no frame,
   being hidden, assembles no semantics and retires no scene, so neither is read); close the
-  window and retire the runtime; raise one `TestReport`. A panic in a step
+  window and retire the runtime; raise one `TestReport`. A window the application closed before the end has
+  no agent to answer and no tree: its settle waits on the host's own list of causes, its audit
+  is not run, and its trees count as empty. A panic in a step
   from the unmount on is held (`FirstPanic`) while the release steps still run; the checks after
   it are skipped, what the earlier ones found is written to the test's output, and the held panic
   is resumed as the test's failure. `Connection::finish`

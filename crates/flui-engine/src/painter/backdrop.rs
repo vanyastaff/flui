@@ -287,12 +287,15 @@ impl BackdropDraw {
     /// the composite reads the last.
     pub(crate) fn target_sizes(&self, effect: BackdropEffect) -> SmallVec<[(u32, u32); 10]> {
         match effect {
-            BackdropEffect::Blur { sigma, tile_mode } => crate::filters::blur::blur_target_sizes(
-                sigma[0],
-                sigma[1],
-                tile_mode,
-                self.dimensions,
-            ),
+            BackdropEffect::Blur { sigma, tile_mode } => {
+                crate::filters::blur::blur_target_sizes_with_terminal(
+                    sigma[0],
+                    sigma[1],
+                    tile_mode,
+                    self.dimensions,
+                    crate::filters::blur::KawaseTerminal::HalfRes,
+                )
+            }
             BackdropEffect::Resample { .. } => std::iter::once(self.out_size()).collect(),
         }
     }
@@ -682,10 +685,17 @@ impl GpuReplay {
             .collect();
         // The device origin and size of the last filtered texture: the
         // composite shows it texel for texel over the output.
-        let (origin, size) = match op.effect {
+        let (origin, size, foreground_sampling) = match op.effect {
             BackdropEffect::Blur { sigma, tile_mode } => {
                 let (_, uniform_pool, profiler) = resources.frame_graph_parts_mut();
-                crate::filters::blur::apply_blur(
+                let half_res = crate::filters::blur::kawase_uses_half_res_terminal(
+                    sigma[0],
+                    sigma[1],
+                    tile_mode,
+                    dimensions,
+                    crate::filters::blur::KawaseTerminal::HalfRes,
+                );
+                crate::filters::blur::apply_blur_with_terminal(
                     sigma[0],
                     sigma[1],
                     tile_mode,
@@ -695,6 +705,7 @@ impl GpuReplay {
                         .offset(i64::from(left), i64::from(top)),
                     dimensions,
                     &targets,
+                    crate::filters::blur::KawaseTerminal::HalfRes,
                     crate::filters::blur::BlurEncoder {
                         pipeline: &pipelines.blur,
                         uniform_pool,
@@ -703,7 +714,12 @@ impl GpuReplay {
                         encoder,
                     },
                 );
-                (copy_origin, texture_size)
+                let sampling = if half_res {
+                    wgpu::FilterMode::Linear
+                } else {
+                    wgpu::FilterMode::Nearest
+                };
+                (copy_origin, texture_size, sampling)
             }
             BackdropEffect::Resample { map, filter } => {
                 // From a texel of the output box to the device pixel it
@@ -730,7 +746,7 @@ impl GpuReplay {
                     device,
                     encoder,
                 );
-                (out_origin, draw.out_size())
+                (out_origin, draw.out_size(), wgpu::FilterMode::Nearest)
             }
         };
         let output = draw.output;
@@ -748,7 +764,7 @@ impl GpuReplay {
             crate::replay::GroupCompositeSpec {
                 bounds: output,
                 uv,
-                foreground_sampling: wgpu::FilterMode::Nearest,
+                foreground_sampling,
                 opacity: 1.0,
                 tint: [1.0; 3],
                 mode: op.blend,
@@ -787,13 +803,15 @@ impl GpuReplay {
         let (effect_work, textures, objects) = match op.effect {
             // Source, H and V textures (or Dual Kawase mips within the same cap).
             BackdropEffect::Blur { sigma, tile_mode } => {
-                let (blur_work, subpasses) = crate::filters::blur::blur_sampling_work(
-                    sigma[0],
-                    sigma[1],
-                    tile_mode,
-                    texture_size,
-                )
-                .ok_or(Error::PreparedResourceOverflow)?;
+                let (blur_work, subpasses) =
+                    crate::filters::blur::blur_sampling_work_with_terminal(
+                        sigma[0],
+                        sigma[1],
+                        tile_mode,
+                        texture_size,
+                        crate::filters::blur::KawaseTerminal::HalfRes,
+                    )
+                    .ok_or(Error::PreparedResourceOverflow)?;
                 let objects = subpasses
                     .checked_mul(6)
                     .and_then(|n| n.checked_add(4))

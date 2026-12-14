@@ -146,6 +146,18 @@ impl WindowSet {
             .cloned()
             .collect::<Vec<Rc<WindowsWindow>>>()
     }
+
+    /// The live native `HWND` of `id`, if it is currently open in this set.
+    pub(super) fn hwnd_of(
+        &self,
+        id: flui_platform::WindowId,
+    ) -> Option<windows::Win32::Foundation::HWND> {
+        self.by_handle
+            .borrow()
+            .values()
+            .find(|window| window.id() == id)
+            .map(|window| window.hwnd())
+    }
 }
 
 impl std::fmt::Debug for WindowSet {

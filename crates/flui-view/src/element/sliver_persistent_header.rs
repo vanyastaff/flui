@@ -204,9 +204,10 @@ pub trait PersistentHeaderRenderObject:
 
     /// Deliver the widget layer's current snap command, if any. Floating
     /// variants apply it epoch-idempotently (`apply_snap_command` on the
-    /// floating render objects); the others ignore it, same rationale as
+    /// floating render objects) and return `LAYOUT` when a settle is owed to
+    /// the next layout pass; the others ignore it, same rationale as
     /// [`Self::install_snap`].
-    fn deliver_snap(&mut self, command: Option<SnapCommand>);
+    fn deliver_snap(&mut self, command: Option<SnapCommand>) -> flui_rendering::RenderUpdateImpact;
 }
 
 /// Emit the [`PersistentHeaderRenderObject`] implementation for one header
@@ -252,10 +253,13 @@ macro_rules! persistent_header_render_object {
                 self.set_snap_configuration(configuration);
             }
 
-            fn deliver_snap(&mut self, command: Option<SnapCommand>) {
-                if let Some(command) = command {
-                    self.apply_snap_command(command);
-                }
+            fn deliver_snap(
+                &mut self,
+                command: Option<SnapCommand>,
+            ) -> flui_rendering::RenderUpdateImpact {
+                command.map_or(flui_rendering::RenderUpdateImpact::NONE, |command| {
+                    self.apply_snap_command(command)
+                })
             }
         }
     };
@@ -293,7 +297,12 @@ macro_rules! persistent_header_render_object {
             ) {
             }
 
-            fn deliver_snap(&mut self, _command: Option<SnapCommand>) {}
+            fn deliver_snap(
+                &mut self,
+                _command: Option<SnapCommand>,
+            ) -> flui_rendering::RenderUpdateImpact {
+                flui_rendering::RenderUpdateImpact::NONE
+            }
         }
     };
 }
@@ -422,8 +431,8 @@ impl<R: PersistentHeaderRenderObject> RenderView for PersistentHeaderView<R> {
             self.snap_controller.clone(),
             self.delegate.snap_configuration(),
         );
-        render_object.deliver_snap(self.snap_command);
-        render_object.update_extents(self.delegate.min_extent(), self.delegate.max_extent())
+        render_object.deliver_snap(self.snap_command)
+            | render_object.update_extents(self.delegate.min_extent(), self.delegate.max_extent())
             | render_object.update_stretch(self.delegate.stretch_configuration())
     }
 

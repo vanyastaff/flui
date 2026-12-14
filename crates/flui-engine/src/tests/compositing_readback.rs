@@ -292,7 +292,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
     );
     let follower_id = tree.push_child(
         branch_b,
-        Layer::Follower(FollowerLayer::new(link).with_size(Size::new(10.0, 10.0))),
+        Layer::from(FollowerLayer::new(link).with_size(Size::new(10.0, 10.0))),
     );
 
     // The follower's child: a 10×10 opaque red rect at its own local origin.
@@ -319,6 +319,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
     clear_texture(&device, &queue, &render_view, wgpu::Color::WHITE);
@@ -398,7 +399,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
 
     let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
     let shader = Shader::solid(Color::rgba(10, 20, 30, 128));
-    let mut tree = LayerTree::new(Layer::ShaderMask(ShaderMaskLayer::new(
+    let mut tree = LayerTree::new(Layer::from(ShaderMaskLayer::new(
         shader,
         BlendMode::SrcOver,
         bounds,
@@ -425,6 +426,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let render_view = render_texture.create_view(&wgpu::TextureViewDescriptor::default());
     clear_texture(&device, &queue, &render_view, wgpu::Color::WHITE);
@@ -595,6 +597,13 @@ fn optimized_fxc_tessellated_clip_readback() {
         );
         crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLUE);
         let mut canvas = Canvas::new();
+        if clip_case >= 2 {
+            // Off the device grid, so the antialiased clip's edge at 16.5 keeps the half
+            // coverage of column 16, where on the grid it fits to a pixel boundary
+            // (ADR-0425 §4). The shear moves `y` by a ten-thousandth of `x`: every vertical
+            // edge stays in place, as `coverage_blend_readback`'s `off_the_grid` keeps them.
+            canvas.skew(0.0, 1e-4);
+        }
         if clip_case != 0 {
             let left = if clip_case == 1 { 16.0 } else { 16.5 };
             canvas.clip_rsuperellipse_with(

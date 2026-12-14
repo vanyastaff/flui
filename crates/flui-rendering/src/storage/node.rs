@@ -331,6 +331,13 @@ impl RenderNode {
         with_entry!(self, entry => entry.needs_layout())
     }
 
+    /// Whether this node's last layout pass left `NEEDS_LAYOUT` set because an
+    /// unpoisoned descendant failed during it.
+    #[inline]
+    pub(crate) fn layout_unsettled(&self) -> bool {
+        with_entry!(self, entry => entry.state().layout_unsettled())
+    }
+
     /// Whether this node's last committed geometry came from a degraded pass
     /// (see `RenderFlags::GEOMETRY_DEGRADED`).
     #[inline]
@@ -371,6 +378,14 @@ impl RenderNode {
     #[inline]
     pub(crate) fn clear_layout_cache(&mut self) -> bool {
         with_entry!(self, entry => entry.state_mut().clear_layout_cache())
+    }
+
+    /// Drops cached dry-layout sizes and dry baselines on this node, leaving
+    /// cached intrinsic dimensions intact. Returns `true` if any dry entry was
+    /// cleared.
+    #[inline]
+    pub(crate) fn clear_dry_layout_cache(&mut self) -> bool {
+        with_entry!(self, entry => entry.state_mut().clear_dry_layout_cache())
     }
 
     /// Sets the `NEEDS_PAINT` flag on this node's state — flag-only,
@@ -771,6 +786,38 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().was_placed_by(parent, parent_generation))
     }
 
+    /// Whether this node's render object is hit only inside its own laid-out
+    /// size (`RenderObject::hit_test_stays_in_size`), which the hit-test walk
+    /// holds it to (ADR-0440).
+    #[inline]
+    pub(crate) fn hit_test_stays_in_size(&self) -> bool {
+        with_entry!(self, entry => entry.render_object().hit_test_stays_in_size())
+    }
+
+    /// Records whether every child of this node was laid out by the layout
+    /// being committed and is hit only inside its own size
+    /// (`RenderFlags::CHILDREN_STAY_IN_SIZE`).
+    #[inline]
+    pub(crate) fn set_children_stay_in_size(&self, stay: bool) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => if stay {
+            entry.state().flags().set(RenderFlags::CHILDREN_STAY_IN_SIZE);
+        } else {
+            entry.state().flags().remove(RenderFlags::CHILDREN_STAY_IN_SIZE);
+        });
+    }
+
+    /// Whether this node's last committed layout laid out every child and
+    /// each is hit only inside its own size. It describes that layout, so a
+    /// reader checks [`Self::needs_layout`] too.
+    #[inline]
+    pub(crate) fn children_stay_in_size(&self) -> bool {
+        with_entry!(self, entry => entry
+            .state()
+            .flags()
+            .contains(crate::storage::flags::RenderFlags::CHILDREN_STAY_IN_SIZE))
+    }
+
     /// Returns the size for Box protocol nodes (None for Sliver nodes).
     pub fn size(&self) -> Option<flui_foundation::geometry::Size> {
         match self {
@@ -799,7 +846,7 @@ impl RenderNode {
     /// lends it to an update this way and applies the impact the update returns.
     pub(crate) fn downcast_render_object_mut<T: std::any::Any>(&mut self) -> Option<&mut T> {
         with_entry!(self, entry => {
-            let object: &mut dyn std::any::Any = entry.render_object_mut();
+            let object: &mut dyn std::any::Any = entry.try_render_object_mut()?;
             object.downcast_mut::<T>()
         })
     }
@@ -807,11 +854,62 @@ impl RenderNode {
     /// Downcasts this node's render object to a concrete type `T` for reading:
     /// a read of the live render object's own state (a lazy sliver's item
     /// count, a configuration knob) without checking the node out mutably.
+    /// Returns `None` if the render object is another type or currently
+    /// checked out for an unborrowed update.
     pub fn downcast_render_object<T: std::any::Any>(&self) -> Option<&T> {
         with_entry!(self, entry => {
-            let object: &dyn std::any::Any = entry.render_object();
+            let object: &dyn std::any::Any = entry.try_render_object()?;
             object.downcast_ref::<T>()
         })
+    }
+
+    /// Checks out this node's render object when it is live and its type is
+    /// `type_id`, leaving the entry's slot empty until
+    /// [`restore_render_object`](Self::restore_render_object) returns it. Leaves
+    /// the entry untouched and returns `None` if the render object is another
+    /// type or already checked out.
+    ///
+    /// The type comes as a value, so this is compiled once, whatever render
+    /// object type a caller checks out.
+    pub(crate) fn checkout_render_object(
+        &mut self,
+        type_id: std::any::TypeId,
+    ) -> Option<CheckedOutObject> {
+        match self {
+            Self::Box(entry) => {
+                let object: &dyn std::any::Any = entry.try_render_object()?;
+                if object.type_id() != type_id {
+                    return None;
+                }
+                entry.take_render_object().map(CheckedOutObject::Box)
+            }
+            Self::Sliver(entry) => {
+                let object: &dyn std::any::Any = entry.try_render_object()?;
+                if object.type_id() != type_id {
+                    return None;
+                }
+                entry.take_render_object().map(CheckedOutObject::Sliver)
+            }
+        }
+    }
+
+    /// Restores a checked-out render object to this node. Returns `None` on
+    /// normal restore, or `Some(leftover)` if the protocol does not match or
+    /// the slot was already occupied so the caller can drop it outside the
+    /// pipeline borrow.
+    pub(crate) fn restore_render_object(
+        &mut self,
+        object: CheckedOutObject,
+    ) -> Option<CheckedOutObject> {
+        match (self, object) {
+            (Self::Box(entry), CheckedOutObject::Box(obj)) => {
+                entry.restore_render_object(obj).map(CheckedOutObject::Box)
+            }
+            (Self::Sliver(entry), CheckedOutObject::Sliver(obj)) => entry
+                .restore_render_object(obj)
+                .map(CheckedOutObject::Sliver),
+            (_, object) => Some(object),
+        }
     }
 
     /// Clears the needs_paint flag.
@@ -906,6 +1004,24 @@ impl RenderNode {
         match self {
             Self::Box(entry) => entry.state().flags().clear_needs_semantics(),
             Self::Sliver(entry) => entry.state().flags().clear_needs_semantics(),
+        }
+    }
+}
+
+/// A render object temporarily checked out from its [`RenderNode`] slot so an
+/// update or unmount hook can run without holding the [`PipelineCell`](crate::pipeline::PipelineCell)
+/// borrow.
+pub(crate) enum CheckedOutObject {
+    Box(Box<dyn RenderObject<BoxProtocol>>),
+    Sliver(Box<dyn RenderObject<SliverProtocol>>),
+}
+
+impl CheckedOutObject {
+    /// The checked-out render object, for a caller to downcast to its type.
+    pub(crate) fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        match self {
+            Self::Box(object) => object.as_mut(),
+            Self::Sliver(object) => object.as_mut(),
         }
     }
 }

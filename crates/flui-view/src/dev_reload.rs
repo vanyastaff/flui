@@ -40,7 +40,8 @@
 //!   twice changes nothing. The first version after `attach` is taken as the
 //!   one the application was composed from, so every UI runtime reassembles
 //!   to it once. Each result goes back through
-//!   [`DevReloadHook::applied`], then to the loop's development agents
+//!   [`DevReloadHook::applied`] (a reassemble once for the version, when every UI runtime that
+//!   reassembled to it ended the frame after, ADR-0394 §4), then to the loop's development agents
 //!   ([`DevAgentHook::code_reloaded`](crate::dev_agent::DevAgentHook::code_reloaded)).
 //! - [`DevReloadHook::scene_frame`] runs on the owner thread at the start of
 //!   each window's frame, before the widget pipeline, with the window's
@@ -55,8 +56,6 @@
 //! patcher that needs it.
 
 use std::{fmt, num::NonZeroU64, rc::Rc, sync::Arc};
-
-use flui_foundation::UiRuntimeId;
 
 mod image;
 
@@ -149,16 +148,15 @@ pub enum ReloadEvent {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ReloadOutcome<'a> {
-    /// One UI runtime reassembled to `version`: every element rebuilt with the code now loaded,
-    /// every `State` kept.
+    /// The application's UI runtimes reassembled to `version`: every element rebuilt with the
+    /// code now loaded, every `State` kept. Reported once for the version, when each UI runtime
+    /// that reassembled to it ended the frame after (ADR-0394 §4).
     #[non_exhaustive]
     Reassembled {
-        /// The version the UI runtime now runs.
+        /// The version the UI runtimes now run.
         version: CodeVersion,
-        /// The UI runtime that reassembled.
-        runtime: UiRuntimeId,
-        /// The view types whose elements still run the code of an earlier image after it, each
-        /// named once (ADR-0394 §4).
+        /// The view types whose elements still run the code of an earlier image after it, in any
+        /// UI runtime, each named once (ADR-0394 §4).
         behind: &'a [&'static str],
     },
     /// The application was composed again from `version`.
@@ -185,19 +183,11 @@ pub enum ReloadOutcome<'a> {
 }
 
 impl<'a> ReloadOutcome<'a> {
-    /// `runtime` reassembled to `version`, with the elements of the view types `behind` still
-    /// running an earlier image's code.
+    /// The UI runtimes reassembled to `version`, with the elements of the view types `behind`
+    /// still running an earlier image's code.
     #[must_use]
-    pub const fn reassembled(
-        version: CodeVersion,
-        runtime: UiRuntimeId,
-        behind: &'a [&'static str],
-    ) -> Self {
-        Self::Reassembled {
-            version,
-            runtime,
-            behind,
-        }
+    pub const fn reassembled(version: CodeVersion, behind: &'a [&'static str]) -> Self {
+        Self::Reassembled { version, behind }
     }
 
     /// The application was composed again from `version`; `unapplied` is what

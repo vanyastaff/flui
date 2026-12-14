@@ -257,9 +257,11 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         let device = std::sync::Arc::clone(domain.device());
         let queue = std::sync::Arc::clone(domain.queue());
         let mut resources = crate::resources::GpuResources::new(domain);
+        let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = crate::filters::resample::ResamplePipeline::new(
             crate::pipelines::PipelineDevice::uncached(&device),
             wgpu::TextureFormat::Rgba16Float,
+            &filter_samplers,
         );
         let src_tex =
             resources

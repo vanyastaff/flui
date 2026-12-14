@@ -4,6 +4,7 @@
 use std::num::NonZeroUsize;
 
 use flui_foundation::RenderId;
+use flui_foundation::arena::FrameArena;
 use flui_semantics::{
     SemanticsCollectionOrigin, SemanticsConfiguration, SemanticsIndexOrigin, SetSize, TableShape,
 };
@@ -37,32 +38,51 @@ struct SetScope {
 pub(super) fn reconcile_collections(root: &mut BuiltSemanticsNode<'_>) {
     fn visit(
         node: &mut BuiltSemanticsNode<'_>,
-        sets: &mut Vec<SetScope>,
-        tables: &mut Vec<TableShape>,
+        sets: &mut smallvec::SmallVec<[SetScope; 8]>,
+        tables: &mut smallvec::SmallVec<[TableShape; 4]>,
     ) {
         ensure_stack(|| {
-            // A position is held to its own set's size only: one numbered for
-            // another set is that set's, and the total is withheld below.
-            let member_of_nearest = node.config.position_in_set().is_some()
+            // A position is held to its own set's size only: a node that
+            // carries its own set size (such as a tree item carrying its
+            // sibling count) is held to that size and does not read an
+            // ancestor's total; otherwise a position numbered for another set
+            // withholds the ancestor's total below.
+            let own_set_size = node.config.size_of_set();
+            let member_of_nearest = own_set_size.is_none()
+                && node.config.position_in_set().is_some()
                 && member_matches(node.config.index_origin(), sets.last());
-            hold_places_to_scopes(
-                &mut node.config,
-                sets.last().copied().filter(|_| member_of_nearest),
-                tables.last().copied(),
-            );
-            let own = node.config.size_of_set().map(|size| SetScope {
-                host: match node.source {
-                    SemanticsSource::Render(id) => Some(id),
-                    SemanticsSource::Region(_) => None,
-                },
-                size,
-                origin: node
-                    .config
-                    .collection_origin()
-                    .unwrap_or(SemanticsCollectionOrigin::Authored),
-                omit_total: false,
-            });
-            let unmatched_member = node.config.position_in_set().is_some() && !member_of_nearest;
+            let effective_set = if let Some(size) = own_set_size {
+                Some(SetScope {
+                    host: None,
+                    size,
+                    origin: SemanticsCollectionOrigin::Authored,
+                    omit_total: false,
+                })
+            } else {
+                sets.last().copied().filter(|_| member_of_nearest)
+            };
+            hold_places_to_scopes(&mut node.config, effective_set, tables.last().copied());
+            let own = node
+                .config
+                .position_in_set()
+                .is_none()
+                .then_some(own_set_size)
+                .flatten()
+                .map(|size| SetScope {
+                    host: match node.source {
+                        SemanticsSource::Render(id) => Some(id),
+                        SemanticsSource::Region(_) => None,
+                    },
+                    size,
+                    origin: node
+                        .config
+                        .collection_origin()
+                        .unwrap_or(SemanticsCollectionOrigin::Authored),
+                    omit_total: false,
+                });
+            let unmatched_member = own_set_size.is_none()
+                && node.config.position_in_set().is_some()
+                && !member_of_nearest;
             // Only a member that would read an unrelated total withholds it:
             // an unknown set with no positioned member below leaves the totals
             // above it alone, and one with members reaches here through them.
@@ -105,7 +125,11 @@ pub(super) fn reconcile_collections(root: &mut BuiltSemanticsNode<'_>) {
             }
         });
     }
-    visit(root, &mut Vec::new(), &mut Vec::new());
+    visit(
+        root,
+        &mut smallvec::SmallVec::new(),
+        &mut smallvec::SmallVec::new(),
+    );
 }
 
 /// Whether a member's position belongs to the nearest set above it: a lazy
@@ -193,8 +217,11 @@ pub(super) fn declares_collection_scope(config: &SemanticsConfiguration) -> bool
     config.size_of_set().is_some() || config.table_shape().is_some()
 }
 
-pub(super) fn has_collection_metadata(root: &BuiltSemanticsNode<'_>) -> bool {
-    let mut pending = vec![root];
+/// Whether a node of `root`'s subtree declares a set or a table; the walk's stack is taken from
+/// `scratch`.
+pub(super) fn has_collection_metadata(root: &BuiltSemanticsNode<'_>, scratch: &FrameArena) -> bool {
+    let mut pending = Vec::new_in(scratch);
+    pending.push(root);
     while let Some(node) = pending.pop() {
         if declares_collection_scope(&node.config) {
             return true;

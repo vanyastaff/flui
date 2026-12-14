@@ -1,5 +1,5 @@
 //! Process-wide calls: ending the process at once, for the exit watchdog
-//! (ADR-0258 §7), and the current user: its SID on Windows, its ID on Linux and Android.
+//! (ADR-0258 §7), and the current user: its SID on Windows, its ID on Unix.
 #![expect(
     unsafe_code,
     reason = "ending the process is `TerminateProcess` or `_exit`, the token reads are Win32 and the user ID `geteuid`, all FFI"
@@ -293,9 +293,10 @@ unsafe fn sid_text(sid: windows::Win32::Security::PSID) -> std::io::Result<Strin
 
 /// The process's effective user ID.
 ///
-/// The development agent's abstract socket, which any process of the system can reach, admits
-/// a peer of this user (ADR-0288 §6), as a pipe's DACL admits the current user's SID on Windows.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+/// The development agent's abstract socket admits a peer of this user (ADR-0288 §6), and a Unix
+/// filesystem socket checks that its directory is owned by this user before binding, as a pipe's
+/// DACL admits the current user's SID on Windows.
+#[cfg(unix)]
 #[must_use]
 pub fn current_user_id() -> u32 {
     // SAFETY: `geteuid` takes nothing, always succeeds and touches no memory of this process.

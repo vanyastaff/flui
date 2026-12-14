@@ -56,9 +56,10 @@ pub enum OverflowBoxFit {
 ///
 /// Each per-axis override (`min_width`, `max_width`, `min_height`,
 /// `max_height`) replaces the corresponding incoming constraint value when
-/// `Some`; unset axes use the parent's incoming value unchanged.  This lets
-/// the child expand past the parent's limits for scrollable overflow, clipped
-/// overflow, or other intentional over-draws.
+/// `Some`; negative or `NaN` bounds clamp to `0.0`, and unset or inverted
+/// bounds adjust to maintain `min <= max`. This lets the child expand past the
+/// parent's limits for scrollable overflow, clipped overflow, or other
+/// intentional over-draws.
 ///
 /// The `fit` knob controls how this object reports its own size back to its
 /// parent: `Max` (take all available space) or `DeferToChild` (shrink-wrap
@@ -177,15 +178,38 @@ impl RenderConstrainedOverflowBox {
 
     /// Computes the constraints passed to the child.
     ///
-    /// Replaces each axis with the corresponding override when `Some`,
-    /// otherwise keeps the parent's value.
+    /// Replaces each axis with the corresponding override when `Some`, clamps
+    /// negative or `NaN` bounds to `0.0`, and adjusts an unset or inverted
+    /// bound so `min <= max`.
     fn inner_constraints(&self, constraints: BoxConstraints) -> BoxConstraints {
-        BoxConstraints::new(
-            self.min_width.unwrap_or(constraints.min_width),
-            self.max_width.unwrap_or(constraints.max_width),
-            self.min_height.unwrap_or(constraints.min_height),
-            self.max_height.unwrap_or(constraints.max_height),
-        )
+        let resolve_axis = |min_ov: Option<f64>, max_ov: Option<f64>, p_min: f64, p_max: f64| {
+            let mut min = min_ov.unwrap_or(p_min);
+            let mut max = max_ov.unwrap_or(p_max);
+            if min.is_nan() || min < 0.0 {
+                min = 0.0;
+            }
+            if max.is_nan() || max < 0.0 {
+                max = 0.0;
+            }
+            match (min_ov, max_ov) {
+                (None, Some(_)) => min = min.min(max),
+                _ => max = max.max(min),
+            }
+            (min, max)
+        };
+        let (min_w, max_w) = resolve_axis(
+            self.min_width,
+            self.max_width,
+            constraints.min_width,
+            constraints.max_width,
+        );
+        let (min_h, max_h) = resolve_axis(
+            self.min_height,
+            self.max_height,
+            constraints.min_height,
+            constraints.max_height,
+        );
+        BoxConstraints::new(min_w, max_w, min_h, max_h)
     }
 
     /// Computes this object's claimed size given the child size.
@@ -526,3 +550,51 @@ impl RenderBox for RenderSizedOverflowBox {
 // ===========================================================================
 // Tests
 // ===========================================================================
+
+#[cfg(test)]
+mod inner_constraints_tests {
+    use super::*;
+
+    #[test]
+    fn single_bound_override_never_inverts_constraints() {
+        let tight = BoxConstraints::tight(Size::new(100.0, 100.0));
+
+        let max_only = RenderConstrainedOverflowBox::new(
+            Alignment::CENTER,
+            None,
+            Some(50.0),
+            None,
+            None,
+            OverflowBoxFit::Max,
+        );
+        let c = max_only.inner_constraints(tight);
+        assert_eq!(c.min_width, 50.0);
+        assert_eq!(c.max_width, 50.0);
+
+        let min_only = RenderConstrainedOverflowBox::new(
+            Alignment::CENTER,
+            Some(200.0),
+            None,
+            None,
+            None,
+            OverflowBoxFit::Max,
+        );
+        let c = min_only.inner_constraints(tight);
+        assert_eq!(c.min_width, 200.0);
+        assert_eq!(c.max_width, 200.0);
+
+        let nan_ov = RenderConstrainedOverflowBox::new(
+            Alignment::CENTER,
+            Some(f64::NAN),
+            None,
+            None,
+            Some(-10.0),
+            OverflowBoxFit::Max,
+        );
+        let c = nan_ov.inner_constraints(tight);
+        assert_eq!(c.min_width, 0.0);
+        assert_eq!(c.max_width, 100.0);
+        assert_eq!(c.min_height, 0.0);
+        assert_eq!(c.max_height, 0.0);
+    }
+}

@@ -47,6 +47,7 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
+        segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
@@ -68,6 +69,7 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
+            segment_pool,
         )?;
         let output = Self::apply_image_filter_passes(
             op, input, pipelines, resources, device, queue, encoder,
@@ -87,7 +89,6 @@ impl GpuReplay {
             uv,
             wgpu::FilterMode::Nearest,
             1.0,
-            [1.0; 3],
             flui_painting::paint::BlendMode::SrcOver,
             op.composite_clip.as_ref(),
             &op.input,
@@ -127,6 +128,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
+        mut segment_pool: Option<&mut crate::record::batches::SegmentPool>,
     ) -> Result<()> {
         let previous_depth = self.filter_attachment_depth;
         self.filter_attachment_depth += 1;
@@ -135,7 +137,7 @@ impl GpuReplay {
         let previous_binding = self.viewport_bind_group.clone();
         let destination = RenderTarget::sampleable(&input.view, &input.texture);
         let result = if op.items.is_empty() {
-            self.render_segment_to_offscreen(
+            let res = self.render_segment_to_offscreen(
                 &op.input,
                 destination,
                 op.fb_dim,
@@ -145,7 +147,13 @@ impl GpuReplay {
                 pipelines,
                 resources,
                 encoder,
-            )
+            );
+            if let Some(pool) = segment_pool {
+                let replacement = op.input.empty_successor();
+                let used = std::mem::replace(&mut op.input, replacement.seal());
+                pool.park_segment(used.into_boxed());
+            }
+            res
         } else {
             let mut layer = PendingOpacityLayer {
                 items: std::mem::take(&mut op.items),
@@ -154,14 +162,13 @@ impl GpuReplay {
                     std::mem::replace(&mut op.input, replacement.seal())
                 },
                 opacity: 1.0,
-                tint_rgb: [1.0; 3],
                 bounds: op.input_support,
                 blend: flui_painting::paint::BlendMode::SrcOver,
                 filters: LayerFilterChain::default(),
                 composite_clip: None,
                 stage: None,
             };
-            self.render_layer_to_offscreen(
+            let res = self.render_layer_to_offscreen(
                 &mut layer,
                 destination,
                 op.fb_dim,
@@ -171,7 +178,12 @@ impl GpuReplay {
                 pipelines,
                 resources,
                 encoder,
-            )
+                segment_pool.as_deref_mut(),
+            );
+            if let Some(pool) = segment_pool {
+                pool.park_segment(layer.final_segment.into_boxed());
+            }
+            res
         };
         self.filter_attachment_depth = previous_depth;
         self.attachment_origin = previous_origin;
@@ -285,12 +297,16 @@ impl GpuReplay {
                     let dst_origin =
                         glam::DVec2::new(next_fb.origin.x as f64, next_fb.origin.y as f64);
                     let reach = pass.filter.reach();
-                    let decal = Rect::from_ltrb(
-                        support.left() - src_origin.x - reach,
-                        support.top() - src_origin.y - reach,
-                        support.right() - src_origin.x + reach,
-                        support.bottom() - src_origin.y + reach,
-                    );
+                    let decal = if support.is_empty() {
+                        Rect::ZERO
+                    } else {
+                        Rect::from_ltrb(
+                            support.left() - src_origin.x - reach,
+                            support.top() - src_origin.y - reach,
+                            support.right() - src_origin.x + reach,
+                            support.bottom() - src_origin.y + reach,
+                        )
+                    };
                     apply_resample(
                         pass.map.texel_map(src_origin, dst_origin),
                         pass.filter,
@@ -312,12 +328,16 @@ impl GpuReplay {
                         * *map
                         * glam::DAffine2::from_translation(dst_origin);
                     let reach = filter.reach();
-                    let decal = Rect::from_ltrb(
-                        support.left() - src_origin.x - reach,
-                        support.top() - src_origin.y - reach,
-                        support.right() - src_origin.x + reach,
-                        support.bottom() - src_origin.y + reach,
-                    );
+                    let decal = if support.is_empty() {
+                        Rect::ZERO
+                    } else {
+                        Rect::from_ltrb(
+                            support.left() - src_origin.x - reach,
+                            support.top() - src_origin.y - reach,
+                            support.right() - src_origin.x + reach,
+                            support.bottom() - src_origin.y + reach,
+                        )
+                    };
                     apply_resample(
                         glam::DMat3::from(texel_map),
                         *filter,

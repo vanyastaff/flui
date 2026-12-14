@@ -196,7 +196,10 @@ fn decode_ktx2(bytes: &[u8]) -> Option<Result<Image, ImageDecodeError>> {
         let (Some(width), Some(height)) = (header(20), header(24)) else {
             return Err(malformed(super::ktx2::Ktx2Error::InvalidHeader));
         };
-        let requested = u64::from(width) * u64::from(height) * 4;
+        let requested = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .unwrap_or(u64::MAX);
         if requested > limit {
             return Err(ImageDecodeError::TooLarge { requested, limit });
         }

@@ -6,13 +6,12 @@ use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
 
 use super::{
     super::{
-        command_ir::DrawItem,
         command_ir::DrawRun,
         command_ir::DrawSegment,
         state_stack::{Fitted, GpuStateStack, NotSnapped},
         vertex::Vertex,
     },
-    DrawBatcher, ShaderGeometry,
+    DrawBatcher, RecordTarget, ShaderGeometry,
 };
 
 // Preserve local extents before f32 packing, including reflected geometry.
@@ -158,14 +157,12 @@ impl DrawBatcher {
     /// method returns early. A gradient stroke paints its tessellated outline.
     pub(crate) fn draw_rect(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        opacity: f32,
         rect: Rect<f64>,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -177,8 +174,7 @@ impl DrawBatcher {
         if paint.style == PaintStyle::Fill
             && paint.has_shader()
             && Self::dispatch_shader(
-                segment,
-                draw_order,
+                target,
                 state,
                 rect,
                 paint,
@@ -189,13 +185,7 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver
             // (ALPHA_BLENDING) pipeline. Non-SrcOver blend modes must route
@@ -217,9 +207,14 @@ impl DrawBatcher {
                     // evaluates in local space, so `fwidth(dist)` gives
                     // ~1-device-px AA under any affine.
                     Err(route) => {
-                        let Some(instance) =
-                            affine_rect_instance(segment, state, rect, color, [0.0; 4], route)
-                        else {
+                        let Some(instance) = affine_rect_instance(
+                            target.segment,
+                            state,
+                            rect,
+                            color,
+                            [0.0; 4],
+                            route,
+                        ) else {
                             return;
                         };
                         instance
@@ -228,19 +223,21 @@ impl DrawBatcher {
                 if !paint.anti_alias {
                     instance = instance.aliased();
                 }
-                let clip_id = Self::intern_state_clip(segment, draw_order, state);
-                let _ = segment
+                let clip_id = Self::intern_state_clip(target, state);
+                let _ = target
+                    .segment
                     .rect_batch
-                    .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
-                segment.record_run(
+                    .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
+                target.segment.record_run(
                     DrawRun::Rect(
-                        segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
+                        target.segment.rect_batch.len().saturating_sub(1)
+                            ..target.segment.rect_batch.len(),
                     ),
                     state.clip_chain_ref(),
                 );
                 DrawSegment::push_scissor_region(
-                    &mut segment.budget,
-                    &mut segment.rect_scissors,
+                    &mut target.segment.budget,
+                    &mut target.segment.rect_scissors,
                     state.current_scissor(),
                 );
             } else {
@@ -282,22 +279,13 @@ impl DrawBatcher {
                 if variants::is_ssaa_eligible(mode, device_area as f32) {
                     // Vertices are already in device-pixel space (apply_transform was
                     // called above). Pass them directly to divert_path_to_ssaa.
-                    Self::divert_path_to_ssaa(
-                        &mut self.pool,
-                        segment,
-                        draw_order,
-                        state,
-                        vertices,
-                        &indices,
-                        mode,
-                    );
+                    Self::divert_path_to_ssaa(target, state, vertices, &indices, mode);
                 } else {
                     // Coverage-destructive modes or sub-threshold rects: tessellated path.
                     // Coverage-destructive: Clear/Src/SrcIn/DstIn/SrcOut/DstAtop/Modulate
                     // — routing through SSAA tile would zero dst pixels in the tile border.
                     Self::add_tessellated_with_key(
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices,
                         &indices,
@@ -313,14 +301,7 @@ impl DrawBatcher {
             let route = match rect_stroke_ink(rect, paint) {
                 Ok((outer, inner)) => match state.fit_ring(outer.rect, inner.rect) {
                     Ok(fitted) => {
-                        self.draw_placed_ring(
-                            segment,
-                            draw_order,
-                            state,
-                            (outer, inner),
-                            Ok(fitted),
-                            paint,
-                        );
+                        self.draw_placed_ring(target, state, (outer, inner), Ok(fitted), paint);
                         return;
                     }
                     Err(route) => route,
@@ -332,8 +313,7 @@ impl DrawBatcher {
                 let tessellated = self.tessellator.tessellate_rect_stroke(rect, paint, route);
                 Self::draw_shaded_tessellation(
                     &mut self.scratch_positions,
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     tessellated,
                     paint,
@@ -345,8 +325,7 @@ impl DrawBatcher {
                 self.tessellator.tessellate_rect_stroke(rect, paint, route)
             {
                 Self::submit_transformed_geometry(
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     vertices.iter().copied(),
                     indices,
@@ -364,14 +343,12 @@ impl DrawBatcher {
     /// tessellated outline.
     pub(crate) fn draw_rrect(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        opacity: f32,
         rrect: RRect,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
         // Every route below — shader, tessellated, instanced, stroke — draws
@@ -389,8 +366,7 @@ impl DrawBatcher {
                 rrect.bottom_left.x.max(rrect.bottom_left.y),
             ];
             if Self::dispatch_shader(
-                segment,
-                draw_order,
+                target,
                 state,
                 rrect.bounding_rect(),
                 paint,
@@ -401,13 +377,7 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver pipeline.
             // A non-SrcOver blend mode must route through the tessellated path.
@@ -426,9 +396,7 @@ impl DrawBatcher {
                         let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
                         if ssaa_eligible {
                             Self::submit_transformed_and_divert_to_ssaa(
-                                &mut self.pool,
-                                segment,
-                                draw_order,
+                                target,
                                 state,
                                 vertices.iter().copied(),
                                 indices,
@@ -437,8 +405,7 @@ impl DrawBatcher {
                         } else {
                             let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment,
-                                draw_order,
+                                target,
                                 state,
                                 vertices.iter().copied(),
                                 indices,
@@ -461,8 +428,7 @@ impl DrawBatcher {
                 rrect.bottom_left.x.max(rrect.bottom_left.y).max(0.0) as f32,
             ];
             Self::record_rounded_box_fill(
-                segment,
-                draw_order,
+                target,
                 state,
                 rrect.rect,
                 color,
@@ -473,8 +439,7 @@ impl DrawBatcher {
         } else {
             if let Some(outer) = super::bands::stroke_band_outer(&rrect, paint)
                 && Self::try_record_concentric_band(
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     &outer,
                     paint.stroke_width,
@@ -489,8 +454,7 @@ impl DrawBatcher {
                 let tessellated = self.tessellator.tessellate_rrect(rrect, paint);
                 Self::draw_shaded_tessellation(
                     &mut self.scratch_positions,
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     tessellated,
                     paint,
@@ -500,8 +464,7 @@ impl DrawBatcher {
             }
             if let Ok((vertices, indices)) = self.tessellator.tessellate_rrect(rrect, paint) {
                 Self::submit_transformed_geometry(
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     vertices.iter().copied(),
                     indices,
@@ -511,13 +474,8 @@ impl DrawBatcher {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shared rounded-box / superellipse SDF batch helper over disjoint recording state"
-    )]
     fn record_rounded_box_fill(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         rect: Rect<f64>,
         color: flui_painting::styling::Color,
@@ -542,13 +500,13 @@ impl DrawBatcher {
                 ];
                 if !(packed.into_iter().all(f32::is_finite) && radii.iter().all(|r| r.is_finite()))
                 {
-                    segment
-                        .budget
-                        .record_error(crate::record::command_ir::RecordError::Geometry(
+                    target.segment.budget.record_error(
+                        crate::record::command_ir::RecordError::Geometry(
                             crate::error::GeometryError::Unrepresentable {
                                 context: "shape rect packing",
                             },
-                        ));
+                        ),
+                    );
                     return;
                 }
                 let scale = state
@@ -562,7 +520,7 @@ impl DrawBatcher {
             }
             Err(route) => {
                 let Some(instance) =
-                    affine_rect_instance(segment, state, rect, color, radii, route)
+                    affine_rect_instance(target.segment, state, rect, color, radii, route)
                 else {
                     return;
                 };
@@ -575,17 +533,20 @@ impl DrawBatcher {
         if !anti_alias {
             instance = instance.aliased();
         }
-        let clip_id = Self::intern_state_clip(segment, draw_order, state);
-        let _ = segment
+        let clip_id = Self::intern_state_clip(target, state);
+        let _ = target
+            .segment
             .rect_batch
-            .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
-        segment.record_run(
-            DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
+            .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
+        target.segment.record_run(
+            DrawRun::Rect(
+                target.segment.rect_batch.len().saturating_sub(1)..target.segment.rect_batch.len(),
+            ),
             state.clip_chain_ref(),
         );
         DrawSegment::push_scissor_region(
-            &mut segment.budget,
-            &mut segment.rect_scissors,
+            &mut target.segment.budget,
+            &mut target.segment.rect_scissors,
             state.current_scissor(),
         );
     }
@@ -598,14 +559,12 @@ impl DrawBatcher {
     /// `Path::from_rsuperellipse`.
     pub(crate) fn draw_rsuperellipse(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        opacity: f32,
         rsuperellipse: flui_foundation::geometry::RSuperellipse,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -624,13 +583,7 @@ impl DrawBatcher {
                 corners,
             )
         {
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
             let radii = [
                 corners[0].x as f32,
                 corners[1].x as f32,
@@ -638,8 +591,7 @@ impl DrawBatcher {
                 corners[3].x as f32,
             ];
             Self::record_rounded_box_fill(
-                segment,
-                draw_order,
+                target,
                 state,
                 rsuperellipse.outer_rect(),
                 color,
@@ -651,15 +603,7 @@ impl DrawBatcher {
         }
 
         let path = flui_painting::paint::Path::from_rsuperellipse(rsuperellipse);
-        if opacity < 1.0 && !paint.has_shader() {
-            let mut modulated = paint.clone();
-            modulated.color = paint
-                .color
-                .with_opacity(f64::from(paint.color.opacity() * opacity));
-            self.draw_path(segment, draw_order, state, &path, &modulated);
-        } else {
-            self.draw_path(segment, draw_order, state, &path, paint);
-        }
+        self.draw_path(target, state, &path, paint);
     }
 
     /// Record a filled circle or a stroked circle.
@@ -668,38 +612,42 @@ impl DrawBatcher {
     /// `Fill` and `paint.has_shader()`, `dispatch_shader` is called with
     /// `[radius; 4]` corner radii and the center±radius bounding rect, then
     /// returns early. A gradient stroke paints its tessellated outline.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state/opacity are disjoint FramePainter \
-                  fields passed as separate borrows; merging them into a context struct defeats \
-                  the disjoint-field borrow split"
-    )]
     pub(crate) fn draw_circle(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        opacity: f32,
         center: Point<f64>,
         radius: f32,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
+            return;
+        }
+        if !center.x.is_finite() || !center.y.is_finite() || !radius.is_finite() {
+            target
+                .segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::NonFinite { context: "circle" },
+                ));
+            return;
+        }
+        if radius <= 0.0 {
             return;
         }
 
         // Shader/gradient fill — dispatch before any opacity or color work.
         // Advanced blend modes are handled inside dispatch_shader.
         if paint.style == PaintStyle::Fill && paint.has_shader() {
+            let diameter = f64::from(radius) * 2.0;
             let bounds = Rect::from_xywh(
                 center.x - f64::from(radius),
                 center.y - f64::from(radius),
-                f64::from(radius * 2.0),
-                f64::from(radius * 2.0),
+                diameter,
+                diameter,
             );
             if Self::dispatch_shader(
-                segment,
-                draw_order,
+                target,
                 state,
                 bounds,
                 paint,
@@ -710,72 +658,123 @@ impl DrawBatcher {
         }
 
         if paint.style == PaintStyle::Fill {
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
 
             // The instanced fast path renders with a hardcoded SrcOver pipeline;
             // non-SrcOver blend modes route through tessellation (aliased unless the
             // shape is large and tile-safe enough for the SSAA tile).
             if paint.blend_mode == BlendMode::SrcOver {
-                let m = state.current_transform();
+                let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+                let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
+                    Ok(affine) => affine,
+                    Err(error) => {
+                        target
+                            .segment
+                            .budget
+                            .record_error(crate::record::command_ir::RecordError::Geometry(error));
+                        return;
+                    }
+                };
+                if affine.is_empty() {
+                    return;
+                }
+                let r = f64::from(radius);
+                let origin = m * glam::dvec4(center.x, center.y, 0.0, 1.0);
+                let tx = origin.x as f32;
+                let ty = origin.y as f32;
                 let instance = if state.is_axis_aligned() {
-                    // Baked fast path: axis-aligned SrcOver, pre-baking the device-space
-                    // center and encoding the per-axis scale as diag(sx, sy).
-                    let transformed_center = state.apply_transform(center);
-                    let sx = m.x_axis.x.hypot(m.x_axis.y);
-                    let sy = m.y_axis.x.hypot(m.y_axis.y);
-                    crate::record::instancing::CircleInstance::new(
-                        transformed_center,
-                        radius,
-                        color,
-                        [sx, sy],
-                    )
+                    let sx = m.x_axis.x.hypot(m.x_axis.y) as f32;
+                    let sy = m.y_axis.x.hypot(m.y_axis.y) as f32;
+                    if sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0 {
+                        if !(tx.is_finite() && ty.is_finite()) {
+                            target.segment.budget.record_error(
+                                crate::record::command_ir::RecordError::Geometry(
+                                    crate::error::GeometryError::Unrepresentable {
+                                        context: "circle affine packing",
+                                    },
+                                ),
+                            );
+                            return;
+                        }
+                        crate::record::instancing::CircleInstance::new(
+                            Point::new(origin.x, origin.y),
+                            radius,
+                            color,
+                            [sx, sy],
+                        )
+                    } else {
+                        let linear_cols = [
+                            (m.x_axis.x * r) as f32,
+                            (m.x_axis.y * r) as f32,
+                            (m.y_axis.x * r) as f32,
+                            (m.y_axis.y * r) as f32,
+                        ];
+                        if !(linear_cols.iter().all(|v| v.is_finite())
+                            && tx.is_finite()
+                            && ty.is_finite())
+                        {
+                            target.segment.budget.record_error(
+                                crate::record::command_ir::RecordError::Geometry(
+                                    crate::error::GeometryError::Unrepresentable {
+                                        context: "circle affine packing",
+                                    },
+                                ),
+                            );
+                            return;
+                        }
+                        crate::record::instancing::CircleInstance::with_affine_transform(
+                            linear_cols,
+                            color,
+                            [tx, ty],
+                        )
+                    }
                 } else {
                     // Affine instanced path: rotated/skewed SrcOver circle.
                     //
                     // Encode the circle as a unit sphere (radius=1, center=origin) with
-                    // the full affine M_world * r baked into the linear columns so the
-                    // vertex shader places the device-space circle correctly.
-                    // The fragment evaluates `length(unit_pos) - 1.0`; fwidth gives
-                    // ~1-device-px AA at any scale/rotation.
+                    // the full affine M_world * r baked into the linear columns in f64
+                    // before f32 conversion so extreme opposite scale/extent factors do
+                    // not prematurely overflow or underflow.
                     let linear_cols = [
-                        m.x_axis.x * radius,
-                        m.x_axis.y * radius,
-                        m.y_axis.x * radius,
-                        m.y_axis.y * radius,
+                        (m.x_axis.x * r) as f32,
+                        (m.x_axis.y * r) as f32,
+                        (m.y_axis.x * r) as f32,
+                        (m.y_axis.y * r) as f32,
                     ];
-                    // Translation: M_world * center_local + t_world.
-                    // center is already in local space (pre-transform coordinates).
-                    let tx = m.x_axis.x * (center.x as f32)
-                        + m.y_axis.x * (center.y as f32)
-                        + m.w_axis.x;
-                    let ty = m.x_axis.y * (center.x as f32)
-                        + m.y_axis.y * (center.y as f32)
-                        + m.w_axis.y;
+                    if !(linear_cols.iter().all(|v| v.is_finite())
+                        && tx.is_finite()
+                        && ty.is_finite())
+                    {
+                        target.segment.budget.record_error(
+                            crate::record::command_ir::RecordError::Geometry(
+                                crate::error::GeometryError::Unrepresentable {
+                                    context: "circle affine packing",
+                                },
+                            ),
+                        );
+                        return;
+                    }
                     crate::record::instancing::CircleInstance::with_affine_transform(
                         linear_cols,
                         color,
                         [tx, ty],
                     )
                 };
-                let clip_id = Self::intern_state_clip(segment, draw_order, state);
-                let _ = segment
+                let clip_id = Self::intern_state_clip(target, state);
+                let _ = target
+                    .segment
                     .circle_batch
-                    .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
-                segment.record_run(
+                    .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
+                target.segment.record_run(
                     DrawRun::Circle(
-                        segment.circle_batch.len().saturating_sub(1)..segment.circle_batch.len(),
+                        target.segment.circle_batch.len().saturating_sub(1)
+                            ..target.segment.circle_batch.len(),
                     ),
                     state.clip_chain_ref(),
                 );
                 DrawSegment::push_scissor_region(
-                    &mut segment.budget,
-                    &mut segment.circle_scissors,
+                    &mut target.segment.budget,
+                    &mut target.segment.circle_scissors,
                     state.current_scissor(),
                 );
             } else {
@@ -798,9 +797,7 @@ impl DrawBatcher {
                         let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area);
                         if ssaa_eligible {
                             Self::submit_transformed_and_divert_to_ssaa(
-                                &mut self.pool,
-                                segment,
-                                draw_order,
+                                target,
                                 state,
                                 vertices.iter().copied(),
                                 indices,
@@ -809,8 +806,7 @@ impl DrawBatcher {
                         } else {
                             let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment,
-                                draw_order,
+                                target,
                                 state,
                                 vertices.iter().copied(),
                                 indices,
@@ -829,8 +825,7 @@ impl DrawBatcher {
                 let tessellated = self.tessellator.tessellate_circle(center, radius, paint);
                 Self::draw_shaded_tessellation(
                     &mut self.scratch_positions,
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     tessellated,
                     paint,
@@ -842,8 +837,7 @@ impl DrawBatcher {
                 self.tessellator.tessellate_circle(center, radius, paint)
             {
                 Self::submit_transformed_geometry(
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     vertices.iter().copied(),
                     indices,
@@ -872,20 +866,33 @@ impl DrawBatcher {
     /// Instanced ovals keep their recorded position in the ordered run stream.
     pub(crate) fn draw_oval(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        opacity: f32,
         rect: Rect<f64>,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
+            return;
+        }
+        if !rect.is_finite() {
+            target
+                .segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::NonFinite { context: "oval" },
+                ));
+            return;
+        }
+        if !(rect.max.x > rect.min.x && rect.max.y > rect.min.y) {
             return;
         }
 
-        let center = rect.center();
-        let rx = rect.width() / 2.0;
-        let ry = rect.height() / 2.0;
+        let center = Point::new(
+            rect.min.x * 0.5 + rect.max.x * 0.5,
+            rect.min.y * 0.5 + rect.max.y * 0.5,
+        );
+        let rx = rect.max.x * 0.5 - rect.min.x * 0.5;
+        let ry = rect.max.y * 0.5 - rect.min.y * 0.5;
 
         // No instanced ellipse carries a shader: a gradient paints the
         // tessellated fill or stroke, whatever the blend mode.
@@ -896,8 +903,7 @@ impl DrawBatcher {
                     .tessellate_ellipse(center, Point::new(rx, ry), paint);
             Self::draw_shaded_tessellation(
                 &mut self.scratch_positions,
-                segment,
-                draw_order,
+                target,
                 state,
                 tessellated,
                 paint,
@@ -906,54 +912,67 @@ impl DrawBatcher {
             return;
         }
 
-        // Fold the compositor layer opacity into the color (the instanced pipeline
-        // has no opacity uniform), mirroring `rect`/`rrect`/`circle`.
-        let color = if opacity < 1.0 {
-            paint
-                .color
-                .with_opacity(f64::from(paint.color.opacity() * opacity))
-        } else {
-            paint.color
-        };
+        let color = paint.color;
 
         if paint.style == PaintStyle::Fill && paint.blend_mode == BlendMode::SrcOver {
             // Instanced affine SDF path: encode the ellipse as a unit circle under
-            // M_world * diag(rx, ry).  Works for both axis-aligned and rotated ovals.
-            let m = state.current_transform();
-
-            // Combined linear: M_w * diag(rx, ry).
-            // x-col of M_w scaled by rx; y-col of M_w scaled by ry.
+            // M_world * diag(rx, ry) in f64 before f32 packing so extreme opposite
+            // scale/extent factors do not prematurely underflow or overflow in f32.
+            let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+            let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
+                Ok(affine) => affine,
+                Err(error) => {
+                    target
+                        .segment
+                        .budget
+                        .record_error(crate::record::command_ir::RecordError::Geometry(error));
+                    return;
+                }
+            };
+            if affine.is_empty() {
+                return;
+            }
             let linear_cols = [
-                m.x_axis.x * (rx as f32),
-                m.x_axis.y * (rx as f32),
-                m.y_axis.x * (ry as f32),
-                m.y_axis.y * (ry as f32),
+                (m.x_axis.x * rx) as f32,
+                (m.x_axis.y * rx) as f32,
+                (m.y_axis.x * ry) as f32,
+                (m.y_axis.y * ry) as f32,
             ];
-            // Translation: M_w * center_local + t_w.
-            let cx = center.x;
-            let cy = center.y;
-            let tx = m.x_axis.x * (cx as f32) + m.y_axis.x * (cy as f32) + m.w_axis.x;
-            let ty = m.x_axis.y * (cx as f32) + m.y_axis.y * (cy as f32) + m.w_axis.y;
+            let origin = m * glam::dvec4(center.x, center.y, 0.0, 1.0);
+            let tx = origin.x as f32;
+            let ty = origin.y as f32;
+            if !(linear_cols.iter().all(|v| v.is_finite()) && tx.is_finite() && ty.is_finite()) {
+                target.segment.budget.record_error(
+                    crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "oval affine packing",
+                        },
+                    ),
+                );
+                return;
+            }
 
-            let clip_id = Self::intern_state_clip(segment, draw_order, state);
+            let clip_id = Self::intern_state_clip(target, state);
             let instance = crate::record::instancing::CircleInstance::with_affine_transform(
                 linear_cols,
                 color,
                 [tx, ty],
             )
             .with_clip_id(clip_id);
-            let _ = segment
+            let _ = target
+                .segment
                 .circle_batch
-                .add_budgeted(&mut segment.budget, instance);
-            segment.record_run(
+                .add_budgeted(&mut target.segment.budget, instance);
+            target.segment.record_run(
                 DrawRun::Circle(
-                    segment.circle_batch.len().saturating_sub(1)..segment.circle_batch.len(),
+                    target.segment.circle_batch.len().saturating_sub(1)
+                        ..target.segment.circle_batch.len(),
                 ),
                 state.clip_chain_ref(),
             );
             DrawSegment::push_scissor_region(
-                &mut segment.budget,
-                &mut segment.circle_scissors,
+                &mut target.segment.budget,
+                &mut target.segment.circle_scissors,
                 state.current_scissor(),
             );
         } else if paint.style == PaintStyle::Fill {
@@ -961,19 +980,17 @@ impl DrawBatcher {
             // coverage-destructive modes → tessellated (aliased, correct).
             let mode = paint.blend_mode;
             let fill_paint = Paint::fill(color).with_blend_mode(mode);
-            let radii = Point::new(rect.width() / 2.0, rect.height() / 2.0);
+            let radii = Point::new(rx, ry);
             self.prime_tessellator_scale(state);
             if let Ok((vertices, indices)) =
                 self.tessellator
                     .tessellate_ellipse(center, radii, &fill_paint)
             {
-                let device_area = rect.width() * rect.height() * f64::from(state.area_scale());
+                let device_area = 4.0 * rx * ry * f64::from(state.area_scale());
                 let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
                 if ssaa_eligible {
                     Self::submit_transformed_and_divert_to_ssaa(
-                        &mut self.pool,
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices.iter().copied(),
                         indices,
@@ -981,8 +998,7 @@ impl DrawBatcher {
                     );
                 } else {
                     Self::submit_transformed_geometry(
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices.iter().copied(),
                         indices,
@@ -997,8 +1013,7 @@ impl DrawBatcher {
                 self.tessellator.tessellate_ellipse(center, radii, paint)
             {
                 Self::submit_transformed_geometry(
-                    segment,
-                    draw_order,
+                    target,
                     state,
                     vertices.iter().copied(),
                     indices,
@@ -1013,39 +1028,37 @@ impl DrawBatcher {
     /// as a ring (ADR-0425 §4); the corner curves stay as recorded.
     pub(crate) fn draw_drrect(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         outer: RRect,
         inner: RRect,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
         if paint.style == PaintStyle::Fill
             && super::bands::solid_source_over(paint)
             && let Some(width) = super::bands::concentric_band_width(&outer, &inner)
-            && Self::try_record_concentric_band(segment, draw_order, state, &outer, width, paint)
+            && Self::try_record_concentric_band(target, state, &outer, width, paint)
         {
             return;
         }
         let placed = state.fit_ring(outer.rect, inner.rect);
-        self.draw_placed_ring(segment, draw_order, state, (outer, inner), placed, paint);
+        self.draw_placed_ring(target, state, (outer, inner), placed, paint);
     }
 
     /// Record the ring between `shapes.0` and `shapes.1`, whose bounds went
     /// through the grid as `placed`.
     fn draw_placed_ring(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         (outer, inner): (RRect, RRect),
         placed: Result<(Fitted, Fitted), NotSnapped>,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -1056,8 +1069,7 @@ impl DrawBatcher {
                 .tessellate_drrect(&outer, &inner, placed, paint);
             Self::draw_shaded_tessellation(
                 &mut self.scratch_positions,
-                segment,
-                draw_order,
+                target,
                 state,
                 tessellated,
                 paint,
@@ -1076,9 +1088,7 @@ impl DrawBatcher {
                     && variants::is_ssaa_eligible(mode, device_area as f32)
                 {
                     Self::submit_transformed_and_divert_to_ssaa(
-                        &mut self.pool,
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices.iter().copied(),
                         indices,
@@ -1086,8 +1096,7 @@ impl DrawBatcher {
                     );
                 } else {
                     Self::submit_transformed_geometry(
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices.iter().copied(),
                         indices,
@@ -1118,43 +1127,57 @@ impl DrawBatcher {
     /// Stroked arcs stay tessellated (aliased), as do non-SrcOver fills that are
     /// coverage-destructive or too small for the SSAA tile. A gradient paints the
     /// tessellated fill or stroke.
-    ///
-    /// # Opacity
-    ///
-    /// Compositor layer opacity is folded into the color alpha before submission
-    /// (the instanced pipeline has no opacity uniform), mirroring `oval`/`circle`.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state are disjoint FramePainter fields \
-                  passed as separate borrows; arc geometry parameters are all necessary"
+        reason = "the batcher, its record target and its state are disjoint FramePainter borrows; \
+                  the arc's rect, angles, centre flag and paint each shape the draw"
     )]
     pub(crate) fn draw_arc(
         &mut self,
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
-        opacity: f32,
         rect: Rect<f64>,
         start_angle: f32,
         sweep_angle: f32,
         use_center: bool,
         paint: &Paint,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
+            return;
+        }
+        if !rect.is_finite() || !start_angle.is_finite() || !sweep_angle.is_finite() {
+            target
+                .segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::NonFinite { context: "arc" },
+                ));
+            return;
+        }
+        if !(rect.max.x > rect.min.x && rect.max.y > rect.min.y) || sweep_angle == 0.0 {
             return;
         }
 
         // No instanced arc carries a shader: a gradient paints the
         // tessellated fill or stroke, whatever the blend mode.
         if Self::shades_with_gradient_pipeline(paint) {
+            if !rect.width().is_finite() || !rect.height().is_finite() {
+                target.segment.budget.record_error(
+                    crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "arc extent",
+                        },
+                    ),
+                );
+                return;
+            }
             self.prime_tessellator_scale(state);
             let tessellated =
                 self.tessellator
                     .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint);
             Self::draw_shaded_tessellation(
                 &mut self.scratch_positions,
-                segment,
-                draw_order,
+                target,
                 state,
                 tessellated,
                 paint,
@@ -1163,20 +1186,15 @@ impl DrawBatcher {
             return;
         }
 
-        let center = rect.center();
-        let rx = rect.width() / 2.0;
-        let ry = rect.height() / 2.0;
+        let center = Point::new(
+            rect.min.x * 0.5 + rect.max.x * 0.5,
+            rect.min.y * 0.5 + rect.max.y * 0.5,
+        );
+        let rx = rect.max.x * 0.5 - rect.min.x * 0.5;
+        let ry = rect.max.y * 0.5 - rect.min.y * 0.5;
 
         if paint.style == PaintStyle::Fill {
-            // Fold compositor layer opacity into the color alpha (the instanced
-            // pipeline has no opacity uniform), mirroring `rect`/`circle`/`oval`.
-            let color = if opacity < 1.0 {
-                paint
-                    .color
-                    .with_opacity(f64::from(paint.color.opacity() * opacity))
-            } else {
-                paint.color
-            };
+            let color = paint.color;
 
             // Instanced affine SDF path conditions (else → tessellate, correct
             // shape, aliased unless the SSAA tile takes it):
@@ -1189,24 +1207,44 @@ impl DrawBatcher {
             // - Non-reflected (`det >= 0`) — the angular sector is carved in local
             //   space and mapped by M; the math handles reflection, but the
             //   reflected path is untested, so we conservatively tessellate it.
-            let m = state.current_transform();
+            let m = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
             let det = m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x;
             if paint.blend_mode == BlendMode::SrcOver && use_center && det >= 0.0 {
-                // Encode the arc as a unit circle under M_world * diag(rx, ry)
-                // (elliptical when rx != ry, mirroring `oval`). The center goes
-                // into transform_translate (never scaled by M). Angles parameterise
-                // the unit circle, so they map to elliptical-arc angles.
+                let affine = match crate::record::clip_geometry::ValidatedAffine::try_new(m) {
+                    Ok(affine) => affine,
+                    Err(error) => {
+                        target
+                            .segment
+                            .budget
+                            .record_error(crate::record::command_ir::RecordError::Geometry(error));
+                        return;
+                    }
+                };
+                if affine.is_empty() {
+                    return;
+                }
+                // Encode the arc as a unit circle under M_world * diag(rx, ry) in f64
+                // before f32 packing.
                 let linear_cols = [
-                    m.x_axis.x * (rx as f32),
-                    m.x_axis.y * (rx as f32),
-                    m.y_axis.x * (ry as f32),
-                    m.y_axis.y * (ry as f32),
+                    (m.x_axis.x * rx) as f32,
+                    (m.x_axis.y * rx) as f32,
+                    (m.y_axis.x * ry) as f32,
+                    (m.y_axis.y * ry) as f32,
                 ];
-                // Translation: M_world * center_local + t_world.
-                let cx = center.x;
-                let cy = center.y;
-                let tx = m.x_axis.x * (cx as f32) + m.y_axis.x * (cy as f32) + m.w_axis.x;
-                let ty = m.x_axis.y * (cx as f32) + m.y_axis.y * (cy as f32) + m.w_axis.y;
+                let origin = m * glam::dvec4(center.x, center.y, 0.0, 1.0);
+                let tx = origin.x as f32;
+                let ty = origin.y as f32;
+                if !(linear_cols.iter().all(|v| v.is_finite()) && tx.is_finite() && ty.is_finite())
+                {
+                    target.segment.budget.record_error(
+                        crate::record::command_ir::RecordError::Geometry(
+                            crate::error::GeometryError::Unrepresentable {
+                                context: "arc affine packing",
+                            },
+                        ),
+                    );
+                    return;
+                }
                 let instance = crate::record::instancing::ArcInstance::with_affine_transform(
                     linear_cols,
                     start_angle,
@@ -1214,19 +1252,21 @@ impl DrawBatcher {
                     color,
                     [tx, ty],
                 );
-                let clip_id = Self::intern_state_clip(segment, draw_order, state);
-                let _ = segment
+                let clip_id = Self::intern_state_clip(target, state);
+                let _ = target
+                    .segment
                     .arc_batch
-                    .add_budgeted(&mut segment.budget, instance.with_clip_id(clip_id));
-                segment.record_run(
+                    .add_budgeted(&mut target.segment.budget, instance.with_clip_id(clip_id));
+                target.segment.record_run(
                     DrawRun::Arc(
-                        segment.arc_batch.len().saturating_sub(1)..segment.arc_batch.len(),
+                        target.segment.arc_batch.len().saturating_sub(1)
+                            ..target.segment.arc_batch.len(),
                     ),
                     state.clip_chain_ref(),
                 );
                 DrawSegment::push_scissor_region(
-                    &mut segment.budget,
-                    &mut segment.arc_scissors,
+                    &mut target.segment.budget,
+                    &mut target.segment.arc_scissors,
                     state.current_scissor(),
                 );
             } else {
@@ -1237,6 +1277,16 @@ impl DrawBatcher {
                 // Tile-safe and advanced modes → SSAA (AA'd edges).
                 // Coverage-destructive modes + use_center=false + reflections remain
                 // tessellated (aliased).
+                if !rect.width().is_finite() || !rect.height().is_finite() {
+                    target.segment.budget.record_error(
+                        crate::record::command_ir::RecordError::Geometry(
+                            crate::error::GeometryError::Unrepresentable {
+                                context: "arc extent",
+                            },
+                        ),
+                    );
+                    return;
+                }
                 let mode = paint.blend_mode;
                 let fill_paint = Paint {
                     color,
@@ -1253,15 +1303,12 @@ impl DrawBatcher {
                     &fill_paint,
                 ) {
                     Ok((vertices, indices)) => {
-                        let device_area =
-                            rect.width() * rect.height() * f64::from(state.area_scale());
+                        let device_area = 4.0 * rx * ry * f64::from(state.area_scale());
                         let ssaa_eligible = mode != BlendMode::SrcOver
                             && variants::is_ssaa_eligible(mode, device_area as f32);
                         if ssaa_eligible {
                             Self::submit_transformed_and_divert_to_ssaa(
-                                &mut self.pool,
-                                segment,
-                                draw_order,
+                                target,
                                 state,
                                 vertices.iter().copied(),
                                 indices,
@@ -1270,8 +1317,7 @@ impl DrawBatcher {
                         } else {
                             let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment,
-                                draw_order,
+                                target,
                                 state,
                                 vertices.iter().copied(),
                                 indices,
@@ -1285,6 +1331,16 @@ impl DrawBatcher {
                 }
             }
         } else {
+            if !rect.width().is_finite() || !rect.height().is_finite() {
+                target.segment.budget.record_error(
+                    crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "arc extent",
+                        },
+                    ),
+                );
+                return;
+            }
             self.prime_tessellator_scale(state);
             match self
                 .tessellator
@@ -1292,8 +1348,7 @@ impl DrawBatcher {
             {
                 Ok((vertices, indices)) => {
                     Self::submit_transformed_geometry(
-                        segment,
-                        draw_order,
+                        target,
                         state,
                         vertices.iter().copied(),
                         indices,

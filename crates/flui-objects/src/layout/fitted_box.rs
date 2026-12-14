@@ -461,7 +461,7 @@ impl RenderBox for RenderFittedBox {
         // A child that cannot be painted must not be reachable by a pointer
         // either (the same guards `paint` applies) — the box's own size gate
         // above covers the empty-box half.
-        if !self.has_child {
+        if !self.has_child || self.child_is_empty {
             return false;
         }
         // Honour clip-on-overflow at the gesture level too: when the

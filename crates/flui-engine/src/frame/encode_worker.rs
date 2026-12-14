@@ -17,10 +17,16 @@
 //! the caller records it on its own thread.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::{marker::PhantomData, num::NonZeroU64};
 
-use flui_foundation::{IdMint, panic::CaughtPanic};
+#[cfg(not(target_arch = "wasm32"))]
+use flui_foundation::IdMint;
+use flui_foundation::panic::CaughtPanic;
 
 use super::encoder::{FrameCommands, FrameEncoder, GpuWork};
 
@@ -66,6 +72,7 @@ struct Answer<J> {
 struct Running<J> {
     jobs: Option<mpsc::SyncSender<Job<J>>>,
     answers: mpsc::Receiver<Answer<J>>,
+    stopping: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -74,8 +81,10 @@ struct Running<J> {
 /// Dropped, it closes the worker's queue and waits for the recording in
 /// progress: no recording outlives the painter that dispatched it.
 pub(crate) struct EncodeWorker<J: SideRecording> {
+    #[cfg(not(target_arch = "wasm32"))]
     tickets: IdMint<NonZeroU64>,
     /// Dispatches not yet answered to a join.
+    #[cfg(not(target_arch = "wasm32"))]
     in_flight: usize,
     #[cfg(not(target_arch = "wasm32"))]
     running: Option<Running<J>>,
@@ -91,7 +100,9 @@ pub(crate) struct EncodeWorker<J: SideRecording> {
 impl<J: SideRecording> Default for EncodeWorker<J> {
     fn default() -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             tickets: IdMint::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             in_flight: 0,
             #[cfg(not(target_arch = "wasm32"))]
             running: None,
@@ -120,7 +131,8 @@ impl<J: SideRecording> EncodeWorker<J> {
         target_arch = "wasm32",
         expect(
             clippy::unused_self,
-            reason = "wasm32 runs no worker; the native build reads the state"
+            clippy::needless_pass_by_ref_mut,
+            reason = "wasm32 runs no worker; the native build reads and writes the state"
         )
     )]
     pub(crate) fn dispatch(&mut self, device: &wgpu::Device, recording: J) -> Result<Ticket, J> {
@@ -166,6 +178,14 @@ impl<J: SideRecording> EncodeWorker<J> {
         clippy::needless_pass_by_value,
         reason = "a ticket is moved into its one join, so it cannot be joined twice"
     )]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
+            reason = "wasm32 runs no worker; the native build reads and writes the state"
+        )
+    )]
     pub(crate) fn join(&mut self, ticket: Ticket) -> Result<Recorded<J>, CaughtPanic> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -200,6 +220,14 @@ impl<J: SideRecording> EncodeWorker<J> {
     /// Waits for every answer no join took, and discards them: called as a
     /// frame begins dispatching, when every dispatch in flight belongs to a
     /// frame that unwound before its joins.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
+            reason = "wasm32 runs no worker; the native build reads and writes the state"
+        )
+    )]
     pub(crate) fn discard_unjoined(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         while self.in_flight > 0 {
@@ -245,13 +273,16 @@ fn spawn<J: SideRecording>(device: wgpu::Device) -> Option<Running<J>> {
     // An answer is sent only for a job taken from a queue of `CAPACITY`, and
     // the owner joins before it dispatches past that, so a send never waits.
     let (answer, answers) = mpsc::sync_channel::<Answer<J>>(CAPACITY);
+    let stopping = Arc::new(AtomicBool::new(false));
+    let worker_stopping = Arc::clone(&stopping);
     std::thread::Builder::new()
         .name("flui-encode".to_owned())
-        .spawn(move || serve(&device, &queue, &answer))
+        .spawn(move || serve(&device, &queue, &answer, &worker_stopping))
         .ok()
         .map(|thread| Running {
             jobs: Some(jobs),
             answers,
+            stopping,
             thread: Some(thread),
         })
 }
@@ -261,12 +292,16 @@ fn serve<J: SideRecording>(
     device: &wgpu::Device,
     queue: &mpsc::Receiver<Job<J>>,
     answer: &mpsc::SyncSender<Answer<J>>,
+    stopping: &AtomicBool,
 ) {
     while let Ok(Job {
         ticket,
         mut recording,
     }) = queue.recv()
     {
+        if stopping.load(Ordering::Acquire) {
+            return;
+        }
         let outcome = flui_foundation::panic::catch(move || {
             let mut encoder = FrameEncoder::new(device, Some(WORKER_ENCODER_LABEL));
             recording.record(device, &mut encoder);
@@ -286,7 +321,8 @@ fn serve<J: SideRecording>(
 #[cfg(not(target_arch = "wasm32"))]
 impl<J> Drop for Running<J> {
     fn drop(&mut self) {
-        // The worker finds its queue closed after the recording in progress.
+        // Signal the worker to abandon queued jobs after the one in progress.
+        self.stopping.store(true, Ordering::Release);
         self.jobs = None;
         if let Some(thread) = self.thread.take()
             && let Err(payload) = thread.join()

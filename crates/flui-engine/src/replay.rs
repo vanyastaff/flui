@@ -3,7 +3,8 @@
 //! `GpuReplay` owns the five static GPU plumbing fields shared by every flush
 //! method, the per-frame texture-instance scratch batch, all six segment
 //! flushers that submit recorded `DrawSegment` IR to the GPU, the top-level
-//! `submit` dispatch loop, and opacity-layer recursion. Record and replay
+//! `submit`, the item loop every run of draw items replays through
+//! (`items`), and opacity-layer recursion. Record and replay
 //! ownership stay separate: the IR crosses between them and nothing else.
 //!
 //! ## Recorded order invariant
@@ -19,8 +20,8 @@
 //! that `PipelineSet` was built against. A bind group binds under any
 //! pipeline whose layout at its index is group-equivalent (the same entries),
 //! so it also binds under the sets the painter builds for other target
-//! formats; a layout with other entries is a validation error. See the
-//! `pipelines/set.rs` module doc.
+//! formats; a layout with other entries is a validation error. See
+//! `PipelineLibrary` in `pipelines/library.rs` and `pipelines/set.rs`.
 //!
 //! ## No `Matrix4` in this module
 //!
@@ -38,7 +39,7 @@ use crate::{
     frame::RenderTarget,
     pipelines::set::PipelineSet,
     pixel_space::AttachmentOrigin,
-    record::command_ir::{DrawItem, DrawSegment},
+    record::command_ir::DrawItem,
     record::instancing::{InstanceBatch, TextureInstance},
     resources::GpuResources,
     resources::glyph_atlas::TextAtlas,
@@ -64,24 +65,8 @@ struct CapturedExternalBinding {
     last_enrolled_epoch: Option<u64>,
 }
 
-struct UnclippedBinding {
-    size: (u32, u32),
-    origin: AttachmentOrigin,
-    binding: wgpu::BindGroup,
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct ClipBindingKey {
-    // Strong clip identity prevents allocation-pointer ABA during replay.
-    clip: crate::record::clip_chain::ClipChain,
-    mapping: [u64; 6],
-    attachment_size: (u32, u32),
-    uniform_size: (u32, u32),
-    origin: AttachmentOrigin,
-}
-
 /// Owns the five GPU plumbing fields, the per-frame texture-instance scratch
-/// batch, all segment-flush methods, the top-level `submit` dispatch loop,
+/// batch, all segment-flush methods, the frame's `submit` and its item loop,
 /// and opacity-layer recursion.
 ///
 /// Created once per `FramePainter` via `GpuReplay::new` and stored as the
@@ -106,56 +91,18 @@ pub(super) struct GpuReplay {
     pub(super) attachment_origin: AttachmentOrigin,
     pub(super) filter_attachment_depth: usize,
     pub(super) viewport_bind_group: wgpu::BindGroup,
-    dummy_mask_view: wgpu::TextureView,
-    // Reused across frames when `(uniform_size, attachment_origin)` matches;
-    // cache hits allocate zero GPU bytes and zero GPU objects.
-    unclipped_binding: Option<UnclippedBinding>,
     /// Static bind group with all-unclipped `ClipTable` (`clip_table[0] = GpuClipEntry::NONE`).
     pub(super) identity_clip_table_bind_group: wgpu::BindGroup,
-    /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
-    /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
-    gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
-    gradient_stop_cursor: usize,
-    gradient_stop_scratch: Vec<u8>,
-    /// Cached `Depth32Float` attachment for Painter's-Order Early-Z passes
-    /// (`StoreOp::Discard` keeps it tile-local on TBDR GPUs).
-    pub(super) depth_texture: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
-    /// Reusable scratch buffers for Painter's-Order Z-Buffer compact instances.
-    pub(super) z_opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
-    pub(super) z_rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
-    pub(super) z_circles: Vec<crate::record::instancing::CompactCircleInstance>,
-    pub(super) z_glyphs: Vec<crate::record::instancing::CompactGlyphInstance>,
-    pub(super) z_linear_gradients: Vec<crate::record::effects::LinearGradientInstance>,
-    pub(super) z_shadows: Vec<crate::record::instancing::ShadowInstance>,
-    /// The family and device bounds of each translucent run an early-Z pass
-    /// admitted, which each later run of another family is tested against.
-    pub(super) z_run_bounds: Vec<(u8, [f32; 4])>,
-    // Every cached mask is produced earlier in the same submit encoder. One
-    // clip can hold masks over different crops; a request reuses any whose
-    // crop contains its own.
-    clip_bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(clip::MaskCrop, wgpu::BindGroup)>>,
-    /// Reusable scratch tape for `ClipChain::lower_into`.
-    pub(super) clip_tape: crate::record::clip_chain::ClipTape,
-    /// Reusable scratch vector of per-run clip bind groups inside `flush_segment`.
-    pub(super) segment_clip_bindings: Vec<wgpu::BindGroup>,
-    /// Reusable scratch map of distinct `(ClipChain, scissor_covers_clip)` footprints inside `flush_segment`.
-    pub(super) segment_clip_uses: rustc_hash::FxHashMap<
-        (crate::record::clip_chain::ClipChain, bool),
-        flush::ordered::ClipUse,
-    >,
-    /// Last seen `TextureCache::bind_group_epoch()` for cached image bind groups.
-    pub(super) cached_image_bind_group_epoch: u64,
-    /// Cached shared atlas `wgpu::BindGroup`s per atlas page reused across steady frames.
-    pub(super) cached_atlas_bind_groups: Vec<Option<wgpu::BindGroup>>,
-    /// Cached standalone image `wgpu::BindGroup`s reused across steady frames.
-    pub(super) cached_standalone_bind_groups: rustc_hash::FxHashMap<
-        crate::resources::texture_cache::TextureKey,
-        flush::CachedImageBinding,
-    >,
-    /// Pooled `R8Unorm` clip coverage textures kept alive until `finish_external_frame`
-    /// so no subsequent clip mask in the same frame can overwrite them.
-    frame_clip_masks: Vec<crate::resources::texture_pool::PooledTexture>,
-    clip_mask_pipeline: Option<crate::replay::clip_mask::ClipMaskPipeline>,
+    /// Lazily created static bind group for unclipped tessellated draws (`ResolvedClip::NONE`).
+    pub(super) identity_tess_clip_bind_group: Option<wgpu::BindGroup>,
+    /// Per-frame monotonic pool of gradient-stop textures and bind groups.
+    pub(super) gradient_stops: flush::ordered::GradientStopPool,
+    /// Painter's-Order Early-Z depth attachment LRU and compact instance arenas.
+    pub(super) early_z: flush::early_z::EarlyZState,
+    /// Target clip-binding caches, coverage-mask lowering scratch, and frame mask textures.
+    pub(super) clips: clip::ClipReplayState,
+    /// Epoch-synchronized cache of shared-atlas and standalone image bind groups.
+    pub(super) image_bindings: flush::ImageBindGroupCache,
 
     /// Shared unit-quad vertex buffer (0,0 to 1,1) reused by all instanced
     /// pipelines.
@@ -219,61 +166,12 @@ impl GpuReplay {
         initial_width: u32,
         initial_height: u32,
     ) -> Self {
-        // ── Viewport uniform buffer ───────────────────────────────────────────
-        // [width, height, padding, padding] — matches the shader uniform layout.
-        let viewport_data = [
-            initial_width as f32,
-            initial_height as f32,
-            0.0_f32,
-            0.0_f32,
-        ];
-        let viewport_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Viewport Uniform Buffer"),
-            contents: bytemuck::cast_slice(&viewport_data),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-
-        // ── Viewport bind group ───────────────────────────────────────────────
-        // Must be built against the layout from `PipelineSet` — see module doc.
-        let dummy_mask_view = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Disabled clip placeholder"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::R8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let disabled_clip = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Disabled clip consumer"),
-            contents: bytemuck::cast_slice(&[0_i32; 4]),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let viewport_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Viewport Bind Group"),
-            layout: pipelines.viewport_bind_group_layout(),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: viewport_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&dummy_mask_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: disabled_clip.as_entire_binding(),
-                },
-            ],
-        });
+        let (clips, viewport_bind_group) = clip::ClipReplayState::new(
+            device,
+            pipelines.viewport_bind_group_layout(),
+            initial_width,
+            initial_height,
+        );
 
         // ── Shared unit quad geometry ─────────────────────────────────────────
         #[rustfmt::skip]
@@ -332,29 +230,12 @@ impl GpuReplay {
 
         Self {
             viewport_bind_group,
-            dummy_mask_view,
-            unclipped_binding: None,
             identity_clip_table_bind_group,
-            gradient_stop_pool: Vec::new(),
-            gradient_stop_cursor: 0,
-            gradient_stop_scratch: Vec::new(),
-            depth_texture: None,
-            z_opaque_rects: Vec::new(),
-            z_rounded_rects: Vec::new(),
-            z_circles: Vec::new(),
-            z_glyphs: Vec::new(),
-            z_linear_gradients: Vec::new(),
-            z_shadows: Vec::new(),
-            z_run_bounds: Vec::new(),
-            clip_bindings: rustc_hash::FxHashMap::default(),
-            clip_tape: crate::record::clip_chain::ClipTape::default(),
-            segment_clip_bindings: Vec::new(),
-            segment_clip_uses: rustc_hash::FxHashMap::default(),
-            cached_image_bind_group_epoch: u64::MAX,
-            cached_atlas_bind_groups: Vec::new(),
-            cached_standalone_bind_groups: rustc_hash::FxHashMap::default(),
-            frame_clip_masks: Vec::new(),
-            clip_mask_pipeline: None,
+            identity_tess_clip_bind_group: None,
+            gradient_stops: flush::ordered::GradientStopPool::new(),
+            early_z: flush::early_z::EarlyZState::new(),
+            clips,
+            image_bindings: flush::ImageBindGroupCache::new(),
             uniform_size: (initial_width, initial_height),
             attachment_origin: AttachmentOrigin::ROOT,
             filter_attachment_depth: 0,
@@ -388,7 +269,27 @@ impl GpuReplay {
     /// before it finished leaves it.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn hold_clip_mask(&mut self, mask: crate::resources::texture_pool::PooledTexture) {
-        self.frame_clip_masks.push(mask);
+        self.clips.hold_mask(mask);
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reserve_scratch_for_test(&mut self) {
+        self.early_z.reserve_scratch_for_test();
+        self.gradient_stops.dirty_for_test();
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn retained_scratch_capacity(&self) -> usize {
+        self.early_z.retained_scratch_capacity()
+            + self.gradient_stops.scratch_capacity()
+            + self.clips.retained_scratch_capacity()
+            + self.external_bindings.capacity()
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    #[must_use]
+    pub(crate) fn cached_standalone_bind_group_count(&self) -> usize {
+        self.image_bindings.entry_count()
     }
 
     pub(crate) fn reclaim(
@@ -396,15 +297,15 @@ impl GpuReplay {
         level: flui_foundation::memory::MemoryPressureLevel,
         pool: &mut crate::resources::texture_pool::TexturePool,
     ) {
-        for mask in self.frame_clip_masks.drain(..) {
-            pool.release(mask);
-        }
-        self.cached_standalone_bind_groups.clear();
+        self.clips.reclaim(level, pool);
+        self.image_bindings.reclaim(level);
+        self.external_bindings.clear();
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
-            self.cached_atlas_bind_groups.clear();
-            self.depth_texture = None;
-            self.gradient_stop_pool.clear();
-            self.unclipped_binding = None;
+            self.glyph_bind_group = None;
+            self.external_bindings.shrink_to_fit();
+            self.gradient_stops.reclaim_critical();
+            self.early_z.reclaim_critical();
+            self.identity_tess_clip_bind_group = None;
         }
     }
 
@@ -412,17 +313,12 @@ impl GpuReplay {
         &mut self,
         pool: &mut crate::resources::texture_pool::TexturePool,
     ) {
-        const MAX_RETAINED_GRADIENT_STOPS: usize = 16;
+        // Release the cloned glyph atlas bind group so a subsequent atlas grow
+        // or Critical reset drops the old GPU pages immediately.
+        self.glyph_bind_group = None;
         self.external_bindings.clear();
-        self.clip_bindings.clear();
-        for mask in self.frame_clip_masks.drain(..) {
-            pool.release(mask);
-        }
-        self.gradient_stop_cursor = 0;
-        if self.gradient_stop_pool.len() > MAX_RETAINED_GRADIENT_STOPS {
-            self.gradient_stop_pool
-                .truncate(MAX_RETAINED_GRADIENT_STOPS);
-        }
+        self.clips.finish_frame(pool);
+        self.gradient_stops.finish_frame();
     }
 
     /// Update CPU target state; bindings already encoded remain immutable.
@@ -463,30 +359,14 @@ impl GpuReplay {
     }
 
     // =========================================================================
-    // Top-level dispatch loop
+    // Frame submission
     // =========================================================================
 
-    /// Consume the drained draw-item list and submit all recorded GPU work to
-    /// the encoder.
-    ///
-    /// ## Dispatch order — load-bearing
-    ///
-    /// Items are processed in the order they were drained from `draw_order`:
-    ///
-    /// - `DrawItem::Segment`          → `flush_segment` (recorded range order)
-    /// - `DrawItem::Backdrop`         → ordered attachment read and filter
-    /// - `DrawItem::OpacityLayer`     → `flush_opacity_layer` (recursive)
-    ///
-    /// Text is a batch of its segment (`glyph_batch`), so it renders wherever
-    /// the segment does — in draw order, into a layer's offscreen, inside an
-    /// advanced-shape or SSAA tile — with no separate pass.
-    ///
-    /// ## R2 — `texture_batch` drain invariant
-    ///
-    /// `texture_batch` is a single scratch buffer shared across the dispatch
-    /// loop and all `flush_opacity_layer` recursion.  Every `flush_texture_batch*`
-    /// call drains and clears it before returning, so depth-N+1 content cannot
-    /// leak into depth-N.  `&mut self` serializes the recursion.
+    /// Replay the frame's drained draw items onto `target`: binds the frame's
+    /// state (viewport, glyph pages, the frame graph's transients), starts its
+    /// 3D scenes on the encode worker, and runs the items through the one item
+    /// loop (`replay/items.rs`) with `initial_load` as the run's first load.
+    /// The frame graph's transients go back to the pool on every exit.
     #[expect(
         clippy::too_many_arguments,
         reason = "device, queue, pipelines, resources, glyph atlas and encoder are independent borrows of the frame's state that the caller holds as separate locals"
@@ -504,9 +384,9 @@ impl GpuReplay {
         glyphs: &TextAtlas,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
-        mut initial_load: wgpu::LoadOp<wgpu::Color>,
+        initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
-        self.clip_bindings.clear();
+        self.clips.begin_submit();
         resources
             .texture_cache_mut()
             .encode_pending_mipmaps(encoder);
@@ -555,218 +435,28 @@ impl GpuReplay {
             crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
             return Err(error);
         }
-        // Fold an initial clear into the first `Segment` pass unless a
-        // non-segment item runs first or the frame has no items.
-        if matches!(initial_load, wgpu::LoadOp::Clear(_))
-            && !matches!(items.first(), Some(DrawItem::Segment(_)))
-        {
-            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Initial Clear Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: initial_load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            initial_load = wgpu::LoadOp::Load;
-        }
-        // Item insertion order determines compositing order, independently of match arm order.
-        let loop_res = (|| -> Result<()> {
-            for (index, item) in items.drain(..).enumerate() {
-                match item {
-                    DrawItem::Backdrop(op) => self.replay_backdrop(
-                        &op,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        target,
-                    )?,
-                    DrawItem::Segment(seg) => {
-                        let seg_load = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
-                        self.flush_segment(
-                            &seg,
-                            viewport_size,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            target,
-                            seg_load,
-                        )?;
-                        segment_pool.park_segment(seg.into_boxed());
-                    }
-                    DrawItem::OpacityLayer(layer) => {
-                        self.flush_opacity_layer(
-                            layer,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            target,
-                        )?;
-                    }
-                    DrawItem::AdvancedShape(op) => {
-                        if let Some(surface_texture) = target.texture {
-                            self.flush_advanced_shape(
-                                &op,
-                                surface_texture,
-                                target.view,
-                                viewport_size,
-                                surface_format,
-                                device,
-                                queue,
-                                pipelines,
-                                resources,
-                                encoder,
-                            )?;
-                            tracing::trace!(
-                                mode = ?op.mode,
-                                bounds = ?op.device_bounds,
-                                "GpuReplay: advanced shape blended onto surface"
-                            );
-                        } else {
-                            tracing::warn!(
-                                mode = ?op.mode,
-                                "Advanced shape blend reached a view_only target; \
-                                 falling back to SrcOver (caller must pass sampleable target)"
-                            );
-                            self.flush_segment(
-                                &op.segment,
-                                viewport_size,
-                                device,
-                                queue,
-                                pipelines,
-                                resources,
-                                encoder,
-                                target,
-                                wgpu::LoadOp::Load,
-                            )?;
-                        }
-                    }
-                    DrawItem::SsaaPath(op) => {
-                        self.render_ssaa_path(
-                            &op,
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                            target.view,
-                            target.texture,
-                        )?;
-                        tracing::trace!(
-                            mode = ?op.blend,
-                            bounds = ?op.device_bounds,
-                            "GpuReplay: SSAA path tile composited"
-                        );
-                        segment_pool.park_ssaa_buffers(op.vertices, op.indices);
-                    }
-                    DrawItem::PathShadow(op) => {
-                        let mut ctx = ReplayContext {
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        };
-                        self.render_path_shadow(&op, &mut ctx, target)?;
-                        segment_pool.park_ssaa_buffers(op.vertices, op.indices);
-                    }
-                    DrawItem::ShaderFill(op) => {
-                        let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
-                        let mut ctx = ReplayContext {
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        };
-                        self.replay_shader_fill(&op, &mut ctx, target)?;
-                    }
-                    DrawItem::Spatial(mut op) => {
-                        let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
-                        let mut ctx = ReplayContext {
-                            viewport_size,
-                            surface_format,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
-                        };
-                        let prepared = ahead.take_prepared(index);
-                        self.replay_spatial(
-                            &mut op,
-                            prepared,
-                            Some(segment_pool),
-                            &mut ctx,
-                            target,
-                        )?;
-                    }
-                    DrawItem::Filter(mut op) => self.replay_filter(
-                        &mut op,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        target,
-                    )?,
-                }
-            }
-            Ok(())
-        })();
+        let loop_res = self.replay_items(
+            items,
+            None,
+            &mut ReplayContext {
+                viewport_size,
+                surface_format,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+            },
+            items::ItemRun {
+                target,
+                first_load: initial_load,
+                pool: Some(segment_pool),
+                ahead: Some(&mut ahead),
+            },
+        );
         resources.release_frame_graph();
         crate::scene3d::join_scenes_ahead(ahead, encoder, resources);
         loop_res
-    }
-
-    /// Re-integrate offscreen draw content back into the parent draw order.
-    ///
-    /// Fallback path used when full offscreen render-to-texture compositing is
-    /// not needed (opacity ≈ 1.0, white tint).  Appends the offscreen segments
-    /// and draw items into the provided target collections.
-    ///
-    /// When `_opacity` < 1.0 this produces incorrect results for overlapping
-    /// children (each child gets independent alpha instead of the group being
-    /// composited as a unit), but it preserves existing behavior until the full
-    /// offscreen path is wired for all cases.
-    pub(super) fn reintegrate_offscreen_content(
-        offscreen_segment: Box<DrawSegment>,
-        offscreen_order: Vec<DrawItem>,
-        _opacity: f32,
-        draw_order: &mut Vec<DrawItem>,
-    ) {
-        for item in offscreen_order {
-            draw_order.push(item);
-        }
-        if !offscreen_segment.is_empty() {
-            draw_order.push(DrawItem::Segment(offscreen_segment.seal_boxed()));
-        }
     }
 
     pub(crate) fn replay_shader_fill(
@@ -1244,7 +934,57 @@ pub(crate) mod clip_mask;
 mod composite;
 pub(crate) use composite::GroupCompositeSpec;
 mod flush;
+pub(crate) mod items;
 pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod path_shadow;
 pub(crate) mod portable_coverage;
 pub(crate) mod ssaa;
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn critical_reclaim_clears_glyph_bind_group_and_shrinks_scratch() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("GpuReplay reclaim")
+        else {
+            return;
+        };
+        let pipelines = PipelineSet::new(
+            crate::pipelines::PipelineDevice::ahead(&device, None),
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let mut replay = GpuReplay::new(&device, &pipelines, 64, 64);
+        let mut pool =
+            crate::resources::texture_pool::TexturePool::with_capacity(Arc::clone(&device), 8);
+
+        let dummy_bg = replay.identity_clip_table_bind_group.clone();
+        replay.glyph_bind_group = Some(dummy_bg.clone());
+        replay.clips.segment_bindings.push(dummy_bg);
+        replay.gradient_stops.dirty_for_test();
+        replay.early_z.reserve_run_bounds_for_test(128);
+
+        replay.reclaim(
+            flui_foundation::memory::MemoryPressureLevel::Moderate,
+            &mut pool,
+        );
+        assert_eq!(replay.clips.segment_bindings.len(), 0);
+        assert!(
+            replay.glyph_bind_group.is_some(),
+            "moderate reclaim keeps glyph atlas bind group"
+        );
+
+        replay.reclaim(
+            flui_foundation::memory::MemoryPressureLevel::Critical,
+            &mut pool,
+        );
+        assert!(
+            replay.glyph_bind_group.is_none(),
+            "critical reclaim must drop glyph bind group so old atlas textures are freed"
+        );
+        assert_eq!(replay.gradient_stops.cursor(), 0);
+        assert_eq!(replay.gradient_stops.scratch_capacity(), 0);
+        assert_eq!(replay.early_z.run_bounds_capacity(), 0);
+    }
+}

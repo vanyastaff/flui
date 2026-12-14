@@ -1,0 +1,9 @@
+### Changed
+
+- Boxed `SemanticsNode`'s optional `Matrix4` transform so nodes without an explicit transform save 120 bytes in `SemanticsTree`'s slab, skipped linear duplicate scans in `SemanticsTree::add_child` when no direct mutable node reference has escaped, and replaced `TransformPart::Offset`'s 4x4 translation matrix multiplication during hit testing with an in-place 4-column FMA update.
+
+### Fixed
+
+- Checked `GestureContest` identity in `DoubleTapGestureRecognizer::reject_gesture`, preserved `SwipeGestureRecognizer` release details across arena sweeps triggered on or after pointer release without clobbering an active swipe on a second primary `Down`, delivered committed `Up` and `Tap` phases when a `TapContact` ends re-entrantly inside `deliver_down`, and retired `DropTracker::update` receivers outside `RefCell` borrows while preventing stale outer updates or deregistered targets from taking acceptance.
+- Refused all semantics actions except cursor and viewport navigation (`Focus`, `Blur` and `ScrollIntoView` on `SemanticsOwner::resolve_action`; `Focus` and `ScrollIntoView` on `SemanticsOwner::resolve_wire_action`) on descendants of a disabled ancestor.
+- Used `f64::INFINITY` rather than `f64::MAX` for `CupertinoButton`'s maximum constraints, cleared held press fades when `CupertinoButton` is disabled or stops fading, released `CupertinoTabScaffold`'s `should_build_tab` borrow before calling `tab_builder`, guarded non-positive and non-finite `toolbar_height` in `SliverAppBar`, dropped non-finite `ScrollController::animate_to` targets, released `FormField` borrows before retiring user closures under `FirstPanic`, stripped `\r` and `\n` in `EditableText` semantics `SetValue`, and unified `ClipboardTextAction::copy` eligibility so obscured fields refuse direct copy calls.

@@ -474,8 +474,13 @@ impl ViewState<Focus> for FocusState {
             None if self.sliver => sliver_rect_provider(&self.anchor, ctx),
             None => box_rect_provider(&self.anchor, ctx),
         };
-        self.host
-            .init(ctx, rect_provider, ambient_focus_record(ctx));
+        let anchor = self.anchor.clone();
+        self.host.init(
+            ctx,
+            rect_provider,
+            Rc::new(move || anchor.get()),
+            ambient_focus_record(ctx),
+        );
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {

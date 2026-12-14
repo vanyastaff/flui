@@ -167,6 +167,26 @@ impl DirtyTracker {
         }
     }
 
+    /// Gives back the room the dirty queues grew beyond what they hold now.
+    ///
+    /// Outside a phase only: a phase iterates its queue, so a release
+    /// mid-phase is skipped and the next one frees the room.
+    pub(super) fn release_room(&mut self) {
+        if self.is_laying_out || self.is_painting || self.is_assembling_semantics {
+            return;
+        }
+        self.dirty.release_room();
+        self.mid_layout_marks.release_room();
+        self.layout_batch = Vec::new();
+    }
+
+    /// The bytes the dirty queues and the layout batch hold, used or not.
+    pub(super) fn room_bytes(&self) -> usize {
+        self.dirty.room_bytes()
+            + self.mid_layout_marks.room_bytes()
+            + self.layout_batch.capacity() * std::mem::size_of::<DirtyNode>()
+    }
+
     // =========================================================================
     // Phase entry / exit
     // =========================================================================
@@ -436,6 +456,14 @@ impl DirtyTracker {
     /// is true (mid-phase routing); otherwise into `dirty.needs_layout`.
     /// Fires the wake only on a new entry.
     pub(super) fn add_node_needing_layout(&mut self, node_id: RenderId, depth: usize) {
+        if self.commit_node_needing_layout(node_id, depth) {
+            self.notify_visual_update();
+        }
+    }
+
+    /// Commits `node_id` into the active layout dirty queue without firing
+    /// `notify_visual_update`, returning `true` when new work was queued.
+    pub(super) fn commit_node_needing_layout(&mut self, node_id: RenderId, depth: usize) -> bool {
         self.invalidate_layout_premise();
         let resumed = self.blocked_layout.take().is_some();
         let target = if self.is_laying_out {
@@ -443,10 +471,12 @@ impl DirtyTracker {
         } else {
             &mut self.dirty.needs_layout
         };
-        if !target.push(DirtyNode::new(node_id, depth)) && !resumed {
-            return; // already in set — frame already scheduled
-        }
-        self.notify_visual_update();
+        target.push(DirtyNode::new(node_id, depth)) || resumed
+    }
+
+    /// Commits initial paint for `node_id` without firing `notify_visual_update`.
+    pub(super) fn commit_initial_paint(&mut self, node_id: RenderId, depth: usize) -> bool {
+        self.enqueue_paint(node_id, depth, PaintKind::Repaint)
     }
 
     /// Schedules a render object that is already known to own the paint output
@@ -803,6 +833,13 @@ impl DirtyTracker {
         self.mid_layout_marks.any()
     }
 
+    /// Returns `true` when `id` is currently queued in `dirty.needs_layout`.
+    #[cfg(test)]
+    #[inline]
+    pub(super) fn has_layout_queued(&self, id: RenderId) -> bool {
+        self.dirty.needs_layout.iter().any(|entry| entry.id == id)
+    }
+
     // =========================================================================
     // Per-queue counts (for Debug impl and span fields)
     // =========================================================================
@@ -1128,6 +1165,10 @@ mod tests {
                 "eviction_drops_exactly_the_removed_nodes_whichever_side_is_smaller",
                 eviction_drops_exactly_the_removed_nodes_whichever_side_is_smaller,
             ),
+            (
+                "released_room_keeps_queued_work_and_waits_out_a_running_phase",
+                released_room_keeps_queued_work_and_waits_out_a_running_phase,
+            ),
         ];
         for &(name, case) in cases {
             if let Err(payload) = std::panic::catch_unwind(case) {
@@ -1135,6 +1176,81 @@ mod tests {
                 std::panic::resume_unwind(payload);
             }
         }
+    }
+
+    // A mount queues every node once and leaves its queues that wide; a
+    // release gives the room back, keeps what is still queued, and waits for
+    // a running phase to finish iterating.
+    fn released_room_keeps_queued_work_and_waits_out_a_running_phase() {
+        use flui_foundation::RenderId;
+        let (mut tracker, tree) = super::DirtyTracker::new_test_pair();
+        // Marks made while layout runs go to the side queue and grow it too.
+        tracker.enter_phase(super::PhaseKind::Layout);
+        for raw in 1..=2_000 {
+            tracker.add_node_needing_layout(RenderId::new(raw), 0);
+        }
+        let _ = tracker.exit_phase(super::PhaseKind::Layout);
+        let batch = tracker.take_layout_batch_shallow_first(&tree);
+        tracker.recycle_layout_batch(batch);
+        for raw in 1..=1_000 {
+            tracker.add_node_needing_layout(RenderId::new(raw), 0);
+        }
+        let side = tracker.mid_layout_marks.room_bytes();
+        let batch_room = tracker.layout_batch.capacity() * std::mem::size_of::<super::DirtyNode>();
+        assert!(side > 0 && batch_room > 0);
+        assert_eq!(
+            tracker.room_bytes(),
+            tracker.dirty.room_bytes() + side + batch_room,
+            "the room counts the queues, the side queue and the batch"
+        );
+        let batch = tracker.take_layout_batch_shallow_first(&tree);
+        tracker.recycle_layout_batch(batch);
+        let kept = RenderId::new(7);
+        tracker.add_node_needing_layout(kept, 0);
+        let grown = tracker.room_bytes();
+
+        for phase in [
+            super::PhaseKind::Layout,
+            super::PhaseKind::Paint,
+            super::PhaseKind::Semantics,
+        ] {
+            tracker.enter_phase(phase);
+            tracker.release_room();
+            assert_eq!(
+                tracker.room_bytes(),
+                grown,
+                "a running phase keeps the room it iterates"
+            );
+            let _ = tracker.exit_phase(phase);
+        }
+
+        tracker.release_room();
+        assert_eq!(
+            tracker.mid_layout_marks.room_bytes(),
+            0,
+            "the side queue too"
+        );
+        assert_eq!(tracker.layout_batch.capacity(), 0, "and the batch");
+        assert!(
+            tracker.room_bytes() * 50 < grown,
+            "the burst's room is given back: {} of {grown} bytes kept",
+            tracker.room_bytes()
+        );
+        let queued: Vec<_> = tracker
+            .nodes_needing_layout()
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(queued, [kept], "the queued work stays");
+        tracker.add_node_needing_layout(kept, 0);
+        assert_eq!(
+            tracker.nodes_needing_layout().len(),
+            1,
+            "the kept entry is still found, so a second mark adds none"
+        );
+        let far = RenderId::new(5_000);
+        tracker.add_node_needing_layout(far, 0);
+        assert_eq!(tracker.nodes_needing_layout().len(), 2, "the index regrows");
     }
 
     // A public consumer cannot reach the terminal counter in a finite test.

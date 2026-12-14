@@ -68,7 +68,7 @@ Where ADR-0092's text and the code disagree and no record's `Supersedes` line na
 |---|---|---|
 | Parley 0.11.1 and fontique 0.11.1 | Parley 0.13.0, over `parley_engine` 0.13 and fontique 0.13 | `Cargo.toml:543`, `Cargo.lock` |
 | `deny.toml` lets `winit` and `convert_case` depend on `unicode-segmentation` | `convert_case` alone; no `winit` in the graph depends on it | `deny.toml:153-155`, `Cargo.lock` |
-| Each painter owns its atlas, one per window; a shared `GpuContext` atlas is ADR-0091's proposal | The painter of a `GpuContext` owns the atlas, and one context's painter serves every surface of it (ADR-0305) | `crates/flui-engine/src/gpu_context.rs` (`take_painter`), `painter.rs:304-316` |
+| Each painter owns its atlas, one per window; a shared `GpuContext` atlas is ADR-0091's proposal | The painter of a `GpuContext` owns the atlas, and one context's painter serves every surface of it (ADR-0305) | `crates/flui-engine/src/gpu_context/warmup.rs` (`take_painter`), `painter.rs:304-316` |
 | `clippy.toml` holds no `#[expect]`ed lock site in `flui-painting` since step 6a | One: `HostFaceCache`, off the text path (ADR-0408) | `crates/flui-painting/src/text_layout/context.rs:526-530` |
 | The collection is fed once per app | Once per app; a development restart builds a fresh collection from the faces the feed delivered, without a second scan (ADR-0393 §4) | `HostFaceCache::collection`, `context.rs:513-631` |
 | Without `bundled-fonts`, an unbound generic takes the host scan's pick | That, and with no host face either, the first registered family that sets Latin text binds every generic | `FontCollection::new` docs, `context.rs:77-88` |

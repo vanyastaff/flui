@@ -6,9 +6,9 @@
 //! fields (`route`, ADR-0430), placing each glyph in device pixels,
 //! fetching (or rasterising) its bitmap through the [`TextAtlas`], and
 //! pushing one quad per inked glyph into the segment's glyph batch, with the
-//! paint state every other batch gets: the layer opacity, the active scissor
-//! run, and the SDF clip, so a rounded clip rounds text exactly as it rounds
-//! the rect behind it.
+//! paint state every other batch gets: the active scissor run and the SDF
+//! clip, so a rounded clip rounds text exactly as it rounds the rect behind
+//! it.
 
 mod route;
 
@@ -17,10 +17,11 @@ use flui_painting::ShapedParagraph;
 use flui_painting::glyphs::{GlyphContent, GlyphKey, SubpixelBin};
 use flui_painting::styling::Color;
 
-use self::route::{GlyphRoute, ParagraphRoute, field_quad_bounds};
-use super::DrawBatcher;
+pub(crate) use self::route::field_quad_bounds;
+use self::route::{GlyphRoute, ParagraphRoute};
+use super::{DrawBatcher, RecordTarget};
 use crate::{
-    record::command_ir::{DrawItem, DrawRun, DrawSegment},
+    record::command_ir::{DrawRun, DrawSegment},
     record::instancing::GlyphInstance,
     record::state_stack::GpuStateStack,
     resources::glyph_atlas::{GlyphSlotKind, TextAtlas},
@@ -42,34 +43,35 @@ impl DrawBatcher {
     /// colour image on either route.
     ///
     /// `color` paints every glyph whose run carries no span colour; a span
-    /// colour wins. Both are scaled by `opacity`. A [`GlyphInk::Silhouette`]
+    /// colour wins. A [`GlyphInk::Silhouette`]
     /// paints every glyph in `color`, a colour glyph's coverage included, as
     /// a text shadow does (ADR-0309 §3).
     ///
     /// A run whose face the rasterizer cannot register (its blob holds no
     /// face at the run's index) is not drawn; the rest of the paragraph is.
     ///
-    /// Under [`GlyphCull::Scissor`], glyphs whose quad (on the field route,
-    /// the device box of the mapped quad) lies entirely outside the active
-    /// scissor are not recorded; a fully clipped paragraph costs its
-    /// placement walk and nothing on the GPU.
+    /// Under [`GlyphCull::Scissor`], a paragraph whose
+    /// [`ShapedParagraph::ink_bounds`] lies wholly outside the active scissor
+    /// returns before registering faces, rasterising glyphs, or walking
+    /// placement. Otherwise, glyphs whose quad (on the field route, the device
+    /// box of the mapped quad) lies outside the active scissor are not
+    /// recorded.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state/atlas are disjoint FramePainter fields"
+        reason = "the record target, the state and the atlas are disjoint FramePainter borrows; \
+                  the paragraph, its position, colour, ink and cull each shape the draw"
     )]
     pub(crate) fn draw_paragraph(
-        segment: &mut DrawSegment,
-        draw_order: &mut Vec<DrawItem>,
+        target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         atlas: &mut TextAtlas,
-        opacity: f32,
         paragraph: &ShapedParagraph,
         position: Point<f64>,
         color: Color,
         ink: GlyphInk,
         cull: GlyphCull,
     ) {
-        if segment.recording_result().is_err() {
+        if target.segment.recording_result().is_err() {
             return;
         }
 
@@ -81,6 +83,13 @@ impl DrawBatcher {
             GlyphCull::Scissor => scissor,
             GlyphCull::None => None,
         };
+        // Reject a wholly off-scissor paragraph before registering faces or
+        // rasterizing masks/MSDF glyphs into the atlas.
+        if let Some(cull_rect) = cull
+            && paragraph_outside_scissor(paragraph, position, state, cull_rect)
+        {
+            return;
+        }
         // On the device grid, the paragraph's top-left is the frame's whole
         // pixels plus the rest: the rest frame's fraction plus the scaled
         // `position`. Neither adds the whole pixels first, so a chunk
@@ -89,15 +98,9 @@ impl DrawBatcher {
         // same bits (ADR-0304 §9, ADR-0425 §3).
         let route = ParagraphRoute::of(state, position);
 
-        let default_rgba = if opacity < 1.0 {
-            color
-                .with_opacity(f64::from(color.opacity() * opacity))
-                .to_rgba_f32_array()
-        } else {
-            color.to_rgba_f32_array()
-        };
-        let clip_id = Self::intern_state_clip(segment, draw_order, state);
-        let run_start = segment.glyph_batch.len();
+        let default_rgba = color.to_rgba_f32_array();
+        let clip_id = Self::intern_state_clip(target, state);
+        let run_start = target.segment.glyph_batch.len();
 
         for run in paragraph.runs() {
             // The face first, in a statement of its own: the placement below
@@ -134,7 +137,7 @@ impl DrawBatcher {
                             continue;
                         }
 
-                        let fill_rgba = resolve_fill_rgba(ink, glyph.color, opacity, default_rgba);
+                        let fill_rgba = resolve_fill_rgba(ink, glyph.color, default_rgba);
                         let mut instance = GlyphInstance::with_rgba(
                             [x as f32, y as f32, w as f32, h as f32],
                             slot.texel,
@@ -148,9 +151,10 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment
+                        let _ = target
+                            .segment
                             .glyph_batch
-                            .add_budgeted(&mut segment.budget, instance);
+                            .add_budgeted(&mut target.segment.budget, instance);
                     }
                 }
                 GlyphRoute::Field { linear, origin } => {
@@ -188,13 +192,12 @@ impl DrawBatcher {
                         // The device box of the mapped quad: a glyph a
                         // rotation or zoom carries out of the scissor costs
                         // no instance, as a grid glyph outside it does not.
-                        if let Some((x, y, w, h)) =
-                            field_quad_bounds(affine_linear, origin, dst_rect)
-                            && outside_scissor(cull, x, y, w, h)
-                        {
-                            continue;
+                        match field_quad_bounds(affine_linear, origin, dst_rect) {
+                            Some((x, y, w, h)) if outside_scissor(cull, x, y, w, h) => continue,
+                            None => continue,
+                            Some(_) => {}
                         }
-                        let fill_rgba = resolve_fill_rgba(ink, run_color, opacity, default_rgba);
+                        let fill_rgba = resolve_fill_rgba(ink, run_color, default_rgba);
                         let mut instance = match slot.kind {
                             GlyphSlotKind::Msdf => GlyphInstance::with_msdf(
                                 dst_rect,
@@ -217,19 +220,22 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment
+                        let _ = target
+                            .segment
                             .glyph_batch
-                            .add_budgeted(&mut segment.budget, instance);
+                            .add_budgeted(&mut target.segment.budget, instance);
                     }
                 }
             }
         }
-        let run_end = segment.glyph_batch.len();
+        let run_end = target.segment.glyph_batch.len();
         if run_end > run_start {
-            segment.record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
+            target
+                .segment
+                .record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
             DrawSegment::push_scissor_span(
-                &mut segment.budget,
-                &mut segment.glyph_scissors,
+                &mut target.segment.budget,
+                &mut target.segment.glyph_scissors,
                 scissor,
                 (run_end - run_start) as u32,
             );
@@ -261,14 +267,10 @@ pub(crate) enum GlyphCull {
 fn resolve_fill_rgba(
     ink: GlyphInk,
     glyph_color: Option<Color>,
-    opacity: f32,
     default_rgba: [f32; 4],
 ) -> [f32; 4] {
     match ink {
         GlyphInk::Text => match glyph_color {
-            Some(c) if opacity < 1.0 => c
-                .with_opacity(f64::from(c.opacity() * opacity))
-                .to_rgba_f32_array(),
             Some(c) => c.to_rgba_f32_array(),
             None => default_rgba,
         },
@@ -285,4 +287,70 @@ pub(crate) fn outside_scissor(
     h: i64,
 ) -> bool {
     scissor.is_some_and(|scissor| scissor.misses(x, y, w, h))
+}
+
+/// Conservative paragraph-level scissor rejection using [`ShapedParagraph::ink_bounds`]
+/// expanded by hinting and scaled MSDF padding. Returns `false` when bounds are
+/// unavailable, non-finite, or could overlap `scissor`.
+fn paragraph_outside_scissor(
+    paragraph: &ShapedParagraph,
+    position: Point<f64>,
+    state: &GpuStateStack,
+    scissor: crate::pixel_space::RootRect,
+) -> bool {
+    let Some(ink) = paragraph.ink_bounds() else {
+        return false;
+    };
+    if !position.x.is_finite()
+        || !position.y.is_finite()
+        || !ink.min_x().is_finite()
+        || !ink.min_y().is_finite()
+        || !ink.max_x().is_finite()
+        || !ink.max_y().is_finite()
+    {
+        return false;
+    }
+    let (x0, y0) = (position.x + ink.min_x(), position.y + ink.min_y());
+    let (x1, y1) = (position.x + ink.max_x(), position.y + ink.max_y());
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (cx, cy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let p = state.apply_transform(Point::new(cx, cy));
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return false;
+        }
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    let ctm = state.current_transform();
+    let max_scale = f64::from(ctm.x_axis.x.hypot(ctm.x_axis.y))
+        .max(f64::from(ctm.y_axis.x.hypot(ctm.y_axis.y)));
+    let max_font_size = paragraph
+        .runs()
+        .map(|run| run.font_size())
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .fold(0.0_f32, f32::max);
+    let msdf_pad = f64::from(GlyphContent::MSDF_PX_RANGE)
+        * (f64::from(max_font_size) / f64::from(GlyphContent::MSDF_CANONICAL_SIZE))
+        * max_scale;
+    if !msdf_pad.is_finite() {
+        return false;
+    }
+    let pad = msdf_pad.ceil() + 4.0;
+    let left = (min_x - pad).floor();
+    let top = (min_y - pad).floor();
+    let right = (max_x + pad).ceil();
+    let bottom = (max_y + pad).ceil();
+    let in_range = |v: f64| v.is_finite() && v.abs() <= 1e15;
+    if !in_range(left) || !in_range(top) || !in_range(right) || !in_range(bottom) {
+        return false;
+    }
+    let (pixel_x, pixel_y) = (left as i64, top as i64);
+    let (pixel_w, pixel_h) = (
+        (right as i64).saturating_sub(pixel_x),
+        (bottom as i64).saturating_sub(pixel_y),
+    );
+    scissor.misses(pixel_x, pixel_y, pixel_w, pixel_h)
 }

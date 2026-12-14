@@ -359,7 +359,7 @@ clip, an unclipped child, and the resumed parent run through a real frame and GP
 
 The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
 and carries down the rect the fragment clips open around a child leave visible (`Cull`). At a
-parent with several children, a child that is not a repaint boundary and whose reach misses that
+parent with several children, a child whose reach misses that
 rect by more than a device pixel (and at least a logical one of the content) is not in the
 boundary's content
 ([ADR-0411](../../docs/adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md)): a clean
@@ -367,8 +367,18 @@ one with a kept reach is not walked, and any other is painted and then taken out
 `Composer::leave_out`. The content therefore depends on the tree alone, not on which paints came
 before, which is what `Tester::recompute` compares.
 
+A repaint boundary child is placed by its content's reach, moved to where it sits and grown by a
+viewport's 250-unit cache extent (`KEPT_BOUNDARY_MARGIN`), and is left out past that: the pass
+takes back its serve (`Composer::take_back`), and it keeps no record and no retained layer, so a
+mark for paint inside it walks on to the boundary above
+([ADR-0442](../../docs/adr/ADR-0442-a-paint-leaves-out-a-hidden-repaint-boundary-past-a-cache-extent.md)).
+A parent keeps the placement its record's reach gave until it is painted again; a boundary served
+alone whose reach moved marks the records above it stale (`reach_stale`), and the first content up
+the chain that placed one under a clip is painted again next frame. A row that slotted a boundary
+the clips let show is `Pinned`.
+
 Three things keep a subtree in whatever the clips are. It is `Pinned` when the scene reads it
-besides its pixels: a repaint boundary, a leader, a follower, an annotated region, a shader mask
+besides its pixels: a leader, a follower, an annotated region, a shader mask
 or a backdrop filter, a paint that read its anchor. A transform scope or the node's own transform
 effect opens the cull below it, since the clip is not mapped through the transform. And a clip
 declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update
@@ -1254,11 +1264,36 @@ adds its own entry.
 cursor reaches the window. A test that asserted a write landed in a structure nobody read could not fail
 for a reason a user would notice, so none exists.
 
+### A parent whose children stay in their sizes searches their rects
+
+**Rule:** [ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md).
+A box type that is hit only inside its laid-out size declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`.
+The walk holds it to that before it asks anything of the node: a position outside the size misses,
+and a debug build asserts the node has no hit-test transform, follower shift or expanded area.
+`LentChildren::commit_placement` records on the parent whether every child it placed this pass
+declares (`RenderFlags::CHILDREN_STAY_IN_SIZE`); while that holds and the parent is not marked for
+layout, the walk lends its hit-test context the children's committed rects (`ChildRects`, through
+`RenderObject::hit_test_raw_with_child_rects`), and
+`BoxHitTestContext::hit_test_children_in_sequence(axis)` finds the child under the position by a
+binary search and enters only it. Without the rects it tests every child from the last, so a parent
+that calls it gets the same hits either way.
+
+**Why the walk enforces it:** a parent that skips children relies on a promise about each child's
+`hit_test`, which the compiler cannot check. The gate makes a broken promise a miss outside the
+size, the one place the search assumes nothing is hit, instead of a wrong child elsewhere.
+
+**Pinned:** `a_node_that_stays_in_its_size_is_not_hit_outside_it`,
+`a_declaring_node_with_a_hit_transform_is_a_debug_assertion` and
+`a_hit_test_counts_the_nodes_it_enters` (`hit_test_matrix`); the flex rows of
+`crates/flui-objects/tests/harness/flex_hit.rs`, which compare the search with the scan in 864
+configurations, and pin the flag cleared by a layout that places a child that does not declare and
+the debug assertion against children searched out of sequence.
+
 ### Lazy-sliver scroll correction keeps the first visible item stationary
 
-**Rule:** [ADR-0051](../../docs/adr/ADR-0051-anchor-stationary-scroll-correction.md).
+**Rule:** [ADR-0051](../../docs/adr/ADR-0051-anchor-stationary-scroll-correction.md), [ADR-0417](../../docs/adr/ADR-0417-a-structural-edit-is-corrected-by-the-measured-move-of-the-shown-row.md).
 
-**Choice:** `Virtualizer::set_measured` / `adapt_default_estimate` report the offset delta of the anchor (the first visible item) whenever an extent above it changes; the consumer sliver accumulates the deltas and emits them as `SliverGeometry::scroll_offset_correction` at the end of the pass, in either scroll direction. The viewport applies the correction and re-runs layout in the same pass, so the anchor never moves on screen. `Virtualizer::splice` is the third source: an edit that inserts or removes items above the anchor moves the anchor with its item and returns the correction, measured from the extents the edit inserted and removed above it against the anchor the caller passes. That correction is relative to the scroll offset the anchor was observed at, not to the next pass's, so a sliver applies it as the correction of a pass that does nothing else, before its walk queries, and never adds it to the walk's accumulator (`a_splice_correction_is_applied_before_the_next_query`). No sliver calls `splice` yet ([gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet)).
+**Choice:** `Virtualizer::set_measured` / `adapt_default_estimate` report the offset delta of the anchor (the first visible item) whenever an extent above it changes; the consumer sliver accumulates the deltas and emits them as `SliverGeometry::scroll_offset_correction` at the end of the pass, in either scroll direction. The viewport applies the correction and re-runs layout in the same pass, so the anchor never moves on screen. For structural edits (`Virtualizer::splice`), `splice` keeps its anchor argument and returns `SplicedAnchor` with the index-level offset shift (`a_splices_anchor_correction_shifts_the_anchored_item_to_its_post_splice_offset`), while slivers such as `RenderTreeSliver` do not sum splice corrections: a part-hidden or animated block hides part of its extent, so `AnswerSettlement` (`crates/flui-objects/src/sliver/answer_settlement.rs`) measures the move of the shown row directly on the laid-out rows (ADR-0417 §1).
 
 **Alternatives:** retaining each resident child's stale layout offset, walking forward from the first retained child with current sizes, and correcting only at a boundary — growth of a retained-but-invisible child then shifts visible content. ADR-0003's original consumer note additionally withheld corrections during a backward scroll; measured on the pinned scene it changed nothing and, where it can act, it is a one-frame anchor drift.
 
@@ -1286,6 +1321,27 @@ builds (a one-sided child edge, a stale child id, flags cleared behind the queue
 `apply_render_update_impact`" convention, the form this replaces: each caller in `flui-view`
 re-derived which nodes to mark, and the batch child sync and the single-parent sync marked
 differently by hand.
+
+### A hit test is asked again only when what it reads has moved
+
+**Rule:** a pointer that has not moved is hit-tested again after a frame only when the tree it
+reads could answer differently.
+
+**Choice:** `PipelineOwner::hit_revision(at)` names what a hit test reads, as one
+`flui_interaction::pointer::HitRevision`: the render tree's own count, which every exclusive
+borrow of its slab moves, plus the owner's count, which a root change, a committed paint pass
+and an applied scene (the transforms a follower and a track read) move. It is `None` while a
+track still moves at `at`, so a revision is never reused for an answer that time alone changes;
+a presentation that cannot read its tree refreshes with none.
+`MouseTracker::refresh_devices` skips its probes under the revision of the last refresh that
+probed. A render object whose hit test reads state kept outside the tree marks layout or paint
+when that state changes (`RenderBox::hit_test`).
+`the_hit_revision_moves_only_with_what_a_hit_test_reads` pins each count;
+`a_refresh_holds_while_its_revision_does` pins the skip.
+
+**Alternatives:** probing every device after every frame, the form this replaces, which made an
+idle frame walk the tree once per resting pointer; and a count kept by each render object,
+which every reader of the path would have had to sum and every new kind of hit state to join.
 
 ### Render-tree storage uses a `NodeSlab` with generational `RenderId` keys
 
@@ -1579,14 +1635,18 @@ subtree is drawn and hit (`a_box_under_a_follower_maps_into_the_root_where_it_is
 line) watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenable` with
 `geometry() -> Option<LeaderGeometry>`. The watches live in a registry the cell and the owner
 share, so registering never checks the owner out, and an owner replaced through `with_mut` takes
-the cell's registry. After a paint's patch is applied, the owner compares each live watch with
-the applied version's `leader(link)` and schedules a delivery into the watch's post-frame lane only when the value
-changed; the listeners run there, outside every render-tree borrow.
+the cell's registry. After a paint's patch is applied, the owner reads each live watch's leader
+through `SceneVersion::leader_size(link)` and `SceneVersion::leader_origin(link)` (walking the
+leader's boundary chain to the scene root) and schedules a delivery into the watch's post-frame
+lane only when the logical geometry changed; the listeners run there, outside every render-tree
+borrow.
 
-**Why.** The leader's size is already in the applied scene, so a watch costs one lookup
-per live watch per painted frame and nothing while the value holds: a steady layout queues no
-delivery and requests no frame (`leader_watch::a_watch_hears_only_changes`). A per-frame
-post-frame check would request frames itself; a value each render object reports from
+**Why.** The leader's size and origin are already in the applied scene, so the watch pass reuses
+its scratch buffer across applied scenes (allocating nothing once warmed up,
+`transform_allocations::a_warm_leader_watch_check_allocates_nothing`), costs one size lookup and
+one root-ward origin walk per live watch per applied scene, and queues no delivery and requests no
+frame while the value holds (`leader_watch::a_watch_hears_only_changes`). Reading at scene apply
+checks only when a patch is applied, whereas a value each render object reports from
 `perform_layout` needs an opt-in per object and a flush hook beside it.
 
 A leader in a boundary that is kept without repainting is still found in the applied version, so a
@@ -1957,7 +2017,7 @@ control, checking published extents and the cached items' committed geometry.
 The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but the damage, depth, mount, creation, hit-test and shaping ones moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.
 
-`PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds two totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`). `PipelineCounters` does not carry them.
+`PipelineOwner::probes()` ([`src/testing/probes.rs`](src/testing/probes.rs)) adds three totals only a test reads, compiled only with the `testing` feature, so a build without it carries neither the fields nor their bumps: `render_objects_created`, bumped in `attach_inserted_node`, which every insertion path calls once per node it inserts, and `hit_test_nodes_visited`, bumped where the box and the sliver hit-test walks enter a node, so a delivery's walk, a resting pointer's hover check after a frame and a hit-slop retry each count the nodes they enter (`a_hit_test_counts_the_nodes_it_enters`); and `hit_test_child_rects_read`, bumped where `ChildRects` reads a child's rect for a parent's search (ADR-0440), which a node count cannot see because a search enters only the child under the position however many rects it reads (`harness_flex_hit_search_matches_the_linear_scan`). `PipelineCounters` does not carry them.
 
 ## Thread safety
 

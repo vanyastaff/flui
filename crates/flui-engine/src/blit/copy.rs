@@ -8,9 +8,7 @@ use super::{PreparedCost, Result};
 
 use std::sync::Arc;
 
-use wgpu::util::DeviceExt;
-
-use super::{BlitPipeline, FullscreenVertex, SurfaceBlitter};
+use super::{BlitPipeline, SurfaceBlitter};
 use crate::surface::color::OutputEncoding;
 
 impl SurfaceBlitter {
@@ -140,25 +138,6 @@ impl SurfaceBlitter {
                     )),
                 });
 
-            let vertex_buffer_layout = wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<FullscreenVertex>() as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &[
-                    // @location(0) position: vec2<f32>
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x2,
-                        offset: 0,
-                        shader_location: 0,
-                    },
-                    // @location(1) uv: vec2<f32>
-                    wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x2,
-                        offset: std::mem::size_of::<[f32; 2]>() as wgpu::BufferAddress,
-                        shader_location: 1,
-                    },
-                ],
-            };
-
             let pipeline = super::creator(
                 &self.device,
                 self.driver_cache.as_ref(),
@@ -171,7 +150,7 @@ impl SurfaceBlitter {
                 vertex: wgpu::VertexState {
                     module: &shader_module,
                     entry_point: Some("vs_main"),
-                    buffers: &[Some(vertex_buffer_layout)],
+                    buffers: &[],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -203,39 +182,12 @@ impl SurfaceBlitter {
                 cache: None,
             });
 
-            // Cache the sampler and vertex buffer: both are frame-invariant
-            // (Nearest parameters + static fullscreen-quad geometry) so
-            // allocating them once here avoids per-frame GPU allocations on
-            // COPY_SRC-less adapters.
-            let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("Blit Nearest Sampler"),
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                // Nearest: 1:1 blit must not interpolate — same texel every pixel.
-                mag_filter: wgpu::FilterMode::Nearest,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                ..Default::default()
-            });
-
-            let vertices = FullscreenVertex::fullscreen_quad();
-            let vertex_buffer = self
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Blit Vertex Buffer"),
-                    contents: bytemuck::cast_slice(&vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-
             let _ = self.blit_pipelines.insert(
                 surface_format,
                 BlitPipeline {
-                    pipeline: Arc::new(pipeline),
-                    bind_group_layout: Arc::new(bind_group_layout),
-                    sampler: Arc::new(sampler),
-                    vertex_buffer: Arc::new(vertex_buffer),
-                    cached_bind_groups: [None, None],
+                    pipeline,
+                    bind_group_layout,
+                    cached_bind_groups: crate::resources::small_lru::SmallLru::new(),
                 },
             );
         }
@@ -303,38 +255,36 @@ impl SurfaceBlitter {
             ..PreparedCost::default()
         })?;
         let device = Arc::clone(&self.device);
+        let sampler = self.nearest_sampler();
         let blit = self.blit_pipeline(surface_format, super::Asked::ByFrame);
-        let pipeline = Arc::clone(&blit.pipeline);
-        let vertex_buffer = Arc::clone(&blit.vertex_buffer);
+        let pipeline = blit.pipeline.clone();
+        let bind_group_layout = &blit.bind_group_layout;
 
-        let bind_group = if let Some((_, bg)) = blit
+        let bind_group = blit
             .cached_bind_groups
-            .iter()
-            .flatten()
-            .find(|(tex, _)| tex == intermediate_texture)
-        {
-            bg.clone()
-        } else {
-            let intermediate_view =
-                intermediate_texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Blit Bind Group"),
-                layout: &blit.bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&intermediate_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&blit.sampler),
-                    },
-                ],
-            });
-            blit.cached_bind_groups.swap(0, 1);
-            blit.cached_bind_groups[0] = Some((intermediate_texture.clone(), bg.clone()));
-            bg
-        };
+            .get_or_insert_with(
+                intermediate_texture,
+                || intermediate_texture.clone(),
+                || {
+                    let intermediate_view =
+                        intermediate_texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Blit Bind Group"),
+                        layout: bind_group_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&intermediate_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&sampler),
+                            },
+                        ],
+                    })
+                },
+            )
+            .clone();
 
         {
             let mut blit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -358,8 +308,7 @@ impl SurfaceBlitter {
             });
             blit_pass.set_pipeline(&pipeline);
             blit_pass.set_bind_group(0, &bind_group, &[]);
-            blit_pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-            blit_pass.draw(0..6, 0..1);
+            blit_pass.draw(0..3, 0..1);
         }
         Ok(permit)
     }

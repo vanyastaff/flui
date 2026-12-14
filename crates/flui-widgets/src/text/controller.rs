@@ -288,9 +288,9 @@ pub(super) struct ComposingState {
 pub struct TextEditingController {
     /// Shared text buffer + caret state.
     inner: Rc<RefCell<ControllerInner>>,
-    /// Listener list — `ChangeNotifier` is itself `Rc`-backed so clones share
-    /// the same list.
-    notifier: ChangeNotifier,
+    /// Listener list wrapped in `Rc` so repeated [`Self::listenable`] calls
+    /// return pointer-equal `Rc<dyn Listenable>` handles for `AnimatedBehavior`.
+    notifier: Rc<ChangeNotifier>,
 }
 
 impl TextEditingController {
@@ -360,7 +360,7 @@ impl TextEditingController {
                 generation: EditGeneration::FIRST,
                 revision: 0,
             })),
-            notifier: ChangeNotifier::new(),
+            notifier: Rc::new(ChangeNotifier::new()),
         }
     }
 
@@ -377,8 +377,20 @@ impl TextEditingController {
                 generation: EditGeneration::FIRST,
                 revision: 0,
             })),
-            notifier: ChangeNotifier::new(),
+            notifier: Rc::new(ChangeNotifier::new()),
         }
+    }
+
+    /// Whether the current text buffer is empty, without cloning the string.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.inner.borrow().text.is_empty()
+    }
+
+    /// Byte length of the current text buffer, without cloning the string.
+    #[must_use]
+    pub fn text_len(&self) -> usize {
+        self.inner.borrow().text.len()
     }
 
     // =========================================================================
@@ -1068,11 +1080,10 @@ impl TextEditingController {
     /// changes.  Pass it to [`AnimatedBuilder`](crate::AnimatedBuilder) to
     /// rebuild a widget subtree on every edit.
     ///
-    /// The returned `Rc` wraps a clone of the internal `ChangeNotifier`, which
-    /// is itself `Rc`-backed — both the widget build and the key handler share
-    /// the same live listener list through their respective clones.
+    /// Repeated calls return pointer-equal `Rc<dyn Listenable>` handles so
+    /// `AnimatedBehavior` keeps its subscription without re-subscribing.
     pub fn listenable(&self) -> Rc<dyn Listenable> {
-        Rc::new(self.notifier.clone())
+        Rc::clone(&self.notifier) as Rc<dyn Listenable>
     }
 }
 
@@ -1256,5 +1267,20 @@ mod tests {
     fn backspace_grapheme_and_composition_contracts() {
         backspace_removes_a_whole_zwj_sequence_not_one_scalar();
         backspace_during_active_composition_clears_it();
+    }
+
+    #[test]
+    fn listenable_returns_pointer_equal_rc_across_calls() {
+        let controller = TextEditingController::with_text("hello");
+        assert!(!controller.is_empty());
+        assert_eq!(controller.text_len(), 5);
+        assert!(TextEditingController::new().is_empty());
+        assert_eq!(TextEditingController::new().text_len(), 0);
+        let a = controller.listenable();
+        let b = controller.listenable();
+        assert!(
+            Rc::ptr_eq(&a, &b),
+            "repeated listenable() calls must return pointer-equal Rc for AnimatedBehavior fast path"
+        );
     }
 }

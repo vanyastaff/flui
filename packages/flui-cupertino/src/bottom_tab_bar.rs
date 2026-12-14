@@ -254,14 +254,22 @@ impl CupertinoTabBar {
     /// Overrides the icon size. Defaults to `30.0`.
     #[must_use]
     pub fn icon_size(mut self, icon_size: f64) -> Self {
-        self.icon_size = icon_size;
+        self.icon_size = if icon_size.is_finite() && icon_size > 0.0 {
+            icon_size
+        } else {
+            30.0
+        };
         self
     }
 
     /// Overrides the bar's height. Defaults to `50.0`.
     #[must_use]
     pub fn height(mut self, height: f64) -> Self {
-        self.height = height;
+        self.height = if height.is_finite() && height >= 0.0 {
+            height
+        } else {
+            TAB_BAR_HEIGHT
+        };
         self
     }
 
@@ -413,5 +421,31 @@ impl ObstructingPreferredSizeView for CupertinoTabBar {
     /// opaque.
     fn should_fully_obstruct(&self, ctx: &dyn BuildContext) -> bool {
         self.background(&CupertinoTheme::of(ctx), ctx).is_opaque()
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn tab_bar_sanitizes_invalid_icon_size_and_height() {
+        let two_items = || {
+            vec![
+                CupertinoTabBarItem::new(SizedBox::shrink()),
+                CupertinoTabBarItem::new(SizedBox::shrink()),
+            ]
+        };
+        let bar = CupertinoTabBar::new(two_items())
+            .icon_size(f64::NAN)
+            .height(f64::INFINITY);
+        assert_eq!(bar.icon_size, 30.0);
+        assert_eq!(bar.height, TAB_BAR_HEIGHT);
+
+        let bar_zero = CupertinoTabBar::new(two_items())
+            .icon_size(0.0)
+            .height(-5.0);
+        assert_eq!(bar_zero.icon_size, 30.0);
+        assert_eq!(bar_zero.height, TAB_BAR_HEIGHT);
     }
 }

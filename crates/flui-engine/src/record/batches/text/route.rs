@@ -98,7 +98,7 @@ impl ParagraphRoute {
 /// The device pixels a quad `[x, y, w, h]` in a field glyph's space covers
 /// once `linear` maps it about `origin`, as `(x, y, w, h)` with its edges
 /// rounded outward; `None` when a corner is not finite.
-pub(super) fn field_quad_bounds(
+pub(crate) fn field_quad_bounds(
     linear: [f32; 4],
     origin: [f32; 2],
     quad: [f32; 4],

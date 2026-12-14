@@ -50,10 +50,12 @@ pub const fn windows(direct_manipulation: bool) -> InputCapabilities {
 /// delivered. AppKit keeps the resize borders and draws the caption buttons
 /// itself, so their regions are not honoured. A first-click region decides
 /// whether the click that activates a window is delivered, marked
-/// (`acceptsFirstMouse:`). Tablet events are not translated yet.
+/// (`acceptsFirstMouse:`). Tablet proximity and point events carry pen
+/// pressure, tilt, twist and tangential pressure.
 #[must_use]
 pub const fn macos() -> InputCapabilities {
     InputCapabilities::builder()
+        .pen(Native)
         .precise_scroll(Native)
         .trackpad_gestures(Native)
         .touchpad_hold(Native)

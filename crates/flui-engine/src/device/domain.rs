@@ -141,8 +141,18 @@ impl Ledger {
     }
 
     fn reserve(self: &Arc<Self>, cost: PreparedCost) -> Result<PreparedPermit, DomainError> {
+        self.reserve_with_closing(cost, false)
+    }
+
+    fn reserve_with_closing(
+        self: &Arc<Self>,
+        cost: PreparedCost,
+        allow_closing: bool,
+    ) -> Result<PreparedPermit, DomainError> {
         let mut state = self.state();
-        if state.lifecycle != Lifecycle::Open {
+        let allowed = state.lifecycle == Lifecycle::Open
+            || (allow_closing && state.lifecycle == Lifecycle::Closing);
+        if !allowed {
             return Err(DomainError::Unavailable);
         }
         let next = state.used.checked_add(cost).ok_or(DomainError::Overflow)?;
@@ -546,10 +556,14 @@ impl DeviceDomain {
         })
     }
 
+    /// Submits `prepared` and tracks its completion. The index is `None` where
+    /// wgpu gives none: every submission on WebGPU, and on a native backend a
+    /// submission that did not start (wgpu reports why through the device's
+    /// error handler).
     pub(crate) fn submit(
         &self,
         prepared: PreparedSubmission,
-    ) -> Result<wgpu::SubmissionIndex, DomainError> {
+    ) -> Result<Option<wgpu::SubmissionIndex>, DomainError> {
         if !Arc::ptr_eq(&prepared.ledger, &self.ledger) {
             return Err(DomainError::ForeignOwner);
         }
@@ -582,11 +596,17 @@ impl DeviceDomain {
             })
             .and_then(|bytes| bytes.checked_add(submission_metadata_base()))
             .ok_or(DomainError::Overflow)?;
-        let metadata = self.reserve(PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes,
-            objects: 1,
-        })?;
+        let metadata = self
+            .ledger
+            .reserve_with_closing(
+                PreparedCost {
+                    gpu_bytes: 0,
+                    cpu_bytes,
+                    objects: 1,
+                },
+                true,
+            )
+            .map(Arc::new)?;
         let _gate = self.submit_gate.lock();
         submit_and_track(
             &self.ledger,
@@ -625,8 +645,11 @@ impl DeviceDomain {
     }
 
     /// Rejects submission without releasing outstanding completion-owned charges.
+    ///
+    /// Does not acquire `submit_gate`: wgpu can invoke `device_lost_callback`
+    /// synchronously from inside `Queue::submit` or `on_submitted_work_done`
+    /// while the calling thread already holds `submit_gate`.
     pub(crate) fn mark_lost(&self) {
-        let _gate = self.submit_gate.lock();
         self.ledger.state().lifecycle = Lifecycle::Lost;
     }
 
@@ -1135,7 +1158,7 @@ mod tests {
         ));
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
+                submission_index: index,
                 timeout: Some(std::time::Duration::from_secs(10)),
             })
             .expect("bounded GPU completion progress");
@@ -1171,6 +1194,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut registry = ExternalTextureRegistry::new(domain);
         let id = flui_painting::paint::TextureId::new(1);
@@ -1248,5 +1272,48 @@ mod tests {
                     .expect("new owner progresses"),
             );
         }
+    }
+
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    #[test]
+    fn mark_lost_while_submit_gate_held_does_not_deadlock() {
+        let (device, queue) =
+            crate::tests::support::test_device_and_queue("DeviceDomain Mark Lost");
+        let domain = DeviceDomain::new(device, queue);
+        let _gate = domain.submit_gate.lock();
+        domain.mark_lost();
+        assert!(domain.is_lost());
+    }
+
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    #[test]
+    fn closing_domain_rejects_new_reserve_but_submits_prepared_work() {
+        let (device, queue) =
+            crate::tests::support::test_device_and_queue("DeviceDomain Closing Drain");
+        let domain = DeviceDomain::new(Arc::clone(&device), queue);
+        let permit = domain
+            .reserve(PreparedCost {
+                gpu_bytes: 64,
+                cpu_bytes: 0,
+                objects: 1,
+            })
+            .expect("reserve while open");
+        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Closing Drain Test"),
+        });
+        let prepared = PreparedSubmission {
+            ledger: Arc::clone(&domain.ledger),
+            buffers: smallvec::smallvec![encoder.finish()],
+            permits: smallvec::smallvec![permit],
+            external_leases: Vec::new(),
+        };
+        domain.close();
+        assert!(matches!(
+            domain.reserve(PreparedCost::default()),
+            Err(DomainError::Unavailable)
+        ));
+        domain
+            .submit(prepared)
+            .expect("already-admitted submission drains while closing");
     }
 }

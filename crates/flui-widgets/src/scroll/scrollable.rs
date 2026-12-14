@@ -463,9 +463,6 @@ struct Applied {
     /// platform convention it was asked under.
     behavior: Option<Rc<dyn ScrollBehavior>>,
     platform: flui_platform::TargetPlatform,
-    /// Whether a [`Scrollbar`](crate::Scrollbar) above already follows
-    /// this scroll view.
-    under_scrollbar: bool,
 }
 
 impl std::fmt::Debug for ScrollableState {
@@ -480,7 +477,7 @@ impl std::fmt::Debug for ScrollableState {
 impl StatefulView for Scrollable {
     type State = ScrollableState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         // Unbounded: pixel values from the ballistic simulation are never
         // clamped — the simulation's own `is_done` terminates the run.
         // Unboundedness is a constructor fact, not a bound value:
@@ -526,7 +523,7 @@ impl StatefulView for Scrollable {
             command_listener: None,
             pipeline: None,
             applied: None,
-            observed_by: ObservedBy::default(),
+            observed_by: ObservedBy::new(ctx.rebuild_handle()),
             wheel_port: Rc::new(WheelPort::default()),
         }
     }
@@ -871,6 +868,7 @@ impl ViewState<Scrollable> for ScrollableState {
                 Some(RevealMove {
                     move_to: Rc::clone(&move_to),
                     controller: self.scroll_controller.clone(),
+                    pipeline: self.pipeline.clone(),
                     axis: view.config.scroll_direction,
                     reversed: axis_direction.is_reversed(),
                 }),
@@ -895,7 +893,6 @@ impl ViewState<Scrollable> for ScrollableState {
                 },
             );
         }
-        let under_scrollbar = self.observed_by.under_scrollbar();
         self.applied = Some(Applied {
             devices,
             axis_direction,
@@ -904,7 +901,6 @@ impl ViewState<Scrollable> for ScrollableState {
             position_label,
             behavior,
             platform: details.platform(),
-            under_scrollbar,
         });
     }
 
@@ -931,7 +927,7 @@ impl ViewState<Scrollable> for ScrollableState {
         // The behavior's bar, unless a bar above already follows this
         // scroll view. Inside the listener, so a wheel over the bar still
         // reaches what encloses the scroll view once the bar cannot move.
-        let gestures = if anchored || applied.under_scrollbar {
+        let gestures = if anchored || self.observed_by.under_scrollbar() {
             gestures
         } else {
             let asked: &dyn ScrollBehavior = applied
@@ -1461,6 +1457,7 @@ impl ScrollableState {
         let wheel_distances = view.config.wheel_distances;
         let (viewport_semantics, position_semantics) = scroll_semantics(
             self.scroll_controller.clone(),
+            self.pipeline.clone(),
             applied.axis_direction,
             move_to,
             view.config.semantic_label.clone(),
@@ -1574,8 +1571,122 @@ fn semantic_scroll_mover(
 struct RevealMove {
     move_to: Rc<dyn Fn(f64, ScrollCause)>,
     controller: ScrollController,
+    pipeline: Option<WeakPipelineCell>,
     axis: Axis,
     reversed: bool,
+}
+
+/// The scroll obstruction, in logical pixels, painted in front of `target`
+/// inside the viewport driven by `controller`, and whether that obstruction
+/// sits at the viewport's trailing edge (a reverse-growth sliver inside a
+/// centered viewport flips the leading edge).
+///
+/// Walks from `target` up the render tree to the `RenderViewport` whose offset
+/// is `controller`'s position:
+/// - Resets across any inner `RenderViewport` so a nested scrollable's
+///   obstructions do not leak into an outer scrollable.
+/// - Counts a lazy list's own sticky header obstruction in front of the
+///   revealed row (`obstruction_before_item`, which is `0.0` for the header
+///   itself or rows above the first header).
+/// - Counts preceding siblings inside a `RenderSliverMainAxisGroup`.
+/// - Counts preceding slivers in the matching `RenderViewport` via
+///   `max_scroll_obstruction_extent_before`.
+fn obstruction_before_target(
+    pipeline: Option<&WeakPipelineCell>,
+    controller: &ScrollController,
+    target: flui_foundation::RenderId,
+) -> (f64, bool) {
+    use flui_objects::{
+        RenderSliverList, RenderSliverMainAxisGroup, RenderSliverVariedExtentList, RenderViewport,
+    };
+    use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+
+    let Some(pipeline) = pipeline.and_then(WeakPipelineCell::upgrade) else {
+        return (0.0, false);
+    };
+    let position = controller.position();
+    pipeline
+        .try_with_layout(|owner| {
+            let tree = owner.render_tree();
+            let mut child = target;
+            let mut obstruction = 0.0_f64;
+            while let Some(parent) = tree.parent(child) {
+                if let Some(viewport) =
+                    owner.render_object::<RenderViewport<ScrollPosition>>(parent)
+                {
+                    if viewport.offset().ptr_eq(&position) {
+                        let child_index =
+                            tree.children(parent).iter().position(|&id| id == child)?;
+                        let before = viewport
+                            .max_scroll_obstruction_extent_before(child_index)
+                            .unwrap_or(0.0);
+                        let reverse_half = viewport.center().is_some_and(|c| child_index < c);
+                        return Some((obstruction + before, reverse_half));
+                    }
+                    // Crossed an inner viewport that belongs to a nested
+                    // scrollable: discard its obstructions before continuing
+                    // up to this scrollable's viewport.
+                    obstruction = 0.0;
+                } else if let Some(list) = owner.render_object::<RenderSliverList>(parent) {
+                    if let Some(index) = tree
+                        .get(child)
+                        .and_then(|node| node.parent_data())
+                        .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
+                        .map(|data| data.index)
+                    {
+                        obstruction += list.obstruction_before_item(index);
+                    }
+                } else if let Some(list) =
+                    owner.render_object::<RenderSliverVariedExtentList>(parent)
+                {
+                    if let Some(index) = tree
+                        .get(child)
+                        .and_then(|node| node.parent_data())
+                        .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
+                        .map(|data| data.index)
+                    {
+                        obstruction += list.obstruction_before_item(index);
+                    }
+                } else if owner
+                    .render_object::<RenderSliverMainAxisGroup>(parent)
+                    .is_some()
+                {
+                    for &sibling in tree.children(parent) {
+                        if sibling == child {
+                            break;
+                        }
+                        if let Some((_, geometry)) = owner.sliver_layout(sibling) {
+                            obstruction += geometry.max_scroll_obstruction_extent;
+                        }
+                    }
+                }
+                child = parent;
+            }
+            None
+        })
+        .flatten()
+        .unwrap_or((0.0, false))
+}
+
+/// The unobstructed viewport span along the scroll axis after removing
+/// `obstruction` from the leading edge (`start` when `!from_end`, `end` when
+/// `from_end`), clamped so `start <= end`.
+fn unobstructed_span(
+    viewport_start: f64,
+    viewport_end: f64,
+    obstruction: f64,
+    from_end: bool,
+) -> (f64, f64) {
+    let inset = if obstruction.is_finite() {
+        obstruction.max(0.0)
+    } else {
+        0.0
+    };
+    if from_end {
+        (viewport_start, (viewport_end - inset).max(viewport_start))
+    } else {
+        ((viewport_start + inset).min(viewport_end), viewport_end)
+    }
 }
 
 /// A scrollable as the reveal scope of the focus inside it
@@ -1609,7 +1720,7 @@ impl ScrollReveal {
 }
 
 impl RevealTarget for ScrollReveal {
-    fn reveal(&self, rect: Rect<f64>) {
+    fn reveal(&self, rect: Rect<f64>, target: Option<flui_foundation::RenderId>) {
         let motion = self.motion.borrow().clone();
         let parent = self.parent.borrow().clone();
         let viewport = self.viewport.rect();
@@ -1618,14 +1729,20 @@ impl RevealTarget for ScrollReveal {
             && viewport.width() > 0.0
             && viewport.height() > 0.0
         {
-            let distance = match motion.axis {
-                Axis::Vertical => {
-                    reveal_distance(rect.top(), rect.bottom(), viewport.top(), viewport.bottom())
-                }
-                Axis::Horizontal => {
-                    reveal_distance(rect.left(), rect.right(), viewport.left(), viewport.right())
-                }
+            let (obstruction, reverse_half) = target.map_or((0.0, false), |id| {
+                obstruction_before_target(motion.pipeline.as_ref(), &motion.controller, id)
+            });
+            let (start, end, viewport_start, viewport_end) = match motion.axis {
+                Axis::Vertical => (rect.top(), rect.bottom(), viewport.top(), viewport.bottom()),
+                Axis::Horizontal => (rect.left(), rect.right(), viewport.left(), viewport.right()),
             };
+            let (effective_start, effective_end) = unobstructed_span(
+                viewport_start,
+                viewport_end,
+                obstruction,
+                motion.reversed ^ reverse_half,
+            );
+            let distance = reveal_distance(start, end, effective_start, effective_end);
             if distance != 0.0 && distance.is_finite() {
                 let before = motion.controller.pixels();
                 (motion.move_to)(
@@ -1648,7 +1765,7 @@ impl RevealTarget for ScrollReveal {
             shown = shown.intersect(&viewport).unwrap_or(viewport);
         }
         if let Some(parent) = parent {
-            parent.reveal(shown);
+            parent.reveal(shown, target);
         }
     }
 }
@@ -1775,6 +1892,7 @@ fn service_pending_command(
 /// line distance vertically, its character distance horizontally), never more than a page.
 fn scroll_semantics(
     controller: ScrollController,
+    pipeline: Option<WeakPipelineCell>,
     direction: AxisDirection,
     move_to: Rc<dyn Fn(f64, ScrollCause)>,
     label: Option<String>,
@@ -1822,6 +1940,7 @@ fn scroll_semantics(
             target_rect,
             viewport_rect,
             scroll_position: Some(sampled_pixels),
+            target_render_object,
         }) = request
         else {
             return;
@@ -1853,9 +1972,18 @@ fn scroll_semantics(
         if !start.is_finite() || !end.is_finite() {
             return;
         }
-        // A target larger than the viewport already exposing both edges
-        // stays put; otherwise move the nearest obscured edge into view.
-        let delta = reveal_distance(start, end, viewport_start, viewport_end);
+        let (obstruction, reverse_half) = target_render_object.map_or((0.0, false), |id| {
+            obstruction_before_target(pipeline.as_ref(), &reveal_controller, id)
+        });
+        let (effective_start, effective_end) = unobstructed_span(
+            viewport_start,
+            viewport_end,
+            obstruction,
+            reversed ^ reverse_half,
+        );
+        // A target larger than the unobstructed viewport already exposing both
+        // edges stays put; otherwise move the nearest obscured edge into view.
+        let delta = reveal_distance(start, end, effective_start, effective_end);
         reveal(
             reveal_controller.pixels() + if reversed { -delta } else { delta },
             ScrollCause::Programmatic,

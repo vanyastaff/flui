@@ -49,6 +49,8 @@ pub(crate) struct Deadlines {
     closed: Cell<bool>,
     /// The id the next [`Sleep`] gets.
     next_id: Cell<u64>,
+    /// Reusable scratch buffer for `fire_due` so steady-state timer firing allocates nothing.
+    spare: RefCell<Vec<DeadlineKey>>,
 }
 
 impl Deadlines {
@@ -66,25 +68,42 @@ impl Deadlines {
             .map(|(deadline, _)| *deadline)
     }
 
-    /// Wake every armed deadline due by the clock's now, earliest first,
-    /// removing each before it is woken. Returns how many were woken.
+    /// Wake every deadline armed at entry that is due by the clock's now,
+    /// earliest first, removing each before it is woken; deadlines armed
+    /// re-entrantly inside a waker wait for the next turn. Returns how many
+    /// were woken.
     pub(crate) fn fire_due(&self) -> usize {
         let now = self.clock.borrow().now();
+        let mut due_keys = {
+            let armed = self.armed.borrow();
+            if armed
+                .first_key_value()
+                .is_none_or(|((deadline, _), _)| *deadline > now)
+            {
+                return 0;
+            }
+            let mut keys = std::mem::take(&mut *self.spare.borrow_mut());
+            keys.clear();
+            keys.extend(
+                armed
+                    .keys()
+                    .take_while(|(deadline, _)| *deadline <= now)
+                    .copied(),
+            );
+            keys
+        };
         let mut fired = 0;
-        loop {
-            let due = {
-                let mut armed = self.armed.borrow_mut();
-                match armed.first_key_value() {
-                    Some(((deadline, _), _)) if *deadline <= now => armed.pop_first(),
-                    _ => None,
-                }
-            };
-            let Some((_, waker)) = due else {
-                return fired;
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        for key in due_keys.drain(..) {
+            let Some(waker) = self.armed.borrow_mut().remove(&key) else {
+                continue;
             };
             fired += 1;
-            waker.wake();
+            first.contain(move || waker.wake());
         }
+        *self.spare.borrow_mut() = due_keys;
+        first.resume();
+        fired
     }
 
     /// Close the deadlines as the owner retires: hand back every armed
@@ -234,5 +253,95 @@ impl Drop for Sleep {
             // A waker's drop is foreign code: no borrow is held.
             drop(removed);
         }
+    }
+}
+
+#[cfg(test)]
+mod fire_due_tests {
+    use super::*;
+    use flui_foundation::ManualClock;
+    use std::sync::Arc;
+
+    #[test]
+    fn fire_due_contains_panicking_waker_and_still_wakes_remaining_due_timers() {
+        let manual = ManualClock::new();
+        let deadlines = Rc::new(Deadlines::default());
+        deadlines.set_clock(ClockSource::Manual(manual.clone()));
+        let handle = TimerHandle::new(&deadlines);
+
+        let mut first_sleep = Box::pin(handle.sleep(Duration::from_millis(10)));
+        let mut second_sleep = Box::pin(handle.sleep(Duration::from_millis(10)));
+
+        let panic_waker = flui_foundation::testing::CountingWaker::calling(|| {
+            panic!("first timer waker panicked");
+        })
+        .shared()
+        .waker();
+        let second_woke = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let second_woke_cb = Arc::clone(&second_woke);
+        let second_waker = flui_foundation::testing::CountingWaker::calling(move || {
+            second_woke_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .shared()
+        .waker();
+
+        assert_eq!(
+            first_sleep
+                .as_mut()
+                .poll(&mut Context::from_waker(&panic_waker)),
+            Poll::Pending
+        );
+        assert_eq!(
+            second_sleep
+                .as_mut()
+                .poll(&mut Context::from_waker(&second_waker)),
+            Poll::Pending
+        );
+
+        manual.advance(Duration::from_millis(10));
+        let caught =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| deadlines.fire_due()));
+        assert!(caught.is_err(), "the first waker's panic must still resume");
+        assert_eq!(
+            second_woke.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a panicking due timer waker must not starve remaining due timers on the same tick"
+        );
+
+        // Also guard against single-turn livelock if a waker inserts a due key re-entrantly.
+        thread_local! {
+            static REENTRY_STORE: std::cell::RefCell<Option<Rc<Deadlines>>> = const { std::cell::RefCell::new(None) };
+        }
+        REENTRY_STORE.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&deadlines)));
+        let reentries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reentries_for_cb = Arc::clone(&reentries);
+        let due_now = manual.now();
+        let reentrant_waker = flui_foundation::testing::CountingWaker::calling(move || {
+            let count = reentries_for_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if count < 10 {
+                REENTRY_STORE.with(|slot| {
+                    if let Some(store) = slot.borrow().as_ref() {
+                        let id = store.mint_id();
+                        let inner = flui_foundation::testing::CountingWaker::new()
+                            .shared()
+                            .waker();
+                        store.armed.borrow_mut().insert((due_now, id), inner);
+                    }
+                });
+            }
+        })
+        .shared()
+        .waker();
+        let seed_id = deadlines.mint_id();
+        deadlines
+            .armed
+            .borrow_mut()
+            .insert((due_now, seed_id), reentrant_waker);
+        let fired_once = deadlines.fire_due();
+        REENTRY_STORE.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(
+            fired_once, 1,
+            "fire_due must fire only deadlines armed before the turn started"
+        );
     }
 }

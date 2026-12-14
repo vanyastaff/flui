@@ -22,6 +22,14 @@
 //! - **`Intrinsic { flex }`**: the content's intrinsic extent is the track's floor, and a
 //!   `Some(flex)` also claims leftover room in the grow pass.
 
+use smallvec::SmallVec;
+
+/// Inline track capacity for stack-resident track resolution buffers.
+pub(crate) const INLINE_TRACKS: usize = 8;
+
+/// Resolved per-track extents stored inline up to [`INLINE_TRACKS`].
+pub(crate) type TrackExtents = SmallVec<[f64; INLINE_TRACKS]>;
+
 /// How one track's extent (a table column's width) is decided.
 ///
 /// The leaf variants (`Fixed`/`Flex`/`Intrinsic`/`Fraction`) are cheap value
@@ -119,7 +127,10 @@ impl TrackSize {
                 };
                 (extent, None)
             }
-            TrackSize::Intrinsic { flex } => (query(track, query_kind)?, flex.map(flex_factor)),
+            TrackSize::Intrinsic { flex } => (
+                at_least_zero(query(track, query_kind)?),
+                flex.map(flex_factor),
+            ),
             TrackSize::Max(a, b) => {
                 let (ea, fa) = a.extent(track, available, query_kind, query)?;
                 let (eb, fb) = b.extent(track, available, query_kind, query)?;
@@ -207,21 +218,21 @@ pub(crate) fn resolve<'t>(
     min_extent: f64,
     max_extent: f64,
     mut query: impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
-) -> flui_rendering::RenderResult<Vec<f64>> {
+) -> flui_rendering::RenderResult<TrackExtents> {
     debug_assert!(gap.is_finite() && gap >= 0.0, "a gap of {gap}");
-    let tracks = tracks.into_iter().collect::<Vec<&TrackSize>>();
+    let tracks: SmallVec<[&TrackSize; INLINE_TRACKS]> = tracks.into_iter().collect();
     let min_room = room(tracks.len(), gap, min_extent);
     let max_room = room(tracks.len(), gap, max_extent);
-    let mut extents = Vec::with_capacity(tracks.len());
-    let mut floors = Vec::with_capacity(tracks.len());
-    let mut flexes: Vec<Option<f64>> = Vec::with_capacity(tracks.len());
+    let mut extents = TrackExtents::with_capacity(tracks.len());
+    let mut floors = TrackExtents::with_capacity(tracks.len());
+    let mut flexes: SmallVec<[Option<f64>; INLINE_TRACKS]> = SmallVec::with_capacity(tracks.len());
 
     // Pass 1: ideal extents, floors, flex.
     for (track, size) in tracks.into_iter().enumerate() {
         let (ideal, flex) = size.extent(track, max_room, IntrinsicQuery::Max, &mut query)?;
         let (floor, _) = size.extent(track, max_room, IntrinsicQuery::Min, &mut query)?;
         extents.push(ideal);
-        floors.push(floor);
+        floors.push(floor.min(ideal));
         flexes.push(flex);
     }
 
@@ -279,6 +290,42 @@ pub(crate) fn room(count: usize, gap: f64, extent: f64) -> f64 {
 }
 
 /// Passes 2 and 3 of [`resolve`], over the ideal `extents`, their `floors` and `flexes`.
+/// Share `[0.0, 1.0]` of an active `flex` weight among `all` active flex entries, safe when
+/// summing huge finite weights (`f64::MAX`) overflows `total_flex` to `f64::INFINITY`.
+fn flex_share(
+    flex: f64,
+    total_flex: f64,
+    all: &[Option<f64>],
+    filter: impl Fn(usize) -> bool,
+) -> f64 {
+    if total_flex.is_finite() {
+        return if total_flex > 0.0 {
+            flex / total_flex
+        } else {
+            0.0
+        };
+    }
+    let max_flex = all
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| filter(i).then_some(*f).flatten())
+        .fold(0.0_f64, f64::max);
+    if max_flex <= 0.0 {
+        return 0.0;
+    }
+    let scaled_total: f64 = all
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| filter(i).then_some(*f).flatten())
+        .map(|f| f / max_flex)
+        .sum();
+    if scaled_total > 0.0 {
+        (flex / max_flex) / scaled_total
+    } else {
+        0.0
+    }
+}
+
 fn grow_and_shrink(
     extents: &mut [f64],
     floors: &[f64],
@@ -313,7 +360,8 @@ fn grow_and_shrink(
             let remaining = target - unflexed_total;
             for x in 0..track_count {
                 if let Some(flex) = flexes[x] {
-                    let flexed = remaining * flex / total_flex;
+                    let ratio = flex_share(flex, total_flex, flexes, |_| true);
+                    let flexed = remaining * ratio;
                     if extents[x] < flexed {
                         total += flexed - extents[x];
                         extents[x] = flexed;
@@ -332,51 +380,270 @@ fn grow_and_shrink(
 
     // Pass 3: shrink to fit the maximum extent.
     if total > max_extent {
-        let mut deficit = total - max_extent;
-        let mut available_tracks = track_count;
+        if !total.is_finite() {
+            if !floors.iter().all(|floor| floor.is_finite()) {
+                for (extent, &floor) in extents.iter_mut().zip(floors.iter()) {
+                    *extent = floor;
+                }
+                return;
+            }
+            if extents.iter().any(|extent| !extent.is_finite()) {
+                let has_unflexed_inf = extents
+                    .iter()
+                    .zip(flexes.iter())
+                    .any(|(e, f)| !e.is_finite() && f.is_none());
+                let has_flexed_inf = extents
+                    .iter()
+                    .zip(flexes.iter())
+                    .any(|(e, f)| !e.is_finite() && f.is_some());
 
-        // Round 1: shrink the flexible tracks in proportion toward their
-        // floors, re-accumulating `total_flex` as tracks reach theirs.
-        while deficit > EPSILON && total_flex > EPSILON {
-            let mut new_total_flex = 0.0_f64;
-            for x in 0..track_count {
-                if let Some(flex) = flexes[x] {
-                    let shrunk = extents[x] - deficit * flex / total_flex;
-                    if shrunk <= floors[x] {
-                        deficit -= extents[x] - floors[x];
-                        extents[x] = floors[x];
-                        flexes[x] = None;
-                        available_tracks -= 1;
-                    } else {
-                        deficit -= extents[x] - shrunk;
-                        extents[x] = shrunk;
-                        new_total_flex += flex;
+                if has_flexed_inf && !has_unflexed_inf {
+                    // Continuous `M -> +inf` limit of Round 1: every flexible track shrinks
+                    // toward its floor while non-flexible finite tracks hold their ideal extent.
+                    let mut inf_mask: SmallVec<[bool; INLINE_TRACKS]> =
+                        SmallVec::with_capacity(track_count);
+                    let mut inf_flex = 0.0_f64;
+                    for x in 0..track_count {
+                        let is_inf = !extents[x].is_finite();
+                        inf_mask.push(is_inf);
+                        if is_inf && let Some(f) = flexes[x] {
+                            inf_flex += f;
+                        }
+                        if flexes[x].is_some() {
+                            extents[x] = floors[x];
+                            if !is_inf {
+                                flexes[x] = None;
+                            }
+                        }
                     }
-                    debug_assert!(extents[x] >= 0.0, "track {x} extent went negative");
+                    let base_sum: f64 = extents.iter().sum();
+                    if base_sum.is_finite() && base_sum <= max_extent {
+                        let room = (max_extent - base_sum).max(0.0);
+                        for x in 0..track_count {
+                            if inf_mask[x]
+                                && let Some(flex) = flexes[x]
+                            {
+                                let ratio = flex_share(flex, inf_flex, flexes, |i| inf_mask[i]);
+                                extents[x] += room * ratio;
+                            }
+                        }
+                        return;
+                    }
+                    // Even with every flexible track at its floor, non-flexible finite tracks push
+                    // `base_sum` past `max_extent`: clear remaining flexes and fall through to
+                    // Round 2 (scaled if `base_sum` overflowed `f64::MAX`).
+                    for f in flexes.iter_mut() {
+                        *f = None;
+                    }
+                    total_flex = 0.0;
+                    total = base_sum;
+                } else {
+                    // At least one infinite-ideal track is non-flexible: Round 1 and Round 2 push
+                    // every finite-ideal and flexible track to its floor, and the non-flexible
+                    // infinite tracks share any remaining room above `floors` equally.
+                    let floors_sum: f64 = floors.iter().sum();
+                    let room_above_floors = if floors_sum.is_finite() {
+                        (max_extent - floors_sum).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let unflexed_inf_count = extents
+                        .iter()
+                        .zip(flexes.iter())
+                        .filter(|(e, f)| !e.is_finite() && f.is_none())
+                        .count()
+                        .max(1);
+                    for x in 0..track_count {
+                        extents[x] = if !extents[x].is_finite() && flexes[x].is_none() {
+                            floors[x] + room_above_floors / unflexed_inf_count as f64
+                        } else {
+                            floors[x]
+                        };
+                    }
+                    return;
                 }
             }
-            total_flex = new_total_flex;
-        }
 
-        // Round 2: an equal shrink of every track not at its floor yet.
-        while deficit > EPSILON && available_tracks > 0 {
-            let delta = deficit / available_tracks as f64;
-            let mut new_available_tracks = 0;
-            for x in 0..track_count {
-                let room = extents[x] - floors[x];
-                if room > 0.0 {
-                    if room <= delta {
-                        deficit -= extents[x] - floors[x];
-                        extents[x] = floors[x];
-                    } else {
-                        deficit -= delta;
-                        extents[x] -= delta;
-                        new_available_tracks += 1;
-                    }
+            if !total.is_finite() {
+                shrink_overflowed_finite(extents, floors, flexes, total_flex, max_extent);
+                return;
+            }
+        }
+        shrink_finite(extents, floors, flexes, total_flex, max_extent);
+    }
+}
+
+/// Shrinks finite `extents` whose sum overflowed `f64::MAX` under a finite `max_extent` with
+/// finite `floors`, splitting `(e_x - mean_active)` in reciprocal power-of-two scaled units from
+/// `(max_extent - pinned) / k` so `max_extent` is never lost to catastrophic cancellation against
+/// `1e308` extents.
+fn shrink_overflowed_finite(
+    extents: &mut [f64],
+    floors: &[f64],
+    flexes: &mut [Option<f64>],
+    mut total_flex: f64,
+    max_extent: f64,
+) {
+    let track_count = extents.len();
+    let scale = 1.0 / (track_count.next_power_of_two() as f64);
+    let mut scaled: TrackExtents = extents.iter().map(|&e| e * scale).collect();
+
+    // Round 1: shrink flexible tracks proportionally toward their floors.
+    while total_flex > EPSILON {
+        let mut s_flex_sum = 0.0_f64;
+        let mut unflexed_sum = 0.0_f64;
+        let mut s_unflexed_sum = 0.0_f64;
+        for x in 0..track_count {
+            if flexes[x].is_some() {
+                s_flex_sum += scaled[x];
+            } else {
+                unflexed_sum += extents[x];
+                s_unflexed_sum += scaled[x];
+            }
+        }
+        if s_flex_sum + s_unflexed_sum <= max_extent * scale {
+            break;
+        }
+        let mut clamped_any = false;
+        let mut new_total_flex = 0.0_f64;
+        let mut candidates: TrackExtents = smallvec::smallvec![0.0; track_count];
+        for x in 0..track_count {
+            if let Some(flex) = flexes[x] {
+                let ratio = flex_share(flex, total_flex, flexes, |_| true);
+                let candidate = if unflexed_sum.is_finite() {
+                    (scaled[x] - s_flex_sum * ratio) / scale + (max_extent - unflexed_sum) * ratio
+                } else {
+                    (scaled[x] - (s_flex_sum + s_unflexed_sum) * ratio) / scale + max_extent * ratio
+                };
+                candidates[x] = candidate;
+                if candidate <= floors[x] {
+                    extents[x] = floors[x];
+                    scaled[x] = floors[x] * scale;
+                    flexes[x] = None;
+                    clamped_any = true;
+                } else {
+                    new_total_flex += flex;
                 }
             }
-            available_tracks = new_available_tracks;
         }
+        total_flex = new_total_flex;
+        if !clamped_any {
+            for x in 0..track_count {
+                if flexes[x].is_some() {
+                    extents[x] = candidates[x].max(floors[x]);
+                    scaled[x] = extents[x] * scale;
+                }
+            }
+            break;
+        }
+    }
+
+    // Round 2: shrink remaining above-floor tracks equally toward their floors.
+    let mut active: SmallVec<[bool; INLINE_TRACKS]> =
+        (0..track_count).map(|x| extents[x] > floors[x]).collect();
+    loop {
+        let k = active.iter().filter(|&&a| a).count();
+        if k == 0 {
+            break;
+        }
+        let mut s_active_sum = 0.0_f64;
+        let mut pinned_sum = 0.0_f64;
+        let mut s_pinned_sum = 0.0_f64;
+        for x in 0..track_count {
+            if active[x] {
+                s_active_sum += scaled[x];
+            } else {
+                pinned_sum += extents[x];
+                s_pinned_sum += scaled[x];
+            }
+        }
+        if s_active_sum + s_pinned_sum <= max_extent * scale {
+            break;
+        }
+        let inv_k = 1.0 / k as f64;
+        let mut clamped_any = false;
+        let mut candidates: TrackExtents = smallvec::smallvec![0.0; track_count];
+        for x in 0..track_count {
+            if active[x] {
+                let candidate = if pinned_sum.is_finite() {
+                    (scaled[x] - s_active_sum * inv_k) / scale + (max_extent - pinned_sum) * inv_k
+                } else {
+                    (scaled[x] - (s_active_sum + s_pinned_sum) * inv_k) / scale + max_extent * inv_k
+                };
+                candidates[x] = candidate;
+                if candidate <= floors[x] {
+                    extents[x] = floors[x];
+                    scaled[x] = floors[x] * scale;
+                    active[x] = false;
+                    clamped_any = true;
+                }
+            }
+        }
+        if !clamped_any {
+            for x in 0..track_count {
+                if active[x] {
+                    extents[x] = candidates[x].max(floors[x]);
+                }
+            }
+            break;
+        }
+    }
+}
+
+fn shrink_finite(
+    extents: &mut [f64],
+    floors: &[f64],
+    flexes: &mut [Option<f64>],
+    mut total_flex: f64,
+    max_extent: f64,
+) {
+    let track_count = extents.len();
+    let total: f64 = extents.iter().sum();
+    let mut deficit = total - max_extent;
+    let mut available_tracks = track_count;
+
+    // Round 1: shrink the flexible tracks in proportion toward their floors,
+    // re-accumulating `total_flex` as tracks reach theirs.
+    while deficit > EPSILON && total_flex > EPSILON {
+        let mut new_total_flex = 0.0_f64;
+        for x in 0..track_count {
+            if let Some(flex) = flexes[x] {
+                let ratio = flex_share(flex, total_flex, flexes, |_| true);
+                let shrunk = extents[x] - deficit * ratio;
+                if shrunk <= floors[x] {
+                    deficit -= extents[x] - floors[x];
+                    extents[x] = floors[x];
+                    flexes[x] = None;
+                    available_tracks -= 1;
+                } else {
+                    deficit -= extents[x] - shrunk;
+                    extents[x] = shrunk;
+                    new_total_flex += flex;
+                }
+                debug_assert!(extents[x] >= 0.0, "track {x} extent went negative");
+            }
+        }
+        total_flex = new_total_flex;
+    }
+
+    // Round 2: an equal shrink of every track not at its floor yet.
+    while deficit > EPSILON && available_tracks > 0 {
+        let delta = deficit / available_tracks as f64;
+        let mut new_available_tracks = 0;
+        for x in 0..track_count {
+            let room = extents[x] - floors[x];
+            if room > 0.0 {
+                if room <= delta {
+                    deficit -= extents[x] - floors[x];
+                    extents[x] = floors[x];
+                } else {
+                    deficit -= delta;
+                    extents[x] -= delta;
+                    new_available_tracks += 1;
+                }
+            }
+        }
+        available_tracks = new_available_tracks;
     }
 }
 
@@ -408,7 +675,7 @@ mod tests {
         for (tracks, min_extent, max_extent, expected) in cases {
             let widths = resolve(tracks, 0.0, min_extent, max_extent, deny_query())
                 .expect("fraction tracks ask for no content");
-            assert_eq!(widths, expected, "{tracks:?}");
+            assert_eq!(widths.as_slice(), expected.as_slice(), "{tracks:?}");
         }
     }
 
@@ -428,6 +695,79 @@ mod tests {
         ];
         let widths = resolve(&tracks, 0.0, 0.0, 100.0, deny_query())
             .expect("these tracks ask for no content");
-        assert_eq!(widths, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0]);
+        assert_eq!(widths.as_slice(), &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0]);
+    }
+
+    #[test]
+    fn infinite_flexible_ideal_extent_shrinks_without_nan() {
+        let fixed_inf_flex = [
+            TrackSize::max(TrackSize::Fixed(f64::INFINITY), TrackSize::Flex(1.0)),
+            TrackSize::Fixed(40.0),
+        ];
+        let widths = resolve(&fixed_inf_flex, 0.0, 0.0, 200.0, deny_query())
+            .expect("fixed/flex tracks ask for no content");
+        assert!(
+            !widths.iter().any(|w| w.is_nan()),
+            "infinite floor with flex must never produce NaN: {widths:?}"
+        );
+        assert_eq!(widths.as_slice(), &[f64::INFINITY, 40.0]);
+
+        let intrinsic_inf_flex = [
+            TrackSize::Intrinsic { flex: Some(1.0) },
+            TrackSize::Fixed(40.0),
+        ];
+        let widths = resolve(&intrinsic_inf_flex, 0.0, 0.0, 200.0, |track, kind| {
+            match (track, kind) {
+                (0, IntrinsicQuery::Max) => Ok(f64::INFINITY),
+                (0, IntrinsicQuery::Min) => Ok(50.0),
+                _ => panic!("unexpected query ({track}, {kind:?})"),
+            }
+        })
+        .expect("intrinsic query succeeds");
+        assert_eq!(widths.as_slice(), &[160.0, 40.0]);
+
+        // Mixed flexible infinite ideal + non-flexible finite ideal preserves the non-flexible
+        // track's ideal extent in the continuous `M -> +inf` limit.
+        let mixed = [
+            TrackSize::Intrinsic { flex: Some(1.0) },
+            TrackSize::Intrinsic { flex: None },
+        ];
+        let widths = resolve(&mixed, 0.0, 0.0, 200.0, |track, kind| match (track, kind) {
+            (0, IntrinsicQuery::Max) => Ok(f64::INFINITY),
+            (0, IntrinsicQuery::Min) => Ok(10.0),
+            (1, IntrinsicQuery::Max) => Ok(100.0),
+            (1, IntrinsicQuery::Min) => Ok(20.0),
+            _ => unreachable!(),
+        })
+        .expect("mixed query succeeds");
+        assert_eq!(widths.as_slice(), &[100.0, 100.0]);
+
+        // Overflowing finite flex weights (`f64::MAX`) and overflowing finite ideal sums
+        // (`[Fixed(f64::MAX), Fixed(f64::MAX)]` with zero floor via `Intrinsic`) never produce NaN.
+        let huge_flex = [
+            TrackSize::Intrinsic {
+                flex: Some(f64::MAX),
+            },
+            TrackSize::Intrinsic {
+                flex: Some(f64::MAX),
+            },
+        ];
+        let widths = resolve(&huge_flex, 0.0, 0.0, 200.0, |_, kind| match kind {
+            IntrinsicQuery::Max => Ok(f64::INFINITY),
+            IntrinsicQuery::Min => Ok(20.0),
+        })
+        .expect("huge flex query succeeds");
+        assert_eq!(widths.as_slice(), &[100.0, 100.0]);
+
+        let huge_finite = [
+            TrackSize::Intrinsic { flex: None },
+            TrackSize::Intrinsic { flex: None },
+        ];
+        let widths = resolve(&huge_finite, 0.0, 0.0, 200.0, |_, kind| match kind {
+            IntrinsicQuery::Max => Ok(f64::MAX),
+            IntrinsicQuery::Min => Ok(0.0),
+        })
+        .expect("huge finite query succeeds");
+        assert_eq!(widths.as_slice(), &[100.0, 100.0]);
     }
 }

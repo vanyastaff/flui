@@ -191,3 +191,67 @@ fn a_warm_subtree_removal_allocates_nothing() {
         "a warm removal allocated: {removals:?}"
     );
 }
+
+/// Checking live leader watches on an applied scene reuses its scratch buffer
+/// and adds zero heap allocations compared to an identical scene with no watches.
+#[test]
+fn a_warm_leader_watch_check_allocates_nothing() {
+    use flui_layer::LayerLink;
+    use flui_objects::{RenderFlex, RenderLeaderLayer, RenderOpacity, RenderSizedBox};
+    use flui_rendering::pipeline::PipelineCell;
+    use flui_rendering::testing::{box_node, tree, update_render_object};
+    use flui_scheduler::{OwnerFrame, UpdateScheduler};
+
+    let measure = |watch_count: usize| -> u64 {
+        let link = LayerLink::new();
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let (root, registry) = tree::mount(
+            &mut owner,
+            box_node(RenderFlex::row())
+                .child(
+                    box_node(RenderLeaderLayer::new(link))
+                        .child(box_node(RenderSizedBox::fixed(10.0, 10.0))),
+                )
+                .child(
+                    box_node(RenderOpacity::new(0.5))
+                        .label("fade")
+                        .child(box_node(RenderColoredBox::red(10.0, 10.0))),
+                ),
+        );
+        owner.set_root_id(Some(root));
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+
+        let fade = registry.get("fade").expect("labelled");
+        let cell = PipelineCell::new(owner);
+        let mut host = SceneHost::new();
+        let scheduler = UpdateScheduler::new();
+        let frame = OwnerFrame::try_new(&scheduler).expect("owner frame");
+        let _watches: Vec<_> = (0..watch_count)
+            .map(|_| cell.watch_leader(link, frame.post_frame_handle()))
+            .collect();
+
+        // Warm up layout, paint, scene spares, and the watch pass scratch buffer.
+        for alpha in [0.5, 0.4, 0.6, 0.3] {
+            cell.with_mut(|owner| {
+                update_render_object::<RenderOpacity>(owner, fade, |op| op.set_opacity(alpha));
+            });
+            host.run_cell_frame(&cell).expect("warmup frame");
+        }
+
+        let before = HeapCounts::now().allocations;
+        for alpha in [0.25, 0.75, 0.25, 0.75] {
+            cell.with_mut(|owner| {
+                update_render_object::<RenderOpacity>(owner, fade, |op| op.set_opacity(alpha));
+            });
+            host.run_cell_frame(&cell).expect("steady frame");
+        }
+        HeapCounts::now().allocations - before
+    };
+
+    let without_watches = measure(0);
+    let with_watches = measure(16);
+    assert_eq!(
+        with_watches, without_watches,
+        "steady-state applied scenes with 16 live leader watches must not allocate beyond the baseline"
+    );
+}

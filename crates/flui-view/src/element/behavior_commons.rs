@@ -398,8 +398,9 @@ pub(crate) fn remove_render_object_from_tree(
         // when a parent element unmounts, all descendant render objects must
         // come down with it.
 
-        // Dispose protocol: evict dirty entries, then free the slots.
-        pipeline_owner.with_mut(|owner| owner.remove_render_object(render_id));
+        // Dispose protocol: evict dirty entries, free the slots, and drop the
+        // removed render objects outside the pipeline borrow.
+        let _removed = pipeline_owner.remove_render_object(render_id);
         tracing::debug!(
             "{}::on_unmount removed render_id={:?}",
             behavior_name,

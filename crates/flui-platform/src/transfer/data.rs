@@ -272,7 +272,7 @@ impl DataTransferOffer {
 /// The transport decodes text and markup; a URI list, an image and any other
 /// media type arrive as the bytes of their type ([`TransferFormat::UriList`],
 /// [`TransferFormat::Image`]).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "the transport decodes text and markup; every other media type is `Custom`"
@@ -311,7 +311,7 @@ impl TransferPayload {
 /// Stage-3 resource bounds, enforced by the transport before and during
 /// delivery. `#[non_exhaustive]`: deferred timeout work may add a field;
 /// construct via `Default` + `with_*`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct TransferLimits {
     /// Deliveries larger than this fail with [`TransferError::TooLarge`].

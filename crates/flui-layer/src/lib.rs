@@ -106,10 +106,11 @@ pub use layer::{
 };
 pub use link::LayerLink;
 pub use scene::{
-    Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, ContentVersion, Entry,
-    EntryAddress, EntryIndex, Lineage, Placement, Reclaimed, ReleasedContents, Scene, SceneError,
-    SceneNode, SceneNodeId, SceneNodeMarker, SceneOp, SceneOwner, ScenePublication, SceneVersion,
-    SceneVersionId, SceneWriter, SubtreeCull, SurfaceKey, TextureDamageScratch,
+    AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark,
+    ContentVersion, Entry, EntryAddress, EntryIndex, Lineage, Placement, Reclaimed,
+    ReleasedContents, Scene, SceneError, SceneNode, SceneNodeId, SceneNodeMarker, SceneOp,
+    SceneOwner, ScenePublication, SceneVersion, SceneVersionId, SceneWriter, SubtreeCull,
+    SurfaceKey, TextureDamageScratch,
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{

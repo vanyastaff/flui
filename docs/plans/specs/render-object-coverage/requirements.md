@@ -130,11 +130,12 @@ whether it is blocked on this spec.
 
 ## The frozen crates
 
-AGENTS.md, "Build what is accepted before designing further": while ADR-0304, ADR-0305 or
-ADR-0306 has a bullet in [gaps.md](../../../gaps.md#accepted-adr-sections-not-built-yet), a change
-to `flui-layer`, `flui-rendering`, `flui-painting` or `flui-engine` builds a task of
-`docs/plans/specs/render-scaling/` or fixes a defect. At `fcab477` ADR-0304 and ADR-0305 have
-bullets and ADR-0306 has none, so the four crates are frozen.
+AGENTS.md, "Build what is accepted before designing further": a change to `flui-layer`,
+`flui-rendering`, `flui-painting` or `flui-engine` closes an item of
+[gaps.md](../../../gaps.md#accepted-adr-sections-not-built-yet), fixes a defect, restructures
+inside the accepted decisions or carries an ADR. This spec was planned while the four crates took
+only render-scaling tasks and defect fixes, and it still calls them the frozen crates: its gates
+below hold a task of this spec to that narrower rule until the spec is restated.
 
 - **G1.** A task of this spec that edits a frozen crate does not start while a bullet stands,
   unless the owner grants that task an exception in `tasks.md`. Such a task is marked *gated*
@@ -1284,10 +1285,9 @@ observer: [design-beyond.md](design-beyond.md), W19.
 - One rule lays a stuck header out in a pass: inside the band the walk lays it out and measures
   it, and the sticky step only places and shows it; outside the band the sticky step lays it out,
   measures it, places and shows it, also when it is held (it has focus).
-- The list reports the stuck header's extent as its scroll obstruction. A focusable
-  varied-extent list reveals a row below the header through
-  `RenderSliverVariedExtentList::reveal_offset`; the other reveals do not yet
-  ([gaps.md](../../../gaps.md#a-reveal-inside-a-list-lands-a-row-behind-its-stuck-header)).
+- The list reports the stuck header's extent as its scroll obstruction, and reveals stop below it
+  across `RenderSliverVariedExtentList::reveal_offset`, `RenderSliverList::reveal_offset`,
+  semantics `ScrollIntoView`, and `ScrollReveal`.
 - Finding the header for an offset costs O(log n) in the number of headers.
 
 Acceptance: `harness_sticky_row_stays_at_the_leading_edge_within_its_section` (the header

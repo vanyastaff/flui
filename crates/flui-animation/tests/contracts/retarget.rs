@@ -198,8 +198,29 @@ fn assert_velocity_matches_samples<T: flui_animation::MotionValue + 'static>(
         Mode::Spring { .. } => 1e-15,
         Mode::Curve { .. } => 1e-8,
     };
-    let tolerance =
-        2.0 * (coarse - fine).abs() + 16.0 * evaluation_error * range / h + 1e-6 * (1.0 + v.abs());
+    // A spring hands its last motion to the cubic rest transition, which can
+    // start inside the probe window (a case starts it 614 ns after the seam).
+    // The value stays C1 there but its acceleration jumps from the spring's to
+    // the cubic's, and the samples, all taken after the switch, see only the
+    // cubic's. The spring's acceleration at the seam is its equation of
+    // motion, `-ω²(x - target) - 2ζω v`, so a difference read across the
+    // switch misses at most the jump times the window, `2h`. Without a switch
+    // the two accelerations agree and the term vanishes.
+    let switch_error = match *mode {
+        Mode::Spring { omega, zeta } => {
+            let x = samples.now[component];
+            let target = value.target().to_vector().as_ref()[component];
+            let at_seam = -omega * omega * (x - target) - 2.0 * zeta * omega * v;
+            let [_, one, two] = &samples.ahead;
+            let sampled = (x - 2.0 * one[component] + two[component]) / (h * h);
+            (at_seam - sampled).abs() * 2.0 * h
+        }
+        Mode::Curve { .. } => 0.0,
+    };
+    let tolerance = 2.0 * (coarse - fine).abs()
+        + 16.0 * evaluation_error * range / h
+        + switch_error
+        + 1e-6 * (1.0 + v.abs());
     assert!(
         (extrapolated - v).abs() <= tolerance,
         "velocity {v} is not the derivative {extrapolated} of the value (tolerance {tolerance})"

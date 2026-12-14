@@ -208,6 +208,11 @@ pub struct BuildOwner {
     /// into, so a steady frame's drain allocates nothing.
     landed_builds: Vec<(ElementId, RebuildReasons)>,
 
+    /// The kept buffer each drain's builds record their inherited reads
+    /// into and the drain empties after every build, so a steady frame's
+    /// dependency bookkeeping allocates nothing.
+    dependent_records: Vec<crate::context::DependentRecord>,
+
     /// Remaining RE-ENTRY mid-drain absorb budget for the current frame
     /// ([`MAX_MID_DRAIN_ABSORBS`]). Reset at every
     /// [`Self::build_scope`] entry and shared by every drain that frame
@@ -441,6 +446,7 @@ impl BuildOwner {
             on_build_scheduled: None,
             external_inbox: Arc::new(ExternalBuildInbox::default()),
             landed_builds: Vec::new(),
+            dependent_records: Vec::new(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
             built_this_frame: SlotSet::new(),
@@ -575,7 +581,7 @@ impl BuildOwner {
     /// Returns a count, never a guard — the lock stays private.
     #[must_use]
     pub fn pending_external_builds(&self) -> usize {
-        self.external_inbox.lock().len()
+        self.external_inbox.len()
     }
 
     /// Return the exact causes currently queued for `element`.
@@ -588,7 +594,7 @@ impl BuildOwner {
     #[must_use]
     pub fn pending_rebuild_reasons(&self, element: ElementId) -> Option<RebuildReasons> {
         let mut pending = self.dirty_reasons.get(&element).copied();
-        let external = self.external_inbox.lock().get(element);
+        let external = self.external_inbox.get(element);
         if let Some(external) = external {
             match &mut pending {
                 Some(reasons) => reasons.merge(external),
@@ -610,7 +616,7 @@ impl BuildOwner {
             // entry IS dirty work, and a frame gate that ignored it skipped
             // the very frame the handle's own frame-request hook woke: the
             // schedule stalled until some unrelated dirty state arrived.
-            || !self.external_inbox.lock().is_empty()
+            || self.external_inbox.has_pending()
     }
 
     /// Get the number of dirty elements.
@@ -789,7 +795,7 @@ mod tests {
             "the second hooked handle pays shared debt exactly once"
         );
 
-        inbox.lock().clear();
+        inbox.clear_for_test();
         recovered.schedule(element, RebuildReason::StateChange);
         assert_eq!(wake_calls.load(Ordering::Relaxed), 3);
     }
@@ -1023,6 +1029,55 @@ mod tests {
 
         owner.build_scope_target(&mut tree, BuildScopeTarget::LayoutBuilder(inner));
         assert!(owner.pending_rebuild_reasons(descendant).is_none());
+    }
+
+    /// A stateless view whose build reads an inherited value, so each build
+    /// records one dependency.
+    #[derive(Clone, crate::StatelessView)]
+    struct ReadsHapticsMode;
+
+    impl crate::StatelessView for ReadsHapticsMode {
+        fn build(&self, ctx: &dyn crate::BuildContext) -> impl crate::IntoView {
+            let _ = crate::HapticsMode::is_enabled(ctx);
+            TestView
+        }
+    }
+
+    fn a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps() {
+        let mut owner = BuildOwner::new();
+        let mut tree = ElementTree::new();
+        let root = tree.mount_root(&TestView.boxed(), &mut owner.element_owner_mut());
+        settle_initial_builds(&mut tree, &mut owner);
+        let reader = tree.insert(
+            &ReadsHapticsMode.boxed(),
+            root,
+            0,
+            &mut owner.element_owner_mut(),
+        );
+        let rebuild = |tree: &mut ElementTree, owner: &mut BuildOwner| {
+            tree.mark_needs_build(reader);
+            owner.schedule_build_for(reader, 1, RebuildReason::StateChange);
+            owner.build_scope(tree);
+        };
+        rebuild(&mut tree, &mut owner);
+        assert!(
+            owner.dependent_records.capacity() > 0,
+            "the drain hands back the buffer its build recorded into"
+        );
+        let kept = owner.dependent_records.as_ptr();
+
+        for _ in 0..3 {
+            rebuild(&mut tree, &mut owner);
+            assert!(
+                owner.dependent_records.is_empty(),
+                "every record was applied before the drain ended"
+            );
+            assert_eq!(
+                owner.dependent_records.as_ptr(),
+                kept,
+                "a rebuild records into the same buffer, not a new one"
+            );
+        }
     }
 
     #[cfg(test)]
@@ -1532,7 +1587,7 @@ mod tests {
         let victim = insert_child(&mut tree, &mut owner, root, 0);
         owner.built_this_frame.insert(victim);
         owner.mid_drain_absorbs_left = 0;
-        owner.external_inbox.lock().merge(
+        owner.external_inbox.merge_transport(
             victim,
             RebuildReasons::from_reason(RebuildReason::StateChange),
         );
@@ -1684,6 +1739,7 @@ mod tests {
                 ("direct_build_scheduling_retries_a_failed_wake", direct_build_scheduling_retries_a_failed_wake as fn()),
                 ("a_panicking_report_of_a_failed_wake_does_not_unwind", a_panicking_report_of_a_failed_wake_does_not_unwind),
                 ("nested_scope_quarantines_work_until_its_own_drain", nested_scope_quarantines_work_until_its_own_drain as fn()),
+                ("a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps", a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps as fn()),
                 ("queued_work_follows_a_live_global_key_reparent_across_build_scopes", queued_work_follows_a_live_global_key_reparent_across_build_scopes as fn()),
                 ("duplicate_global_key_across_owners_sharing_a_scope_fails_eagerly_and_leaves_first_tree_undisturbed", duplicate_global_key_across_owners_sharing_a_scope_fails_eagerly_and_leaves_first_tree_undisturbed as fn()),
                 ("mount_in_b_after_a_finalizes_is_fresh_mount_no_state_carryover", mount_in_b_after_a_finalizes_is_fresh_mount_no_state_carryover as fn()),

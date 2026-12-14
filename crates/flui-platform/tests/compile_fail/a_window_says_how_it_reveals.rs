@@ -28,6 +28,7 @@ fn main() {
         fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> { None }
         fn haptics(&self) -> Option<Rc<dyn haptics::PlatformHaptics>> { None }
         fn system_chrome(&self) -> Option<Rc<dyn PlatformSystemChrome>> { None }
+        fn system_navigation(&self) -> Option<Rc<dyn PlatformSystemNavigation>> { None }
         fn drag_source(&self) -> Option<Rc<dyn transfer::drag::PlatformDragSource>> { None }
         fn window_at(&self, _: flui_foundation::geometry::Point<f64>) -> WindowAt {
             WindowAt::Unknown

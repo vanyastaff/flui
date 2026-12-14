@@ -515,6 +515,43 @@ impl BoxConstraints {
         }
     }
 
+    /// Returns a normalized copy with non-negative, non-`NaN` bounds and
+    /// `min <= max` on both axes.
+    ///
+    /// `NaN` or negative minima clamp to `0.0`; `NaN` or negative maxima clamp
+    /// to the normalized minimum; inverted bounds (`min > max`) raise `max` to
+    /// `min`.
+    #[inline]
+    #[must_use]
+    pub fn normalize(&self) -> Self {
+        let min_width = if self.min_width.is_nan() || self.min_width < 0.0 {
+            0.0
+        } else {
+            self.min_width
+        };
+        let max_width = if self.max_width.is_nan() || self.max_width < 0.0 {
+            min_width
+        } else {
+            self.max_width.max(min_width)
+        };
+        let min_height = if self.min_height.is_nan() || self.min_height < 0.0 {
+            0.0
+        } else {
+            self.min_height
+        };
+        let max_height = if self.max_height.is_nan() || self.max_height < 0.0 {
+            min_height
+        } else {
+            self.max_height.max(min_height)
+        };
+        Self {
+            min_width,
+            max_width,
+            min_height,
+            max_height,
+        }
+    }
+
     // ============================================================================
     // BUILDER PATTERN
     // ============================================================================
@@ -829,5 +866,25 @@ impl From<(Size, Size)> for BoxConstraints {
 impl From<BoxConstraints> for (f64, f64, f64, f64) {
     fn from(c: BoxConstraints) -> Self {
         (c.min_width, c.max_width, c.min_height, c.max_height)
+    }
+}
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_fixes_inverted_negative_and_nan_bounds() {
+        let inverted = BoxConstraints::new(100.0, 40.0, 80.0, 20.0).normalize();
+        assert_eq!(inverted, BoxConstraints::new(100.0, 100.0, 80.0, 80.0));
+
+        let nan_and_neg = BoxConstraints::new(f64::NAN, -5.0, -10.0, f64::NAN).normalize();
+        assert_eq!(nan_and_neg, BoxConstraints::new(0.0, 0.0, 0.0, 0.0));
+
+        let invalid_max = BoxConstraints::new(50.0, f64::NAN, 50.0, -5.0).normalize();
+        assert_eq!(invalid_max, BoxConstraints::new(50.0, 50.0, 50.0, 50.0));
+
+        let valid = BoxConstraints::new(10.0, 50.0, 0.0, f64::INFINITY).normalize();
+        assert_eq!(valid, BoxConstraints::new(10.0, 50.0, 0.0, f64::INFINITY));
     }
 }

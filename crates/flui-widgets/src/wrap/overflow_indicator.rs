@@ -11,6 +11,7 @@
 //! indicator follows one frame late: the frame that changed the count ends
 //! before the rebuild it causes.
 
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -49,6 +50,30 @@ impl fmt::Debug for OverflowIndicator {
     }
 }
 
+impl<C> View for Wrap<C, ()>
+where
+    C: ViewSeq + Clone + 'static,
+{
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::stateful(self)
+    }
+
+    fn creation_site(&self) -> flui_foundation::CreationSite {
+        self.site
+    }
+}
+
+impl<C> StatefulView for Wrap<C, ()>
+where
+    C: ViewSeq + Clone + 'static,
+{
+    type State = WrapSplitState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        WrapSplitState::new(ctx, false)
+    }
+}
+
 impl<C> View for Wrap<C, OverflowIndicator>
 where
     C: ViewSeq + Clone + 'static,
@@ -69,7 +94,7 @@ where
     type State = WrapSplitState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        WrapSplitState::new(ctx)
+        WrapSplitState::new(ctx, true)
     }
 }
 
@@ -100,11 +125,23 @@ impl WrapSplitState {
     /// and with it a frame. Without a post-frame lane (no UI runtime) the
     /// split has no wake, and the indicator reads it when the wrap rebuilds
     /// for another reason.
-    fn new(ctx: &dyn LifecycleContext) -> Self {
+    fn new(ctx: &dyn LifecycleContext, has_indicator: bool) -> Self {
         let split = WrapSplit::new();
         if let Some(post_frame) = ctx.post_frame_handle() {
             let rebuild = ctx.rebuild_handle();
+            let split_for_wake = split.clone();
+            let last_hidden = Cell::new(0usize);
             split.set_wake(Some(Rc::new(move || {
+                if !has_indicator {
+                    // Without an indicator there is no indicator child to hide
+                    // when everything fits, so skip the rebuild while nothing
+                    // is hidden and nothing was hidden before.
+                    let hidden = split_for_wake.hidden().unwrap_or(0);
+                    if hidden == 0 && last_hidden.get() == 0 {
+                        return;
+                    }
+                    last_hidden.set(hidden);
+                }
                 let rebuild = rebuild.clone();
                 // A retired runtime drops the callback unrun, and no frame follows to
                 // show the change.
@@ -113,6 +150,34 @@ impl WrapSplitState {
             })));
         }
         Self { split }
+    }
+}
+
+impl<C> ViewState<Wrap<C, ()>> for WrapSplitState
+where
+    C: ViewSeq + Clone + 'static,
+{
+    fn build(&self, view: &Wrap<C, ()>, _ctx: &dyn BuildContext) -> impl IntoView {
+        let mut children = Vec::with_capacity(view.children.len());
+        if view.layout.max_runs.is_some() {
+            let shown = self.split.shown();
+            view.children.for_each(|index, child| {
+                children.push(ShownChild::boxed(
+                    child.clone(),
+                    shown.is_none_or(|shown| index < shown),
+                ));
+            });
+        } else {
+            view.children.for_each(|_index, child| {
+                children.push(child.clone());
+            });
+        }
+        SplitWrap {
+            layout: view.layout,
+            split: self.split.clone(),
+            indicator_count: None,
+            children,
+        }
     }
 }
 
@@ -135,53 +200,61 @@ where
             (view.indicator.build)(hidden),
             shown.is_none() || hidden > 0,
         ));
-        IndicatedWrap {
+        SplitWrap {
             layout: view.layout,
             split: self.split.clone(),
-            indicator_count: hidden,
+            indicator_count: Some(hidden),
             children,
         }
     }
 }
 
-/// The render view of a [`Wrap`] with an overflow indicator: its children,
-/// the indicator last, the split its render object writes and the hidden
-/// count the indicator was built with.
+/// The render view of a [`Wrap`]: its children (with the indicator last when
+/// present), the split its render object writes, and the hidden count the
+/// indicator was built with.
 #[derive(Clone)]
-struct IndicatedWrap {
+struct SplitWrap {
     layout: WrapLayout,
     split: WrapSplit,
-    indicator_count: usize,
+    indicator_count: Option<usize>,
     children: Vec<BoxedView>,
 }
 
-impl RenderView for IndicatedWrap {
+impl RenderView for SplitWrap {
     type Protocol = BoxProtocol;
     type RenderObject = RenderWrap;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> RenderWrap {
-        self.layout
+        let mut render = self
+            .layout
             .render_object(Directionality::of_render_object(ctx))
-            .with_indicator(true)
-            .with_indicator_count(self.indicator_count)
-            .with_split(self.split.clone())
+            .with_split(self.split.clone());
+        if let Some(count) = self.indicator_count {
+            render = render.with_indicator(true).with_indicator_count(count);
+        }
+        render
     }
 
     /// The split is the state's for its whole life, so a rebuild carries
-    /// the configuration and the count the indicator was built with, which
-    /// tells the render object a relabelled indicator from a replaced one.
+    /// the configuration and, when an indicator is present, the count it was
+    /// built with, which tells the render object a relabelled indicator from a
+    /// replaced one.
     fn update_render_object(
         &self,
         ctx: &RenderObjectContext<'_>,
         render_object: &mut RenderWrap,
     ) -> RenderUpdateImpact {
-        self.layout
-            .update(Directionality::of_render_object(ctx), render_object)
-            | render_object.set_indicator_count(self.indicator_count)
+        let mut impact = self
+            .layout
+            .update(Directionality::of_render_object(ctx), render_object);
+        if let Some(count) = self.indicator_count {
+            impact |= render_object.set_indicator_count(count);
+        }
+        impact
     }
 
     fn has_children(&self) -> bool {
-        true
+        !self.children.is_empty()
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
@@ -191,7 +264,7 @@ impl RenderView for IndicatedWrap {
     }
 }
 
-flui_view::impl_render_view!(IndicatedWrap);
+flui_view::impl_render_view!(SplitWrap);
 
 /// A child of a wrap with an indicator, kept out of focus and with its
 /// tickers stopped while the last layout hid it, as `Visibility` keeps a

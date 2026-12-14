@@ -40,7 +40,10 @@
 
 use core::fmt;
 use std::borrow::Cow;
+use std::thread::ThreadId;
 
+use flui_foundation::sync::CrossThreadMutex;
+use tracing::callsite::Identifier;
 use tracing::field::{DebugValue, Field, Value, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::Interest;
@@ -61,6 +64,11 @@ use crate::privacy::{EventOrigin, FieldKind, FieldPrivacy, REDACTED_VALUE};
 /// redacted.
 const MAX_FIELDS: usize = 32;
 
+/// Upper bound on threads with an in-flight `event_enabled` handoff on one layer.
+const MAX_PREPARED_THREADS: usize = 16;
+
+type PreparedEntry = (ThreadId, Identifier, Vec<(Field, Recorded)>);
+
 /// Redacts private fields before `inner` can observe them.
 ///
 /// See the module docs for the contract. The wrapper forwards every other
@@ -68,11 +76,15 @@ const MAX_FIELDS: usize = 32;
 /// behave as if the sink were installed bare.
 pub(crate) struct RedactLayer<L> {
     inner: L,
+    prepared: CrossThreadMutex<Vec<PreparedEntry>>,
 }
 
 impl<L> RedactLayer<L> {
     pub(crate) fn new(inner: L) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            prepared: CrossThreadMutex::new(Vec::new()),
+        }
     }
 }
 
@@ -308,6 +320,45 @@ fn with_value_set<R>(
     then(&metadata.fields().value_set(&pairs))
 }
 
+fn classify_event(event: &Event<'_>) -> Option<Vec<(Field, Recorded)>> {
+    // `is_log` matches on the bridge's callsite identity, so a first-party
+    // event cannot impersonate its way to a different message default.
+    let origin = if event.is_log() {
+        EventOrigin::LogBridge
+    } else {
+        EventOrigin::Native
+    };
+    if !PrivacyScan::finds_private(origin, |scan| event.record(scan)) {
+        return None;
+    }
+    let mut visitor = ClassifyingVisitor::for_origin(origin);
+    event.record(&mut visitor);
+    Some(visitor.entries)
+}
+
+fn dispatch_redacted_event<S, R>(
+    event: &Event<'_>,
+    entries: &[(Field, Recorded)],
+    context: Context<'_, S>,
+    call: impl FnOnce(&Event<'_>, Context<'_, S>) -> R,
+) -> R
+where
+    S: Subscriber,
+{
+    with_value_set(event.metadata(), entries, |values| {
+        if event.is_contextual() {
+            call(&Event::new(event.metadata(), values), context)
+        } else {
+            // An explicit parent is preserved; `None` reconstructs a root
+            // event (`Event::new_child_of(None, ..)` builds `Parent::Root`).
+            call(
+                &Event::new_child_of(event.parent().cloned(), event.metadata(), values),
+                context,
+            )
+        }
+    })
+}
+
 impl<S, L> Layer<S> for RedactLayer<L>
 where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
@@ -384,37 +435,49 @@ where
     }
 
     fn event_enabled(&self, event: &Event<'_>, context: Context<'_, S>) -> bool {
-        self.inner.event_enabled(event, context)
+        let tid = std::thread::current().id();
+        self.prepared
+            .lock()
+            .retain(|(thread_id, _, _)| *thread_id != tid);
+        let Some(entries) = classify_event(event) else {
+            return self.inner.event_enabled(event, context);
+        };
+        let enabled = dispatch_redacted_event(event, &entries, context, |redacted, ctx| {
+            self.inner.event_enabled(redacted, ctx)
+        });
+        if enabled {
+            let callsite = event.metadata().callsite();
+            let mut prepared = self.prepared.lock();
+            prepared.retain(|(thread_id, _, _)| *thread_id != tid);
+            if prepared.len() >= MAX_PREPARED_THREADS {
+                prepared.remove(0);
+            }
+            prepared.push((tid, callsite, entries));
+        }
+        enabled
     }
 
     fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
-        // `is_log` matches on the bridge's callsite identity, so a first-party
-        // event cannot impersonate its way to a different message default.
-        let origin = if event.is_log() {
-            EventOrigin::LogBridge
-        } else {
-            EventOrigin::Native
+        let tid = std::thread::current().id();
+        let callsite = event.metadata().callsite();
+        let prepared = {
+            let mut slots = self.prepared.lock();
+            slots
+                .iter()
+                .position(|(thread_id, site, _)| *thread_id == tid && *site == callsite)
+                .map(|idx| slots.remove(idx).2)
         };
-        if !PrivacyScan::finds_private(origin, |scan| event.record(scan)) {
-            self.inner.on_event(event, context);
-            return;
-        }
-
-        let mut visitor = ClassifyingVisitor::for_origin(origin);
-        event.record(&mut visitor);
-
-        with_value_set(event.metadata(), &visitor.entries, |values| {
-            if event.is_contextual() {
-                self.inner
-                    .on_event(&Event::new(event.metadata(), values), context);
-            } else {
-                // An explicit parent is preserved; `None` reconstructs a root
-                // event (`Event::new_child_of(None, ..)` builds `Parent::Root`).
-                self.inner.on_event(
-                    &Event::new_child_of(event.parent().cloned(), event.metadata(), values),
-                    context,
-                );
-            }
+        let entries = if let Some(entries) = prepared {
+            entries
+        } else {
+            let Some(entries) = classify_event(event) else {
+                self.inner.on_event(event, context);
+                return;
+            };
+            entries
+        };
+        dispatch_redacted_event(event, &entries, context, |redacted, ctx| {
+            self.inner.on_event(redacted, ctx);
         });
     }
 
@@ -447,7 +510,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::sync::CrossThreadMutex;
     use std::sync::Arc;
 
     use tracing::span::Id;
@@ -709,6 +771,42 @@ mod tests {
         );
     }
 
+    fn event_enabled_redacts_private_fields_before_inner_layer_observes_them() {
+        #[derive(Clone, Default)]
+        struct EnabledInspectingSink {
+            enabled_events: Arc<CrossThreadMutex<Vec<CapturedEvent>>>,
+        }
+        impl<S> Layer<S> for EnabledInspectingSink
+        where
+            S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+        {
+            fn event_enabled(&self, event: &Event<'_>, _context: Context<'_, S>) -> bool {
+                let mut visitor = SeenVisitor::default();
+                event.record(&mut visitor);
+                self.enabled_events.lock().push(CapturedEvent {
+                    fields: visitor.0,
+                    explicit_parent: event.parent().cloned(),
+                    is_contextual: event.is_contextual(),
+                });
+                true
+            }
+        }
+
+        let probe = EnabledInspectingSink::default();
+        let subscriber = Registry::default().with(RedactLayer::new(probe.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(path = "/home/alice/.ssh/id_ed25519", "probed");
+        });
+
+        let enabled = probe.enabled_events.lock().clone();
+        assert_eq!(enabled.len(), 1, "event_enabled observed once: {enabled:?}");
+        assert_eq!(
+            *field(&enabled[0], "path"),
+            redacted(),
+            "RedactLayer::event_enabled must not leak unredacted private fields to inner layers"
+        );
+    }
+
     #[test]
     fn redaction_contract() {
         crate::test_support::run_cases(&[
@@ -735,6 +833,10 @@ mod tests {
             (
                 "a public Debug value is rendered once beside a private one",
                 a_public_debug_value_is_rendered_once_beside_a_private_one,
+            ),
+            (
+                "event_enabled redacts private fields before inner layer observes them",
+                event_enabled_redacts_private_fields_before_inner_layer_observes_them,
             ),
         ]);
     }

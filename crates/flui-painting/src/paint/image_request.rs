@@ -43,6 +43,13 @@ impl ImageRequest {
         Self { size_for: None }
     }
 
+    /// Whether this request asks for the source at its full original size
+    /// without invoking a custom sizing closure.
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        self.size_for.is_none()
+    }
+
     /// Keep the size `size_for` answers for the source's size in pixels.
     ///
     /// It runs on the thread that decodes, and on the thread that asks a

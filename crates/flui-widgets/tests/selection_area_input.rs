@@ -1005,3 +1005,18 @@ pub(crate) fn a_panicking_listener_keeps_what_the_keys_remember() {
         "back to the line's start"
     );
 }
+
+pub(crate) fn blank_lines_are_preserved_when_selecting_with_semantics_enabled() {
+    let mut scene =
+        Scene::over(Column::new((Text::new("Alpha"), Text::new(""), Text::new("Beta"))).boxed());
+    let first = scene.index_of("Alpha");
+    let last = scene.index_of("Beta");
+    let start = scene.at(first, 0.0);
+    let end = scene.at(last, 1.0);
+    scene.drag(start, end);
+    assert_eq!(
+        scene.selected().as_deref(),
+        Some("Alpha\n\nBeta"),
+        "blank paragraph between selected texts stays in joined text with semantics enabled"
+    );
+}

@@ -177,7 +177,6 @@ fn directBrdf(
     alpha_roughness: f32,
     f0: vec3<f32>,
     diffuse_color: vec3<f32>,
-    metallic: f32,
 ) -> vec3<f32> {
     let h = safeNormalize(v + l_dir, n);
     let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
@@ -186,7 +185,7 @@ fn directBrdf(
     let d = dGgx(nDotH, alpha_roughness);
     let vis = vSmithGgxCorrelated(nDotV, nDotL, alpha_roughness);
     let f = fSchlick(vDotH, f0);
-    let kD = (vec3<f32>(1.0) - f) * (1.0 - metallic);
+    let kD = vec3<f32>(1.0) - f;
     return d * vis * f + kD * diffuse_color * (1.0 / PI);
 }
 
@@ -243,8 +242,14 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
     let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
     let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
 
+    // `pbr_params.w` encodes base texture format:
+    //   0.0 = no base texture (white 1.0 linear)
+    //   1.0 = straight sRGB image texture (decode sRGB)
+    //   2.0 = premultiplied sRGB live 2D surface (unpremultiply + decode sRGB)
+    //   3.0 = premultiplied linear live 2D surface on a hardware *_Srgb format (unpremultiply only)
     let straight_tex = select(raw_tex.rgb, raw_tex.rgb / max(raw_tex.a, 1e-5), in.pbr_params.w > 1.5);
-    let tex_linear = select(straight_tex, srgbToLinear(straight_tex), in.pbr_params.w > 0.5);
+    let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
+    let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
     let base_linear = srgbToLinear(in.base_color.rgb) * tex_linear;
     let alpha = clamp(in.base_color.a * raw_tex.a, 0.0, 1.0);
     if (alpha <= 1e-4) {
@@ -293,7 +298,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
             if (scene_u.counts.x != 0u && scene_u.light_dirs[i].w > 0.5) {
                 shadow = sampleShadowPcf(in.world_pos, nDotL);
             }
-            let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color, metallic);
+            let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
             radiance = radiance + brdf * scene_u.light_colors[i].xyz * (nDotL * shadow);
         }
     }
@@ -313,7 +318,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool) -> vec4<f32> {
         let window = clamp(1.0 - reach * reach, 0.0, 1.0);
         let falloff = window * window / max(distance_sq, 1e-4);
         let ramp = clamp(dot(light.direction.xyz, -l_dir) * light.cone.x + light.cone.y, 0.0, 1.0);
-        let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color, metallic);
+        let brdf = directBrdf(n, v, l_dir, nDotV, alpha_roughness, f0, diffuse_color);
         radiance = radiance + brdf * light.color.xyz * (nDotL * falloff * ramp * ramp);
     }
 
