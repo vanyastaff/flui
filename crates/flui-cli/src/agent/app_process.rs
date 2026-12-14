@@ -33,6 +33,7 @@ impl AppProcesses {
             state: ProcessState::running(),
             exit: None,
             output_open: true,
+            partial: None,
         })));
         *self.0.lock() = Some(record.clone());
         record
@@ -56,19 +57,42 @@ struct Record {
     exit: Option<(Option<i32>, Option<i32>, Instant)>,
     /// Whether the process's standard error may still deliver lines.
     output_open: bool,
+    /// The start of a line no ending has closed yet: the state takes it as its last line when it
+    /// ends while a process the app left behind holds the pipe open, so a panic message the app
+    /// printed without a final newline is not lost.
+    partial: Option<String>,
+}
+
+impl Record {
+    /// Whether the state takes no more output seen `at`: it was already read as ended, or the
+    /// grace after the exit passed by `at`. A line read before the deadline but appended after a
+    /// read ended the state is refused, so two reads of an ended state agree.
+    fn complete_at(&self, at: Instant) -> bool {
+        !self.state.running
+            || self
+                .exit
+                .is_some_and(|(_, _, exited)| at >= exited + OUTPUT_GRACE)
+    }
 }
 
 impl ProcessRecord {
-    /// Adds a line the process wrote to its standard error, seen `at`, unless the state reads as
-    /// ended by then: an ended state is complete, so a process the app left behind holding the
-    /// pipe adds nothing to it.
+    /// Adds a line the process wrote to its standard error, seen `at`, unless the state is
+    /// complete by then: an ended state is complete, so a process the app left behind holding the
+    /// pipe adds nothing to it. The line closes any start of it [`partial`](Self::partial) noted.
     pub(crate) fn line(&self, line: &str, at: Instant) {
         let mut record = self.0.lock();
-        let ended = record
-            .exit
-            .is_some_and(|(_, _, exited)| at >= exited + OUTPUT_GRACE);
-        if !ended {
+        if !record.complete_at(at) {
+            record.partial = None;
             record.state.push_stderr(line);
+        }
+    }
+
+    /// Notes the start of a line the stream has not ended yet, seen `at`, or that none is under
+    /// way (`""`), unless the state is complete by then.
+    pub(crate) fn partial(&self, start: &str, at: Instant) {
+        let mut record = self.0.lock();
+        if !record.complete_at(at) {
+            record.partial = (!start.is_empty()).then(|| start.to_owned());
         }
     }
 
@@ -89,13 +113,17 @@ impl ProcessRecord {
         }
     }
 
-    /// The state as of `now`: an exit counts once the output closed or [`OUTPUT_GRACE`] passed.
+    /// The state as of `now`: an exit counts once the output closed or [`OUTPUT_GRACE`] passed,
+    /// with the line still under way as its last line.
     pub(crate) fn state(&self, now: Instant) -> ProcessState {
         let mut record = self.0.lock();
         if let Some((code, signal, at)) = record.exit
             && record.state.running
             && (!record.output_open || now >= at + OUTPUT_GRACE)
         {
+            if let Some(start) = record.partial.take() {
+                record.state.push_stderr(&start);
+            }
             record.state.end(code, signal);
         }
         record.state.clone()
@@ -188,5 +216,43 @@ mod tests {
         assert_eq!(ended.stderr, ["within the grace"]);
         record.line("after the read", at + OUTPUT_GRACE * 2);
         assert_eq!(record.state(at + OUTPUT_GRACE * 2), ended);
+    }
+
+    /// A line the forwarder read before the grace ran out but appends after a read already
+    /// reported the state ended is refused, so the ended state stays as it was read.
+    #[test]
+    fn a_line_appended_after_a_read_ended_the_state_is_refused() {
+        let record = AppProcesses::default().started();
+        let at = Instant::now();
+        record.exited(exited_with(1), at);
+        let ended = record.state(at + OUTPUT_GRACE);
+        assert!(!ended.running);
+        record.line("read before the deadline", at);
+        record.partial("started before the deadline", at);
+        assert_eq!(record.state(at + OUTPUT_GRACE), ended);
+    }
+
+    /// A state that ends at the grace while the pipe is held open takes the line still under way
+    /// as its last line, once; a line that closes it replaces it.
+    #[test]
+    fn the_line_under_way_is_the_last_line_of_a_state_that_ends_at_the_grace() {
+        let processes = AppProcesses::default();
+        let record = processes.started();
+        let at = Instant::now();
+        record.partial("fatal: no newline", at);
+        record.exited(exited_with(1), at);
+        let ended = record.state(at + OUTPUT_GRACE);
+        assert_eq!(ended.stderr, ["fatal: no newline"]);
+        assert_eq!(
+            record.state(at + OUTPUT_GRACE * 2),
+            ended,
+            "the line goes in once"
+        );
+
+        let record = processes.started();
+        record.partial("fat", at);
+        record.line("fatal", at);
+        record.exited(exited_with(1), at);
+        assert_eq!(record.state(at + OUTPUT_GRACE).stderr, ["fatal"]);
     }
 }

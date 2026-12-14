@@ -4,14 +4,17 @@
 //! that the run keeps its lines (standard error, for `app.process`) is written on to the run's
 //! own standard error as it arrives: byte for byte on Unix, so a line still under way shows at
 //! once, and line by line on Windows, whose console refuses bytes that are not UTF-8. Either way
-//! each line of a watched stream goes to the process's [`ProcessRecord`], which learns when the
-//! stream ends.
+//! each line of a watched stream goes to the process's [`ProcessRecord`] before it is written on,
+//! with the time it was read, as does the start of a line still under way; the record learns
+//! when the stream ends.
 //!
 //! A stream is read to its end whatever it holds: a line that is not UTF-8 is converted with
 //! replacement characters, and one longer than [`MAX_PENDING`] is handed on in pieces, each cut
 //! after a whole character, so the reader never stops early and leaves the app blocked on a full
 //! pipe.
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::io::{self, Read, Write as _};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -44,7 +47,14 @@ pub(super) fn forward<R: Read + Send + 'static>(
         .name(format!("flui-app-{stream}"))
         .spawn(move || {
             let mut lines = Lines::default();
+            // When the bytes under way were read: a line goes to the record before it is written
+            // on, with the time it was read, so a stalled consumer of the run's output does not
+            // push it past the exit's grace.
+            let read_at = Cell::new(Instant::now());
             let mut each = |line: &str| {
+                if let Some(record) = &sinks.record {
+                    record.line(line, read_at.get());
+                }
                 if sinks.json {
                     ui::emit(
                         "run.app.log",
@@ -53,9 +63,6 @@ pub(super) fn forward<R: Read + Send + 'static>(
                 } else if cfg!(windows) {
                     // A run whose own standard error is gone still reads the app's to its end.
                     let _ = writeln!(io::stderr().lock(), "{line}");
-                }
-                if let Some(record) = &sinks.record {
-                    record.line(line, Instant::now());
                 }
             };
             let mut chunk = [0_u8; READ_CHUNK];
@@ -66,11 +73,15 @@ pub(super) fn forward<R: Read + Send + 'static>(
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 };
+                read_at.set(Instant::now());
                 let bytes = &chunk[..read];
+                lines.push(bytes, &mut each);
+                if let Some(record) = &sinks.record {
+                    record.partial(&lines.pending(), read_at.get());
+                }
                 if !sinks.json && !cfg!(windows) {
                     let _ = io::stderr().lock().write_all(bytes);
                 }
-                lines.push(bytes, &mut each);
             }
             lines.finish(&mut each);
             if let Some(record) = &sinks.record {
@@ -119,6 +130,11 @@ impl Lines {
         }
     }
 
+    /// The start of the line under way, which no ending has closed yet; empty when none is.
+    fn pending(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.pending)
+    }
+
     /// Hands on the last line, which no line ending closed.
     fn finish(&mut self, each: &mut impl FnMut(&str)) {
         if !self.pending.is_empty() {
@@ -161,10 +177,11 @@ fn piece_end(pending: &[u8]) -> usize {
 mod tests {
     use std::collections::VecDeque;
     use std::io::{self, Read};
+    use std::sync::mpsc;
     use std::time::Instant;
 
     use super::{Lines, MAX_PENDING, READ_CHUNK, Sinks, forward};
-    use crate::agent::app_process::{AppProcesses, exited_with};
+    use crate::agent::app_process::{AppProcesses, OUTPUT_GRACE, exited_with};
 
     fn split(chunks: &[&[u8]]) -> Vec<String> {
         let mut lines = Lines::default();
@@ -343,5 +360,108 @@ mod tests {
             !state.running,
             "the output is closed, so the exit counts at once"
         );
+    }
+
+    /// A line that is not UTF-8 reaches the record with replacement characters and the lines
+    /// after it still arrive; a line longer than the bound reaches it in pieces.
+    #[test]
+    fn the_forwarder_reads_on_past_a_line_that_is_not_utf8_and_cuts_a_long_line() {
+        struct Reads(VecDeque<Vec<u8>>);
+        impl Read for Reads {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let Some(mut bytes) = self.0.pop_front() else {
+                    return Ok(0);
+                };
+                let taken = bytes.len().min(buf.len());
+                buf[..taken].copy_from_slice(&bytes[..taken]);
+                if taken < bytes.len() {
+                    self.0.push_front(bytes.split_off(taken));
+                }
+                Ok(taken)
+            }
+        }
+
+        let record = AppProcesses::default().started();
+        let mut long = vec![b'x'; MAX_PENDING + 10];
+        long.push(b'\n');
+        let reads = Reads(VecDeque::from([
+            b"bad\xff\n".to_vec(),
+            long,
+            b"after\n".to_vec(),
+        ]));
+        let sinks = Sinks {
+            json: false,
+            record: Some(record.clone()),
+        };
+        forward("stderr", reads, sinks)
+            .expect("the forwarder starts")
+            .join()
+            .expect("the forwarder ends without a panic");
+        let now = Instant::now();
+        record.exited(exited_with(0), now);
+        let state = record.state(now);
+        let lines = state
+            .stderr
+            .iter()
+            .map(|line| (line.chars().next(), line.len()))
+            .collect::<Vec<(Option<char>, usize)>>();
+        assert_eq!(state.stderr[0], "bad\u{FFFD}");
+        assert_eq!(
+            lines[1..],
+            [
+                (Some('x'), flui_protocol::process::MAX_LINE_BYTES),
+                (Some('x'), 10),
+                (Some('a'), "after".len()),
+            ],
+            "the long line goes in as a piece at the bound and its rest, each cut to a stored line"
+        );
+    }
+
+    /// The start of a line the app wrote without an ending, read before the app exited, is the
+    /// last line of the state that ends at the grace while the pipe is still open.
+    #[test]
+    fn a_line_without_an_ending_is_kept_while_the_pipe_stays_open() {
+        struct Held {
+            first: Option<&'static [u8]>,
+            asked: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+        }
+        impl Read for Held {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if let Some(bytes) = self.first.take() {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    return Ok(bytes.len());
+                }
+                let _ = self.asked.send(());
+                let _ = self.release.recv();
+                Ok(0)
+            }
+        }
+
+        let record = AppProcesses::default().started();
+        let (asked, asked_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let reader = Held {
+            first: Some(b"fatal: no newline"),
+            asked,
+            release: release_rx,
+        };
+        let sinks = Sinks {
+            json: false,
+            record: Some(record.clone()),
+        };
+        let forwarder = forward("stderr", reader, sinks).expect("the forwarder starts");
+        asked_rx
+            .recv()
+            .expect("the forwarder reads again after the line's start");
+        let at = Instant::now();
+        record.exited(exited_with(1), at);
+        let state = record.state(at + OUTPUT_GRACE);
+        assert!(!state.running, "the grace passed with the pipe held open");
+        assert_eq!(state.stderr, ["fatal: no newline"]);
+        release.send(()).expect("the forwarder still reads");
+        forwarder
+            .join()
+            .expect("the forwarder ends without a panic");
     }
 }
