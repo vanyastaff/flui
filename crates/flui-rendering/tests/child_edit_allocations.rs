@@ -8,6 +8,7 @@ use flui_rendering::RenderResult;
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::PipelineOwner;
+use flui_rendering::testing::raw_tree;
 use flui_rendering::traits::RenderBox;
 
 #[global_allocator]
@@ -68,10 +69,26 @@ impl RenderBox for Cell {
     }
 }
 
+/// How each counted swap is made.
+#[derive(Clone, Copy, Debug)]
+enum Swap {
+    /// Through [`PipelineOwner::edit_render_children`], which marks the
+    /// holder once the batch ends.
+    Batch,
+    /// Through the raw tree, which makes the same edit and marks nothing.
+    Unmarked,
+}
+
 /// What [`COUNTED_BATCHES`] batches ask of the heap once warm, each batch
 /// swapping the two children of a holder added after `cells` other nodes, so
 /// the holder's slot sits past theirs.
 fn batch_heap(cells: usize) -> HeapCounts {
+    swap_heap(cells, Swap::Batch)
+}
+
+/// What [`COUNTED_BATCHES`] swaps of the holder's two children ask of the
+/// heap once warm, made as `how` says, past `cells` other nodes.
+fn swap_heap(cells: usize, how: Swap) -> HeapCounts {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let root = owner.set_root_render_object(Box::new(Holder));
     for _ in 0..cells {
@@ -90,7 +107,10 @@ fn batch_heap(cells: usize) -> HeapCounts {
     let swap = |owner: &mut PipelineOwner| {
         let order = owner.render_tree().children(holder).to_vec();
         let reversed = [order[1], order[0]];
-        let changed = owner.edit_render_children(|edit| edit.set_children(holder, &reversed));
+        let changed = match how {
+            Swap::Batch => owner.edit_render_children(|edit| edit.set_children(holder, &reversed)),
+            Swap::Unmarked => raw_tree::set_children(owner, holder, &reversed).changed,
+        };
         assert!(
             changed,
             "swapping the holder's two children changes its list"
@@ -128,5 +148,18 @@ fn a_warm_child_edit_batch_asks_the_heap_for_no_more_on_a_larger_tree() {
         large.allocations, small.allocations,
         "{COUNTED_BATCHES} batches allocate {} times past 16,384 nodes and {} times past 16",
         large.allocations, small.allocations
+    );
+}
+
+/// Once warm, a batch asks the heap for no more than the edit it makes: the
+/// room it records its parents in is the room the batch before it left.
+#[test]
+fn a_warm_child_edit_batch_asks_the_heap_for_no_more_than_its_edit() {
+    let batch = swap_heap(16, Swap::Batch);
+    let unmarked = swap_heap(16, Swap::Unmarked);
+    assert_eq!(
+        (batch.allocations, batch.allocated_bytes),
+        (unmarked.allocations, unmarked.allocated_bytes),
+        "{COUNTED_BATCHES} batches against the same swaps made unmarked: (allocations, bytes)"
     );
 }

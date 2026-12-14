@@ -541,21 +541,28 @@ mod tests {
     use super::{ChildEditMarks, KEPT_MARKS};
 
     /// A parent marked more than once is listed once, in id order, and gained
-    /// or lost a child when any of its marks says so.
+    /// or lost a child when any of its marks says so; one parent's change of
+    /// membership does not carry to the next.
     #[test]
     fn merged_marks_list_each_parent_once_with_any_membership_change() {
-        let (first, second, third) = (RenderId::new(1), RenderId::new(2), RenderId::new(3));
+        let [first, second, third, fourth] = [1, 2, 3, 4].map(RenderId::new);
         let mut marks = ChildEditMarks::default();
+        marks.mark(fourth, true);
         marks.mark(third, false);
         marks.mark(second, false);
-        marks.mark(first, true);
+        marks.mark(first, false);
         marks.mark(second, true);
         marks.mark(third, false);
         marks.mark(first, false);
         marks.merge();
         assert_eq!(
             marks.parents,
-            [(first, true), (second, true), (third, false)]
+            [
+                (first, false),
+                (second, true),
+                (third, false),
+                (fourth, true)
+            ]
         );
     }
 
