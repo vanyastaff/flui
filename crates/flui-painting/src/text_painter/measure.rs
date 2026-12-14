@@ -7,7 +7,7 @@ use crate::typography::{InlineSpan, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
-use super::{LayoutMetrics, LayoutSlot, TextBaseline, TextLayoutCache, TextPainter};
+use super::{Dropped, LayoutMetrics, LayoutSlot, TextBaseline, TextLayoutCache, TextPainter};
 use crate::text_layout::{FontsKey, TextContext, TextLayoutError, TextLayoutResult};
 
 impl TextPainter {
@@ -46,18 +46,25 @@ impl TextPainter {
         sizing: super::TextSizing,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
-        if let Some(stale) = self.layout_cache.take_stale() {
-            text_ctx.recycle(stale);
-        }
+        let before = match self.layout_cache.take_dropped() {
+            Some(Dropped::Shaping(layout)) => Some(layout),
+            Some(Dropped::Buffers(layout)) => {
+                text_ctx.recycle(layout);
+                None
+            }
+            None => None,
+        };
 
         // One layout measures and paints: the paragraph the display list
         // carries is built from the layout the metrics are read from.
-        let (layout, result) = self.parley_paragraph(
-            text_ctx,
-            &resolved,
-            shape_widths.0,
-            shape_widths.1,
-            LineOverflow::Enforce,
+        let (layout, result) = text_ctx.relayout_measured(
+            &self.paragraph_spec(
+                &resolved,
+                shape_widths.0,
+                shape_widths.1,
+                LineOverflow::Enforce,
+            ),
+            before,
         )?;
         let metrics = Self::metrics_from(&result, min_width);
         let root = self
@@ -158,11 +165,22 @@ impl TextPainter {
         max_width: Option<f32>,
         line_overflow: LineOverflow,
     ) -> Result<(crate::parley_text::ParagraphLayout, TextLayoutResult), TextLayoutError> {
+        text_ctx.shape_measured(&self.paragraph_spec(text, min_width, max_width, line_overflow))
+    }
+
+    /// What [`Self::parley_paragraph`] shapes.
+    fn paragraph_spec<'a>(
+        &'a self,
+        text: &'a ResolvedText,
+        min_width: f32,
+        max_width: Option<f32>,
+        line_overflow: LineOverflow,
+    ) -> crate::parley_text::ParagraphSpec<'a> {
         let (max_lines, ellipsis) = match line_overflow {
             LineOverflow::Enforce => (self.max_lines.map(|n| n as usize), self.ellipsis.as_deref()),
             LineOverflow::IgnoreForWidthIntrinsic => (None, None),
         };
-        text_ctx.shape_measured(&crate::parley_text::ParagraphSpec {
+        crate::parley_text::ParagraphSpec {
             font_weight_adjustment: self.font_weight_adjustment,
             spans: &text.spans,
             default_style: text.default_style.as_ref(),
@@ -174,7 +192,7 @@ impl TextPainter {
             direction: self.text_direction.unwrap_or(TextDirection::Ltr),
             max_lines,
             ellipsis,
-        })
+        }
     }
 
     /// The box metrics a shaped result gives under the width constraints.

@@ -44,13 +44,21 @@ impl<'a> TextMeasurement<'a> {
         if let Some(cache) = painter.layout_cache.current()
             && cache.fonts.matches(&fonts)
             && cache.sizing.matches(&sizing)
-            && (cache.min_width == min_width || (cache.min_width - min_width).abs() < f64::EPSILON)
-            && (cache.max_width == max_width || (cache.max_width - max_width).abs() < f64::EPSILON)
         {
-            sizing.retain_resolved(&cache.answers);
-            return Ok(());
+            if (cache.min_width == min_width || (cache.min_width - min_width).abs() < f64::EPSILON)
+                && (cache.max_width == max_width
+                    || (cache.max_width - max_width).abs() < f64::EPSILON)
+            {
+                sizing.retain_resolved(&cache.answers);
+                return Ok(());
+            }
+            // Only the widths changed: every setter that changes what is
+            // shaped drops the current layout, so the next layout breaks its
+            // shaping into lines again.
+            painter.layout_cache.resize();
+        } else {
+            painter.mark_needs_layout();
         }
-        painter.mark_needs_layout();
         let text = painter.text.as_ref().ok_or(TextLayoutError::TextNotSet)?;
         painter
             .text_direction

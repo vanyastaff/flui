@@ -8,7 +8,9 @@
 //! shaping already broken into lines and aligned, with its text and span
 //! records, shared through an [`Arc`], so a hit copies no glyph and breaks no
 //! line; the width, the alignment and the line limit are therefore part of the
-//! key, and a paragraph laid out at another width is shaped again. The entry
+//! key, and a paragraph laid out at another width is not found here: the
+//! painter that laid it out breaks its own shaping into lines again instead
+//! (`TextContext::relayout_measured`), as Skia does. The entry
 //! also keeps the paragraph its first painter built for the display list, which
 //! the later painters share.
 //!
@@ -146,9 +148,14 @@ impl HeldShaping {
 
     /// The layout's buffers, when nothing else holds them.
     pub(super) fn into_unshared(self) -> Option<Layout<SpanBrush>> {
+        self.into_own().map(|shaping| shaping.layout)
+    }
+
+    /// The whole shaping, when nothing else holds it.
+    pub(super) fn into_own(self) -> Option<Shaping> {
         match self {
-            Self::Own(shaping) => Some(shaping.layout),
-            Self::Shared(kept) => Arc::into_inner(kept).map(|kept| kept.shaping.layout),
+            Self::Own(shaping) => Some(shaping),
+            Self::Shared(kept) => Arc::into_inner(kept).map(|kept| kept.shaping),
         }
     }
 
