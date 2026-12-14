@@ -1631,23 +1631,37 @@ subtree is drawn and hit (`a_box_under_a_follower_maps_into_the_root_where_it_is
 
 ### A follower's build hears its leader's geometry after paint
 
-**Rule.** A follower whose build depends on its leader (a selection handle sized to its end's
-line) watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenable` with
+**Rule.** A widget whose build depends on where a leader was drawn (a selection handle sized to
+its end's line, an observer that reports where its child landed or how much of it shows)
+watches it: `PipelineCell::watch_leader(link, lane) -> LeaderWatch`, a `Listenable` with
 `geometry() -> Option<LeaderGeometry>`. The watches live in a registry the cell and the owner
 share, so registering never checks the owner out, and an owner replaced through `with_mut` takes
 the cell's registry. After a paint's patch is applied, the owner reads each live watch's leader
-through `SceneVersion::leader_size(link)` and `SceneVersion::leader_origin(link)` (walking the
-leader's boundary chain to the scene root) and schedules a delivery into the watch's post-frame
-lane only when the logical geometry changed; the listeners run there, outside every render-tree
-borrow.
+from the applied `SceneVersion`, walking the leader's chain to the scene root:
+`leader_size(link)`, `leader_origin(link)` and `leader_placement(link)`, whose transform and clip
+are in the surface's device pixels. A watch reports them in logical pixels: the size, the
+top-left corner, the map from the leader's local space into the window, and the clip, the window
+(the root's laid-out box) cut by every clip the scene paints the leader under, a clip under a
+rotation by the rect that covers it. The clip is the paint clip, which cuts pixels: a sibling
+painted over the leader does not narrow it, a pinned sliver header over a row included, so it
+can be wider than the approximate paint clip `PipelineOwner::presented_placement` reports
+(`a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow`). A chain that is
+not finite, or holds a follower that resolves to nothing, gives no transform and an empty clip.
+The owner schedules a delivery into the watch's post-frame lane only when one of these values
+changed (`a_leader_watch_reports_a_change_of_its_clip_and_transform`); the listeners run there,
+outside every render-tree borrow.
 
-**Why.** The leader's size and origin are already in the applied scene, so the watch pass reuses
+**Why a watch and not a check after each frame.** A post-frame callback asks for no frame
+(ADR-0367), so a widget could re-register one each frame, read its leader and compare; that loop
+costs nothing while the presentation is idle, but on every frame an animation runs it costs a
+registration and a read per widget, whether or not its leader moved. The values are already in
+the applied scene, and the owner that applies it knows when they change: the watch pass reuses
 its scratch buffer across applied scenes (allocating nothing once warmed up,
 `transform_allocations::a_warm_leader_watch_check_allocates_nothing`), costs one size lookup and
-one root-ward origin walk per live watch per applied scene, and queues no delivery and requests no
-frame while the value holds (`leader_watch::a_watch_hears_only_changes`). Reading at scene apply
-checks only when a patch is applied, whereas a value each render object reports from
-`perform_layout` needs an opt-in per object and a flush hook beside it.
+two root-ward walks per live watch per applied scene, and queues no delivery and requests no
+frame while the values hold (`leader_watch::a_watch_hears_only_changes`). A value each render
+object reports from `perform_layout` needs an opt-in per object and a flush hook beside it, and
+cannot see a move that needs no layout of the object (a scroll, a transform above it).
 
 A leader in a boundary that is kept without repainting is still found in the applied version, so a
 boundary that moves without repainting still publishes the leader where it now

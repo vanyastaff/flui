@@ -953,8 +953,12 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   when it is told, because the upper one's pop left the history at once, was not traced;
   `a_tap_outside_two_stacked_menus_closes_both` settles it.
 - **A leader around an observed child (W19).** That the clip a leader's chain resolves
-  (ADR-0276) is the clip `presented_placement` reports for the same node; the first row of
-  the leader-watch task settles it. The cost of the leaders was measured by
+  (ADR-0276) is the clip `presented_placement` reports for the same node. Settled by
+  `a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow`: the two
+  agree except under a pinned sliver header, where the viewport paints with its whole rect and
+  its approximate paint clip leaves out the header's overlap. The watch reports the paint clip,
+  so a row the header paints over is not clipped away, as W19 counts no sibling painted over
+  the child. The cost of the leaders was measured by
   `perf_observers_under_a_spinner_report_nothing_while_nothing_moves`: a few hundred leaders
   leave a frame's scene work as it is over plain rows, and each leader is a layer that an
   animation's composited-layer update copies, so the heap grows faster than the observers

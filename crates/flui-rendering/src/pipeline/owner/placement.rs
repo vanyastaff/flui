@@ -31,8 +31,13 @@ pub struct PresentedPlacement {
     /// composes it for the node: every ancestor's paint transform and the follower placement
     /// the last composite resolved, not the node's own drawn transform.
     pub transform: Matrix4,
-    /// The part of the window every ancestor's paint clip leaves the node; empty when none
-    /// is left.
+    /// The part of the window every ancestor's approximate paint clip
+    /// ([`describe_approximate_paint_clip`](crate::traits::RenderObject::describe_approximate_paint_clip))
+    /// leaves the node; empty when none is left. Where a viewport's pinned sliver overlaps the
+    /// node, it is narrower than the clip the scene cuts the node's pixels with: the viewport
+    /// paints its children inside its whole rect and leaves out of this clip the extent the
+    /// pinned sliver paints over, as Flutter's `RenderViewportBase.describeApproximatePaintClip`
+    /// does. A `LeaderWatch` reports the paint clip.
     pub clip: Rect,
 }
 

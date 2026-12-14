@@ -541,13 +541,142 @@ fn absence_epoch_advances_across_deferred_offstage_round_trip() {
     assert_eq!(watch.absence_epoch(), initial_epoch + 1);
 }
 
-/// The clip a watch reports for a leader is the clip
-/// `PipelineOwner::presented_placement` reports for the leader's node, and
-/// its transform the node's presented transform, at two scale factors: a
-/// clip cutting the leader, two nested clips, a clip under a rotation, a
-/// viewport scrolled partly past the leader and a leader no clip reaches.
+/// A clip's rect moves while the leader keeps its size and its corner, and
+/// then a rotation about the leader's corner turns it while its size, its
+/// corner and its clip stay: each frame is heard once, with the new clip and
+/// the new transform, and a steady frame after each is not.
+///
+/// Red-check: leave `clip` or `transform` out of `LeaderGeometry`'s
+/// comparison (a frame that changes only it is not heard).
 #[test]
-fn a_leaders_chain_clip_is_the_clip_its_node_is_presented_in() {
+fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
+    use flui_foundation::geometry::{Matrix4, Rect};
+    use flui_objects::{RenderAlign, RenderClipRect, RenderColoredBox, RenderTransform};
+    use flui_painting::Alignment;
+
+    let link = LayerLink::new();
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let (root, registry) = tree::mount(
+        &mut owner,
+        box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(
+            box_node(
+                RenderClipRect::hard_edge()
+                    .with_clip_shape(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)),
+            )
+            .label("clip")
+            .child(
+                box_node(RenderTransform::identity()).label("turn").child(
+                    box_node(RenderLeaderLayer::new(link))
+                        .child(box_node(RenderColoredBox::red(80.0, 60.0))),
+                ),
+            ),
+        ),
+    );
+    owner.set_root_id(Some(root));
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(200.0, 200.0))));
+    let clip = registry.get("clip").expect("labelled");
+    let turn = registry.get("turn").expect("labelled");
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+    let cell = PipelineCell::new(owner);
+    let mut host = SceneHost::new();
+    let watch = cell.watch_leader(link, frame.post_frame_handle());
+    let (heard, _listening) = counted(&watch);
+    let mut frame_of = |cell: &PipelineCell| {
+        host.run_cell_frame(cell).expect("the frame runs");
+        frame
+            .drive_frame(Instant::now(), || {}, || {})
+            .expect("live owner frame");
+    };
+
+    frame_of(&cell);
+    let first = watch.geometry().expect("the leader is painted");
+    assert_eq!(heard.get(), 1);
+    assert_eq!(first.clip, Rect::from_ltrb(0.0, 0.0, 100.0, 100.0));
+    assert_eq!(first.transform, Some(Matrix4::IDENTITY));
+
+    cell.with_mut(|owner| {
+        update_render_object::<RenderClipRect>(owner, clip, |clip| {
+            clip.set_clip_shape(Some(Rect::from_ltrb(0.0, 0.0, 40.0, 30.0)))
+        });
+    });
+    frame_of(&cell);
+    let clipped = watch.geometry().expect("the leader is painted");
+    assert_eq!(heard.get(), 2, "a frame that moved only the clip is heard");
+    assert_eq!(
+        (clipped.size, clipped.origin, clipped.transform),
+        (first.size, first.origin, first.transform),
+        "premise: the leader kept its size and its place"
+    );
+    assert_eq!(clipped.clip, Rect::from_ltrb(0.0, 0.0, 40.0, 30.0));
+    frame_of(&cell);
+    assert_eq!(heard.get(), 2, "a steady frame is not heard");
+
+    let rotation = Matrix4::rotation_z(0.5);
+    cell.with_mut(|owner| {
+        update_render_object::<RenderTransform>(owner, turn, |turn| turn.set_transform(rotation));
+    });
+    frame_of(&cell);
+    let turned = watch.geometry().expect("the leader is painted");
+    assert_eq!(
+        heard.get(),
+        3,
+        "a frame that only turned the leader is heard"
+    );
+    assert_eq!(
+        (turned.size, turned.clip),
+        (clipped.size, clipped.clip),
+        "premise: the leader kept its size and its clip"
+    );
+    let corner = turned.origin.expect("a finite chain");
+    assert!(
+        corner.x.abs() < 1e-9 && corner.y.abs() < 1e-9,
+        "premise: the rotation keeps the corner ({corner:?})"
+    );
+    let transform = turned.transform.expect("a finite chain");
+    assert!(
+        transform
+            .m
+            .iter()
+            .zip(rotation.m.iter())
+            .all(|(a, b)| (a - b).abs() < 1e-9),
+        "the watch reports the rotation: {transform:?}"
+    );
+    frame_of(&cell);
+    assert_eq!(heard.get(), 3, "a steady frame is not heard");
+}
+
+/// What a watch reports for a leader against what
+/// `PipelineOwner::presented_placement` reports for the leader's node: the
+/// same transform in every scene, and the same clip in every scene but one.
+#[derive(Clone, Copy)]
+enum ClipAgreement {
+    /// The two clips are equal.
+    Same,
+    /// The watch reports the clip the scene cuts the leader's pixels with,
+    /// and `presented_placement` the narrower approximate paint clip a
+    /// viewport gives a child a pinned sliver overlaps.
+    PaintClipWider {
+        watch: flui_foundation::geometry::Rect,
+        presented: flui_foundation::geometry::Rect,
+    },
+}
+
+/// A watch reports the clip its leader's chain resolves in the scene, the
+/// clip that cuts the leader's pixels, at two scale factors. It is the clip
+/// `PipelineOwner::presented_placement` reports for the leader's node with no
+/// clip, a clip cutting the leader, two nested clips, a clip under a rotation
+/// and a viewport scrolled partly past the leader. Under a pinned header the
+/// viewport paints with its whole rect while its approximate paint clip
+/// leaves out the header's overlap, so the watch reports the whole viewport:
+/// a row the header paints over is not clipped away. The transforms agree in
+/// every scene.
+///
+/// Red-check: cut the watch's clip by the presented clip (the pinned row
+/// reports `0,40..200,100`), or report no clip on the chain as the window
+/// alone (the rows with a clip fail).
+#[test]
+fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow() {
     use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect};
     use flui_objects::{RenderAlign, RenderConstrainedBox};
     use flui_objects::{
@@ -557,7 +686,7 @@ fn a_leaders_chain_clip_is_the_clip_its_node_is_presented_in() {
     use flui_painting::Alignment;
     use flui_painting::paint::Clip;
     use flui_rendering::constraints::AxisDirection;
-    use flui_rendering::testing::TreeNode;
+    use flui_rendering::testing::{TreeNode, sliver_node};
     use flui_rendering::view::ScrollPosition;
 
     fn sized(width: f64, height: f64) -> TreeNode {
@@ -582,72 +711,96 @@ fn a_leaders_chain_clip_is_the_clip_its_node_is_presented_in() {
         .all(|(x, y)| (x - y).abs() < 1e-9)
     };
     type Build = fn(TreeNode) -> TreeNode;
-    let scenes: [(&str, Build); 6] = [
-        ("no clip", |leader| {
-            box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(leader)
-        }),
-        ("a clip cuts it", |leader| {
-            box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
-                box_node(RenderClipRect::new(Clip::HardEdge))
-                    .child(sized(50.0, 30.0).child(leader)),
-            )
-        }),
-        ("two nested clips", |leader| {
-            box_node(RenderClipRect::new(Clip::HardEdge)).child(
-                sized(70.0, 70.0).child(
-                    box_node(RenderPadding::new(EdgeInsets::only_left(30.0))).child(
-                        box_node(RenderClipRect::new(Clip::HardEdge))
-                            .child(sized(60.0, 40.0).child(leader)),
-                    ),
-                ),
-            )
-        }),
-        ("a clip under a rotation", |leader| {
-            box_node(RenderTransform::new(
-                Matrix4::translation(100.0, 20.0, 0.0) * Matrix4::rotation_z(0.5),
-            ))
-            .child(
-                box_node(RenderClipRect::new(Clip::HardEdge))
-                    .child(sized(50.0, 30.0).child(leader)),
-            )
-        }),
-        ("a viewport scrolled partly past it", |leader| {
-            sized(200.0, 100.0).child(
-                box_node(RenderViewport::with_offset(
-                    AxisDirection::TopToBottom,
-                    AxisDirection::LeftToRight,
-                    ScrollPosition::fixed(30.0),
-                ))
-                .child(sliver_node(RenderSliverToBoxAdapter::new()).child(leader))
-                .child(
-                    sliver_node(RenderSliverToBoxAdapter::new())
-                        .child(box_node(RenderColoredBox::red(200.0, 300.0))),
-                ),
-            )
-        }),
-        ("a pinned header overlaps it", |leader| {
-            sized(200.0, 100.0).child(
-                box_node(RenderViewport::with_offset(
-                    AxisDirection::TopToBottom,
-                    AxisDirection::LeftToRight,
-                    ScrollPosition::fixed(30.0),
-                ))
-                .child(
-                    sliver_node(RenderPinnedHeaderSliver::new(
-                        flui_objects::HeaderFrameRecord::new(),
-                    ))
-                    .child(box_node(RenderColoredBox::red(200.0, 40.0))),
+    let scenes: [(&str, Build, ClipAgreement); 6] = [
+        (
+            "no clip",
+            |leader| box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(leader),
+            ClipAgreement::Same,
+        ),
+        (
+            "a clip cuts it",
+            |leader| {
+                box_node(RenderPadding::new(EdgeInsets::only_left(20.0))).child(
+                    box_node(RenderClipRect::new(Clip::HardEdge))
+                        .child(sized(50.0, 30.0).child(leader)),
                 )
-                .child(sliver_node(RenderSliverToBoxAdapter::new()).child(leader))
+            },
+            ClipAgreement::Same,
+        ),
+        (
+            "two nested clips",
+            |leader| {
+                box_node(RenderClipRect::new(Clip::HardEdge)).child(
+                    sized(70.0, 70.0).child(
+                        box_node(RenderPadding::new(EdgeInsets::only_left(30.0))).child(
+                            box_node(RenderClipRect::new(Clip::HardEdge))
+                                .child(sized(60.0, 40.0).child(leader)),
+                        ),
+                    ),
+                )
+            },
+            ClipAgreement::Same,
+        ),
+        (
+            "a clip under a rotation",
+            |leader| {
+                box_node(RenderTransform::new(
+                    Matrix4::translation(100.0, 20.0, 0.0) * Matrix4::rotation_z(0.5),
+                ))
                 .child(
-                    sliver_node(RenderSliverToBoxAdapter::new())
-                        .child(box_node(RenderColoredBox::red(200.0, 300.0))),
-                ),
-            )
-        }),
+                    box_node(RenderClipRect::new(Clip::HardEdge))
+                        .child(sized(50.0, 30.0).child(leader)),
+                )
+            },
+            ClipAgreement::Same,
+        ),
+        (
+            "a viewport scrolled partly past it",
+            |leader| {
+                sized(200.0, 100.0).child(
+                    box_node(RenderViewport::with_offset(
+                        AxisDirection::TopToBottom,
+                        AxisDirection::LeftToRight,
+                        ScrollPosition::fixed(30.0),
+                    ))
+                    .child(sliver_node(RenderSliverToBoxAdapter::new()).child(leader))
+                    .child(
+                        sliver_node(RenderSliverToBoxAdapter::new())
+                            .child(box_node(RenderColoredBox::red(200.0, 300.0))),
+                    ),
+                )
+            },
+            ClipAgreement::Same,
+        ),
+        (
+            "a pinned header overlaps it",
+            |leader| {
+                sized(200.0, 100.0).child(
+                    box_node(RenderViewport::with_offset(
+                        AxisDirection::TopToBottom,
+                        AxisDirection::LeftToRight,
+                        ScrollPosition::fixed(30.0),
+                    ))
+                    .child(
+                        sliver_node(RenderPinnedHeaderSliver::new(
+                            flui_objects::HeaderFrameRecord::new(),
+                        ))
+                        .child(box_node(RenderColoredBox::red(200.0, 40.0))),
+                    )
+                    .child(sliver_node(RenderSliverToBoxAdapter::new()).child(leader))
+                    .child(
+                        sliver_node(RenderSliverToBoxAdapter::new())
+                            .child(box_node(RenderColoredBox::red(200.0, 300.0))),
+                    ),
+                )
+            },
+            ClipAgreement::PaintClipWider {
+                watch: Rect::from_ltrb(0.0, 0.0, 200.0, 100.0),
+                presented: Rect::from_ltrb(0.0, 40.0, 200.0, 100.0),
+            },
+        ),
     ];
-    use flui_rendering::testing::sliver_node;
-    for (case, build) in scenes {
+    for (case, build, agreement) in scenes {
         for dpr in [1.0, 2.0] {
             let link = LayerLink::new();
             let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -673,12 +826,30 @@ fn a_leaders_chain_clip_is_the_clip_its_node_is_presented_in() {
             let presented = cell
                 .with_mut(|owner| owner.presented_placement(leader_id))
                 .expect("the leader is presented");
-            assert!(
-                close(geometry.clip, presented.clip),
-                "{case} at {dpr}: the watch's clip {:?} is the presented clip {:?}",
-                geometry.clip,
-                presented.clip
-            );
+            match agreement {
+                ClipAgreement::Same => assert!(
+                    close(geometry.clip, presented.clip),
+                    "{case} at {dpr}: the watch's clip {:?} is the presented clip {:?}",
+                    geometry.clip,
+                    presented.clip
+                ),
+                ClipAgreement::PaintClipWider {
+                    watch: paint_clip,
+                    presented: approximate,
+                } => {
+                    assert!(
+                        close(geometry.clip, paint_clip),
+                        "{case} at {dpr}: the watch's clip {:?} is the paint clip {paint_clip:?}",
+                        geometry.clip
+                    );
+                    assert!(
+                        close(presented.clip, approximate),
+                        "{case} at {dpr}: the presented clip {:?} leaves out the header's \
+                         overlap, {approximate:?}",
+                        presented.clip
+                    );
+                }
+            }
             let transform = geometry.transform.expect("a finite chain");
             assert!(
                 transform

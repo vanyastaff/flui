@@ -39,12 +39,15 @@ pub struct LeaderGeometry {
     /// chain is not finite or a follower on it resolves to nothing.
     pub transform: Option<Matrix4>,
     /// The part of the window, in logical pixels relative to the scene's
-    /// root, that the clips on the leader's chain leave it: the window cut by
-    /// each clip, a clip under a rotation by the rect that covers it. The
-    /// clip a follower under `LeaderClip::Hide` is tested against, and the one
-    /// `PipelineOwner::presented_placement` reports for the leader's node
-    /// where no pinned sliver overlaps it. Empty when nothing is left, and
-    /// when [`Self::transform`] is `None`.
+    /// root, that the clips on the leader's chain leave it: the window (the
+    /// root's laid-out box) cut by each clip the scene paints the leader
+    /// under, a clip under a rotation by the rect that covers it. It is the
+    /// paint clip, which cuts pixels: a sibling painted over the leader, a
+    /// pinned sliver header over a row included, does not narrow it, so it
+    /// can be wider than the approximate paint clip
+    /// `PipelineOwner::presented_placement` reports for the leader's node.
+    /// `Rect::ZERO` when the clips leave nothing, and when
+    /// [`Self::transform`] is `None`.
     pub clip: Rect<f64>,
 }
 
