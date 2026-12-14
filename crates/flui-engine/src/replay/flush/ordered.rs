@@ -402,7 +402,7 @@ impl super::GpuReplay {
         let gradient_mesh = GradientMesh::prepare(segment, device, encoder, resources);
         // Resolve each distinct snapshot once for this attachment before opening a content pass.
         let all_unclipped = segment.runs.iter().all(|run| run.clip.is_empty());
-        let mut reused_bindings = std::mem::take(&mut self.segment_clip_bindings);
+        let mut reused_bindings = std::mem::take(&mut self.clips.segment_bindings);
         reused_bindings.clear();
         if !all_unclipped {
             let bucket_count = segment
@@ -442,7 +442,7 @@ impl super::GpuReplay {
                 clippy::mutable_key_type,
                 reason = "Hash and equality use immutable Arc identity; budget atomics are not key state"
             )]
-            let mut uses = std::mem::take(&mut self.segment_clip_uses);
+            let mut uses = std::mem::take(&mut self.clips.segment_uses);
             uses.clear();
             let compile_res = (|| -> crate::error::Result<()> {
                 if reused_bindings.capacity() < segment.runs.len() {
@@ -499,10 +499,10 @@ impl super::GpuReplay {
                 Ok(())
             })();
             uses.clear();
-            self.segment_clip_uses = uses;
+            self.clips.segment_uses = uses;
             if let Err(err) = compile_res {
                 reused_bindings.clear();
-                self.segment_clip_bindings = reused_bindings;
+                self.clips.segment_bindings = reused_bindings;
                 return Err(err);
             }
         }
@@ -831,7 +831,7 @@ impl super::GpuReplay {
             Ok(())
         })();
         reused_bindings.clear();
-        self.segment_clip_bindings = reused_bindings;
+        self.clips.segment_bindings = reused_bindings;
         if !all_unclipped
             && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
         {

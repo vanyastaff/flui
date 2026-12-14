@@ -114,8 +114,7 @@ pub(crate) struct GpuResources {
     frame_graph: crate::graph::FrameGraph,
 
     /// Bounded LRU cache of 1D and 3D GPU color lookup textures keyed by `ColorLut::id()`.
-    lut_cache: rustc_hash::FxHashMap<u64, crate::filters::lut::CachedLutGpu>,
-    lut_frame: u64,
+    luts: crate::filters::lut::LutCache,
 
     /// Persistent 3D mesh buffers, shadow map, and MSAA / Depth / WBOIT attachments.
     scene3d: crate::scene3d::Scene3dResources,
@@ -174,8 +173,7 @@ impl GpuResources {
             external_texture_registry,
             uniform_pool,
             frame_graph: crate::graph::FrameGraph::default(),
-            lut_cache: rustc_hash::FxHashMap::default(),
-            lut_frame: 0,
+            luts: crate::filters::lut::LutCache::new(),
             scene3d,
             pass_profiler,
             frame_clip_work: 0,
@@ -573,7 +571,7 @@ impl GpuResources {
     }
 
     /// Fetch or upload the GPU texture for `lut` (bounded at `32` LRU entries),
-    /// returning asplit borrow alongside `uniform_pool` and `pass_profiler`.
+    /// returning a split borrow alongside `uniform_pool` and `pass_profiler`.
     pub(crate) fn lut_and_pools_mut(
         &mut self,
         device: &wgpu::Device,
@@ -584,30 +582,16 @@ impl GpuResources {
         &mut UniformPool,
         &mut crate::device::pass_profiler::GpuPassProfiler,
     ) {
-        const MAX_CACHED_LUTS: usize = 32;
-        let key = lut.id().get();
-        if !self.lut_cache.contains_key(&key)
-            && self.lut_cache.len() >= MAX_CACHED_LUTS
-            && let Some(oldest_key) = self
-                .lut_cache
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used_frame)
-                .map(|(&k, _)| k)
-        {
-            self.lut_cache.remove(&oldest_key);
-        }
-        let frame = self.lut_frame;
-        let cached = self
-            .lut_cache
-            .entry(key)
-            .or_insert_with(|| crate::filters::lut::upload_lut(device, queue, lut, frame));
-        cached.last_used_frame = frame;
-        (&*cached, &mut self.uniform_pool, &mut self.pass_profiler)
+        (
+            self.luts.get_or_upload(device, queue, lut),
+            &mut self.uniform_pool,
+            &mut self.pass_profiler,
+        )
     }
 
     /// Advance frame recency clocks and sweep idle attachments.
     pub(crate) fn end_frame_caches(&mut self) {
-        self.lut_frame = self.lut_frame.saturating_add(1);
+        self.luts.end_frame();
         self.layer_texture_pool.end_frame();
         self.scene3d.end_frame();
     }
@@ -625,14 +609,7 @@ impl GpuResources {
             ReclaimMode::Pressure(level) => {
                 self.texture_cache.reclaim(level);
                 self.uniform_pool.reclaim(level);
-                if level == MemoryPressureLevel::Moderate {
-                    let cutoff = self.lut_frame.saturating_sub(2);
-                    self.lut_cache
-                        .retain(|_, entry| entry.last_used_frame >= cutoff);
-                } else {
-                    self.lut_cache.clear();
-                    self.lut_cache.shrink_to_fit();
-                }
+                self.luts.reclaim(level);
                 self.frame_graph.release(&mut self.layer_texture_pool);
                 self.scene3d.reclaim(level);
                 release_replay(&mut self.layer_texture_pool);
@@ -642,9 +619,7 @@ impl GpuResources {
             ReclaimMode::HiddenTransient => {
                 self.buffer_pool.reclaim(MemoryPressureLevel::Critical);
                 self.uniform_pool.reclaim(MemoryPressureLevel::Critical);
-                let cutoff = self.lut_frame.saturating_sub(2);
-                self.lut_cache
-                    .retain(|_, entry| entry.last_used_frame >= cutoff);
+                self.luts.reclaim(MemoryPressureLevel::Moderate);
                 self.frame_graph.release(&mut self.layer_texture_pool);
                 self.scene3d.reclaim(MemoryPressureLevel::Moderate);
                 release_replay(&mut self.layer_texture_pool);
