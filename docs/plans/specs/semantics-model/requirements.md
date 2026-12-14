@@ -15,7 +15,7 @@
   [ADR-0168](../../../adr/ADR-0168-descendant-reveal-through-scroll-ancestors.md),
   [ADR-0205](../../../adr/ADR-0205-semantics-relations-by-anchor.md) (связи через якоря).
 - **Связанные спеки:** `a11y-native` (R12: Notes и Narrator; опирается на эту модель),
-  [focus-keyboard](../focus-keyboard/requirements.md), [text-ime](../text-ime/requirements.md)
+  focus-keyboard (закрыта: код на `main`), [text-ime](../text-ime/requirements.md)
   (Narrator читает композицию).
 
 ## Пользовательский сценарий

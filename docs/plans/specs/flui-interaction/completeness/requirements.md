@@ -14,7 +14,7 @@
   [followups](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/2026-10-12-interaction-input-followups.md)
 - **Предыдущая волна:** [../matrix.md](https://github.com/vanyastaff/flui/blob/deb9faea20fe6beb23c9ea0724f5a75e0f42595f/docs/plans/specs/flui-interaction/matrix.md), [../scope-closure.md](https://github.com/vanyastaff/flui/blob/deb9faea20fe6beb23c9ea0724f5a75e0f42595f/docs/plans/specs/flui-interaction/scope-closure.md), [../tasks.md](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/plans/specs/flui-interaction/tasks.md);
   спеки [../recognizer-api/](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/plans/specs/flui-interaction/recognizer-api/requirements.md), [../pointer-vocabulary/](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/plans/specs/flui-interaction/pointer-vocabulary/requirements.md)
-- **Смежные спеки (зависимости, не охват):** [focus-keyboard](../../focus-keyboard/tasks.md),
+- **Смежные спеки (зависимости, не охват):** focus-keyboard (закрыта: код на `main`),
   [semantics-model](../../semantics-model/tasks.md), [text-ime](../../text-ime/requirements.md),
   [web-canvas-input-ownership](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/plans/specs/web-canvas-input-ownership/requirements.md), [naming](../../naming/tasks.md)
 
