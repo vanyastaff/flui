@@ -44,7 +44,7 @@ use crate::android_sdk::android::view::{ViewGroup, Window};
 use super::EditorState;
 use super::bridge_slot::BridgeSlot;
 use super::main_thread;
-use super::native_call::jni_native;
+use super::native_call::{ClearsPending, EnvSlot, jni_native};
 use super::view_install::{Installed, Released, ViewHost, ViewInstall};
 use crate::owner::signal::OwnerSignal;
 use crate::version::gate::android::AndroidApi;
@@ -653,8 +653,13 @@ impl JavaView {
         self.installation.view()
     }
 
-    /// Run `f` attached to the VM, clearing any exception it leaves.
-    #[expect(unsafe_code, reason = "AndroidApp lends the live VM pointer to JNI")]
+    /// Run `f` attached to the VM, clearing any exception it leaves on every
+    /// exit, a panic unwinding out of `f` included ([`ClearsPending`]): the
+    /// Java main thread is already attached, so nothing else clears it.
+    #[expect(
+        unsafe_code,
+        reason = "AndroidApp lends the live VM pointer to JNI, and the guard holds the raw environment"
+    )]
     pub(crate) fn attached<T>(
         &self,
         f: impl FnOnce(&mut Env<'_>) -> jni::errors::Result<T>,
@@ -663,12 +668,10 @@ impl JavaView {
         // every `AndroidApp`; `JavaVM` borrows it and destroys nothing.
         let vm = unsafe { JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
         vm.attach_current_thread(|env| {
-            let result = f(env);
-            if result.is_err() && env.exception_check() {
-                env.exception_describe();
-                env.exception_clear();
-            }
-            result
+            // SAFETY: the environment of this attachment, on this thread;
+            // the guard drops before the closure returns or unwinds out.
+            let _clears = ClearsPending::new(unsafe { EnvSlot::new(env.get_raw()) });
+            f(env)
         })
     }
 
