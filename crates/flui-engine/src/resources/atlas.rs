@@ -4,8 +4,9 @@
 //!
 //! Unlike an append-only shelf cursor, `etagere::AtlasAllocator` supports O(1)
 //! individual slot deallocation and coalescing when an entry is evicted, while
-//! preserving a 1-texel transparent [`GUTTER`] on the right and bottom of every
-//! packed image so bilinear sampling never bleeds across neighbours.
+//! preserving a 1-texel transparent [`GUTTER`] on all four sides of every
+//! packed image so bilinear sampling never bleeds across neighbours or stale
+//! evicted pixels.
 
 use std::num::NonZeroU64;
 
@@ -68,8 +69,8 @@ pub(crate) const ATLAS_MAX_DIMENSION: u32 = 256;
 /// Default atlas page size (`2048x2048`).
 pub(crate) const ATLAS_DEFAULT_SIZE: u32 = 2048;
 
-/// Transparent padding, in pixels, reserved on the right and bottom of every
-/// packed entry.
+/// Transparent padding, in pixels, reserved on every side (left, right, top,
+/// and bottom) of every packed entry.
 pub(crate) const GUTTER: u32 = 1;
 
 /// Returns `true` when the given image dimensions fit inside an atlas page.
@@ -123,20 +124,22 @@ impl TextureAtlas {
         }
     }
 
-    /// Allocates space (`width + GUTTER`, `height + GUTTER`) for an image,
-    /// returning `(image_id, rect)` on hit.
+    /// Allocates space (`width + 2 * GUTTER`, `height + 2 * GUTTER`) for an
+    /// image, returning `(image_id, rect)` with `rect` inset by [`GUTTER`] on
+    /// every side.
     pub(crate) fn allocate(
         &mut self,
         width: u32,
         height: u32,
     ) -> Option<(AtlasImageId, AtlasRect)> {
-        let footprint_w = i32::try_from(width.saturating_add(GUTTER)).ok()?;
-        let footprint_h = i32::try_from(height.saturating_add(GUTTER)).ok()?;
+        let pad = GUTTER.saturating_mul(2);
+        let footprint_w = i32::try_from(width.saturating_add(pad)).ok()?;
+        let footprint_h = i32::try_from(height.saturating_add(pad)).ok()?;
         let alloc = self.allocator.allocate(size2(footprint_w, footprint_h))?;
-        let x = u32::try_from(alloc.rectangle.min.x).ok()?;
-        let y = u32::try_from(alloc.rectangle.min.y).ok()?;
-        if x.saturating_add(width).saturating_add(GUTTER) > self.width
-            || y.saturating_add(height).saturating_add(GUTTER) > self.height
+        let min_x = u32::try_from(alloc.rectangle.min.x).ok()?;
+        let min_y = u32::try_from(alloc.rectangle.min.y).ok()?;
+        if min_x.saturating_add(width).saturating_add(pad) > self.width
+            || min_y.saturating_add(height).saturating_add(pad) > self.height
         {
             self.allocator.deallocate(alloc.id);
             return None;
@@ -146,7 +149,7 @@ impl TextureAtlas {
             return None;
         };
 
-        let rect = AtlasRect::new(x, y, width, height);
+        let rect = AtlasRect::new(min_x + GUTTER, min_y + GUTTER, width, height);
         let image_id = AtlasImageId(raw_id);
         self.entries.insert(
             image_id,
@@ -182,99 +185,49 @@ impl TextureAtlas {
         self.allocator.clear();
     }
 
-    /// Uploads `RGBA8` pixels and zeroes the surrounding `GUTTER` strips.
+    /// Uploads `RGBA8` pixels with a zeroed [`GUTTER`]-texel transparent border
+    /// on all four sides in one `queue.write_texture` call.
     pub(crate) fn upload_image(&self, queue: &Queue, image_id: AtlasImageId, data: &[u8]) {
         let Some(entry) = self.entries.get(&image_id) else {
             return;
         };
         let rect = entry.rect;
+        let pad = GUTTER * 2;
+        let padded_w = rect.width + pad;
+        let padded_h = rect.height + pad;
+        let src_row_bytes = (rect.width as usize) * 4;
+        let dst_row_bytes = (padded_w as usize) * 4;
+        let x_off = (GUTTER as usize) * 4;
+
+        let mut padded = vec![0u8; dst_row_bytes * (padded_h as usize)];
+        for row in 0..(rect.height as usize) {
+            let src_start = row * src_row_bytes;
+            let dst_start = (row + GUTTER as usize) * dst_row_bytes + x_off;
+            if let Some(src_slice) = data.get(src_start..src_start + src_row_bytes) {
+                padded[dst_start..dst_start + src_row_bytes].copy_from_slice(src_slice);
+            }
+        }
 
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
-                    x: rect.x,
-                    y: rect.y,
+                    x: rect.x - GUTTER,
+                    y: rect.y - GUTTER,
                     z: 0,
                 },
                 aspect: wgpu::TextureAspect::All,
             },
-            data,
+            &padded,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(rect.width * 4),
-                rows_per_image: Some(rect.height),
+                bytes_per_row: Some(padded_w * 4),
+                rows_per_image: Some(padded_h),
             },
             Extent3d {
-                width: rect.width,
-                height: rect.height,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        static ZERO_STRIP: [u8; 4096 * 4] = [0u8; 4096 * 4];
-        let right_bytes = (GUTTER * rect.height) as usize * 4;
-        let right_fallback;
-        let zeros_right: &[u8] = if right_bytes <= ZERO_STRIP.len() {
-            &ZERO_STRIP[..right_bytes]
-        } else {
-            right_fallback = vec![0u8; right_bytes];
-            &right_fallback
-        };
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: rect.x + rect.width,
-                    y: rect.y,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            zeros_right,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(GUTTER * 4),
-                rows_per_image: Some(rect.height),
-            },
-            Extent3d {
-                width: GUTTER,
-                height: rect.height,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        let bottom_w = rect.width + GUTTER;
-        let bottom_bytes = (bottom_w * GUTTER) as usize * 4;
-        let bottom_fallback;
-        let zeros_bottom: &[u8] = if bottom_bytes <= ZERO_STRIP.len() {
-            &ZERO_STRIP[..bottom_bytes]
-        } else {
-            bottom_fallback = vec![0u8; bottom_bytes];
-            &bottom_fallback
-        };
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: rect.x,
-                    y: rect.y + rect.height,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            zeros_bottom,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bottom_w * 4),
-                rows_per_image: Some(GUTTER),
-            },
-            Extent3d {
-                width: bottom_w,
-                height: GUTTER,
+                width: padded_w,
+                height: padded_h,
                 depth_or_array_layers: 1,
             },
         );
@@ -298,5 +251,39 @@ impl TextureAtlas {
         }
         let used = u64::try_from(self.allocator.allocated_space().max(0)).unwrap_or(0);
         u16::try_from((used.saturating_mul(1000) / total_pixels).min(1000)).unwrap_or(1000)
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_allocation_keeps_a_four_sided_gutter_inset() {
+        let (device, _queue) = crate::tests::support::test_device_and_queue("Atlas Gutter Layout");
+        let mut atlas = TextureAtlas::new(&device, 64, 64, TextureFormat::Rgba8Unorm);
+
+        let (_id_a, a) = atlas.allocate(16, 16).expect("first allocation fits");
+        let (_id_b, b) = atlas.allocate(16, 16).expect("second allocation fits");
+
+        assert!(
+            a.x >= GUTTER && a.y >= GUTTER,
+            "first tile inset on left/top: {a:?}"
+        );
+        assert!(
+            b.x >= GUTTER && b.y >= GUTTER,
+            "second tile inset on left/top: {b:?}"
+        );
+
+        let horiz_gap =
+            b.x.saturating_sub(a.x + a.width)
+                .max(a.x.saturating_sub(b.x + b.width));
+        let vert_gap =
+            b.y.saturating_sub(a.y + a.height)
+                .max(a.y.saturating_sub(b.y + b.height));
+        assert!(
+            horiz_gap >= 2 * GUTTER || vert_gap >= 2 * GUTTER,
+            "adjacent tiles must each own their own gutter: a={a:?}, b={b:?}"
+        );
     }
 }
