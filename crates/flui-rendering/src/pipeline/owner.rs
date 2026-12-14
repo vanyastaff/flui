@@ -34,6 +34,7 @@ mod query;
 #[cfg(any(test, feature = "testing"))]
 mod queues_for_testing;
 mod reassemble;
+mod reclaim;
 mod relocation;
 mod semantics;
 mod semantics_enablement;
