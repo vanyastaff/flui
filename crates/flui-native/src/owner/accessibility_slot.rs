@@ -45,10 +45,6 @@ pub(crate) trait ViewAccessibility {
     /// VoiceOver moved to the text input view itself: its cursor goes to the
     /// field the view edits.
     fn text_input_focused(&self);
-
-    /// A tokenizer for the text input view `view`, a +1 reference, or `None`
-    /// to leave UIKit's string tokenizer.
-    fn text_tokenizer(&self, view: *mut c_void) -> Option<*mut c_void>;
 }
 
 /// The bridge a window's view forwards to: shared by the view and the
@@ -95,9 +91,9 @@ mod tests {
     use super::{AccessibilitySlot, ViewAccessibility, ViewPoint};
 
     /// A bridge that answers "an element" and counts the views that moved
-    /// into a window.
+    /// into a window and the text input view's editing events.
     #[derive(Default)]
-    struct Answering(Cell<usize>);
+    struct Answering(Cell<usize>, Cell<usize>);
 
     impl ViewAccessibility for Answering {
         fn is_accessibility_element(&self) -> Option<bool> {
@@ -116,14 +112,16 @@ mod tests {
             self.0.set(self.0.get() + 1);
         }
 
-        fn text_input_began(&self, _view: *mut c_void) {}
+        fn text_input_began(&self, _view: *mut c_void) {
+            self.1.set(self.1.get() + 1);
+        }
 
-        fn text_input_ended(&self) {}
+        fn text_input_ended(&self) {
+            self.1.set(self.1.get() + 1);
+        }
 
-        fn text_input_focused(&self) {}
-
-        fn text_tokenizer(&self, _view: *mut c_void) -> Option<*mut c_void> {
-            None
+        fn text_input_focused(&self) {
+            self.1.set(self.1.get() + 1);
         }
     }
 
@@ -143,9 +141,10 @@ mod tests {
         reached.text_input_began(std::ptr::null_mut());
         reached.text_input_focused();
         reached.text_input_ended();
-        assert!(
-            reached.text_tokenizer(std::ptr::null_mut()).is_none(),
-            "a bridge with no tokenizer leaves UIKit's"
+        assert_eq!(
+            bridge.1.get(),
+            3,
+            "the text input view's editing reaches the bridge"
         );
     }
 

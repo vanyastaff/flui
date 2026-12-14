@@ -153,7 +153,7 @@ pub(super) struct ResponderIvars {
     reload_owed: Cell<bool>,
     tokenizer: OnceCell<Retained<UITextInputStringTokenizer>>,
     /// The window's accessibility bridge, told when this view edits a field
-    /// and asked for its tokenizer.
+    /// and when VoiceOver lands on it.
     accessibility: AccessibilitySlot,
     input_delegate: RefCell<Option<ObjcWeak<ProtocolObject<dyn UITextInputDelegate>>>>,
     /// UIKit's selection gestures, handles, loupe and edit menu over the
@@ -558,19 +558,6 @@ define_class!(
         fn tokenizer(&self) -> Retained<ProtocolObject<dyn UITextInputTokenizer>> {
             os_entry("FluiTextInputView tokenizer", (), AfterPanic::Abort, || {
                 let tokenizer = self.ivars().tokenizer.get_or_init(|| {
-                    // The accessibility adapter's tokenizer, a
-                    // `UITextInputStringTokenizer` that takes where lines wrap
-                    // from the field's published text runs, once the window
-                    // has an adapter.
-                    let view = std::ptr::from_ref(self).cast_mut().cast::<std::ffi::c_void>();
-                    if let Some(made) = self.ivars().accessibility.get().and_then(|bridge| bridge.text_tokenizer(view)) {
-                        // SAFETY: the bridge hands a +1 reference to an
-                        // `AccessKitTextTokenizer`, a subclass of
-                        // `UITextInputStringTokenizer`; ownership moves here.
-                        if let Some(made) = unsafe { Retained::from_raw(made.cast::<UITextInputStringTokenizer>()) } {
-                            return made;
-                        }
-                    }
                     let responder: &UIResponder = self;
                     // SAFETY: `initWithTextInput:` requires a responder that
                     // implements `UITextInput`, and `self` is a
@@ -580,8 +567,7 @@ define_class!(
                     // layout; the view's retain count is unchanged by it, as
                     // read on iOS 27.1), so the view in its ivar makes no
                     // cycle, and a tokenizer UIKit keeps past the view finds
-                    // no text input rather than a freed one. The adapter's
-                    // subclass holds the view the same way.
+                    // no text input rather than a freed one.
                     unsafe {
                         UITextInputStringTokenizer::initWithTextInput(
                             UITextInputStringTokenizer::alloc(self.mtm()),
@@ -933,8 +919,8 @@ impl TextInputView {
     }
 
     /// Put UIKit's text interaction on the window's view, the view the
-    /// touches land on, unless it is there already: the view's own frame is
-    /// empty, so no touch would reach a gesture on it.
+    /// touches land on, unless it is there already: this view takes no touch
+    /// (`setUserInteractionEnabled(false)`), so no gesture on it would begin.
     fn install_interaction(&self) {
         let Some(interaction) = self.ivars().interaction.get() else {
             return;

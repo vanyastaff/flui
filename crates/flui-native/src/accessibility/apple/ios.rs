@@ -11,7 +11,7 @@
 //! # A field being edited
 //!
 //! While the window's text input view is first responder, the bridge names it
-//! to the adapter for the tree's focused node ([`TextInputLink`]), so
+//! to the adapter for the tree's focused field ([`TextInputLink`]), so
 //! VoiceOver reads and moves through the live field rather than the adapter's
 //! stand-in built from the published text.
 //!
@@ -41,7 +41,7 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use accesskit::{NodeId, TreeId, TreeUpdate};
+use accesskit::{TreeId, TreeUpdate};
 use accesskit_ios::Adapter;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -71,7 +71,7 @@ struct ViewBridge {
 
 /// The editing view, held weakly as the adapter holds it, and the node it is
 /// named for.
-type Link = TextInputLink<objc2::rc::Weak<UIView>, NodeId>;
+type Link = TextInputLink<objc2::rc::Weak<UIView>>;
 
 impl ViewAccessibility for ViewBridge {
     fn is_accessibility_element(&self) -> Option<bool> {
@@ -128,22 +128,10 @@ impl ViewAccessibility for ViewBridge {
             events.raise();
         }
     }
-
-    fn text_tokenizer(&self, view: *mut c_void) -> Option<*mut c_void> {
-        // SAFETY: the text input view passes itself, a live `UIView` that
-        // conforms to `UITextInput`, for the length of this call.
-        let tokenizer = self
-            .adapter
-            .with(|adapter| unsafe { adapter.text_tokenizer(view) })?;
-        Some(objc2_05::rc::Retained::into_raw(tokenizer).cast::<c_void>())
-    }
 }
 
 /// `change` told to the adapter, while there is one.
-fn tell(
-    adapter: &AdapterCell<Adapter>,
-    change: Option<LinkChange<objc2::rc::Weak<UIView>, NodeId>>,
-) {
+fn tell(adapter: &AdapterCell<Adapter>, change: Option<LinkChange<objc2::rc::Weak<UIView>>>) {
     match change {
         None => {}
         Some(LinkChange::Clear) => {
@@ -230,13 +218,6 @@ impl crate::host::WindowAccessibility for IosAccessibility {
 
 impl PlatformAccessibility for IosAccessibility {
     fn publish(&self, update: TreeUpdate) {
-        // The field a text input view edits is the focus of the main tree.
-        let focus = (update.tree_id == TreeId::ROOT).then_some(update.focus);
-        // Retained when self-contained; one published from inside the
-        // activation is its answer and goes no further (`BridgeShared::publish`).
-        let Some(update) = self.shared.publish(update) else {
-            return;
-        };
         // The composition root publishes on the owner thread, which is the
         // main thread on iOS; anywhere else the update is only retained.
         let marker = MainThreadMarker::new();
@@ -244,19 +225,27 @@ impl PlatformAccessibility for IosAccessibility {
             marker.is_some(),
             "BUG: an iOS window's accessibility is published on its owner, the main thread"
         );
+        // The field a text input view edits follows every update the bridge
+        // sees, an activation's answer included.
+        if let Some(marker) = marker {
+            let change = self.link.get(marker).borrow_mut().applied(&update);
+            tell(self.adapter.get(marker), change);
+        }
+        // Retained when self-contained; one published from inside the
+        // activation is its answer and goes no further (`BridgeShared::publish`).
+        let Some(update) = self.shared.publish(update) else {
+            return;
+        };
         let Some(marker) = marker else {
             return;
         };
-        let adapter = self.adapter.get(marker);
-        let events = adapter
-            .with(|adapter| adapter.update_if_active(move || update))
-            .flatten();
-        if let Some(focus) = focus {
-            let change = self.link.get(marker).borrow_mut().applied(focus);
-            tell(adapter, change);
-        }
         // Events are raised outside the adapter borrow: VoiceOver's
         // notification handlers can re-enter.
+        let events = self
+            .adapter
+            .get(marker)
+            .with(|adapter| adapter.update_if_active(move || update))
+            .flatten();
         if let Some(events) = events {
             events.raise();
         }
