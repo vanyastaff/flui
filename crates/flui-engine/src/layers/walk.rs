@@ -120,6 +120,52 @@ enum Visit {
     Leave(SceneNodeId),
 }
 
+/// Walk only the chunks of `version` reachable within `bounds`, sharing a
+/// single [`flui_layer::SubtreeCull`] between traversal and `on_chunk`.
+pub(crate) fn walk_chunks_in_bounds(
+    version: &SceneVersion,
+    bounds: Rect<f64>,
+    mut on_chunk: impl FnMut(EntryAddress, &flui_layer::Chunk, &mut flui_layer::SubtreeCull<'_>),
+) {
+    let mut cull = version.subtree_cull(bounds);
+    let mut stack: SmallVec<[(SceneNodeId, usize); 16]> = SmallVec::new();
+    stack.push((version.root(), 0));
+    while let Some((id, mut position)) = stack.pop() {
+        let Some(node) = version.node(id) else {
+            continue;
+        };
+        let entries = node.content().entries();
+        while let Some(entry) = entries.get(position) {
+            let index = EntryIndex::try_from(position)
+                .expect("BUG: a boundary's entries are indexed by u32");
+            let at = EntryAddress {
+                node: id,
+                entry: index,
+            };
+            position += 1;
+            match entry {
+                Entry::Effect { .. } => {}
+                Entry::Chunk { chunk, .. } => {
+                    let missed = cull.chunks_missed(at);
+                    if missed > 0 {
+                        position = index.get() + missed;
+                        continue;
+                    }
+                    on_chunk(at, chunk, &mut cull);
+                }
+                Entry::Slot { node: child, .. } => {
+                    if !cull.meets(*child) {
+                        continue;
+                    }
+                    stack.push((id, position));
+                    stack.push((*child, 0));
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Walk `version` from its root, visiting what `flatten` would build in the
 /// same order, without building it. A slot's subtree or a chunk that cannot
 /// reach `cull` is skipped, a run of chunks that cannot a block at a time.
