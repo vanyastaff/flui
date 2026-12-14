@@ -2884,6 +2884,15 @@ fn a_detach_that_unwinds_has_released_the_slots_surface() {
         "the slot's surface holds the window"
     );
 
+    let scene = flui_layer::Scene::default();
+    assert!(
+        context
+            .lineages
+            .draws(slot, Some(scene.version()))
+            .is_none(),
+        "the slot draws its first lineage"
+    );
+
     context.panic_in_next_detach();
     let mut caught = FirstPanic::new();
     assert!(
@@ -2899,6 +2908,10 @@ fn a_detach_that_unwinds_has_released_the_slots_surface() {
         "no surface of the slot holds the window"
     );
     assert!(context.window_slot(slot).is_none(), "the slot is gone");
+    assert!(
+        context.lineages.draws(slot, None).is_none(),
+        "the steps after the one that unwound ran: the slot draws no lineage"
+    );
     assert!(!context.detach(slot), "a second detach finds nothing");
 }
 

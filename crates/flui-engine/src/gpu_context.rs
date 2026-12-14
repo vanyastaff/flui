@@ -371,22 +371,31 @@ impl GpuContext {
         // the executor reports the slot detached even when this call panics,
         // and the host may then destroy the window the surface presents to.
         drop(target);
-        #[cfg(test)]
-        assert!(
-            !self.faults.take_detach_panic(),
-            "injected panic in a detach after the slot's target is released"
-        );
-        drop((textures, gpu_timer, unread_counters));
+        // Each later step runs even when one before it unwound, so a slot
+        // that is gone leaves no lineage or bind group behind; the first
+        // panic resumes once all of them ran.
+        let mut first = FirstPanic::new();
+        first.contain(|| {
+            #[cfg(test)]
+            assert!(
+                !self.faults.take_detach_panic(),
+                "injected panic in a detach after the slot's target is released"
+            );
+            drop((textures, gpu_timer, unread_counters));
+        });
         if let Some(dead) = self.lineages.draws(slot, None)
             && let Some(painter) = self.painter.as_mut()
         {
-            painter.drop_recordings_of(dead);
+            first.contain(|| painter.drop_recordings_of(dead));
         }
-        if let Some(blit) = self.blit.as_mut() {
-            blit.clear_bind_group_cache();
-        }
-        self.reclaim_if_all_windows_hidden();
-        let _ = self.domain.poll();
+        first.contain(|| {
+            if let Some(blit) = self.blit.as_mut() {
+                blit.clear_bind_group_cache();
+            }
+            self.reclaim_if_all_windows_hidden();
+            let _ = self.domain.poll();
+        });
+        first.resume();
         true
     }
 
