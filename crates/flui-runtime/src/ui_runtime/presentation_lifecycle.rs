@@ -465,10 +465,11 @@ impl UiRuntime {
             // The caches providers keep for this runtime, its decoded images
             // among them (`ProviderContext::runtime_cache`).
             self.owner_jobs.locals().reclaim(*level, &mut first);
-            // Each presentation's render pipeline: the room its dirty queues
-            // grew. A pipeline checked out by a frame keeps it until the next
-            // notice.
+            // Each presentation's build owner and render pipeline: the room
+            // their dirty queues grew. One a frame holds keeps it until the
+            // next notice.
             for presentation in self.presentations.iter() {
+                let _ = presentation.widgets().reclaim(*level);
                 let _ = presentation.pipeline().reclaim(*level);
             }
         }
