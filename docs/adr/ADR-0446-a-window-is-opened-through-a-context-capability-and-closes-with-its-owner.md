@@ -3,10 +3,13 @@
 - **Status:** Proposed (2026-12-14)
 - **Date:** 2026-12-14
 - **Supersedes (when accepted):** [ADR-0237](ADR-0237-window-state-and-host-notices.md) §4's last
-  three sentences (an opened window's address turned into a handle by `flui_app::window_handle`);
+  three sentences for a window opened through `Windows`, whose guard hands out its handle (a
+  shown main window's address still becomes a handle through `flui_app::window_handle`);
   [ADR-0211](ADR-0211-unified-drag-and-drop.md) §4's `WindowPolicy::Shared` sentence;
   [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) §5's second bullet (a thread per
-  runtime as a `WindowPolicy` variant)
+  runtime as a `WindowPolicy` variant); [ADR-0185](ADR-0185-addressed-host-delivery.md)'s sentence
+  that dropping the observer does not cancel an accepted installation, for a window opened
+  through `Windows`
 - **Related:** [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md) §3–§5 (the
   windows share one `GpuContext`; its Verification gates this record's step that deletes
   `unstable-windows`), [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) (a UI runtime
@@ -54,7 +57,8 @@ window, who owns it, and how does it learn the window failed to open?
   close guard may refuse.
 - One typed state for an opening window: opening, open, failed with its cause, closed.
 - Code with no element (a launch callback, a document the system opens) can open a window.
-- One owner thread (ADR-0266): every type is `!Send`, and nothing in it locks.
+- One owner thread (ADR-0266): every type is `!Send`, and the state of an opening window is never
+  locked.
 - No public stub: a policy or variant the code refuses is not published.
 
 ## Considered options
@@ -70,51 +74,67 @@ window, who owns it, and how does it learn the window failed to open?
 
 Chosen option: 2, because it is the only one that holds every driver.
 
-- **Where the types live.** `flui-view` holds `Windows`, `OpenWindow`, its state
-  `OpenState`, `OpenError` and the description `NewWindow`, behind a `dyn` opener the
-  runtime host installs in each UI runtime it hosts, as it installs the window a presentation is
-  in. The opener takes the root as a `BoxedView`. `flui-app` implements it.
+- **Where the types and the rules live.** `flui-view` holds the capability types: `Windows`,
+  `OpenWindow`, its state `OpenState`, `OpenError` and the description `NewWindow`. `flui-runtime`
+  holds the loop's window table and every rule below (the state, the drop, the bound, the hand-off
+  to the loop), behind one trait a host implements to create and destroy a native window and mount
+  a root in a new UI runtime. `flui-app`'s runner and `flui-testing`'s headless host each implement
+  that trait and nothing more, so the rules exist once.
 - **Reaching it.** `LifecycleContext::windows(&self) -> Option<Windows>`; `BuildContext` has no
-  such method. Every owner-thread launch callback (`on_ready`, `on_open_files`, a later instance's
-  launch) receives the same `Option<Windows>` beside what it receives today. `None` on a host that opens no second
-  window (Android, iOS, the web) and for a bare owner. The headless host opens windows, so
+  such method. The launch callbacks that run on the owner thread with the loop up (`on_ready`,
+  `on_open_files`, which a later instance's launch also reaches) receive the same
+  `Option<Windows>` beside what they receive today. `None` on a host that opens no second window
+  (Android, iOS, the web) and for a bare owner. The headless host opens windows, so
   `flui_testing::scenario::Tester` tests an application's windows.
 - **`Windows`** is `Clone` and `!Send`, a weak reference to the loop's window table, as
   `WindowHandle` is to one window. `Windows::open(&self, window: NewWindow, root: impl View) ->
   Result<OpenWindow, OpenError>` admits the open at once: `OpenError::LoopGone` after the loop
   shut down, `OpenError::Quitting` while the application quits, `OpenError::TooMany` past the
-  loop's bound on open windows, so a window that opens itself does not open without end. Each
-  window is isolated (ADR-0266): its own UI runtime, state, `GlobalKey` scope and scheduler, and its own renderer slot on the
-  shared `GpuContext` (ADR-0091 §3).
+  table's bound of 64 open windows, so a window whose root opens another does not open without
+  end. Each window is isolated (ADR-0266): its own UI runtime, state, `GlobalKey` scope and
+  scheduler, and its own renderer slot on the shared `GpuContext` (ADR-0091 §3).
 - **`NewWindow`** describes the native window: title, size, its OS options (ADR-0254). The
-  runtime settings a window takes today from `AppConfig` (frame-failure detail and handler,
-  pointer resampling, motion override, error view, input tap, development observer) come from the
-  application's configuration, as the first window's do. A window's veto over its close is its
-  content's close guard, as for the first window.
-- **`OpenWindow` owns the window from the call.** Its state is one `OpenState`:
-  `Opening`, `Open`, `Failed(OpenError)` with today's causes (native creation, renderer, mount, a
-  panicked root or installer), or `Closed`. `state()` reads it and `changed()` is a future of
-  the next change, as `WindowRequest` is today. `handle() -> Option<WindowHandle>` and
-  `address() -> Option<PresentationAddress>` answer while `Open`.
-- **Dropping `OpenWindow` asks.** A drop while `Opening` cancels the queued installation and
-  releases its reservation, so no window appears. A drop while `Open` asks the window to close
-  with `CloseReason::Program`: its close guard may refuse, and a refused window is handed to the
-  loop as if detached, its `PendingClose` resolved by its own content. `OpenWindow::close_now(self)`
-  closes it without asking, for an owner that has decided, and `OpenWindow::detach(self)` gives
-  it to the loop to stay until the user closes it. `Windows::open` is `#[must_use]`.
-- **Removed.** `WindowPolicy`, `open_window`, `open_secondary_window` and `AppWindowError`'s
-  `NoOwnerLoop` and `UnsupportedPolicy` go. `Shared` refuses content and has no caller: state
-  shared by windows is ADR-0266 §5's app-scope signal graph, and a runtime that draws two
-  presentations is a later record. The production paths that serve `Shared` alone go with it. A
-  thread per runtime, if it comes, is a field of `NewWindow`, not a policy enum.
-- **The first window.** `run_app` opens it and owns it. `window_handle(address)` and
-  `request_presentation_close(address)` are deprecated in the change that lands `Windows`
-  (`docs/gaps.md` names what still reaches a window by address); the first window's content uses
-  `LifecycleContext::window()`.
-- **Order of the changes.** The verification ADR-0091 asks for lands first; the change that lands
-  `Windows` deletes `unstable-windows`, which `docs/gaps.md` ties to that verification. A
-  declarative `Window` view is not part of this record: replacing another runtime's root from the
+  runtime settings a window takes today from `AppConfig` (its close-request handler, frame-failure
+  detail and handler, pointer resampling, motion override, error view, input tap, development
+  observer) come from the application's configuration, as the first window's do, and a close is
+  asked of the window's close guard first and of that handler next, as for the first window.
+- **`OpenWindow` owns the window from the call.** Its state is one owner-thread `OpenState`:
+  `Opening`, `Open`, `Failed(OpenError)` or `Closed`. `OpenError` carries every cause an open can
+  end with, at admission or later: native creation, renderer, mount, a panicked root or installer,
+  and `Quitting` when a quit cancels an open still pending. It replaces `AppWindowError` for
+  opens. `state()` reads the state and `changed()` is an owner-thread future of its next change.
+  `handle() -> Option<WindowHandle>` and `address() -> Option<PresentationAddress>` answer while
+  `Open`. Completions that arrive from another thread reach the state through the loop's existing
+  mailbox, and the state itself is never locked.
+- **Dropping `OpenWindow` asks.** A drop before installation began cancels the open and releases
+  its reservation, so no window appears; a drop once the root is mounting lets the open finish and
+  then asks. Asking is a close with the new `CloseReason::Owner` ("the code that opened this
+  window let it go"), a reason of its own so that its record neither merges with a quit's
+  (`CloseReason::Program`) nor settles as consent to one: the window's close guard and its
+  close-request handler may refuse; a refused window passes to the loop as if detached, and its
+  `PendingClose` resolved with `discard_and_close` closes it. `OpenWindow::close_now(self)` closes
+  without asking, for an owner that has decided, and `OpenWindow::detach(self)` gives the window
+  to the loop to stay until the user closes it, which a launch callback does with a window it does
+  not keep. `Windows::open` is `#[must_use]`. `WindowHandle::request_close` asks with
+  `CloseReason::Program` today (`crates/flui-app/src/app/window_control.rs`), which a refusal
+  settles as a quit's consent; it takes `CloseReason::Owner` in the same change.
+- **Removed.** `WindowPolicy`, `open_window`, `open_secondary_window` and the open variants of
+  `AppWindowError` (`NoOwnerLoop`, `UnsupportedPolicy` and the causes `OpenError` now carries) go.
+  `Shared` refuses content and has no caller: state shared by windows is ADR-0266 §5's app-scope
+  signal graph, and a runtime that draws two presentations is a later record. The production
+  paths that serve `Shared` alone go with it. A thread per runtime, if it comes, is a field of
+  `NewWindow`, not a policy enum. The change that removes them rewrites every record that still
+  teaches `WindowPolicy`: ADR-0043 §4, ADR-0048 (the secondary window's detail and handler),
+  ADR-0185's `WindowRequest` paragraph, ADR-0266 §2, ADR-0305's `Shared` consequence,
+  `crates/flui-app/README.md` and `docs/plans/specs/release/requirements.md`.
+- **Outside this record.** The first window and a resident application's main windows stay the
+  runner's. `window_handle(address)` and `request_presentation_close(address)` stay while
+  `AppHandle::request_show_main_window` hands out an address, which only they turn into a window.
+  A declarative `Window` view is not part of it: replacing another runtime's root from the
   opener's rebuild is an operation no record defines yet.
+- **Order of the changes.** ADR-0091's Verification lands first. `docs/gaps.md` ties stabilizing
+  to it; the change that lands `Windows` deletes `unstable-windows` and rewrites that bullet,
+  since the three names it would stabilize are removed instead.
 
 ### Consequences
 
@@ -124,26 +144,29 @@ Chosen option: 2, because it is the only one that holds every driver.
   another thread or from `build` does not compile, and `APP_RUNTIME` loses two of its readers.
 - Good, because a failure to open has one place to show, the guard's state, instead of a future
   the caller may drop.
+- Good, because the window table's rules are written once, in `flui-runtime`, for every host.
 - Bad, because a window opened by a state is asked to close when that state is disposed: a window
   meant to outlive the page that opened it is held higher, or detached.
 - Bad, because a second view of the same widget tree (a detached inspector over the same state)
   shares state through signals until a runtime can draw two presentations.
+- Bad, because `CloseReason` gains a variant that every close guard's content reads.
 - Neutral, because `on_ready` and `on_open_files` change signature.
 
 ### Confirmation
 
-- `flui-app` tests through `Tester` over `Headless`: an open reaches `Open` with a handle; a root
-  that panics reaches `Failed` with its cause; a guard dropped while `Opening` leaves no window
-  and releases its reservation; a guard dropped while `Open` closes the window, and one whose
-  content holds its close guard stays open and owned by the loop; `close_now` closes past the
-  guard; a detached window stays; a drop while a quit is deferred leaves the quit waiting for that
-  window.
-- `LifecycleContext::windows` returns `None` on the web host and for a bare owner, and `on_ready`
-  opens a window on the headless host.
+- `flui-runtime` tests of the window table, over a host that creates no native window: an open
+  reaches `Open` with a handle; a root that panics reaches `Failed` with its cause; a quit cancels
+  a pending open as `Failed(Quitting)`; a guard dropped before installation leaves no window and
+  releases its reservation; one dropped while the root mounts closes the window once it is open;
+  one dropped while `Open` closes the window; a window whose content holds its close guard stays
+  open and owned by the loop, and closes when its `PendingClose` is discarded; a drop's record
+  and a quit's record stay apart, and keeping the window after a drop does not cancel a quit;
+  `close_now` closes past the guard; a detached window stays; the 65th open is `TooMany`.
+- A `flui-app` test opens a window from a widget and one from `on_ready`, and finds each open.
+- `LifecycleContext::windows` returns `None` on the web host and for a bare owner.
 - trybuild: `BuildContext` has no `windows`; `Windows` and `OpenWindow` are not `Send`.
 - `rg` finds no `unstable-windows`, `WindowPolicy`, `open_window` or `open_secondary_window`
-  outside `docs/plans`, its trybuild cases and `compile_fail` doctest included, and the ADR-0091
-  §3–§5 bullet of `docs/gaps.md` is gone.
+  outside `docs/plans`, its trybuild cases and `compile_fail` doctest included.
 
 ## Pros and cons of the options
 
