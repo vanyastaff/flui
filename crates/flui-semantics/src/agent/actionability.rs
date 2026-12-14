@@ -308,12 +308,9 @@ impl<'h> Hit<'h> {
 /// its bounds for it (the glyph boxes of a region that wraps), in logical
 /// pixels.
 fn hit_rects_of(owner: &SemanticsOwner, element: ElementRef) -> Option<&[Bounds<f64>]> {
-    owner.tree().iter().find_map(|(_, node)| {
-        node.accessibility_id()
-            .is_some_and(|id| id.as_u64() == element.element.get())
-            .then(|| node.hit_rects())
-            .flatten()
-    })
+    let id = crate::AccessibilityNodeId::from_u64(element.element.get())?;
+    let sid = owner.tree().find_by_accessibility_id(id)?;
+    owner.tree().get(sid)?.hit_rects()
 }
 
 /// The node a pointer at `point` reaches: for the first render object of the

@@ -519,14 +519,24 @@ struct Walk<'q> {
 /// transform scales by the owner's ratio, so AccessKit's box is in its
 /// physical pixels; this takes it back.
 pub(crate) fn logical_bounds(node: &NodeRef<'_>, published_ratio: f64) -> Option<LogicalRect> {
+    if !(published_ratio.is_normal() && published_ratio > 0.0) {
+        return None;
+    }
     let bounds = node.bounding_box()?;
     let unscale = published_ratio.recip();
-    Some(LogicalRect::from_ltrb(
+    if !unscale.is_normal() {
+        return None;
+    }
+    let (l, t, r, b) = (
         bounds.x0 * unscale,
         bounds.y0 * unscale,
         bounds.x1 * unscale,
         bounds.y1 * unscale,
-    ))
+    );
+    if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) {
+        return None;
+    }
+    Some(LogicalRect::from_ltrb(l, t, r, b))
 }
 
 /// `logical` covered by whole pixels at the placement's ratio, so the ratio

@@ -1042,12 +1042,16 @@ mod annotations {
         /// building it.
         #[must_use]
         pub fn find_annotation<T: Any + Send + Sync>(&self, point: Point<f64>) -> Option<Arc<T>> {
+            if !(point.x.is_finite() && point.y.is_finite()) {
+                return None;
+            }
             let root = self.node(self.root())?;
             let offset = root.placement().offset();
-            self.annotation_in(
-                self.root(),
-                Point::new(point.x - offset.dx, point.y - offset.dy),
-            )
+            let local = Point::new(point.x - offset.dx, point.y - offset.dy);
+            if !(local.x.is_finite() && local.y.is_finite()) {
+                return None;
+            }
+            self.annotation_in(self.root(), local)
         }
 
         /// The topmost `T` in `node`'s content at `point`, in the node's own
@@ -1142,12 +1146,13 @@ mod annotations {
                 })?,
                 _ => {
                     let offset = layer.local_translation();
-                    return Some(Point::new(point.x - offset.dx, point.y - offset.dy));
+                    let local = Point::new(point.x - offset.dx, point.y - offset.dy);
+                    return (local.x.is_finite() && local.y.is_finite()).then_some(local);
                 }
             };
             let inverse = transform.try_inverse()?;
             let (x, y) = inverse.unproject_to_plane(point.x, point.y)?;
-            Some(Point::new(x, y))
+            (x.is_finite() && y.is_finite()).then_some(Point::new(x, y))
         }
     }
 }

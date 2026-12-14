@@ -878,20 +878,38 @@ impl SemanticsOwner {
             && let Some((update, announced)) = self.full_update(None, None)
         {
             callback(&update);
-            self.commit_announcements(announced.as_ref(), self.revision);
+            let revision = self.next_revision();
+            self.commit_announcements(announced.as_ref(), revision);
+            self.revision = revision;
             let mut mirror = PublishedState::mirror_of(update);
             mirror.record_offers(&self.tree);
             self.published = Some(mirror);
+            self.full_publish_pending = false;
             // Same wholesale reset a full publish performs: claimants
             // re-seeded from the tree, stale removal notices discarded.
             self.focus_claimants = Self::scan_focus_claimants(&self.tree);
             self.relations = RelationIndex::scan(&self.tree);
             let _ = self.tree.take_removed_accessibility_ids();
+            let findings: Vec<SemanticsDiagnostic> = self
+                .tree
+                .rooted_nodes()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|sid| self.tree.get(sid))
+                .filter(|node| node.is_dirty())
+                .flat_map(findings_of)
+                .collect();
+            self.queue_diagnostics(findings);
+            #[cfg(debug_assertions)]
+            self.check_identifier_clashes();
+            self.tree.mark_all_clean();
             // The new adapter holds this route, which raises nothing.
             self.routes.reseed(&self.tree);
         } else {
-            // The new adapter was told nothing.
+            // The new adapter was told nothing; schedule a full publish once
+            // enabled if a tree exists.
             self.published = None;
+            self.full_publish_pending = self.tree.root().is_some();
             self.routes.forget();
         }
         self.callback = Some(callback);
@@ -2163,6 +2181,15 @@ impl SemanticsOwner {
                 continue;
             };
             let id = accesskit::NodeId(identity.as_u64());
+            // Skip unattached/orphaned dirty nodes that were never published:
+            // pushing them into `changed` would trigger a spurious full publish
+            // even though no attached ancestor references them.
+            if held(&id).is_none()
+                && !self.tree.has_unchecked_edges()
+                && !Self::is_rooted_in_tree(&self.tree, sid)
+            {
+                continue;
+            }
             offer_updates.push((id, OfferRecord::of(node)));
             let Some(data) = self.tree.publish_view(node) else {
                 continue;
@@ -2414,13 +2441,17 @@ impl SemanticsOwner {
     /// so the next [`Self::flush`] republishes the root with the new
     /// transform (the descendants inherit it and are not resent).
     ///
-    /// A non-finite or non-positive ratio is ignored, keeping the previous
-    /// one: it would publish degenerate or non-finite bounds.
+    /// A non-finite, non-positive, or subnormal ratio (or one whose reciprocal
+    /// is subnormal) is ignored, keeping the previous one: it would publish
+    /// degenerate or non-finite bounds.
     pub fn set_device_pixel_ratio(&mut self, device_pixel_ratio: f64) {
-        if !(device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0) {
+        if !(device_pixel_ratio.is_normal()
+            && device_pixel_ratio > 0.0
+            && device_pixel_ratio.recip().is_normal())
+        {
             tracing::warn!(
                 device_pixel_ratio,
-                "ignoring a non-finite or non-positive device pixel ratio for semantics"
+                "ignoring a non-finite, non-positive, or subnormal device pixel ratio for semantics"
             );
             return;
         }
@@ -2435,6 +2466,34 @@ impl SemanticsOwner {
         if let Some(root) = self.tree.root() {
             self.mark_dirty(root);
         }
+    }
+
+    /// Whether `sid` reaches `tree.root()` along reciprocal addressable
+    /// `parent()`/`children()` links, bounded by `tree.len()` to stay
+    /// cycle-safe.
+    fn is_rooted_in_tree(tree: &SemanticsTree, sid: SemanticsId) -> bool {
+        let Some(root) = tree.root() else {
+            return false;
+        };
+        let mut current = sid;
+        for _ in 0..=tree.len() {
+            if current == root {
+                return tree
+                    .get(root)
+                    .is_some_and(|node| node.accessibility_id().is_some());
+            }
+            let Some(parent_id) = tree.get(current).and_then(SemanticsNode::parent) else {
+                return false;
+            };
+            let Some(parent) = tree.get(parent_id) else {
+                return false;
+            };
+            if parent.accessibility_id().is_none() || !parent.children().contains(&current) {
+                return false;
+            }
+            current = parent_id;
+        }
+        false
     }
 
     /// The device pixel ratio the published root is scaled by.
@@ -2953,6 +3012,76 @@ mod tests {
         assert!(
             !mirror.nodes.contains_key(&doomed_ak),
             "retry after callback panic must still prune removed accessibility IDs from the mirror"
+        );
+    }
+
+    #[test]
+    fn set_device_pixel_ratio_rejects_subnormal_values() {
+        let mut owner = SemanticsOwner::new(std::rc::Rc::new(|_| {}));
+        owner.set_device_pixel_ratio(2.0);
+        owner.set_device_pixel_ratio(f64::MIN_POSITIVE / 2.0);
+        owner.set_device_pixel_ratio(1e-310);
+        owner.set_device_pixel_ratio(f64::MAX);
+        assert_eq!(owner.device_pixel_ratio(), 2.0);
+    }
+
+    #[test]
+    fn set_callback_synchronizes_revision_and_clears_pending_flush() {
+        let mut owner = SemanticsOwner::new(std::rc::Rc::new(|_| {}));
+        owner.enable();
+        let root_render = flui_foundation::RenderId::new(1);
+        let root = owner
+            .tree_mut()
+            .insert(SemanticsNode::new().with_source_render_id(root_render));
+        owner.tree_mut().set_root(Some(root));
+
+        let deliveries = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let deliveries_cb = std::rc::Rc::clone(&deliveries);
+        let rev_before = owner.revision;
+        owner.set_callback(std::rc::Rc::new(move |_| {
+            deliveries_cb.set(deliveries_cb.get() + 1);
+        }));
+        assert_eq!(deliveries.get(), 1);
+        assert!(owner.revision > rev_before);
+        assert!(!owner.needs_flush());
+        owner.flush();
+        assert_eq!(
+            deliveries.get(),
+            1,
+            "flush immediately after set_callback must not emit a redundant full update"
+        );
+    }
+
+    #[test]
+    fn publish_incremental_skips_unattached_dirty_nodes() {
+        let mut owner = SemanticsOwner::new(std::rc::Rc::new(|_| {}));
+        owner.enable();
+        let root_render = flui_foundation::RenderId::new(1);
+        let orphan_render = flui_foundation::RenderId::new(2);
+        let root = owner
+            .tree_mut()
+            .insert(SemanticsNode::new().with_source_render_id(root_render));
+        owner.tree_mut().set_root(Some(root));
+
+        let full_updates = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let full_cb = std::rc::Rc::clone(&full_updates);
+        owner.set_callback(std::rc::Rc::new(move |update| {
+            if update.tree.is_some() {
+                full_cb.set(full_cb.get() + 1);
+            }
+        }));
+        assert_eq!(full_updates.get(), 1);
+
+        // Insert an unattached node and dirty it without attaching to root.
+        let orphan = owner
+            .tree_mut()
+            .insert(SemanticsNode::new().with_source_render_id(orphan_render));
+        owner.mark_dirty(orphan);
+        owner.flush();
+        assert_eq!(
+            full_updates.get(),
+            1,
+            "unattached dirty node must not trigger a spurious full publish"
         );
     }
 }

@@ -901,16 +901,14 @@ impl SemanticsTree {
         std::mem::take(&mut self.removed_stable)
     }
 
-    /// Replaces the node stored at `id` in place, preserving the arena id
-    /// and the parent link (so the parent's children vector stays valid
+    /// Replaces the node stored at `id` in place with `node`, preserving `id`'s
+    /// arena slot and parent link (so the parent's children list stays valid
     /// without re-linking).
     ///
-    /// The subtree-graft primitive: re-assembly replaces a boundary node's
-    /// content while every reference to it — its parent's children list,
-    /// its published stable identity — survives. The caller owns the
-    /// children: the OLD node's children must already have been removed (or
-    /// be about to be re-attached), and the NEW node starts with whatever
-    /// children the caller attaches afterwards. Returns `false` (and
+    /// Children removed from the previous node have their `parent` cleared when
+    /// it still pointed to `id`; newly listed children with no current parent
+    /// have `parent` set to `Some(id)` (without stealing children owned by
+    /// another parent or creating self-parent links). Returns `false` (and
     /// changes nothing) if `id` is not live.
     pub fn replace_node(&mut self, id: SemanticsId, mut node: SemanticsNode) -> bool {
         let new_has_children = !node.children().is_empty();
@@ -922,7 +920,27 @@ impl SemanticsTree {
         }
         node.set_parent(slot.parent());
         self.memberships.get_mut().remove(&id);
+        let new_children: smallvec::SmallVec<[SemanticsId; 8]> =
+            node.children().iter().copied().collect();
         let old = std::mem::replace(slot, node);
+
+        for &child_id in old.children() {
+            if child_id != id
+                && !new_children.contains(&child_id)
+                && let Some(child) = self.nodes.get_mut(child_id.get() - 1)
+                && child.parent() == Some(id)
+            {
+                child.set_parent(None);
+            }
+        }
+        for &child_id in &new_children {
+            if child_id != id
+                && let Some(child) = self.nodes.get_mut(child_id.get() - 1)
+                && child.parent().is_none()
+            {
+                child.set_parent(Some(id));
+            }
+        }
 
         let old_stable = old.accessibility_id();
         let new_stable = self.nodes[id.get() - 1].accessibility_id();
@@ -938,6 +956,12 @@ impl SemanticsTree {
         // Replacement is a mutation: the slot's published payload changed.
         self.mark_dirty(id);
         true
+    }
+
+    /// Whether an escaped mutable borrow or replacement may have edited edges
+    /// outside `add_child`/`remove_child`.
+    pub(crate) const fn has_unchecked_edges(&self) -> bool {
+        self.unchecked_edges
     }
 
     // ========== Iteration ==========
@@ -1087,5 +1111,27 @@ mod slab_hygiene_tests {
         assert!(!tree.contains(child));
         assert!(!tree.contains(grandchild));
         assert_eq!(tree.len(), 1);
+    }
+
+    #[test]
+    fn replace_node_updates_child_parent_links_without_dirtying_retained_children() {
+        let mut tree = SemanticsTree::new();
+        let root = tree.insert(empty_node());
+        let kept = tree.insert(empty_node());
+        let dropped = tree.insert(empty_node());
+        let adopted = tree.insert(empty_node());
+        tree.set_root(Some(root));
+        tree.add_child(root, kept);
+        tree.add_child(root, dropped);
+        tree.mark_all_clean();
+
+        let mut replacement = empty_node();
+        replacement.add_child(kept);
+        replacement.add_child(adopted);
+        assert!(tree.replace_node(root, replacement));
+        assert_eq!(tree.get(dropped).unwrap().parent(), None);
+        assert_eq!(tree.get(kept).unwrap().parent(), Some(root));
+        assert!(!tree.get(kept).unwrap().is_dirty());
+        assert_eq!(tree.get(adopted).unwrap().parent(), Some(root));
     }
 }

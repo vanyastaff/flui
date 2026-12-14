@@ -177,7 +177,7 @@ impl CubicBezierTrack {
         from: f64,
         to: f64,
     ) -> Result<Self, TrackError> {
-        if !(from.is_finite() && to.is_finite()) {
+        if !(from.is_finite() && to.is_finite() && (to - from).is_finite()) {
             return Err(TrackError::NonFinite);
         }
         if duration.is_zero() {
@@ -212,8 +212,12 @@ impl CubicBezierTrack {
             return Err(TrackError::NonFinite);
         }
         let mut track = Self::try_new(curve, start, duration, from.value, to)?;
-        let own = (to - from.value) * curve.ease(0.0).velocity / duration.as_secs_f64();
+        let seconds = duration.as_secs_f64();
+        let own = (to - from.value) * curve.ease(0.0).velocity / seconds;
         track.carry = from.velocity - own;
+        if !(track.carry.is_finite() && (track.carry * seconds).is_finite()) {
+            return Err(TrackError::NonFinite);
+        }
         Ok(track)
     }
 
@@ -279,5 +283,37 @@ impl CubicBezierTrack {
     #[must_use]
     pub const fn start(&self) -> TrackTime {
         self.start
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_new_rejects_overflowing_span() {
+        let res = CubicBezierTrack::try_new(
+            CubicBezier::LINEAR,
+            TrackTime::ZERO,
+            Duration::from_secs(1),
+            -1e308,
+            1e308,
+        );
+        assert_eq!(res.unwrap_err(), TrackError::NonFinite);
+    }
+
+    #[test]
+    fn try_continuing_from_rejects_overflowing_carry_velocity() {
+        let res = CubicBezierTrack::try_continuing_from(
+            CubicBezier::LINEAR,
+            TrackTime::ZERO,
+            Duration::from_nanos(1),
+            TrackSample {
+                value: 0.0,
+                velocity: 0.0,
+            },
+            1e305,
+        );
+        assert_eq!(res.unwrap_err(), TrackError::NonFinite);
     }
 }
