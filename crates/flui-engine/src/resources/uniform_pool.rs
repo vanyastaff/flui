@@ -52,16 +52,29 @@ impl UniformSlice {
 }
 
 /// Single-buffer 256-byte-aligned uniform ring rewound once per frame.
+///
+/// Inside a [`begin_batch`](Self::begin_batch) / [`end_batch`](Self::end_batch)
+/// scope, writes accumulate in a reusable CPU staging buffer and flush in a
+/// single `queue.write_buffer` call per ring instead of one staging upload per
+/// uniform allocation.
 pub(crate) struct UniformPool {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     ring: Option<wgpu::Buffer>,
     ring_capacity: u64,
     ring_cursor: u64,
+    /// Offset already uploaded to `ring` in the current frame.
+    flushed_cursor: u64,
+    /// Reusable CPU staging mirror of the active ring for batched uploads.
+    cpu_staging: Vec<u8>,
+    /// Nesting depth of active `begin_batch` scopes.
+    batch_depth: u32,
     /// Consecutive frames where uniform usage stayed well below `ring_capacity`,
     /// allowing oversized post-spike rings to shrink back to `INITIAL_RING_CAPACITY`.
     low_usage_frames: u32,
     retired_rings: Vec<wgpu::Buffer>,
+    #[cfg(all(test, feature = "testing"))]
+    write_buffer_calls: u64,
 }
 
 impl UniformPool {
@@ -74,9 +87,54 @@ impl UniformPool {
             ring: None,
             ring_capacity: 0,
             ring_cursor: 0,
+            flushed_cursor: 0,
+            cpu_staging: Vec::new(),
+            batch_depth: 0,
             low_usage_frames: 0,
             retired_rings: Vec::new(),
+            #[cfg(all(test, feature = "testing"))]
+            write_buffer_calls: 0,
         }
+    }
+
+    /// Begin a batched uniform-upload scope. Allocations made while a batch is
+    /// active accumulate in `cpu_staging` and flush in one `queue.write_buffer`
+    /// call when the outermost [`end_batch`](Self::end_batch) runs (or before a
+    /// mid-batch ring growth retires the previous ring).
+    pub(crate) fn begin_batch(&mut self) {
+        self.batch_depth = self.batch_depth.saturating_add(1);
+    }
+
+    /// End a batched uniform-upload scope, flushing all staged uniform bytes
+    /// when the outermost scope closes.
+    pub(crate) fn end_batch(&mut self) {
+        debug_assert!(self.batch_depth > 0, "unmatched UniformPool::end_batch");
+        self.batch_depth = self.batch_depth.saturating_sub(1);
+        if self.batch_depth == 0 {
+            self.flush();
+        }
+    }
+
+    /// Upload any CPU-staged uniform bytes `[flushed_cursor..ring_cursor]` to
+    /// the active ring buffer in a single `queue.write_buffer` call.
+    pub(crate) fn flush(&mut self) {
+        if self.ring_cursor <= self.flushed_cursor {
+            return;
+        }
+        let Some(buffer) = self.ring.as_ref() else {
+            return;
+        };
+        let start = self.flushed_cursor as usize;
+        let end = self.ring_cursor as usize;
+        if end <= self.cpu_staging.len() {
+            self.queue
+                .write_buffer(buffer, self.flushed_cursor, &self.cpu_staging[start..end]);
+            #[cfg(all(test, feature = "testing"))]
+            {
+                self.write_buffer_calls += 1;
+            }
+        }
+        self.flushed_cursor = self.ring_cursor;
     }
 
     /// Write `data` into the next 256-byte-aligned slice of the frame's uniform
@@ -96,6 +154,8 @@ impl UniformPool {
         let needs_grow = self.ring.is_none()
             || self.ring_cursor.saturating_add(aligned_stride) > self.ring_capacity;
         if needs_grow {
+            // Flush any pending staged writes into the current ring before retiring it.
+            self.flush();
             if let Some(old) = self.ring.take() {
                 self.retired_rings.push(old);
             }
@@ -116,17 +176,39 @@ impl UniformPool {
             self.ring = Some(buffer);
             self.ring_capacity = new_cap;
             self.ring_cursor = 0;
+            self.flushed_cursor = 0;
         }
 
         let offset = self.ring_cursor;
-        self.ring_cursor += aligned_stride;
+        let next_cursor = offset + aligned_stride;
+        self.ring_cursor = next_cursor;
+        if self.batch_depth > 0 {
+            let end = next_cursor as usize;
+            if self.cpu_staging.len() < end {
+                self.cpu_staging.resize(end, 0);
+            }
+            if !data.is_empty() {
+                let start = offset as usize;
+                self.cpu_staging[start..start + data.len()].copy_from_slice(data);
+            }
+        } else {
+            let buffer = self
+                .ring
+                .as_ref()
+                .expect("BUG: uniform ring buffer initialized above");
+            if !data.is_empty() {
+                self.queue.write_buffer(buffer, offset, data);
+                #[cfg(all(test, feature = "testing"))]
+                {
+                    self.write_buffer_calls += 1;
+                }
+            }
+            self.flushed_cursor = next_cursor;
+        }
         let buffer = self
             .ring
             .as_ref()
             .expect("BUG: uniform ring buffer initialized above");
-        if !data.is_empty() {
-            self.queue.write_buffer(buffer, offset, data);
-        }
         UniformSlice {
             buffer: buffer.clone(),
             offset,
@@ -141,12 +223,16 @@ impl UniformPool {
         const SHRINK_HYSTERESIS_FRAMES: u32 = 120;
         let used = self.ring_cursor;
         self.ring_cursor = 0;
+        self.flushed_cursor = 0;
+        self.batch_depth = 0;
         self.retired_rings.clear();
         if self.ring_capacity > INITIAL_RING_CAPACITY * 4 && used * 4 <= self.ring_capacity {
             self.low_usage_frames = self.low_usage_frames.saturating_add(1);
             if self.low_usage_frames >= SHRINK_HYSTERESIS_FRAMES {
                 self.ring = None;
                 self.ring_capacity = 0;
+                self.cpu_staging.clear();
+                self.cpu_staging.shrink_to_fit();
                 self.low_usage_frames = 0;
             }
         } else {
@@ -157,16 +243,22 @@ impl UniformPool {
     /// Release retained uniform-ring capacity according to `level`.
     pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
         self.ring_cursor = 0;
+        self.flushed_cursor = 0;
+        self.batch_depth = 0;
         self.retired_rings.clear();
         self.retired_rings.shrink_to_fit();
         if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
             if self.ring_capacity > INITIAL_RING_CAPACITY * 4 {
                 self.ring = None;
                 self.ring_capacity = 0;
+                self.cpu_staging.clear();
+                self.cpu_staging.shrink_to_fit();
             }
         } else {
             self.ring = None;
             self.ring_capacity = 0;
+            self.cpu_staging.clear();
+            self.cpu_staging.shrink_to_fit();
         }
     }
 
@@ -174,6 +266,12 @@ impl UniformPool {
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn ring_capacity(&self) -> u64 {
         self.ring_capacity
+    }
+
+    /// Number of `queue.write_buffer` calls issued by this pool.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn write_buffer_calls(&self) -> u64 {
+        self.write_buffer_calls
     }
 }
 
@@ -200,5 +298,36 @@ mod tests {
 
         pool.reclaim(MemoryPressureLevel::Critical);
         assert_eq!(pool.ring_capacity(), 0);
+    }
+
+    #[test]
+    fn batched_allocations_coalesce_into_single_queue_write() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut pool = UniformPool::new(device, queue);
+
+        pool.begin_batch();
+        for i in 0..20u8 {
+            let _ = pool.alloc(&[i; 64]);
+        }
+        assert_eq!(
+            pool.write_buffer_calls(),
+            0,
+            "allocations inside an active batch must stage on CPU without queue.write_buffer"
+        );
+        pool.end_batch();
+        assert_eq!(
+            pool.write_buffer_calls(),
+            1,
+            "closing the outermost batch must flush all staged slices in one write_buffer"
+        );
+
+        // Mid-batch ring growth flushes the old ring once, then the new ring on end_batch.
+        pool.reset_frame();
+        pool.begin_batch();
+        let _ = pool.alloc(&[1u8; 64]);
+        let _ = pool.alloc(&vec![2u8; (INITIAL_RING_CAPACITY as usize) + 512]);
+        assert_eq!(pool.write_buffer_calls(), 2);
+        pool.end_batch();
+        assert_eq!(pool.write_buffer_calls(), 3);
     }
 }
