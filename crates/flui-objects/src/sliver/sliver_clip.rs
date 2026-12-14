@@ -16,19 +16,13 @@
 //!   error the walk hands back from the child returns before the record is written, and a panic
 //!   of the clip's own layout leaves it empty as well: the child is then neither painted, hit nor
 //!   published until a layout of the clip succeeds. A child whose layout panics, or fails with an
-//!   error the walk does not hand back, is replaced by the walk's stand-in and the pass returns
-//!   `Ok`, so the record is built over the stand-in geometry: zero in the pass that fails, over
-//!   which the shape is empty, and the last committed geometry in a later pass that serves the
-//!   poisoned child, which the clip shows as the pipeline serves it, as every pass-through sliver
-//!   does. That shape is built over the later pass's constraints, the only ones the layout knows,
-//!   while a served child paints what its last layout placed, so after a scroll the shape and
-//!   the content part (`docs/gaps.md`, "A sliver clip or decoration over a served sliver child is
-//!   placed by the serving pass"). The layout context answers only `descendant_layout_degraded`,
-//!   which such a later pass sets too, so the clip cannot refuse the failing pass alone; at
-//!   `Clip::None` the semantics walk publishes the failed child in that pass (`docs/gaps.md`, "A
-//!   lazy sliver whose child's layout fails is hit and published before it is painted"). The
-//!   geometry handed on is the child's, which the walk has already accepted, so a pass that
-//!   writes the record is one the walk stores.
+//!   error the walk does not hand back, sets `ctx.descendant_layout_failed()`, so the failing
+//!   pass commits no record and neither hits nor publishes the failed child (at `Clip::None` as
+//!   well). On a later pass that serves the previously poisoned child its last committed
+//!   geometry, `descendant_layout_failed()` is `false` and the clip builds its shape over the
+//!   served child's constraints (`ctx.served_child_constraints(0)`). The geometry handed on is
+//!   the child's, which the walk has already accepted, so a pass that writes the record is one
+//!   the walk stores.
 //! - **Finite.** A shape that is not finite (a constraint or a corner radius that is not) is
 //!   refused: the record keeps the frame and no shape, so while the behaviour clips the child is
 //!   not painted, hit or published, and at `Clip::None`, which reads no shape, it is shown whole.
@@ -488,11 +482,13 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
         self.shown = None;
         let constraints = *ctx.constraints();
         let geometry = pass_through::lay_out_child(ctx, constraints)?;
-        let effective = ctx.served_child_constraints(0).unwrap_or(constraints);
-        self.shown = Some(ShownClip {
-            shape: self.shape_of(&effective, &geometry),
-            frame: SliverFrame::new(&effective, &geometry),
-        });
+        if !ctx.descendant_layout_failed() {
+            let effective = ctx.served_child_constraints(0).unwrap_or(constraints);
+            self.shown = Some(ShownClip {
+                shape: self.shape_of(&effective, &geometry),
+                frame: SliverFrame::new(&effective, &geometry),
+            });
+        }
         Ok(geometry)
     }
 

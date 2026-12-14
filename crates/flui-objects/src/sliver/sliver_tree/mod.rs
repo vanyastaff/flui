@@ -739,7 +739,7 @@ impl RenderSliver for RenderTreeSliver {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        self.shown.commit(laid_out)
+        self.shown.commit(ctx.descendant_layout_failed(), laid_out)
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {

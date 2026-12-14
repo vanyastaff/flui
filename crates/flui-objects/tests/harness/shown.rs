@@ -1748,6 +1748,16 @@ pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
             None,
             "{name}: precondition: the child's layout ran and panicked"
         );
+        // On the failing pass the walk keeps the sliver NEEDS_LAYOUT and paint skips it,
+        // so hits and semantics must not act on that pass's shown record either.
+        assert!(
+            !hits(&run, "target", painted.center()),
+            "{name}: target must not be hit on the pass where a child panicked"
+        );
+        assert!(
+            !(sliver.publishes)(run.owner(), id, 0),
+            "{name}: target must not be published on the pass where a child panicked"
+        );
         // A later pass: the poisoned child is served its stand-in.
         run.owner_mut().mark_needs_layout(id);
         run.pump();
@@ -1765,6 +1775,63 @@ pub(super) fn harness_a_lazy_sliver_keeps_showing_past_a_poisoned_child() {
             "{name}: target is published"
         );
     }
+}
+
+/// When a `RenderFirstThatFits` probe panics in layout, the walk keeps the box `NEEDS_LAYOUT`
+/// and paint skips it; the box must not commit its fallback alternative for hits or semantics
+/// on that failing pass. Once the probe is poisoned and served its stand-in on a later pass,
+/// the fallback alternative is committed, painted, hit, and published.
+#[test]
+fn first_that_fits_hides_last_alternative_when_probe_panics_until_poisoned() {
+    let armed = Rc::new(Cell::new(None));
+    let probe = box_node(FailsWhenArmed {
+        failure: Rc::clone(&armed),
+    })
+    .label("probe");
+    let fallback = seen_child("target", leaf_of(Rect::from_ltrb(0.0, 0.0, 40.0, 40.0)));
+    let mut run = mount(
+        Host::Alone,
+        box_node(RenderFirstThatFits::new())
+            .label("box")
+            .child(probe)
+            .child(fallback),
+    );
+    let box_id = run.id("box");
+    let probe_id = run.id("probe");
+
+    armed.set(Some(Failure::PanicsInLayout));
+    run.owner_mut().mark_needs_layout(probe_id);
+    run.owner_mut().mark_needs_layout(box_id);
+    run.pump();
+    assert_eq!(
+        armed.get(),
+        None,
+        "precondition: the probe's layout ran and panicked"
+    );
+    assert!(
+        !hits(&run, "target", Point::new(20.0, 20.0)),
+        "fallback alternative must not be hit on the pass where the probe panicked"
+    );
+    assert!(
+        published_as(&run, "target").is_none(),
+        "fallback alternative must not be published on the pass where the probe panicked"
+    );
+
+    // A later pass: the poisoned probe is served its stand-in, and the fallback shows.
+    run.owner_mut().mark_needs_layout(box_id);
+    run.pump();
+    assert!(
+        paints_target(&run),
+        "fallback alternative paints once the probe is poisoned"
+    );
+    assert!(
+        hits(&run, "target", Point::new(20.0, 20.0)),
+        "fallback alternative is hit once painted"
+    );
+    assert!(
+        published_as(&run, "target").is_some(),
+        "fallback alternative is published once painted"
+    );
 }
 
 /// A carousel item whose mask is empty is laid out and not shown: a centred

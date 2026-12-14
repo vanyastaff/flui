@@ -1256,7 +1256,7 @@ impl RenderWrap {
         let size = self
             .overflow
             .commit_shown(ctx, Ok((size, decided.measured.then_some(overflows))))?;
-        if accepted {
+        if accepted && !ctx.descendant_layout_failed() {
             self.shown = decided.shown;
             self.hit_runs = decided.hit_runs;
             if decided.measured && self.reserve != decided.reserve {

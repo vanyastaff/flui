@@ -191,6 +191,15 @@ where
         crate::protocol::ErasedBoxLayoutContext::descendant_layout_degraded(&self.inner)
     }
 
+    /// Whether a descendant's layout or intrinsic query failed in this pass
+    /// (distinct from a previously poisoned descendant serving its stand-in).
+    /// When `true`, the walk keeps this node `NEEDS_LAYOUT` and paint skips it,
+    /// so parents should not commit a new shown record for hits or semantics.
+    #[must_use]
+    pub fn descendant_layout_failed(&self) -> bool {
+        crate::protocol::ErasedBoxLayoutContext::descendant_layout_failed(&self.inner)
+    }
+
     /// Marks this node's layout pass as provisional (for example, a layout
     /// builder whose child build is still pending in this frame's fixpoint),
     /// so an enclosing viewport withholds publishing scroll dimensions until
@@ -610,6 +619,16 @@ where
     #[must_use]
     pub fn descendant_layout_degraded(&self) -> bool {
         crate::protocol::ErasedSliverLayoutContext::descendant_layout_degraded(&self.inner)
+    }
+
+    /// Whether a descendant's layout or intrinsic query failed in this pass
+    /// (distinct from a previously poisoned descendant serving its stand-in).
+    /// When `true`, the walk keeps this sliver `NEEDS_LAYOUT` and paint skips
+    /// it, so slivers should not commit a new shown record for hits or
+    /// semantics.
+    #[must_use]
+    pub fn descendant_layout_failed(&self) -> bool {
+        crate::protocol::ErasedSliverLayoutContext::descendant_layout_failed(&self.inner)
     }
 
     /// Marks this sliver's layout pass as provisional (for example, a layout

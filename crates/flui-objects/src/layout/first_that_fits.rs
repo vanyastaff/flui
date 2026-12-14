@@ -290,13 +290,15 @@ impl RenderBox for RenderFirstThatFits {
         self.shown = None;
         let (size, shown) = self.lay_out(ctx)?;
         // The walk checks the size once this returns and keeps the old geometry if it refuses
-        // it; the record is committed only with a size it accepts.
-        if <BoxProtocol as Protocol>::validate_layout_output(
-            "RenderFirstThatFits",
-            ctx.constraints(),
-            &size,
-        )
-        .is_ok()
+        // it, and keeps the node NEEDS_LAYOUT (so paint skips it) if a descendant failed in
+        // this pass; the record is committed only when neither happens.
+        if !ctx.descendant_layout_failed()
+            && <BoxProtocol as Protocol>::validate_layout_output(
+                "RenderFirstThatFits",
+                ctx.constraints(),
+                &size,
+            )
+            .is_ok()
         {
             self.shown = shown;
         }

@@ -764,6 +764,14 @@ pub trait ErasedSliverLayoutContext {
         false
     }
 
+    /// Whether a descendant's layout or intrinsic query failed during this
+    /// pass (distinct from a previously poisoned descendant serving its
+    /// stand-in). When `true`, the walk keeps this node `NEEDS_LAYOUT` and
+    /// paint skips it.
+    fn descendant_layout_failed(&self) -> bool {
+        false
+    }
+
     /// Marks this sliver's layout pass as provisional (a layout builder whose
     /// child build is still pending in this frame's fixpoint).
     fn note_provisional_layout(&mut self) {}
@@ -887,6 +895,14 @@ impl<A: Arity, P: ParentData + Default> ErasedSliverLayoutContext
             // A direct context runs no walk, so nothing can have degraded.
             SliverLayoutContextStorage::Direct { .. } => false,
             SliverLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_degraded(),
+        }
+    }
+
+    #[inline]
+    fn descendant_layout_failed(&self) -> bool {
+        match &self.storage {
+            SliverLayoutContextStorage::Direct { .. } => false,
+            SliverLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_failed(),
         }
     }
 
@@ -1110,6 +1126,7 @@ pub struct DriverSliverLayoutContext<'ctx> {
     /// See [`ProvisionalProbe`](super::box_protocol::ProvisionalProbe): how
     /// this context records and observes a provisional descendant layout.
     provisional: Option<super::box_protocol::ProvisionalProbe<'ctx>>,
+    descendant_error: Option<&'ctx std::cell::Cell<bool>>,
 }
 
 impl std::fmt::Debug for DriverSliverLayoutContext<'_> {
@@ -1161,6 +1178,7 @@ impl<'ctx> DriverSliverLayoutContext<'ctx> {
             pending_retain_bands,
             degradation,
             provisional: None,
+            descendant_error: None,
         }
     }
 
@@ -1173,11 +1191,22 @@ impl<'ctx> DriverSliverLayoutContext<'ctx> {
         self.provisional = Some(probe);
         self
     }
+
+    /// Attaches the walk's per-pass descendant-error flag.
+    #[must_use]
+    pub(crate) fn with_descendant_error(mut self, flag: &'ctx std::cell::Cell<bool>) -> Self {
+        self.descendant_error = Some(flag);
+        self
+    }
 }
 
 impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
     fn descendant_layout_degraded(&self) -> bool {
         self.degradation.is_some_and(|probe| probe.degraded())
+    }
+
+    fn descendant_layout_failed(&self) -> bool {
+        self.descendant_error.is_some_and(std::cell::Cell::get)
     }
 
     fn note_provisional_layout(&mut self) {

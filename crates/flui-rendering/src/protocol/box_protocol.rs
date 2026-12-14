@@ -757,6 +757,14 @@ pub trait ErasedBoxLayoutContext {
         false
     }
 
+    /// Whether a descendant's layout or intrinsic query failed during this
+    /// pass (distinct from a previously poisoned descendant serving its
+    /// stand-in). When `true`, the walk keeps this node `NEEDS_LAYOUT` and
+    /// paint skips it.
+    fn descendant_layout_failed(&self) -> bool {
+        false
+    }
+
     /// Performs synchronous layout on child at `index` with the given
     /// constraints; returns the child's computed `Size`.
     fn layout_child(
@@ -960,6 +968,14 @@ impl<A: Arity, P: ParentData + Default> ErasedBoxLayoutContext for RawBoxLayoutC
             // A direct context runs no walk, so nothing can have degraded.
             BoxLayoutContextStorage::Direct { .. } => false,
             BoxLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_degraded(),
+        }
+    }
+
+    #[inline]
+    fn descendant_layout_failed(&self) -> bool {
+        match &self.storage {
+            BoxLayoutContextStorage::Direct { .. } => false,
+            BoxLayoutContextStorage::Proxy { erased, .. } => erased.descendant_layout_failed(),
         }
     }
 
@@ -1327,6 +1343,7 @@ pub struct DriverBoxLayoutContext<'ctx> {
     /// provisional descendant layout. `None` in contexts the production walk
     /// did not build.
     provisional: Option<ProvisionalProbe<'ctx>>,
+    descendant_error: Option<&'ctx std::cell::Cell<bool>>,
     children: &'ctx mut Vec<ErasedChildState>,
     child_ids: &'ctx [flui_foundation::RenderId],
     layout_child_callback: BoxChildLayoutCallback<'ctx>,
@@ -1401,6 +1418,7 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
             constraints,
             degradation,
             provisional: None,
+            descendant_error: None,
             children,
             child_ids,
             layout_child_callback,
@@ -1416,6 +1434,13 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
     #[must_use]
     pub(crate) fn with_provisional(mut self, probe: ProvisionalProbe<'ctx>) -> Self {
         self.provisional = Some(probe);
+        self
+    }
+
+    /// Attaches the walk's per-pass descendant-error flag.
+    #[must_use]
+    pub(crate) fn with_descendant_error(mut self, flag: &'ctx std::cell::Cell<bool>) -> Self {
+        self.descendant_error = Some(flag);
         self
     }
 
@@ -1442,6 +1467,10 @@ impl ErasedBoxLayoutContext for DriverBoxLayoutContext<'_> {
 
     fn descendant_layout_degraded(&self) -> bool {
         self.degradation.is_some_and(|probe| probe.degraded())
+    }
+
+    fn descendant_layout_failed(&self) -> bool {
+        self.descendant_error.is_some_and(std::cell::Cell::get)
     }
 
     fn invalidate_dry_cache(&mut self) {

@@ -507,7 +507,7 @@ impl RenderSliver for RenderSliverList {
         self.kept_outside_band = None;
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        self.shown.commit(laid_out)
+        self.shown.commit(ctx.descendant_layout_failed(), laid_out)
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {

@@ -499,7 +499,7 @@ impl RenderSliver for RenderSliverCarousel {
         let constraints = *ctx.constraints();
         let pass = self.shown.begin(&constraints);
         let laid_out = self.lay_out(ctx, pass);
-        let geometry = self.shown.commit(laid_out);
+        let geometry = self.shown.commit(ctx.descendant_layout_failed(), laid_out);
         // Last, once the layout is complete: the listeners are not the sliver's code.
         self.frames.announce();
         geometry

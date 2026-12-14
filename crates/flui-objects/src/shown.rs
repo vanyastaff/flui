@@ -86,11 +86,10 @@
 //!   places. The record does not keep the last good pass for that band, since the failed pass
 //!   may have moved the children it laid out. A pass whose
 //!   geometry the walk refuses once `perform_layout` returns commits nothing either. A pass in
-//!   which a child's layout failed and was handed a stand-in returns `Ok` and is committed,
-//!   though paint skips it: the context answers only `descendant_layout_degraded`, which a pass
-//!   serving a poisoned child its stand-in also sets, and that pass must stay shown
-//!   (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and published before it
-//!   is painted").
+//!   which a child's layout failed in this walk (`ctx.descendant_layout_failed()`) also commits
+//!   nothing, because the walk keeps the sliver `NEEDS_LAYOUT` and paint skips it; a later pass
+//!   that serves a previously poisoned child its stand-in reports `descendant_layout_failed() ==
+//!   false` and commits normally so the healthy items stay shown.
 //! - **Readers delegate.** [`SliverParts::paint`] draws the parts in the order the pass showed
 //!   them, each under its clip; [`SliverParts::hit_test`] walks them in reverse and reaches a
 //!   child only where its part's clip holds the point; `visits_child_for_semantics` is
@@ -505,10 +504,11 @@ impl SliverParts {
     /// and so are its buffers.
     pub(crate) fn commit(
         &mut self,
+        descendant_failed: bool,
         laid_out: RenderResult<(SliverGeometry, PartsBuilder)>,
     ) -> RenderResult<SliverGeometry> {
         let (geometry, mut pass) = laid_out?;
-        let accepted = geometry.validation_error().is_none();
+        let accepted = !descendant_failed && geometry.validation_error().is_none();
         if !accepted {
             pass.parts.clear();
         }
@@ -630,7 +630,7 @@ mod tests {
             pass.show(0, Some(clip));
             pass.show(1, Some(finite));
             let geometry = shown
-                .commit(Ok((SliverGeometry::new(10.0, 10.0, 0.0), pass)))
+                .commit(false, Ok((SliverGeometry::new(10.0, 10.0, 0.0), pass)))
                 .expect("the geometry is valid");
             assert_eq!(geometry, SliverGeometry::new(10.0, 10.0, 0.0));
             assert!(!shown.publishes(0), "{clip:?}: the part is not published");
@@ -658,7 +658,10 @@ mod tests {
         pass.show(0, None);
         pass.announce(1);
         let good = SliverGeometry::new(10.0, 10.0, 0.0);
-        assert_eq!(shown.commit(Ok((good, pass))).expect("handed on"), good);
+        assert_eq!(
+            shown.commit(false, Ok((good, pass))).expect("handed on"),
+            good
+        );
         assert!(shown.publishes(0) && shown.publishes(1), "precondition");
 
         let mut pass = shown.begin(&at_the_top());
@@ -667,7 +670,7 @@ mod tests {
         let refused = SliverGeometry::new(-10.0, 10.0, 0.0);
         assert!(refused.validation_error().is_some(), "precondition");
         assert_eq!(
-            shown.commit(Ok((refused, pass))).expect("handed on"),
+            shown.commit(false, Ok((refused, pass))).expect("handed on"),
             refused
         );
         assert!(
@@ -692,7 +695,9 @@ mod tests {
         pass.show(9, Some(clip));
         pass.show(10, None);
         let geometry = SliverGeometry::new(10.0, 10.0, 0.0);
-        shown.commit(Ok((geometry, pass))).expect("handed on");
+        shown
+            .commit(false, Ok((geometry, pass)))
+            .expect("handed on");
         let parts: Vec<(Range<usize>, Option<Rect>)> = shown
             .parts
             .iter()
@@ -719,7 +724,9 @@ mod tests {
             pass.show(slot, None);
         }
         pass.order_by_slot();
-        shown.commit(Ok((geometry, pass))).expect("handed on");
+        shown
+            .commit(false, Ok((geometry, pass)))
+            .expect("handed on");
         let parts: Vec<Range<usize>> = shown.parts.iter().map(|part| part.slots).collect();
         assert_eq!(parts, vec![0..1, 2..6]);
         assert_eq!(shown.shown_count(), 5);
@@ -740,7 +747,9 @@ mod tests {
             if sorts {
                 pass.order_by_slot();
             }
-            shown.commit(Ok((geometry, pass))).expect("handed on");
+            shown
+                .commit(false, Ok((geometry, pass)))
+                .expect("handed on");
             assert!(
                 shown.parts.spill.is_none(),
                 "sorted {sorts}: nothing spilled"
@@ -758,7 +767,9 @@ mod tests {
             let mut pass = shown.begin(&at_the_top());
             pass.show(far - 1, None);
             pass.show(far, None);
-            shown.commit(Ok((geometry, pass))).expect("handed on");
+            shown
+                .commit(false, Ok((geometry, pass)))
+                .expect("handed on");
             let parts: Vec<Range<usize>> = shown.parts.iter().map(|part| part.slots).collect();
             assert_eq!(parts, vec![far - 1..far + 1], "one part, from the spill");
             assert!(shown.publishes(far) && shown.publishes(far - 1));

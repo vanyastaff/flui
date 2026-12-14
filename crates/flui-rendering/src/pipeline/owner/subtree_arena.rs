@@ -1272,7 +1272,8 @@ fn layout_subtree_borrowed_impl(
         )
         .with_provisional(crate::protocol::ProvisionalProbe::new(
             &arena.provisional_events,
-        ));
+        ))
+        .with_descendant_error(&descendant_error_flag);
         let erased: &mut dyn ErasedBoxLayoutContext = &mut ctx;
 
         // `perform_layout_raw` runs inside `catch_unwind` (symmetric with the leaf path's
@@ -1702,7 +1703,8 @@ fn layout_sliver_subtree_borrowed_impl(
         )
         .with_provisional(crate::protocol::ProvisionalProbe::new(
             &arena.provisional_events,
-        ));
+        ))
+        .with_descendant_error(&descendant_error_flag);
         let erased: &mut dyn ErasedSliverLayoutContext = &mut ctx;
 
         let kind = entry.render_object().kind();
