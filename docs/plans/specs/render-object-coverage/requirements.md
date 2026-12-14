@@ -128,23 +128,25 @@ Out of scope: the material and cupertino widgets themselves. [design.md](design.
 render-layer primitives their private render objects need, so that a catalog task can tell
 whether it is blocked on this spec.
 
-## The frozen crates
+## The pipeline crates
 
 AGENTS.md, "Build what is accepted before designing further": a change to `flui-layer`,
 `flui-rendering`, `flui-painting` or `flui-engine` closes an item of
 [gaps.md](../../../gaps.md#accepted-adr-sections-not-built-yet), fixes a defect, restructures
-inside the accepted decisions or carries an ADR. This spec was planned while the four crates took
-only render-scaling tasks and defect fixes, and it still calls them the frozen crates: its gates
-below hold a task of this spec to that narrower rule until the spec is restated.
+inside the accepted decisions or carries an ADR, and its pull request body says which. This
+spec was planned while the four crates took only render-scaling tasks and defect fixes; its
+tasks that edit them are still marked *gated*, which now names only that they edit a pipeline
+crate and follow the rules below.
 
-- **G1.** A task of this spec that edits a frozen crate does not start while a bullet stands,
-  unless the owner grants that task an exception in `tasks.md`. Such a task is marked *gated*
-  there, with the files of the frozen crate it needs. A task that edits no frozen crate and
-  depends on a gated one is not gated; it waits on its dependency.
+- **G1.** A gated task's pull request names which of the four kinds it is. A task whose
+  decision no accepted ADR makes waits for the ADR task that makes it to be accepted. `tasks.md`
+  lists the files of the pipeline crates each gated task needs. A task that edits no pipeline
+  crate and depends on a gated one is not gated; it waits on its dependency.
 - **G2.** Everything else (`flui-objects`, `flui-view`, `flui-widgets`, `flui-interaction`,
-  `flui-semantics`, `flui-runtime`, `packages/`) is ungated and is ordered first.
+  `flui-semantics`, `flui-runtime`, `packages/`) is ungated.
 - **G3.** A gated change is the smallest one that serves its requirement, and it comes with the
-  ADR that decides it. No task adds a hook to a frozen crate "for later".
+  ADR that decides it or names the accepted one it builds. No task adds a hook to a pipeline
+  crate "for later".
 
 Ungated: R1–R5, R7–R9, R18, R20–R24, the geometry observer of R19 and the first half of
 R10. Gated in part: R11, R12 (two read-only predicates of `flui-rendering` that its liveness
