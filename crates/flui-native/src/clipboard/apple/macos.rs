@@ -216,9 +216,9 @@ impl ApplePasteboardOps for MacOSPasteboard {
 
 impl MacOSClipboard {
     /// Create a new clipboard instance backed by the general pasteboard on the
-    /// dedicated background worker thread.
+    /// process's pasteboard lane.
     pub fn new() -> Self {
-        tracing::debug!("Created macOS clipboard (NSPasteboard worker)");
+        tracing::debug!("Created macOS clipboard (NSPasteboard lane)");
         Self {
             worker: AppleClipboardWorker::new(MacOSPasteboard {
                 pasteboard: None,
@@ -358,7 +358,7 @@ mod tests {
                     crate::testing::clipboard::read_within(Duration::from_secs(2))(&clipboard);
                 assert!(
                     read.is_some(),
-                    "Read must never be None on the serialized worker"
+                    "Read must never be None on the serialized pasteboard lane"
                 );
                 assert!(
                     known_payloads

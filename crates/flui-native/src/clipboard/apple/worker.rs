@@ -101,28 +101,33 @@ struct ClipboardState<O: ApplePasteboardOps> {
 
 impl<O: ApplePasteboardOps> LaneClipboard for ClipboardState<O> {
     fn run(&self, task: Task) {
-        let mut ops = self.ops.lock();
+        // A write leaves the queue when it starts, so its bytes are released
+        // before the pasteboard runs it, and a panic in `ops` keeps none.
+        if let Task::Write { bytes, .. } = &task {
+            self.queued_bytes.fetch_sub(*bytes, Ordering::AcqRel);
+        }
+        // The guard is released before an answer runs its waker, which is
+        // code the lane does not own.
         match task {
             Task::ReadText(answer) => {
-                let _ = answer.resolve(ops.read_text());
+                let read = self.ops.lock().read_text();
+                let _ = answer.resolve(read);
             }
             Task::ReadPayload { ask, answer } => {
-                let _ = answer.resolve(ops.read_payload(&ask));
+                let read = self.ops.lock().read_payload(&ask);
+                let _ = answer.resolve(read);
             }
-            Task::Write {
-                write,
-                bytes,
-                answer,
-            } => {
-                let outcome = ops.write(write);
-                self.queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
-                let _ = answer.resolve(outcome);
+            Task::Write { write, answer, .. } => {
+                let written = self.ops.lock().write(write);
+                let _ = answer.resolve(written);
             }
             Task::ClearExpired { entry, answer } => {
-                let _ = answer.resolve(ops.clear_expired(entry));
+                let cleared = self.ops.lock().clear_expired(entry);
+                let _ = answer.resolve(cleared);
             }
             Task::ClearBeforeExit { reply } => {
-                let _ = reply.send(ops.clear_expired(ExpiredEntry::Any));
+                let cleared = self.ops.lock().clear_expired(ExpiredEntry::Any);
+                let _ = reply.send(cleared);
             }
         }
     }
@@ -139,9 +144,12 @@ struct Queued {
 ///
 /// The pasteboard server is one resource of the process, and AppKit does
 /// not serialize two threads talking to it: two threads writing one named
-/// `NSPasteboard` at once crash inside AppKit (issue #3965). Every
+/// `NSPasteboard` at once crash inside AppKit. Every
 /// [`AppleClipboardWorker`] therefore queues onto this lane, however many
-/// clipboards the process makes, and the lane's bound is the process's.
+/// clipboards the process makes. The bound and the order are the
+/// process's too: in a process with several clipboards one's burst can
+/// fill the queue for another, and a clear before exit waits behind the
+/// reads queued before it.
 /// ADR-0097 class `process`: the static mirrors the process's pasteboard
 /// connection. `None` when the thread could not be started; every request
 /// is then answered `Gone`.
@@ -152,12 +160,23 @@ fn lane() -> Option<&'static SyncSender<Queued>> {
         let spawned = std::thread::Builder::new()
             .name("flui-pasteboard".to_owned())
             .spawn(move || {
-                while let Ok(Queued { clipboard, task }) = rx.recv() {
+                // Everything the lane runs for a task, the drop of the
+                // clipboard's last handle and the report of a panic
+                // included, is contained: a lane that died would answer
+                // every clipboard of the process `Gone` from then on.
+                while let Ok(queued) = rx.recv() {
                     let mut failure = FirstPanic::new();
-                    failure.contain(|| clipboard.run(task));
+                    failure.contain(move || {
+                        let Queued { clipboard, task } = queued;
+                        clipboard.run(task);
+                    });
                     if let Some(payload) = failure.into_payload() {
-                        tracing::error!("Apple pasteboard lane caught a panic");
                         discard_payload(payload);
+                        let mut report = FirstPanic::new();
+                        report.contain(|| tracing::error!("Apple pasteboard lane caught a panic"));
+                        if let Some(payload) = report.into_payload() {
+                            discard_payload(payload);
+                        }
                     }
                 }
             });
@@ -495,6 +514,59 @@ mod tests {
         fn clear_expired(&mut self, _entry: ExpiredEntry) -> ExpiredClear {
             ExpiredClear::NotHeld
         }
+    }
+
+    /// Pasteboard operations whose first write panics.
+    struct FirstWritePanics {
+        written: usize,
+    }
+
+    impl ApplePasteboardOps for FirstWritePanics {
+        fn read_text(&mut self) -> ClipboardRead {
+            Ok(None)
+        }
+
+        fn read_payload(&mut self, _ask: &ClipboardAsk) -> ClipboardPayloadRead {
+            Ok(None)
+        }
+
+        fn write(&mut self, _write: ClipboardWrite) -> ClipboardWritten {
+            self.written += 1;
+            assert!(self.written > 1, "the pasteboard refused the first write");
+            Ok(())
+        }
+
+        fn clear_expired(&mut self, _entry: ExpiredEntry) -> ExpiredClear {
+            ExpiredClear::NotHeld
+        }
+    }
+
+    /// A write whose pasteboard call panicked keeps none of the clipboard's
+    /// byte budget: the next write of the whole budget is still accepted.
+    #[test]
+    fn a_write_that_panicked_releases_its_queued_bytes() {
+        let worker = AppleClipboardWorker::new(FirstWritePanics { written: 0 });
+        let owner = SettlingOwner::new();
+        let full = "x".repeat(MAX_QUEUED_BYTES);
+        let (mut first, answer) = owner.pending::<ClipboardWritten>();
+        worker.write(ClipboardWrite::text(full.clone()), answer);
+        assert!(
+            owner
+                .settle_within(&mut first, Duration::from_secs(5))
+                .expect("the panicked write settles")
+                .is_err(),
+            "a write whose pasteboard call panicked is abandoned"
+        );
+        let (mut second, answer) = owner.pending::<ClipboardWritten>();
+        worker.write(ClipboardWrite::text(full), answer);
+        assert_eq!(
+            owner
+                .settle_within(&mut second, Duration::from_secs(5))
+                .expect("the second write settles")
+                .expect("not abandoned"),
+            Ok(()),
+            "the budget the panicked write held is free again"
+        );
     }
 
     /// Several clipboards of one process write one after another on one
