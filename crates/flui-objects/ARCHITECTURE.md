@@ -314,20 +314,23 @@ child declares `RenderBox::HIT_TEST_STAYS_IN_SIZE`
 ([ADR-0440](../../docs/adr/ADR-0440-a-parent-whose-children-stay-in-their-sizes-finds-the-hit-child-by-searching-their-laid-out-rects.md)).
 `RenderFlex`, `RenderMouseRegion`, `RenderListener`, `RenderColoredBox`, `RenderSizedBox`,
 `RenderPadding`, `RenderConstrainedBox`, `RenderDecoratedBox`, `RenderStack`, `RenderListBody`,
-`RenderTable`, `RenderWrap`, `RenderParagraph`, `RenderRepaintBoundary` and `RenderOpacity`
-declare it: each one's `hit_test` misses outside its size before anything else, and none has a
-hit-test transform or an expanded hit area. A type that is hit outside its size on purpose
-(`RenderTransform`, `RenderFractionalTranslation`, `RenderRotatedBox`, `RenderAnimatedTransform`,
-a follower, `RenderContainer` with a transform, `RenderHitSlop`) must not declare it.
-`RenderTable::hit_test` binary-searches its `row_tops` and calls
+`RenderTable`, `RenderWrap`, `RenderGrid`, `RenderParagraph`, `RenderRepaintBoundary` and
+`RenderOpacity` declare it: each one's `hit_test` misses outside its size before anything else,
+and none has a hit-test transform or an expanded hit area. A type that is hit outside its size on
+purpose (`RenderTransform`, `RenderFractionalTranslation`, `RenderRotatedBox`,
+`RenderAnimatedTransform`, a follower, `RenderContainer` with a transform, `RenderHitSlop`) must
+not declare it. `RenderTable::hit_test` binary-searches its `row_tops` and calls
 `try_hit_test_children_in_sequence` on each candidate row's horizontal range while every cell
 stayed inside its row interval, falling back to scanning otherwise. `RenderWrap::hit_test` tests
 any shown overflow indicator first, then binary-searches its committed cross-axis run intervals
 and calls `try_hit_test_children_in_sequence` on each candidate run's leading children along its
-main axis. `RenderGrid` and the slivers still test every child. The rows of
+main axis. `RenderGrid::hit_test` binary-searches its committed row intervals and calls
+`try_hit_test_children_in_sequence` on each candidate row's horizontal range when every child has
+a single-row span, stays inside its cell, and appears in row-major order, falling back to scanning
+otherwise. The slivers still test every child. The rows of
 [`tests/harness/flex_hit.rs`](tests/harness/flex_hit.rs) compare the search with a scan on both
 axes and directions, all six main and three cross alignments, two spacings, whole and fractional
-sizes, tables, wraps and children overflowing the flex, and pin the fallbacks.
+sizes, tables, wraps, grids and children overflowing the flex, and pin the fallbacks.
 
 ### An overflow bar decides its form once, and its intrinsic heights estimate it
 

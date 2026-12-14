@@ -505,6 +505,16 @@ impl SizedTracks {
     }
 }
 
+/// Vertical interval and contiguous child range of one row in row-major order,
+/// stored in ascending `top` order for binary-search hit testing (ADR-0440).
+#[derive(Debug, Clone, Copy)]
+struct HitRow {
+    top: f64,
+    height: f64,
+    first_child: usize,
+    child_count: usize,
+}
+
 /// Lays its children out on a grid of column and row tracks (the module documentation gives the
 /// placement and sizing rules). Each child's [`GridParentData`] names its cell, spans and
 /// alignment.
@@ -526,6 +536,10 @@ pub struct RenderGrid {
     overflow: OverflowClip,
     /// The highest child baseline of the last layout, alphabetic and ideographic.
     reported_baselines: [Option<f64>; 2],
+    /// Row intervals from the last layout when every child has a single-row
+    /// span, stays inside its cell, and appears in row-major order, used by
+    /// `hit_test` (ADR-0440).
+    hit_rows: SmallVec<[HitRow; 8]>,
 }
 
 impl RenderGrid {
@@ -542,6 +556,7 @@ impl RenderGrid {
             clip_behavior: Clip::HardEdge,
             overflow: OverflowClip::new(),
             reported_baselines: [None; 2],
+            hit_rows: SmallVec::new(),
         }
     }
 
@@ -926,12 +941,60 @@ impl RenderGrid {
         let tops = starts(&sized.heights, self.row_gap);
         let mut overflows = false;
         let mut baselines: [Option<f64>; 2] = [None; 2];
+        let mut hit_rows: SmallVec<[HitRow; 8]> = SmallVec::new();
+        let mut row_ordered = true;
+        let mut prev_pos: Option<(usize, usize)> = None;
         for (child, &area) in sized.placement.areas.iter().enumerate() {
             let cell = self.cell_rect(&sized, size, &lefts, &tops, area);
             let child_size = ctx.layout_child(child, BoxConstraints::loose(cell.size()))?;
             let offset = self.child_offset(&specs[child], cell, child_size);
             ctx.position_child(child, offset);
             overflows |= OverflowClip::leaves(size, offset, child_size);
+            if row_ordered {
+                let alignment = specs[child]
+                    .alignment
+                    .unwrap_or(self.alignment)
+                    .resolve(self.text_direction);
+                let stays_in_cell = alignment.x >= -1.0
+                    && alignment.x <= 1.0
+                    && alignment.y >= -1.0
+                    && alignment.y <= 1.0
+                    && child_size.width <= cell.width()
+                    && child_size.height <= cell.height();
+                if area.rows != 1 || !stays_in_cell {
+                    row_ordered = false;
+                } else {
+                    match prev_pos {
+                        None => {
+                            hit_rows.push(HitRow {
+                                top: tops[area.row],
+                                height: sized.heights[area.row],
+                                first_child: child,
+                                child_count: 1,
+                            });
+                        }
+                        Some((prev_row, prev_col))
+                            if area.row == prev_row && area.column > prev_col =>
+                        {
+                            if let Some(last) = hit_rows.last_mut() {
+                                last.child_count += 1;
+                            }
+                        }
+                        Some((prev_row, _)) if area.row > prev_row => {
+                            hit_rows.push(HitRow {
+                                top: tops[area.row],
+                                height: sized.heights[area.row],
+                                first_child: child,
+                                child_count: 1,
+                            });
+                        }
+                        _ => {
+                            row_ordered = false;
+                        }
+                    }
+                    prev_pos = Some((area.row, area.column));
+                }
+            }
             for (slot, kind) in [TextBaseline::Alphabetic, TextBaseline::Ideographic]
                 .into_iter()
                 .enumerate()
@@ -943,6 +1006,9 @@ impl RenderGrid {
             }
         }
         self.reported_baselines = baselines;
+        if row_ordered {
+            self.hit_rows = hit_rows;
+        }
         Ok((size, overflows))
     }
 }
@@ -1063,6 +1129,7 @@ impl flui_foundation::inspect::Inspect for RenderGrid {
 impl RenderBox for RenderGrid {
     type Arity = Variable;
     type ParentData = GridParentData;
+    const HIT_TEST_STAYS_IN_SIZE: bool = true;
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         out.field("has_visual_overflow", &self.overflow.clips());
@@ -1073,8 +1140,13 @@ impl RenderBox for RenderGrid {
         ctx: &mut BoxLayoutContext<'_, Variable, GridParentData>,
     ) -> RenderResult<Size> {
         self.overflow.begin();
+        self.hit_rows.clear();
         let laid_out = self.lay_out(ctx);
-        self.overflow.commit(ctx, laid_out)
+        let result = self.overflow.commit(ctx, laid_out);
+        if result.is_err() {
+            self.hit_rows.clear();
+        }
+        result
     }
 
     fn compute_dry_layout(
@@ -1189,8 +1261,49 @@ impl RenderBox for RenderGrid {
         if !ctx.is_within_own_size() {
             return false;
         }
+        if !self.hit_rows.is_empty()
+            && let Some(hit) = self.hit_test_rows_in_sequence(ctx)
+        {
+            return hit;
+        }
         (0..ctx.child_count())
             .rev()
             .any(|child| ctx.hit_test_child_at_layout_offset(child))
+    }
+}
+
+impl RenderGrid {
+    /// Binary-searches `self.hit_rows` vertically and searches each candidate
+    /// row's children along the horizontal axis when the walk lent laid-out
+    /// child rects (ADR-0440). Returns `None` when rects are not lent or a
+    /// child has no rect, telling `hit_test` to fall back to scanning.
+    fn hit_test_rows_in_sequence(
+        &self,
+        ctx: &mut BoxHitTestContext<'_, Variable, GridParentData>,
+    ) -> Option<bool> {
+        let dy = ctx.position().dy;
+        let first_after = self.hit_rows.partition_point(|row| row.top <= dy);
+        if first_after == 0 {
+            return ctx.try_hit_test_children_in_sequence(
+                0..0,
+                flui_foundation::geometry::Axis::Horizontal,
+            );
+        }
+        let mut rank = first_after;
+        let mut non_empty = 0;
+        while rank > 0 && non_empty < 2 {
+            rank -= 1;
+            let row = self.hit_rows[rank];
+            if row.height > 0.0 {
+                non_empty += 1;
+            }
+            if ctx.try_hit_test_children_in_sequence(
+                row.first_child..row.first_child + row.child_count,
+                flui_foundation::geometry::Axis::Horizontal,
+            )? {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 }

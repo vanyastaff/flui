@@ -13,10 +13,10 @@ use flui_foundation::{Leaf, RenderId, TextDirection};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 use flui_objects::{
-    CrossAxisAlignment, MainAxisAlignment, MainAxisSize, RenderColoredBox, RenderContainer,
-    RenderFlex, RenderFractionalTranslation, RenderHitSlop, RenderListBody, RenderPadding,
-    RenderTable, RenderTransform, RenderWrap, TrackSize, TranslationFraction, VerticalDirection,
-    WrapAlignment, WrapCrossAlignment,
+    CrossAxisAlignment, GridParentData, MainAxisAlignment, MainAxisSize, RenderColoredBox,
+    RenderContainer, RenderFlex, RenderFractionalTranslation, RenderGrid, RenderHitSlop,
+    RenderListBody, RenderPadding, RenderTable, RenderTransform, RenderWrap, TrackSize,
+    TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::context::{BoxLayoutContext, PaintContext};
@@ -1154,6 +1154,236 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
     assert!(
         counts.hit_test_nodes_visited <= 3,
         "Column -> RenderWrap -> child should visit <= 3 nodes, got {}",
+        counts.hit_test_nodes_visited
+    );
+}
+
+/// A `RenderGrid` whose children stay in their cells, have single-row spans in row-major order,
+/// and all declare `HIT_TEST_STAYS_IN_SIZE` finds the child under a point by binary-searching
+/// its committed row intervals and then binary-searching each candidate row along the horizontal
+/// axis, entering at most the grid and one child per hit test. Compares against a twin forced to
+/// scan across `Ltr`/`Rtl`, alignments, gaps, fractional tracks, empty tracks, and column spans,
+/// and pins fallbacks for multi-row spans, alignment beyond `-1..=1`, and a shifted
+/// `RenderTransform` child.
+#[test]
+fn harness_grid_hit_search_matches_the_linear_scan() {
+    use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
+
+    const ROWS: usize = 8;
+    const COLS: usize = 6;
+    // At most 2 non-empty rows (+ 1 empty) * (2 endpoints + 3 binary search steps + 3 read-back) = 24.
+    const MOST_GRID_RECTS_READ: u64 = 24;
+
+    let columns = || {
+        vec![
+            TrackSize::Fixed(17.25),
+            TrackSize::Fixed(0.0),
+            TrackSize::Fixed(23.75),
+            TrackSize::Fixed(11.5),
+            TrackSize::Fixed(19.0),
+            TrackSize::Fixed(13.5),
+        ]
+    };
+    let rows = || {
+        (0..ROWS)
+            .map(|r| {
+                if r == 3 {
+                    TrackSize::Fixed(0.0)
+                } else {
+                    TrackSize::Fixed(11.0 + f64::from((r * 5) as u32 % 13) + 0.25)
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for text_direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        for alignment in [
+            AlignmentGeometry::Directional(AlignmentDirectional::TOP_START),
+            AlignmentGeometry::Absolute(Alignment::CENTER),
+            AlignmentGeometry::Directional(AlignmentDirectional::BOTTOM_END),
+        ] {
+            let cell_labels = &LABELS[..ROWS * COLS];
+            let build = |force_scan: bool| {
+                let mut node = box_node(
+                    RenderGrid::new()
+                        .with_columns(columns())
+                        .with_rows(rows())
+                        .with_column_gap(3.25)
+                        .with_row_gap(4.5)
+                        .with_text_direction(text_direction)
+                        .with_alignment(alignment),
+                )
+                .label("grid");
+                for (idx, &label) in cell_labels.iter().enumerate() {
+                    let row = idx / COLS;
+                    let col = idx % COLS;
+                    let w = if col == 1 { 0.0 } else { 8.0 };
+                    let h = if row == 3 { 0.0 } else { 7.0 };
+                    let child = if force_scan && idx == ROWS * COLS - 1 {
+                        box_node(UndeclaredLeaf(Size::new(w, h))).label(label)
+                    } else {
+                        box_node(RenderColoredBox::red(w, h)).label(label)
+                    };
+                    node = node.child(child);
+                }
+                let run = RenderTester::mount(node)
+                    .with_constraints(BoxConstraints::loose(Size::new(200.0, 2000.0)))
+                    .run_layout();
+                let labels: Vec<(RenderId, String)> =
+                    std::iter::once((run.id("grid"), "grid".into()))
+                        .chain(cell_labels.iter().map(|l| (run.id(l), (*l).into())))
+                        .collect();
+                (run, labels)
+            };
+
+            let (searched, searched_labels) = build(false);
+            let (scanned, scanned_labels) = build(true);
+
+            let mut max_rects_read = 0_u64;
+            for &label in cell_labels {
+                let id = searched.id(label);
+                let offset = searched.offset(id);
+                let size = searched.box_geometry(id);
+                let xs = [
+                    offset.dx - 0.25,
+                    offset.dx,
+                    offset.dx + size.width * 0.5,
+                    (offset.dx + size.width).next_down(),
+                    offset.dx + size.width,
+                ];
+                let ys = [
+                    offset.dy,
+                    offset.dy + size.height * 0.5,
+                    (offset.dy + size.height).next_down(),
+                ];
+                for x in xs {
+                    for y in ys {
+                        let got = named_path(&searched, &searched_labels, x, y);
+                        let expected = named_path(&scanned, &scanned_labels, x, y);
+                        assert_eq!(
+                            got, expected,
+                            "dir={text_direction:?}, align={alignment:?}, cell={label}, point=({x}, {y}) disagreed with linear scan"
+                        );
+                        let counts = probes_at(searched.owner(), x, y);
+                        assert!(
+                            counts.hit_test_nodes_visited <= 2,
+                            "dir={text_direction:?}, align={alignment:?}, cell={label}, point=({x}, {y}): visited {} nodes (expected <= 2)",
+                            counts.hit_test_nodes_visited,
+                        );
+                        assert!(
+                            counts.hit_test_child_rects_read <= MOST_GRID_RECTS_READ,
+                            "dir={text_direction:?}, align={alignment:?}, cell={label}, point=({x}, {y}): read {} rects (expected <= {MOST_GRID_RECTS_READ})",
+                            counts.hit_test_child_rects_read,
+                        );
+                        max_rects_read = max_rects_read.max(counts.hit_test_child_rects_read);
+                    }
+                }
+            }
+            assert!(
+                max_rects_read > 0,
+                "dir={text_direction:?}, align={alignment:?}: search must have read child rects instead of scanning"
+            );
+        }
+    }
+
+    // Fallback: multi-row span falls back to scanning and hits the spanning child in row 1.
+    let mut span_run = RenderTester::mount(
+        box_node(
+            RenderGrid::new()
+                .with_columns(vec![TrackSize::Fixed(40.0), TrackSize::Fixed(40.0)])
+                .with_rows(vec![TrackSize::Fixed(20.0), TrackSize::Fixed(20.0)]),
+        )
+        .label("grid")
+        .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("tall"))
+        .child(box_node(RenderColoredBox::green(40.0, 20.0)).label("r0c1"))
+        .child(box_node(RenderColoredBox::green(40.0, 20.0)).label("r1c1")),
+    )
+    .with_size(Size::new(80.0, 40.0))
+    .run_layout();
+    let tall = span_run.id("tall");
+    span_run.owner_mut().update_parent_data(tall, |slot| {
+        slot.set(Box::new(GridParentData::new().row_span(2)));
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    });
+    span_run.relayout();
+    assert_eq!(
+        span_run.hit_first(10.0, 30.0),
+        Some(tall),
+        "multi-row spanning child must be hit in its second row"
+    );
+
+    // Fallback: alignment beyond -1..=1 protrudes into an earlier cell and must still be hit.
+    let mut protruded_run = RenderTester::mount(
+        box_node(
+            RenderGrid::new()
+                .with_columns(vec![TrackSize::Fixed(40.0), TrackSize::Fixed(40.0)])
+                .with_rows(vec![TrackSize::Fixed(20.0)]),
+        )
+        .label("grid")
+        .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("left"))
+        .child(box_node(RenderColoredBox::green(20.0, 20.0)).label("protruded")),
+    )
+    .with_size(Size::new(80.0, 20.0))
+    .run_layout();
+    let protruded = protruded_run.id("protruded");
+    protruded_run
+        .owner_mut()
+        .update_parent_data(protruded, |slot| {
+            slot.set(Box::new(GridParentData::new().alignment(
+                AlignmentGeometry::Absolute(Alignment::new(-3.0, 0.0)),
+            )));
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        });
+    protruded_run.relayout();
+    assert_eq!(
+        protruded_run.hit_first(25.0, 10.0),
+        Some(protruded),
+        "child aligned past its cell's left edge must be hit over the earlier cell"
+    );
+
+    // Fallback: a child shifted into an earlier row by RenderTransform is still hit.
+    let shifted_run = RenderTester::mount(
+        box_node(
+            RenderGrid::new()
+                .with_columns(vec![TrackSize::Fixed(40.0)])
+                .with_rows(vec![TrackSize::Fixed(20.0), TrackSize::Fixed(20.0)]),
+        )
+        .label("grid")
+        .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("r0"))
+        .child(
+            box_node(RenderTransform::new(Matrix4::translation(0.0, -15.0, 0.0)))
+                .child(box_node(RenderColoredBox::green(40.0, 20.0)).label("shifted")),
+        ),
+    )
+    .with_size(Size::new(40.0, 40.0))
+    .run_layout();
+    assert_eq!(
+        shifted_run.hit_first(10.0, 10.0),
+        Some(shifted_run.id("shifted")),
+        "shifted child from row 1 moved into row 0 must be hit on top of r0"
+    );
+
+    // A Column of RenderGrids searches its grids because RenderGrid declares
+    // HIT_TEST_STAYS_IN_SIZE.
+    let mut col = box_node(RenderFlex::column()).label("col");
+    for i in 0..12 {
+        col = col.child(
+            box_node(
+                RenderGrid::new()
+                    .with_columns(vec![TrackSize::Fixed(40.0)])
+                    .with_rows(vec![TrackSize::Fixed(10.0)]),
+            )
+            .label(LABELS[i])
+            .child(box_node(RenderColoredBox::red(40.0, 10.0)).label(LABELS[12 + i])),
+        );
+    }
+    let col_run = RenderTester::mount(col)
+        .with_size(Size::new(40.0, 120.0))
+        .run_layout();
+    let counts = probes_at(col_run.owner(), 10.0, 5.0);
+    assert!(
+        counts.hit_test_nodes_visited <= 3,
+        "Column -> RenderGrid -> child should visit <= 3 nodes, got {}",
         counts.hit_test_nodes_visited
     );
 }
