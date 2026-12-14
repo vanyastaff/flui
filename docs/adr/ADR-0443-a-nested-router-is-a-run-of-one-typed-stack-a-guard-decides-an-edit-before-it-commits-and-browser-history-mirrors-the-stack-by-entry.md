@@ -264,7 +264,7 @@ enum TabRoute {
   keyed by the branch's prefix), and the target branch's parked run comes back when the edit's
   target is the branch root (a tab tap: `go("/search")`), or is replaced by the edit's stack when
   it names a deeper location (a link into the branch). This is go_router's
-  `StatefulShellRoute.goBranch` with `initialLocation: false`.
+  `StatefulShellRoute.goBranch` with `initialLocation: false`. The entries of a parked run that comes back are entries the edit adds, so the guard (§4) runs on each of them.
 - `Branches::new(nested: &Nested<TabRoute>, page: impl Fn(&TabRoute, &dyn BuildContext) -> BoxedView)`
   keeps one child per visited branch mounted, offstage for the parked ones, so a tab keeps its
   scroll and state. A parked run is never on the flat stack, so Back never reaches it.
@@ -352,7 +352,7 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
   stack below the top is a pop down to it, each page honouring its `PopScope`; the first veto stops
   there and the history is reconciled to the stack that remains. A key the stack does not hold and
   the host knows is ahead of the current entry (Forward) is a `Push(path)`, guarded. Any other key
-  (an entry of an earlier session, after a reload) is a `Go(path)`, guarded.
+  (an entry of an earlier session, after a reload) is a `Go(path)`, guarded. A move from a popup's entry to its page's entry pops the popup alone.
 - **The web host.** `SingleEntryHistory` is replaced by `StackHistory`, a pure state machine in
   `crates/flui-native/src/window/web_history.rs` that turns two consecutive reports into commands:
   `Push { key, url }`, `Replace { key, url }`, and `Traverse { delta }` to the deepest shared key,
