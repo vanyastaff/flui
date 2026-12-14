@@ -424,13 +424,11 @@ is not the size it then takes; here the probe's size is the size shown, so an al
 fills never fits and belongs last.
 
 The shown child and its baselines are one record, cleared when a layout starts and written when
-it returns a size the walk accepts, so a layout that fails or is refused shows nothing until one
-succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. A
-pass in which a probe fails commits the last alternative while the walk keeps the object needing
-layout, so until the probe is poisoned or recovers paint skips the object and hit testing and
-semantics reach the last alternative; the object cannot tell that pass from one that serves a
-poisoned probe's stand-in, which it should show
-([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+it returns a size the walk accepts without a fresh descendant failure
+(`!ctx.descendant_layout_failed()`), so a layout that fails, is refused, or hits a failing probe
+shows nothing until a layout succeeds or the poisoned probe is served its stand-in
+(`first_that_fits_hides_last_alternative_when_probe_panics_until_poisoned`). Paint, hit testing,
+`visits_child_for_semantics` and the actual baseline read it.
 The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
 `tests/harness/first_that_fits.rs` and the shared row
 `harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` pin each rule, and
@@ -1172,8 +1170,10 @@ has none. A layout of the sliver that returns an error or panics leaves the reco
 no child is hit or published until a layout succeeds. A panic poisons the sliver until it or
 a descendant is marked as needing layout, and a later pass that skips it serves its parent
 the last geometry it committed: the sliver paints a blank band of that extent, and the
-slivers after it keep their places. A pass in which a child's layout
-failed and was handed a stand-in still commits ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+slivers after it keep their places. A pass in which a child's layout failed in this walk
+(`ctx.descendant_layout_failed()`) also leaves the record empty, because the walk keeps the sliver
+`NEEDS_LAYOUT` and paint skips it; once the child is poisoned and served its stand-in
+(`descendant_layout_failed() == false`), the sliver commits again so healthy items stay shown.
 A hit is read back into
 the sliver's paint coordinates through the directions and paint extent of the
 committed layout, so a child is hit where it is painted in every axis and growth
@@ -1280,11 +1280,12 @@ hit test, the semantics visit and the reported clip read one answer. It is the t
 record beside `OverflowClip` and `SliverParts`: `every_keeper_of_a_shown_record_runs_the_shared_row`
 names all three, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
-an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
-stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
-once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
-over the served child's constraints (`SliverLayoutContext::served_child_constraints`), so after a
-scroll the shape still matches where the served child paints.
+an error or observes a fresh descendant failure (`ctx.descendant_layout_failed()`) leaves the
+record empty so neither hits nor semantics reach the failed child (including at `Clip::None`);
+once the child is poisoned and served its last committed geometry (`descendant_layout_failed() ==
+false`), the clip builds its shape over the served child's constraints
+(`SliverLayoutContext::served_child_constraints`), so after a scroll the shape still matches where
+the served child paints.
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
 the record without a shape: the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
