@@ -480,7 +480,7 @@ impl LayerDispatcher<'_> {
         // `Clip::None` asks for no clipping, and this is where the three sibling
         // shapes honour it. `Canvas`'s whole `_ext` family refuses the mode
         // before recording a command, so none of the four guards is reachable
-        // from the only producer in the tree today — they are the second half
+        // from the only producer in the tree today. They are the second half
         // of a two-sided invariant, held here so a future producer of
         // `DrawOp::ClipPath` cannot make this the one entry point that
         // honours "do not clip" by clipping. Omitting it from this arm alone

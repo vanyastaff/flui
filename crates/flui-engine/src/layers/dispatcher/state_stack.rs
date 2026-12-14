@@ -339,7 +339,7 @@ impl LayerDispatcher<'_> {
                 );
             }
             ImageFilter::Matrix(matrix) => {
-                // Full GPU color-matrix pass — no approximation.
+                // Full GPU color-matrix pass, no approximation.
                 self.painter
                     .save_layer_with_filter(None, LayerFilter::ColorMatrix(matrix.values));
                 tracing::trace!(
@@ -373,7 +373,7 @@ impl LayerDispatcher<'_> {
                 }
 
                 if passes.is_empty() {
-                    // Degenerate empty Compose — no filter math to apply.  Open a
+                    // Degenerate empty Compose: no filter math to apply.  Open a
                     // plain group layer so that save/restore remains balanced without
                     // emitting a `DrawItem::Filter` for a zero-length chain.
                     let paint = Paint::fill(Color::WHITE);
