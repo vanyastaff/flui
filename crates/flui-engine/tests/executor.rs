@@ -2950,6 +2950,55 @@ fn a_failed_frame_and_a_lent_scene_count_as_draws() {
     );
 }
 
+/// A draw counts toward the idle release only when it reached the painter: a
+/// frame the backend refused with its surface kept filled the pools like one
+/// that drew, while a frame the surface turned away (an occluded window's "not
+/// shown", a lost or dropped surface) and a frame of a hidden slot painted
+/// nothing, so a window that animates behind another still gives its pools
+/// back.
+///
+/// Red-check: with every frame the backend was asked for counted, the three
+/// surface rows arm the release; with only shown frames counted, the timeout
+/// row leaves the executor released.
+#[test]
+fn a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter() {
+    let rows = [
+        (ScriptedAnswer::Fail(Error::Timeout), true),
+        (ScriptedAnswer::Answer(PresentOutcome::NoDamage), true),
+        (ScriptedAnswer::Answer(PresentOutcome::NotShown), false),
+        (ScriptedAnswer::Fail(Error::SurfaceLost), false),
+        (ScriptedAnswer::Fail(Error::SurfaceReplacementNeeded), false),
+    ];
+    for (row, (answer, painted)) in rows.into_iter().enumerate() {
+        let mut rig = rig();
+        let at = attached(&mut rig, 1);
+        rig.backend.script_render(answer);
+        let _ = rig.sender.send(frame(at, 1)).expect("accepted");
+        assert_eq!(
+            rig.executor.step().idle_release_at.is_some(),
+            painted,
+            "row {row}"
+        );
+    }
+
+    let mut rig = rig();
+    let at = attached(&mut rig, 1);
+    let _ = rig
+        .sender
+        .send(RasterCommand::Configure {
+            slot: at.slot,
+            change: SlotChange::Visibility(SlotVisibility::Hidden),
+        })
+        .expect("accepted");
+    let _ = rig.sender.send(frame(at, 1)).expect("accepted");
+    let turn = rig.executor.step();
+    assert_eq!(verdicts(&rig.sender, at.slot), [(1, FrameStatus::NotShown)]);
+    assert_eq!(
+        turn.idle_release_at, None,
+        "the backend was asked for nothing"
+    );
+}
+
 /// An executor whose slots never drew owes no release and asks for none,
 /// however long it stands.
 ///

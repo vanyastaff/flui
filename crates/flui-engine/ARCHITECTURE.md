@@ -1350,9 +1350,11 @@ the first member that writes, as a full frame does
 `a_backdrop_group_outside_the_damage_still_captures_at_its_first_member`,
 ADR-0230). Snapshots stay keyed by pass, so no pass reads a capture another
 pass took before it cleared its rect. The raster executor hands each frame's region to the
-slot's backend; a frame rejected on a stale generation or hidden, and a failed
-render, make the slot owe a full repaint, a superseded frame's region is folded into
-the frame that replaced it, and the debt is forgotten only after a present.
+slot's backend. Every draw it asks for (a frame, a tick of a tracked scene, a lent scene) goes
+through `executor/draw.rs`, which contains the call, leaves the slot owing a full repaint unless
+the draw was shown, and counts a draw that panicked as a painter reset; a frame rejected on a
+stale generation or hidden owes one too, a superseded frame's region is folded into the frame
+that replaced it, and the debt is forgotten only once a frame or a tick is presented.
 
 wgpu does not expose a swapchain image's age, so pixels outside a scissor on
 a freshly acquired image come from an arbitrary older frame. A partial frame
@@ -1745,9 +1747,12 @@ a hover or a caret blink after an idle stretch would record and upload the whole
 cost a pressure notice justifies and the passing of time does not.
 
 `RasterExecutor` holds the idle state (`Idle::Since` the last draw, or `Released`). A draw is a
-render the backend was asked for, whatever came of it: a frame, a tick of a tracked scene, or a
-scene lent to `render_immediate`; a frame of a slot that is not shown, or stamped for another
-surface, is none. A turn in which a
+render that reached the painter (`Drawn::painted`), for a frame, a tick of a tracked scene and a
+scene lent to `render_immediate` alike: one that was shown, that panicked, or that the backend
+refused with its surface kept. A frame of a slot that is not shown or stamped for another surface,
+and a draw the surface turned away (an occluded window, a lost or dropped surface), painted
+nothing and is none
+(`a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter`). A turn in which a
 slot drew moves the deadline; the turn at or past it marks the release taken and then asks for it,
 so a release that panics resumes from that turn and is not asked again. The executor starts
 released, so one that never drew owes nothing, and a turn of a released executor reads no clock.
