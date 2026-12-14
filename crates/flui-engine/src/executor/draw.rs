@@ -25,7 +25,8 @@ pub(super) enum Drawn {
         /// The draw's raster counters, when the call read them.
         counters: Option<RasterCounters>,
     },
-    /// The backend drew nothing: the slot is not shown.
+    /// The backend drew nothing: the slot is shown, and its surface had no image to draw into
+    /// (an occluded window).
     NotShown,
     /// The backend refused: the error, the verdict a frame settles with, and what the refusal
     /// did to the slot's surface, which the caller commits.
@@ -37,6 +38,20 @@ pub(super) enum Drawn {
     /// The draw unwound in the painter, which every slot shares and is dropped; the payload is
     /// the caller's to hold or resume.
     Panicked(Box<dyn Any + Send>),
+}
+
+impl Drawn {
+    /// Whether the draw reached the painter, whose transient pools it then filled: true for a
+    /// shown draw, one that panicked and one refused with its surface kept, and false for a
+    /// draw the surface turned away before anything was painted (not shown, lost or dropped).
+    /// The idle release counts from the last draw that painted.
+    pub(super) fn painted(&self) -> bool {
+        match self {
+            Self::Shown { .. } | Self::Panicked(_) => true,
+            Self::Refused { loss, .. } => *loss == SurfaceLoss::Kept,
+            Self::NotShown => false,
+        }
+    }
 }
 
 /// Ask `backend` for a draw of `slot` through `call`, contained, and say what came of it.

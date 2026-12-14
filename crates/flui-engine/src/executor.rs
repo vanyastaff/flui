@@ -351,11 +351,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // A lent scene settles nothing, so no record takes its counters.
             Ok((outcome, None))
         });
-        // The draw filled the pools whatever came of it, so the idle release
+        // A draw that reached the painter filled its pools, so the idle release
         // counts from it.
         let mut first = FirstPanic::new();
-        idle.drew(read_clock(&**clock, read_at, &mut first));
-        // The slot owes a full repaint for every outcome, a shown one included:
+        if drawn.painted() {
+            idle.drew(read_clock(&**clock, read_at, &mut first));
+        }
+        // The slot owes a full repaint whatever the outcome, a shown one included:
         // the screen shows a scene the slot's frames never described.
         let answer = match drawn {
             Drawn::Shown {
@@ -1257,9 +1259,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 sampled,
             )
         };
-        // A frame is a draw once the backend was asked for it, whatever came of
-        // it.
-        let rendered = drawn.is_ok();
+        let rendered = drawn.as_ref().is_ok_and(Drawn::painted);
         let mut render_report = None;
         let mut discarded_render = None;
         let (verdict, counters, surface_loss) = match drawn {
@@ -1385,9 +1385,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
 struct Serviced {
     /// Settlements written.
     settled: usize,
-    /// Whether the backend was asked to render the slot's frame, whatever came
-    /// of it: a frame that failed at its present filled the pools all the same,
-    /// and they are what an idle executor gives back.
+    /// Whether the frame's draw reached the painter ([`Drawn::painted`]), whose
+    /// pools an idle executor gives back.
     rendered: bool,
 }
 

@@ -4,7 +4,8 @@
 //! A track is a function of time the owner stated in the scene, so a tick reads nothing the
 //! owner writes: it takes the slot's record only to write the settle report or a failure.
 //! Dropping a tracked scene is always sound, since the owner's next frame draws the same
-//! tracks at its own time; a tick that cannot draw drops it and tells the owner.
+//! tracks at its own time; a tick that cannot draw drops it, and one the backend refused or that
+//! panicked tells the owner.
 
 use flui_foundation::{MonotonicClock, panic::FirstPanic};
 use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TrackCadence, TrackSettled, TrackTime};
@@ -93,7 +94,7 @@ fn track_now(clock: &dyn MonotonicClock, first: &mut FirstPanic) -> Option<Track
 pub(super) struct Ticked {
     /// Whether the slot drew its scene at a new tick.
     pub(super) drawn: bool,
-    /// Whether the backend was asked to render the tick, whatever came of it.
+    /// Whether the tick's draw reached the painter ([`Drawn::painted`]).
     pub(super) rendered: bool,
     /// Whether the slot's record holds something new for the owner: the settle report, or the
     /// failure that ended the ticks.
@@ -134,8 +135,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let Some(slot) = slots.get_mut(index).and_then(Option::as_mut) else {
             return Ticked::default();
         };
-        // The scene is the tick's while it draws, and goes back to the slot only while a track
-        // still moves in what the slot shows.
+        // The scene is the tick's while it draws, and goes back to the slot when no tick is due
+        // or a track still moves in what the tick drew.
         let Some(tracked) = slot.tracked.take() else {
             return Ticked::default();
         };
@@ -157,6 +158,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // A tick settles nothing, so no record takes its counters.
             Ok((outcome, None))
         });
+        let rendered = drawn.painted();
         match drawn {
             Drawn::Shown { presented, .. } => {
                 if presented {
@@ -169,7 +171,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                     });
                     return Ticked {
                         drawn: true,
-                        rendered: true,
+                        rendered,
                         told: false,
                     };
                 }
@@ -182,7 +184,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 retire(Some(tracked.frame), None, first);
                 Ticked {
                     drawn: true,
-                    rendered: true,
+                    rendered,
                     told: true,
                 }
             }
@@ -190,7 +192,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 retire(Some(tracked.frame), None, first);
                 Ticked {
                     drawn: false,
-                    rendered: true,
+                    rendered,
                     told: false,
                 }
             }
@@ -204,7 +206,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 retire(Some(tracked.frame), extra, first);
                 Ticked {
                     drawn: false,
-                    rendered: true,
+                    rendered,
                     told: true,
                 }
             }
@@ -213,7 +215,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 retire(Some(tracked.frame), None, first);
                 Ticked {
                     drawn: false,
-                    rendered: true,
+                    rendered,
                     told: true,
                 }
             }
