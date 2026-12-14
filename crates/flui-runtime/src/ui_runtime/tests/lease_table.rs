@@ -538,7 +538,8 @@ fn observers_hold_six_of_a_runtimes_recordings_and_a_driver_finds_a_place() {
 /// only (a filter naming another window is `invalid_argument`, one naming none selects the
 /// lease's window, the app's event beside a window's is `invalid_argument`), its numbers are the
 /// window's, one lease holds sixteen before `busy`, and the window 64 over all its leases, past
-/// which the caller is refused `busy`, retry `soon`. Unsubscribing lets one go.
+/// which the caller is refused `busy`, retry `soon`. Unsubscribing lets one go; a number another
+/// lease of the window holds, or one ended already, is `unknown_handle`.
 ///
 /// Fails if a subscription is counted anywhere but its lease and its window, or selects another
 /// window.
@@ -572,6 +573,26 @@ fn a_subscription_is_one_hold_of_one_lease() {
     assert!(made.iter().all(|made| made.window == Some(at)), "{made:?}");
     let refused = subscribe(subscribe_frames(at)).expect_err("a seventeenth");
     assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
+
+    // Another lease of the same window does not hold the first one's subscription.
+    let foreign = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    let refused = served(
+        &ui_runtime,
+        foreign
+            .call::<method::EventsUnsubscribe>(made[0])
+            .expect("room"),
+    )
+    .expect_err("a subscription another lease of the window holds");
+    assert_eq!(
+        (refused.code, refused.kind, refused.handle.as_deref()),
+        (
+            ErrorCode::UnknownHandle,
+            Some(flui_protocol::error::HandleKind::Subscription),
+            Some(made[0].subscription.to_string().as_str()),
+        ),
+        "{refused:?}"
+    );
+    foreign.end();
 
     served(
         &ui_runtime,
@@ -787,10 +808,11 @@ fn a_runtime_admits_as_many_leases_as_it_keeps_end_places_for() {
 }
 
 /// A lease's end goes into an inbox whose 256 places are taken, and is served: the end has a
-/// place of its own.
+/// place of its own. Once the drain took the ends and the commands, the inbox admits exactly its
+/// 256 commands again and refuses the next `busy`.
 ///
 /// Fails if the end takes one of the inbox's places, so a full inbox drops it and the lease
-/// keeps the driver's seat.
+/// keeps the driver's seat, or if the drain gives an end back as a command's place.
 #[test]
 fn a_lease_end_is_admitted_into_a_full_inbox() {
     let (ui_runtime, window) = shown();
@@ -818,15 +840,29 @@ fn a_lease_end_is_admitted_into_a_full_inbox() {
         "the drain that took both ends gave both end places back"
     );
     drop(kept);
-    open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free again");
+    let driver = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free again");
+    let mut refilled = Vec::new();
+    let refused = loop {
+        match driver.call::<method::InputJournal>(JournalParams::new(at)) {
+            Ok(answer) => refilled.push(answer),
+            Err(refused) => break refused,
+        }
+    };
+    assert_eq!(
+        refilled.len(),
+        sender.capacity(),
+        "the drain gave back each command's place and no end's"
+    );
+    assert_eq!(refused.code, ErrorCode::Busy, "{refused:?}");
 }
 
 /// A window's close ends every lease in it before it answers the requests parked on it: when a
 /// wait parked on the window is answered `gone`, the lease's stream already holds the recording's
-/// `end` row and `window.closed`, and nothing follows them.
+/// `end` row and `window.closed`, and nothing follows them. The runtime's drop, which withdraws
+/// each window, keeps the same order.
 ///
-/// Fails if the close answers a parked request before the leases' streams hold their last lines,
-/// so a reader that drains the stream when the answer comes misses them.
+/// Fails if the close, or the runtime's drop, answers a parked request before the leases' streams
+/// hold their last lines, so a reader that drains the stream when the answer comes misses them.
 #[test]
 fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
     use flui_protocol::events::Event;
@@ -849,81 +885,91 @@ fn a_close_ends_a_recording_with_its_end_row_and_answers_a_parked_wait() {
         }
     }
 
-    let (mut ui_runtime, _window) = shown();
-    let id = ui_runtime.install_second_presentation_for_test();
-    let window = ui_runtime.dev_agent_window(id).expect("vended");
-    let at = window.id();
-    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
-    let recording: Recording = served(
-        &ui_runtime,
-        lease
-            .call::<method::RecordingStart>(RecordParams::input(Some(at)))
-            .expect("room"),
-    )
-    .expect("the recording starts");
-    let mut closes = EventFilter::new(EventName::WindowClosed);
-    closes.window = Some(at);
-    served(
-        &ui_runtime,
-        lease
-            .call::<method::EventsSubscribe>(SubscribeParams::new(vec![closes]))
-            .expect("room"),
-    )
-    .expect("the subscription is made");
-    let mut wait = lease
-        .call::<method::WaitFrames>(
-            serde_json::from_value(serde_json::json!({
-                "window": at,
-                "frames": 1_000_000,
-                "timeout_ms": 60_000,
-            }))
-            .expect("the parameters a client writes"),
+    for ending in ["close", "runtime drop"] {
+        let (mut ui_runtime, _window) = shown();
+        let id = ui_runtime.install_second_presentation_for_test();
+        let window = ui_runtime.dev_agent_window(id).expect("vended");
+        let at = window.id();
+        let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+        let recording: Recording = served(
+            &ui_runtime,
+            lease
+                .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+                .expect("room"),
         )
-        .expect("room");
-    let _report = ui_runtime.drain_commands();
-    assert!(wait.try_take().is_none(), "the wait is parked");
-    while lease.stream().try_next().is_some() {}
-    let reader = std::sync::Arc::new(ReadsAtAnswer {
-        lease: std::sync::Mutex::new(Some(lease)),
-        read: std::sync::Mutex::new(None),
-    });
-    wait.register(&std::task::Waker::from(std::sync::Arc::clone(&reader)));
+        .expect("the recording starts");
+        let mut closes = EventFilter::new(EventName::WindowClosed);
+        closes.window = Some(at);
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::EventsSubscribe>(SubscribeParams::new(vec![closes]))
+                .expect("room"),
+        )
+        .expect("the subscription is made");
+        let mut wait = lease
+            .call::<method::WaitFrames>(
+                serde_json::from_value(serde_json::json!({
+                    "window": at,
+                    "frames": 1_000_000,
+                    "timeout_ms": 60_000,
+                }))
+                .expect("the parameters a client writes"),
+            )
+            .expect("room");
+        let _report = ui_runtime.drain_commands();
+        assert!(wait.try_take().is_none(), "{ending}: the wait is parked");
+        while lease.stream().try_next().is_some() {}
+        let reader = std::sync::Arc::new(ReadsAtAnswer {
+            lease: std::sync::Mutex::new(Some(lease)),
+            read: std::sync::Mutex::new(None),
+        });
+        wait.register(&std::task::Waker::from(std::sync::Arc::clone(&reader)));
 
-    assert!(
-        ui_runtime.close_presentation_entered(id),
-        "the window closes"
-    );
-    let parked = wait
-        .try_take()
-        .expect("the close answers the wait")
-        .expect_err("a wait on a closed window");
-    assert_eq!(parked.code, ErrorCode::Gone, "{parked:?}");
-    let read = reader
-        .read
-        .lock()
-        .expect("unpoisoned")
-        .take()
-        .expect("the answer woke its asker");
-    let ended = read.iter().position(|event| {
-        matches!(event, Event::RecordingRow(row)
-            if row.recording == recording.recording && matches!(row.row, Row::End { .. }))
-    });
-    let closed = read
-        .iter()
-        .position(|event| matches!(event, Event::WindowClosed(_)));
-    assert!(
-        matches!((ended, closed), (Some(ended), Some(closed)) if ended < closed),
-        "the end row, then window.closed, were in the stream when the answer came: {read:?}"
-    );
-    let lease = reader
-        .lease
-        .lock()
-        .expect("unpoisoned")
-        .take()
-        .expect("the lease is held");
-    assert!(lease.stream().try_next().is_none(), "nothing follows them");
-    assert!(lease.stream().is_finished(), "and the stream ends");
-    assert!(lease.is_ended(), "the close ended the lease");
+        if ending == "close" {
+            assert!(
+                ui_runtime.close_presentation_entered(id),
+                "the window closes"
+            );
+        } else {
+            drop(ui_runtime);
+        }
+        let parked = wait
+            .try_take()
+            .unwrap_or_else(|| panic!("{ending}: the wait is answered"))
+            .expect_err("a wait on a closed window");
+        assert_eq!(parked.code, ErrorCode::Gone, "{ending}: {parked:?}");
+        let read = reader
+            .read
+            .lock()
+            .expect("unpoisoned")
+            .take()
+            .unwrap_or_else(|| panic!("{ending}: the answer woke its asker"));
+        let ended = read.iter().position(|event| {
+            matches!(event, Event::RecordingRow(row)
+                if row.recording == recording.recording && matches!(row.row, Row::End { .. }))
+        });
+        let closed = read
+            .iter()
+            .position(|event| matches!(event, Event::WindowClosed(_)));
+        assert!(
+            matches!((ended, closed), (Some(ended), Some(closed)) if ended < closed),
+            "{ending}: the end row, then window.closed, were in the stream when the answer \
+             came: {read:?}"
+        );
+        let lease = reader
+            .lease
+            .lock()
+            .expect("unpoisoned")
+            .take()
+            .expect("the lease is held");
+        assert!(
+            lease.stream().try_next().is_none(),
+            "{ending}: nothing follows them"
+        );
+        assert!(lease.stream().is_finished(), "{ending}: the stream ends");
+        assert!(lease.is_ended(), "{ending}: the lease ended");
+    }
 }
 
 /// A runtime's drop withdraws every window before any code of the application runs: a recording
@@ -1151,6 +1197,39 @@ fn a_refused_hold_spends_no_number() {
     assert_eq!(next.subscription, last + 1, "{next:?}");
 }
 
+/// A recording refused because the runtime registers no more input taps spends no number: after
+/// three such refusals, the window's first subscription is numbered 1.
+///
+/// Fails if the recording's number is minted before its tap is known to register.
+#[test]
+fn a_recording_refused_for_its_tap_spends_no_number() {
+    let (ui_runtime, window) = shown();
+    let at = window.id();
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    ui_runtime.input_taps().exhaust_registrations();
+    for n in 0..3 {
+        let refused = served(
+            &ui_runtime,
+            lease
+                .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+                .expect("room"),
+        )
+        .expect_err("no tap registers");
+        assert!(
+            refused.message.contains("input tap"),
+            "refusal {n}: {refused:?}"
+        );
+    }
+    let first = served(
+        &ui_runtime,
+        lease
+            .call::<method::EventsSubscribe>(subscribe_frames(at))
+            .expect("room"),
+    )
+    .expect("the subscription is made");
+    assert_eq!(first.subscription, 1, "{first:?}");
+}
+
 /// A window numbers its recordings and subscriptions below 2^32, so a JSON reader that holds a
 /// number as a double reads each exactly: from a mint started one short of its end, the next
 /// subscription is numbered `u32::MAX`, and the one after it and a recording are refused `busy`
@@ -1239,7 +1318,7 @@ fn a_lease_dropped_with_its_readers_waker_lets_no_panic_out() {
 }
 
 /// A holder's end answers `gone` every request it parked through the lease and still awaits: a
-/// wait, a read of the layer tree parked for the next scene and a semantics act held for its
+/// wait, a read of the layer tree parked for the next scene and a scroll act held for its
 /// target, and none of them stays parked in the window.
 ///
 /// Fails if a parked request outlives the lease it was asked through: a wait that runs to its
@@ -1286,10 +1365,7 @@ fn a_holders_end_answers_every_request_it_parked_gone() {
             "layer read",
             layers.try_take().map(|answer| answer.map(drop)),
         ),
-        (
-            "semantics act",
-            act.try_take().map(|answer| answer.map(drop)),
-        ),
+        ("scroll act", act.try_take().map(|answer| answer.map(drop))),
     ] {
         let refused = answered
             .unwrap_or_else(|| panic!("the end answers the {kind}"))

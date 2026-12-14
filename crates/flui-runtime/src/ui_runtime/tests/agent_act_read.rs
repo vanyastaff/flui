@@ -200,3 +200,36 @@ fn a_window_that_closes_first_leaves_an_outcome_that_ran_without_a_reading() {
     assert!(outcome.readback_failed, "the tree could not be read back");
     assert_eq!(outcome.snapshot, None);
 }
+
+/// A lease's end answers the reading an action asked through it still owes, without the
+/// reading: the action ran, and the window owes no reading of the lease any more.
+///
+/// Fails if the end leaves the reading owed, so it is answered at a later frame, after its lease
+/// ended.
+#[test]
+fn a_lease_end_answers_the_reading_its_action_owes_without_it() {
+    let (ui_runtime, presses, window, _sink) = shown();
+    let mut reply = tap_and_read(&ui_runtime, &window, Snapshot::Delta);
+    let _report = ui_runtime.drain_commands();
+    assert_eq!(presses.load(Ordering::Relaxed), 1, "the action ran");
+    assert!(reply.try_take().is_none(), "the reading waits for a frame");
+
+    let (lease, _window) = window.into_parts();
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    let outcome = reply
+        .try_take()
+        .expect("the lease's end answers the reading")
+        .expect("the action ran");
+    assert!(outcome.readback_failed, "{outcome:?}");
+    assert_eq!(outcome.snapshot, None, "{outcome:?}");
+    assert!(
+        ui_runtime
+            .presentations
+            .primary()
+            .agent_reads
+            .borrow()
+            .is_empty(),
+        "no reading stays owed"
+    );
+}

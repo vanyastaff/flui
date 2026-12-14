@@ -31,6 +31,11 @@ impl LeasedWindow {
     pub(crate) fn into_lease(self) -> WindowLease {
         self.lease
     }
+
+    /// The lease and the window apart, so a test ends the lease and keeps the window vended.
+    pub(crate) fn into_parts(self) -> (WindowLease, AgentWindow) {
+        (self.lease, self.window)
+    }
 }
 
 impl Deref for LeasedWindow {

@@ -1706,6 +1706,67 @@ fn a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed() {
     );
 }
 
+/// `events.unsubscribe` naming no window ends one of the connection's subscriptions to the app's
+/// events; a number the connection was never given, or one it ended already, is
+/// `unknown_handle` naming the subscription, and an ended subscription reads no later event.
+///
+/// Fails if the app's path refuses an unknown number with another code or without its handle,
+/// or leaves the subscription it was asked to end reading the log.
+#[test]
+fn an_app_subscription_ends_by_its_number_and_an_unknown_number_is_unknown_handle() {
+    let service = service(Limits::default(), None);
+    let waker = CountingWaker::new().shared().waker();
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    subscribed(
+        &mut session,
+        json!([{ "event": "app.reloaded" }]),
+        now,
+        &waker,
+    );
+    let mut unsubscribe = |id: u64, number: u64| {
+        session.receive(
+            &line(
+                &json!({ "id": id, "method": "events.unsubscribe", "params": {
+                "subscription": number
+            } }),
+            ),
+            now,
+        );
+        session.poll(now, &waker);
+        let answered = transmitted(&mut session);
+        assert_eq!(answered.len(), 1, "{answered:?}");
+        answered[0].clone()
+    };
+    let unknown = |answered: &Value, number: &str| {
+        assert_eq!(
+            (
+                &answered["error"]["code"],
+                &answered["error"]["kind"],
+                &answered["error"]["handle"]
+            ),
+            (
+                &json!("unknown_handle"),
+                &json!("subscription"),
+                &json!(number)
+            ),
+            "{answered:?}"
+        );
+    };
+    unknown(&unsubscribe(2, 2), "2");
+    let ended = unsubscribe(3, 1);
+    assert!(ended.get("error").is_none(), "{ended:?}");
+    unknown(&unsubscribe(4, 1), "1");
+
+    service.code_reloaded(reassembled(1));
+    session.poll(now, &waker);
+    assert_eq!(
+        transmitted(&mut session),
+        Vec::<Value>::new(),
+        "an ended subscription reads no later event"
+    );
+}
+
 /// A subscriber that does not read while more `app.reloaded` events are pushed than the service holds
 /// reads an `events.gap` counting the ones it lost, then the latest, in order, and none twice.
 #[test]

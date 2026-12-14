@@ -380,8 +380,9 @@ fn an_app_subscription_holds_nothing_in_a_window_and_ends_with_its_conversation(
         .presentations
         .get(presentation)
         .expect("the presentation is open");
-    assert!(
-        UiRuntime::with_leases(state, |leases| leases.is_vacant()).unwrap_or(true),
+    assert_eq!(
+        UiRuntime::with_leases(state, |leases| leases.is_vacant()),
+        Some(true),
         "the window's table holds nothing of the conversation's"
     );
 

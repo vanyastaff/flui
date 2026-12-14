@@ -982,3 +982,53 @@ fn a_subscriber_that_panics_as_the_submit_span_closes_does_not_lose_the_verdict(
         .expect("the scene was shown, so the read is answered")
         .expect("the layers are read");
 }
+
+/// A lease's end answers `gone` a layer read of it staged with a frame whose settlement has not
+/// arrived, and the frame keeps no read of it.
+///
+/// Fails if the end answers only the reads parked for the next scene, so a staged one waits for
+/// the settlement and is answered with the scene's layers after its lease ended.
+#[test]
+fn a_lease_end_answers_a_layer_read_staged_in_a_pending_frame_gone() {
+    use crate::sink::SubmitVerdict;
+    use crate::ui_runtime::PendingFrame;
+
+    let (ui_runtime, window) = shown();
+    let mut parked = park_layers(
+        &ui_runtime,
+        &window,
+        InspectParams::new(window_id(&ui_runtime)),
+    );
+    frame(
+        &ui_runtime,
+        &mut ScriptedSink::new(|_, _| SubmitVerdict::Queued),
+    );
+    let presentation = ui_runtime
+        .presentations
+        .get(ui_runtime.presentation_id())
+        .expect("the primary presentation is open");
+    let staged = || {
+        presentation
+            .pending_frames
+            .borrow()
+            .iter()
+            .map(PendingFrame::staged_layer_reads)
+            .sum::<usize>()
+    };
+    assert!(parked.try_take().is_none(), "the scene is not settled yet");
+    assert!(
+        presentation.agent_layer_reads.borrow().is_empty(),
+        "the read left the parking list"
+    );
+    assert_eq!(staged(), 1, "the read is staged with the queued frame");
+
+    let (lease, _window) = window.into_parts();
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    let error = parked
+        .try_take()
+        .expect("the lease's end answers it")
+        .expect_err("its lease ended");
+    assert_eq!(error.code, ErrorCode::Gone, "{error:?}");
+    assert_eq!(staged(), 0, "the pending frame keeps no read of the lease");
+}
