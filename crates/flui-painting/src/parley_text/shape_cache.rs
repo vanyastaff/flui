@@ -31,6 +31,7 @@
 
 use std::hash::Hasher as _;
 use std::mem::{size_of, size_of_val};
+use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
@@ -307,6 +308,15 @@ impl ShapeKey {
     }
 }
 
+/// An empty table of remembered hashes that holds at most `bound` (one when
+/// `bound` is zero: [`ShapeCache::offer`] then remembers none). It allocates
+/// no room up front: `LruCache::new` would reserve the whole bound.
+fn seen_table(bound: usize) -> LruCache<u64, ()> {
+    let mut seen = LruCache::unbounded();
+    seen.resize(NonZeroUsize::new(bound).unwrap_or(NonZeroUsize::MIN));
+    seen
+}
+
 /// Whether `spans`' texts, one after another, are `text`.
 fn spans_text_is(spans: &[(String, Option<TextStyle>)], text: &str) -> bool {
     spans
@@ -553,7 +563,9 @@ pub(crate) struct ShapeCache {
     bytes: usize,
     /// Hashes of paragraphs laid out once and not kept, the least recently
     /// seen forgotten first. Grown as hashes come, so a context that lays out
-    /// a few paragraphs holds room for a few.
+    /// a few paragraphs holds room for a few; its capacity is the bound, so at
+    /// the bound a new hash takes the forgotten one's node instead of freeing
+    /// it and allocating another.
     seen: LruCache<u64, ()>,
     bounds: ShapeCacheBounds,
 }
@@ -583,7 +595,7 @@ impl Default for ShapeCache {
             generation: 0,
             entries: LruCache::unbounded(),
             bytes: 0,
-            seen: LruCache::unbounded(),
+            seen: seen_table(SEEN),
             bounds: ShapeCacheBounds::default(),
         }
     }
@@ -625,11 +637,7 @@ impl ShapeCache {
         if self.bounds.entries == 0 || self.bounds.seen == 0 {
             return;
         }
-        if self.seen.pop(&miss.hash).is_none() {
-            if self.seen.len() >= self.bounds.seen {
-                self.seen.pop_lru();
-            }
-            self.seen.put(miss.hash, ());
+        if !self.remember(miss.hash) {
             return;
         }
         let paragraph_bytes = held_bytes(paragraph);
@@ -666,11 +674,23 @@ impl ShapeCache {
         );
     }
 
+    /// Whether `hash` was seen since it was last forgotten, forgetting it if
+    /// so; otherwise it is remembered, the least recently seen hash forgotten
+    /// at the bound.
+    fn remember(&mut self, hash: u64) -> bool {
+        if self.seen.pop(&hash).is_some() {
+            return true;
+        }
+        self.seen.put(hash, ());
+        false
+    }
+
     /// Keeps at most what `bounds` allows from now on, dropping every kept
     /// paragraph and remembered hash.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn bound(&mut self, bounds: ShapeCacheBounds) {
         self.clear();
+        self.seen = seen_table(bounds.seen);
         self.bounds = bounds;
     }
 
@@ -702,7 +722,7 @@ impl ShapeCache {
 mod tests {
     use flui_foundation::TextDirection;
 
-    use super::{ParagraphSpec, ShapeKey, key_bytes};
+    use super::{ParagraphSpec, ShapeCache, ShapeCacheBounds, ShapeKey, key_bytes};
     use crate::typography::{FontWeight, TextAlign, TextStyle};
 
     fn spec(spans: &[(String, Option<TextStyle>)]) -> ParagraphSpec<'_> {
@@ -794,6 +814,29 @@ mod tests {
             key_bytes(&spec, "Some words"),
             size_of::<ShapeKey>() + "Inter".len() + "Mono".len() + "…".len()
         );
+    }
+
+    /// The remembered hashes hold their bound and no more, the least
+    /// recently seen forgotten first, a hash seen again forgotten as it is
+    /// found; their capacity is the bound, so that a hash past it takes the
+    /// forgotten one's node.
+    #[test]
+    fn the_seen_hashes_forget_the_least_recently_seen_at_their_bound() {
+        let mut cache = ShapeCache::default();
+        assert_eq!(cache.seen.cap().get(), super::SEEN);
+        assert_eq!(cache.seen.len(), 0, "no room is taken up front");
+        cache.bound(ShapeCacheBounds {
+            seen: 3,
+            ..ShapeCacheBounds::default()
+        });
+        assert_eq!(cache.seen.cap().get(), 3);
+        for hash in 1..=4 {
+            assert!(!cache.remember(hash), "{hash} is new");
+        }
+        assert_eq!(cache.seen.len(), 3);
+        assert!(!cache.remember(1), "1 was forgotten for 4");
+        assert!(cache.remember(3), "3 is remembered");
+        assert!(!cache.remember(3), "3 was forgotten when it was found");
     }
 
     /// A spec whose spans differ from the key's in their text, their
