@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::geometry::Size;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::ImeEvent;
 use flui_platform::text::store::{
     CommitGate, CompositionEnd, LockGrant, LockOutcome, LockTiming, OwnerCalls, TextStore,
@@ -415,9 +416,22 @@ mod edit_session {
     #[implement(ITfEditSession, Agile = false)]
     pub(in super::super) struct TakesRange(pub(in super::super) ComState<Taking>);
 
+    /// Edit session that ends an existing TSF composition cleanly.
+    #[implement(ITfEditSession, Agile = false)]
+    pub(in super::super) struct EndsComposition(pub(in super::super) ComState<ITfComposition>);
+
     static_assertions::assert_impl_all!(StartsComposition: Send, Sync);
     static_assertions::assert_impl_all!(IgnoresTermination: Send, Sync);
     static_assertions::assert_impl_all!(TakesRange: Send, Sync);
+    static_assertions::assert_impl_all!(EndsComposition: Send, Sync);
+
+    impl ITfEditSession_Impl for EndsComposition_Impl {
+        fn DoEditSession(&self, cookie: u32) -> windows_core::Result<()> {
+            let composition = self.0.get()?;
+            // SAFETY: plain COM call inside the edit session TSF granted.
+            unsafe { composition.EndComposition(cookie) }
+        }
+    }
 
     /// What a [`TakesRange`] works on, and the range it took.
     pub(in super::super) struct Taking {
@@ -474,6 +488,31 @@ fn start_tsf_composition(services: &TextServices, length: i32) -> ITfComposition
         .borrow_mut()
         .take()
         .expect("the edit session started a composition")
+}
+
+/// End `composition` inside a TSF read-write edit session, firing
+/// `OnEndComposition` and letting any deferred status reopen run once the lock
+/// releases.
+fn end_tsf_composition(services: &TextServices, composition: &ITfComposition) {
+    let context = match &*services.serving.borrow() {
+        Serving::Field(document) => document.context.clone(),
+        Serving::Nothing | Serving::Shutdown => panic!("no document is open"),
+    };
+    let as_session: ITfEditSession =
+        edit_session::EndsComposition(ComState::new(Rc::new(composition.clone()))).into();
+    // SAFETY: a plain COM call on the window's owner thread.
+    let answer = unsafe {
+        context.RequestEditSession(
+            services.client_id,
+            &as_session,
+            TF_ES_SYNC | TF_ES_READWRITE,
+        )
+    };
+    assert_eq!(
+        answer.map(|session| session.0),
+        Ok(0),
+        "TSF ran the end-composition edit session"
+    );
 }
 
 /// A completion TSF refuses replaces the document; that teardown's observer
@@ -664,28 +703,33 @@ fn a_protection_change_reaches_tsf_as_a_new_context(hwnd: HWND) {
     services.shutdown();
 }
 
-/// A protection change on a field TSF composes in: the composition is ended
-/// in the document that owns it before the document is replaced, so the
-/// store keeps no composing range that no context owns, and keeps its text.
+/// A protection change on a field TSF composes in waits until the composition
+/// ends (`TextStoreObserver::status_changed`), preserving the preedit while
+/// composing, then reopens the document protected once `OnEndComposition` runs.
 fn a_protection_change_ends_the_composition_first(hwnd: HWND) {
     let services =
         TextServices::activate(window_ref(hwnd), unscaled(), apartment()).expect("TSF activates");
     let store = composing_store();
     services.focus_store(Some(erased(&store)));
-    let _composition = start_tsf_composition(&services, 2);
+    let composition = start_tsf_composition(&services, 2);
     assert!(store.composition().is_some(), "the field composes");
     store.set_protected(true);
-    assert_eq!(store.composition(), None, "the composition was ended");
+    assert!(
+        store.composition().is_some(),
+        "protection change does not drop active composition"
+    );
+    end_tsf_composition(&services, &composition);
+    assert_eq!(store.composition(), None, "the composition ended");
     assert_eq!(store.text(), "abかな", "keeping the text");
     assert!(
         !tsf_sees_no_hidden_text(&associated_context(&services)),
-        "the new document is protected"
+        "the reopened document is protected"
     );
     services.shutdown();
 }
 
-/// The same when TSF refuses to end the composition (the store refuses its
-/// synchronous lock): the composition is committed in place instead.
+/// When TSF refuses to end a composition during completion (the store refuses
+/// its synchronous lock), the composition is committed in place instead.
 fn a_protection_change_whose_termination_is_refused_commits_in_place(hwnd: HWND) {
     let services =
         TextServices::activate(window_ref(hwnd), unscaled(), apartment()).expect("TSF activates");
@@ -704,15 +748,15 @@ fn a_protection_change_whose_termination_is_refused_commits_in_place(hwnd: HWND)
     );
     services.focus_store(Some(store.clone()));
     let _composition = start_tsf_composition(&services, 2);
+    let state = match &*services.serving.borrow() {
+        Serving::Field(document) => Rc::clone(&document.state),
+        Serving::Nothing | Serving::Shutdown => panic!("no document is open"),
+    };
     store.refuse_sync.set(true);
-    store.inner.set_protected(true);
+    services.reopen(&state);
     store.refuse_sync.set(false);
     assert_eq!(store.inner.composition(), None, "committed in place");
     assert_eq!(store.inner.text(), "abかな", "keeping the text");
-    assert!(
-        !tsf_sees_no_hidden_text(&associated_context(&services)),
-        "the new document is protected"
-    );
     services.shutdown();
 }
 
@@ -736,9 +780,15 @@ fn a_refused_commit_in_place_after_a_refused_termination_is_reported_once(hwnd: 
     );
     services.focus_store(Some(store.clone()));
     let _composition = start_tsf_composition(&services, 2);
+    let state = match &*services.serving.borrow() {
+        Serving::Field(document) => Rc::clone(&document.state),
+        Serving::Nothing | Serving::Shutdown => panic!("no document is open"),
+    };
     store.refuse_sync.set(true);
     store.refuse_async.set(true);
-    let reports = crate::text::refusal::reports_in(|| store.inner.set_protected(true));
+    let reports = crate::text::refusal::reports_in(|| {
+        services.reopen(&state);
+    });
     store.refuse_sync.set(false);
     store.refuse_async.set(false);
     assert_eq!(reports, 1, "the refused commit is reported once");
@@ -1029,7 +1079,7 @@ fn a_window_offers_its_text_services_as_its_host() {
 }
 
 /// Records which sink notifications the text services sent.
-struct SinkNotifications(Arc<parking_lot::Mutex<Vec<String>>>);
+struct SinkNotifications(Arc<CrossThreadMutex<Vec<String>>>);
 
 impl tracing::Subscriber for SinkNotifications {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -1101,7 +1151,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
     let host = win32
         .text_store_host(OwnerThreadToken::new())
         .expect("a real window offers its host");
-    fn count(notifications: &parking_lot::Mutex<Vec<String>>) -> usize {
+    fn count(notifications: &CrossThreadMutex<Vec<String>>) -> usize {
         notifications
             .lock()
             .iter()
@@ -1126,7 +1176,7 @@ fn a_moved_window_tells_tsf_its_layout_changed() {
             .expect("move the window");
         }
     }
-    let notifications = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let notifications = Arc::new(CrossThreadMutex::new(Vec::new()));
     let layout_changes = || count(&notifications);
     let move_by = |dx: i32| move_window(hwnd, dx);
     tracing::subscriber::with_default(SinkNotifications(Arc::clone(&notifications)), || {

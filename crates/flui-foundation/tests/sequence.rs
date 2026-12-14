@@ -1,6 +1,6 @@
 //! `InputSequenceId` issue contract (ADR-0207 §4).
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 use std::num::NonZeroU64;
 
 use flui_foundation::{
@@ -10,7 +10,7 @@ use flui_foundation::{
 #[test]
 fn input_sequence_ids_are_never_reused() {
     let mint = IdMint::<InputSequenceId>::new();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     let mut last = None;
     for _ in 0..1_000 {
         let id = mint.next().expect("a fresh mint has ids to issue");
@@ -76,7 +76,7 @@ fn the_atomic_mint_issues_the_same_sequence_the_owner_local_mint_does() {
 #[test]
 fn the_atomic_mint_issues_ids_from_any_thread() {
     let shared = AtomicIdMint::<NonZeroU64>::new();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     for _ in 0..1_000 {
         let id = shared.next().expect("a fresh mint has ids to issue");
         assert!(seen.insert(id), "{id:?} was issued twice");

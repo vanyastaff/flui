@@ -4,7 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_platform::DisplaySnapshot;
+use flui_platform::{DisplayId, DisplaySnapshot};
 
 use super::{LastInput, OutputName, WaylandClipboard, WaylandDrag, WaylandInput};
 use crate::error::PlatformError;
@@ -43,7 +43,7 @@ pub(crate) trait WaylandHost: 'static {
     /// Drag and drop over and from the windows, made on the owner thread,
     /// hearing the drags through `devices`, starting sessions under the
     /// pointer grabs `last_input` holds, and calling `wake` to have the
-    /// loop send what another thread asked of a drag.
+    /// loop turn when a fetch ends or a step sent a request.
     fn drag(
         devices: DataDevices,
         last_input: LastInput,
@@ -79,6 +79,9 @@ pub(crate) trait WaylandDisplays: StaleOnWake {
     /// (`OnOutputs::read`); an output the snapshot does not hold yet
     /// marks it stale.
     fn on_outputs(&self, entered: &[OutputName], live: &dyn Fn(OutputName) -> bool) -> OnOutputs;
+
+    /// The live output matching `display`, if any.
+    fn output_of(&self, display: DisplayId, live: &[OutputName]) -> Option<OutputName>;
 
     /// Keep the outputs current, waking the owner behind `signal` when
     /// they change, until the watch is dropped.

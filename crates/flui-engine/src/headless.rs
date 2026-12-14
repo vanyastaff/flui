@@ -44,6 +44,10 @@ pub struct HeadlessRenderer {
     /// starts while another is running on the same renderer is refused with
     /// [`Error::FrameAlreadyActive`].
     capture: RefCell<Capture>,
+    /// The adapter the device was made on, read once: it never changes, and
+    /// a read during a capture would otherwise find `capture` borrowed.
+    #[cfg(feature = "testing")]
+    adapter: wgpu::AdapterInfo,
 }
 
 impl std::fmt::Debug for HeadlessRenderer {
@@ -103,6 +107,8 @@ impl HeadlessRenderer {
         // Every capture draws in one format, so its pipelines can be built
         // while the caller prepares the first tree.
         context.warm_pipelines(CAPTURE_FORMAT, crate::pipelines::WarmupScope::FirstFrame);
+        #[cfg(feature = "testing")]
+        let adapter = context.adapter_info();
         Self {
             capture: RefCell::new(Capture {
                 context,
@@ -110,6 +116,8 @@ impl HeadlessRenderer {
                 hdr_slot: None,
                 mint: SlotMint::default(),
             }),
+            #[cfg(feature = "testing")]
+            adapter,
         }
     }
 
@@ -219,6 +227,15 @@ impl HeadlessRenderer {
     /// As [`render_scene`](Self::render_scene).
     pub fn render_layer_tree(&self, tree: &LayerTree, size: (u32, u32)) -> Result<Vec<u8>> {
         self.render_content(&flui_layer::SceneVersion::from_tree(tree), size)
+    }
+
+    /// The adapter this renderer draws on, as wgpu reports it: its name and
+    /// driver info are how a golden names the one adapter its references
+    /// were drawn on (ADR-0400 §6).
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.adapter
     }
 
     /// Validate and pre-compile `program` into the renderer's AOT pipeline
@@ -534,7 +551,7 @@ pub(crate) fn readback_texels(
             depth_or_array_layers: 1,
         },
     );
-    let copied = domain.submit(domain.prepare(vec![encoder.finish()], Vec::new())?)?;
+    let copied = domain.submit(domain.prepare(encoder.finish(), Vec::new())?)?;
 
     map_for_read(device, staging.slice(..), copied)?;
 
@@ -800,12 +817,11 @@ impl RetainedCapture {
                 .register(
                     id,
                     texture,
-                    crate::resources::external_textures::ExternalTextureDescriptor {
-                        sampling: crate::resources::external_textures::ExternalSampling::Nearest,
-                        alpha: crate::resources::external_textures::ExternalAlpha::Straight,
-                        color:
-                            crate::resources::external_textures::ExternalColorEncoding::EncodedSrgb,
-                    },
+                    crate::resources::external_textures::ExternalTextureDescriptor::new(
+                        crate::resources::external_textures::ExternalSampling::Nearest,
+                        crate::resources::external_textures::ExternalAlpha::Straight,
+                        crate::resources::external_textures::ExternalColorEncoding::EncodedSrgb,
+                    ),
                 )
                 .expect("supported test texture");
         }
@@ -833,6 +849,13 @@ impl RetainedCapture {
     /// once an entry goes a frame unused.
     pub(crate) fn mark_image_atlas_full(&mut self) {
         self.painter.mark_image_atlas_full();
+    }
+
+    /// The capture's glyph atlas misses and evictions since its painter was
+    /// made.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn glyph_churn(&self) -> crate::resources::glyph_atlas::GlyphChurn {
+        self.painter.glyph_churn()
     }
 
     /// How many faces the capture's glyph rasterizer has registered.
@@ -1155,6 +1178,12 @@ impl RetainedCapture {
 
     pub(crate) fn mark_full_repaint(&mut self) {
         self.frame.mark_full_repaint();
+    }
+
+    /// The calls the capture's painter made into a lyon tessellator since it
+    /// was made.
+    pub(crate) const fn tessellator_calls(&self) -> u64 {
+        self.painter.batcher.tessellator.lyon_calls()
     }
 }
 

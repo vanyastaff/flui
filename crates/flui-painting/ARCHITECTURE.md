@@ -2,7 +2,7 @@
 
 `flui-painting` is two things under one name: the recorder that turns a
 render object's (or a `CustomPaint` painter's) drawing into a
-[`DisplayList`](src/display_list/mod.rs), and the text stack that shapes an
+[`DisplayList`](src/display_list.rs), and the text stack that shapes an
 inline span on Parley, answers layout queries on the result and hands the
 engine a rasterizer for its glyphs. Nothing is rasterised here — `flui-engine`
 replays the list.
@@ -22,16 +22,17 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or inset box shadow's bounded blur) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs` | `TextPainter`; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
-| Parley shaping | `parley_text/{shape,shape_cache,caret}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
+| Parley shaping | `parley_text/{shape,shape_cache,caret}.rs`, `parley_text/shape/display.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,colr,bitmap,msdf}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, bitmap strikes, and 3-channel MSDF), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
-| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (`Rgba8` and `Ktx2Image` `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` containers with mipmaps), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
-| Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional and hemisphere lights), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
+| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (`Rgba8` and `Ktx2Image` `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` containers with mipmaps, decoded by `Image::decode` and on the CPU for `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
+| Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,light,radiance,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha sRGB; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing/mod.rs` | `record`, the collection and host-scan queries tests read, and `EVERY_BLEND_MODE`, a list a compile-time match keeps complete (`testing` feature) |
+| Test support | `testing.rs`, `testing/colr_font.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and `colrv1_gradient_font`, a generated `COLRv1` face that draws a colour glyph on any host (`testing` feature) |
+| Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
 ---
 
@@ -64,7 +65,10 @@ Non-finite input is refused at record, by the op's kind
 (through a flag `Path`'s edits keep current) and its paint's values (checked
 once, when the canvas interns the paint). A refused draw is left out, a clip
 becomes an intersection with an empty rectangle, a save-layer opens
-unbounded, and a scope marker under a non-finite transform is kept under the
+unbounded (replacing a non-finite paint with a default fill that preserves its
+colour, blend mode, and anti-alias flag, while keeping an already-finite paint
+unchanged), and a scope marker under a non-finite
+transform is kept under the
 identity, so every scope stays balanced and the list's extents stay finite.
 `DisplayList::non_finite` counts the refusals, `append` sums them and
 `Canvas::finish` warns once when one is not zero. The canvas has no
@@ -79,9 +83,11 @@ panics leaves an empty canvas (ADR-0306 §7).
 
 The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-command-representation.md)).
 
-`Paint` is interned per canvas: each `draw_*` scans a small pool of `Arc<Paint>`s
-for an equal paint and shares the `Arc` (`Canvas::intern_paint`,
-`src/canvas/mod.rs:101`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
+`Paint` is interned per canvas (`Canvas::intern_paint`, `src/canvas.rs`):
+repeated draws check the last interned slot first, recordings up to eight
+distinct paints scan `paint_pool` directly without allocating an index, and
+recordings that intern more than eight distinct paints populate a
+SipHash-seeded `HashMap` bucket index that `take_recording` and `reset` drop. `Path` is copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
@@ -114,7 +120,7 @@ atlas, and a colour filter) live in the list's payload buffer, which `clear`
 empties and keeps, and the op holds a `PayloadId<T>` that
 `DrawCommand::payload` resolves; a payload equal to the last one stored, known
 without building it, is stored once (ADR-0333). `const` assertions in
-`src/display_list/mod.rs` hold `DrawOp` at most 64 bytes and a stored command
+`src/display_list.rs` hold `DrawOp` at most 64 bytes and a stored command
 at most 72; `display_list_record` (criterion) measures the recording cost.
 
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`
@@ -167,10 +173,15 @@ kept with it, so a later painter of the paragraph paints that
 `ShapedParagraph` instead of collecting its glyphs again; a painter that
 recolours its runs builds its own. A paragraph lays out into a shaping of its
 own and moves into an `Arc` only when it is kept, and a spec seen once is
-remembered by its hash alone, so a counter or the rows of a scrolled list
-allocate nothing for the cache. It holds at most 128 paragraphs and an
-estimate of 512 KiB of their buffers and paintings, least recently used out;
-a registration (the collection's generation) and `reclaim` drop it.
+remembered by its hash alone (16 384 hashes, the least recently seen
+forgotten first), so a counter or the rows of a scrolled list hold no
+paragraph for the cache. It holds at most 16 384 paragraphs and an estimate of
+32 MiB of their buffers and paintings, least recently used out, found by hash
+in constant time: the labels of a page of a few thousand rows, where Skia's
+128 entries hold a screen, so a page shown again shares every shaping of its
+last visit. A kept paragraph whose page is mounted is the `Arc` its painter
+holds, counted against the bound and held once. A registration (the
+collection's generation) and `reclaim` drop it.
 `shape_cache_contract` holds the key, the admission, the shared painting and
 both resets.
 
@@ -296,8 +307,7 @@ The public `glyph_images_admit_only_complete_mask_and_color_buffers` row in
 format/length disagreement, empty-axis extremes, overflow and a healthy next
 image. `compile_fail::trybuild_ui` pins E0451 for literal construction, E0616
 for dimension mutation and E0594 for pixel mutation through the getter, with a
-passing constructor-and-getter caller. `GlyphImage`'s compile-fail doctests
-illustrate these restrictions. The bitmap oracle continues to
+passing constructor-and-getter caller. The bitmap oracle continues to
 pin actual producer output.
 
 ---
@@ -1025,7 +1035,13 @@ travel raw and are interned by the raster side's registry
 (`FontRegistry::prepare_run`), whose `VariationId`s mean nothing to another
 registry. Native line alignment places each line within the allocated box;
 explicit direction resolves Start/End while center/right/justify retain their
-own placement rules.
+own placement rules. The paragraph's tables (lines, faces, runs, glyphs,
+coordinates, spans) are `SmallVec`s whose inline capacities fit a short
+one-line label in the bytes the boxed slices took, so painting such a label
+allocates its text and the `Arc` and nothing else; a larger table spills to
+the heap whole. `ParagraphLayout::shaped_with` builds them
+(`parley_text/shape/display.rs`), and `perf_scaling_a_label_change_costs_the_same_on_any_tree_size`
+holds the count.
 
 **Why:** a retained layer replays a picture recorded frames earlier, so a
 table of the blobs this frame's recorders named would miss a replayed
@@ -1380,6 +1396,23 @@ and optional Paint survive dispatch. ADR-0115 specifies the command, instance
 and replay contract; actual producer readbacks join the engine's existing
 `painter_images_and_offscreen_results_read_back_as_specified` family.
 
+### Decoding at a size
+
+`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into RGBA8 pixels at the
+source's size, refusing a header whose size passes `MAX_DECODED_IMAGE_BYTES` before any pixel
+decodes. `Image::decode_at(bytes, size_for)` decodes in full under the same limits and keeps the
+size `size_for` answers for the source's size, each axis in `1..=source`: it reduces through
+`fast_image_resize`, in premultiplied alpha where the source has an alpha channel, with a box
+filter where both axes keep half or less and a triangle filter where either keeps more, where a
+box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
+the source's size, which layout reads, so a reduced decode lays out as the full one.
+
+`ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
+or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.
+`decode_step` rounds the size a source is drawn at up to the smallest step `source × 2^(-k/4)`
+at least as large. `ImageRequest`, `DecodedImage` and `decode_step` build without the `decode`
+feature, since `flui-widgets`' image providers name them with or without it.
+
 ### Radial decoration carries both defining circles
 
 Radial decoration resolves the focal alignment and initial radius along with
@@ -1425,3 +1458,25 @@ interpolates through `Path::lerp`, inheriting its domain. The algorithm and the
 `material_shapes` parameters are checked against androidx.graphics.shapes and
 Material's shapes at the revisions named in `shapes_contract`; the code is not a
 port. The rows of `shapes_contract` pin each boundary.
+
+### 26. A border paints the widths it was resolved to at the device pixel ratio
+
+An authored `Border` has no paint and no insets (ADR-0425 §5). `Border::resolve(ratio)` gives a
+`ResolvedBorder` (`styling/resolved_border.rs`) whose each painting side is
+`resolve_stroke_width` of its width, a whole number of device pixels; a side that is missing,
+hidden, not positive or not finite paints nothing and insets nothing, and a solid side whose
+width is not finite makes the painters refuse the border as the canvas refuses any draw whose
+geometry is not finite. `BoxDecoration::paint` and `TableBorder::paint` take the
+`DevicePixelRatio` and resolve once, so the inset shadow's padding edge and the band are one
+width, and a render object that resolved the same border in layout (`RenderContainer`) lays its
+child out at `ResolvedBorder::insets`. Each band's inner edge is its outer edge moved by the
+resolved width, so the engine, which fits both edges, draws them that many pixels apart at any
+fractional offset. A uniform border is one ring; a border whose painting sides share one colour
+under a radius is one ring too, its inner shape inset per side with each corner's radii shrunk
+by the sides beside it, as Flutter's `paintNonUniformBorder` does; any other border is four
+rectangles, square. A table's interior lines are lines parallel to an axis with butt caps at the
+resolved width, which the engine fits like a rectangle; a stroked path is never fitted.
+`a_one_logical_pixel_border_is_one_device_pixel` and
+`a_divider_and_a_line_of_one_logical_pixel_are_whole_device_pixels`
+(`crates/flui-engine/src/tests/stroke_width_readback.rs`) read each band back at ratios 1.25, 1.5,
+1.75 and 2.0 and four device origins.

@@ -146,6 +146,7 @@ pub trait Protocol: Debug + Clone + Copy + sealed::Sealed + 'static {
     fn name() -> &'static str;
 
     /// Default geometry for uninitialized state.
+    #[must_use]
     fn default_geometry() -> Self::Geometry {
         Self::Geometry::default()
     }
@@ -251,6 +252,18 @@ pub trait Protocol: Debug + Clone + Copy + sealed::Sealed + 'static {
     ) -> R
     where
         Self: Sized;
+
+    /// Whether a layout pass run against `ctx` asked to drop cached dry
+    /// queries on this node and its ancestors.
+    fn layout_invalidated_dry_cache(_ctx: &Self::ErasedLayoutContext<'_>) -> bool {
+        false
+    }
+
+    /// Whether a layout pass run against `ctx` marked itself provisional
+    /// (for example, a layout builder whose child build is still pending).
+    fn layout_was_provisional(_ctx: &Self::ErasedLayoutContext<'_>) -> bool {
+        false
+    }
 }
 
 // ============================================================================

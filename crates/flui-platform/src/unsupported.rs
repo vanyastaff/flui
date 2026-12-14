@@ -209,13 +209,7 @@ impl fmt::Display for UnsupportedReason {
 /// this crate, so it can gain a field (the name of the capability asked
 /// for, ADR-0152) without breaking anyone:
 ///
-/// ```compile_fail,E0639
-/// use flui_platform::{Unsupported, UnsupportedReason};
-///
-/// let forged = Unsupported {
-///     reason: UnsupportedReason::NotOnThisPlatform,
-/// };
-/// ```
+/// `tests/compile_fail/unsupported_is_not_a_literal.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// ```
 /// use flui_platform::{Unsupported, UnsupportedReason};

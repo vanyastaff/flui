@@ -130,7 +130,8 @@ pub(crate) mod pinch {
     //! `GestureEvent.scale` and `.rotation` are cumulative from `gesturestart`
     //! (rotation in degrees, clockwise positive); [`GestureTracker`] turns them
     //! into the per-step factor and radians the shared accumulator takes, and the
-    //! same refusal applies to its first event.
+    //! same refusal applies to its first event. An event's scale and rotation
+    //! are one change, which the window hears as one update.
 
     #![forbid(unsafe_code)]
 
@@ -206,6 +207,7 @@ pub(crate) mod pinch {
                 component: GestureComponent::Scale,
                 phase: GesturePhase::Ended,
                 delta: GestureDelta::None,
+                with_next: false,
             },
             deadline,
         )
@@ -253,6 +255,7 @@ pub(crate) mod pinch {
                 component: GestureComponent::Scale,
                 phase: GesturePhase::Cancelled,
                 delta: GestureDelta::None,
+                with_next: false,
             })
         }
 
@@ -291,6 +294,7 @@ pub(crate) mod pinch {
                             GesturePhase::Began
                         },
                         delta,
+                        with_next: false,
                     })
                 }
             }
@@ -407,11 +411,13 @@ pub(crate) mod pinch {
                     component: GestureComponent::Scale,
                     phase,
                     delta: scale_delta,
+                    with_next: true,
                 }),
                 Some(GestureReading {
                     component: GestureComponent::Rotation,
                     phase,
                     delta: rotation_delta,
+                    with_next: false,
                 }),
             ]
         }
@@ -425,6 +431,7 @@ pub(crate) mod pinch {
                 component: GestureComponent::Scale,
                 phase: GesturePhase::Cancelled,
                 delta: GestureDelta::None,
+                with_next: false,
             })
         }
 

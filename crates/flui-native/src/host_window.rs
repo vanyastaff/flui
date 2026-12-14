@@ -157,20 +157,9 @@ pub trait HostWindow: Any + sealed::Sealed + PlatformWindow {
     /// Callable only inside this crate, because only this crate, on the
     /// owner thread (through [`OwnerPlatform`](crate::OwnerPlatform)),
     /// can build the token. Outside it, the token's type is not exported
-    /// beside this trait. `trybuild_ui::ui_tests` pins both the private-import
-    /// and missing-`Default` diagnostics and a valid owner-capability caller:
-    ///
-    /// ```compile_fail,E0432
-    /// use flui_native::OwnerThreadToken;
-    /// ```
-    ///
-    /// nor conjured:
-    ///
-    /// ```compile_fail,E0277
-    /// fn read(window: &dyn flui_native::HostWindow) {
-    ///     let _ = window.text_store_host(Default::default());
-    /// }
-    /// ```
+    /// beside this trait (`tests/ui/owner_thread_token_is_private.rs`), nor conjured by
+    /// `Default` (`tests/ui/owner_thread_token_has_no_default.rs`); `tests/compiler_guards.rs`
+    /// pins both diagnostics beside a valid owner-capability caller.
     fn text_store_host(&self, owner: OwnerThreadToken) -> Option<Rc<dyn TextStoreHost>>;
 
     /// What the window system does with this window's last frame while it

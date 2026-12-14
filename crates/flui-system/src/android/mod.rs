@@ -141,8 +141,7 @@ mod tests {
         for stated in [
             format!("public static final int PROTOCOL = {PROTOCOL};"),
             "FluiCallback(long handle) {".to_owned(),
-            "private static native void called(long handle, String method, int argument);"
-                .to_owned(),
+            "private native void called(long handle, String method, int argument);".to_owned(),
             "private static native void released(long handle);".to_owned(),
         ] {
             assert!(callback.contains(&stated), "FluiCallback states `{stated}`");

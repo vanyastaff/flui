@@ -6,7 +6,9 @@
 //! without running any cleanup.
 
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -46,25 +48,25 @@ const REMEMBERED_EXITS: usize = 256;
 /// their own, so `kill` can say so instead of "not launched".
 #[derive(Debug, Default)]
 struct Tracked {
-    running: HashMap<u32, Child>,
+    running: FxHashMap<u32, Child>,
     /// Spawned, but not yet admitted by the desktop identity registry.
     /// Only their launch token can address these children until publication.
-    pending: std::collections::HashSet<u32>,
+    pending: FxHashSet<u32>,
     /// `(pid, exit code)`, oldest first.
     exited: VecDeque<(u32, Option<i32>)>,
     /// Per pid, the launches that returned it and whose caller may hold it
     /// (an abandoned launch's caller never got the pid, so it is dropped):
     /// with two, a `kill` of the pid cannot tell which launch it means.
-    returned: HashMap<u32, std::collections::HashSet<u64>>,
+    returned: FxHashMap<u32, FxHashSet<u64>>,
     /// Pids a `kill` is ending right now.
-    ending: std::collections::HashSet<u32>,
+    ending: FxHashSet<u32>,
     /// How many launches were recorded, and which one each pid's child in
     /// `running` came from: a pid a later launch reused names that one.
     launches: u64,
-    launch_of: HashMap<u32, u64>,
+    launch_of: FxHashMap<u32, u64>,
     /// The start time read at each running child's spawn, through its
     /// handle.
-    start_of: HashMap<u32, Option<u64>>,
+    start_of: FxHashMap<u32, Option<u64>>,
     /// Launches between their spawn and their entry in `running`.
     launching: usize,
     /// Set by shutdown's `kill_all`: nothing is launched after it.

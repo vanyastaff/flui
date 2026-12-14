@@ -327,7 +327,7 @@ fn assert_delivery_recovers(
             .nodes
             .iter()
             .cloned()
-            .collect::<std::collections::HashMap<_, _>>();
+            .collect::<rustc_hash::FxHashMap<_, _>>();
         for (id, node) in &updates[1].nodes {
             actual.insert(*id, node.clone());
         }

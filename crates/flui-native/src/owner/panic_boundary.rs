@@ -83,7 +83,7 @@ pub(crate) fn contain_owner_callback(body: impl FnOnce()) {
 // A panic on wasm32 aborts instead of unwinding, so there is nothing to catch.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use std::sync::Arc;
 
     use super::contain_owner_callback;
@@ -93,12 +93,12 @@ mod tests {
     /// every event when told to.
     struct Recorder {
         panics: bool,
-        seen: Arc<Mutex<Vec<String>>>,
+        seen: Arc<CrossThreadMutex<Vec<String>>>,
     }
 
     impl Recorder {
-        fn recording() -> (Self, Arc<Mutex<Vec<String>>>) {
-            let seen = Arc::new(Mutex::new(Vec::new()));
+        fn recording() -> (Self, Arc<CrossThreadMutex<Vec<String>>>) {
+            let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
             let recorder = Self {
                 panics: false,
                 seen: Arc::clone(&seen),

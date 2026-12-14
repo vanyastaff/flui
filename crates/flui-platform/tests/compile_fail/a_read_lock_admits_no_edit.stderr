@@ -1,0 +1,5 @@
+error[E0599]: no method named `replace` found for reference `&dyn TextStoreRead` in the current scope
+ --> tests/compile_fail/a_read_lock_admits_no_edit.rs:8:25
+  |
+8 |         let _ = session.replace(Utf16Range::collapsed(Utf16Offset::ZERO), "x");
+  |                         ^^^^^^^ method not found in `&dyn TextStoreRead`

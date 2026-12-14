@@ -1226,9 +1226,18 @@ fn finish_open_secondary_window(
     // Detached-lifecycle notification on process quit instead of adding to
     // it. The loop-owned quit callback visits every installed ui_runtime once,
     // including this window's ui_runtime, after any active dispatch restores it.
+    let closing_window_id = window.id();
     installation.on_close(move || {
         tracing::info!(?owner_dispatch, "Secondary window closed");
-        close_this_window(owner_dispatch);
+        let closed = flui_foundation::panic::catch(|| {
+            close_this_window(owner_dispatch);
+        });
+        let released =
+            APP_RUNTIME.with(|slot| slot.borrow().release_redraw_window_for(closing_window_id));
+        drop(released);
+        if let Err(payload) = closed {
+            payload.raise();
+        }
     });
     // The prepared close-request wiring publishes its router entry with the
     // window; its facts reach the presentation from its one snapshot

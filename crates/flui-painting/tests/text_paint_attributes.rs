@@ -117,6 +117,11 @@ pub(crate) fn span_shadows_and_backgrounds_reach_the_display_list() {
         .with_child(TextSpan::styled("EF", base().with_color(Color::BLUE)));
     let painter = laid_out(&fonts, TextPainter::new().with_text(text), 400.0);
     let list = painted(&painter);
+    let list_again = painted(&painter);
+    assert!(
+        Arc::ptr_eq(&shadows(&list)[0].0, &shadows(&list_again)[0].0),
+        "repeated paint() of a laid-out shadowed painter must reuse its cached silhouette Arc"
+    );
 
     assert_eq!(
         sequence(&list),

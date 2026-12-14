@@ -2,27 +2,38 @@
 //! shadows spans cast (ADR-0309 §2) and the lines their decorations draw
 //! (ADR-0310).
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Rect};
 
 use super::decoration::Drawn;
 use crate::canvas::Canvas;
-use crate::display_list::BlurSigma;
+use crate::display_list::{BlurSigma, ShapedParagraph};
 use crate::paint::Paint;
 use crate::parley_text::{DecoratedStretch, ParagraphLayout};
 use crate::styling::{Color, Shadow};
 use crate::text_layout::SpanPaint;
 use crate::typography::{TextDecoration, TextStyle};
 
+type CachedBackgrounds = Box<[(Rect<f64>, Color)]>;
+type CachedDecorations = (Color, Box<[DecoratedStretch<Drawn>]>);
+
+#[derive(Debug, Default)]
+struct DecorCache {
+    backgrounds: OnceLock<CachedBackgrounds>,
+    decorations: OnceLock<CachedDecorations>,
+}
+
 /// Per paragraph span, the background it fills, the shadows it casts and
 /// the decoration it draws.
 ///
 /// Built from the spans' merged styles where the painter takes its text
 /// (a layout, or a `set_text` that keeps the layout), so a paint does not
-/// walk the span tree. A paragraph that paints none of them has none, and
-/// records its paragraph op alone.
-#[derive(Clone, Debug, PartialEq)]
+/// walk the span tree. Derived background rectangles, shadow silhouettes,
+/// and decoration stretches are lazily memoized per laid-out paragraph so
+/// repeated `paint()` calls do not rebuild them.
+#[derive(Debug)]
 pub(crate) struct SpanDecor {
     /// The background of each paragraph span, in shaping order.
     backgrounds: Box<[Option<Color>]>,
@@ -32,27 +43,85 @@ pub(crate) struct SpanDecor {
     /// The decoration of each paragraph span, in shaping order; empty when
     /// no span draws one.
     decorations: Box<[Option<TextDecoration>]>,
+    /// Lazily allocated cache for derived backgrounds and decoration stretches,
+    /// kept behind a single `OnceLock<Box<_>>` so `SpanDecor` stays compact.
+    cache: OnceLock<Box<DecorCache>>,
+}
+
+impl Clone for SpanDecor {
+    fn clone(&self) -> Self {
+        Self {
+            backgrounds: self.backgrounds.clone(),
+            shadows: self.shadows.clone(),
+            decorations: self.decorations.clone(),
+            cache: OnceLock::new(),
+        }
+    }
+}
+
+impl PartialEq for SpanDecor {
+    fn eq(&self, other: &Self) -> bool {
+        self.backgrounds == other.backgrounds
+            && self.shadows == other.shadows
+            && self.decorations == other.decorations
+    }
 }
 
 /// One shadow list and the spans that cast it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 struct Casting {
     list: Box<[Shadow]>,
     /// Paragraph span indices, ascending.
     casters: Vec<usize>,
+    /// Memoized shadow silhouette `Arc` for the owning layout.
+    cached_silhouette: OnceLock<Option<Arc<ShapedParagraph>>>,
+}
+
+impl Clone for Casting {
+    fn clone(&self) -> Self {
+        Self {
+            list: self.list.clone(),
+            casters: self.casters.clone(),
+            cached_silhouette: OnceLock::new(),
+        }
+    }
+}
+
+impl PartialEq for Casting {
+    fn eq(&self, other: &Self) -> bool {
+        self.list == other.list && self.casters == other.casters
+    }
 }
 
 impl SpanDecor {
-    /// What `spans` (the merged styles the paragraph is shaped from) paint
-    /// besides their glyphs, or `None` when that is nothing.
-    pub(super) fn of(spans: &[(String, Option<TextStyle>)]) -> Option<Self> {
-        let mut backgrounds: Vec<Option<Color>> = Vec::with_capacity(spans.len());
-        let mut decorations: Vec<Option<TextDecoration>> = Vec::with_capacity(spans.len());
+    /// What `styles` (the merged styles the paragraph's spans are shaped
+    /// from, in shaping order) paint besides their glyphs, or `None` when
+    /// that is nothing.
+    pub(super) fn of<'a>(
+        styles: impl ExactSizeIterator<Item = Option<&'a TextStyle>> + Clone,
+    ) -> Option<Box<Self>> {
+        let paints = styles.map(|style| style.map_or_default(SpanPaint::of));
+        // Most paragraphs paint their glyphs alone: they ask the heap for
+        // nothing here.
+        if !paints.clone().any(|paint| paints_beside_glyphs(&paint)) {
+            return None;
+        }
+        // Empty when no span draws a decoration.
+        let decorations: Box<[Option<TextDecoration>]> = if paints
+            .clone()
+            .any(|paint| drawn_decoration(&paint).is_some())
+        {
+            paints
+                .clone()
+                .map(|paint| drawn_decoration(&paint))
+                .collect()
+        } else {
+            Box::default()
+        };
+        let mut backgrounds: Vec<Option<Color>> = Vec::with_capacity(paints.len());
         let mut shadows: Vec<Casting> = Vec::new();
-        for (index, (_, style)) in spans.iter().enumerate() {
-            let paint = style.as_ref().map_or_default(SpanPaint::of);
+        for (index, paint) in paints.enumerate() {
             backgrounds.push(paint.background);
-            decorations.push(paint.decoration.filter(|decoration| !decoration.is_none()));
             let Some(list) = paint.shadows.filter(|list| !list.is_empty()) else {
                 continue;
             };
@@ -61,20 +130,16 @@ impl SpanDecor {
                 None => shadows.push(Casting {
                     list: list.into(),
                     casters: vec![index],
+                    cached_silhouette: OnceLock::new(),
                 }),
             }
         }
-        if decorations.iter().all(Option::is_none) {
-            decorations.clear();
-        }
-        if backgrounds.iter().all(Option::is_none) && shadows.is_empty() && decorations.is_empty() {
-            return None;
-        }
-        Some(Self {
+        Some(Box::new(Self {
             backgrounds: backgrounds.into_boxed_slice(),
             shadows: shadows.into_boxed_slice(),
-            decorations: decorations.into_boxed_slice(),
-        })
+            decorations,
+            cache: OnceLock::new(),
+        }))
     }
 
     /// The stretches the spans' decorations are drawn along, over glyphs
@@ -83,14 +148,25 @@ impl SpanDecor {
         &self,
         layout: &ParagraphLayout,
         root: Color,
-    ) -> Vec<DecoratedStretch<Drawn>> {
+    ) -> Cow<'_, [DecoratedStretch<Drawn>]> {
         if self.decorations.is_empty() {
-            return Vec::new();
+            return Cow::Borrowed(&[]);
         }
-        layout.decorated_stretches(&|site| {
+        let cache = self.cache.get_or_init(Box::default);
+        let (cached_root, cached_stretches) = cache.decorations.get_or_init(|| {
+            let built = layout.decorated_stretches(&|site| {
+                let decoration = self.decorations.get(site.span).copied().flatten()?;
+                Drawn::of(decoration, site.glyph, root)
+            });
+            (root, built.into_boxed_slice())
+        });
+        if *cached_root == root {
+            return Cow::Borrowed(cached_stretches);
+        }
+        Cow::Owned(layout.decorated_stretches(&|site| {
             let decoration = self.decorations.get(site.span).copied().flatten()?;
             Drawn::of(decoration, site.glyph, root)
-        })
+        }))
     }
 
     /// Records the span backgrounds, then each shadow in list order, for a
@@ -106,17 +182,30 @@ impl SpanDecor {
         offset: Offset<f64>,
     ) {
         if self.backgrounds.iter().any(Option::is_some) {
-            let fill = |span: usize| self.backgrounds.get(span).copied().flatten();
-            for (rect, color) in layout.backgrounds(&fill) {
+            let cache = self.cache.get_or_init(Box::default);
+            let rects = cache.backgrounds.get_or_init(|| {
+                let fill = |span: usize| self.backgrounds.get(span).copied().flatten();
+                layout.backgrounds(&fill).into_boxed_slice()
+            });
+            for &(rect, color) in rects {
                 canvas.draw_rect(rect.translate_offset(offset), &Paint::fill(color));
             }
         }
-        for Casting { list, casters } in &self.shadows {
-            let casts = |span: usize| casters.binary_search(&span).is_ok();
-            let Some(silhouette) = layout.silhouette(&casts) else {
+        for Casting {
+            list,
+            casters,
+            cached_silhouette,
+        } in &self.shadows
+        {
+            let Some(silhouette) = cached_silhouette
+                .get_or_init(|| {
+                    let casts = |span: usize| casters.binary_search(&span).is_ok();
+                    layout.silhouette(&casts).map(Arc::new)
+                })
+                .as_ref()
+            else {
                 continue;
             };
-            let silhouette = Arc::new(silhouette);
             for shadow in list {
                 if shadow.color.is_transparent() {
                     continue;
@@ -125,8 +214,21 @@ impl SpanDecor {
                     continue;
                 };
                 let at = Offset::new(offset.dx + shadow.offset.dx, offset.dy + shadow.offset.dy);
-                canvas.draw_paragraph_shadow(&silhouette, at, shadow.color, sigma);
+                canvas.draw_paragraph_shadow(silhouette, at, shadow.color, sigma);
             }
         }
     }
+}
+
+/// Whether a span painted as `paint` fills a background, casts a shadow or
+/// draws a decoration.
+fn paints_beside_glyphs(paint: &SpanPaint<'_>) -> bool {
+    paint.background.is_some()
+        || paint.shadows.is_some_and(|list| !list.is_empty())
+        || drawn_decoration(paint).is_some()
+}
+
+/// The decoration a span painted as `paint` draws, if it draws one.
+fn drawn_decoration(paint: &SpanPaint<'_>) -> Option<TextDecoration> {
+    paint.decoration.filter(|decoration| !decoration.is_none())
 }

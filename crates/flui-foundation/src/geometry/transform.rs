@@ -266,8 +266,10 @@ pub enum Transform {
     ///
     /// Use this when you need full control or have a precomputed matrix.
     /// For most cases, prefer the typed variants above.
-    Matrix(Matrix4),
+    Matrix(Box<Matrix4>),
 }
+
+const _: () = assert!(std::mem::size_of::<Transform>() <= 40);
 
 impl Transform {
     // ===== Convenience Constructors =====
@@ -351,7 +353,7 @@ impl Transform {
     /// Create from a raw Matrix4
     #[inline]
     pub fn from_matrix(matrix: Matrix4) -> Self {
-        Self::Matrix(matrix)
+        Self::Matrix(Box::new(matrix))
     }
 
     // ===== Composition API =====
@@ -450,7 +452,7 @@ impl Transform {
                     .fold(Matrix4::identity(), |acc, matrix| matrix * acc)
             }
 
-            Transform::Matrix(matrix) => *matrix,
+            Transform::Matrix(matrix) => **matrix,
         }
     }
 
@@ -560,7 +562,7 @@ impl Transform {
             _ => self
                 .to_matrix_internal()
                 .try_inverse()
-                .map(Transform::Matrix),
+                .map(Transform::from_matrix),
         }
     }
 
@@ -591,7 +593,7 @@ impl Transform {
     /// ```
     #[inline]
     pub fn decompose(&self) -> (f64, f64, f64, f64, f64) {
-        let matrix: Matrix4 = self.clone().into();
+        let matrix = self.to_matrix_internal();
 
         // Extract translation from matrix (m[12], m[13] are 2D translation)
         let tx = matrix.m[12];
@@ -643,7 +645,7 @@ impl From<Matrix4> for Transform {
         if matrix.is_identity() {
             Transform::Identity
         } else {
-            Transform::Matrix(matrix)
+            Transform::from_matrix(matrix)
         }
     }
 }

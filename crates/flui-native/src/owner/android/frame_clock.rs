@@ -7,7 +7,10 @@
 //! wakes the looper; the turn whose poll ran the callback delivers the frame,
 //! stamped with them ([`VsyncTick::timing`]). A tick no turn delivers (the
 //! Activity paused during the poll, the request gone) is dropped and the next
-//! frame posts again, so a frame never runs on a stale vsync.
+//! frame posts again, so a frame never runs on a stale vsync. A delivered frame
+//! posts one more callback, so a choreographer with none posted passed a whole
+//! frame with nothing asked for: there the frame a turn's input asks for runs
+//! in that turn, stamped with the reading (ADR-0426).
 //!
 //! The callback runs on the loop's thread, inside `poll_events`:
 //! `ALooper_pollOnce` runs the choreographer's file-descriptor callback and
@@ -64,7 +67,8 @@ impl VsyncTick {
 pub(crate) enum FrameStamp {
     /// With the choreographer's tick, where it paces the frames.
     Vsync(VsyncTick),
-    /// With this reading of the event clock, where nothing does.
+    /// With this reading of the event clock, where nothing paces the frames or
+    /// for a turn's input while no callback is posted (ADR-0426).
     Now,
 }
 
@@ -73,14 +77,13 @@ pub(crate) use clock::{FrameClock, monotonic_nanos};
 
 #[cfg(target_os = "android")]
 mod clock {
+    use std::cell::Cell;
     use std::ffi::c_void;
     use std::ptr::NonNull;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::rc::Rc;
 
     use android_activity::AndroidAppWaker;
     use flui_platform::FrameRequest;
-    use parking_lot::Mutex;
 
     use super::{FrameStamp, VsyncTick};
     use crate::owner::android::ndk::{
@@ -88,12 +91,14 @@ mod clock {
     };
     use crate::owner::panic_boundary::{AfterPanic, os_entry};
 
-    /// What a posted callback shares with the loop.
+    /// What a posted callback shares with the loop. Only the loop thread
+    /// touches it: the choreographer runs its callbacks inside that
+    /// thread's `poll_events`.
     struct Slot {
         /// A callback is posted and has not run.
-        posted: AtomicBool,
+        posted: Cell<bool>,
         /// What the last callback that ran reported, until the loop takes it.
-        tick: Mutex<Option<VsyncTick>>,
+        tick: Cell<Option<VsyncTick>>,
         /// Ends the poll the callback ran in.
         waker: AndroidAppWaker,
         /// How a callback is posted, and how a vsync callback's data is read.
@@ -102,8 +107,8 @@ mod clock {
 
     impl Slot {
         fn record(&self, tick: VsyncTick) {
-            *self.tick.lock() = Some(tick);
-            self.posted.store(false, Ordering::SeqCst);
+            self.tick.set(Some(tick));
+            self.posted.set(false);
             self.waker.wake();
         }
     }
@@ -112,7 +117,7 @@ mod clock {
     /// choreographer serves the thread it belongs to.
     pub(crate) struct FrameClock {
         choreographer: NonNull<AChoreographer>,
-        slot: Arc<Slot>,
+        slot: Rc<Slot>,
     }
 
     impl FrameClock {
@@ -125,9 +130,9 @@ mod clock {
             let choreographer = NonNull::new(unsafe { (callbacks.instance.get())() })?;
             Some(Self {
                 choreographer,
-                slot: Arc::new(Slot {
-                    posted: AtomicBool::new(false),
-                    tick: Mutex::new(None),
+                slot: Rc::new(Slot {
+                    posted: Cell::new(false),
+                    tick: Cell::new(None),
                     waker,
                     post: callbacks.post,
                 }),
@@ -137,10 +142,10 @@ mod clock {
         /// Ask for a callback at the choreographer's next frame, unless one is
         /// posted already.
         pub(crate) fn arm(&self) {
-            if self.slot.posted.swap(true, Ordering::SeqCst) {
+            if self.slot.posted.replace(true) {
                 return;
             }
-            let data = Arc::into_raw(Arc::clone(&self.slot))
+            let data = Rc::into_raw(Rc::clone(&self.slot))
                 .cast_mut()
                 .cast::<c_void>();
             let choreographer = self.choreographer.as_ptr();
@@ -160,7 +165,13 @@ mod clock {
         /// What the callback that ran in the last poll reported, taken: a tick
         /// serves the turn whose poll ran it, or none.
         pub(crate) fn take(&self) -> Option<FrameStamp> {
-            self.slot.tick.lock().take().map(FrameStamp::Vsync)
+            self.slot.tick.take().map(FrameStamp::Vsync)
+        }
+
+        /// Whether a callback is posted and has not run: the choreographer is
+        /// not idle, and a frame asked for now waits for it.
+        pub(crate) fn is_posted(&self) -> bool {
+            self.slot.posted.get()
         }
     }
 
@@ -207,8 +218,9 @@ mod clock {
             AfterPanic::Answer(|()| ()),
             || {
                 // SAFETY: `data` is the counted reference `FrameClock::arm`
-                // posted with this callback, released here once.
-                let slot = unsafe { Arc::from_raw(data.cast_const().cast::<Slot>()) };
+                // posted with this callback, released here once, on the loop
+                // thread that posted it (the choreographer is that thread's).
+                let slot = unsafe { Rc::from_raw(data.cast_const().cast::<Slot>()) };
                 slot.record(VsyncTick {
                     frame_time_nanos,
                     expected_present_nanos: None,
@@ -229,7 +241,7 @@ mod clock {
             AfterPanic::Answer(|()| ()),
             || {
                 // SAFETY: as in `on_frame`.
-                let slot = unsafe { Arc::from_raw(data.cast_const().cast::<Slot>()) };
+                let slot = unsafe { Rc::from_raw(data.cast_const().cast::<Slot>()) };
                 let FramePost::Vsync {
                     frame_time,
                     preferred,

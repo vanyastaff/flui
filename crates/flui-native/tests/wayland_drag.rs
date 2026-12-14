@@ -404,6 +404,18 @@ mod cases {
             matches!(&payload, Ok(TransferPayload::Text(text)) if text == "dragged text"),
             "the dropped text: {payload:?}"
         );
+        // More requests than fetches read at once: the ones past them wait
+        // and start as the loop's turns hand the earlier fetches' places on.
+        let queued: Vec<TransferRequest> = (0..6)
+            .map(|_| transfer.request(id, RepresentationIndex(0), TransferLimits::default()))
+            .collect();
+        for (at, request) in queued.into_iter().enumerate() {
+            let payload = resolve(&target, request);
+            assert!(
+                matches!(&payload, Ok(TransferPayload::Text(text)) if text == "dragged text"),
+                "request {at} of six: {payload:?}"
+            );
+        }
         transfer.conclude_drop(id);
         until_heard(&target, &source, &Heard::Finished);
         let stale = resolve(

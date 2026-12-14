@@ -169,6 +169,7 @@ impl GridView {
     #[must_use]
     pub fn repaint_boundaries(mut self, add: bool) -> Self {
         self.add_repaint_boundaries = add;
+        let _ = self.children_in_boundaries.take();
         self
     }
 
@@ -227,6 +228,7 @@ impl GridView {
     #[must_use]
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.focusable = focusable;
+        let _ = self.children_in_boundaries.take();
         self
     }
 

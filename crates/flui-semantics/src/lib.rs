@@ -40,7 +40,6 @@
 )]
 // Lint levels come from `[workspace.lints]` (Cargo.toml `[lints] workspace = true`).
 #![deny(missing_docs)]
-#![warn(clippy::disallowed_types)]
 
 // Every type has one path: the crate root, except the platform adapter
 // contract, which is named from `platform`. The modules stay private so that

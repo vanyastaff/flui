@@ -161,6 +161,122 @@ fn a_registered_driver_delivers_the_product_scene() {
     teardown_platform_ui_runtime();
 }
 
+/// The flush registry's finished writes wake their wakers on the frame's
+/// turn, each inside the owner's containment boundary: a waker that panics is
+/// reported against the frame's presentation as a contained callback panic,
+/// and the waker after it still wakes.
+///
+/// If reverted: wake outside containment and the frame's turn unwinds; drop
+/// the report and none is read.
+fn a_flush_waker_that_panics_is_reported_and_the_next_still_wakes() {
+    use flui_platform::{StorageName, WriteMode, testing::MemoryStorage};
+    use flui_runtime::frame_failure::{FailureDisposition, FrameFailureHandler, FrameFailureKind};
+    use flui_view::__runtime::{FlushHost, OwnerNotify};
+    use std::future::Future as _;
+    use std::sync::atomic::AtomicBool;
+    use std::task::{Context, Wake, Waker};
+
+    struct Fails;
+    impl Wake for Fails {
+        fn wake(self: Arc<Self>) {
+            panic!("the waker fails");
+        }
+    }
+    struct Woken(AtomicBool);
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let _clear = OwnerHostClearGuard::arm();
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let runtime = UiRuntime::for_test();
+    let seen = Rc::clone(&reports);
+    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+        if let FrameFailureKind::CallbackPanic { message, .. } = &report.kind {
+            seen.borrow_mut()
+                .push((report.address, report.disposition, message.to_string()));
+        }
+    })));
+    runtime
+        .attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0))
+        .expect("mount root");
+    let installation = prepare_replacement_ui_runtime(
+        runtime,
+        crate::app::window_test_support::headless_test_window(),
+    );
+    let dispatcher = installation.dispatcher();
+    let frame = installed_driver(installation, counting_sink(Arc::default()), None);
+
+    /// Takes the host's flush registry back when the case ends, a failed
+    /// one included, so the cases after it start without it.
+    struct Installed;
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            super::super::host::APP_RUNTIME
+                .with(|slot| slot.borrow_mut().application.flush_host = None);
+        }
+    }
+
+    // A host with no IO pool: every write is left to the flush below.
+    let host = FlushHost::new(Box::new(Err), OwnerNotify::new(|_| Ok(())));
+    super::super::host::APP_RUNTIME
+        .with(|slot| slot.borrow_mut().application.flush_host = Some(host.clone()));
+    let _installed = Installed;
+    let registry = host.registry();
+    let woken = Arc::new(Woken(AtomicBool::new(false)));
+    // Kept until the frame: each waits for the write the flush finishes.
+    let mut changed = [registry.changed(), registry.changed()];
+    for (change, waker) in changed.iter_mut().zip([
+        Waker::from(Arc::new(Fails)),
+        Waker::from(Arc::clone(&woken)),
+    ]) {
+        assert!(
+            std::pin::Pin::new(change)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending(),
+            "nothing was written yet"
+        );
+    }
+    registry
+        .publisher(
+            StorageName::from_static("notes"),
+            Arc::new(MemoryStorage::new()),
+        )
+        .publish(
+            Arc::from(&b"notes"[..]),
+            WriteMode::Replace,
+            flui_view::persist::Revision::NONE,
+        );
+    assert!(
+        host.flush_within(std::time::Instant::now() + std::time::Duration::from_secs(5))
+            .is_complete(),
+        "the flush wrote the published bytes"
+    );
+
+    dispatch_platform_ui_runtime(
+        dispatcher,
+        RuntimeTask::Frame(frame.binding, flui_native::frame_request_now()),
+    )
+    .expect("the frame's turn survives the waker's panic");
+    assert_eq!(
+        *reports.borrow(),
+        [(
+            dispatcher.address,
+            FailureDisposition::Contained,
+            "the waker fails".to_owned()
+        )],
+        "the panic is reported once, against the frame's presentation"
+    );
+    assert!(
+        woken.0.load(Ordering::SeqCst),
+        "the waker after the one that panicked still wakes"
+    );
+    drop(changed);
+    teardown_platform_ui_runtime();
+}
+
 fn an_old_frame_binding_never_reaches_a_new_runtime() {
     let _clear = OwnerHostClearGuard::arm();
     let old_installation = prepared_runtime();
@@ -1106,6 +1222,10 @@ fn installed_frame_driver_contract() {
             (
                 "a_registered_driver_delivers_the_product_scene",
                 a_registered_driver_delivers_the_product_scene as fn(),
+            ),
+            (
+                "a_flush_waker_that_panics_is_reported_and_the_next_still_wakes",
+                a_flush_waker_that_panics_is_reported_and_the_next_still_wakes as fn(),
             ),
             (
                 "an_old_frame_binding_never_reaches_a_new_runtime",

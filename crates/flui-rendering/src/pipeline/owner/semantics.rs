@@ -49,11 +49,15 @@ use crate::{
 
 use super::{PipelineOwner, subtree_arena::ensure_stack};
 
+#[cfg(any(test, feature = "testing"))]
+mod assembly_record;
 mod clips;
 mod collections;
 mod graft;
 mod regions;
 
+#[cfg(any(test, feature = "testing"))]
+pub use assembly_record::{SemanticsAssembly, SemanticsAssemblyKind};
 use clips::{ClippedRect, SemanticsClips, child_clips_of, visits_child_for_semantics};
 use collections::reconcile_collections;
 #[cfg(any(test, feature = "testing"))]
@@ -137,6 +141,10 @@ impl PipelineOwner {
         // starts empty.
         self.frame_arena.reset();
         self.built_arena.reset();
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.last_semantics_assembly = None;
+        }
         let mut callbacks = AssemblyCallbacks::default();
         // The rebuild check's own retained handlers, retired with the pass's.
         #[cfg_attr(
@@ -161,7 +169,7 @@ impl PipelineOwner {
         );
         let mut placed = std::mem::take(&mut self.semantics_regions.placed);
         placed.clear();
-        let mut walk = std::mem::take(&mut self.semantics_regions.placement_walk);
+        let mut graft_scratch = std::mem::take(&mut self.semantics_regions.graft_scratch);
         let pending_count = marked.len();
         let moved_count = self.scheduler.nodes_needing_semantics_geometry().len();
 
@@ -199,7 +207,7 @@ impl PipelineOwner {
                             self.root_id,
                             owner.tree(),
                             moved.id,
-                            &mut walk,
+                            &mut graft_scratch,
                             &mut placed,
                             &mut regions,
                         ) && placed[first..]
@@ -223,6 +231,7 @@ impl PipelineOwner {
                                 .then_some(&self.semantics_regions.uncontained),
                             &marked,
                             &placed,
+                            &mut graft_scratch,
                             &mut regions,
                         )
                     })
@@ -282,14 +291,24 @@ impl PipelineOwner {
                         retire_rejected_plan(planned);
                         return Err(crate::error::RenderError::Semantics(error));
                     }
-                    self.semantics_regions
-                        .assign_text_runs(&mut planned, &self.render_tree);
+                    self.semantics_regions.assign_text_runs(
+                        &mut planned,
+                        &self.render_tree,
+                        &self.frame_arena,
+                    );
                     let mut uncontained = std::mem::take(&mut self.semantics_regions.uncontained);
                     // Removing replaced nodes drops their handlers' captures, which is
                     // authored code: a panic there leaves the table unknown, so the
                     // next pass assembles afresh. A graft is planned only over a
                     // known table, so both plans leave it known.
                     self.semantics_regions.containment_known = false;
+                    #[cfg(any(test, feature = "testing"))]
+                    let assembled = assembly_record::SemanticsAssembly::of(
+                        &planned,
+                        &placed,
+                        &marked,
+                        &self.frame_arena,
+                    );
                     match planned {
                         SemanticsPlan::Rebuild(built) => {
                             rebuild_semantics_owner(
@@ -316,6 +335,10 @@ impl PipelineOwner {
                     }
                     self.semantics_regions.uncontained = uncontained;
                     self.semantics_regions.containment_known = true;
+                    #[cfg(any(test, feature = "testing"))]
+                    {
+                        self.last_semantics_assembly = Some(assembled);
+                    }
                     let published = owner.flush();
                     let diagnostics = owner.take_diagnostics();
                     #[cfg(any(test, feature = "testing"))]
@@ -371,7 +394,7 @@ impl PipelineOwner {
 
         self.semantics_regions.marked = marked;
         self.semantics_regions.placed = placed;
-        self.semantics_regions.placement_walk = walk;
+        self.semantics_regions.graft_scratch = graft_scratch;
 
         // `clear()` retains the Vec's allocated capacity; next frame's
         // pushes amortise into the existing buffer.
@@ -657,7 +680,7 @@ fn build_semantics_fragments<'f>(
 
 /// Everything the assembly walk decides about one node from its config and
 /// inherited context. Factored out so the graft's ancestor-chain context
-/// recomputation (`graft::assembly_inputs_for`, private to that module) folds the EXACT rules the walk
+/// recomputation (`graft::assembly_inputs_into`, private to that module) folds the EXACT rules the walk
 /// applies — a divergence between the two would graft subtrees under a
 /// context the full rebuild would never have produced.
 struct NodeAssemblyDecisions {
@@ -731,6 +754,25 @@ fn build_semantics_fragments_impl<'f>(
     ASSEMBLY_VISITS.with(|counter| counter.set(counter.get() + 1));
 
     let node = tree.get(id)?;
+    if node.layout_unsettled() {
+        if !context.is_root {
+            return None;
+        }
+        let mut nodes = Vec::with_capacity_in(1, regions.arena);
+        nodes.push(SemanticsFragment::Formed(BuiltSemanticsNode {
+            source: SemanticsSource::Render(id),
+            config: SemanticsConfiguration::default(),
+            rect: Rect::ZERO,
+            reveal_rect: Rect::ZERO,
+            clips_children: false,
+            contained: true,
+            children: Vec::new_in(regions.built),
+        }));
+        return Some(SemanticsFragments {
+            nodes,
+            blocks_previous_siblings: false,
+        });
+    }
     let mut config = describe_semantics_configuration(id, node, regions);
     // The runs regions may hold are the authored ones, transformed or not.
     let authored_runs = config.text_content().map(|content| content.runs().len());

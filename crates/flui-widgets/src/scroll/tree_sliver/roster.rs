@@ -122,6 +122,7 @@ pub(super) struct Row<N> {
     pub(super) node: N,
     pub(super) depth: usize,
     pub(super) position: usize,
+    pub(super) sibling_count: usize,
     pub(super) has_children: bool,
 }
 

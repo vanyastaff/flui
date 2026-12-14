@@ -117,13 +117,13 @@ impl View for Desk {
 
 struct DeskState {
     navigator: NavigatorHandle,
-    rtl: SharedSignal<bool>,
+    rtl: Signal<bool>,
 }
 
 impl StatefulView for Desk {
     type State = DeskState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> DeskState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> DeskState {
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         let board = self.0.clone();
         navigator.seed_initial(PageRoute::<()>::new(move |_, _, _| {
@@ -131,16 +131,12 @@ impl StatefulView for Desk {
         }));
         DeskState {
             navigator,
-            rtl: self.0.rtl.clone(),
+            rtl: self.0.rtl.bind(ctx),
         }
     }
 }
 
 impl ViewState<Desk> for DeskState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.rtl.bind(ctx);
-    }
-
     fn build(&self, _view: &Desk, ctx: &dyn BuildContext) -> impl IntoView {
         let direction = if self.rtl.get(ctx) {
             TextDirection::Rtl
@@ -162,35 +158,29 @@ impl View for BoardGrid {
 }
 
 struct BoardGridState {
-    items: SharedSignal<Vec<String>>,
-    width: SharedSignal<f64>,
-    horizontal: SharedSignal<bool>,
+    items: Signal<Vec<String>>,
+    width: Signal<f64>,
+    horizontal: Signal<bool>,
 }
 
 impl StatefulView for BoardGrid {
     type State = BoardGridState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> BoardGridState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> BoardGridState {
         BoardGridState {
-            items: self.0.items.clone(),
-            width: self.0.width.clone(),
-            horizontal: self.0.horizontal.clone(),
+            items: self.0.items.bind(ctx),
+            width: self.0.width.bind(ctx),
+            horizontal: self.0.horizontal.bind(ctx),
         }
     }
 }
 
 impl ViewState<BoardGrid> for BoardGridState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.items.bind(ctx);
-        self.width.bind(ctx);
-        self.horizontal.bind(ctx);
-    }
-
     fn build(&self, view: &BoardGrid, ctx: &dyn BuildContext) -> impl IntoView {
         let items = Rc::new(self.items.get(ctx));
         let count = items.len();
         let (keys, tiles, labels) = (Rc::clone(&items), Rc::clone(&items), items);
-        let model = self.items.clone();
+        let model = self.items;
         let moved = Rc::clone(&view.0.moves);
         let grid = ReorderableGrid::builder(
             SliverGridDelegateWithMaxCrossAxisExtent::new(TILE),
@@ -202,7 +192,7 @@ impl ViewState<BoardGrid> for BoardGridState {
                     .borrow_mut()
                     .push((change.from, change.to, change.cause));
                 model
-                    .update_in(ctx, |items| {
+                    .update(ctx, |items| {
                         let item = items.remove(change.from);
                         items.insert(change.to, item);
                     })

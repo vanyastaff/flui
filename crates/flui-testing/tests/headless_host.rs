@@ -422,7 +422,7 @@ fn a_window_opened_after_another_closed_has_an_id_of_its_own() {
         "{reopened:?} is an id another window had: {seen:?}"
     );
     seen.push(reopened);
-    let distinct: std::collections::HashSet<_> = seen.iter().collect();
+    let distinct: rustc_hash::FxHashSet<_> = seen.iter().collect();
     assert_eq!(
         distinct.len(),
         seen.len(),
@@ -1649,5 +1649,29 @@ fn a_surface_embeds_only_at_a_live_node_of_the_windows_tree() {
     assert_eq!(
         host.embed_surface(gone),
         Err(EmbedSurfaceError::UnknownRoot(gone))
+    );
+}
+
+/// Each frame states the cadence its scene's motion tracks are sampled on (ADR-0439 §3): from
+/// the frame's time on the host's clock, every refresh interval of the window's display, the
+/// runtime's default while the display states none. No frame, no cadence.
+///
+/// Fails if the frame's cadence does not reach the sink, or is anchored on another clock.
+#[test]
+fn each_frame_states_its_cadence_on_the_host_clock() {
+    let (mut host, _armed) = tripwire_ui_runtime(false);
+    assert_eq!(host.sink().cadence(), None, "no frame has stated a cadence");
+    let _ = host.pump(Duration::from_millis(40));
+    let framed_at = host.clock().elapsed();
+    let cadence = host.sink().cadence().expect("the frame stated a cadence");
+    assert_eq!(
+        cadence.anchor(),
+        flui_layer::TrackTime::since_epoch(framed_at),
+        "the cadence starts at the frame's time on the host's clock"
+    );
+    assert_eq!(
+        cadence.interval(),
+        flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD,
+        "a display that states no refresh period ticks at the runtime's default"
     );
 }

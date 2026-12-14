@@ -273,6 +273,7 @@ pub struct ColorMatrix {
 impl ColorMatrix {
     /// Create a new color matrix from values.
     #[inline]
+    #[must_use]
     pub const fn new(values: [f32; 20]) -> Self {
         Self { values }
     }
@@ -294,6 +295,7 @@ impl ColorMatrix {
 
     /// Create an identity matrix (no transformation).
     #[inline]
+    #[must_use]
     pub fn identity() -> Self {
         Self::new([
             1.0, 0.0, 0.0, 0.0, 0.0, // R
@@ -307,6 +309,7 @@ impl ColorMatrix {
     ///
     /// Uses luminance weights: R=0.2126, G=0.7152, B=0.0722
     #[inline]
+    #[must_use]
     pub fn grayscale() -> Self {
         let r = 0.2126;
         let g = 0.7152;
@@ -322,6 +325,7 @@ impl ColorMatrix {
 
     /// Create a sepia matrix.
     #[inline]
+    #[must_use]
     pub fn sepia() -> Self {
         Self::new([
             0.393, 0.769, 0.189, 0.0, 0.0, // R
@@ -337,6 +341,7 @@ impl ColorMatrix {
     ///
     /// * `amount` - Brightness adjustment (-1.0 to 1.0, 0.0 = no change)
     #[inline]
+    #[must_use]
     pub fn brightness(amount: f32) -> Self {
         Self::new([
             1.0, 0.0, 0.0, 0.0, amount, // R
@@ -352,6 +357,7 @@ impl ColorMatrix {
     ///
     /// * `amount` - Contrast multiplier (0.0 to 2.0, 1.0 = no change)
     #[inline]
+    #[must_use]
     pub fn contrast(amount: f32) -> Self {
         let offset = 0.5 * (1.0 - amount);
 
@@ -370,6 +376,7 @@ impl ColorMatrix {
     /// * `amount` - Saturation multiplier (0.0 to 2.0, 1.0 = no change, 0.0 =
     ///   grayscale)
     #[inline]
+    #[must_use]
     pub fn saturation(amount: f32) -> Self {
         let r = 0.2126 * (1.0 - amount);
         let g = 0.7152 * (1.0 - amount);
@@ -405,6 +412,7 @@ impl ColorMatrix {
     ///
     /// * `degrees` - Hue rotation in degrees (0.0 to 360.0)
     #[inline]
+    #[must_use]
     pub fn hue_rotate(degrees: f32) -> Self {
         let radians = degrees * std::f32::consts::PI / 180.0;
         let cos = radians.cos();
@@ -441,6 +449,7 @@ impl ColorMatrix {
 
     /// Create an inversion matrix.
     #[inline]
+    #[must_use]
     pub fn invert() -> Self {
         Self::new([
             -1.0, 0.0, 0.0, 0.0, 1.0, // R
@@ -456,6 +465,7 @@ impl ColorMatrix {
     /// Used to lower a layer's group opacity via the color-matrix GPU pass
     /// without touching hue or saturation.
     #[inline]
+    #[must_use]
     pub fn opacity(opacity: f32) -> Self {
         Self::new([
             1.0, 0.0, 0.0, 0.0, 0.0, // R
@@ -473,6 +483,7 @@ impl ColorMatrix {
     /// Used by `ColorAdjustment::to_color_matrix` for the strength-parameterised
     /// Grayscale/Sepia/Invert variants.
     #[inline]
+    #[must_use]
     pub fn lerp_from_identity(other: &ColorMatrix, t: f32) -> Self {
         let identity = ColorMatrix::identity();
         let mut values = [0.0_f32; 20];
@@ -492,6 +503,7 @@ impl ColorMatrix {
     ///
     /// Transformed color as [r, g, b, a]
     #[inline]
+    #[must_use]
     pub fn apply(&self, color: [f32; 4]) -> [f32; 4] {
         // Every finite f32 product and four-term sum fits in f64. Narrow only
         // after saturation, so intermediate overflow cannot erase cancellation.
@@ -511,6 +523,7 @@ impl ColorMatrix {
     ///
     /// This allows composing multiple color transformations.
     #[inline]
+    #[must_use]
     pub fn multiply(&self, other: &ColorMatrix) -> Self {
         let mut result = [0.0; 20];
 
@@ -558,6 +571,7 @@ impl ColorAdjustment {
     /// | `Invert(t)` | `lerp_from_identity(invert, t)` |
     /// | `Opacity(o)` | `ColorMatrix::opacity(o)` |
     /// | `Matrix(m)` | `m` verbatim |
+    #[must_use]
     pub fn to_color_matrix(&self) -> ColorMatrix {
         match self {
             ColorAdjustment::Brightness(amount) => ColorMatrix::brightness(*amount),

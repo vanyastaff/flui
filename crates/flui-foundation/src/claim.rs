@@ -414,27 +414,34 @@ impl<T> ClaimHandle<T> {
         if let Some(waker) = waker {
             self.register_waker(waker);
         }
-        let mut state = self.inner.state();
-        match std::mem::replace(&mut *state, SlotState::Claimed) {
-            SlotState::Delivered(value) => Poll::Ready(ClaimOutcome::Delivered(value)),
-            SlotState::Pending => {
-                *state = SlotState::Pending;
-                Poll::Pending
+        let outcome = {
+            let mut state = self.inner.state();
+            match std::mem::replace(&mut *state, SlotState::Claimed) {
+                SlotState::Delivered(value) => Poll::Ready(ClaimOutcome::Delivered(value)),
+                SlotState::Pending => {
+                    *state = SlotState::Pending;
+                    Poll::Pending
+                }
+                SlotState::Claimed => {
+                    *state = SlotState::Claimed;
+                    Poll::Ready(ClaimOutcome::AlreadyClaimed)
+                }
+                SlotState::OwnerGone => {
+                    *state = SlotState::OwnerGone;
+                    Poll::Ready(ClaimOutcome::OwnerGone)
+                }
+                SlotState::Abandoned(_) => unreachable!(
+                    "BUG: ClaimHandle observed Abandoned while still holding the \
+                     sole handle — only this handle's own Drop can abandon it, \
+                     and Drop cannot have run while `self` is alive here"
+                ),
             }
-            SlotState::Claimed => {
-                *state = SlotState::Claimed;
-                Poll::Ready(ClaimOutcome::AlreadyClaimed)
-            }
-            SlotState::OwnerGone => {
-                *state = SlotState::OwnerGone;
-                Poll::Ready(ClaimOutcome::OwnerGone)
-            }
-            SlotState::Abandoned(_) => unreachable!(
-                "BUG: ClaimHandle observed Abandoned while still holding the \
-                 sole handle — only this handle's own Drop can abandon it, \
-                 and Drop cannot have run while `self` is alive here"
-            ),
+        };
+        if outcome.is_ready() {
+            let stale = self.inner.waker().take();
+            drop(stale);
         }
+        outcome
     }
 
     /// Non-blocking poll. Returns `Some(T)` exactly once — the first call
@@ -750,6 +757,23 @@ mod tests {
         );
     }
 
+    fn resolved_poll_clears_registered_waker_from_slot() {
+        let (wake, _) = counting_wake();
+        let (slot, mut handle) = claim_slot::<u32>(wake);
+        slot.deliver(42).expect("slot is still Pending");
+
+        let waker = crate::testing::CountingWaker::new().shared().waker();
+        let mut ctx = Context::from_waker(&waker);
+        assert_eq!(
+            Pin::new(&mut handle).poll(&mut ctx),
+            Poll::Ready(ClaimOutcome::Delivered(42))
+        );
+        assert!(
+            handle.inner.waker().is_none(),
+            "a resolved Future poll must not leave a stale Waker retained in the slot"
+        );
+    }
+
     #[test]
     fn claim_slot_contract() {
         crate::test_cases::run_cases(&[
@@ -768,6 +792,10 @@ mod tests {
             (
                 "panic during owner work before delivery leaves the slot claimable or abandoned",
                 panic_during_owner_work_before_delivery_leaves_the_slot_claimable_or_abandoned,
+            ),
+            (
+                "resolved poll clears registered waker from slot",
+                resolved_poll_clears_registered_waker_from_slot,
             ),
         ]);
     }

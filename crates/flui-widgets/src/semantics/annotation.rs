@@ -708,9 +708,7 @@ impl Semantics {
     /// There is no separate expand or collapse handler to attach without a
     /// state:
     ///
-    /// ```compile_fail
-    /// let _ = flui_widgets::Semantics::new().on_expand(|_ctx| {});
-    /// ```
+    /// `tests/ui/semantics_has_no_bare_expand_handler.rs` pins the diagnostic (`tests/compiler_guards.rs`).
     ///
     /// Register the expanded state and both transition handlers together:
     ///

@@ -780,7 +780,7 @@ impl<D> ResultRouter<D> {
 
 #[cfg(test)]
 mod tests {
-    use parking_lot::Mutex;
+    use flui_foundation::sync::CrossThreadMutex;
     use rustc_hash::FxHashMap;
     use std::cell::RefCell;
     use std::num::NonZeroU64;
@@ -943,14 +943,14 @@ mod tests {
 
     /// An owner run by hand: posted jobs wait for [`Owner::turn`].
     struct Owner {
-        queue: Arc<Mutex<Option<Vec<OwnerJob>>>>,
+        queue: Arc<CrossThreadMutex<Option<Vec<OwnerJob>>>>,
         pending: PendingCompletions,
         source: CompletionSource,
     }
 
     impl Owner {
         fn new() -> Self {
-            let queue = Arc::new(Mutex::new(Some(Vec::new())));
+            let queue = Arc::new(CrossThreadMutex::new(Some(Vec::new())));
             let sink = Arc::clone(&queue);
             let poster = OwnerPoster::new(move |job| match sink.lock().as_mut() {
                 Some(jobs) => {

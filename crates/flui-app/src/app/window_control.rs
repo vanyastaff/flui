@@ -281,8 +281,10 @@ impl WindowCommandQueues {
     /// again. Nothing happens once the window is gone.
     pub(crate) fn close_due(&self, address: PresentationAddress) {
         let queue = self
-            .live()
-            .into_iter()
+            .queues
+            .borrow()
+            .iter()
+            .filter_map(|(queue, _)| queue.upgrade())
             .find(|queue| queue.address == address);
         if let Some(queue) = queue
             && let Some(window) = queue.window.upgrade()
@@ -292,11 +294,12 @@ impl WindowCommandQueues {
         }
     }
 
-    fn live(&self) -> Vec<Rc<WindowQueue>> {
+    fn live_pending(&self) -> Vec<Rc<WindowQueue>> {
         self.queues
             .borrow()
             .iter()
             .filter_map(|(queue, _)| queue.upgrade())
+            .filter(|queue| !queue.pending.borrow().is_empty())
             .collect()
     }
 
@@ -313,9 +316,9 @@ impl WindowCommandQueues {
         }
         let _applying = Applying(&self.applying);
         let mut first = FirstPanic::new();
-        for queue in self.live() {
+        for queue in self.live_pending() {
             if first.contain(|| queue.apply_pending()).is_none() {
-                queue.rearm();
+                first.contain(|| queue.rearm());
             }
         }
         first.resume();

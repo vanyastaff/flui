@@ -319,8 +319,16 @@ impl FrameProtocol {
         if let Some(dead) = lineage.draws((), Some(scene.version())) {
             painter.drop_recordings_of(dead);
         }
-        self.include_backdrop_dependencies(scene, size);
+        if self.can_be_partial() {
+            self.include_backdrop_dependencies(scene, size);
+        }
         self.plan(intermediate_required)
+    }
+
+    /// Whether the next frame can execute as a partial repaint against the
+    /// committed retained target.
+    pub(crate) fn can_be_partial(&self) -> bool {
+        !self.force_full_next_frame && self.retained.is_valid()
     }
 
     /// The plan for the next frame, applying a pending promotion to full.
@@ -534,6 +542,7 @@ impl FrameProtocol {
             bind_group_binds = recorded.gpu.bind_group_binds,
             draws = recorded.gpu.draws,
             texture_copies = recorded.gpu.texture_copies,
+            clip_masks = recorded.gpu.clip_masks,
             "frame submitted"
         );
         *self.counters.get_or_insert_default() += recorded;

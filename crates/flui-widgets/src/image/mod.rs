@@ -14,6 +14,7 @@
 //! own doc is built unconditionally.)
 
 mod cache_key;
+mod display_size;
 mod image;
 mod provider;
 mod texture;

@@ -7,7 +7,9 @@
 //! coordinate must be where the OS says the target's window is, uncovered.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -285,24 +287,24 @@ pub fn stopping() -> bool {
 /// never re-bound either.
 #[derive(Debug, Default)]
 pub struct Registry {
-    windows: HashMap<u64, Issued>,
+    windows: FxHashMap<u64, Issued>,
     /// The current handle for a native id.
-    by_hwnd: HashMap<u32, u64>,
+    by_hwnd: FxHashMap<u32, u64>,
     next_window: u64,
     /// Every pid this session handed out (listed or launched), with its
     /// process's start time. A pid whose start time the OS cannot report is
     /// never recorded, so it is never accepted as a target.
-    started: HashMap<u32, u64>,
+    started: FxHashMap<u32, u64>,
     /// Listed pids whose start time could not be read (a protected process
     /// on Windows): refused as unidentifiable rather than as never listed,
     /// and never bound later, or a caller holding the pid from that listing
     /// would reach a successor.
-    unidentified: HashSet<u32>,
+    unidentified: FxHashSet<u32>,
     /// Window handles whose window this session saw gone (closed, or its
     /// native id taken by another process or class): never handed out
     /// again, so a later window that happens to match every recorded field
     /// under the same native id still gets a handle of its own.
-    closed: RefCell<HashSet<u64>>,
+    closed: RefCell<FxHashSet<u64>>,
     shots: VecDeque<(u64, ShotMeta)>,
     next_shot: u64,
 }
@@ -484,7 +486,7 @@ impl Registry {
     /// A complete native owner snapshot includes windows hidden or on other
     /// Spaces; the capture list does not. A failed snapshot proves nothing
     /// about disappearance and must leave the handles intact.
-    fn sweep_owners(&mut self, owners: ToolResult<HashMap<u32, u32>>) -> ToolResult<()> {
+    fn sweep_owners(&mut self, owners: ToolResult<FxHashMap<u32, u32>>) -> ToolResult<()> {
         let owners = owners?;
         let gone: Vec<_> = self
             .by_hwnd
@@ -1089,7 +1091,7 @@ impl Desktop {
             Scope::Target(target) => *target,
         };
         let (target, bound, ids) = self.scoped_windows(target)?;
-        let mut held = HashMap::new();
+        let mut held = FxHashMap::default();
         let owner = match target {
             Target::Pid(pid) => Some(pid),
             Target::Window(_, _) => bound.window_pid,
@@ -1679,7 +1681,7 @@ impl Desktop {
 /// never from a second enumeration of current native-id occupants.
 fn attach_tree_windows(
     read: &mut Read,
-    held: &HashMap<u32, (u64, Binding)>,
+    held: &FxHashMap<u32, (u64, Binding)>,
     mut validate: impl FnMut(Target, Binding) -> ToolResult<()>,
 ) -> ToolResult<()> {
     for root in &mut read.roots {
@@ -2005,7 +2007,7 @@ mod tests {
         // The full native list still includes a hidden window even though
         // it is absent from the capture backend's on-screen-only list.
         registry
-            .sweep_owners(Ok(HashMap::from([(7, 100)])))
+            .sweep_owners(Ok(FxHashMap::from_iter([(7, 100)])))
             .expect("BUG: complete snapshot is accepted");
         assert_eq!(registry.register_window(identity), handle);
         let failed = registry.sweep_owners(Err(ToolError::platform(
@@ -2015,7 +2017,7 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(registry.register_window(identity), handle);
         registry
-            .sweep_owners(Ok(HashMap::new()))
+            .sweep_owners(Ok(FxHashMap::default()))
             .expect("BUG: empty complete snapshot is accepted");
         let replacement = registry.register_window(identity);
         assert_ne!(replacement, handle);
@@ -2025,7 +2027,7 @@ mod tests {
                 .is_err()
         );
         registry
-            .sweep_owners(Ok(HashMap::from([(7, 200)])))
+            .sweep_owners(Ok(FxHashMap::from_iter([(7, 200)])))
             .expect("BUG: a changed owner is observed");
         assert!(
             registry

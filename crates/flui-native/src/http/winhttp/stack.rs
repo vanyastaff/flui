@@ -535,13 +535,23 @@ unsafe fn deliver(context: usize, status: u32, info: *mut core::ffi::c_void, len
         }
         WINHTTP_CALLBACK_STATUS_READ_COMPLETE => gate.complete(Ok(length)),
         WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
-            // SAFETY: a request error carries a `WINHTTP_ASYNC_RESULT`.
-            let result = unsafe { info.cast::<WINHTTP_ASYNC_RESULT>().read_unaligned() };
-            gate.complete(Err(result.dwError));
+            let code = if !info.is_null()
+                && (length as usize) >= std::mem::size_of::<WINHTTP_ASYNC_RESULT>()
+            {
+                // SAFETY: non-null `info` with at least `size_of::<WINHTTP_ASYNC_RESULT>()` bytes.
+                unsafe { info.cast::<WINHTTP_ASYNC_RESULT>().read_unaligned() }.dwError
+            } else {
+                windows::Win32::Networking::WinHttp::ERROR_WINHTTP_INTERNAL_ERROR
+            };
+            gate.complete(Err(code));
         }
         WINHTTP_CALLBACK_STATUS_SECURE_FAILURE => {
-            // SAFETY: a secure failure carries its flags as a `u32`.
-            let flags = unsafe { info.cast::<u32>().read_unaligned() };
+            let flags = if !info.is_null() && (length as usize) >= std::mem::size_of::<u32>() {
+                // SAFETY: non-null `info` with at least `size_of::<u32>()` bytes.
+                unsafe { info.cast::<u32>().read_unaligned() }
+            } else {
+                0
+            };
             gate.note_secure_failure(flags);
         }
         _ => {}

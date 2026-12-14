@@ -1,0 +1,5 @@
+error[E0599]: no method named `reactive` found for reference `&dyn BuildContext` in the current scope
+ --> tests/ui/build_context_lends_no_graph.rs:7:21
+  |
+7 |         let _ = ctx.reactive();
+  |                     ^^^^^^^^ method not found in `&dyn BuildContext`

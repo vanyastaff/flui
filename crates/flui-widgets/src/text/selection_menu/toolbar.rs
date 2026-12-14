@@ -1,14 +1,16 @@
 //! The toolbar a touch shows over a selection, as a field or an area puts it
 //! in the overlay beside its handles: laid out in the overlay's space,
-//! centred between the selection's two ends over it, or under it, clear of
-//! the end's handle, while there is no room above, and pinned to the start's
-//! leader so it moves with the selection.
+//! centred between the selection's two ends over it, or under it, at the
+//! depth of the end's handle, while there is no room above, and pinned to
+//! the start's leader so it moves with the selection.
 
 use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use flui_layer::LayerLink;
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::delegates::SingleChildLayoutDelegate;
 use flui_rendering::pipeline::PipelineCell;
 use flui_scheduler::{FrameTiming, PostFrameHandle};
 use flui_view::BoxedView;
@@ -16,21 +18,23 @@ use flui_view::prelude::*;
 
 use super::SelectionMenu;
 use super::host::MenuHost;
+use super::placement::{ToolbarPlacementWatch, ToolbarSide};
 use crate::interaction::MenuItem;
 use crate::localization::Directionality;
 use crate::overlay::OverlayHandle;
 use crate::text::selection_area::handles::LinkFollower;
 use crate::{
-    AnchoredLayout, AnchoredPlacement, CustomSingleChildLayout, NoFit, PlacementArea,
+    AnchoredLayout, AnchoredPlacement, CustomSingleChildLayout, NoFit, Placed, PlacementArea,
     PlacementMemory, PlacementSide, Positioned, SizedBox,
 };
 
 /// How far the toolbar stands off the line it goes over, and off the
 /// overlay's edges.
 const TOOLBAR_GAP: f64 = 8.0;
-/// How far under the line a toolbar flipped below it stands, clear of the
-/// handle there.
-const TOOLBAR_BELOW_GAP: f64 = 32.0;
+/// How far under the line a toolbar flipped below it stands: Flutter's
+/// `kToolbarContentDistanceBelow`, a Material handle's 22 px less 2
+/// (`material/text_selection_toolbar.dart:95`).
+const TOOLBAR_BELOW_GAP: f64 = 20.0;
 
 /// What a toolbar is placed against, in the overlay's space: `over` (the top
 /// middle of the start's line) and `under` (the bottom middle of
@@ -112,7 +116,7 @@ pub(crate) fn toolbar(
         .collect::<Rc<[MenuItem]>>();
     let ToolbarAnchors { over, under, room } = anchors;
     // The anchor spans the selection's lines and, under the end's line, the
-    // handle hanging there, which a toolbar under the selection stays clear of.
+    // handle hanging there, which a toolbar under the selection stands at.
     let anchor = Rect::from_points(
         Point::new(over.dx, over.dy),
         Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
@@ -159,9 +163,11 @@ struct PlacedToolbar {
     direction: TextDirection,
 }
 
-/// The side the toolbar is on, for as long as it shows.
+/// The side the toolbar is on and where it stands against the selection,
+/// for as long as it shows.
 struct PlacedToolbarState {
     placement: PlacementMemory,
+    watch: ToolbarPlacementWatch,
 }
 
 impl std::fmt::Debug for PlacedToolbar {
@@ -177,6 +183,7 @@ impl std::fmt::Debug for PlacedToolbarState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlacedToolbarState")
             .field("placement", &self.placement)
+            .field("watch", &self.watch)
             .finish()
     }
 }
@@ -187,19 +194,67 @@ impl StatefulView for PlacedToolbar {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         PlacedToolbarState {
             placement: PlacementMemory::new(),
+            watch: ToolbarPlacementWatch::new(),
         }
     }
 }
 
 impl ViewState<PlacedToolbar> for PlacedToolbarState {
     fn build(&self, view: &PlacedToolbar, ctx: &dyn BuildContext) -> impl IntoView {
-        let layout = AnchoredLayout::new(
-            toolbar_placement(),
-            view.anchor,
-            PlacementArea::of(ctx),
-            view.direction,
-            self.placement.clone(),
+        let layout = WatchedLayout {
+            placed: AnchoredLayout::new(
+                toolbar_placement(),
+                view.anchor,
+                PlacementArea::of(ctx),
+                view.direction,
+                self.placement.clone(),
+            ),
+            watch: self.watch.clone(),
+        };
+        CustomSingleChildLayout::new(layout).child(view.look.toolbar(&view.items, &self.watch, ctx))
+    }
+}
+
+/// The toolbar's [`AnchoredLayout`], which also tells the look where it
+/// placed the toolbar: the side it chose, and its anchor's point on that
+/// side in the toolbar's own coordinates.
+#[derive(Debug, Clone)]
+struct WatchedLayout {
+    placed: AnchoredLayout,
+    watch: ToolbarPlacementWatch,
+}
+
+impl SingleChildLayoutDelegate for WatchedLayout {
+    fn size(&self, constraints: BoxConstraints) -> Size {
+        self.placed.size(constraints)
+    }
+
+    fn constraints_for_child(&self, constraints: BoxConstraints) -> BoxConstraints {
+        self.placed.constraints_for_child(constraints)
+    }
+
+    fn position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
+        let Placed { offset, side, .. } = self.placed.place_child(size, child_size);
+        let anchor = self.placed.anchor();
+        let (side, y) = match side {
+            PlacementSide::Below => (ToolbarSide::Below, anchor.bottom()),
+            // `toolbar_placement` lists only the sides above and below.
+            _ => (ToolbarSide::Above, anchor.top()),
+        };
+        self.watch.set(
+            side,
+            Offset::new(anchor.center().x - offset.dx, y - offset.dy),
         );
-        CustomSingleChildLayout::new(layout).child(view.look.toolbar(&view.items, ctx))
+        offset
+    }
+
+    fn dry_position_for_child(&self, size: Size, child_size: Size) -> Offset<f64> {
+        self.placed.dry_position_for_child(size, child_size)
+    }
+
+    fn should_relayout(&self, old_delegate: &dyn SingleChildLayoutDelegate) -> bool {
+        (old_delegate as &dyn std::any::Any)
+            .downcast_ref::<Self>()
+            .is_none_or(|old| self.placed.should_relayout(&old.placed))
     }
 }

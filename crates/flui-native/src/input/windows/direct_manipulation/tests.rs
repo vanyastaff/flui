@@ -4,9 +4,9 @@
 //! one its event handler sends into during `Update`), then drives the
 //! window's own messages and pump.
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
-use parking_lot::Mutex;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ use flui_platform::{DispatchEventResult, PlatformInput, WindowExtent, WindowOpti
 
 use ViewportStatus::{Ready, Running};
 
-type Log = Arc<Mutex<Vec<String>>>;
+type Log = Arc<CrossThreadMutex<Vec<String>>>;
 
 /// A window extent of this size.
 fn extent(width: f64, height: f64) -> WindowExtent {
@@ -349,7 +349,7 @@ fn a_focus_loss_stamps_its_cancellations_in_order() {
     use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN;
 
     let f = fixture(None);
-    let timeline = Arc::new(Mutex::new(Vec::new()));
+    let timeline = Arc::new(CrossThreadMutex::new(Vec::new()));
     let recorded = Arc::clone(&timeline);
     f.handler.react_to_input(move |input| {
         let entry = match input.as_pointer() {

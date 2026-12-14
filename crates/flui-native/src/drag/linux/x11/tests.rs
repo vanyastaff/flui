@@ -5,7 +5,7 @@
 //! CI runs the crate's tests under `xvfb-run`, which sets `DISPLAY`; the
 //! live cases skip without it. The model's cases need no server.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -392,11 +392,11 @@ const QUIET: Duration = Duration::from_secs(1);
 /// process per case, the `xdnd-selection` test group does. The connection
 /// it holds keeps the server from resetting between cases, as Xvfb does
 /// once its last client leaves.
-static SERVER: Mutex<Option<RustConnection>> = Mutex::new(None);
+static SERVER: CrossThreadMutex<Option<RustConnection>> = CrossThreadMutex::new(None);
 
 /// The server for this case alone; a case that finds no server opens no
 /// window and skips.
-fn server() -> parking_lot::MutexGuard<'static, Option<RustConnection>> {
+fn server() -> CrossThreadMutexGuard<'static, Option<RustConnection>> {
     let mut server = SERVER.lock();
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
     if present && server.is_none() {

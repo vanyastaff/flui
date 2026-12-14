@@ -69,7 +69,7 @@ impl<T: Copy + Eq + Hash> Membership<T> {
                     return;
                 };
                 indexed.members[index] = None;
-                if indexed.positions.len() <= 4 {
+                if indexed.positions.len() <= 2 {
                     *self = Self::Inline(indexed.members.iter().flatten().copied().collect());
                 } else if indexed.members.len() >= indexed.positions.len() * 2 {
                     indexed.members.retain(Option::is_some);
@@ -122,6 +122,24 @@ impl<T: Copy + Eq + Hash> Membership<T> {
                 let mut members = SmallVec::with_capacity(indexed.positions.len());
                 members.extend(indexed.members.iter().flatten().copied());
                 members
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        match self {
+            Self::Inline(members) => members.is_empty(),
+            Self::Indexed(indexed) => indexed.positions.is_empty(),
+        }
+    }
+
+    pub(super) fn clear_retaining_capacity(&mut self) {
+        match self {
+            Self::Inline(members) => members.clear(),
+            Self::Indexed(indexed) => {
+                indexed.members.clear();
+                indexed.positions.clear();
             }
         }
     }

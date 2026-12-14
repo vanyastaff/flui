@@ -20,6 +20,7 @@ mod clip;
 mod flex;
 mod icon;
 mod image;
+mod interaction;
 mod layout;
 mod paint;
 mod scroll;
@@ -37,6 +38,7 @@ pub(super) const SECTION: Section = Section {
         flex::FAMILY,
         icon::FAMILY,
         image::FAMILY,
+        interaction::FAMILY,
         layout::FAMILY,
         paint::FAMILY,
         scroll::FAMILY,

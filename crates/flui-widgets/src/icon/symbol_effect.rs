@@ -307,10 +307,7 @@ impl RotateEffect {
 ///
 /// A glyph icon refuses one at compile time:
 ///
-/// ```compile_fail,E0599
-/// # use flui_widgets::{Icon, IconData, PathEffect};
-/// let _ = Icon::new(IconData::new(0xe87d)).path_effect(PathEffect::draw_on());
-/// ```
+/// `tests/ui/a_glyph_icon_takes_no_path_effect.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct PathEffect {

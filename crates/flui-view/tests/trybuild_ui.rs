@@ -44,4 +44,13 @@ fn ui_tests() {
     t.compile_fail("tests/ui/view_key_field_is_not_a_key.rs");
     // A provider's field that cannot be compared is reported at the field.
     t.compile_fail("tests/ui/inherited_data_field_is_not_partial_eq.rs");
+    // Guards moved from doctests (issue #1269): each case's first line says what it holds.
+    t.compile_fail("tests/ui/build_context_has_no_rebuild_handle.rs");
+    t.compile_fail("tests/ui/build_context_has_no_window.rs");
+    t.compile_fail("tests/ui/build_context_has_no_writer_source.rs");
+    t.compile_fail("tests/ui/build_context_lends_no_graph.rs");
+    t.compile_fail("tests/ui/build_context_reaches_no_capability.rs");
+    t.compile_fail("tests/ui/depend_on_field_takes_its_own_providers_mask.rs");
+    t.compile_fail("tests/ui/field_mask_of_another_type_is_refused.rs");
+    t.compile_fail("tests/ui/scene_frame_is_unsafe.rs");
 }

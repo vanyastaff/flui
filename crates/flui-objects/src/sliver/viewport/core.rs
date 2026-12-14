@@ -597,9 +597,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             let geometry = if let Some(geometry) = cached {
                 geometry
             } else {
-                let kept = ctx.cached_sliver_child_layout(index);
-                let geometry = ctx.layout_sliver_child(index, constraints)?;
-                without_replayed_correction(geometry, kept, ctx.descendant_layout_degraded())
+                ctx.layout_sliver_child(index, constraints)?
             };
 
             if let Some(correction) = geometry.scroll_offset_correction {
@@ -832,26 +830,6 @@ impl<O, L> Drop for ViewportCore<O, L> {
 /// `geometry` as a child's layout returned it, less a scroll offset correction the child did not
 /// measure in that layout.
 ///
-/// The walk serves a child whose layout failed the geometry it last kept for it. When the
-/// child returned a correction and then failed at the corrected offset, that geometry is the one
-/// with the correction, which this viewport applied when it was returned: applied again in
-/// every frame the stand-in is served, it would move the offset by a measurement nobody made.
-/// A stand-in is told by what the walk does when it serves one: the pass is degraded, and the
-/// geometry is `kept`, the record the child held before the call.
-fn without_replayed_correction(
-    mut geometry: SliverGeometry,
-    kept: Option<(SliverConstraints, SliverGeometry)>,
-    degraded: bool,
-) -> SliverGeometry {
-    let replayed = degraded
-        && geometry.scroll_offset_correction.is_some()
-        && kept.is_some_and(|(_, kept)| kept == geometry);
-    if replayed {
-        geometry.scroll_offset_correction = None;
-    }
-    geometry
-}
-
 fn try_cached_sliver_geometry(
     ctx: &BoxLayoutContext<'_, Variable, BoxParentData>,
     index: usize,

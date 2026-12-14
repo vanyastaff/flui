@@ -46,6 +46,7 @@ use flui_platform::input::pointer::PointerButton;
     x11_host,
     target_os = "windows",
     target_os = "macos",
+    target_os = "ios",
     target_os = "android",
     target_arch = "wasm32",
     test
@@ -56,6 +57,7 @@ mod pressed_as;
     x11_host,
     target_os = "windows",
     target_os = "macos",
+    target_os = "ios",
     target_os = "android",
     target_arch = "wasm32"
 ))]

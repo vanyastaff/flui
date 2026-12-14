@@ -102,8 +102,12 @@ const FRAMEWORK_ON_CRATES_IO: bool = false;
 /// `"<version>"` (or `{ version, features }`) when the framework is on
 /// crates.io, `{ git = "<repository>", tag = "v<version>" }` until then,
 /// `{ path }` for `--local`.
+///
+/// Targets [`flui_protocol::TRAIN_VERSION`] rather than `flui-cli`'s own
+/// `CARGO_PKG_VERSION`, so a CLI patch release (such as `flui-cli 0.1.1`
+/// alongside the `0.1.0` framework train) pins the framework's actual version.
 fn render(on_crates_io: bool, source: &DependencySource, features: &[&str]) -> String {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = flui_protocol::TRAIN_VERSION;
     if matches!(source, DependencySource::Registry) && on_crates_io && features.is_empty() {
         return toml::Value::String(version.into()).to_string();
     }
@@ -157,7 +161,12 @@ mod tests {
 
     #[test]
     fn the_registry_dependency_is_the_release_tag_until_the_framework_is_published() {
-        let version = env!("CARGO_PKG_VERSION");
+        let version = flui_protocol::TRAIN_VERSION;
+        assert_ne!(
+            version,
+            env!("CARGO_PKG_VERSION"),
+            "flui-cli 0.1.1-dev ships apart from the 0.1.0-dev train, so templates must pin TRAIN_VERSION"
+        );
         let tag = render(false, &DependencySource::Registry, &[]);
         let tag: toml::Table = toml::from_str(&format!("flui = {tag}")).expect("valid TOML");
         assert_eq!(

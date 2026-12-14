@@ -1,0 +1,19 @@
+error[E0277]: `Rc<flui_rendering::view::scroll_position::Inner>` cannot be sent between threads safely
+ --> tests/compile_fail/scroll_offset_writer_stays_on_its_thread.rs:6:10
+  |
+6 |     send(writer);
+  |     ---- ^^^^^^ `Rc<flui_rendering::view::scroll_position::Inner>` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: within `ScrollOffsetWriter`, the trait `Send` is not implemented for `Rc<flui_rendering::view::scroll_position::Inner>`
+note: required because it appears within the type `ScrollOffsetWriter`
+ --> src/view/scroll_position.rs
+  |
+  | pub struct ScrollOffsetWriter {
+  |            ^^^^^^^^^^^^^^^^^^
+note: required by a bound in `send`
+ --> tests/compile_fail/scroll_offset_writer_stays_on_its_thread.rs:4:16
+  |
+4 |     fn send<T: Send>(_: T) {}
+  |                ^^^^ required by this bound in `send`

@@ -1,0 +1,13 @@
+error[E0597]: `message` does not live long enough
+  --> tests/ui/value_notifier_outlives_its_referent.rs:8:40
+   |
+ 7 |         let message = String::from("temporary");
+   |             ------- binding `message` declared here
+ 8 |         _notifier = ValueNotifier::new(message.as_str());
+   |                                        ^^^^^^^ borrowed value does not live long enough
+ 9 |     }
+   |     - `message` dropped here while still borrowed
+10 | }
+   | - borrow might be used here, when `_notifier` is dropped and runs the `Drop` code for type `ValueNotifier`
+   |
+   = note: values in a scope are dropped in the opposite order they are defined

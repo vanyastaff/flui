@@ -106,7 +106,7 @@ impl<S: Stack> HttpClient for BlockingClient<S> {
     }
 
     fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
-        let exchange = Arc::new(Exchange::default());
+        let exchange = Arc::new(Exchange::with_watchdog(Arc::downgrade(&self.watchdog)));
         // `None` past what the clock can name: no deadline to keep.
         let due = Instant::now().checked_add(request.deadline);
         if let Some(due) = due
@@ -217,6 +217,29 @@ struct Exchange {
     state: CrossThreadMutex<State>,
     /// Signalled when the reader makes room, and when the exchange stops.
     room: CrossThreadCondvar,
+    /// Woken when the last handle to this exchange drops after its client closed.
+    watchdog: Option<Weak<Watchdog>>,
+}
+
+impl Exchange {
+    fn with_watchdog(watchdog: Weak<Watchdog>) -> Self {
+        Self {
+            state: CrossThreadMutex::default(),
+            room: CrossThreadCondvar::default(),
+            watchdog: Some(watchdog),
+        }
+    }
+}
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        if let Some(watchdog) = self.watchdog.as_ref().and_then(Weak::upgrade) {
+            let closed = watchdog.lock().closed;
+            if closed {
+                watchdog.changed.notify_all();
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -363,6 +386,7 @@ impl BodySource for Chunks {
                 state.ended = Some(Ok(()));
                 (Poll::Ready(ended.err().map(Err)), None)
             } else if state.stop == Some(Stop::Timeout) {
+                state.ended = Some(Ok(()));
                 (Poll::Ready(Some(Err(HttpError::Timeout))), None)
             } else {
                 (Poll::Pending, state.reader.replace(waker))
@@ -389,6 +413,8 @@ impl Drop for Chunks {
 struct Watchdog {
     state: CrossThreadMutex<Watch>,
     changed: CrossThreadCondvar,
+    #[cfg(test)]
+    fail_next_spawn: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Default)]
@@ -438,8 +464,27 @@ impl Watchdog {
     ///
     /// [`HttpError::Host`] when the watchdog's thread cannot start.
     fn watch(self: &Arc<Self>, at: Instant, exchange: &Arc<Exchange>) -> Result<(), HttpError> {
-        let start = {
+        {
             let mut watch = self.lock();
+            if !watch.running {
+                #[cfg(test)]
+                if self
+                    .fail_next_spawn
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Err(HttpError::Host {
+                        detail: "starting the deadline thread: injected failure".to_owned(),
+                    });
+                }
+                let watchdog = Arc::clone(self);
+                std::thread::Builder::new()
+                    .name("flui-http-deadlines".to_owned())
+                    .spawn(move || watchdog.keep())
+                    .map_err(|error| HttpError::Host {
+                        detail: format!("starting the deadline thread: {error}"),
+                    })?;
+                watch.running = true;
+            }
             let order = watch.next;
             // A tie-break, not an identity: nothing looks a deadline up by
             // it. One is taken per request a client starts, so 2^64 is not
@@ -451,23 +496,8 @@ impl Watchdog {
                 order,
                 exchange: Arc::downgrade(exchange),
             }));
-            !std::mem::replace(&mut watch.running, true)
-        };
-        self.changed.notify_all();
-        if start {
-            let watchdog = Arc::clone(self);
-            let spawned = std::thread::Builder::new()
-                .name("flui-http-deadlines".to_owned())
-                .spawn(move || watchdog.keep());
-            if let Err(error) = spawned {
-                let mut watch = self.lock();
-                watch.running = false;
-                watch.due.clear();
-                return Err(HttpError::Host {
-                    detail: format!("starting the deadline thread: {error}"),
-                });
-            }
         }
+        self.changed.notify_all();
         Ok(())
     }
 
@@ -476,10 +506,34 @@ impl Watchdog {
         self.changed.notify_all();
     }
 
+    #[cfg(test)]
+    fn is_running(&self) -> bool {
+        self.lock().running
+    }
+
     /// The watchdog's thread: stops each exchange whose deadline passed.
     fn keep(&self) {
+        struct RunningReset<'a>(&'a Watchdog);
+        impl Drop for RunningReset<'_> {
+            fn drop(&mut self) {
+                self.0.lock().running = false;
+            }
+        }
+        let _reset = RunningReset(self);
         let mut watch = self.lock();
         loop {
+            while watch
+                .due
+                .peek()
+                .is_some_and(|Reverse(due)| due.exchange.strong_count() == 0)
+            {
+                watch.due.pop();
+            }
+            if watch.closed {
+                watch
+                    .due
+                    .retain(|Reverse(due)| due.exchange.strong_count() > 0);
+            }
             let now = Instant::now();
             let mut passed = Vec::new();
             while watch.due.peek().is_some_and(|Reverse(due)| due.at <= now) {
@@ -505,6 +559,7 @@ impl Watchdog {
                 }
                 None if watch.closed => {
                     watch.running = false;
+                    drop(watch);
                     return;
                 }
                 None => self.changed.wait(&mut watch),

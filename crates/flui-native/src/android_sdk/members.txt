@@ -3,6 +3,7 @@
 # generates the bindings beside this file from it; a member missing from `android.jar` stops it.
 Landroid/R$attr;->listPreferredItemHeight:I
 Landroid/app/Activity;->getIntent()Landroid/content/Intent;
+Landroid/app/Activity;->getOnBackInvokedDispatcher()Landroid/window/OnBackInvokedDispatcher;
 Landroid/app/Activity;->getWindow()Landroid/view/Window;
 Landroid/app/Activity;->getWindowManager()Landroid/view/WindowManager;
 Landroid/app/UiModeManager;->getContrast()F
@@ -132,9 +133,12 @@ Landroid/view/WindowInsets;->getSystemWindowInsetBottom()I
 Landroid/view/WindowInsetsController;->setSystemBarsAppearance(II)V
 Landroid/view/WindowManager;->getDefaultDisplay()Landroid/view/Display;
 Landroid/view/WindowManager;->isCrossWindowBlurEnabled()Z
+Landroid/window/OnBackInvokedDispatcher;->registerOnBackInvokedCallback(ILandroid/window/OnBackInvokedCallback;)V
+Landroid/window/OnBackInvokedDispatcher;->unregisterOnBackInvokedCallback(Landroid/window/OnBackInvokedCallback;)V
 Ljava/io/Closeable;->close()V
 Ljava/io/InputStream;->read([B)I
 Ljava/io/OutputStream;->write([B)V
+Ljava/lang/reflect/Proxy;->newProxyInstance(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;
 Ljava/net/HttpURLConnection;->disconnect()V
 Ljava/net/HttpURLConnection;->getErrorStream()Ljava/io/InputStream;
 Ljava/net/HttpURLConnection;->getResponseCode()I

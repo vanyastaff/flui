@@ -1,0 +1,5 @@
+error[E0599]: no method named `paint_child` found for mutable reference `&mut PaintContext<'_, Leaf>` in the current scope
+ --> tests/compile_fail/a_leaf_paints_no_child.rs:8:13
+  |
+8 |         ctx.paint_child();
+  |             ^^^^^^^^^^^ method not found in `&mut PaintContext<'_, Leaf>`

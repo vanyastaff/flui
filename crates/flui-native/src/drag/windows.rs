@@ -657,12 +657,38 @@ struct OpenOffer {
     representations: Arc<[RepresentationDescriptor]>,
 }
 
+/// Keeps the drag's source window marked as mid-drag until the session ends or
+/// is dropped before starting, then re-settles any covering that arrived while
+/// the drag held the window seen.
+#[cfg(windows)]
+struct SourceDragHold(WindowRef);
+
+#[cfg(windows)]
+impl SourceDragHold {
+    fn enter(window: WindowRef) -> Self {
+        let _ = window.with_context("drag start", |ctx| ctx.in_ole_drag.set(true));
+        Self(window)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SourceDragHold {
+    fn drop(&mut self) {
+        let hwnd = self.0.hwnd();
+        let _ = self.0.with_context("drag end", |ctx| {
+            ctx.in_ole_drag.set(false);
+            ctx.settle_deferred_covering(hwnd);
+        });
+    }
+}
+
 /// A session [`OleTransfer::start`] accepted, and the mouse buttons (`MK_*`)
 /// held as it was accepted, whose release drops it.
 #[cfg(windows)]
 struct PendingStart {
     request: OsDragRequest,
     began: u32,
+    hold: SourceDragHold,
 }
 
 /// What only the owner thread touches: COM objects and the session's hooks.
@@ -801,7 +827,12 @@ impl OleTransfer {
 
     /// Accept a session of a `kind` contact and post its start to the owner
     /// window.
-    fn start(&self, request: OsDragRequest, kind: Option<PointerKind>) -> Result<(), DragError> {
+    fn start(
+        &self,
+        window: WindowRef,
+        request: OsDragRequest,
+        kind: Option<PointerKind>,
+    ) -> Result<(), DragError> {
         let not_now = DragError::from(Unsupported::new(UnsupportedReason::Unavailable));
         if self.owner.running.get() || self.owner.pending.borrow().is_some() {
             // One OS session at a time, as the OS runs one modal loop.
@@ -812,7 +843,11 @@ impl OleTransfer {
         // its first question (ADR-0211 §11).
         let began = os_loop_buttons(kind, mouse_buttons_held())
             .map_err(|reason| DragError::from(Unsupported::new(reason)))?;
-        *self.owner.pending.borrow_mut() = Some(PendingStart { request, began });
+        *self.owner.pending.borrow_mut() = Some(PendingStart {
+            request,
+            began,
+            hold: SourceDragHold::enter(window),
+        });
         if self.post_start() {
             Ok(())
         } else {
@@ -834,29 +869,47 @@ impl OleTransfer {
         if self.owner.running.get() {
             return;
         }
-        let Some(PendingStart { request, began }) = self.owner.pending.borrow_mut().take() else {
+        let Some(PendingStart {
+            request,
+            began,
+            hold,
+        }) = self.owner.pending.borrow_mut().take()
+        else {
             return;
         };
         // The buttons held at the start: a release since then drops the
         // session where the pointer is, at OLE's first question.
         let source = com::DropSource::new(began);
-        Self::run_session(
+        Self::run_session_with_hold(
             &self.owner,
             owner_window.hwnd(),
             owner_window.modal_pacing(),
             request,
             source.into(),
+            Some(hold),
         );
     }
 
     /// Run `request`'s modal loop with `drop_source` deciding when it ends,
     /// its frames paced by `pacing`, the owner window's.
+    #[cfg(test)]
     fn run_session(
         owner: &OwnerDrag,
         owner_window: HWND,
         pacing: Option<Rc<ModalPacing>>,
         request: OsDragRequest,
         drop_source: windows::Win32::System::Ole::IDropSource,
+    ) {
+        Self::run_session_with_hold(owner, owner_window, pacing, request, drop_source, None);
+    }
+
+    fn run_session_with_hold(
+        owner: &OwnerDrag,
+        owner_window: HWND,
+        pacing: Option<Rc<ModalPacing>>,
+        request: OsDragRequest,
+        drop_source: windows::Win32::System::Ole::IDropSource,
+        hold: Option<SourceDragHold>,
     ) {
         let OsDragParts {
             terms,
@@ -883,6 +936,7 @@ impl OleTransfer {
         };
         drop(running);
         drop(paced);
+        drop(hold);
         let action = actions_of(effect.0) & allowed;
         let end = if result == DRAGDROP_S_DROP && !action.is_empty() {
             OsDragEnd::Dropped(action)
@@ -1110,7 +1164,7 @@ impl PlatformDragSource for Win32DragSource {
             ),
             None => None,
         };
-        self.transfer.start(request, kind)
+        self.transfer.start(self.window, request, kind)
     }
 }
 

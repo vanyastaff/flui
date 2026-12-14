@@ -3,6 +3,7 @@
 //! pair (`begin_shader_mask`, `end_shader_mask`). A saved layer collects its
 //! children into a segment of its own and composites them when it is restored.
 
+use crate::pixel_space::AttachmentOrigin;
 use smallvec::{SmallVec, smallvec};
 
 use flui_foundation::geometry::Rect;
@@ -25,7 +26,7 @@ enum LayerFilters {
 }
 
 /// Signed root origin and admitted attachment dimensions.
-type FilterFramebuffer = ((i64, i64), (u32, u32));
+type FilterFramebuffer = (AttachmentOrigin, (u32, u32));
 
 /// Whether `matrix` maps the plane projectively rather than affinely, so
 /// `Matrix4::transform_rect` does not bound the image of a rect. The same
@@ -189,7 +190,7 @@ impl FramePainter {
             });
         }
         Ok((
-            (edges[0] as i64, edges[1] as i64),
+            AttachmentOrigin::new(edges[0] as i64, edges[1] as i64),
             (width as u32, height as u32),
         ))
     }
@@ -391,7 +392,10 @@ impl FramePainter {
             let mut first_fb: Option<FilterFrame> = None;
             let mut epoch_start = 0usize;
             for (idx, pass) in passes.iter().enumerate() {
-                if matches!(pass, ImageFilterPass::Resample { .. }) {
+                if matches!(
+                    pass,
+                    ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_)
+                ) {
                     let Some(fb) = epoch_fb(epoch_start, idx)? else {
                         return Ok(None);
                     };
@@ -433,6 +437,7 @@ impl FramePainter {
                 output_support,
                 fb_origin,
                 fb_dim,
+                stage: None,
             }))
         })();
         match planned {
@@ -578,7 +583,7 @@ impl FramePainter {
         // `center_radius[2]` is always 1.0 for arcs (radius folded into transform),
         // so multiplying is a safe no-op that keeps the two loops structurally uniform.
         for instance in &segment.arc_batch.instances {
-            let [center_x, center_y, _, _] = instance.transform_translate;
+            let [center_x, center_y] = instance.transform_translate;
             let [a, b, c, d] = instance.transform;
             let radius_factor = instance.center_radius[2];
             let half_x = radius_factor * (a.abs() + c.abs());
@@ -963,11 +968,11 @@ impl FramePainter {
 
         // Any other layer leaves its children unscissored, since a filter
         // under it may read past the scissor, and cuts its composite instead.
-        if let Some((x, y, w, h)) = inherited_scissor.filter(|_| !changes_nothing) {
+        if let Some(scissor) = inherited_scissor.filter(|_| !changes_nothing) {
             let clip = composite_clip.get_or_insert_with(|| crate::record::command_ir::GroupClip {
                 chain: crate::record::clip_chain::ClipChain::default(),
             });
-            let rect = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
+            let rect = scissor.bounds();
             let result = crate::record::clip_geometry::ValidatedClip::rect(rect)
                 .map_err(crate::record::command_ir::RecordError::Geometry)
                 .and_then(|shape| {
@@ -1050,8 +1055,12 @@ impl FramePainter {
             self.suppressed_layer_depth -= 1;
             return;
         }
-        // Capture the offscreen content drawn since save_layer.
+        // Capture the offscreen content drawn since save_layer, keeping a copy of
+        // its budget so any recording error latched inside the layer propagates
+        // onto the restored parent segment even when the layer is empty, clipped,
+        // or reintegrated.
         let offscreen_final_segment = self.take_current_segment();
+        let mut child_budget = offscreen_final_segment.budget.clone();
         let offscreen_items = std::mem::take(&mut self.draw_order);
 
         // Determine compositing bounds before calling pop_layer so the painter
@@ -1064,7 +1073,7 @@ impl FramePainter {
             || match self.filter_desired_output() {
                 Ok(bounds) => bounds,
                 Err(error) => {
-                    self.current_segment.budget.record_error(error);
+                    child_budget.record_error(error);
                     Rect::ZERO
                 }
             },
@@ -1088,7 +1097,7 @@ impl FramePainter {
         match outcome {
             RestoreOutcome::Composite {
                 offscreen_items,
-                offscreen_final_segment,
+                mut offscreen_final_segment,
                 layer_opacity,
                 tint_rgb,
                 composite_bounds,
@@ -1139,6 +1148,30 @@ impl FramePainter {
                             "FramePainter::restore_layer: empty region, layer dropped"
                         );
                     }
+                    None if try_elide_opacity_segment(
+                        &mut offscreen_final_segment,
+                        layer_opacity,
+                        tint_rgb,
+                        layer_blend,
+                        &layer_filter,
+                        composite_clip.as_ref(),
+                        &offscreen_items,
+                        composite_bounds,
+                    ) =>
+                    {
+                        if layer_opacity > 0.0 && !offscreen_final_segment.is_empty() {
+                            crate::replay::GpuReplay::reintegrate_offscreen_content(
+                                offscreen_final_segment,
+                                offscreen_items,
+                                layer_opacity,
+                                &mut self.draw_order,
+                            );
+                        }
+                        tracing::trace!(
+                            opacity = layer_opacity,
+                            "FramePainter::restore_layer: elided disjoint SrcOver OpacityLayer"
+                        );
+                    }
                     None => {
                         // Plain opacity/tint/blend-mode composite — existing path.
                         tracing::trace!(
@@ -1160,6 +1193,7 @@ impl FramePainter {
                                 blend: layer_blend,
                                 filters: layer_filter,
                                 composite_clip,
+                                stage: None,
                             }));
                     }
                 }
@@ -1210,10 +1244,315 @@ impl FramePainter {
                 self.draw_order = draw_order;
             }
         }
+        self.current_segment.budget.adopt_error_from(&child_budget);
 
         tracing::trace!(
             "FramePainter::restore_layer: restored opacity={:.3}",
             self.compositor.current_opacity(),
+        );
+    }
+}
+
+/// Transform a local axis-aligned rectangle `[x, y, w, h]` by a 2x2 column-major
+/// linear matrix `[a, b, c, d]` plus translation `[tx, ty]`, expanded by `pad`
+/// device pixels on each side. Returns `None` if any resulting coordinate is
+/// non-finite.
+fn transform_quad_aabb(
+    rect: [f32; 4],
+    transform: [f32; 4],
+    translate: [f32; 2],
+    pad: f32,
+) -> Option<[f32; 4]> {
+    let [left, top, width, height] = rect;
+    let [m00, m10, m01, m11] = transform;
+    let [tx, ty] = translate;
+    let corners = [
+        (left, top),
+        (left + width, top),
+        (left, top + height),
+        (left + width, top + height),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (px, py) in corners {
+        let dx = m00 * px + m01 * py + tx;
+        let dy = m10 * px + m11 * py + ty;
+        min_x = min_x.min(dx);
+        min_y = min_y.min(dy);
+        max_x = max_x.max(dx);
+        max_y = max_y.max(dy);
+    }
+    let out = [min_x - pad, min_y - pad, max_x + pad, max_y + pad];
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+/// Attempts to elide a plain `SrcOver` opacity offscreen layer by multiplying
+/// `opacity` directly into every instance's alpha when the layer holds only
+/// pairwise-disjoint `Rect`/`Circle`/`Glyph` draws that fit inside
+/// `composite_bounds`.
+///
+/// Returns `true` when elision succeeded (and instance alphas have been scaled);
+/// returns `false` without mutating `segment` when an offscreen group is
+/// required (overlap, non-`SrcOver` blend, filters, tint, group clip, nested
+/// items, layer-bounds crop, or unsupported draw kinds).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "opacity elision checks each independent layer property before mutating the segment"
+)]
+fn try_elide_opacity_segment(
+    segment: &mut crate::record::command_ir::DrawSegment,
+    opacity: f32,
+    tint_rgb: [f32; 3],
+    blend: flui_painting::paint::BlendMode,
+    filters: &LayerFilterChain,
+    composite_clip: Option<&crate::record::command_ir::GroupClip>,
+    offscreen_items: &[DrawItem],
+    composite_bounds: Rect<f64>,
+) -> bool {
+    const MAX_DISJOINT_INSTANCES: usize = 64;
+    const AA_FRINGE_PX: f32 = 2.0;
+
+    if blend != flui_painting::paint::BlendMode::SrcOver
+        || !filters.is_empty()
+        || tint_rgb != [1.0, 1.0, 1.0]
+        || composite_clip.is_some()
+        || !offscreen_items.is_empty()
+        || segment.record_error.is_some()
+        || !opacity.is_finite()
+        || !(0.0..=1.0).contains(&opacity)
+    {
+        return false;
+    }
+
+    // Zero-opacity SrcOver layer with no filters or nested items is invisible.
+    if opacity <= 0.0 {
+        return true;
+    }
+
+    if !segment.runs.iter().all(|r| {
+        matches!(
+            r.kind,
+            crate::record::command_ir::DrawRun::Rect(_)
+                | crate::record::command_ir::DrawRun::Circle(_)
+                | crate::record::command_ir::DrawRun::Glyph(_)
+        )
+    }) {
+        return false;
+    }
+
+    let total = segment.rect_batch.len() + segment.circle_batch.len() + segment.glyph_batch.len();
+    if total == 0 {
+        return true;
+    }
+    if total > MAX_DISJOINT_INSTANCES {
+        return false;
+    }
+
+    let cb_left = composite_bounds.left() as f32;
+    let cb_top = composite_bounds.top() as f32;
+    let cb_right = composite_bounds.right() as f32;
+    let cb_bottom = composite_bounds.bottom() as f32;
+
+    let mut boxes = [[0.0f32; 4]; MAX_DISJOINT_INSTANCES];
+    let mut count = 0usize;
+
+    let mut push_checked = |aabb: [f32; 4], crop_aabb: [f32; 4]| -> bool {
+        // If the draw extends outside the explicit layer bounds, an offscreen
+        // pass is required to crop it to `composite_bounds`.
+        if crop_aabb[0] < cb_left
+            || crop_aabb[1] < cb_top
+            || crop_aabb[2] > cb_right
+            || crop_aabb[3] > cb_bottom
+        {
+            return false;
+        }
+        for existing in &boxes[..count] {
+            let disjoint = aabb[2] <= existing[0]
+                || existing[2] <= aabb[0]
+                || aabb[3] <= existing[1]
+                || existing[3] <= aabb[1];
+            if !disjoint {
+                return false;
+            }
+        }
+        boxes[count] = aabb;
+        count += 1;
+        true
+    };
+
+    for inst in &segment.rect_batch.instances {
+        let half_stroke = inst.stroke_width.max(0.0) * 0.5;
+        let Some(crop_aabb) = transform_quad_aabb(
+            inst.bounds,
+            inst.transform,
+            inst.transform_translate,
+            half_stroke,
+        ) else {
+            return false;
+        };
+        let aabb = [
+            crop_aabb[0] - AA_FRINGE_PX,
+            crop_aabb[1] - AA_FRINGE_PX,
+            crop_aabb[2] + AA_FRINGE_PX,
+            crop_aabb[3] + AA_FRINGE_PX,
+        ];
+        if !push_checked(aabb, crop_aabb) {
+            return false;
+        }
+    }
+
+    for inst in &segment.circle_batch.instances {
+        let radius = inst.center_radius[2].abs();
+        let [m00, m10, m01, m11] = inst.transform;
+        let rx = m00.hypot(m01) * radius;
+        let ry = m10.hypot(m11) * radius;
+        let [cx, cy] = inst.transform_translate;
+        let crop_aabb = [cx - rx, cy - ry, cx + rx, cy + ry];
+        if !crop_aabb.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let aabb = [
+            crop_aabb[0] - AA_FRINGE_PX,
+            crop_aabb[1] - AA_FRINGE_PX,
+            crop_aabb[2] + AA_FRINGE_PX,
+            crop_aabb[3] + AA_FRINGE_PX,
+        ];
+        if !push_checked(aabb, crop_aabb) {
+            return false;
+        }
+    }
+
+    for inst in &segment.glyph_batch.instances {
+        let Some(crop_aabb) = transform_quad_aabb(
+            inst.dst_rect,
+            inst.transform,
+            [inst.origin[0], inst.origin[1]],
+            0.0,
+        ) else {
+            return false;
+        };
+        let aabb = [
+            crop_aabb[0] - AA_FRINGE_PX,
+            crop_aabb[1] - AA_FRINGE_PX,
+            crop_aabb[2] + AA_FRINGE_PX,
+            crop_aabb[3] + AA_FRINGE_PX,
+        ];
+        if !push_checked(aabb, crop_aabb) {
+            return false;
+        }
+    }
+
+    // All checks passed: scale straight alpha in place.
+    for inst in &mut segment.rect_batch.instances {
+        inst.color[3] *= opacity;
+    }
+    for inst in &mut segment.circle_batch.instances {
+        inst.color[3] *= opacity;
+    }
+    for inst in &mut segment.glyph_batch.instances {
+        inst.color[3] *= opacity;
+    }
+    true
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod opacity_elision_tests {
+    use super::*;
+    use crate::painter::FramePainter;
+    use flui_foundation::geometry::{Point, Rect};
+    use flui_painting::paint::Paint;
+    use flui_painting::styling::Color;
+
+    fn noop_painter() -> FramePainter {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        FramePainter::with_shared_device(
+            device,
+            queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            (256, 256),
+        )
+    }
+
+    #[test]
+    fn disjoint_opacity_layer_elides_offscreen_and_scales_alpha() {
+        let mut painter = noop_painter();
+        painter.begin_frame().expect("begin_frame");
+        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        painter.draw_rect(
+            Rect::from_xywh(10.0, 10.0, 40.0, 40.0),
+            &Paint::fill(Color::rgba(200, 100, 50, 255)),
+        );
+        painter.draw_circle(
+            Point::new(120.0, 120.0),
+            20.0,
+            &Paint::fill(Color::rgba(50, 100, 200, 200)),
+        );
+        painter.restore_layer();
+
+        assert!(
+            !painter
+                .draw_order
+                .iter()
+                .any(|item| matches!(item, DrawItem::OpacityLayer(_))),
+            "disjoint SrcOver opacity layer must elide DrawItem::OpacityLayer"
+        );
+        let segment = painter
+            .draw_order
+            .iter()
+            .find_map(|item| match item {
+                DrawItem::Segment(seg) => Some(seg),
+                _ => None,
+            })
+            .expect("reintegrated segment must be present");
+        assert_eq!(segment.rect_batch.len(), 1);
+        assert_eq!(segment.circle_batch.len(), 1);
+        assert!((segment.rect_batch.instances[0].color[3] - 0.5).abs() < 1e-5);
+        assert!((segment.circle_batch.instances[0].color[3] - (200.0 / 255.0) * 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn overlapping_and_cropping_opacity_layers_preserve_offscreen() {
+        // Overlapping rects must keep offscreen compositing.
+        let mut painter = noop_painter();
+        painter.begin_frame().expect("begin_frame");
+        painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+        painter.draw_rect(
+            Rect::from_xywh(10.0, 10.0, 50.0, 50.0),
+            &Paint::fill(Color::rgba(255, 0, 0, 255)),
+        );
+        painter.draw_rect(
+            Rect::from_xywh(30.0, 30.0, 50.0, 50.0),
+            &Paint::fill(Color::rgba(0, 0, 255, 255)),
+        );
+        painter.restore_layer();
+        assert!(
+            painter
+                .draw_order
+                .iter()
+                .any(|item| matches!(item, DrawItem::OpacityLayer(_))),
+            "overlapping primitives must preserve DrawItem::OpacityLayer"
+        );
+
+        // Explicit bounds cropping a child must keep offscreen compositing.
+        let mut painter = noop_painter();
+        painter.begin_frame().expect("begin_frame");
+        painter.save_layer(
+            Some(Rect::from_xywh(10.0, 10.0, 30.0, 30.0)),
+            &Paint::fill(Color::BLACK).with_opacity(0.5),
+        );
+        painter.draw_rect(
+            Rect::from_xywh(10.0, 10.0, 80.0, 80.0),
+            &Paint::fill(Color::rgba(0, 255, 0, 255)),
+        );
+        painter.restore_layer();
+        assert!(
+            painter
+                .draw_order
+                .iter()
+                .any(|item| matches!(item, DrawItem::OpacityLayer(_))),
+            "bounds-cropping save_layer must preserve DrawItem::OpacityLayer"
         );
     }
 }

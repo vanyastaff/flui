@@ -63,7 +63,9 @@ have them:
 - `GlobalShortcuts` delivers a stream through `ShortcutFeed`, the one cross-thread queue here: at
   most `ShortcutFeed::MAX_QUEUED` presses and releases (past it the oldest goes, counted by
   `ShortcutBinding::dropped`), one whole binding (a newer `Bound` or `Changed` takes the place of
-  the one queued) and the end, which is answered again after it.
+  the one queued) and the end, which is answered again after it; at most
+  `ShortcutFeed::MAX_WAITING` calls of `ShortcutBinding::next` wait (past it the oldest ends
+  `ProviderDropped`), and an event passes over a waiting call whose completion was dropped.
 - `TaskbarEntry` is the application's: the handles of one UI runtime share one state, a change
   that changes nothing is not sent, and the backend is always handed the whole state.
 - A provider that hands a pick over without a path (the browser, iOS, Android) reads it itself, by the
@@ -283,10 +285,13 @@ on a pipe or a device (a pipe's writer is let through, a terminal may become the
 opened following links, without blocking and without taking a terminal
 (`O_NONBLOCK | O_NOCTTY | O_CLOEXEC`: a node swapped in between must neither hold the work item's
 place nor become the controlling terminal), and what the descriptor holds is examined again
-(`fstat`). Its final path
-(`F_GETPATH`) is judged: the name floor (`runs_when_opened`), an execute bit on a regular file, and
-a folder Launch Services calls an application (`NSURLIsApplicationKey`) are `NotADocument`; only
-then is the final path handed to `openURL:`, while the file is still open. Reveal is
+(`fstat`). Its final path (`F_GETPATH`) and ancestor directory stamps are snapshotted, the path is
+resolved to a file reference URL (`fileReferenceURL`, refusing `NotADocument` if none can be made),
+and `verify_opened_at_path` confirms that the leaf, its ancestor directories and the open
+descriptor's kind and link count are unchanged before judging: the name floor (`runs_when_opened`),
+an execute bit on a regular file, and a folder Launch Services calls an application
+(`NSURLIsApplicationKey`) are `NotADocument`; only then is the file reference URL handed to
+`openURL:`, while the file is still open. Reveal is
 `activateFileViewerSelectingURLs:` once the path exists; trash is `NSFileManager`
 `trashItemAtURL:`, a volume with no trash `NotOnThisDevice`. A volume that stops answering holds a
 request's place until it answers.

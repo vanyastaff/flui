@@ -165,12 +165,19 @@ impl MotionFrame {
     /// scaled route compares like a rotated one: slop and ownership are both
     /// in root logical pixels.
     pub(crate) fn localize(self, root: Offset<f64>) -> Offset<f64> {
+        if !root.is_finite() {
+            return root;
+        }
         let [a, b, c, d] = self.linear;
         let local = Offset::new(a * root.dx + b * root.dy, c * root.dx + d * root.dy);
         let length = local.dx.hypot(local.dy);
-        if length > 0.0 && length.is_finite() {
-            let scale = root.dx.hypot(root.dy) / length;
-            Offset::new(local.dx * scale, local.dy * scale)
+        let root_length = root.dx.hypot(root.dy);
+        if length > 0.0 && length.is_finite() && root_length.is_finite() {
+            let scaled = Offset::new(
+                (local.dx / length) * root_length,
+                (local.dy / length) * root_length,
+            );
+            if scaled.is_finite() { scaled } else { local }
         } else {
             local
         }
@@ -250,15 +257,25 @@ pub(super) fn motion_owner(
         }
         let local = candidate.frame.localize(displacement);
         let projection = component(local, axis);
-        if best.is_none_or(|(_, larger, _)| projection > larger) {
-            best = Some((index, projection, local.distance_squared()));
+        let orthogonal = component(
+            local,
+            match axis {
+                Axis::Horizontal => Axis::Vertical,
+                Axis::Vertical => Axis::Horizontal,
+            },
+        );
+        if projection.is_finite()
+            && orthogonal.is_finite()
+            && best.is_none_or(|(_, larger, _)| projection > larger)
+        {
+            best = Some((index, projection, orthogonal));
         }
     }
     match (free, best) {
-        // |d · axis| ≥ |d| cos 45° ⇔ 2 (d · axis)² ≥ |d|², exact at 45°, with
-        // both sides in the axial member's space.
-        (Some(free), Some((axial, projection, magnitude_squared))) => {
-            if 2.0 * projection * projection >= magnitude_squared {
+        // |d · axis| >= |d| cos 45° <=> |d · axis| >= |d · orthogonal|,
+        // exact at 45° without squaring or `hypot` overflow.
+        (Some(free), Some((axial, projection, orthogonal))) => {
+            if projection >= orthogonal {
                 Some(axial)
             } else {
                 Some(free)
@@ -287,5 +304,25 @@ mod tests {
             (local.dx.abs() - 20.0).abs() < 1e-3 && local.dy.abs() < 1e-3,
             "{local:?}"
         );
+    }
+
+    #[test]
+    fn motion_owner_does_not_overflow_at_huge_finite_displacements() {
+        let candidates = [
+            MotionCandidate {
+                role: MotionRole::Free,
+                frame: MotionFrame::IDENTITY,
+                pan_claim: None,
+            },
+            MotionCandidate {
+                role: MotionRole::Axial(Axis::Horizontal),
+                frame: MotionFrame::IDENTITY,
+                pan_claim: None,
+            },
+        ];
+        // Primarily vertical displacement above 1e154: `distance_squared()` would
+        // overflow to `Inf`, making `Inf >= Inf` mis-attribute ownership to Horizontal.
+        let owner = motion_owner(&candidates, Offset::new(1e160, 1e162));
+        assert_eq!(owner, Some(0));
     }
 }

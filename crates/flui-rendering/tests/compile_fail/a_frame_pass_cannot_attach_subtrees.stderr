@@ -1,0 +1,7 @@
+error[E0596]: cannot borrow data in dereference of `FramePass<'_, flui_rendering::pipeline::Layout>` as mutable
+ --> tests/compile_fail/a_frame_pass_cannot_attach_subtrees.rs:9:9
+  |
+9 |         layout.attach_render_subtrees(token);
+  |         ^^^^^^ cannot borrow as mutable
+  |
+  = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `FramePass<'_, flui_rendering::pipeline::Layout>`

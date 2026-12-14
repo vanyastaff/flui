@@ -143,6 +143,12 @@ pub struct WindowOptions {
     /// options of its own, each read only by that system's host; see
     /// [`OsWindowOptions`].
     pub os_options: OsWindowOptions,
+    /// Another open window of this application that owns the new window, so
+    /// the window system keeps it above its owner and groups it as a transient
+    /// or tool window (Win32 owner `HWND`, X11 `WM_TRANSIENT_FOR`, Wayland
+    /// `xdg_toplevel.set_parent`, AppKit child window). A host without owned
+    /// windows, or an owner that is no longer open, opens an unowned window.
+    pub owner: Option<WindowId>,
 }
 
 impl WindowOptions {
@@ -276,6 +282,13 @@ impl WindowOptions {
         self.os_options = os_options;
         self
     }
+
+    /// Set the open window of this application that owns the new window.
+    #[must_use]
+    pub const fn owner(mut self, owner: Option<WindowId>) -> Self {
+        self.owner = owner;
+        self
+    }
 }
 
 impl Default for WindowOptions {
@@ -294,6 +307,7 @@ impl Default for WindowOptions {
             normal_geometry: None,
             input_latency: InputLatency::Balanced,
             os_options: OsWindowOptions::default(),
+            owner: None,
         }
     }
 }

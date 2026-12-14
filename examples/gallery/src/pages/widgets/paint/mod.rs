@@ -12,6 +12,7 @@ mod opacity;
 mod physical_model;
 mod physical_shape;
 mod repaint_boundary;
+mod scene3d_view;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
 pub(super) const FAMILY: Family = Family {
@@ -30,4 +31,5 @@ const PAGES: &[&Page] = &[
     &physical_model::PAGE,
     &physical_shape::PAGE,
     &repaint_boundary::PAGE,
+    &scene3d_view::PAGE,
 ];

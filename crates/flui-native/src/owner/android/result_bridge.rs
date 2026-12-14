@@ -27,6 +27,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use android_activity::AndroidApp;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::capability::{
     ActivityBridge, CapabilityId, CompletionSource, DataRefused, IntentFrame, JniFrame,
     MAX_POSTED_WORK, MainThreadRefused, PostedWork, RequestKey, ResultIntent, ResultMint,
@@ -35,7 +36,6 @@ use flui_platform::capability::{
 use jni::objects::{JCharSequence, JObject, JString};
 use jni::refs::Global;
 use jni::{Env, JValue, JavaVM, jni_sig, jni_str};
-use parking_lot::Mutex;
 use web_time::Instant;
 
 use crate::android_sdk::android::content::Intent;
@@ -90,7 +90,7 @@ struct Reports {
 
 /// The Java main thread's side of [`Reports`].
 struct HandOffs {
-    reports: Mutex<Reports>,
+    reports: CrossThreadMutex<Reports>,
     signal: Weak<OwnerSignal>,
 }
 
@@ -135,7 +135,7 @@ impl ResultBridge {
             app: app.clone(),
             router: RefCell::new(ResultRouter::new(epoch)),
             hand_offs: Arc::new(HandOffs {
-                reports: Mutex::new(Reports::default()),
+                reports: CrossThreadMutex::new(Reports::default()),
                 signal,
             }),
             posted: RefCell::new(PostedQueue::new(MAX_POSTED_WORK, HAND_OFF_LIMIT)),

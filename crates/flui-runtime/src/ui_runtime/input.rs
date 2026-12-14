@@ -4,10 +4,10 @@ use super::UiRuntime;
 use super::presentation_lifecycle::HostLifecycle;
 use crate::epoch::FrameCommitState;
 use crate::presentation::PresentationState;
-use crate::renderer_binding::ViewHitTest;
+use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
 use flui_foundation::panic::{FirstPanic, catch};
 use flui_foundation::{InputSequenceId, PresentationId};
-use flui_interaction::{events::PointerEvent, ids::InputSurface};
+use flui_interaction::{events::PointerEvent, ids::InputSurface, pointer::DownHit};
 use flui_platform::input::keyboard::KeyState;
 use flui_platform::input::pointer::{ButtonChange, PointerButton};
 use flui_platform::{DragDropEvent, EventTime, FrameRequest, PlatformInput};
@@ -203,6 +203,30 @@ fn is_escape_press(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
         && event.key == Key::Named(NamedKey::Escape)
 }
 
+/// Whether `event` is an unmodified Back key press (`GoBack` or `BrowserBack`),
+/// which falls back to the presentation's active route stacks when keyboard
+/// focus sits above every route scope.
+fn is_unmodified_back_press(event: &flui_platform::input::keyboard::KeyEvent) -> bool {
+    use flui_platform::input::keyboard::{ImeComposition, Key, KeyPress, Modifiers, NamedKey};
+    let modified = [
+        Modifiers::SHIFT,
+        Modifiers::CONTROL,
+        Modifiers::ALT,
+        Modifiers::META,
+    ]
+    .into_iter()
+    .any(|modifier| event.modifiers.contains(modifier));
+    matches!(
+        event.state,
+        KeyState::Down(KeyPress::First | KeyPress::Unpaired)
+    ) && event.composition == ImeComposition::Inactive
+        && !modified
+        && matches!(
+            event.key,
+            Key::Named(NamedKey::GoBack | NamedKey::BrowserBack)
+        )
+}
+
 /// Whether `event` pressed a pointer button: a contact beginning, or another
 /// button going down during one.
 fn pointer_pressed(event: &PointerEvent) -> bool {
@@ -261,6 +285,10 @@ impl UiRuntime {
         presentation: &PresentationState,
         mut dispatch: FirstPanic,
     ) {
+        // An input can pop or push a route (a key bound to `BackIntent`, a
+        // tapped back button): the platform hears the stack before the next
+        // system Back can reach it, frames on or off.
+        dispatch.contain(|| presentation.sync_system_navigation());
         // The redraw wake runs contained so the dispatch failure is kept.
         dispatch.contain(|| {
             self.request_redraw_for(presentation);
@@ -695,6 +723,9 @@ impl UiRuntime {
                             .dispatch_key_event(&keyboard_event)
                             .is_handled();
                     }
+                    if !handled && is_unmodified_back_press(&keyboard_event) {
+                        handled = presentation.url_owner.pop_back();
+                    }
                 });
                 self.finish_addressed_input_dispatch(presentation, dispatch);
                 Applied {
@@ -782,7 +813,9 @@ impl UiRuntime {
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
         let mut result = flui_interaction::pointer::HitTestResult::new();
-        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, kind) {
+        // An OS drag event names no time: the tracks are read at the tick of now.
+        let query = presentation.pointer_hit_query(kind, None);
+        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, query) {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
                     hit_panic.record(payload);
@@ -800,14 +833,36 @@ impl UiRuntime {
         if presentation.frame_commit_state() != FrameCommitState::Committed {
             return;
         }
-        if self.drag.held_count(presentation.id()) == 0 {
+        let has_held = self.drag.held_count(presentation.id()) > 0;
+        let has_resting = self.drag.resting_offer_count(presentation.id()) > 0;
+        if !has_held && !has_resting {
             return;
         }
         let clock = presentation.clock();
-        clock.stamp_input_epoch(clock.now());
-        let mut release = FirstPanic::new();
-        self.release_held_drags_contained(presentation, &mut release);
-        self.finish_addressed_input_dispatch(presentation, release);
+        if has_held {
+            clock.stamp_input_epoch(clock.now());
+            let mut release = FirstPanic::new();
+            self.release_held_drags_contained(presentation, &mut release);
+            self.finish_addressed_input_dispatch(presentation, release);
+        }
+        if self.drag.resting_offer_count(presentation.id()) > 0 {
+            let mut hit_panic = FirstPanic::new();
+            let mut recheck = FirstPanic::new();
+            let mut changed = false;
+            recheck.contain(|| {
+                changed =
+                    self.drag
+                        .recheck_resting_offers(presentation.id(), &mut |position, kind| {
+                            Self::drag_hit_test(presentation, position, kind, &mut hit_panic)
+                        });
+            });
+            hit_panic.absorb(recheck);
+            if changed {
+                self.finish_addressed_input_dispatch(presentation, hit_panic);
+            } else {
+                hit_panic.resume();
+            }
+        }
     }
 
     /// Move each OS drag hover `presentation` holds, one at a time, into `failures`: a hover's
@@ -836,7 +891,7 @@ impl UiRuntime {
 
     /// The already resolved presentation owns both the measured prefix and the
     /// accepted observing input, even if motion changes the active focus owner.
-    fn dispatch_after_pending_motion(
+    pub(super) fn dispatch_after_pending_motion(
         presentation: &PresentationState,
         dispatch: impl FnOnce(),
     ) -> FirstPanic {
@@ -880,6 +935,13 @@ impl UiRuntime {
         // sizes its minimum target for this kind of contact (ADR-0212 §4).
         let kind = flui_interaction::events::PointerEventExt::pointer_kind(pointer_event)
             .unwrap_or(flui_interaction::events::PointerKind::Unknown);
+        // A down, a hover, a move or a wheel is hit where the frame on screen at its time drew
+        // each moving node: the tick of the presentation's cadence at the event's time
+        // (ADR-0439 §4).
+        let query = presentation.pointer_hit_query(
+            kind,
+            flui_interaction::events::PointerEventExt::time(pointer_event),
+        );
         // A press decides the input modality before anything it reaches can
         // move focus: focus a click moves is not shown.
         let mut modality_panic = FirstPanic::new();
@@ -905,16 +967,48 @@ impl UiRuntime {
                             flui_foundation::geometry::Offset::new(position.dx, position.dy);
                         // An embedded surface's positions are local to the subtree it
                         // shows, so the surface names the tree walked.
-                        match presentation.hit_test_surface(surface, &mut result, offset, kind) {
-                            ViewHitTest::Answered { panic } => hit_panic = panic,
+                        let mut cut = match presentation.hit_test_surface(
+                            surface,
+                            &mut result,
+                            offset,
+                            query,
+                        ) {
+                            ViewHitTest::Answered { panic } => {
+                                let cut = panic.is_some();
+                                hit_panic = panic;
+                                cut
+                            }
                             ViewHitTest::TreeBusy => {
                                 tracing::debug!("pointer hit test found the render tree busy");
+                                return DownHit::Unanswered;
                             }
-                        }
+                        };
                         if !result.is_empty() {
                             tracing::debug!(hits = result.len(), "Hit test found targets");
                         }
-                        result
+                        // The tap regions around an embedded surface's subtree are not on its
+                        // path; a down reads their marks (ADR-0424 §3).
+                        let mut enclosing = EnclosingMarks::new();
+                        if matches!(pointer_event, PointerEvent::Down(_)) {
+                            match presentation.enclosing_marks(surface, &mut enclosing) {
+                                ViewHitTest::Answered {
+                                    panic: Some(payload),
+                                } => {
+                                    cut = true;
+                                    match hit_panic {
+                                        None => hit_panic = Some(payload),
+                                        Some(_) => flui_foundation::panic::discard_payload(payload),
+                                    }
+                                }
+                                ViewHitTest::Answered { panic: None } => {}
+                                ViewHitTest::TreeBusy => return DownHit::Unanswered,
+                            }
+                        }
+                        DownHit::Answered {
+                            path: result,
+                            enclosing,
+                            cut,
+                        }
                     });
             sequence = outcome.sequence();
             if let Some(sequence) = sequence {
@@ -1142,13 +1236,14 @@ impl UiRuntime {
     /// mark of it, since it changes where the frame draws and nothing of the
     /// tree's state.
     ///
-    /// The command inbox is drained first. The frame applies what it holds
-    /// (assistive requests among it) before it renders, so their rows precede
-    /// the frame's row and a replay applies them before rendering it too. A
-    /// drain failure is resumed after the frame's row is recorded.
+    /// The showing the report names reaches the frame clock and a running
+    /// performance span first, so a `perf.stop` the inbox holds counts the frame
+    /// shown before it, and a drain that panics cannot drop the showing the clock
+    /// already took. The command inbox is drained next. The frame applies what it
+    /// holds (assistive requests among it) before it renders, so their rows
+    /// precede the frame's row and a replay applies them before rendering it too.
+    /// A drain failure is resumed after the frame's row is recorded.
     pub fn note_frame_request(&self, presentation_id: PresentationId, request: FrameRequest) {
-        let drained = catch(|| self.drain_commands()).err();
-        let recording = self.begin_recorded_input();
         let mut request = request;
         // A report names the frame it describes: one of another presentation (an incarnation
         // this window no longer presents) is no report of this one's frames.
@@ -1162,6 +1257,22 @@ impl UiRuntime {
         if foreign.is_some() {
             request.presented = None;
         }
+        // The report names the frame it describes by its stamp, so the frame's telemetry gets the
+        // time it was shown, on the presentation's clock (ADR-0347): its inputs' latency then
+        // ends where the user saw them, not at the submit.
+        let shown = request.presented.and_then(|presented| {
+            let presentation = self.presentations.get(presentation_id)?;
+            let at =
+                flui_interaction::__runtime::wake_instant(presentation.gestures(), presented.at)?;
+            presentation.clock().record_shown(presented.frame.epoch, at)
+        });
+        if let Some(shown) = &shown
+            && let Some(agent) = self.agent_side.get()
+        {
+            agent.frame_shown(self, presentation_id, shown);
+        }
+        let drained = catch(|| self.drain_commands()).err();
+        let recording = self.begin_recorded_input();
         if let Some(presentation) = self.presentations.get(presentation_id) {
             presentation.frame_request.set(Some(request));
             // A frame of a covered window's own window, its owed instant come, serves the frame
@@ -1184,6 +1295,10 @@ impl UiRuntime {
         }
         if let Some(caught) = drained {
             caught.raise();
+        }
+        if let Some(shown) = shown {
+            // Last, as the debug line below: a subscriber is user code.
+            Self::emit_frame_shown(&shown);
         }
         if let Some(foreign) = foreign {
             // Last, with the presentation let go and the drain's failure resumed: a subscriber

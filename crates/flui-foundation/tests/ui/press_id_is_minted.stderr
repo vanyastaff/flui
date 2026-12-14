@@ -1,0 +1,11 @@
+error[E0599]: no associated function or constant named `new` found for struct `PressId` in the current scope
+ --> tests/ui/press_id_is_minted.rs:5:44
+  |
+5 |     let forged = flui_foundation::PressId::new(1);
+  |                                            ^^^ associated function or constant not found in `PressId`
+  |
+help: there is a method `ne` with a similar name
+  |
+5 -     let forged = flui_foundation::PressId::new(1);
+5 +     let forged = flui_foundation::PressId::ne(1);
+  |

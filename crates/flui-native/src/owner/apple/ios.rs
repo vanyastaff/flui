@@ -193,6 +193,15 @@ pub(crate) trait ViewTouches {
     /// GameController's counts) carries: one raw motion of the indirect
     /// pointer, at the place it rests.
     fn locked_motion(&mut self, delta: (f64, f64)) -> Vec<PlatformInput>;
+
+    /// What a hardware keyboard `press` in `phase` carries; non-keyboard
+    /// presses (remote, volume) have no `UIKey` and yield nothing.
+    fn press(
+        &mut self,
+        press: &objc2_ui_kit::UIPress,
+        phase: crate::input::apple::ios_keys::PressPhase,
+        mtm: MainThreadMarker,
+    ) -> Vec<PlatformInput>;
 }
 
 /// The system preference source the UIKit loop keeps, on the main thread

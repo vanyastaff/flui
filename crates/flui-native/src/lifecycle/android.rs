@@ -33,7 +33,7 @@
 //! loop's lifecycle hooks; the window's signals reach its window.
 
 #[cfg(target_os = "android")]
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 #[cfg(target_os = "android")]
 use crate::owner::android::activity_callbacks::{ActivityCallbacks, ActivityEvent, Reaction};
@@ -43,7 +43,7 @@ use crate::owner::android::activity_callbacks::{ActivityCallbacks, ActivityEvent
 #[cfg(target_os = "android")]
 #[derive(Default)]
 pub(crate) struct ActivityRule {
-    rule: Mutex<rule::ActivityLifecycle>,
+    rule: CrossThreadMutex<rule::ActivityLifecycle>,
 }
 
 #[cfg(target_os = "android")]

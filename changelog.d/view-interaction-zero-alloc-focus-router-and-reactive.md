@@ -1,0 +1,5 @@
+### Fixed
+
+- Eliminated steady-state heap allocations across clean frames with live `LayoutBuilder`s, unchanged multi-signal element rebuilds, `ElementTree::extend_owned_children` walks, `PointerRouter` registrations (`IdMint<NonZeroU64>` replacing per-route `Rc<()>` boxes), `FocusManager` focus transitions and global-key dispatches, and `FocusManager::focus_in_direction` spatial traversal inside bounded scopes.
+- Preserved pending `removed_stable` accessibility IDs and `PublishScratch` buffers in `SemanticsOwner::publish_incremental` across `publish_full` escalations and callback panics, guarded `AnimationController`'s `delivering` latch on unwind across `publish_delivery` and `drain_delivery`, pruned `Reactive::owned_by_element` immediately on `Reactive::release`, kept `BouncingScrollSimulation` continuous at `t = 0` when IEEE-754 boundary rounding pushes `FrictionSimulation::time_at_x` to infinity, and prevented identical-function folding from merging `CodeAddress::of` markers across distinct types.
+

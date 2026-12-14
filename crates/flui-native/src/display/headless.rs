@@ -21,8 +21,8 @@ use {
     crate::owner::headless::{HeadlessLoop, SimulatedDisplays},
     crate::owner::signal::OwnerSignal,
     crate::platform::HostPlatform,
+    flui_foundation::sync::CrossThreadMutex,
     flui_platform::{DisplayId, DisplayRevisionExhausted},
-    parking_lot::Mutex,
     std::sync::{Arc, Weak},
 };
 
@@ -251,7 +251,7 @@ impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
 #[derive(Clone)]
 pub struct HeadlessDisplayControls {
     signal: Weak<OwnerSignal>,
-    displays: Weak<Mutex<SimulatedDisplays>>,
+    displays: Weak<CrossThreadMutex<SimulatedDisplays>>,
 }
 
 #[cfg(feature = "scripted")]

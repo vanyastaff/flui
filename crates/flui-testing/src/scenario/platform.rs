@@ -8,14 +8,20 @@
 //! scenario over a [`Connection`](flui_protocol::client::Connection) cannot write them.
 
 use std::panic::Location;
+use std::time::Duration;
 
 use flui_animation::MotionOverride;
-use flui_platform::SystemPreferences;
+use flui_foundation::geometry::DevicePixelRatio;
+use flui_platform::{
+    Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, SoftKeyboard,
+    SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
+};
+use flui_view::CloseReason;
 
 use super::headless::Headless;
 use super::target::Target;
 use super::tester::Tester;
-use crate::host::HeadlessHost;
+use crate::host::{HeadlessHost, ScriptedClipboard, ScriptedPrimarySelection};
 
 /// What the platform reports to a [`Headless`] tester's window, lent by [`Tester::platform`].
 ///
@@ -131,18 +137,140 @@ where
         })
     }
 
+    /// Report whether the window system keeps the window off screen (covered,
+    /// locked, or backgrounded), as [`HeadlessHost::set_window_occluded`] does.
+    #[track_caller]
+    pub fn set_window_occluded(&mut self, occluded: bool) -> &mut Self {
+        self.report("platform.set_window_occluded", |host| {
+            let window = host.primary_window();
+            host.set_window_occluded(window, occluded);
+        })
+    }
+
+    /// Report the window's execution state (`Running`, `Paused`, `Detached`),
+    /// as [`HeadlessHost::set_window_execution`] does.
+    #[track_caller]
+    pub fn set_window_execution(&mut self, execution: WindowExecutionState) -> &mut Self {
+        self.report("platform.set_window_execution", |host| {
+            let window = host.primary_window();
+            host.set_window_execution(window, execution);
+        })
+    }
+
+    /// Deliver `notice` (`Sleep`, `Wake`, `SessionLocked`, `SessionUnlocked`,
+    /// `MemoryPressure`) to every subscriber of the application.
+    #[track_caller]
+    pub fn notify(&mut self, notice: SystemNotice) -> &mut Self {
+        self.report("platform.notify", |host| {
+            host.notify(notice);
+        })
+    }
+
+    /// Report `insets` (safe area, keyboard, system gesture regions) covering
+    /// the window, as [`HeadlessHost::set_window_insets`] does.
+    #[track_caller]
+    pub fn set_window_insets(&mut self, insets: WindowInsets) -> &mut Self {
+        self.report("platform.set_window_insets", |host| {
+            let window = host.primary_window();
+            host.set_window_insets(window, insets);
+        })
+    }
+
+    /// Start moving the window's soft keyboard to `placement` over `duration`
+    /// on `curve`, returning the reported [`SoftKeyboard`].
+    #[track_caller]
+    pub fn move_keyboard(
+        &mut self,
+        placement: KeyboardPlacement,
+        duration: Duration,
+        curve: InsetCurve,
+    ) -> SoftKeyboard {
+        self.query("platform.move_keyboard", |host| {
+            let window = host.primary_window();
+            host.move_keyboard(window, placement, duration, curve)
+        })
+    }
+
+    /// Report a display scale change (`DevicePixelRatio`) to the window.
+    #[track_caller]
+    pub fn set_scale_factor(&mut self, scale_factor: DevicePixelRatio) -> &mut Self {
+        self.report("platform.set_scale_factor", |host| {
+            let window = host.primary_window();
+            host.set_scale_factor(window, scale_factor);
+        })
+    }
+
+    /// Ask the window to close with `reason` (running close guards and
+    /// lifecycle listeners), returning `true` when the window closed.
+    #[track_caller]
+    pub fn request_close(&mut self, reason: CloseReason) -> bool {
+        self.query("platform.request_close", |host| {
+            let window = host.primary_window();
+            host.request_close(window, reason)
+        })
+    }
+
+    /// Whether the tester's window has closed.
+    #[track_caller]
+    pub fn is_closed(&mut self) -> bool {
+        self.query("platform.is_closed", |host| {
+            let window = host.primary_window();
+            host.is_closed(window)
+        })
+    }
+
+    /// The [`Cursor`] the window last asked the platform to display.
+    #[track_caller]
+    pub fn cursor(&mut self) -> Cursor {
+        self.query("platform.cursor", |host| host.window().cursor())
+    }
+
+    /// The scripted clipboard handed to the window's widgets.
+    #[track_caller]
+    pub fn clipboard(&mut self) -> ScriptedClipboard {
+        self.query("platform.clipboard", |host| host.clipboard())
+    }
+
+    /// The scripted primary selection handed to the window's widgets.
+    #[track_caller]
+    pub fn primary_selection(&mut self) -> ScriptedPrimarySelection {
+        self.query("platform.primary_selection", |host| {
+            host.primary_selection()
+        })
+    }
+
+    /// Deliver an external OS drag-and-drop `event` (`Entered`, `Moved`,
+    /// `Dropped`, `Left`) to the window.
+    #[track_caller]
+    pub fn dispatch_drag_drop(&mut self, event: DragDropEvent) -> &mut Self {
+        self.report("platform.dispatch_drag_drop", |host| {
+            host.dispatch(PlatformInput::DragDrop(event));
+        })
+    }
+
     /// One step of the journal that hands `write` the host, or fails as a step after the end.
     #[track_caller]
-    fn report(&mut self, verb: &'static str, write: impl FnOnce(&HeadlessHost)) -> &mut Self {
+    fn report(&mut self, verb: &'static str, write: impl FnOnce(&mut HeadlessHost)) -> &mut Self {
+        self.query(verb, write);
+        self
+    }
+
+    /// One step of the journal that runs `read_or_write` on the host and returns its value.
+    #[track_caller]
+    fn query<R>(
+        &mut self,
+        verb: &'static str,
+        read_or_write: impl FnOnce(&mut HeadlessHost) -> R,
+    ) -> R {
         let (step, _running) = self.tester.begin(verb, Location::caller());
-        match self.tester.connection_of_step().host_mut() {
-            Ok(host) => write(host),
+        let outcome = match self.tester.connection_of_step().host_mut() {
+            Ok(host) => read_or_write(host),
             Err(error) => {
                 let error = self.tester.failed(&step, error);
                 self.tester.raise(error)
             }
-        }
+        };
         self.tester.returned(&step, ());
-        self
+        outcome
     }
 }

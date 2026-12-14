@@ -16,6 +16,7 @@ mod flow;
 mod fractional_translation;
 mod fractionally_sized_box;
 mod geometry_observer;
+mod grid;
 mod ignore_baseline;
 mod intrinsic_height;
 mod intrinsic_width;
@@ -31,6 +32,7 @@ mod sized_box;
 mod sized_overflow_box;
 mod table;
 mod transform;
+mod transform_3d;
 mod unconstrained_box;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
@@ -54,6 +56,7 @@ const PAGES: &[&Page] = &[
     &fractional_translation::PAGE,
     &fractionally_sized_box::PAGE,
     &geometry_observer::PAGE,
+    &grid::PAGE,
     &ignore_baseline::PAGE,
     &intrinsic_height::PAGE,
     &intrinsic_width::PAGE,
@@ -69,5 +72,6 @@ const PAGES: &[&Page] = &[
     &sized_overflow_box::PAGE,
     &table::PAGE,
     &transform::PAGE,
+    &transform_3d::PAGE,
     &unconstrained_box::PAGE,
 ];

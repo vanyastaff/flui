@@ -621,8 +621,8 @@ The clipboard landing spells the shape of §3 as follows; the properties of §2 
   registry. It is built on `flui_platform::capability::scripted`, which `flui-interaction`'s
   `testing` feature turns on with `flui-platform/scripted` (ADR-0154 §10); the feature that names
   the double is `testing`, the name ADR-0243 keeps for test support.
-- **Checked failures.** `capability` on a `BuildContext` is the E0599 doctest of
-  `LifecycleContextExt`; `ClipboardHandle: Send` and `Completion<T>: Send` are the E0277 cases
+- **Checked failures.** `capability` on a `BuildContext` is refused with E0599 by
+  `flui-view`'s `tests/ui/build_context_reaches_no_capability.rs`; `ClipboardHandle: Send` and `Completion<T>: Send` are the E0277 cases
   `a_clipboard_handle_stays_on_its_thread` (`flui-interaction`) and
   `a_completion_cannot_cross_a_thread` (`flui-platform`).
 - **The §4 tests** are the `capability_seam` table of `flui-testing`,

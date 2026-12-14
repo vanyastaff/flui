@@ -28,7 +28,7 @@ impl Action<BackIntent> for PopOnBack {
     fn is_enabled(&self, _intent: &BackIntent) -> bool {
         self.0
             .self_and_enclosing()
-            .any(|navigator| navigator.can_pop())
+            .any(|navigator| navigator.handles_back())
     }
 
     fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &BackIntent) -> ActionOutcome {

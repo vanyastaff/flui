@@ -56,12 +56,13 @@ impl Edge {
         if !affine {
             return Self::UNMEASURED;
         }
-        // The smaller singular value of the plane's 2 x 2 part: the least factor any
-        // direction is scaled by.
-        let [xx, yx, xy, yy] = [cells[0], cells[1], cells[4], cells[5]];
-        let sum = xx * xx + yx * yx + xy * xy + yy * yy;
-        let det = xx * yy - yx * xy;
-        let least = ((sum - (sum * sum - 4.0 * det * det).max(0.0).sqrt()) / 2.0).sqrt();
+        // The smaller singular value of the plane's 2 x 2 part, the least factor any
+        // direction is scaled by: half the difference of two hypotenuses, as the layer
+        // tree's own least scale takes it. Neither squares a cell, so no cell overflows
+        // short of the hypotenuse itself, and under a turn of an even scale the second
+        // hypotenuse is exactly 0.
+        let [a, b, c, d] = [cells[0], cells[1], cells[4], cells[5]];
+        let least = ((a + d).hypot(b - c) - (a - d).hypot(b + c)).abs() / 2.0;
         if least.is_finite() && least > 0.0 {
             Self(self.0 / least.min(1.0))
         } else {
@@ -86,8 +87,8 @@ pub(super) enum Reach {
     /// under a transform.
     Unbounded,
     /// The subtree holds something the scene reads besides its pixels, or that changes
-    /// without a mark for paint above it: a repaint boundary, a leader or a follower, an
-    /// annotation, a paint that read its anchor. It is painted whatever the clips are.
+    /// without a mark for paint above it: a leader or a follower, an annotation, a paint
+    /// that read its anchor. It is painted whatever the clips are.
     Pinned,
 }
 
@@ -124,6 +125,24 @@ impl Reach {
             Self::Nothing | Self::Pinned => self,
             Self::Unbounded => Self::Within(clip),
             Self::Within(rect) => rect.intersect(&clip).map_or(Self::Nothing, Self::Within),
+        }
+    }
+
+    /// The reach of ink painted at the origin of a space, in a space that space's origin
+    /// sits at `offset` in: a repaint boundary's content reach at its placement.
+    pub(super) fn moved_by(self, offset: Offset) -> Self {
+        match self {
+            Self::Within(rect) => Self::Within(rect.translate_offset(offset)),
+            Self::Nothing | Self::Unbounded | Self::Pinned => self,
+        }
+    }
+
+    /// The reach grown by `margin` on every side: where something that has to be in the
+    /// scene before it shows, as a repaint boundary's layer does, counts as reaching.
+    pub(super) fn grown(self, margin: f64) -> Self {
+        match self {
+            Self::Within(rect) => Self::Within(rect.expand(margin)),
+            Self::Nothing | Self::Unbounded | Self::Pinned => self,
         }
     }
 
@@ -195,7 +214,8 @@ pub(super) enum ScopeReach {
     Clipped(Rect<f64>),
     /// The ink lands where a transform puts it.
     Transformed,
-    /// The scope is read by the scene besides its pixels.
+    /// The scope is read by the scene besides its pixels, or its ink is not drawn in the
+    /// content's space at all (a mesh surface).
     Pinned,
 }
 
@@ -221,7 +241,8 @@ impl ScopeReach {
             | FragmentScope::BackdropFilter { .. }
             | FragmentScope::AnnotatedRegion { .. }
             | FragmentScope::Leader { .. }
-            | FragmentScope::Follower(_) => Self::Pinned,
+            | FragmentScope::Follower(_)
+            | FragmentScope::MeshSurface { .. } => Self::Pinned,
         }
     }
 
@@ -388,6 +409,51 @@ mod tests {
     }
 
     #[test]
+    fn the_edge_reads_the_least_scale_of_a_turned_or_sheared_plane() {
+        // (turn in radians, x scale, y scale, edge): a turn of a scale that is the same on
+        // both axes, or nearly, is where the plane's two scales meet, and the edge still
+        // reads the smaller one to within a few hundred units in the last place.
+        for (turn, x, y, edge) in [
+            (0.7, 0.5, 0.5, 2.0),
+            (0.1, 0.5, 0.5, 2.0),
+            (1.0, 0.25, 0.25, 4.0),
+            (2.5, 0.8, 0.8, 1.25),
+            (-0.3, 0.1, 0.1, 10.0),
+            (0.7, 1.0, 1.0, 1.0),
+            (0.7, 0.5, 0.25, 4.0),
+            (0.7, 0.5, 4.0, 2.0),
+            (0.7, 0.5, 0.500_000_000_1, 2.0),
+            (1.3, 0.3, 0.300_000_000_001, 1.0 / 0.3),
+            (0.0, 0.5, 0.500_000_000_1, 2.0),
+            (0.7, -0.5, 0.5, 2.0),
+            (0.0, 0.5, -0.25, 4.0),
+        ] {
+            let turned = EDGE.under(&(Matrix4::rotation_z(turn) * Matrix4::scaling(x, y, 1.0)));
+            assert!(
+                ((turned.0 - edge) / edge).abs() < 1e-13,
+                "a turn of {turn} of ({x}, {y}): {turned:?}, not {edge}"
+            );
+        }
+        // A shear, whose columns (1, 0) and (1, 1) are not at right angles: it stretches the
+        // plane by the golden ratio one way and shrinks it by as much the other.
+        let mut shear = Matrix4::scaling(1.0, 1.0, 1.0);
+        shear.m[4] = 1.0;
+        let golden = f64::midpoint(1.0, 5.0_f64.sqrt());
+        let sheared = EDGE.under(&shear);
+        assert!(
+            ((sheared.0 - golden) / golden).abs() < 1e-13,
+            "a shear: {sheared:?}, not {golden}"
+        );
+        // A card turned edge-on: an f64 quarter turn's cosine is 6e-17, not 0, so a sliver of
+        // the plane is left, and the edge is wider than any coordinate a kept reach holds.
+        let edge_on = EDGE.under(&Matrix4::rotation_y(std::f64::consts::FRAC_PI_2));
+        assert!(
+            edge_on.0 > KEPT_LIMIT,
+            "a quarter turn out of the plane: {edge_on:?}"
+        );
+    }
+
+    #[test]
     fn the_edge_under_a_transform_is_as_much_wider_as_the_transform_shrinks() {
         assert_eq!(EDGE.under(&Matrix4::translation(30.0, -4.0, 0.0)), EDGE);
         assert_eq!(EDGE.under(&Matrix4::scaling(0.25, 0.25, 1.0)), Edge(4.0));
@@ -397,11 +463,6 @@ mod tests {
             "the axis that shrinks most decides",
         );
         assert_eq!(EDGE.under(&Matrix4::scaling(3.0, 2.0, 1.0)), EDGE);
-        let turned = EDGE.under(&(Matrix4::rotation_z(0.7) * Matrix4::scaling(0.5, 0.5, 1.0)));
-        assert!(
-            (turned.0 - 2.0).abs() < 1e-9,
-            "a rotation scales nothing: {turned:?}"
-        );
         assert_eq!(Edge(2.0).under(&Matrix4::scaling(0.5, 0.5, 1.0)), Edge(4.0));
         assert_eq!(
             EDGE.under(&Matrix4::scaling(0.0, 1.0, 1.0)),

@@ -29,11 +29,11 @@ mod filter;
 
 pub(crate) use filter::{
     FilterFrame, FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter,
-    LayerFilterChain, MorphOp,
+    LayerFilterChain, MorphOp, ProjectivePass,
 };
 
-/// Scissor rect type (x, y, width, height) in physical pixels.
-pub(crate) type ScissorRect = Option<(i64, i64, u32, u32)>;
+/// A recorded scissor: `None` for no active clip, which is the whole attachment.
+pub(crate) type ScissorRect = Option<crate::pixel_space::RootRect>;
 
 /// Tracks a sub-range of instances that share the same scissor state.
 /// Used to split instanced draw calls when clipping changes.
@@ -356,6 +356,27 @@ pub(crate) enum RecordError {
     },
 }
 
+impl RecordError {
+    /// The replay error this recording failure reports.
+    pub(crate) fn into_error(self) -> crate::error::Error {
+        match self {
+            Self::External(error) => error.into(),
+            Self::Geometry(error) => error.into(),
+            Self::ImageFilter(reason) => crate::error::Error::UnsupportedImageFilter { reason },
+            Self::Backdrop(reason) => crate::error::Error::UnsupportedBackdropFilter { reason },
+            Self::Limit {
+                resource,
+                requested,
+                limit,
+            } => crate::error::Error::PreparedResourceLimit {
+                resource,
+                requested,
+                limit,
+            },
+        }
+    }
+}
+
 /// Ownership handoff from mutable recording to immutable replay.
 #[derive(Debug, Clone)]
 pub(crate) struct SealedSegment(Box<DrawSegment>);
@@ -567,23 +588,7 @@ impl DrawSegment {
     }
     pub(crate) fn recording_result(&self) -> crate::error::Result<()> {
         match self.record_error.clone().or_else(|| self.budget.error()) {
-            Some(RecordError::External(error)) => Err(error.into()),
-            Some(RecordError::Geometry(error)) => Err(error.into()),
-            Some(RecordError::ImageFilter(reason)) => {
-                Err(crate::error::Error::UnsupportedImageFilter { reason })
-            }
-            Some(RecordError::Backdrop(reason)) => {
-                Err(crate::error::Error::UnsupportedBackdropFilter { reason })
-            }
-            Some(RecordError::Limit {
-                resource,
-                requested,
-                limit,
-            }) => Err(crate::error::Error::PreparedResourceLimit {
-                resource,
-                requested,
-                limit,
-            }),
+            Some(error) => Err(error.into_error()),
             None => Ok(()),
         }
     }
@@ -677,19 +682,6 @@ impl DrawSegment {
             }
         }
     }
-    pub(crate) fn try_clone_for_remap(&self) -> crate::error::Result<Self> {
-        self.recording_result()?;
-        let mut cloned = self.clone();
-        let (bytes, elems) = self.charged_footprint();
-        if !cloned.budget.charge(bytes, elems) {
-            return Err(cloned
-                .recording_result()
-                .expect_err("BUG: failed budget charge sets error"));
-        }
-        cloned.recording_result()?;
-        Ok(cloned)
-    }
-
     pub(crate) fn has_retained_capacity(&self) -> bool {
         self.charged_footprint().0 > 0
     }
@@ -1013,6 +1005,9 @@ pub(crate) struct AdvancedShapeOp {
     /// Used by `flush_advanced_layer` for the backdrop-copy region, the `src_uv`
     /// remap, and the damage-straddle guard.
     pub(crate) device_bounds: Rect<f64>,
+    /// The frame graph stage the lowering declared for the foreground
+    /// (ADR-0429); `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }
 
 // ─── SSAA-path op ────────────────────────────────────────────────────────────
@@ -1099,6 +1094,40 @@ impl SsaaPathOp {
     }
 }
 
+/// A path's drop shadow: its silhouette blurred by a Gaussian and composited
+/// tinted at its offset (ADR-0428), for a path no analytic shadow instance
+/// fits.
+///
+/// CPU data only, like [`SsaaPathOp`]: the GPU passes and their textures are
+/// made at replay (`GpuReplay::render_path_shadow`).
+#[derive(Clone)]
+pub(crate) struct PathShadowOp {
+    /// The silhouette's triangles, in device pixels of the root attachment.
+    pub(crate) vertices: crate::record::budget::BudgetVec<Vertex>,
+    /// 0-based triangle indices into `vertices`.
+    pub(crate) indices: crate::record::budget::BudgetVec<u32>,
+    /// The axis-aligned bounds of `vertices`.
+    pub(crate) device_bounds: Rect<f64>,
+    /// The Gaussian's standard deviation in device pixels, finite and positive.
+    pub(crate) sigma: f32,
+    /// Where the blurred silhouette lands relative to the path, in device pixels.
+    pub(crate) offset: [f32; 2],
+    /// The shadow's straight-alpha colour.
+    pub(crate) color: [f32; 4],
+    /// The scissor active when the shadow was recorded.
+    pub(crate) scissor: ScissorRect,
+    /// The clip the composite applies, `None` when the shadow was unclipped.
+    pub(crate) clip: Option<GroupClip>,
+    /// The recording segment's attachment mapping, which the clip is read in.
+    pub(crate) attachment_to_root: [f64; 6],
+    /// The frame's first recording failure once the shadow was recorded, which
+    /// its replay reports.
+    pub(crate) record_error: Option<RecordError>,
+    /// The frame graph stages the lowering declared for this op (ADR-0429);
+    /// `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
+}
+
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────
 
 /// An item in the draw order list: either a segment of batched commands,
@@ -1126,6 +1155,9 @@ pub(crate) enum DrawItem {
     /// sequence at replay time.  Z-order is the insertion position in
     /// `draw_order` (R1 arm order).
     SsaaPath(SsaaPathOp),
+    /// A path's blurred drop shadow, drawn at replay by a `RenderGraph` chain
+    /// of mask, two blur passes and a tinted composite (ADR-0428).
+    PathShadow(PathShadowOp),
     /// A bounds-GROWING image filter over an isolated content segment.
     ///
     /// The content segment is rendered to a full-viewport pooled offscreen at
@@ -1202,6 +1234,9 @@ pub(crate) struct BackdropOp {
     /// The pass of a partial frame the filter was recorded in
     /// (`FramePainter::begin_region_pass`); `0` in a frame of one pass.
     pub(crate) region_pass: u32,
+    /// The frame graph stages the lowering declared for this op (ADR-0429);
+    /// `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }
 
 // ─── Opacity layer ────────────────────────────────────────────────────────────
@@ -1210,8 +1245,9 @@ pub(crate) struct BackdropOp {
 ///
 /// Created by [`crate::painter::FramePainter::restore_layer`] when opacity < 1.0.
 /// During [`crate::painter::FramePainter::render`], the contained segments are
-/// flushed to a pooled offscreen texture, then that texture is composited onto
-/// the main surface with the layer opacity applied as tint alpha.
+/// flushed into the content transient the frame graph bound to its stage, its
+/// filter chain runs, and the last texture is composited onto
+/// its attachment with the layer opacity applied as tint alpha (ADR-0429).
 // Nested draw payloads are not debug-derived.
 pub(crate) struct PendingOpacityLayer {
     /// Draw items accumulated between save_layer and restore_layer
@@ -1238,7 +1274,8 @@ pub(crate) struct PendingOpacityLayer {
     ///
     /// Forwarded from [`SavedLayer::filters`] at restore time. Empty chain =
     /// plain tint-only composite (the common fast-path). Folded left-to-right
-    /// in `flush_opacity_layer` via ping-pong texture acquire/drop.
+    /// in `flush_opacity_layer`, each filter into the step the frame graph
+    /// bound to it (ADR-0429).
     pub(crate) filters: LayerFilterChain,
     /// The SDF clip applied to this layer's COMPOSITE: a
     /// `Clip::AntiAliasWithSaveLayer` layer's clip, or the clip a
@@ -1248,4 +1285,7 @@ pub(crate) struct PendingOpacityLayer {
     /// attached to the composite's `TextureInstance` in `flush_opacity_layer`,
     /// so the clip's coverage multiplies the finished group exactly once.
     pub(crate) composite_clip: Option<GroupClip>,
+    /// The frame graph stages the lowering declared for the layer
+    /// (ADR-0429); `None` until the frame that replays it lowers it.
+    pub(crate) stage: Option<crate::graph::frame::StageId>,
 }

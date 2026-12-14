@@ -15,7 +15,7 @@ fn offset(dx: f64, dy: f64) -> Layer {
 }
 
 fn transform(matrix: Matrix4) -> Layer {
-    Layer::from(TransformLayer::new(matrix))
+    Layer::from(TransformLayer::at_rest(matrix))
 }
 
 fn clip(rect: Rect<f64>) -> Layer {

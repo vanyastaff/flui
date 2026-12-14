@@ -1,0 +1,10 @@
+error[E0624]: method `tick_all` is private
+ --> crates/flui-animation/tests/compile_fail/a_vsync_handle_has_no_tick.rs:8:12
+  |
+8 |     handle.tick_all(&MotionClock::new().frame(Duration::ZERO));
+  |            ^^^^^^^^ private method
+  |
+ ::: crates/flui-animation/src/vsync.rs
+  |
+  |     pub(crate) fn tick_all(&self, tick: &FrameTick) {
+  |     ----------------------------------------------- private method defined here

@@ -12,6 +12,7 @@
 //!   window's, so the window lets it go whenever it loses the focus or is
 //!   destroyed.
 
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_platform::{Cursor, CursorError, CursorIcon, CursorImage, PlatformFailure};
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
@@ -226,14 +227,45 @@ impl Drop for OwnedCursor {
 const GENERIC_DESKTOP: u16 = 0x01;
 const MOUSE: u16 = 0x02;
 
-/// What a window holds of the pointer, in its client area's own coordinates,
-/// so the clip follows the window when it moves, resizes or changes scale.
+/// What a window holds of the pointer, in its client area's own logical
+/// coordinates, so the clip follows the window when it moves, resizes or
+/// changes scale without rounding drift.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Held {
     /// The pointer stays inside the client area.
     Confined,
-    /// The pointer stays on this pixel of the client area.
-    Locked(POINT),
+    /// The pointer stays on this logical point of the client area, resolved
+    /// back to device pixels at the window's current scale on every clip.
+    Locked { x: f64, y: f64 },
+}
+
+/// Capture a client-relative device pixel as logical coordinates at `scale`.
+fn lock_anchor_from_physical(px: i32, py: i32, scale: DevicePixelRatio) -> (f64, f64) {
+    (
+        scale.to_logical(f64::from(px)),
+        scale.to_logical(f64::from(py)),
+    )
+}
+
+/// Resolve a logical client-relative lock anchor back to device pixels at
+/// `scale`, rounding to the nearest pixel without overflow.
+fn lock_anchor_to_physical(x: f64, y: f64, scale: DevicePixelRatio) -> POINT {
+    let round_axis = |logical: f64| -> i32 {
+        let device = (logical * scale.get()).round();
+        if !device.is_finite() {
+            return 0;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "clamped to i32::MIN..=i32::MAX before truncation"
+        )]
+        let clamped = device.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        clamped
+    };
+    POINT {
+        x: round_axis(x),
+        y: round_axis(y),
+    }
 }
 
 /// Hold the pointer for the focused window `hwnd`: inside its client area,
@@ -243,7 +275,11 @@ pub(crate) enum Held {
 /// # Errors
 /// [`PlatformFailure::Failed`] when Win32 refuses the clip or the
 /// registration; nothing is held then.
-pub(crate) fn hold(hwnd: HWND, locked: bool) -> Result<Held, PlatformFailure> {
+pub(crate) fn hold(
+    hwnd: HWND,
+    locked: bool,
+    scale: DevicePixelRatio,
+) -> Result<Held, PlatformFailure> {
     let held = if locked {
         let client = client_on_screen(hwnd)?;
         let mut at = POINT::default();
@@ -251,21 +287,20 @@ pub(crate) fn hold(hwnd: HWND, locked: bool) -> Result<Held, PlatformFailure> {
         let inside = unsafe { GetCursorPos(&raw mut at) }.is_ok()
             && (client.left..client.right).contains(&at.x)
             && (client.top..client.bottom).contains(&at.y);
-        Held::Locked(if inside {
-            POINT {
-                x: at.x - client.left,
-                y: at.y - client.top,
-            }
+        let (px, py) = if inside {
+            (at.x - client.left, at.y - client.top)
         } else {
-            POINT {
-                x: (client.right - client.left) / 2,
-                y: (client.bottom - client.top) / 2,
-            }
-        })
+            (
+                (client.right - client.left) / 2,
+                (client.bottom - client.top) / 2,
+            )
+        };
+        let (x, y) = lock_anchor_from_physical(px, py, scale);
+        Held::Locked { x, y }
     } else {
         Held::Confined
     };
-    clip(hwnd, held)?;
+    clip(hwnd, held, scale)?;
     if locked && let Err(error) = register_raw_mouse(Some(hwnd)) {
         let_go(false);
         return Err(error);
@@ -284,14 +319,15 @@ pub(crate) fn hold(hwnd: HWND, locked: bool) -> Result<Held, PlatformFailure> {
 /// # Errors
 /// [`PlatformFailure::Failed`] when no display shows any of the client area,
 /// a grab no pointer can be held to, or when Win32 refuses the clip.
-pub(crate) fn clip(hwnd: HWND, held: Held) -> Result<(), PlatformFailure> {
+pub(crate) fn clip(hwnd: HWND, held: Held, scale: DevicePixelRatio) -> Result<(), PlatformFailure> {
     let client = client_on_screen(hwnd)?;
     let rect = match held {
         Held::Confined => {
             shown_part(client, None).ok_or_else(no_display)?;
             client
         }
-        Held::Locked(at) => {
+        Held::Locked { x, y } => {
+            let at = lock_anchor_to_physical(x, y, scale);
             let point = POINT {
                 x: client.left.saturating_add(at.x),
                 y: client.top.saturating_add(at.y),
@@ -401,5 +437,53 @@ fn client_on_screen(hwnd: HWND) -> Result<RECT, PlatformFailure> {
 fn failed(error: windows_core::Error) -> PlatformFailure {
     PlatformFailure::Failed {
         message: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::DevicePixelRatio;
+
+    use super::{lock_anchor_from_physical, lock_anchor_to_physical};
+
+    fn ratio(value: f64) -> DevicePixelRatio {
+        DevicePixelRatio::try_new(value).expect("valid scale")
+    }
+
+    #[test]
+    fn locked_anchor_scales_proportionally_and_round_trips_without_drift() {
+        let s1 = ratio(1.0);
+        let s125 = ratio(1.25);
+        let s15 = ratio(1.5);
+        let s2 = ratio(2.0);
+
+        let (lx, ly) = lock_anchor_from_physical(100, 75, s1);
+        assert_eq!(lock_anchor_to_physical(lx, ly, s1).x, 100);
+        assert_eq!(lock_anchor_to_physical(lx, ly, s1).y, 75);
+
+        let at_125 = lock_anchor_to_physical(lx, ly, s125);
+        assert_eq!((at_125.x, at_125.y), (125, 94));
+
+        let at_15 = lock_anchor_to_physical(lx, ly, s15);
+        assert_eq!((at_15.x, at_15.y), (150, 113));
+
+        let at_2 = lock_anchor_to_physical(lx, ly, s2);
+        assert_eq!((at_2.x, at_2.y), (200, 150));
+
+        // Returning to 1.0x after fractional hops hits the exact original pixel.
+        let back = lock_anchor_to_physical(lx, ly, s1);
+        assert_eq!((back.x, back.y), (100, 75));
+    }
+
+    #[test]
+    fn locked_anchor_captured_at_fractional_scale_round_trips_exactly() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            let dpr = ratio(scale);
+            for px in [0, 1, 13, 199, 1024] {
+                let (lx, ly) = lock_anchor_from_physical(px, px + 7, dpr);
+                let resolved = lock_anchor_to_physical(lx, ly, dpr);
+                assert_eq!((resolved.x, resolved.y), (px, px + 7), "scale={scale}");
+            }
+        }
     }
 }

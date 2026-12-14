@@ -34,8 +34,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::SystemPreferences;
-use parking_lot::Mutex;
 
 use crate::PlatformError;
 use crate::owner::signal::OwnerSignal;
@@ -278,7 +278,7 @@ enum Change {
 /// on [`READ_RETRIES`], and the value last delivered.
 #[derive(Default)]
 struct ReadAdmission {
-    state: Mutex<Admission>,
+    state: CrossThreadMutex<Admission>,
 }
 
 #[derive(Default)]

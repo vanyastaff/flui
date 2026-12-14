@@ -369,8 +369,9 @@ pub struct Node {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub selected: Option<bool>,
-    /// A heading's outline level, 1 for the topmost: on an element whose role is
-    /// [`Role::Heading`] alone, from a backend whose API reports the level.
+    /// A heading's or tree item's outline level, 1 for the topmost: on an
+    /// element whose role is [`Role::Heading`] or [`Role::TreeItem`], from a
+    /// backend whose API reports the level.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

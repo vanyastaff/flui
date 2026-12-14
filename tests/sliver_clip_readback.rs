@@ -10,8 +10,9 @@
 //!
 //! Scrolled by a whole pixel, the edge lies on a row boundary and no row may blend: a clip off
 //! by a pixel, or an anti-aliased clip edge where none is due, shows there. Scrolled by half a
-//! pixel, the edge lies inside a row, the seam of a fraction of a pixel flutter/flutter#129870
-//! records; that row fails until the engine snaps edges.
+//! pixel, the edge lies inside a row, where flutter/flutter#129870 records a seam of a fraction
+//! of a pixel: both slivers' fills and clips fit that edge to its nearest row boundary
+//! (ADR-0425 §1), and no row may blend there either.
 //!
 //! It lives in the facade for the reason `composited_layer_update_readback` does: it needs both
 //! the render pipeline and `flui_engine::HeadlessRenderer`.
@@ -203,12 +204,8 @@ fn adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset() {
 
 /// Two clipped slivers that meet at 7.75 cover every row between them: the row the edge
 /// crosses is red, as are the rows on either side, for both shapes at a hard and an
-/// anti-aliased edge, for the boxes alone and for two decorated slivers.
-///
-/// The row fails until the engine snaps content and clip edges (ADR-0098 §6; the entry
-/// "Adjacent slivers at a fractional scroll offset leave a seam" in `docs/gaps.md`): on
-/// lavapipe the edge row reads a blend of red and the backdrop in every case, the control's
-/// included.
+/// anti-aliased edge, for the boxes alone and for two decorated slivers. Each fill and clip
+/// fits the edge to row boundary 8 (ADR-0425 §1), so the slivers meet on it.
 fn adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset() {
     let seams = seams(FRACTIONAL);
     assert!(
@@ -218,30 +215,22 @@ fn adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset() {
     );
 }
 
-/// The GPU readback of two adjacent clipped slivers at a whole-pixel scroll offset, on the
-/// available GPU adapter.
+/// The GPU readback of two adjacent clipped slivers at a whole-pixel and at a fractional
+/// scroll offset, on the available GPU adapter.
 #[test]
 #[ignore = "needs a GPU adapter"]
 fn sliver_clip_readbacks() {
     crate::run_rows(
         "sliver_clip_readbacks",
-        &[(
-            "adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset",
-            adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset,
-        )],
-    );
-}
-
-/// The GPU readback of two adjacent clipped slivers at a fractional scroll offset, on the
-/// available GPU adapter.
-#[test]
-#[ignore = "needs a GPU adapter, and fails until the engine snaps edges (ADR-0098 §6, docs/gaps.md), so CI's readback filter leaves it out"]
-fn sliver_clip_seam_readbacks() {
-    crate::run_rows(
-        "sliver_clip_seam_readbacks",
-        &[(
-            "adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset",
-            adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset,
-        )],
+        &[
+            (
+                "adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset",
+                adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset,
+            ),
+            (
+                "adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset",
+                adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset,
+            ),
+        ],
     );
 }

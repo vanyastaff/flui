@@ -87,14 +87,32 @@ impl Distribution {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Latency {
-    /// Journal timestamp to present.
+    /// From the routing of the input to the showing of the frame that carried it.
     pub total: Distribution,
-    /// Journal timestamp to the frame that dispatched the input.
+    /// From the routing of the input to the start of the frame that carried it.
     pub input_delay: Distribution,
     /// That frame's build, layout and paint.
     pub processing: Distribution,
-    /// Submit to present.
+    /// From that frame's submit to its showing.
     pub presentation_delay: Distribution,
+}
+
+impl Latency {
+    /// The distributions of the whole latency and of its phases.
+    #[must_use]
+    pub const fn new(
+        total: Distribution,
+        input_delay: Distribution,
+        processing: Distribution,
+        presentation_delay: Distribution,
+    ) -> Self {
+        Self {
+            total,
+            input_delay,
+            processing,
+            presentation_delay,
+        }
+    }
 }
 
 vocabulary! {
@@ -229,7 +247,9 @@ pub struct PerfReport {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub janky: Option<u32>,
-    /// Input-to-present latency; `None` on virtual time or with no input in the span.
+    /// The latency of each input a frame of the span carried, from its routing to the showing
+    /// the platform reported for that frame (ADR-0347). `None` when no such frame carried input:
+    /// on a window whose host reports no presentation, for one.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

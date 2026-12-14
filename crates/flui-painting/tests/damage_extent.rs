@@ -271,20 +271,55 @@ pub(crate) fn fill_style_lines_and_points_reach_their_stroke_width() {
 /// transform (which is where the sprite sits in the image).
 pub(crate) fn atlas_extent_covers_the_sprite_destination() {
     let image = flui_painting::paint::Image::solid_color(64, 64, Color::RED);
+    // Two sprites at non-zero atlas source offsets:
+    // - Sprite 0: 10x10 at source (50, 50) translated to (100, 100) -> (100, 100)-(110, 110).
+    // - Sprite 1: 15x8 at source (20, 40) scaled 2x then translated to (200, 50) -> (200, 50)-(230, 66).
+    let scaled_translated =
+        Matrix4::translation(200.0, 50.0, 0.0) * Matrix4::scaling(2.0, 2.0, 1.0);
     let list = flui_painting::testing::record(|canvas| {
         canvas.draw_atlas(
-            image,
-            vec![Rect::from_ltrb(50.0, 50.0, 60.0, 60.0)],
-            vec![Matrix4::translation(100.0, 100.0, 0.0)],
+            image.clone(),
+            vec![
+                Rect::from_ltrb(50.0, 50.0, 60.0, 60.0),
+                Rect::from_ltrb(20.0, 40.0, 35.0, 48.0),
+            ],
+            vec![Matrix4::translation(100.0, 100.0, 0.0), scaled_translated],
             None,
             flui_painting::paint::BlendMode::SrcOver,
             None,
         );
     });
+    let expected = Rect::from_ltrb(100.0, 50.0, 230.0, 110.0);
+    assert_eq!(
+        list.bounds(),
+        Some(expected),
+        "DisplayList::bounds() unions each sprite's local (0, 0, w, h) quad mapped by its transform"
+    );
     let extent = bounded(&list);
     assert!(
-        extent.contains_rect(&Rect::from_ltrb(100.0, 100.0, 110.0, 110.0)),
-        "the sprite lands at the translation: {extent:?}"
+        extent.contains_rect(&expected),
+        "damage extent covers all placed and transformed sprites: {extent:?}"
+    );
+
+    // Projective per-sprite transform in a non-first slot reports unbounded damage.
+    let mut projective = Matrix4::translation(10.0, 20.0, 0.0);
+    projective.m[3] = 0.05;
+    let projective_list = flui_painting::testing::record(|canvas| {
+        canvas.draw_atlas(
+            image,
+            vec![
+                Rect::from_ltrb(0.0, 0.0, 8.0, 8.0),
+                Rect::from_ltrb(32.0, 16.0, 48.0, 24.0),
+            ],
+            vec![Matrix4::IDENTITY, projective],
+            None,
+            flui_painting::paint::BlendMode::SrcOver,
+            None,
+        );
+    });
+    assert_eq!(
+        projective_list.damage_extent(),
+        Some(flui_painting::DamageExtent::Unbounded)
     );
 }
 

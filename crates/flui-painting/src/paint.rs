@@ -1,0 +1,43 @@
+//! The paint vocabulary: how a canvas command fills, strokes, blends, clips
+//! and samples (`Paint`, `Shader`, `BlendMode`, `Path`, `Image`, filters).
+
+mod blend_mode;
+mod canvas;
+mod clipping;
+mod effects;
+mod image;
+#[cfg(feature = "decode")]
+mod image_decode;
+#[cfg(feature = "decode")]
+mod image_downscale;
+mod image_request;
+pub(crate) mod ktx2;
+mod path;
+mod shader;
+mod shapes;
+mod style;
+
+pub use blend_mode::{BlendMode, CoverageClass};
+pub use canvas::{
+    FilterQuality, PathFillType, PointMode, StrokeCap, StrokeJoin, TextureId, TileMode,
+};
+pub use clipping::{Clip, ClipOp};
+pub use effects::{
+    ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
+    ImageSampling, ImageTransform, InvalidColorLut, InvalidCubicResampler, InvalidImageTransform,
+};
+pub use image::{ColorFilter, Image, ImageDataError, ImageRepeat, MAX_ENCODED_IMAGE_BYTES};
+#[cfg(feature = "decode")]
+pub use image_decode::{ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
+pub use image_request::{DecodedImage, ImageRequest, decode_step};
+pub use ktx2::{
+    KTX2_MAGIC, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel, MAX_KTX2_DIMENSION,
+    MAX_KTX2_UNCOMPRESSED_BYTES,
+};
+pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp};
+pub use shader::{
+    FragmentProgram, FragmentShader, FragmentShaderError, GradientColorSpace, ImageShader,
+    MAX_FRAGMENT_UNIFORM_BYTES, Shader,
+};
+pub use shapes::{CornerRounding, Morph, RoundedPolygon, ShapeError, material_shapes};
+pub use style::{DashPattern, Paint, PaintBuilder, PaintStyle};

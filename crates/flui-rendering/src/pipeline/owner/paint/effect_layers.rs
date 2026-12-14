@@ -1,17 +1,17 @@
 //! Mapping of recorded effect scopes and clips onto `flui-layer` layers, and the effect entries a
 //! node pushed in a content.
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Matrix4, Offset};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, Effect, EntryIndex, LeaderLayer, OpacityLayer, ShaderMaskLayer,
-    TransformLayer,
+    ClipSuperellipseLayer, Effect, EntryIndex, LeaderLayer, MeshSurfaceLayer, OpacityLayer,
+    ShaderMaskLayer, TransformLayer,
 };
 use smallvec::SmallVec;
 
 use crate::{
     context::FragmentScope,
-    traits::{PaintClip, PaintEffects, resolve_path_clip},
+    traits::{Motion, PaintClip, PaintEffects, PaintTransform, resolve_path_clip},
 };
 
 /// The effect entries one node pushed in a content, and the origin it
@@ -52,12 +52,28 @@ pub(super) fn own_effect_layers(
     if let Some(clip) = effects.clip {
         layers.extend(Some(clip_layer(clip, origin)));
     }
-    if let Some(matrix) = effects.transform {
+    if let Some(track) = effects.track {
+        // The translation the track states is in the parent's space, so it commutes with the
+        // conjugation by `origin`: the layer is the conjugated matrix moved along the track
+        // (ADR-0439 §2).
+        let base = effects.transform.map_or(Matrix4::IDENTITY, |transform| {
+            conjugate(*transform.matrix(), origin)
+        });
+        layers.extend(Some(Effect::from(TransformLayer::tracked(base, track))));
+    } else if let Some(transform) = effects.transform {
         // Same math and same reason as the per-child `PushTransform` fragment
         // op (RenderFlow and friends).
-        layers.extend(Some(Effect::from(TransformLayer::new(conjugate(
-            matrix, origin,
-        )))));
+        layers.extend(Some(Effect::from(transform_layer(transform, origin))));
+    }
+}
+
+/// The layer of a node's `transform`, conjugated by its `origin` ([`conjugate`]), with the
+/// motion the node stated (ADR-0425 §2).
+pub(super) fn transform_layer(transform: PaintTransform, origin: Offset) -> TransformLayer {
+    let matrix = conjugate(*transform.matrix(), origin);
+    match transform.motion() {
+        Motion::AtRest => TransformLayer::at_rest(matrix),
+        Motion::Moving => TransformLayer::moving(matrix),
     }
 }
 
@@ -165,6 +181,15 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         // `SceneVersion::follower_transform`. `target_offset` is
         // recorded as-authored (not origin-shifted), like `size`.
         FragmentScope::Follower(follower) => Effect::from(follower),
+        FragmentScope::MeshSurface {
+            id,
+            bounds,
+            viewport,
+        } => Effect::from(MeshSurfaceLayer::new(
+            id,
+            bounds.translate_offset(origin),
+            viewport.translate_offset(origin),
+        )),
     }
 }
 

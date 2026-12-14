@@ -33,8 +33,6 @@
 use flui_foundation::geometry::Rect;
 use flui_layer::{Region, SceneVersion};
 
-use crate::layers::walk::{Item, SceneVisitor, Site, Step};
-
 /// What a pixel a pass clears and fills costs, in the commands a pass
 /// records or replays: a hypothesis fitted on lavapipe.
 pub(crate) const PIXEL_COST: f64 = 0.15;
@@ -112,41 +110,19 @@ pub(crate) fn predict(version: &SceneVersion, region: &Region) -> RegionCost {
         *slot = rect.to_rect();
     }
     let rects = &rects[..region.rects().len()];
-    let mut counter = Counter {
-        cull: version.subtree_cull(bounds),
-        rects,
-        commands: 0.0,
-        commands_per_pass: 0.0,
-    };
-    crate::layers::walk::walk_scene(version, Some(bounds), &mut counter);
+    let mut commands = 0.0;
+    let mut commands_per_pass = 0.0;
+    crate::layers::walk::walk_chunks_in_bounds(version, bounds, |at, chunk, cull| {
+        let chunk_commands = chunk.commands().len() as f64;
+        let met = cull.rects_met_by_chunk(at, rects) as f64;
+        commands += chunk_commands;
+        commands_per_pass += chunk_commands * met;
+    });
     let passes = rects.len() as f64;
     RegionCost {
-        rects: counter.commands_per_pass + PIXEL_COST * region.area() as f64 + PASS_COST * passes,
-        bounds: counter.commands + PIXEL_COST * region.bounds().area() as f64 + PASS_COST,
+        rects: commands_per_pass + PIXEL_COST * region.area() as f64 + PASS_COST * passes,
+        bounds: commands + PIXEL_COST * region.bounds().area() as f64 + PASS_COST,
     }
-}
-
-/// Sums the commands of the chunks the walk reaches, once and once per rect
-/// each meets.
-struct Counter<'v, 'r> {
-    cull: flui_layer::SubtreeCull<'v>,
-    rects: &'r [Rect<f64>],
-    commands: f64,
-    commands_per_pass: f64,
-}
-
-impl SceneVisitor for Counter<'_, '_> {
-    fn enter(&mut self, site: Site<'_>, item: &Item<'_>) -> Step {
-        if let (Site::Entry(_, at), Item::Chunk(chunk)) = (site, item) {
-            let commands = chunk.commands().len() as f64;
-            let met = self.cull.rects_met_by_chunk(at, self.rects) as f64;
-            self.commands += commands;
-            self.commands_per_pass += commands * met;
-        }
-        Step::Descend
-    }
-
-    fn exit(&mut self, _site: Site<'_>, _item: &Item<'_>) {}
 }
 
 #[cfg(test)]

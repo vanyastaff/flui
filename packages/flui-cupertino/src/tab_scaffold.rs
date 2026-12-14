@@ -44,12 +44,11 @@ use crate::ObstructingPreferredSizeView;
 #[derive(Clone)]
 pub struct CupertinoTabController {
     index: Rc<Cell<usize>>,
-    notifier: ChangeNotifier,
-    /// The build phase of the element tree of the scaffold that uses this
-    /// controller, bound as that scaffold's state is created and rebound when
-    /// a scaffold takes the controller over (ADR-0074 §5.2). A controller no
-    /// scaffold has used yet has none and accepts every write.
-    build_phase: Rc<RefCell<Option<BuildPhase>>>,
+    notifier: Rc<ChangeNotifier>,
+    /// Active scaffold build-phase bindings held as unique `Rc<BuildPhase>`
+    /// handles so same-frame handoffs, shared controllers, and swaps only
+    /// unbind their own scaffold's binding (ADR-0074 §5.2).
+    build_phases: Rc<RefCell<Vec<Rc<BuildPhase>>>>,
 }
 
 impl CupertinoTabController {
@@ -58,8 +57,8 @@ impl CupertinoTabController {
     pub fn new(initial_index: usize) -> Self {
         Self {
             index: Rc::new(Cell::new(initial_index)),
-            notifier: ChangeNotifier::new(),
-            build_phase: Rc::new(RefCell::new(None)),
+            notifier: Rc::new(ChangeNotifier::new()),
+            build_phases: Rc::new(RefCell::new(Vec::new())),
         }
     }
 
@@ -77,10 +76,10 @@ impl CupertinoTabController {
     /// building: the index is unchanged and no listener is notified.
     pub fn set_index(&self, index: usize) -> Result<(), MutatedDuringBuild> {
         let building = self
-            .build_phase
+            .build_phases
             .borrow()
-            .as_ref()
-            .is_some_and(BuildPhase::is_building);
+            .iter()
+            .any(|phase| phase.is_building());
         MutatedDuringBuild::check(building, "CupertinoTabController")?;
         let previous = self.index.replace(index);
         if previous != index {
@@ -89,8 +88,20 @@ impl CupertinoTabController {
         Ok(())
     }
 
-    fn bind_build_phase(&self, phase: BuildPhase) {
-        self.build_phase.replace(Some(phase));
+    fn bind_build_phase(&self, phase: BuildPhase) -> Rc<BuildPhase> {
+        let handle = Rc::new(phase);
+        self.build_phases.borrow_mut().push(Rc::clone(&handle));
+        handle
+    }
+
+    fn unbind_build_phase(&self, handle: &Rc<BuildPhase>) {
+        self.build_phases
+            .borrow_mut()
+            .retain(|bound| !Rc::ptr_eq(bound, handle));
+    }
+
+    fn same_controller(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.index, &other.index)
     }
 }
 
@@ -232,7 +243,7 @@ impl_animated_view!(CupertinoTabScaffold);
 impl AnimatedView for CupertinoTabScaffold {
     /// Rebuilds whenever the controller's index changes.
     fn listenable(&self) -> std::rc::Rc<dyn Listenable> {
-        std::rc::Rc::new(self.controller.clone()) as std::rc::Rc<dyn Listenable>
+        Rc::clone(&self.controller.notifier) as std::rc::Rc<dyn Listenable>
     }
 }
 
@@ -243,10 +254,12 @@ impl StatefulView for CupertinoTabScaffold {
     /// the scaffold's first build already refuses its writes.
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let build_phase = ctx.build_phase();
-        self.controller.bind_build_phase(build_phase.clone());
+        let phase_binding = self.controller.bind_build_phase(build_phase.clone());
         CupertinoTabScaffoldState {
             should_build_tab: RefCell::new(Vec::new()),
             build_phase,
+            bound_controller: self.controller.clone(),
+            phase_binding,
         }
     }
 }
@@ -260,6 +273,11 @@ pub struct CupertinoTabScaffoldState {
     /// The build phase of this scaffold's element tree, which the view's
     /// controller is bound to.
     build_phase: BuildPhase,
+    /// The controller currently bound to `build_phase`, so `dispose` can
+    /// unbind it when the scaffold unmounts.
+    bound_controller: CupertinoTabController,
+    /// Handle identifying this state's entry in `bound_controller.build_phases`.
+    phase_binding: Rc<BuildPhase>,
 }
 
 impl std::fmt::Debug for CupertinoTabScaffoldState {
@@ -272,13 +290,22 @@ impl std::fmt::Debug for CupertinoTabScaffoldState {
 impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
     fn did_update_view(
         &mut self,
-        _old_view: &CupertinoTabScaffold,
+        old_view: &CupertinoTabScaffold,
         new_view: &CupertinoTabScaffold,
     ) {
-        // A swapped-in controller is bound before the build that reads it.
-        new_view
-            .controller
-            .bind_build_phase(self.build_phase.clone());
+        if !old_view.controller.same_controller(&new_view.controller) {
+            self.bound_controller
+                .unbind_build_phase(&self.phase_binding);
+            self.bound_controller = new_view.controller.clone();
+            self.phase_binding = new_view
+                .controller
+                .bind_build_phase(self.build_phase.clone());
+        }
+    }
+
+    fn dispose(&mut self) {
+        self.bound_controller
+            .unbind_build_phase(&self.phase_binding);
     }
 
     fn build(&self, view: &CupertinoTabScaffold, ctx: &dyn BuildContext) -> impl IntoView {
@@ -296,16 +323,21 @@ impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
         );
 
         let tab_layers: Vec<BoxedView> = {
-            let mut should_build = self.should_build_tab.borrow_mut();
-            should_build.resize(tab_count, false);
-            if let Some(flag) = should_build.get_mut(current_index) {
-                *flag = true;
-            }
+            let flags: Vec<bool> = {
+                let mut should_build = self.should_build_tab.borrow_mut();
+                should_build.resize(tab_count, false);
+                if let Some(flag) = should_build.get_mut(current_index) {
+                    *flag = true;
+                }
+                should_build.clone()
+            };
 
-            (0..tab_count)
-                .map(|index| {
+            flags
+                .into_iter()
+                .enumerate()
+                .map(|(index, build_tab)| {
                     let active = index == current_index;
-                    let content = if should_build[index] {
+                    let content = if build_tab {
                         (view.tab_builder)(ctx, index)
                     } else {
                         SizedBox::shrink().boxed()
@@ -385,5 +417,99 @@ impl ViewState<CupertinoTabScaffold> for CupertinoTabScaffoldState {
                 .bottom(0.0)
                 .boxed(),
         ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CupertinoTabBarItem;
+    use flui_sdk::widgets::{Icon, IconData};
+    use flui_testing::scenario::{TestWindow, Tester};
+    use std::cell::Cell;
+
+    type ContextBuild = Rc<dyn Fn(&dyn BuildContext) -> BoxedView>;
+
+    #[derive(Clone, StatelessView)]
+    struct ContextHost(ContextBuild);
+
+    impl StatelessView for ContextHost {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            (self.0)(ctx)
+        }
+    }
+
+    #[test]
+    fn reentrant_should_build_access_inside_tab_builder_does_not_panic_on_refcell_borrow() {
+        let controller = CupertinoTabController::new(0);
+        let state_slot: Rc<RefCell<Option<Rc<CupertinoTabScaffoldState>>>> =
+            Rc::new(RefCell::new(None));
+        let slot_for_builder = Rc::clone(&state_slot);
+        let ran = Rc::new(Cell::new(false));
+        let ran_for_builder = Rc::clone(&ran);
+
+        let bar = CupertinoTabBar::new(vec![
+            CupertinoTabBarItem::new(Icon::new(IconData::new(0xF3A1))).label("A"),
+            CupertinoTabBarItem::new(Icon::new(IconData::new(0xF3A2))).label("B"),
+        ]);
+        let view = CupertinoTabScaffold::new(bar, controller, move |_ctx, _index| {
+            if let Some(state) = slot_for_builder.borrow().as_ref() {
+                assert!(
+                    state.should_build_tab.try_borrow_mut().is_ok(),
+                    "CupertinoTabScaffoldState::should_build_tab must not be borrowed across user tab_builder"
+                );
+                ran_for_builder.set(true);
+            }
+            SizedBox::shrink().into_view().boxed()
+        });
+        let build_phase = BuildPhase::new();
+        let state = Rc::new(CupertinoTabScaffoldState {
+            should_build_tab: RefCell::new(Vec::new()),
+            phase_binding: Rc::new(build_phase.clone()),
+            build_phase,
+            bound_controller: view.controller.clone(),
+        });
+        *state_slot.borrow_mut() = Some(Rc::clone(&state));
+
+        let state_for_host = Rc::clone(&state);
+        let t = Tester::mount_in(
+            ContextHost(Rc::new(move |ctx| {
+                state_for_host.build(&view, ctx).into_view().boxed()
+            })),
+            TestWindow::default(),
+        );
+        assert!(
+            ran.get(),
+            "tab_builder executed without holding should_build_tab borrow"
+        );
+        t.finish();
+    }
+
+    #[test]
+    fn tab_scaffold_listenable_is_pointer_equal_and_unbind_is_token_scoped() {
+        let controller = CupertinoTabController::new(0);
+        let tab_bar = CupertinoTabBar::new(vec![
+            CupertinoTabBarItem::new(Icon::new(IconData::new(0xE88A))).label("A"),
+            CupertinoTabBarItem::new(Icon::new(IconData::new(0xE88A))).label("B"),
+        ]);
+        let scaffold = CupertinoTabScaffold::new(tab_bar, controller.clone(), |_ctx, _idx| {
+            SizedBox::shrink().into_view().boxed()
+        });
+        assert!(
+            Rc::ptr_eq(&scaffold.listenable(), &scaffold.listenable()),
+            "repeated CupertinoTabScaffold::listenable() calls must be pointer-equal"
+        );
+
+        let phase_a = BuildPhase::new();
+        let phase_b = BuildPhase::new();
+        let handle_a = controller.bind_build_phase(phase_a);
+        let handle_b = controller.bind_build_phase(phase_b.clone());
+        // Unbinding scaffold A must not wipe scaffold B's active build-phase guard.
+        controller.unbind_build_phase(&handle_a);
+        let guard = phase_b.enter();
+        assert!(controller.set_index(1).is_err());
+        drop(guard);
+        controller.unbind_build_phase(&handle_b);
+        assert!(controller.set_index(1).is_ok());
     }
 }

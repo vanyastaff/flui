@@ -1,6 +1,8 @@
 //! [`Container`] — the convenience widget that composes padding,
 //! alignment, sizing, decoration, margin, and a transform around a child.
 
+use std::sync::Arc;
+
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_objects::RenderContainer;
 use flui_painting::Alignment;
@@ -8,6 +10,7 @@ use flui_painting::styling::BoxDecoration;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
+use flui_rendering::traits::Motion;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
 
 /// A convenience widget that composes common painting, positioning, and sizing
@@ -56,14 +59,13 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 /// the stack it replaces by
 /// `harness_container_matches_the_widget_stack_it_collapses`.
 ///
-/// # Decoration limits
+/// # A border insets the child
 ///
-/// Decoration *painting* (color, gradient, border, radius, shadow) is
-/// complete, but a [`BoxDecoration`]
-/// border's thickness is not folded into the effective layout padding,
-/// because `flui-painting`'s `BoxDecoration` does
-/// not expose border insets. Set `padding` explicitly if a bordered container
-/// must reserve the border's thickness.
+/// A [`BoxDecoration`] border's widths are folded into the padding, as Flutter's
+/// `Container` does: the child sits inside the band the border paints. Layout resolves
+/// each width to whole device pixels at the presentation's ratio (ADR-0425 §5), so a
+/// border of one logical pixel is one device pixel wide at 1.25, 1.5 and 1.75, and the
+/// child meets its inner edge.
 ///
 /// # Examples
 ///
@@ -76,12 +78,15 @@ pub struct Container {
     alignment: Option<Alignment>,
     padding: Option<EdgeInsets>,
     color: Option<Color>,
-    decoration: Option<BoxDecoration>,
+    /// Shared with the [`RenderContainer`] it configures, so a mounted container holds its
+    /// decoration once.
+    decoration: Option<Arc<BoxDecoration>>,
     width: Option<f64>,
     height: Option<f64>,
     constraints: Option<BoxConstraints>,
     margin: Option<EdgeInsets>,
     transform: Option<Matrix4>,
+    transform_motion: Motion,
     child: Child,
 }
 
@@ -120,7 +125,7 @@ impl Container {
     /// Paint a [`BoxDecoration`] behind the child.
     #[must_use]
     pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
-        self.decoration = Some(decoration);
+        self.decoration = Some(Arc::new(decoration));
         self
     }
 
@@ -157,6 +162,14 @@ impl Container {
     #[must_use]
     pub fn transform(mut self, transform: Matrix4) -> Self {
         self.transform = Some(transform);
+        self
+    }
+
+    /// States whether a run or a gesture is changing the [`transform`](Self::transform);
+    /// [`Motion::AtRest`] by default (ADR-0425 §2).
+    #[must_use]
+    pub const fn transform_motion(mut self, motion: Motion) -> Self {
+        self.transform_motion = motion;
         self
     }
 
@@ -204,9 +217,10 @@ impl RenderView for Container {
         let _ = render_object.set_padding(self.padding);
         let _ = render_object.set_margin(self.margin.unwrap_or_default());
         let _ = render_object.set_color(self.color);
-        let _ = render_object.set_decoration(self.decoration.clone());
+        let _ = render_object.set_shared_decoration(self.decoration.clone());
         let _ = render_object.set_additional_constraints(self.effective_constraints());
         let _ = render_object.set_transform(self.transform);
+        let _ = render_object.set_transform_motion(self.transform_motion);
         render_object
     }
 
@@ -220,9 +234,10 @@ impl RenderView for Container {
         impact |= render_object.set_padding(self.padding);
         impact |= render_object.set_margin(self.margin.unwrap_or_default());
         impact |= render_object.set_color(self.color);
-        impact |= render_object.set_decoration(self.decoration.clone());
+        impact |= render_object.set_shared_decoration(self.decoration.clone());
         impact |= render_object.set_additional_constraints(self.effective_constraints());
         impact |= render_object.set_transform(self.transform);
+        impact |= render_object.set_transform_motion(self.transform_motion);
         impact
     }
 

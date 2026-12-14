@@ -23,6 +23,7 @@ use flui_interaction::drag::DragView;
 use flui_objects::{Placement, PlacementSlot, SubtreeAnchor};
 use flui_painting::styling::Color;
 use flui_rendering::pipeline::WeakPipelineCell;
+use flui_rendering::traits::Motion;
 
 use crate::scroll::ScrollView;
 use crate::{AnimatedBuilder, PhysicalModel, Transform};
@@ -680,7 +681,8 @@ impl Shared {
 }
 
 /// The default proxy decorator: `proxy` rises to elevation 6 and grows to
-/// 102 % as `lift` runs.
+/// 102 % as `lift` runs; its scale states `Moving` while `lift` runs
+/// (ADR-0425 §2).
 pub(super) fn lifted(proxy: BoxedView, lift: Rc<dyn Animation<f64>>) -> BoxedView {
     let listenable: Rc<dyn flui_foundation::Listenable> = lift.clone();
     AnimatedBuilder::new(listenable, move || {
@@ -696,6 +698,7 @@ pub(super) fn lifted(proxy: BoxedView, lift: Rc<dyn Animation<f64>>) -> BoxedVie
             .child(
                 Transform::scale(scale, scale)
                     .alignment(flui_painting::Alignment::CENTER)
+                    .motion(Motion::when(lift.is_animating()))
                     .child(proxy.clone()),
             )
     })

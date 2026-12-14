@@ -1,0 +1,154 @@
+# ADR-0427: A rounded box and its concentric border are one analytic instance, and early-Z reorders runs that do not overlap
+
+- **Status:** Accepted (owner-approved roadmap step P1.2, 2026-12-09)
+- **Date:** 2026-12-09
+- **Related:** [ADR-0420](ADR-0420-a-contexts-worker-builds-every-keyed-pipeline-ahead-of-the-frames.md) (every pipeline
+  here is built with the set, none on the frame path),
+  [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
+  (a band's edges go through `fit_ring` like any ring)
+- **Sources:** `google/skia@main src/gpu/graphite/geom/BoundsManager.h` and
+  `src/gpu/graphite/render/AnalyticRRectRenderStep.cpp`; `zed-industries/zed@gpui-0.2.0
+  crates/gpui/src/scene.rs` (`BoundsTree`, `Quad`)
+
+## Context and problem statement
+
+A Material card paints a box shadow, a rounded fill and a uniform border (`BoxDecoration`,
+`crates/flui-painting/src/styling/box_decoration_paint.rs`). On main the shadow is one analytic
+instance (`shadow.wgsl`) and the fill one `RectInstance`, but the border is a `draw_drrect` that
+Lyon tessellates on the CPU each frame, and a stroked rounded rectangle tessellates too. The
+ordered replay draws one call per run, and a card list alternates shadow, rect, tessellation and
+glyph runs, so 100 cards cost about five draws each (501 measured with the band and the
+reordering below turned off). The early-Z path
+(`crates/flui-engine/src/replay/flush/early_z.rs`) that could batch them refuses a segment as soon
+as a family's runs come back after another family (`seen_family`) and refuses every segment with a
+clip table, even when the interleaved runs never touch and the clip is one `ClipRRect`. Arcs read
+clips only through the coverage mask: `ArcInstance` has no `clip_id`. Which shape and which
+ordering rule let a card list draw in a handful of calls with no CPU tessellation, without
+raising the register cost of the common rectangle on tiling mobile GPUs?
+
+## Decision drivers
+
+- Paint order is the contract: a reordered draw is exact or it is not reordered.
+- The fragment shader of the most common primitive (a rounded box) keeps its register count: a
+  border adds one flat varying and two ALU operations, not a second distance field.
+- No pipeline is compiled on the frame path (ADR-0420): new variants are members of the set.
+- Every walk the replay adds per frame is bounded, and a warm frame allocates nothing
+  (`warm_frame_allocations`).
+- Edges of a band land where a fill at the same coordinate lands (ADR-0425 §4).
+
+## Considered options
+
+For the shape:
+
+1. Tessellate borders and strokes with Lyon (main).
+2. One rounded-box SDF instance with a band width: the fill evaluates `d`, a border evaluates
+   `abs(d + w/2) - w/2` over the outer shape. GPUI's `Quad` draws background and border in one
+   fragment shader; Skia Graphite's `AnalyticRRectRenderStep` draws fills and strokes of rounded
+   rectangles from one instance layout.
+3. A border pipeline of its own beside the fill pipeline: a second family breaks every card's run
+   in two.
+4. An uber-shader that also evaluates the shadow's `erf_approx` and four elliptical corners:
+   one family fewer, but every rectangle pays the shadow's registers, which lowers occupancy on
+   tiling GPUs where the rectangle is most of the fragments.
+
+For the order:
+
+1. Refuse a family that comes back (main).
+2. Compressed painter's order over families: each meeting of two runs of different families
+   orders their batches, and the batches draw in a topological order of those constraints.
+   Graphite's `BoundsManager` gives each draw the highest order of the draws it overlaps plus
+   one, and GPUI's `BoundsTree` does the same per primitive; draws of equal order batch freely.
+   With one batch per family the orders collapse to a graph of at most five nodes.
+3. The same rule over a grid or an R-tree (Graphite's `GridBoundsManager`): sublinear per run,
+   at the cost of a structure kept per segment. A brute-force scan over at most
+   `MAX_REORDERED_RUNS` runs is cheaper at the sizes a segment reaches and falls back above it.
+4. A compute rasterizer that resolves every primitive's coverage in one dispatch (Vello): no
+   draw-call count at all, but no WebGL2 target, and a second renderer to keep exact.
+
+## Decision
+
+Chosen: shape option 2 and order option 2, because they keep the rounded box's shader at one
+distance field, need no new pass, and reorder only where the result cannot change.
+
+### §1 One rounded-box instance draws fills and concentric bands
+
+`RectInstance` gains `stroke_width: f32` (84 bytes, `const` size assertion). Zero is a fill; a
+positive width `w` is the band `abs(d + w/2) - w/2` of the outer shape, which covers
+`-w <= d <= 0`. Because `sdRoundedBox` is exact inside a rounded box, the level set `d = -w` is
+the rounded box whose radii are `max(r - w, 0)`, so the band is exactly the ring between the
+outer shape and the outer shape deflated by `w`. The recorder routes there:
+
+- a `draw_drrect` with a solid `SrcOver` fill whose outer corners are circular and whose inner
+  shape is the outer one deflated by one width on every side (a uniform `BoxDecoration` border);
+  on the grid both shapes go through `fit_ring` and the band is taken only when the four fitted
+  insets are equal in local units;
+- a stroked `draw_rrect` with a solid `SrcOver` paint, no dash, circular corners that are all
+  rounded or a round join: the outer shape is the rounded box inflated by half the width.
+
+Every other ring keeps its route. Shadows keep their own pipeline (`erf_approx`). A circle or oval
+is a rounded box whose radius is half its side and draws through the same instance, and an
+eccentric `DRRect` with four independent elliptical radii is a light variant beside it; both are
+listed in [`docs/gaps.md`](../gaps.md) until built.
+
+### §2 Arcs read the clip table
+
+`ArcInstance` carries `clip_id: u32` (the pad it had), the arc pipeline uses the clipped shape
+layout `[viewport, empty, clip_table]`, and `arc_instanced.wgsl` multiplies
+`clipAlphaFromTable`, as every other instanced shape does.
+
+### §3 Early-Z batches families in a topological order of their overlaps
+
+`try_flush_segment_early_z` draws the opaque rectangles front to back, then each translucent
+family (rounded boxes and bands, circles, glyphs, linear gradients, shadows) as one batch.
+`BatchOrder` scans the runs in paint order; a run whose device bounds meet an earlier run of
+another family records that the other family's batch draws before its own. The batches draw in a
+topological order of those edges, ties broken by first appearance. When two families must each
+draw before the other, or past `MAX_REORDERED_RUNS` runs, the segment takes the ordered path.
+Shadows are a family whose depth rides in `ShadowInstance`'s second flag word (zero outside
+early-Z), drawn by `shadow_z` from the same shader.
+
+A clipped run is admitted when no coverage mask is needed: its clip chain is a pixel-exact
+rectangle its instances' scissors hold, or one intersecting rounded link its instances'
+`clip_id` names. Compact rounded and glyph
+instances carry `clip_id` and their scissor, packed as four `u16` attachment texels, which the
+vertex shader applies by clamping the quad; a segment with a clip table draws them with the
+clipped Z variants, and an unclipped segment keeps the unclipped ones, so the common case pays no
+clip arithmetic.
+
+### §4 A stroke's miter limit is the paint's
+
+`Paint::stroke_miter_limit` (default 4.0, the Flutter and SVG default) reaches Lyon's
+`StrokeOptions::with_miter_limit`, clamped to Lyon's floor of 1.0; a non-finite value is the
+default.
+
+### Consequences
+
+- Good, because 100 cards draw in at most four calls with no tessellation (held below).
+- Good, because a rounded rectangle's shader gains one flat varying; the shadow's registers stay
+  in the shadow pipeline.
+- Bad, because `RectInstance` grows by 4 bytes on every rectangle, compact rounded instances by
+  16 and compact glyph instances by 12.
+- Bad, because a segment with more than `MAX_REORDERED_RUNS` translucent runs, or whose overlaps
+  make two families each draw before the other, still draws run by run.
+- Bad, because a segment holds at most 63 distinct clips (`MAX_SEGMENT_CLIPS`), so 100 cards
+  that each clip their content span two segments and draw in up to eight calls.
+- Neutral, because the scan is quadratic in runs up to its bound; a grid replaces it if a scene
+  shows the bound in a profile.
+
+### Confirmation
+
+- `hundred_material_cards_draw_in_four_calls_without_tessellation`
+  (`crates/flui-engine/src/tests/card_batching.rs`) counts `GpuWork::draws` and the
+  tessellator's calls for 100 cards of shadow, fill, border and title, with titles unclipped
+  and clipped to their cards.
+- In the same file, `interleaved_families_that_overlap_keep_paint_order` reads back a cycle of
+  overlaps drawn in paint order, `a_family_batches_after_the_family_it_is_painted_over` a family
+  whose batch moves after its first appearance, and `interleaved_families_apart_batch_once_each`
+  counts one call per family.
+- `concentric_borders_match_the_area_oracle` (`crates/flui-engine/src/tests/aa_oracle.rs`)
+  compares concentric bands, circular corners, under a rotation and a non-uniform scale, against
+  the 8x8 supersampled oracle.
+- `arc_reads_its_rounded_clip_from_the_table` (`crates/flui-engine/src/painter/tests.rs`) holds
+  §2. §4 gets a stroke readback of a sharp join under a limit below its miter ratio when it is
+  built ([`docs/gaps.md`](../gaps.md)).
+- The `const` size assertions on `RectInstance`, `ArcInstance` and the compact instances.

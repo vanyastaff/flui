@@ -1,0 +1,21 @@
+error[E0080]: evaluation panicked: a storage name must not be a name Windows reserves for a device
+ --> tests/compile_fail/storage_name_refuses_a_reserved_device_name.rs:6:34
+  |
+6 |     const CONSOLE: StorageName = StorageName::from_static("con");
+  |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `main::CONSOLE` failed inside this call
+  |
+note: inside `StorageName::from_static`
+ --> src/storage.rs
+  |
+  |         Self::checked(name, Scope::Roaming)
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: inside `StorageName::checked`
+ --> $RUST/core/src/panic.rs
+  |
+  |         $crate::panicking::panic_display(&$arg);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/storage.rs
+  |
+  |             panic!("{}", reason);
+  |             -------------------- in this macro invocation

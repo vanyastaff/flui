@@ -219,9 +219,11 @@ where
         // laid down the LTR default.
         impact |= render_object
             .set_cross_axis_direction(resolve_cross_axis_direction(self.axis_direction, ctx));
-        if let Some((extent, style)) = self.cache_extent {
-            impact |= render_object.set_cache_extent(extent, style);
-        }
+        // Matches `ViewportCore::DEFAULT_CACHE_EXTENT` (250.0 logical pixels).
+        let (extent, style) = self
+            .cache_extent
+            .unwrap_or((250.0, CacheExtentStyle::Pixel));
+        impact |= render_object.set_cache_extent(extent, style);
         impact |= render_object.set_paint_order(self.paint_order);
         impact |= render_object.set_anchor(self.anchor);
         impact |= render_object.set_center(self.center);

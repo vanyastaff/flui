@@ -51,7 +51,7 @@ pub(crate) struct BlurPipeline {
     pub(crate) kawase_up_pipeline: wgpu::RenderPipeline,
     /// Cached group-0 bind-group layout reused across blur passes.
     pub(crate) bind_group_layout: wgpu::BindGroupLayout,
-    /// Cached linear `ClampToEdge` sampler reused across blur passes.
+    /// Shared linear `ClampToEdge` sampler reused across blur passes.
     pub(crate) sampler: wgpu::Sampler,
 }
 
@@ -60,6 +60,7 @@ impl BlurPipeline {
     pub(crate) fn new(
         gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
+        samplers: &crate::filters::pass::FilterSamplers,
     ) -> Self {
         let device = gpu.device();
         let bind_group_layout = blur::WgpuBindGroup0::get_bind_group_layout(device);
@@ -75,66 +76,27 @@ impl BlurPipeline {
         });
 
         let build_variant = |label: &'static str, fs_entry: &'static str| {
-            gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fs_entry),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: surface_format,
-                        blend: Some(wgpu::BlendState::REPLACE),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState {
-                    count: 1,
-                    mask: !0,
-                    alpha_to_coverage_enabled: false,
-                },
-                multiview_mask: None,
-                cache: None,
-            })
+            crate::filters::pass::create_fullscreen_replace_pipeline_from_module(
+                gpu,
+                &pipeline_layout,
+                &shader,
+                surface_format,
+                label,
+                fs_entry,
+                &[],
+            )
         };
 
         let pipeline = build_variant("Blur Gaussian Pipeline", "fs_main");
         let kawase_down_pipeline = build_variant("Blur Kawase Down Pipeline", "fs_kawase_down");
         let kawase_up_pipeline = build_variant("Blur Kawase Up Pipeline", "fs_kawase_up");
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Blur Linear Sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
         Self {
             pipeline,
             kawase_down_pipeline,
             kawase_up_pipeline,
             bind_group_layout,
-            sampler,
+            sampler: samplers.linear.clone(),
         }
     }
 }

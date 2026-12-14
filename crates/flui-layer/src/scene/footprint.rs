@@ -904,8 +904,11 @@ pub(crate) fn close_filtered(
     cost: &mut FootprintCost,
     closures: &mut Closures,
 ) -> DamageRegion {
+    let DamageRegion::Region(_) = region else {
+        return region;
+    };
     closures.clear();
-    let mut waiting = Vec::new();
+    let mut waiting: SmallVec<[_; 8]> = SmallVec::new();
     for &(geometry, version) in versions {
         for (_, &key) in version.filtered.iter() {
             let Some(record) = version.record(key) else {
@@ -931,7 +934,7 @@ pub(crate) fn close_filtered(
             return region;
         };
         let before = waiting.len();
-        waiting.retain(|&(geometry, version, key, reach)| {
+        waiting.retain(|&mut (geometry, version, key, reach)| {
             if !meets(current, reach, surface) {
                 return true;
             }

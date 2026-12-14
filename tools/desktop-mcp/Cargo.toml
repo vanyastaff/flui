@@ -24,6 +24,7 @@ tier-kind = "tool"
 wasm = false
 
 [dependencies]
+rustc-hash = { workspace = true }
 # `sync`: the lock and condvar over the launched children, which the `Send + Sync` server
 # handler, the launch and cleanup threads and shutdown share (ADR-0418).
 flui-foundation = { workspace = true }

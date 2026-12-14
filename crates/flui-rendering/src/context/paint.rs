@@ -46,15 +46,16 @@
 
 use std::cell::Cell;
 use std::marker::PhantomData;
+use std::ops::Range;
 
-use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{FollowerLayer, LayerLink};
 use flui_painting::paint::{BlendMode, Clip, ImageFilter, Shader};
 use flui_painting::{Canvas, DisplayList};
 
 use crate::pipeline::{TextContextMut, TextSource, lend_text};
-use crate::traits::{PaintClip, PaintOpacity};
+use crate::traits::{PaintClip, PaintOpacity, PaintTransform};
 
 // ============================================================================
 // Fragment ops
@@ -75,6 +76,10 @@ use crate::traits::{PaintClip, PaintOpacity};
         reason = "the recorder handles each op, and a `_` arm would drop paint"
     )
 )]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a run is the op the recorder writes most, and a boxed list would cost every run the allocation its inline first command saves; the buffer of ops is kept across frames"
+)]
 pub enum FragmentOp {
     /// A sealed run of draw commands in the current layer space
     /// (node origin already baked into each command's transform).
@@ -86,16 +91,22 @@ pub enum FragmentOp {
     /// so no reach is kept for it (ADR-0411 §1).
     Unplaced,
 
-    /// Splice point for child `index`'s subtree.
+    /// Splice points for the children in the range, each painted after the one
+    /// before it at its laid-out offset (`RenderState.offset`).
     ///
-    /// `offset_override` replaces the child's `RenderState.offset`
-    /// when the parent paints the child somewhere other than its
+    /// A parent that splices its children first to last records one op, not
+    /// one per child, so the pass's buffer holds one operation for a column
+    /// of 3 000 rows, not 3 000, and a frame that repaints the column grows
+    /// no room for them.
+    Children(Range<usize>),
+
+    /// Splice point for child `index`'s subtree at `offset` instead of its
     /// laid-out position (`paint_child_at`).
-    Child {
+    ChildAt {
         /// Zero-based child index within this node's arity.
         index: usize,
-        /// If `Some`, overrides the child's laid-out offset for this paint pass.
-        offset_override: Option<Offset>,
+        /// Where the child is painted in this paint pass.
+        offset: Offset,
     },
 
     /// Opens an effect-layer scope (clip, shader mask, backdrop filter);
@@ -106,7 +117,7 @@ pub enum FragmentOp {
 
     /// Opens a transform-layer scope; balanced by a matching [`Self::Pop`].
     /// Inline for the same reason as [`Self::Push`].
-    PushTransform(Matrix4),
+    PushTransform(PaintTransform),
 
     /// Closes the innermost open scope.
     Pop,
@@ -117,7 +128,7 @@ pub enum FragmentOp {
 /// would grow every op of every paint: it fails the build here instead.
 const _: () = assert!(
     size_of::<FragmentScope>() <= size_of::<DisplayList>()
-        && size_of::<Matrix4>() <= size_of::<DisplayList>()
+        && size_of::<PaintTransform>() <= size_of::<DisplayList>()
 );
 
 /// An effect-layer scope operation recorded during paint.
@@ -205,6 +216,16 @@ pub enum FragmentScope {
     /// here. The layer's `size` is this node's laid-out size (node-local),
     /// published the same way [`Leader::size`](FragmentScope::Leader) is.
     Follower(FollowerLayer),
+    /// Mesh surface (`RenderScene3dView`): everything inside is drawn on a mesh of the
+    /// node's scene instead of at its place in the boundary (ADR-0438).
+    MeshSurface {
+        /// The surface a material of the scene names.
+        id: flui_painting::scene3d::MeshSurfaceId,
+        /// Where the surface's subtree is laid out, in node-local coordinates.
+        bounds: Rect<f64>,
+        /// The box the scene is drawn over, in node-local coordinates.
+        viewport: Rect<f64>,
+    },
 }
 
 /// An immutable recorded paint fragment — the output of one render
@@ -222,6 +243,7 @@ pub struct PaintFragment {
 impl PaintFragment {
     /// `true` when the fragment recorded nothing at all — no draws, no
     /// child markers, no scopes. (An offstage subtree, for example.)
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
     }
@@ -232,6 +254,7 @@ impl PaintFragment {
     /// Consumers enabling `flui-rendering/testing` can pattern-match on
     /// [`FragmentOp`] to inspect paint output in their own tests.
     #[cfg(any(test, feature = "testing"))]
+    #[must_use]
     pub fn ops(&self) -> &[FragmentOp] {
         &self.ops
     }
@@ -304,6 +327,7 @@ pub struct FragmentRecorder {
 impl FragmentRecorder {
     /// Creates a recorder for a node positioned at `origin` within the
     /// current layer space.
+    #[must_use]
     pub fn new(origin: Offset, device_pixel_ratio: DevicePixelRatio) -> Self {
         Self {
             ops: Vec::new(),
@@ -426,7 +450,7 @@ impl FragmentRecorder {
         self.open_scopes += 1;
     }
 
-    fn push_transform_scope(&mut self, transform: Matrix4) {
+    fn push_transform_scope(&mut self, transform: PaintTransform) {
         self.seal();
         self.ops.push(FragmentOp::PushTransform(transform));
         self.open_scopes += 1;
@@ -445,10 +469,20 @@ impl FragmentRecorder {
 
     fn child(&mut self, index: usize, offset_override: Option<Offset>) {
         self.seal();
-        self.ops.push(FragmentOp::Child {
-            index,
-            offset_override,
-        });
+        if let Some(offset) = offset_override {
+            self.ops.push(FragmentOp::ChildAt { index, offset });
+            return;
+        }
+        // Only this node's own last op extends: the ops before `start` are
+        // its ancestors', still being replayed.
+        if self.ops.len() > self.start
+            && let Some(FragmentOp::Children(slots)) = self.ops.last_mut()
+            && slots.end == index
+        {
+            slots.end += 1;
+        } else {
+            self.ops.push(FragmentOp::Children(index..index + 1));
+        }
     }
 
     /// Finishes recording, sealing any open run.
@@ -477,14 +511,7 @@ impl FragmentRecorder {
 /// text context through [`Self::text`], as layout does; the loan records the
 /// node, so registering a font paints it again.
 ///
-/// ```compile_fail
-/// use flui_rendering::context::PaintContext;
-/// use flui_foundation::{Leaf, Single};
-///
-/// fn paint(ctx: &mut PaintContext<'_, Leaf>) {
-///     ctx.paint_child();
-/// }
-/// ```
+/// `tests/compile_fail/a_leaf_paints_no_child.rs` pins the diagnostic (`tests/compile_fail.rs`).
 ///
 /// The same call is available to a single-child render object's paint method:
 ///
@@ -576,6 +603,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     }
 
     /// Device pixel ratio for this paint pass.
+    #[must_use]
     pub fn device_pixel_ratio(&self) -> DevicePixelRatio {
         self.rec.device_pixel_ratio()
     }
@@ -583,12 +611,14 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// This node's position relative to the nearest paint anchor at or above
     /// it, with the anchor's size; `None` when no ancestor is an anchor.
     /// See [`PaintAnchor`].
+    #[must_use]
     pub fn paint_anchor(&self) -> Option<PaintAnchor> {
         self.rec.anchor_read.set(true);
         self.rec.anchor
     }
 
     /// Number of children attached to this node.
+    #[must_use]
     pub fn child_count(&self) -> usize {
         self.child_count
     }
@@ -600,6 +630,7 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// committed size without caching a per-object `size` field
     /// (2B field dedup). For the box protocol this is the box `Size`; for
     /// slivers it is the absolute paint size.
+    #[must_use]
     pub fn size(&self) -> Size {
         self.size
     }
@@ -752,6 +783,25 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Records everything painted inside `f` as the surface `id` of a mesh in this node's
+    /// scene, laid out over `surface` from the node's origin, instead of at its place in the
+    /// boundary (`RenderScene3dView`, ADR-0438). The scene drawn over this node's box after the
+    /// scope samples it through a material that names `id`.
+    pub fn with_mesh_surface(
+        &mut self,
+        id: flui_painting::scene3d::MeshSurfaceId,
+        surface: Size<f64>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        self.rec.push_scope(FragmentScope::MeshSurface {
+            id,
+            bounds: Rect::from_origin_size(Point::ZERO, surface),
+            viewport: Rect::from_origin_size(Point::ZERO, self.size),
+        });
+        f(self);
+        self.rec.pop_scope();
+    }
+
     /// Applies `transform` to everything recorded inside `f` — self draws
     /// AND child subtrees — pivoting around this node's own origin
     /// (matching the per-node `paint_effects().transform` convention,
@@ -761,8 +811,9 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// whole node, read once by the pipeline), this lets a single
     /// Variable-arity node give each child its own transform at paint
     /// time — the primitive a flow-style layout needs and no other FLUI
-    /// render object has required until now.
-    pub fn with_transform(&mut self, transform: Matrix4, f: impl FnOnce(&mut Self)) {
+    /// render object has required until now. The scope reaches the scene
+    /// as a transform layer with `transform`'s motion (ADR-0425 §2).
+    pub fn with_transform(&mut self, transform: PaintTransform, f: impl FnOnce(&mut Self)) {
         self.rec.push_transform_scope(transform);
         f(self);
         self.rec.pop_scope();
@@ -805,6 +856,7 @@ impl PaintContext<'_, Single> {
 
 impl PaintContext<'_, Optional> {
     /// `true` when a child is attached.
+    #[must_use]
     pub fn has_child(&self) -> bool {
         self.child_count > 0
     }
@@ -873,6 +925,10 @@ mod tests {
                 "origin_is_baked_into_run_transforms",
                 origin_is_baked_into_run_transforms,
             ),
+            (
+                "a_nodes_first_marker_starts_an_op_of_its_own",
+                a_nodes_first_marker_starts_an_op_of_its_own,
+            ),
         ];
         for &(name, case) in cases {
             if let Err(payload) = std::panic::catch_unwind(case) {
@@ -900,7 +956,7 @@ mod tests {
             .map(|op| match op {
                 FragmentOp::Run(_) => "run",
                 FragmentOp::Unplaced => "unplaced",
-                FragmentOp::Child { .. } => "child",
+                FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",
                 FragmentOp::Pop => "pop",
@@ -911,15 +967,40 @@ mod tests {
             vec!["run", "child", "run", "child", "run"],
             "draw / child interleave must preserve z-order as run-child-run-child-run",
         );
-        let indices: Vec<usize> = frag
+        let indices: Vec<Range<usize>> = frag
             .ops
             .iter()
             .filter_map(|op| match op {
-                FragmentOp::Child { index, .. } => Some(*index),
+                FragmentOp::Children(slots) => Some(slots.clone()),
                 _ => None,
             })
             .collect();
-        assert_eq!(indices, vec![0, 1]);
+        assert_eq!(indices, vec![0..1, 1..2]);
+    }
+
+    /// A node's marker never extends the one its parent left in the pass's
+    /// buffer: the parent's ops before `start` are still being replayed, and
+    /// a child whose first marker joined them would paint its own child under
+    /// the parent's index.
+    fn a_nodes_first_marker_starts_an_op_of_its_own() {
+        let mut rec = FragmentRecorder::new(Offset::ZERO, DevicePixelRatio::ONE);
+        let text = crate::pipeline::TextContextHandle::standalone();
+        PaintContext::<Variable>::new(&mut rec, text.source(), 2, Size::ZERO).paint_children();
+        rec.begin(Offset::ZERO, DevicePixelRatio::ONE, None);
+        let mut child = PaintContext::<Variable>::new(&mut rec, text.source(), 4, Size::ZERO);
+        child.paint_child(2);
+        child.paint_child(3);
+        let start = rec.end();
+        let ops: Vec<Range<usize>> = rec
+            .ops_mut()
+            .iter()
+            .filter_map(|op| match op {
+                FragmentOp::Children(slots) => Some(slots.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(start, 1, "the child's ops follow its parent's one");
+        assert_eq!(ops, vec![0..2, 2..4]);
     }
 
     fn origin_is_baked_into_run_transforms() {

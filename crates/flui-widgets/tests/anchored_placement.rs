@@ -267,6 +267,9 @@ impl Floating {
 }
 
 struct FloatingState {
+    anchor: Signal<Rect>,
+    placement: Signal<AnchoredPlacement>,
+    direction: Signal<TextDirection>,
     memory: PlacementMemory,
 }
 
@@ -274,10 +277,10 @@ impl StatefulView for Floating {
     type State = FloatingState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        self.anchor.bind(ctx);
-        self.placement.bind(ctx);
-        self.direction.bind(ctx);
         FloatingState {
+            anchor: self.anchor.bind(ctx),
+            placement: self.placement.bind(ctx),
+            direction: self.direction.bind(ctx),
             memory: PlacementMemory::new(),
         }
     }
@@ -286,10 +289,10 @@ impl StatefulView for Floating {
 impl ViewState<Floating> for FloatingState {
     fn build(&self, view: &Floating, ctx: &dyn BuildContext) -> impl IntoView {
         let layout = AnchoredLayout::new(
-            view.placement.get(ctx),
-            view.anchor.get(ctx),
+            self.placement.get(ctx),
+            self.anchor.get(ctx),
             PlacementArea::of(ctx),
-            view.direction.get(ctx),
+            self.direction.get(ctx),
             self.memory.clone(),
         );
         CustomSingleChildLayout::new(layout).child(
@@ -630,4 +633,70 @@ fn a_placement_stays_above_the_keyboard() {
             "with {name} the child's top is at {top}, not {y}"
         );
     }
+}
+
+/// Asking a `RenderCustomSingleChildLayoutBox` over an `AnchoredLayout` for
+/// its dry baseline between two layouts must not overwrite the remembered
+/// side in `PlacementMemory`.
+#[test]
+fn a_dry_baseline_query_leaves_the_remembered_side_unchanged() {
+    use std::rc::Rc;
+
+    use flui_objects::{RenderCustomSingleChildLayoutBox, RenderSizedBox};
+    use flui_rendering::constraints::BoxConstraints;
+    use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, box_node};
+    use flui_rendering::traits::TextBaseline;
+    use flui_widgets::{AnchoredLayout, PlacementArea, PlacementMemory};
+
+    let placement = AnchoredPlacement::new(PlacementSide::Above)
+        .fallback(PlacementSide::Below)
+        .gap(0.0)
+        .margin(0.0);
+    let memory = PlacementMemory::new();
+    let area = PlacementArea::default();
+    let delegate_for = |anchor_top: f64| {
+        Rc::new(AnchoredLayout::new(
+            placement,
+            Rect::from_ltwh(100.0, anchor_top, 40.0, 20.0),
+            area,
+            LTR,
+            memory.clone(),
+        ))
+    };
+
+    let mut run = RenderTester::mount(
+        box_node(RenderCustomSingleChildLayoutBox::new(delegate_for(10.0)))
+            .label("layout")
+            .child(box_node(RenderSizedBox::fixed(60.0, 30.0)).label("child")),
+    )
+    .with_size(Size::new(400.0, 300.0))
+    .run_layout();
+    let layout_id = run.id("layout");
+    let child_id = run.id("child");
+
+    // Layout 1: anchor at y = 10..30 -> Above has 10 px (< 30), so Below wins
+    // (y = 30) and is remembered.
+    let y1 = run.offset(child_id).dy;
+    assert!((y1 - 30.0).abs() < 0.5, "layout 1 chooses Below: y={y1}");
+
+    // Query dry baseline at a tiny area (height 40) where neither side fits
+    // and the tie goes to Above. This must NOT overwrite `memory` to Above.
+    let _ = run.dry_baseline(
+        layout_id,
+        BoxConstraints::tight(Size::new(400.0, 40.0)),
+        TextBaseline::Alphabetic,
+    );
+
+    // Layout 2: move anchor to y = 35..55 -> Above has 35 px (only 5 px to
+    // spare, below the 16 px hysteresis). Because `memory` must still hold
+    // Below, layout 2 stays Below (y = 55) rather than flipping to Above (y = 5).
+    run.update::<RenderCustomSingleChildLayoutBox>(layout_id, |box_ro| {
+        let _ = box_ro.set_delegate(delegate_for(35.0));
+    });
+    run.relayout();
+    let y2 = run.offset(child_id).dy;
+    assert!(
+        (y2 - 55.0).abs() < 0.5,
+        "dry baseline query must not overwrite remembered side Below: y={y2}"
+    );
 }

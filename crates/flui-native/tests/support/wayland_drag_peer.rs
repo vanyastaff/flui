@@ -436,7 +436,7 @@ impl Dispatch<WlDataDevice, ()> for State {
 
 /// The types an offer named.
 #[derive(Default)]
-struct OfferTypes(parking_lot::Mutex<Vec<String>>);
+struct OfferTypes(flui_foundation::sync::CrossThreadMutex<Vec<String>>);
 
 impl Dispatch<WlDataOffer, OfferTypes> for State {
     fn event(

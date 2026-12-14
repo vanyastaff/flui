@@ -38,6 +38,7 @@ impl Alignment {
     /// assert_eq!(alignment.y, -0.5);
     /// ```
     #[inline]
+    #[must_use]
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
@@ -210,6 +211,7 @@ pub struct AlignmentDirectional {
 impl AlignmentDirectional {
     /// Create a new directional alignment.
     #[inline]
+    #[must_use]
     pub const fn new(start: f64, y: f64) -> Self {
         Self { start, y }
     }
@@ -247,6 +249,7 @@ impl AlignmentDirectional {
     ///
     /// * `direction` - the text direction `start` and `end` follow
     #[inline]
+    #[must_use]
     pub fn resolve(&self, direction: TextDirection) -> Alignment {
         if direction.is_ltr() {
             Alignment::new(self.start, self.y)
@@ -315,6 +318,7 @@ impl AlignmentGeometry {
     ///
     /// * `direction` - the text direction `start` and `end` follow
     #[inline]
+    #[must_use]
     pub fn resolve(&self, direction: TextDirection) -> Alignment {
         match self {
             AlignmentGeometry::Absolute(alignment) => *alignment,

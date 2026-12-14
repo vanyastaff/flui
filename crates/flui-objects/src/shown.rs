@@ -3,7 +3,7 @@
 //! and input-region walks read the reported clip.
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
-//! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
+//! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`,
 //! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
 //! `RenderAnimatedInset`). [`SliverParts`] is the answer of a sliver that shows some of the
 //! children it lays out, whole or each under a clip of its own (`RenderSliverList`,
@@ -29,10 +29,10 @@
 //!   committed size in a later pass that skips it as poisoned. A pass that the walk reports as
 //!   degraded therefore commits no answer either: the box keeps clipping as `begin` left it until
 //!   it lays out again in a pass that is not degraded. A descendant that recovers below a relayout
-//!   boundary does not lay the box out again, so the clip can outlast the failure
-//!   (`docs/gaps.md`, "A layout that recovers below a relayout boundary leaves the nodes above it
-//!   degraded"). A pass whose size the walk refuses once `perform_layout` returns commits no
-//!   answer either, since the box keeps its old geometry. A box that lays out children it does
+//!   boundary lays the box out again in the frame it recovers in, since the pipeline lays out
+//!   every degraded node above a recovered relayout root. A pass whose size the walk refuses once
+//!   `perform_layout` returns commits no answer either, since the box keeps its old geometry. A
+//!   box that lays out children it does
 //!   not show refuses only a stand-in among the children its answer reads
 //!   ([`OverflowClip::commit_shown`]): an indexed stack, its shown child; a wrap that stops, the
 //!   children its runs read. A hidden child that stays poisoned does not keep the shown ones
@@ -86,11 +86,10 @@
 //!   places. The record does not keep the last good pass for that band, since the failed pass
 //!   may have moved the children it laid out. A pass whose
 //!   geometry the walk refuses once `perform_layout` returns commits nothing either. A pass in
-//!   which a child's layout failed and was handed a stand-in returns `Ok` and is committed,
-//!   though paint skips it: the context answers only `descendant_layout_degraded`, which a pass
-//!   serving a poisoned child its stand-in also sets, and that pass must stay shown
-//!   (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and published before it
-//!   is painted").
+//!   which a child's layout failed and was handed a stand-in returns `Ok` and is committed:
+//!   while the child remains unpoisoned, the pipeline keeps the sliver unsettled
+//!   (`RenderFlags::LAYOUT_UNSETTLED`) so paint, hit testing and semantics all skip it; once the
+//!   child poisons, the sliver settles and its other children stay shown.
 //! - **Readers delegate.** [`SliverParts::paint`] draws the parts in the order the pass showed
 //!   them, each under its clip; [`SliverParts::hit_test`] walks them in reverse and reaches a
 //!   child only where its part's clip holds the point; `visits_child_for_semantics` is

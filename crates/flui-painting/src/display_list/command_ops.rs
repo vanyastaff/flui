@@ -168,12 +168,13 @@ fn line_width(paint: &crate::paint::Paint) -> f64 {
 }
 
 /// How many elevations a shadow's ink reaches past its path. The GPU's
-/// analytic shadow (`flui-engine`'s `try_draw_analytic_box_shadow`) blurs with
-/// a sigma of one elevation out to three sigma, around a copy of the shape
-/// offset half an elevation down, both scaled by the transform's largest
-/// basis scale and applied the same on both axes; the path-fill fallback
-/// shifts by at most one elevation and does not blur. The reach is therefore
-/// a [`DamageExtent::Bounded`] spread, not a growth of the path's rect.
+/// shadow, the analytic instance (`flui-engine`'s
+/// `try_draw_analytic_box_shadow`) and the blurred path alike (ADR-0428),
+/// blurs with a sigma of one elevation out to three sigma, around a copy of
+/// the shape offset half an elevation down, both scaled by the transform's
+/// largest basis scale and applied the same on both axes. The reach is
+/// therefore a [`DamageExtent::Bounded`] spread, not a growth of the path's
+/// rect.
 const SHADOW_REACH: f64 = 3.5;
 
 impl DrawOp {
@@ -233,7 +234,7 @@ impl DrawOp {
     /// - an atlas sprite lands where the renderer places it: the sprite's
     ///   size at its transform's translation, joined with the sprite's size
     ///   mapped by the whole transform, not the source rect's position in
-    ///   the image;
+    ///   the image (and `Unbounded` when any sprite transform is projective);
     /// - a paragraph's glyphs overflow its laid-out box (ascenders under a
     ///   tight line height, italic overhang, swashes, combining marks), so
     ///   it covers the box joined with the layout's glyph ink bounds, and is
@@ -350,6 +351,9 @@ impl DrawOp {
             | DrawOp::Vertices { .. } => self.local_bounds(payloads).map(DamageExtent::rect),
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
+                if atlas.transforms.iter().any(is_projective) {
+                    return Some(DamageExtent::Unbounded);
+                }
                 atlas
                     .sprites
                     .iter()
@@ -459,7 +463,9 @@ impl DrawOp {
                     .iter()
                     .zip(atlas.transforms.iter())
                     .map(|(sprite_rect, sprite_transform)| {
-                        sprite_transform.transform_rect(sprite_rect)
+                        let local =
+                            Rect::from_xywh(0.0, 0.0, sprite_rect.width(), sprite_rect.height());
+                        sprite_transform.transform_rect(&local)
                     })
                     .reduce(|acc, r| acc.union(&r))
             }

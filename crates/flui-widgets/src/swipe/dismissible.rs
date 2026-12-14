@@ -303,7 +303,8 @@ impl Dismissible {
         self
     }
 
-    /// Called on every resize-collapse tick before the collapse completes.
+    /// Called for each resize-collapse tick that advances the collapse, before
+    /// it completes; the start of the collapse at progress 0 is not a resize.
     #[must_use]
     pub fn on_resize<R: EventOutcome>(
         mut self,
@@ -719,6 +720,9 @@ impl Collapse {
         let weak = Rc::downgrade(collapse);
         let events = Rc::downgrade(events);
         let rebuild = rebuild.clone();
+        // The value channel also hears a change of run ownership with the
+        // value unchanged (ADR-0425 §2): `on_resize` reports a changed progress.
+        let reported = Cell::new(observed.value());
         let listener = controller.controller().listen(Rc::new(move || {
             let Some(collapse) = weak.upgrade() else {
                 return;
@@ -727,7 +731,8 @@ impl Collapse {
                 if collapse.completion.get() == ResizeCompletion::Waiting {
                     collapse.completion.set(ResizeCompletion::Pending);
                 }
-            } else if let Some(events) = events.upgrade()
+            } else if observed.value() != reported.replace(observed.value())
+                && let Some(events) = events.upgrade()
                 && events.mounted.get()
                 && events.callbacks.borrow().resize.is_some()
             {

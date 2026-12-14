@@ -79,7 +79,6 @@ pub(crate) struct BuildHandle<'a> {
 
 /// When [`ElementOwner::schedule_build_for`] requests the frame its fresh
 /// entry needs.
-#[derive(Clone, Copy)]
 pub(crate) enum FrameWake<'a> {
     /// Outside a build pass: the owner's frame-request hook, if one is
     /// installed, runs at once.
@@ -88,7 +87,7 @@ pub(crate) enum FrameWake<'a> {
     /// every element is back in the tree. The hook is the binding's code, so
     /// a failing wake must not unwind through the update of the element
     /// whose change scheduled the entry and replace its healthy subtree.
-    AfterPass,
+    AfterPass(&'a mut bool),
 }
 
 /// Split-borrow handle into `BuildOwner` for `Element` lifecycle paths.
@@ -264,6 +263,8 @@ pub struct ElementOwner<'a> {
     /// Cloned into each live `LiveBuildContext`; it is never looked up through
     /// process-global or thread-local state.
     pub(crate) focus_manager: &'a Rc<FocusManager>,
+    /// The tap regions of the presentation's gesture binding.
+    pub(crate) tap_regions: &'a Rc<flui_interaction::pointer::TapRegionRegistry>,
     pub(crate) lifecycle_handle: &'a Option<crate::LifecycleHandle>,
     pub(crate) window_handle: &'a Option<crate::WindowHandle>,
 
@@ -433,11 +434,11 @@ impl ElementOwner<'_> {
                 false
             }
         };
-        match self.frame_wake {
+        match &mut self.frame_wake {
             FrameWake::Now(request_frame) => self
                 .external_inbox
-                .request_frame_contained(newly_queued, request_frame),
-            FrameWake::AfterPass => self.external_inbox.owe_frame(newly_queued),
+                .request_frame_contained(newly_queued, *request_frame),
+            FrameWake::AfterPass(owed) => **owed |= newly_queued,
         }
     }
 

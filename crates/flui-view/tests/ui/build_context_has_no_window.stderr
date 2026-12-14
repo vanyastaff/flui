@@ -1,0 +1,11 @@
+error[E0599]: no method named `window` found for reference `&dyn BuildContext` in the current scope
+ --> tests/ui/build_context_has_no_window.rs:7:21
+  |
+7 |         let _ = ctx.window();
+  |                     ^^^^^^
+  |
+help: there is a method `into` with a similar name
+  |
+7 -         let _ = ctx.window();
+7 +         let _ = ctx.into();
+  |

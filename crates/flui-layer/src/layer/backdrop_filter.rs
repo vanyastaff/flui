@@ -113,6 +113,7 @@ pub struct BackdropFilterLayer {
 
 impl BackdropFilterLayer {
     /// Filters what is already painted behind `bounds` with `filter`, compositing with `blend_mode`.
+    #[must_use]
     pub fn new(filter: ImageFilter, blend_mode: BlendMode, bounds: Rect<f64>) -> Self {
         Self {
             filter,
@@ -130,21 +131,25 @@ impl BackdropFilterLayer {
     }
 
     /// The shared backdrop group this filter samples, if any.
+    #[must_use]
     pub fn group(&self) -> Option<&BackdropGroupKey> {
         self.group.as_ref()
     }
 
     /// The filter applied to the backdrop.
+    #[must_use]
     pub fn filter(&self) -> &ImageFilter {
         &self.filter
     }
 
     /// How the filtered backdrop composites.
+    #[must_use]
     pub fn blend_mode(&self) -> BlendMode {
         self.blend_mode
     }
 
     /// The rectangle of backdrop captured and filtered.
+    #[must_use]
     pub fn bounds(&self) -> Rect<f64> {
         self.bounds
     }

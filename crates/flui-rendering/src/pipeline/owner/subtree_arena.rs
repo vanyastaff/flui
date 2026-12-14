@@ -26,6 +26,7 @@ use std::marker::PhantomData;
 use flui_foundation::RenderId;
 use flui_foundation::panic::payload_text;
 use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 
 use crate::{
@@ -48,6 +49,26 @@ pub(super) struct LayoutBuffers {
     child_ids: BufferPool<RenderId>,
     box_children: BufferPool<crate::protocol::ErasedChildState>,
     sliver_children: BufferPool<crate::protocol::ErasedSliverChildState>,
+    /// The list a walk records its laid-out repaint boundaries into (see
+    /// [`SubtreeArena::laid_out`]), lent to each walk and given back empty
+    /// once the owner has marked them for paint.
+    laid_out: RefCell<Vec<RenderId>>,
+}
+
+impl LayoutBuffers {
+    /// Gives back the list [`SubtreeArena::take_laid_out`] handed out, for
+    /// the next walk to record into.
+    pub(super) fn keep_laid_out(&self, mut laid_out: Vec<RenderId>) {
+        laid_out.clear();
+        *self.laid_out.borrow_mut() = laid_out;
+    }
+
+    /// Where the kept laid-out list lives, its capacity and its length.
+    #[cfg(test)]
+    pub(super) fn laid_out_list(&self) -> (*const RenderId, usize, usize) {
+        let laid_out = self.laid_out.borrow();
+        (laid_out.as_ptr(), laid_out.capacity(), laid_out.len())
+    }
 }
 
 // ============================================================================
@@ -161,18 +182,30 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     /// The generation advances here, beside the stamps: advancing it at layout entry lets an
     /// early return in between (a protocol error, a poisoned descendant) move the parent forward
     /// while stamping nobody, which unplaces every child and stops the whole subtree painting.
+    ///
+    /// The same loop records whether every child was laid out and is hit only inside its own
+    /// size (`RenderFlags::CHILDREN_STAY_IN_SIZE`), so the hit-test walk lends the parent its
+    /// children's rects without reading each child at hit time (ADR-0440).
     fn commit_placement(&self, frame: &LayoutFrame<'_, '_>) {
         let generation = frame.node().advance_layout_generation();
+        let mut children_stay_in_size = true;
         for state in self.states.iter() {
             let Ok(entered) = self.arena.lease.enter(state.child()) else {
+                children_stay_in_size = false;
                 continue;
             };
             let node = entered.node();
             node.set_offset(state.offset());
             if state.laid_out_this_pass() {
                 node.set_placed_by(frame.id(), generation);
+                children_stay_in_size &= node.hit_test_stays_in_size();
+            } else {
+                children_stay_in_size = false;
             }
         }
+        frame
+            .node()
+            .set_children_stay_in_size(children_stay_in_size);
     }
 }
 
@@ -341,6 +374,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// success clears the record).  Filtered at record time so the sink
     /// stays empty in the common all-healthy case.
     layout_successes: RefCell<Vec<flui_foundation::RenderId>>,
+    /// The owner's record of the baseline reads whose chain crossed a
+    /// relayout boundary (ADR-0433 §2), written as each read returns.
+    baseline_reads: &'tree super::baseline_reads::BaselineReads,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -351,6 +387,13 @@ pub(super) struct SubtreeArena<'tree> {
     /// subtree, at any depth. A parent that must not act on a stand-in — a
     /// viewport about to publish scroll dimensions — asks before it commits.
     degradation_events: Cell<u64>,
+    /// Provisional layout events recorded during this walk (for example, a
+    /// layout builder whose child build is still pending in this frame's
+    /// fixpoint), observed by enclosing viewports via [`ProvisionalProbe`](crate::protocol::ProvisionalProbe).
+    provisional_events: Cell<u64>,
+    /// Nodes whose `perform_layout` called `invalidate_dry_cache`, so the
+    /// owner drops cached dry queries on their ancestors once the walk ends.
+    dry_cache_invalidations: RefCell<Vec<flui_foundation::RenderId>>,
     _lifetime: PhantomData<&'tree mut ()>,
 }
 
@@ -362,6 +405,7 @@ impl<'tree> SubtreeArena<'tree> {
         lease: TreeLease<'tree>,
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
+        baseline_reads: &'tree super::baseline_reads::BaselineReads,
         text: TextLender<'tree>,
     ) -> Self {
         Self {
@@ -369,7 +413,7 @@ impl<'tree> SubtreeArena<'tree> {
             current: Cell::new(None),
             pending_child_requests: RefCell::new(Vec::new()),
             pending_retain_bands: RefCell::new(Vec::new()),
-            laid_out: RefCell::new(Vec::new()),
+            laid_out: RefCell::new(buffers.laid_out.take()),
             laid_out_count: Cell::new(0),
             acquired_count: Cell::new(0),
             layout_poison,
@@ -378,7 +422,10 @@ impl<'tree> SubtreeArena<'tree> {
             poison_retries: RefCell::new(FxHashSet::default()),
             layout_failures: RefCell::new(Vec::new()),
             layout_successes: RefCell::new(Vec::new()),
+            baseline_reads,
             degradation_events: Cell::new(0),
+            provisional_events: Cell::new(0),
+            dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
     }
@@ -406,8 +453,24 @@ impl<'tree> SubtreeArena<'tree> {
     }
 
     /// Drains the ids this walk actually laid out — see [`Self::laid_out`].
+    /// The list came from [`LayoutBuffers`]; the owner gives it back with
+    /// [`LayoutBuffers::keep_laid_out`].
     pub(super) fn take_laid_out(&self) -> Vec<flui_foundation::RenderId> {
         std::mem::take(&mut *self.laid_out.borrow_mut())
+    }
+
+    /// Drains the ids whose `perform_layout` asked to drop cached dry queries.
+    pub(super) fn take_dry_cache_invalidations(&self) -> Vec<flui_foundation::RenderId> {
+        std::mem::take(&mut *self.dry_cache_invalidations.borrow_mut())
+    }
+
+    fn record_dry_cache_invalidation(&self, id: flui_foundation::RenderId) {
+        self.dry_cache_invalidations.borrow_mut().push(id);
+    }
+
+    fn note_provisional(&self) {
+        self.provisional_events
+            .set(self.provisional_events.get().saturating_add(1));
     }
 
     /// Drains how many nodes this walk entered — see [`Self::acquired_count`].
@@ -418,6 +481,12 @@ impl<'tree> SubtreeArena<'tree> {
     /// Drains how many nodes this walk laid out — see [`Self::laid_out_count`].
     pub(super) fn take_laid_out_count(&self) -> u64 {
         self.laid_out_count.replace(0)
+    }
+
+    /// Whether any node of this walk acted on geometry the walk did not
+    /// compute (see [`Self::degradation_events`]).
+    pub(super) fn degraded(&self) -> bool {
+        self.degradation_count() > 0
     }
 
     /// Counts one node past the short-circuit, i.e. actually laid out.
@@ -518,19 +587,27 @@ impl<'tree> SubtreeArena<'tree> {
     /// The one-stop safe constructor used by [`super::PipelineOwner::layout_dirty_root`]. It takes
     /// the tree's lease and leaves every node unentered. `layout_poison` is the owner's poison
     /// table, borrowed for exactly the walk's lifetime so each recursion level can skip poisoned
-    /// nodes.
+    /// nodes; `baseline_reads` is the owner's record of reads across a boundary, written as each
+    /// read returns.
     pub(super) fn from_tree(
         render_tree: &'tree mut RenderTree,
         id: RenderId,
         layout_poison: &'tree LayoutPoison,
         buffers: &'tree LayoutBuffers,
+        baseline_reads: &'tree super::baseline_reads::BaselineReads,
         text: TextLender<'tree>,
     ) -> crate::error::RenderResult<Self> {
         let lease = render_tree.lease();
         if matches!(lease.enter(id), Err(EnterRefusal::Missing)) {
             return Err(crate::error::RenderError::NodeNotFound(id));
         }
-        Ok(Self::new(lease, layout_poison, buffers, text))
+        Ok(Self::new(
+            lease,
+            layout_poison,
+            buffers,
+            baseline_reads,
+            text,
+        ))
     }
 }
 
@@ -616,6 +693,16 @@ impl Drop for LayoutFrame<'_, '_> {
     }
 }
 
+/// A committed baseline as [`distance_to_actual_baseline`] reads it.
+#[derive(Debug)]
+pub(super) struct ChainLine {
+    /// The distance from the top of the box asked to its line.
+    pub(super) line: crate::error::RenderResult<Option<f64>>,
+    /// Whether a box the read entered is a relayout boundary, so that a
+    /// mark of that box stops before the reader (ADR-0433 §2).
+    pub(super) crosses_boundary: bool,
+}
+
 /// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
 /// layout committed in the tree.
 ///
@@ -629,29 +716,35 @@ pub(super) fn distance_to_actual_baseline(
     lease: &TreeLease<'_>,
     id: RenderId,
     baseline: crate::traits::TextBaseline,
-) -> crate::error::RenderResult<Option<f64>> {
+) -> ChainLine {
     let mut node_id = id;
     let mut offset_y = 0.0;
+    let mut crosses_boundary = false;
+    let answer = |line, crosses_boundary| ChainLine {
+        line,
+        crosses_boundary,
+    };
     for hop in 0..lease.capacity() {
         let Ok(entered) = lease.enter(node_id) else {
-            return Ok(None);
+            return answer(Ok(None), crosses_boundary);
         };
         let node = entered.node();
         let Some(entry) = node.as_box() else {
-            return Ok(None);
+            return answer(Ok(None), crosses_boundary);
         };
+        crosses_boundary |= node.is_relayout_boundary();
         if hop != 0 {
             offset_y += node.offset().dy;
         }
         if entry.render_object().forwards_baseline_to_only_child() {
             // Walk on; a proxy with no child has no baseline.
             let Some(&grandchild) = node.children().first() else {
-                return Ok(None);
+                return answer(Ok(None), crosses_boundary);
             };
             node_id = grandchild;
             continue;
         }
-        return entry
+        let line = entry
             .render_object()
             .actual_baseline_raw(baseline)
             .map(|baseline| {
@@ -660,8 +753,9 @@ pub(super) fn distance_to_actual_baseline(
                     shifted.is_finite().then_some(shifted)
                 })
             });
+        return answer(line, crosses_boundary);
     }
-    Ok(None)
+    answer(Ok(None), crosses_boundary)
 }
 
 // ============================================================================
@@ -745,7 +839,7 @@ pub(super) fn ensure_stack<R>(f: impl FnOnce() -> R) -> R {
 fn build_intrinsic_child_parent_data(
     arena: &SubtreeArena<'_>,
     child_ids: &[RenderId],
-) -> Vec<Option<Box<dyn ParentData>>> {
+) -> SmallVec<[Option<Box<dyn ParentData>>; 8]> {
     child_ids
         .iter()
         .map(|&child_id| {
@@ -925,7 +1019,6 @@ fn layout_subtree_borrowed_impl(
     }
 
     let (
-        child_ids,
         needs_layout_flag,
         cached_geometry,
         constraints_match,
@@ -942,9 +1035,6 @@ fn layout_subtree_borrowed_impl(
                 constraints_protocol: "Box",
             });
         };
-        let children = entry.links().children();
-        let mut child_ids = arena.buffers.child_ids.checkout(children.len());
-        child_ids.extend_from_slice(children);
         let needs_layout_flag = entry.needs_layout();
         // Snapshot the cached geometry for the short-circuit check below;
         // no allocation — `Size` is `Copy`.
@@ -953,7 +1043,18 @@ fn layout_subtree_borrowed_impl(
         // the third is a defect (see the short-circuit below). Collapsing
         // them loses the distinction at the only point that can still tell
         // them apart.
-        let constraints_match = entry.state().has_constraints(&constraints);
+        let constraints_match = entry.state().has_constraints(&constraints)
+            || match (entry.state().constraints(), entry.state().geometry()) {
+                (Some(cached), Some(size))
+                    if crate::constraints::Constraints::is_tight(cached)
+                        == crate::constraints::Constraints::is_tight(&constraints) =>
+                {
+                    entry
+                        .render_object()
+                        .constraints_hold(cached, &size, &constraints)
+                }
+                _ => false,
+            };
         let has_cached_constraints = entry.state().constraints().is_some();
         let cached_geometry: Option<flui_foundation::geometry::Size> =
             if needs_layout_flag || !constraints_match {
@@ -963,8 +1064,8 @@ fn layout_subtree_borrowed_impl(
             };
         let geometry_degraded = entry.state().geometry_degraded();
         // The short-circuit below serves exactly a cached geometry; a node
-        // without one lays out, which the paint that follows reads to record
-        // its chunks again (ADR-0304 §2).
+        // without one lays out, which the paint that follows reads: its paint
+        // is not clean (ADR-0304 §2).
         if cached_geometry.is_none() {
             entry.state().flags().mark_laid_out_since_paint();
         }
@@ -972,7 +1073,6 @@ fn layout_subtree_borrowed_impl(
         // branch rather than another node read.
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         (
-            child_ids,
             needs_layout_flag,
             cached_geometry,
             constraints_match,
@@ -982,8 +1082,6 @@ fn layout_subtree_borrowed_impl(
             is_repaint_boundary,
         )
     };
-    let is_leaf = child_ids.is_empty();
-
     // Short-circuit clean children: if NEEDS_LAYOUT is not set AND
     // constraints match the cached value, skip layout entirely (early
     // return before recursing).
@@ -1031,6 +1129,22 @@ fn layout_subtree_borrowed_impl(
         arena.laid_out.borrow_mut().push(id);
     }
 
+    // Copied only now, past the short-circuit: a cache hit lays no child out,
+    // and copying a wide node's list for it cost the node's child count on
+    // every relayout that passed through its parent.
+    let child_ids = {
+        let node = frame.node();
+        let children = node
+            .as_box()
+            .expect("BUG: the node's protocol was read as Box above")
+            .links()
+            .children();
+        let mut child_ids = arena.buffers.child_ids.checkout(children.len());
+        child_ids.extend_from_slice(children);
+        child_ids
+    };
+    let is_leaf = child_ids.is_empty();
+
     // Seeded before `perform_layout` runs: each child state starts from the child's persisted
     // state. Box parents can host both Box and Sliver children, so the reads go through
     // `RenderNode`'s protocol-generic accessors.
@@ -1063,11 +1177,22 @@ fn layout_subtree_borrowed_impl(
         };
 
         if is_leaf {
-            return entry.layout_leaf_only(
+            let mut dry_invalidated = false;
+            let mut provisional = false;
+            let result = entry.layout_leaf_only_tracking(
                 constraints,
                 arena.text.source(id),
                 arena.lease.parent(id).is_some(),
+                &mut dry_invalidated,
+                &mut provisional,
             );
+            if dry_invalidated {
+                arena.record_dry_cache_invalidation(id);
+            }
+            if provisional {
+                arena.note_provisional();
+            }
+            return result;
         }
 
         // Set by the callbacks on any descendant failure; the commit below then leaves
@@ -1097,7 +1222,17 @@ fn layout_subtree_borrowed_impl(
         let cb_ref: BoxChildLayoutCallback<'_> = &cb_owned;
 
         let baseline_cb_owned = move |child_id: RenderId, baseline: crate::traits::TextBaseline| {
-            distance_to_actual_baseline(&arena.lease, child_id, baseline)
+            let read = distance_to_actual_baseline(&arena.lease, child_id, baseline);
+            if read.crosses_boundary {
+                arena
+                    .baseline_reads
+                    .record(super::baseline_reads::BaselineRead {
+                        asked: child_id,
+                        baseline,
+                        line: super::baseline_reads::ReadLine::of(&read.line),
+                    });
+            }
+            read.line
         };
         let baseline_cb_ref: ActualBaselineChildCallback<'_> = &baseline_cb_owned;
 
@@ -1157,7 +1292,10 @@ fn layout_subtree_borrowed_impl(
                 &arena.degradation_events,
             )),
             arena.text.source(id),
-        );
+        )
+        .with_provisional(crate::protocol::ProvisionalProbe::new(
+            &arena.provisional_events,
+        ));
         let erased: &mut dyn ErasedBoxLayoutContext = &mut ctx;
 
         // `perform_layout_raw` runs inside `catch_unwind` (symmetric with the leaf path's
@@ -1176,6 +1314,10 @@ fn layout_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(erased)
         }));
+        if ctx.dry_cache_invalidated() {
+            entry.state_mut().clear_dry_layout_cache();
+            arena.record_dry_cache_invalidation(id);
+        }
         let geometry = match unwind_result {
             Ok(inner) => inner?,
             Err(payload) => {
@@ -1219,6 +1361,7 @@ fn layout_subtree_borrowed_impl(
         // Only clear NEEDS_LAYOUT if the recursive callback observed no
         // descendant failure.  Preserves retry-next-frame semantics.
         if descendant_error_flag.get() {
+            entry.state().mark_layout_unsettled();
             tracing::debug!(
                 parent = id.as_u64(),
                 "layout_dirty_root: a descendant errored during this walk; \
@@ -1273,6 +1416,9 @@ fn box_intrinsic_query_borrowed_impl(
     // computed answer; a miss falls back to 0.0, the same value the
     // error-swallow path used before the poison mechanism existed.
     if arena.layout_poison.is_poisoned(id) {
+        // Serving a stand-in intrinsic answer is a degradation: the caller acts
+        // on an extent this pass did not compute.
+        arena.note_degradation();
         let value = frame
             .node()
             .as_box()
@@ -1308,11 +1454,12 @@ fn box_intrinsic_query_borrowed_impl(
     child_ids.extend_from_slice(children);
 
     let child_parent_data_owned = build_intrinsic_child_parent_data(arena, &child_ids);
-    let child_parent_data_refs: Vec<Option<&dyn ParentData>> = child_parent_data_owned
+    let child_parent_data_refs: SmallVec<[Option<&dyn ParentData>; 8]> = child_parent_data_owned
         .iter()
         .map(|opt| opt.as_deref())
         .collect();
 
+    let degradations_before = arena.degradation_count();
     let value = {
         let mut child_query = |index: usize, dim: crate::storage::IntrinsicDimension, ext: f64| {
             let Some(&child_id) = child_ids.get(index) else {
@@ -1345,10 +1492,15 @@ fn box_intrinsic_query_borrowed_impl(
             .intrinsic_raw(dimension, extent, &mut query)
     }?;
 
-    entry
-        .state_mut()
-        .layout_cache_mut()
-        .insert_intrinsic(dimension, extent, value);
+    // Only cache answers computed without a degraded descendant, so an extent
+    // built on a poisoned descendant's stand-in is never served as clean after
+    // that descendant recovers.
+    if arena.degradation_count() == degradations_before {
+        entry
+            .state_mut()
+            .layout_cache_mut()
+            .insert_intrinsic(dimension, extent, value);
+    }
     Ok(value)
 }
 
@@ -1396,10 +1548,16 @@ fn layout_sliver_subtree_borrowed_impl(
         {
             // Serving a stand-in is a degradation (see the box twin).
             arena.note_degradation();
-            return Ok(frame
+            let mut geometry = frame
                 .node()
                 .geometry_sliver()
-                .unwrap_or(SliverGeometry::ZERO));
+                .unwrap_or(SliverGeometry::ZERO);
+            // Never replay a scroll offset correction from a served stand-in:
+            // the viewport already applied it on the pass that committed it,
+            // and a wrapper sliver would otherwise forward it again on every
+            // subsequent frame.
+            geometry.scroll_offset_correction = None;
+            return Ok(geometry);
         }
         arena.poison_retries.borrow_mut().insert(id);
     }
@@ -1418,7 +1576,7 @@ fn layout_sliver_subtree_borrowed_impl(
         child_ids.extend_from_slice(children);
         let is_repaint_boundary = entry.state().is_repaint_boundary();
         // A sliver reached here lays out (see below), which the paint that
-        // follows reads to record its chunks again (ADR-0304 §2).
+        // follows reads: its paint is not clean (ADR-0304 §2).
         entry.state().flags().mark_laid_out_since_paint();
         (child_ids, node_protocol, is_repaint_boundary)
     };
@@ -1460,7 +1618,12 @@ fn layout_sliver_subtree_borrowed_impl(
             .iter()
             .map(|&cid| crate::protocol::ErasedSliverChildState::new(cid)),
     );
-    child_states.seed(|cs, child| cs.offset = child.offset());
+    child_states.seed(|cs, child| {
+        cs.offset = child.offset();
+        cs.last_constraints = child
+            .as_sliver()
+            .and_then(|sliver_entry| sliver_entry.state().constraints().copied());
+    });
 
     let geometry = {
         let Some(entry) = frame.node_mut().as_sliver_mut() else {
@@ -1479,19 +1642,25 @@ fn layout_sliver_subtree_borrowed_impl(
 
         let cb_owned = move |child_id: RenderId,
                              child_constraints: SliverConstraints|
-              -> crate::error::RenderResult<SliverGeometry> {
-            outcomes.settle(
-                child_id,
-                Some(child_constraints.into()),
-                layout_sliver_subtree_borrowed(arena, child_id, child_constraints),
-                SliverGeometry::ZERO,
-                "layout_dirty_root: sliver descendant layout failed; \
-                 returning SliverGeometry::ZERO to caller's perform_layout. \
-                 The failure is recorded against the child's retry \
-                 budget (layout poison).",
-            )
+              -> crate::error::RenderResult<(SliverGeometry, bool)> {
+            let served = arena
+                .layout_poison
+                .serves_stand_in(child_id, child_constraints.into());
+            match layout_sliver_subtree_borrowed(arena, child_id, child_constraints) {
+                Ok(geometry) if served => Ok((geometry, true)),
+                outcome => outcomes.settle(
+                    child_id,
+                    Some(child_constraints.into()),
+                    outcome.map(|geometry| (geometry, false)),
+                    (SliverGeometry::ZERO, false),
+                    "layout_dirty_root: sliver descendant layout failed; \
+                     returning SliverGeometry::ZERO to caller's perform_layout. \
+                     The failure is recorded against the child's retry \
+                     budget (layout poison).",
+                ),
+            }
         };
-        let cb_ref: SliverChildLayoutCallback<'_> = &cb_owned;
+        let cb_ref: crate::protocol::DriverSliverChildLayoutCallback<'_> = &cb_owned;
 
         let box_cb_owned =
             move |child_id: RenderId,
@@ -1554,7 +1723,10 @@ fn layout_sliver_subtree_borrowed_impl(
             Some(crate::protocol::DegradationProbe::new(
                 &arena.degradation_events,
             )),
-        );
+        )
+        .with_provisional(crate::protocol::ProvisionalProbe::new(
+            &arena.provisional_events,
+        ));
         let erased: &mut dyn ErasedSliverLayoutContext = &mut ctx;
 
         let kind = entry.render_object().kind();
@@ -1599,6 +1771,7 @@ fn layout_sliver_subtree_borrowed_impl(
         );
 
         if descendant_error_flag.get() {
+            entry.state().mark_layout_unsettled();
             tracing::debug!(
                 parent = id.as_u64(),
                 "layout_dirty_root: a sliver descendant errored during this walk; \
@@ -1685,8 +1858,8 @@ mod tests {
 
     // The arena never leaves the thread that took the lease: `Scope::spawn` requires a `Send`
     // closure, so moving one is a compile error. Both types are private to this crate, so the
-    // externally observable half of the same fact is a `compile_fail` doctest on
-    // `BoxChildLayoutCallback`'s doc comment in `protocol/sliver_protocol.rs` (the nearest public type
+    // externally observable half of the same fact is the trybuild case
+    // `tests/compile_fail/box_child_layout_callback_stays_on_its_thread.rs` (the nearest public type
     // with the same never-`Send` shape); the entry's own pin is in `storage/node_slab.rs`.
     static_assertions::assert_not_impl_any!(SubtreeArena<'_>: Send, Sync);
     static_assertions::assert_not_impl_any!(LayoutFrame<'_, '_>: Send, Sync);

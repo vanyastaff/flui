@@ -36,8 +36,8 @@ use crate::{
     owner::sources::SystemPreferenceSource,
     platform::Platform,
 };
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::WindowOptions;
-use parking_lot::Mutex;
 use std::{
     cell::RefCell,
     rc::{Rc, Weak as RcWeak},
@@ -152,7 +152,7 @@ pub(crate) trait OwnerMessages {
 /// clears before it destroys the window.
 #[derive(Clone)]
 pub(crate) struct OwnerPost {
-    address: Arc<Mutex<Option<isize>>>,
+    address: Arc<CrossThreadMutex<Option<isize>>>,
 }
 
 impl OwnerPost {
@@ -272,7 +272,7 @@ pub(crate) struct OwnerShares {
 /// already cleared and queues the next.
 #[derive(Clone)]
 pub(crate) struct ExitPolicyRequest {
-    address: Arc<Mutex<Option<isize>>>,
+    address: Arc<CrossThreadMutex<Option<isize>>>,
     /// Set while an [`EXIT_POLICY`] message is queued.
     pending: Arc<AtomicBool>,
     queue: OwnerQueue,
@@ -310,7 +310,7 @@ impl ExitPolicyRequest {
 /// through the gate still checks the thread, since the slot is a raw pointer.
 #[derive(Clone)]
 pub(crate) struct OwnerGate {
-    address: Arc<Mutex<Option<isize>>>,
+    address: Arc<CrossThreadMutex<Option<isize>>>,
     identity: WindowIdentity,
     exit_policy_pending: Arc<AtomicBool>,
     queue: OwnerQueue,
@@ -443,7 +443,7 @@ impl OwnerControl {
             .map_err(|message| PlatformError::Init {
                 message: message.clone(),
             })?;
-        let address = Arc::new(Mutex::new(None::<isize>));
+        let address = Arc::new(CrossThreadMutex::new(None::<isize>));
         let target = Arc::clone(&address);
         let wake = Arc::new(
             wake::OwnerWake::try_new().map_err(|error| PlatformError::Init {

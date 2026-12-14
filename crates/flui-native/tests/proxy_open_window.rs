@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{
     HeadlessExitReevaluation, HeadlessOpenWindows, HeadlessOwnerTurns, HeadlessPlatform,
 };
@@ -18,7 +19,6 @@ use flui_native::{
 use flui_platform::{WindowHandler, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
-use parking_lot::Mutex;
 
 #[test]
 fn proxy_open_window_contract() {
@@ -86,7 +86,7 @@ fn session_of(platform: HeadlessPlatform) -> Session {
 }
 
 /// The threads each request's factory ran on, by the request's number.
-type Built = Arc<Mutex<Vec<(usize, ThreadId)>>>;
+type Built = Arc<CrossThreadMutex<Vec<(usize, ThreadId)>>>;
 
 /// A request whose factory records `label` and the thread it runs on.
 fn request(label: usize, built: &Built) -> WindowRequest {

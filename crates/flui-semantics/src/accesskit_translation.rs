@@ -238,10 +238,13 @@ fn publish_scroll(node: &mut Node, attrs: &SemanticsAttributes) {
         .scroll_axis_direction
         .unwrap_or(AxisDirection::TopToBottom);
     let (min, max) = (
-        attrs.rare().scroll_extent_min,
-        attrs.rare().scroll_extent_max,
+        attrs.rare().scroll_extent_min.filter(|v| v.is_finite()),
+        attrs.rare().scroll_extent_max.filter(|v| v.is_finite()),
     );
     let position = attrs.rare().scroll_position.and_then(|pixels| {
+        if !pixels.is_finite() {
+            return None;
+        }
         if !direction.is_reversed() {
             return Some(pixels);
         }
@@ -824,12 +827,22 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         });
     }
 
-    node.set_bounds(Rect {
-        x0: data.rect.left(),
-        y0: data.rect.top(),
-        x1: data.rect.right(),
-        y1: data.rect.bottom(),
-    });
+    let (x0, y0, x1, y1) = (
+        data.rect.left(),
+        data.rect.top(),
+        data.rect.right(),
+        data.rect.bottom(),
+    );
+    if x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() {
+        node.set_bounds(Rect { x0, y0, x1, y1 });
+    } else {
+        node.set_bounds(Rect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 0.0,
+            y1: 0.0,
+        });
+    }
 
     // A child wholly outside a node that clips is off screen, as Flutter's
     // `isHidden` marks content past a scrollable's viewport. AccessKit's

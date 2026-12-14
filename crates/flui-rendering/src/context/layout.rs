@@ -191,6 +191,46 @@ where
         crate::protocol::ErasedBoxLayoutContext::descendant_layout_degraded(&self.inner)
     }
 
+    /// Marks this node's layout pass as provisional (for example, a layout
+    /// builder whose child build is still pending in this frame's fixpoint),
+    /// so an enclosing viewport withholds publishing scroll dimensions until
+    /// the real child is laid out.
+    #[inline]
+    pub fn note_provisional_layout(&mut self) {
+        crate::protocol::ErasedBoxLayoutContext::note_provisional_layout(&mut self.inner);
+    }
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    #[must_use]
+    pub fn descendant_layout_provisional(&self) -> bool {
+        crate::protocol::ErasedBoxLayoutContext::descendant_layout_provisional(&self.inner)
+    }
+
+    /// The presentation's device pixel ratio, for a border or stroke width
+    /// this node resolves in layout (ADR-0425 §5), so the inset it lays a
+    /// child out at and the band it paints are one number. Reading it records
+    /// the node: a change of ratio lays the node out again and drops the dry
+    /// layouts and intrinsics cached from the read. A context the production
+    /// walk did not build answers [`DevicePixelRatio::ONE`].
+    ///
+    /// [`DevicePixelRatio::ONE`]: flui_foundation::geometry::DevicePixelRatio::ONE
+    #[must_use]
+    pub fn device_pixel_ratio(&self) -> flui_foundation::geometry::DevicePixelRatio {
+        crate::protocol::ErasedBoxLayoutContext::device_pixel_ratio(&self.inner)
+    }
+
+    /// Drops cached dry-layout and dry-baseline answers on this node and its
+    /// ancestors once this layout pass finishes.
+    ///
+    /// Call this when `perform_layout` writes state that `compute_dry_layout`
+    /// or `compute_dry_baseline` reads, so a dry query cached before this
+    /// layout is not served with the replaced state.
+    #[inline]
+    pub fn invalidate_dry_cache(&mut self) {
+        crate::protocol::ErasedBoxLayoutContext::invalidate_dry_cache(&mut self.inner);
+    }
+
     /// The text context to measure with: the UI runtime's, lent through the
     /// pipeline for as long as the returned [`TextContextMut`](crate::TextContextMut)
     /// lives.
@@ -211,62 +251,74 @@ where
     // ════════════════════════════════════════════════════════════════════════
 
     /// Gets the minimum width constraint.
+    #[must_use]
     pub fn min_width(&self) -> f64 {
         self.inner.constraints().min_width
     }
 
     /// Gets the maximum width constraint.
+    #[must_use]
     pub fn max_width(&self) -> f64 {
         self.inner.constraints().max_width
     }
 
     /// Gets the minimum height constraint.
+    #[must_use]
     pub fn min_height(&self) -> f64 {
         self.inner.constraints().min_height
     }
 
     /// Gets the maximum height constraint.
+    #[must_use]
     pub fn max_height(&self) -> f64 {
         self.inner.constraints().max_height
     }
 
     /// Returns loosened constraints (min set to 0).
+    #[must_use]
     pub fn loosen(&self) -> BoxConstraints {
         self.inner.constraints().loosen()
     }
 
     /// Returns tightened constraints (min set to max for both dimensions).
+    #[must_use]
     pub fn tighten(&self) -> BoxConstraints {
         let c = self.inner.constraints();
         c.tighten(Some(c.max_width), Some(c.max_height))
     }
 
     /// Returns the smallest valid size.
+    #[must_use]
     pub fn smallest(&self) -> Size {
         self.inner.constraints().smallest()
     }
 
     /// Returns the largest valid size.
+    #[must_use]
     pub fn biggest(&self) -> Size {
         self.inner.constraints().biggest()
     }
 
     /// Checks if constraints are tight (exact size required).
+    #[must_use]
     pub fn is_tight(&self) -> bool {
         self.inner.constraints().is_tight()
     }
 
     /// Constrains a size to these constraints.
+    #[must_use]
     pub fn constrain(&self, size: Size) -> Size {
         self.inner.constraints().constrain(size)
     }
 
     /// Constrains only width.
+    #[must_use]
     pub fn constrain_width(&self, width: f64) -> f64 {
         self.inner.constraints().constrain_width(width)
     }
 
     /// Constrains only height.
+    #[must_use]
     pub fn constrain_height(&self, height: f64) -> f64 {
         self.inner.constraints().constrain_height(height)
     }
@@ -342,6 +394,7 @@ where
 
     /// Returns the last known sliver constraints and geometry for a sliver
     /// child, when the production pipeline has cached them.
+    #[must_use]
     pub fn cached_sliver_child_layout(
         &self,
         index: usize,
@@ -360,6 +413,7 @@ where
     }
 
     /// Returns whether a sliver child is still marked as needing layout.
+    #[must_use]
     pub fn sliver_child_needs_layout(&self, index: usize) -> bool {
         crate::protocol::ErasedBoxLayoutContext::sliver_child_needs_layout(&self.inner, index)
     }
@@ -556,6 +610,30 @@ where
     #[must_use]
     pub fn descendant_layout_degraded(&self) -> bool {
         crate::protocol::ErasedSliverLayoutContext::descendant_layout_degraded(&self.inner)
+    }
+
+    /// Marks this sliver's layout pass as provisional (for example, a layout
+    /// builder whose child build is still pending in this frame's fixpoint).
+    #[inline]
+    pub fn note_provisional_layout(&mut self) {
+        crate::protocol::ErasedSliverLayoutContext::note_provisional_layout(&mut self.inner);
+    }
+
+    /// Whether a descendant (or this node) marked its layout provisional during
+    /// this node's pass.
+    #[must_use]
+    pub fn descendant_layout_provisional(&self) -> bool {
+        crate::protocol::ErasedSliverLayoutContext::descendant_layout_provisional(&self.inner)
+    }
+
+    /// When the walk served sliver child `index`'s last committed geometry
+    /// instead of laying it out (because the child is layout-poisoned),
+    /// returns the constraints that served geometry was computed under;
+    /// returns `None` when the child laid out in this pass or never
+    /// committed a layout.
+    #[must_use]
+    pub fn served_child_constraints(&self, index: usize) -> Option<SliverConstraints> {
+        crate::protocol::ErasedSliverLayoutContext::served_child_constraints(&self.inner, index)
     }
 
     /// Emits the retained logical-index band `[first, last)` for this

@@ -1,0 +1,10 @@
+error[E0502]: cannot borrow `arena` as mutable because it is also borrowed as immutable
+  --> tests/ui/frame_arena_reset_with_a_live_collection.rs:9:5
+   |
+ 7 |     let mut kept: FrameVec<'_, u8> = Vec::new_in(&arena);
+   |                                                  ------ immutable borrow occurs here
+ 8 |     kept.push(1);
+ 9 |     arena.reset();
+   |     ^^^^^^^^^^^^^ mutable borrow occurs here
+10 |     kept.push(2);
+   |     ---- immutable borrow later used here

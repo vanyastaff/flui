@@ -10,22 +10,22 @@
 
 use std::sync::Arc;
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 /// The bridge, if a window holds the view now.
-pub(crate) struct BridgeSlot<T: ?Sized> {
-    held: Mutex<Option<Arc<T>>>,
+pub(crate) struct BridgeSlot<T: ?Sized + Send + Sync> {
+    held: CrossThreadMutex<Option<Arc<T>>>,
 }
 
-impl<T: ?Sized> Default for BridgeSlot<T> {
+impl<T: ?Sized + Send + Sync> Default for BridgeSlot<T> {
     fn default() -> Self {
         Self {
-            held: Mutex::new(None),
+            held: CrossThreadMutex::new(None),
         }
     }
 }
 
-impl<T: ?Sized> BridgeSlot<T> {
+impl<T: ?Sized + Send + Sync> BridgeSlot<T> {
     /// Hold `bridge` from now on; the bridge it replaces is returned, so it
     /// is dropped outside the lock.
     pub(crate) fn provide(&self, bridge: Arc<T>) -> Option<Arc<T>> {
@@ -51,7 +51,7 @@ impl<T: ?Sized> BridgeSlot<T> {
     }
 }
 
-impl<T: ?Sized> std::fmt::Debug for BridgeSlot<T> {
+impl<T: ?Sized + Send + Sync> std::fmt::Debug for BridgeSlot<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BridgeSlot")
             .field("held", &self.held.lock().is_some())

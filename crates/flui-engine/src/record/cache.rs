@@ -711,6 +711,54 @@ mod tests {
         Matrix4::translation(x, y, 0.0)
     }
 
+    /// `matrix` as the transform a chunk is entered under, at rest.
+    fn at_rest(matrix: Matrix4) -> crate::record::ctm::Ctm {
+        let mut ctm = crate::record::ctm::Ctm::IDENTITY;
+        ctm.concat(
+            &glam::DMat4::from_cols_array(&matrix.m),
+            flui_layer::Motion::AtRest,
+        );
+        ctm
+    }
+
+    /// `rect`, whole pixels already, through the grid of the identity.
+    fn fitted(rect: Rect<f64>) -> crate::record::state_stack::Fitted {
+        crate::record::state_stack::GpuStateStack::new()
+            .fit_edges(rect)
+            .expect("a rect of whole pixels fits under the identity")
+    }
+
+    /// A translation carried in whole pixels changes no bit of the key: the
+    /// bits are the rest frame's, and the carry moves the origin (ADR-0425
+    /// §3). The same translation at rest keys by its own fraction.
+    #[test]
+    fn a_carried_translation_keeps_the_key_of_its_rest_frame() {
+        let carried = |x: f64| {
+            let mut ctm = at_rest(translated(0.25, 0.5));
+            ctm.concat(
+                &glam::DMat4::from_cols_array(&translated(x, 0.0).m),
+                flui_layer::Motion::Moving,
+            );
+            RasterKey::from_ctm(&ctm).expect("in range")
+        };
+        let (key, origin) = carried(3.4);
+        let (other, moved) = carried(1_000.6);
+        assert_eq!(key, other, "a carried translation keys by the rest frame");
+        assert_eq!(
+            origin.pixels(),
+            (3, 0),
+            "0.25 + fit(3.4) has 3 whole pixels"
+        );
+        assert_eq!(moved.pixels(), (1_001, 0), "0.25 + fit(1000.6) has 1001");
+        let resting = RasterKey::from_ctm(&at_rest(translated(3.65, 0.5)))
+            .expect("in range")
+            .0;
+        assert_ne!(
+            key, resting,
+            "at rest, the translation's own fraction keys it"
+        );
+    }
+
     fn versions(count: usize) -> Vec<ContentVersion> {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
@@ -763,7 +811,7 @@ mod tests {
         let ctm = translated(x, 0.0);
         RecordingKey {
             content,
-            raster: RasterKey::from_transform(&ctm)
+            raster: RasterKey::from_ctm(&at_rest(ctm))
                 .expect("a translation is kept")
                 .0,
             ambient: AmbientKey::new(1.0, (64, 64)),
@@ -801,7 +849,7 @@ mod tests {
                 true,
             ),
         ] {
-            assert_eq!(RasterKey::from_transform(&ctm).is_some(), kept, "{row}");
+            assert_eq!(RasterKey::from_ctm(&at_rest(ctm)).is_some(), kept, "{row}");
         }
     }
 
@@ -811,7 +859,7 @@ mod tests {
     #[test]
     fn a_raster_key_holds_the_fraction_and_the_origin_the_whole_pixels() {
         let split =
-            |x: f64, y: f64| RasterKey::from_transform(&translated(x, y)).expect("in range");
+            |x: f64, y: f64| RasterKey::from_ctm(&at_rest(translated(x, y))).expect("in range");
         let mut scaled = translated(3.0, 4.0);
         scaled.m[0] = 2.0;
         let scaled_moved = {
@@ -842,14 +890,14 @@ mod tests {
             ),
             (
                 "a whole move under a scale",
-                RasterKey::from_transform(&scaled).expect("in range"),
-                RasterKey::from_transform(&scaled_moved).expect("in range"),
+                RasterKey::from_ctm(&at_rest(scaled)).expect("in range"),
+                RasterKey::from_ctm(&at_rest(scaled_moved)).expect("in range"),
                 true,
             ),
             (
                 "another scale",
                 split(3.0, 4.0),
-                RasterKey::from_transform(&scaled).expect("in range"),
+                RasterKey::from_ctm(&at_rest(scaled)).expect("in range"),
                 false,
             ),
         ] {
@@ -883,8 +931,9 @@ mod tests {
         use flui_painting::styling::Color;
         let origin = |x, y| PixelOrigin::from_bounded(x, y);
         assert_eq!(origin(3.5, 4.0).shift_to(origin(3.25, 4.75)), None);
-        let rect =
-            |x: f64, y: f64| RectInstance::rect(Rect::from_xywh(x, y, 2.0, 2.0), Color::RED).bounds;
+        let rect = |x: f64, y: f64| {
+            RectInstance::rect(&fitted(Rect::from_xywh(x, y, 2.0, 2.0)), Color::RED).bounds
+        };
         for (from, to) in [
             ((0.5, 0.0), (3.5, -2.0)),
             ((-8_388_607.0, 8_388_607.0), (8_388_607.0, -8_388_607.0)),
@@ -893,7 +942,7 @@ mod tests {
                 .shift_to(origin(to.0, to.1))
                 .expect("the origins differ");
             let moved = RectInstance::rect(
-                Rect::from_xywh(from.0.floor(), from.1.floor(), 2.0, 2.0),
+                &fitted(Rect::from_xywh(from.0.floor(), from.1.floor(), 2.0, 2.0)),
                 Color::RED,
             )
             .shifted(by);

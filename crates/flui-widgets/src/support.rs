@@ -34,6 +34,14 @@ pub(crate) fn command_modifiers(observed: Modifiers) -> Modifiers {
     commands
 }
 
+/// Whether `modifiers` holds any of `Control`, `Alt`, or `Meta` (excluding `Shift`).
+#[inline]
+pub(crate) fn has_any_command_modifier(modifiers: Modifiers) -> bool {
+    modifiers.contains(Modifiers::CONTROL)
+        || modifiers.contains(Modifiers::ALT)
+        || modifiers.contains(Modifiers::META)
+}
+
 /// Generate the `View` impl for a multi-child render-object widget generic over
 /// a single [`ViewSeq`](flui_view::ViewSeq) type parameter `C`.
 ///

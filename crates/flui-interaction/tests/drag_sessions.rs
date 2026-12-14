@@ -1165,8 +1165,8 @@ fn a_drop_is_concluded_once_its_requests_resolve() {
         assert!(logged(&f.log).contains(&"T:dropped COPY".to_owned()));
         assert_eq!(
             *f.hit_kinds.borrow(),
-            [PointerKind::Unknown, PointerKind::Unknown],
-            "another application's drag names no pointer"
+            [PointerKind::Unknown],
+            "another application's drag names no pointer and a resting drop does not re-hit-test"
         );
         assert!(
             f.source.concluded.borrow_mut().is_empty(),
@@ -3457,6 +3457,119 @@ fn drag_sessions() {
                 "spring_loading_hook_fires_once_per_hover",
                 spring_loading_hook_fires_once_per_hover,
             ),
+            (
+                "resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback",
+                resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback,
+            ),
         ],
     );
+}
+
+/// Resting-pointer OS drop race (ADR-0211 §16):
+/// 1. When the pointer rests at the same point, `Dropped` delivers to the
+///    receiver that answered the OS without re-hit-testing a shifted tree.
+/// 2. `recheck_resting_offers` re-hit-tests when the tree shifts under a
+///    resting OS drag and pushes updated `DropFeedback` to the OS.
+fn resting_os_drop_delivers_to_hovered_receiver_and_recheck_updates_feedback() {
+    let lane = InteractionLane::try_new().expect("lane");
+    lane.enter(|| {
+        let f = Fixture::new(&lane);
+        let first = f.unregistered("A", Some(COPY), None);
+        let second = f.unregistered("B", Some(MOVE), None);
+        f.register(&first, 0.0, 100.0);
+
+        let offer = f.text_offer();
+        let id = offer.id();
+        let here = Point::new(10.0, 10.0);
+
+        // Hover over A at `here`: OS caches COPY.
+        f.deliver(
+            f.presentation,
+            DragDropEvent::Entered {
+                offer,
+                allowed: COPY | MOVE,
+                position: Some(here),
+            },
+        );
+        assert_eq!(
+            f.source.feedback.borrow().last().map(|(_, fb)| fb.accept),
+            Some(Some(COPY))
+        );
+
+        // Shift the tree under the resting pointer (replace A's spot with B)
+        // WITHOUT calling recheck_resting_offers yet, then drop at `here`.
+        // A is still registered, so the drop must go to A (whom the OS asked),
+        // never to B (whom the OS never asked).
+        f.probe.spots.borrow_mut().clear();
+        f.register(&second, 0.0, 100.0);
+        f.deliver(
+            f.presentation,
+            DragDropEvent::Dropped {
+                id,
+                action: COPY,
+                position: Some(here),
+            },
+        );
+        let log = logged(&f.log);
+        assert!(
+            log.contains(&"A:dropped COPY".to_owned()),
+            "resting drop must deliver to the receiver that answered the OS: {log:?}"
+        );
+        assert!(
+            !log.iter().any(|line| line.starts_with("B:")),
+            "resting drop must not re-hit-test into an unasked receiver: {log:?}"
+        );
+
+        // Now verify `recheck_resting_offers` updates DropFeedback when the
+        // tree shifts under a resting OS drag on a committed frame.
+        let offer2 = f.text_offer();
+        let id2 = offer2.id();
+        f.probe.spots.borrow_mut().clear();
+        f.register(&first, 0.0, 100.0);
+        f.deliver(
+            f.presentation,
+            DragDropEvent::Entered {
+                offer: offer2,
+                allowed: COPY | MOVE,
+                position: Some(here),
+            },
+        );
+        assert_eq!(
+            f.source.feedback.borrow().last().map(|(_, fb)| fb.accept),
+            Some(Some(COPY))
+        );
+
+        // No tree change -> recheck returns false and does not spam drag_moved.
+        let changed_same = f
+            .owner
+            .recheck_resting_offers(f.presentation, &mut |pos, kind| {
+                f.hit.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec())
+            });
+        assert!(!changed_same, "unchanged tree must not re-run drag_moved");
+
+        // Tree shifts to B -> recheck returns true and updates OS feedback to MOVE.
+        f.probe.spots.borrow_mut().clear();
+        f.register(&second, 0.0, 100.0);
+        let changed = f
+            .owner
+            .recheck_resting_offers(f.presentation, &mut |pos, kind| {
+                f.hit.hit_test_at(pos, kind).ok().map(|s| s.path().to_vec())
+            });
+        assert!(changed, "shifted tree must update resting OS offer");
+        assert_eq!(
+            f.source.feedback.borrow().last().map(|(_, fb)| fb.accept),
+            Some(Some(MOVE))
+        );
+
+        // Dropping with MOVE now delivers to B.
+        f.deliver(
+            f.presentation,
+            DragDropEvent::Dropped {
+                id: id2,
+                action: MOVE,
+                position: Some(here),
+            },
+        );
+        assert!(logged(&f.log).contains(&"B:dropped MOVE".to_owned()));
+    });
 }

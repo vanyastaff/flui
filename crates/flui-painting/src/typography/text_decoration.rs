@@ -275,6 +275,7 @@ impl Default for TextHeightBehavior {
 impl TextHeightBehavior {
     /// Creates a new text height behavior.
     #[inline]
+    #[must_use]
     pub fn new(apply_to_first_ascent: bool, apply_to_last_descent: bool) -> Self {
         Self {
             apply_height_to_first_ascent: apply_to_first_ascent,

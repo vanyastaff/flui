@@ -1,0 +1,426 @@
+//! The closed [`Layer`] vocabulary: every compositor primitive the paint walk
+//! can emit and the GPU backend must lower.
+//!
+//! A `Picture` draws; every other variant is a container that applies a
+//! clip, a transform, an effect, or a link to the subtree beneath it, and is
+//! what an [`Effect`] holds. The per-variant types live in the sibling modules
+//! and are re-exported from the crate root.
+//!
+//! An external texture is a draw in a picture (`DrawOp::Texture`, ADR-0233),
+//! not a layer. A native view inside the UI has no form in the scene yet
+//! (`docs/gaps.md`, "No native views inside the UI").
+
+mod annotated_region;
+mod backdrop_filter;
+mod clip_path;
+mod clip_rect;
+mod clip_rrect;
+mod clip_superellipse;
+mod color_filter;
+mod effect;
+mod follower;
+mod image_filter;
+mod leader;
+mod mesh_surface;
+mod offset;
+mod opacity;
+mod picture;
+mod shader_mask;
+mod transform;
+
+use std::sync::Arc;
+
+pub use annotated_region::{AnnotatedRegionLayer, AnnotationValue, SemanticLabel};
+pub use backdrop_filter::{BackdropFilterLayer, BackdropGroupKey};
+pub use clip_path::ClipPathLayer;
+pub use clip_rect::ClipRectLayer;
+pub use clip_rrect::ClipRRectLayer;
+pub use clip_superellipse::ClipSuperellipseLayer;
+pub use color_filter::ColorFilterLayer;
+pub use effect::Effect;
+use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_painting::paint::Clip;
+pub use follower::{FollowerLayer, LeaderClip};
+pub use image_filter::ImageFilterLayer;
+pub use leader::LeaderLayer;
+pub use mesh_surface::MeshSurfaceLayer;
+pub use offset::OffsetLayer;
+pub use opacity::OpacityLayer;
+pub use picture::PictureLayer;
+pub use shader_mask::ShaderMaskLayer;
+pub use transform::{Motion, TransformLayer};
+
+/// One compositor primitive.
+///
+/// The enum is deliberately **not** `#[non_exhaustive]`: compile-time
+/// exhaustiveness is the contract of this closed set. `flui-engine`'s wgpu
+/// backend matches every variant, so a new primitive must break that match
+/// and land its GPU lowering in the same change (this crate's
+/// `ARCHITECTURE.md`, mapping decision 1).
+///
+/// Hot-path payloads (`Picture`, `ClipRect`, `Offset`, `Transform`, `Opacity`,
+/// `Leader`) sit inline with `TransformLayer`'s 2D affine fast-path, so steady
+/// animation ticks and `SceneWriter::with_effects` updates allocate nothing;
+/// the ten larger clip, filter, follower, annotation and surface payloads sit
+/// behind `Arc` so a [`Layer`] and an [`Effect`] fit in one 64-byte cache line
+/// and clone without heap allocation.
+///
+/// ```rust
+/// use flui_layer::{ClipRectLayer, Layer, OpacityLayer};
+/// use flui_foundation::geometry::Rect;
+/// use flui_painting::paint::Clip;
+///
+/// let clip = Layer::from(ClipRectLayer::new(
+///     Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+///     Clip::HardEdge,
+/// ));
+/// let opacity = Layer::from(OpacityLayer::new(0.5));
+/// assert_eq!(clip.kind_name(), "ClipRect");
+/// assert!(opacity.bounds().is_none());
+/// ```
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every backend draws every layer kind: a `_` arm would draw nothing for a new one"
+)]
+pub enum Layer {
+    /// Sealed drawing commands (the leaf the paint walk emits).
+    Picture(PictureLayer),
+    /// Clips the subtree to a rectangle.
+    ClipRect(ClipRectLayer),
+    /// Clips the subtree to a rounded rectangle.
+    ClipRRect(Arc<ClipRRectLayer>),
+    /// Clips the subtree to a path.
+    ClipPath(Arc<ClipPathLayer>),
+    /// Clips the subtree to a superellipse (iOS-style squircle).
+    ClipSuperellipse(Arc<ClipSuperellipseLayer>),
+    /// Translates the subtree.
+    Offset(OffsetLayer),
+    /// Transforms the subtree by a matrix.
+    Transform(TransformLayer),
+    /// Blends the subtree at an alpha.
+    Opacity(OpacityLayer),
+    /// Recolours the subtree.
+    ColorFilter(Arc<ColorFilterLayer>),
+    /// Filters the subtree's pixels (blur, dilate, erode).
+    ImageFilter(Arc<ImageFilterLayer>),
+    /// Masks the subtree with a shader.
+    ShaderMask(Arc<ShaderMaskLayer>),
+    /// Filters what is already behind the subtree.
+    BackdropFilter(Arc<BackdropFilterLayer>),
+    /// Publishes an anchor followers position against.
+    Leader(LeaderLayer),
+    /// Positions its subtree relative to a leader.
+    Follower(Arc<FollowerLayer>),
+    /// Attaches a value to a region for a reader above the tree.
+    AnnotatedRegion(Arc<AnnotatedRegionLayer>),
+    /// Diverts the subtree into a mesh material's surface (ADR-0438).
+    MeshSurface(Arc<MeshSurfaceLayer>),
+}
+
+const _: () = assert!(std::mem::size_of::<Layer>() <= 64);
+
+impl Layer {
+    /// The rectangle this layer defines, for the variants that define one.
+    ///
+    /// Transform-like and effect-only containers (`Offset`, `Transform`,
+    /// `Opacity`, `ColorFilter`, `ImageFilter`) have no bounds of their own,
+    /// and a `Follower`'s depend on composite-time resolution.
+    #[must_use]
+    pub fn bounds(&self) -> Option<Rect<f64>> {
+        match self {
+            Layer::Picture(layer) => layer.bounds(),
+            Layer::ClipRect(layer) => Some(layer.bounds()),
+            Layer::ClipRRect(layer) => Some(layer.bounds()),
+            Layer::ClipPath(layer) => Some(layer.bounds()),
+            Layer::ClipSuperellipse(layer) => Some(layer.bounds()),
+            Layer::ShaderMask(layer) => Some(layer.bounds()),
+            Layer::BackdropFilter(layer) => Some(layer.bounds()),
+            Layer::Leader(layer) => Some(layer.bounds()),
+            Layer::AnnotatedRegion(layer) => Some(layer.bounds()),
+            Layer::MeshSurface(layer) => Some(layer.viewport()),
+            Layer::Offset(_)
+            | Layer::Transform(_)
+            | Layer::Opacity(_)
+            | Layer::ColorFilter(_)
+            | Layer::ImageFilter(_)
+            | Layer::Follower(_) => None,
+        }
+    }
+
+    /// The translation this layer applies to its children's coordinate
+    /// system.
+    ///
+    /// This is the one place the set of translating variants is written down:
+    /// each variant that carries an offset answers here, and both consumers —
+    /// the GPU walk's pushes and the follower resolver's chains — read the
+    /// same answer. A `Transform` answers its translation component only, so
+    /// every consumer that places a subtree matches `Transform` first and
+    /// applies the whole matrix; a `Follower` answers zero because its
+    /// transform is resolved against its leader rather than stored on the
+    /// layer.
+    #[must_use]
+    pub fn local_translation(&self) -> Offset<f64> {
+        match self {
+            Layer::Offset(layer) => layer.offset(),
+            Layer::Transform(layer) => {
+                let (dx, dy, _dz) = layer.transform().translation_component();
+                Offset::new(dx, dy)
+            }
+            Layer::Opacity(layer) => layer.offset(),
+            Layer::ImageFilter(layer) => layer.offset(),
+            Layer::Leader(layer) => layer.offset(),
+            Layer::Picture(_)
+            | Layer::ClipRect(_)
+            | Layer::ClipRRect(_)
+            | Layer::ClipPath(_)
+            | Layer::ClipSuperellipse(_)
+            | Layer::ColorFilter(_)
+            | Layer::ShaderMask(_)
+            | Layer::BackdropFilter(_)
+            | Layer::Follower(_)
+            | Layer::AnnotatedRegion(_)
+            | Layer::MeshSurface(_) => Offset::ZERO,
+        }
+    }
+
+    /// Whether `point`, in this layer's own space, survives the layer's clip:
+    /// a clip layer with `Clip::None` and every layer that does not clip keep
+    /// it. Hit-style reads (annotations, a follower's `LeaderClip::Hide`)
+    /// share this one answer.
+    pub(crate) fn clip_admits(&self, point: Point<f64>) -> bool {
+        if !(point.x.is_finite() && point.y.is_finite()) {
+            return false;
+        }
+        let clips = |behavior: Clip| behavior != Clip::None;
+        match self {
+            Layer::ClipRect(clip) => {
+                !clips(clip.clip_behavior()) || clip.clip_rect().contains(point)
+            }
+            Layer::ClipRRect(clip) => {
+                !clips(clip.clip_behavior()) || clip.clip_rrect().contains(point)
+            }
+            Layer::ClipSuperellipse(clip) => {
+                !clips(clip.clip_behavior()) || clip.clip_superellipse().contains(point)
+            }
+            Layer::ClipPath(clip) => {
+                !clips(clip.clip_behavior()) || clip.clip_path().contains(point)
+            }
+            // The subtree is drawn on a mesh, not at its place in this space: no point of the
+            // space lands in it (ADR-0438).
+            Layer::MeshSurface(_) => false,
+            _ => true,
+        }
+    }
+
+    /// The variant's name (`"Picture"`, `"ClipRect"`, …) for diagnostics and
+    /// structural snapshots.
+    #[must_use]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Layer::Picture(_) => "Picture",
+            Layer::ClipRect(_) => "ClipRect",
+            Layer::ClipRRect(_) => "ClipRRect",
+            Layer::ClipPath(_) => "ClipPath",
+            Layer::ClipSuperellipse(_) => "ClipSuperellipse",
+            Layer::Offset(_) => "Offset",
+            Layer::Transform(_) => "Transform",
+            Layer::Opacity(_) => "Opacity",
+            Layer::ColorFilter(_) => "ColorFilter",
+            Layer::ImageFilter(_) => "ImageFilter",
+            Layer::ShaderMask(_) => "ShaderMask",
+            Layer::BackdropFilter(_) => "BackdropFilter",
+            Layer::Leader(_) => "Leader",
+            Layer::Follower(_) => "Follower",
+            Layer::AnnotatedRegion(_) => "AnnotatedRegion",
+            Layer::MeshSurface(_) => "MeshSurface",
+        }
+    }
+
+    /// Whether `self` and `other` apply the same effect to the subtree under
+    /// them: the same variant with equal parameters.
+    ///
+    /// The question a damage differ asks of the layers above a repaint
+    /// boundary: if an ancestor's opacity, clip or filter changed, the pixels
+    /// the boundary's content lands on changed even though the content did
+    /// not. A `Picture` applies no effect to a
+    /// subtree and answer `false`;
+    /// an `AnnotatedRegion` changes no pixel and answers `true` for any two.
+    #[must_use]
+    pub(crate) fn same_effect(&self, other: &Layer) -> bool {
+        match (self, other) {
+            (Layer::ClipRect(a), Layer::ClipRect(b)) => a == b,
+            (Layer::ClipRRect(a), Layer::ClipRRect(b)) => a == b,
+            (Layer::ClipPath(a), Layer::ClipPath(b)) => a == b,
+            (Layer::ClipSuperellipse(a), Layer::ClipSuperellipse(b)) => a == b,
+            (Layer::Offset(a), Layer::Offset(b)) => a == b,
+            (Layer::Transform(a), Layer::Transform(b)) => a == b,
+            (Layer::Opacity(a), Layer::Opacity(b)) => a == b,
+            (Layer::ColorFilter(a), Layer::ColorFilter(b)) => a == b,
+            (Layer::ImageFilter(a), Layer::ImageFilter(b)) => a == b,
+            (Layer::ShaderMask(a), Layer::ShaderMask(b)) => a == b,
+            (Layer::BackdropFilter(a), Layer::BackdropFilter(b)) => a == b,
+            (Layer::Leader(a), Layer::Leader(b)) => a == b,
+            (Layer::Follower(a), Layer::Follower(b)) => a == b,
+            (Layer::AnnotatedRegion(_), Layer::AnnotatedRegion(_)) => true,
+            (Layer::MeshSurface(a), Layer::MeshSurface(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The leader payload, if this is a `Leader`.
+    #[inline]
+    #[must_use]
+    pub fn as_leader(&self) -> Option<&LeaderLayer> {
+        match self {
+            Layer::Leader(layer) => Some(layer),
+            _ => None,
+        }
+    }
+
+    /// The follower payload, if this is a `Follower`.
+    #[inline]
+    #[must_use]
+    pub fn as_follower(&self) -> Option<&FollowerLayer> {
+        match self {
+            Layer::Follower(layer) => Some(layer),
+            _ => None,
+        }
+    }
+}
+
+/// Normalises a caller-supplied alpha into `0.0..=1.0`.
+///
+/// `f64::clamp` lets `NaN` through, which would leave an `OpacityLayer`
+/// outside the range its type promises. `NaN` becomes 1.0 —
+/// the effect disappears rather than the content — and a debug build trips,
+/// since a `NaN` alpha is a caller bug.
+pub(crate) fn unit_alpha(alpha: f64) -> f64 {
+    debug_assert!(!alpha.is_nan(), "BUG: alpha must be a number in 0.0..=1.0");
+    if alpha.is_nan() {
+        1.0
+    } else {
+        alpha.clamp(0.0, 1.0)
+    }
+}
+
+macro_rules! layer_from_impls {
+    (
+        inline { $( $inline_variant:ident => $inline_ty:ty; )* }
+        shared { $( $shared_variant:ident => $shared_ty:ty; )* }
+    ) => {
+        $(
+            impl From<$inline_ty> for Layer {
+                fn from(layer: $inline_ty) -> Self {
+                    Layer::$inline_variant(layer)
+                }
+            }
+        )*
+        $(
+            impl From<$shared_ty> for Layer {
+                fn from(layer: $shared_ty) -> Self {
+                    Layer::$shared_variant(Arc::new(layer))
+                }
+            }
+        )*
+    };
+}
+
+layer_from_impls! {
+    inline {
+        Picture => PictureLayer;
+        ClipRect => ClipRectLayer;
+        Offset => OffsetLayer;
+        Transform => TransformLayer;
+        Opacity => OpacityLayer;
+        Leader => LeaderLayer;
+    }
+    shared {
+        ClipRRect => ClipRRectLayer;
+        ClipPath => ClipPathLayer;
+        ClipSuperellipse => ClipSuperellipseLayer;
+        ColorFilter => ColorFilterLayer;
+        ImageFilter => ImageFilterLayer;
+        ShaderMask => ShaderMaskLayer;
+        BackdropFilter => BackdropFilterLayer;
+        Follower => FollowerLayer;
+        AnnotatedRegion => AnnotatedRegionLayer;
+        MeshSurface => MeshSurfaceLayer;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_effect_compares_variant_and_parameters() {
+        let half = Layer::from(OpacityLayer::new(0.5));
+        assert!(half.same_effect(&Layer::from(OpacityLayer::new(0.5))));
+        assert!(!half.same_effect(&Layer::from(OpacityLayer::new(0.25))));
+        assert!(!half.same_effect(&Layer::from(ColorFilterLayer::identity())));
+        let clip = |w| {
+            Layer::from(ClipRectLayer::new(
+                Rect::from_xywh(0.0, 0.0, w, 10.0),
+                flui_painting::paint::Clip::HardEdge,
+            ))
+        };
+        assert!(clip(10.0).same_effect(&clip(10.0)));
+        assert!(!clip(10.0).same_effect(&clip(20.0)));
+        let backdrop = |sigma| {
+            Layer::from(BackdropFilterLayer::new(
+                flui_painting::paint::ImageFilter::blur(sigma),
+                flui_painting::paint::BlendMode::SrcOver,
+                Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            ))
+        };
+        assert!(backdrop(2.0).same_effect(&backdrop(2.0)));
+        assert!(!backdrop(2.0).same_effect(&backdrop(3.0)));
+        let picture = Layer::from(PictureLayer::default());
+        assert!(
+            !picture.same_effect(&picture.clone()),
+            "a leaf is no effect"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "alpha must be a number"))]
+    fn nan_alpha_never_escapes_the_unit_range() {
+        assert_eq!(unit_alpha(f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn layer_fits_in_one_cache_line_without_allocating_for_2d_transforms() {
+        assert!(
+            std::mem::size_of::<Layer>() <= 64,
+            "size_of::<Layer>() must fit in one 64-byte cache line, got {}",
+            std::mem::size_of::<Layer>()
+        );
+        assert!(
+            std::mem::size_of::<Effect>() <= 64,
+            "size_of::<Effect>() must fit in one 64-byte cache line, got {}",
+            std::mem::size_of::<Effect>()
+        );
+        assert!(
+            std::mem::size_of::<TransformLayer>() <= 64,
+            "size_of::<TransformLayer>() must be <= 64 bytes, got {}",
+            std::mem::size_of::<TransformLayer>()
+        );
+        assert!(
+            std::mem::size_of::<OpacityLayer>() <= 40,
+            "size_of::<OpacityLayer>() must be <= 40 bytes, got {}",
+            std::mem::size_of::<OpacityLayer>()
+        );
+        // Exact round-trip for both 2D affine and full 3D perspective matrices.
+        let affine = flui_foundation::geometry::Matrix4::translation(12.5, -7.25, 0.0)
+            * flui_foundation::geometry::Matrix4::rotation_z(0.35);
+        assert_eq!(TransformLayer::moving(affine).transform(), affine);
+        let mut perspective = flui_foundation::geometry::Matrix4::IDENTITY;
+        perspective.m[11] = -0.002;
+        perspective.m[14] = 15.0;
+        assert_eq!(
+            TransformLayer::at_rest(perspective).transform(),
+            perspective
+        );
+    }
+}

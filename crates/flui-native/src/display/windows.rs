@@ -473,8 +473,8 @@ pub(crate) mod source {
     use std::num::NonZeroIsize;
 
     use flui_foundation::geometry::{Bounds, Point, Size};
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::{DisplayDescription, DisplayId, DisplayKey, DisplaySnapshot};
-    use parking_lot::Mutex;
     use windows::Win32::{
         Devices::Display::{
             DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
@@ -525,10 +525,10 @@ pub(crate) mod source {
         build: WindowsBuild,
         /// The handle-to-key pairs of the last sample, which resolve a window's
         /// nearest monitor.
-        monitors: Mutex<Vec<SampledMonitor>>,
+        monitors: CrossThreadMutex<Vec<SampledMonitor>>,
         /// Whether each monitor's last DPI read was refused, so a run of
         /// refusals is reported once per monitor.
-        scale_streak: Mutex<ScaleStreaks<DisplayId>>,
+        scale_streak: CrossThreadMutex<ScaleStreaks<DisplayId>>,
         #[cfg(test)]
         samples: std::sync::atomic::AtomicUsize,
     }
@@ -606,8 +606,8 @@ pub(crate) mod source {
             Self {
                 source: DisplaySource::new(),
                 build: WindowsBuild::read(),
-                monitors: Mutex::new(Vec::new()),
-                scale_streak: Mutex::new(ScaleStreaks::default()),
+                monitors: CrossThreadMutex::new(Vec::new()),
+                scale_streak: CrossThreadMutex::new(ScaleStreaks::default()),
                 #[cfg(test)]
                 samples: std::sync::atomic::AtomicUsize::new(0),
             }

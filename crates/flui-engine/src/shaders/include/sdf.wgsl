@@ -71,6 +71,14 @@ fn sdRoundedSuperellipseNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2
     return unsigned * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
 }
 
+/// The signed distance to the band `-width <= d <= 0` of a shape whose exact
+/// distance is `d`: the ring between the shape and the shape deflated by
+/// `width` (ADR-0427 §1). A width of zero or less returns `d`, the fill.
+fn concentricBand(d: f32, width: f32) -> f32 {
+    let half_width = width * 0.5;
+    return select(d, abs(d + half_width) - half_width, width > 0.0);
+}
+
 fn sdfToAlpha(dist: f32, p: vec2<f32>, normal: vec2<f32>) -> f32 {
     let slope = vec2<f32>(dot(normal, dpdx(p)), dot(normal, dpdy(p)));
     let edge_width = max(length(slope) * 0.5, 1e-6);

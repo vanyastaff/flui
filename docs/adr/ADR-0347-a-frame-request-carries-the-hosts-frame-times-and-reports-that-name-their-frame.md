@@ -176,8 +176,9 @@ Option 1.
 - Bad, because the vsync clamp hides a backend whose rebase is wrong instead of failing.
 - Bad, because `RasterBackend::render` and `SurfaceTarget::pre_present_notify` take the frame, and
   every implementation changes.
-- Neutral, because the frame clock plans on the newest report's time; a consumer of the frame's
-  identity (input-to-photon telemetry) is not built ([gaps](../gaps.md)).
+- Neutral, because the frame clock plans on the newest report's time, and the frame's identity also
+  lands the showing on that frame's snapshot (`FrameClock::record_shown`), from which `perf.stop`
+  measures input latency to the showing.
 
 ### Confirmation
 
@@ -202,6 +203,9 @@ Option 1.
   that it fails when one does not; it has run on Win32 with DXGI statistics and on Weston with
   `wp_presentation`. `a_presentation_and_the_input_before_it_are_on_one_timeline` (flui-testing)
   pins the one timeline and the frame a recording names.
+- The showing on the frame's snapshot: `a_shown_time_lands_on_the_snapshot_of_the_frame_its_stamp_names`
+  (flui-scheduler), `an_input_counts_once_its_frame_is_reported_shown` (flui-runtime) and
+  `a_touch_reports_its_latency_to_the_showing_of_its_frame` (flui-testing).
 
 ## Pros and cons of the options
 

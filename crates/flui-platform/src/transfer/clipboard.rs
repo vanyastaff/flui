@@ -5,12 +5,77 @@
 
 use std::sync::Arc;
 
+use super::data::{Mime, TransferLimits, TransferPayload};
+
 /// The answer to one clipboard or primary-selection read: `Ok(None)` when it
 /// holds no text, the text when it does, or why the host could not read it.
 ///
 /// The text is shared: every reader a read answers holds the same
 /// allocation, however large.
 pub type ClipboardRead = Result<Option<Arc<str>>, ClipboardError>;
+
+/// The answer to one multi-format clipboard read (ADR-0312 §7): `Ok(None)`
+/// when the clipboard holds none of the asked formats, the first matching
+/// [`TransferPayload`] when it does, or why the host could not read it.
+pub type ClipboardPayloadRead = Result<Option<TransferPayload>, ClipboardError>;
+
+/// One format a rich clipboard read asks for (ADR-0312 §7), corresponding to
+/// the cases of [`TransferPayload`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ClipboardFormat {
+    /// Plain UTF-8 text ([`TransferPayload::Text`]).
+    Text,
+    /// Raw HTML markup ([`TransferPayload::Html`]).
+    Html,
+    /// Any other media type by MIME ([`TransferPayload::Custom`]), such as
+    /// `image/png`, `text/uri-list`, or an application-defined binary type.
+    Media(Mime),
+}
+
+/// The formats a rich clipboard read accepts, best first, and the byte cap
+/// enforced before copying (ADR-0312 §7).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ClipboardAsk {
+    formats: Vec<ClipboardFormat>,
+    limits: TransferLimits,
+}
+
+impl ClipboardAsk {
+    /// An ask for `formats` (ordered best first), capped at `limits`.
+    #[must_use]
+    pub fn new(formats: Vec<ClipboardFormat>, limits: TransferLimits) -> Self {
+        Self { formats, limits }
+    }
+
+    /// An ask for `formats` with the default [`TransferLimits`].
+    #[must_use]
+    pub fn formats_only(formats: Vec<ClipboardFormat>) -> Self {
+        Self {
+            formats,
+            limits: TransferLimits::default(),
+        }
+    }
+
+    /// Replace the byte ceiling.
+    #[must_use]
+    pub fn with_limits(mut self, limits: TransferLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The requested formats, best first.
+    #[must_use]
+    pub fn formats(&self) -> &[ClipboardFormat] {
+        &self.formats
+    }
+
+    /// The byte ceiling enforced before copying.
+    #[must_use]
+    pub fn limits(&self) -> TransferLimits {
+        self.limits
+    }
+}
 
 /// The answer to one clipboard write (ADR-0337), the same on every host:
 ///
@@ -106,6 +171,7 @@ pub enum ClipboardError {
 #[non_exhaustive]
 pub struct ClipboardWrite {
     text: String,
+    extra: Vec<TransferPayload>,
     kept: Kept,
 }
 
@@ -129,8 +195,25 @@ impl ClipboardWrite {
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             text: Into::<String>::into(text),
+            extra: Vec::new(),
             kept: Kept::Ordinary,
         }
+    }
+
+    /// Attach an additional representation (`Html`, `Custom` media type, or
+    /// `Text`) to this write (ADR-0312 §7).
+    ///
+    /// A `TransferPayload::Text` replaces the primary plain-text string; any
+    /// other payload is offered alongside it in order.
+    #[must_use]
+    pub fn with(mut self, payload: TransferPayload) -> Self {
+        match payload {
+            TransferPayload::Text(text) => self.text = text,
+            other @ (TransferPayload::Html(_) | TransferPayload::Custom { .. }) => {
+                self.extra.push(other);
+            }
+        }
+        self
     }
 
     /// The same write, kept out of the clipboard's history and cloud sync
@@ -204,6 +287,18 @@ impl ClipboardWrite {
     pub fn into_text(self) -> String {
         self.text
     }
+
+    /// Additional non-text representations attached via [`with`](Self::with).
+    #[must_use]
+    pub fn payloads(&self) -> &[TransferPayload] {
+        &self.extra
+    }
+
+    /// The plain text and any additional representations, given up by the write.
+    #[must_use]
+    pub fn into_parts(self) -> (String, Vec<TransferPayload>) {
+        (self.text, self.extra)
+    }
 }
 
 impl std::fmt::Debug for ClipboardWrite {
@@ -212,6 +307,7 @@ impl std::fmt::Debug for ClipboardWrite {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClipboardWrite")
             .field("len", &self.text.len())
+            .field("extra_payloads", &self.extra.len())
             .field("kept", &self.kept)
             .finish()
     }

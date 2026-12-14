@@ -934,6 +934,21 @@
         }
       ]
     },
+    "BuildReportParams": {
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/BuildState"
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window",
+        "state"
+      ],
+      "type": "object"
+    },
     "BuildState": {
       "oneOf": [
         {
@@ -975,21 +990,6 @@
           "type": "object"
         }
       ]
-    },
-    "BuildStatusParams": {
-      "properties": {
-        "state": {
-          "$ref": "#/$defs/BuildState"
-        },
-        "window": {
-          "$ref": "#/$defs/WindowId"
-        }
-      },
-      "required": [
-        "window",
-        "state"
-      ],
-      "type": "object"
     },
     "ButtonEvent": {
       "properties": {
@@ -1168,6 +1168,77 @@
         }
       ]
     },
+    "CaptureMeta": {
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobRef"
+        },
+        "frame": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogicalRect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scale": {
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/$defs/CaptureSource"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source",
+        "width",
+        "height",
+        "scale",
+        "blob"
+      ],
+      "type": "object"
+    },
+    "CaptureParams": {
+      "properties": {
+        "region": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogicalRect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window"
+      ],
+      "type": "object"
+    },
     "CaptureSource": {
       "oneOf": [
         {
@@ -1288,58 +1359,6 @@
           "type": "string"
         }
       ]
-    },
-    "ClockParams": {
-      "properties": {
-        "request": {
-          "$ref": "#/$defs/ClockRequest",
-          "default": {}
-        },
-        "window": {
-          "$ref": "#/$defs/WindowId"
-        }
-      },
-      "required": [
-        "window"
-      ],
-      "type": "object"
-    },
-    "ClockRequest": {
-      "properties": {
-        "rate": {
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "step_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "ClockState": {
-      "properties": {
-        "rate": {
-          "format": "double",
-          "type": "number"
-        },
-        "time_ms": {
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "rate",
-        "time_ms"
-      ],
-      "type": "object"
     },
     "CloseAnswer": {
       "oneOf": [
@@ -2509,7 +2528,7 @@
         {
           "properties": {
             "event": {
-              "const": "window.frame",
+              "const": "frame",
               "type": "string"
             },
             "params": {
@@ -2525,11 +2544,11 @@
         {
           "properties": {
             "event": {
-              "const": "window.opened",
+              "const": "input",
               "type": "string"
             },
             "params": {
-              "$ref": "#/$defs/WindowEvent"
+              "$ref": "#/$defs/InputEvent"
             }
           },
           "required": [
@@ -2541,23 +2560,7 @@
         {
           "properties": {
             "event": {
-              "const": "window.closed",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/$defs/WindowEvent"
-            }
-          },
-          "required": [
-            "event",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "event": {
-              "const": "window.snapshot_changed",
+              "const": "semantics",
               "type": "string"
             },
             "params": {
@@ -2573,11 +2576,91 @@
         {
           "properties": {
             "event": {
-              "const": "window.announcement_added",
+              "const": "window",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/WindowEvent"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "announcement",
               "type": "string"
             },
             "params": {
               "$ref": "#/$defs/AnnouncementEvent"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "gap",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/GapEvent"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "record",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RecordEvent"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "record_native",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/RecordNativeEvent"
+            }
+          },
+          "required": [
+            "event",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "reload",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/$defs/ReloadEvent"
             }
           },
           "required": [
@@ -2601,93 +2684,13 @@
             "params"
           ],
           "type": "object"
-        },
-        {
-          "properties": {
-            "event": {
-              "const": "input.entry_added",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/$defs/InputEvent"
-            }
-          },
-          "required": [
-            "event",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "event": {
-              "const": "events.gap",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/$defs/GapEvent"
-            }
-          },
-          "required": [
-            "event",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "event": {
-              "const": "recording.row",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/$defs/RecordEvent"
-            }
-          },
-          "required": [
-            "event",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "event": {
-              "const": "recording.native_line",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/$defs/RecordNativeEvent"
-            }
-          },
-          "required": [
-            "event",
-            "params"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "event": {
-              "const": "app.reloaded",
-              "type": "string"
-            },
-            "params": {
-              "$ref": "#/$defs/ReloadEvent"
-            }
-          },
-          "required": [
-            "event",
-            "params"
-          ],
-          "type": "object"
         }
       ]
     },
     "EventFilter": {
       "properties": {
-        "event": {
-          "$ref": "#/$defs/EventName"
+        "kind": {
+          "$ref": "#/$defs/EventKind"
         },
         "window": {
           "anyOf": [
@@ -2701,54 +2704,46 @@
         }
       },
       "required": [
-        "event"
+        "kind"
       ],
       "type": "object"
     },
-    "EventName": {
+    "EventKind": {
       "oneOf": [
         {
-          "const": "window.frame",
+          "const": "frame",
           "type": "string"
         },
         {
-          "const": "window.opened",
+          "const": "input",
           "type": "string"
         },
         {
-          "const": "window.closed",
+          "const": "semantics",
           "type": "string"
         },
         {
-          "const": "window.snapshot_changed",
+          "const": "window",
           "type": "string"
         },
         {
-          "const": "window.announcement_added",
+          "const": "announcement",
+          "type": "string"
+        },
+        {
+          "const": "gap",
+          "type": "string"
+        },
+        {
+          "const": "record",
+          "type": "string"
+        },
+        {
+          "const": "reload",
           "type": "string"
         },
         {
           "const": "window.log_entry_added",
-          "type": "string"
-        },
-        {
-          "const": "input.entry_added",
-          "type": "string"
-        },
-        {
-          "const": "events.gap",
-          "type": "string"
-        },
-        {
-          "const": "recording.row",
-          "type": "string"
-        },
-        {
-          "const": "recording.native_line",
-          "type": "string"
-        },
-        {
-          "const": "app.reloaded",
           "type": "string"
         }
       ]
@@ -3074,6 +3069,9 @@
         },
         "phase": {
           "$ref": "#/$defs/GesturePhase"
+        },
+        "with_next": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -5743,7 +5741,7 @@
           },
           "type": "array"
         },
-        "omitted": {
+        "truncated": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -5842,6 +5840,58 @@
           "type": "object"
         }
       ]
+    },
+    "MotionParams": {
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/MotionRequest",
+          "default": {}
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window"
+      ],
+      "type": "object"
+    },
+    "MotionRequest": {
+      "properties": {
+        "rate": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "step_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "MotionState": {
+      "properties": {
+        "rate": {
+          "format": "double",
+          "type": "number"
+        },
+        "time_ms": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "rate",
+        "time_ms"
+      ],
+      "type": "object"
     },
     "MouseGeometry": {
       "properties": {
@@ -8490,6 +8540,103 @@
       ],
       "type": "object"
     },
+    "ProcessFallback": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "no_outcome",
+              "type": "string"
+            },
+            "waited_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "waited_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unapplied",
+              "type": "string"
+            },
+            "settings": {
+              "items": {
+                "$ref": "#/$defs/UnappliedSetting"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "settings"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "restart_failed",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/RestartFailureKind"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "agent_gone",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unrecognized_outcome",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ProcessOutcome": {
       "oneOf": [
         {
@@ -8894,13 +9041,9 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "window": {
-          "$ref": "#/$defs/WindowId"
         }
       },
       "required": [
-        "window",
         "recording"
       ],
       "type": "object"
@@ -8942,13 +9085,9 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "window": {
-          "$ref": "#/$defs/WindowId"
         }
       },
       "required": [
-        "window",
         "recording",
         "header"
       ],
@@ -9218,6 +9357,16 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProcessFallback"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "outcome": {
           "$ref": "#/$defs/Reloaded"
@@ -9813,77 +9962,6 @@
       ],
       "type": "object"
     },
-    "Screenshot": {
-      "properties": {
-        "blob": {
-          "$ref": "#/$defs/BlobRef"
-        },
-        "frame": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "height": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "region": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LogicalRect"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "scale": {
-          "format": "double",
-          "type": "number"
-        },
-        "source": {
-          "$ref": "#/$defs/CaptureSource"
-        },
-        "width": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "source",
-        "width",
-        "height",
-        "scale",
-        "blob"
-      ],
-      "type": "object"
-    },
-    "ScreenshotParams": {
-      "properties": {
-        "region": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LogicalRect"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "window": {
-          "$ref": "#/$defs/WindowId"
-        }
-      },
-      "required": [
-        "window"
-      ],
-      "type": "object"
-    },
     "Scroll": {
       "properties": {
         "dx": {
@@ -10114,7 +10192,7 @@
         }
       ]
     },
-    "ScrollUntilVisibleParams": {
+    "ScrollUntilParams": {
       "properties": {
         "direction": {
           "anyOf": [
@@ -11133,16 +11211,6 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
-        },
-        "window": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WindowId"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "required": [
@@ -12560,12 +12628,16 @@
     },
     "WindowEvent": {
       "properties": {
+        "opened": {
+          "type": "boolean"
+        },
         "window": {
           "$ref": "#/$defs/WindowId"
         }
       },
       "required": [
-        "window"
+        "window",
+        "opened"
       ],
       "type": "object"
     },
@@ -12631,6 +12703,20 @@
     "WindowId": {
       "pattern": "^w[1-9][0-9]*$",
       "type": "string"
+    },
+    "WindowList": {
+      "properties": {
+        "windows": {
+          "items": {
+            "$ref": "#/$defs/WindowId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "windows"
+      ],
+      "type": "object"
     },
     "WindowMetrics": {
       "properties": {
@@ -13052,20 +13138,6 @@
         "capabilities"
       ],
       "type": "object"
-    },
-    "Windows": {
-      "properties": {
-        "windows": {
-          "items": {
-            "$ref": "#/$defs/WindowId"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "windows"
-      ],
-      "type": "object"
     }
   },
   "ActionRequest": {
@@ -13135,47 +13207,6 @@
       "action"
     ],
     "title": "ActionRequest",
-    "type": "object"
-  },
-  "ClockRequest": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "properties": {
-      "rate": {
-        "format": "double",
-        "type": [
-          "number",
-          "null"
-        ]
-      },
-      "step_ms": {
-        "format": "uint64",
-        "minimum": 0,
-        "type": [
-          "integer",
-          "null"
-        ]
-      }
-    },
-    "title": "ClockRequest",
-    "type": "object"
-  },
-  "ClockState": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "properties": {
-      "rate": {
-        "format": "double",
-        "type": "number"
-      },
-      "time_ms": {
-        "format": "double",
-        "type": "number"
-      }
-    },
-    "required": [
-      "rate",
-      "time_ms"
-    ],
-    "title": "ClockState",
     "type": "object"
   },
   "ErrorCode": {
@@ -13263,6 +13294,47 @@
       }
     ],
     "title": "ErrorCode"
+  },
+  "MotionRequest": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "rate": {
+        "format": "double",
+        "type": [
+          "number",
+          "null"
+        ]
+      },
+      "step_ms": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "title": "MotionRequest",
+    "type": "object"
+  },
+  "MotionState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "rate": {
+        "format": "double",
+        "type": "number"
+      },
+      "time_ms": {
+        "format": "double",
+        "type": "number"
+      }
+    },
+    "required": [
+      "rate",
+      "time_ms"
+    ],
+    "title": "MotionState",
+    "type": "object"
   },
   "Node": {
     "$defs": {
@@ -14298,29 +14370,7 @@
     }
   },
   "methods": {
-    "app.launch": {
-      "effect": "acts",
-      "output": {
-        "$ref": "#/$defs/SessionInfo"
-      },
-      "params": {
-        "$ref": "#/$defs/LaunchParams"
-      },
-      "served_by": "driver",
-      "tier": "core"
-    },
-    "app.reload": {
-      "effect": "destructive",
-      "output": {
-        "$ref": "#/$defs/ReloadReport"
-      },
-      "params": {
-        "$ref": "#/$defs/ReloadParams"
-      },
-      "served_by": "supervisor",
-      "tier": "control"
-    },
-    "audit.accessibility": {
+    "audit.a11y": {
       "effect": "read_only",
       "output": {
         "$ref": "#/$defs/AuditReport"
@@ -14342,16 +14392,38 @@
       "served_by": "driver",
       "tier": "core"
     },
-    "clock.set": {
-      "effect": "acts",
+    "build.report": {
+      "effect": "annotates",
       "output": {
-        "$ref": "#/$defs/ClockState"
+        "$ref": "#/$defs/Empty"
       },
       "params": {
-        "$ref": "#/$defs/ClockParams"
+        "$ref": "#/$defs/BuildReportParams"
       },
       "served_by": "agent",
-      "tier": "control"
+      "tier": "session"
+    },
+    "capture.presented": {
+      "effect": "read_only",
+      "output": {
+        "$ref": "#/$defs/CaptureMeta"
+      },
+      "params": {
+        "$ref": "#/$defs/CaptureParams"
+      },
+      "served_by": "agent",
+      "tier": "core"
+    },
+    "capture.rendered": {
+      "effect": "read_only",
+      "output": {
+        "$ref": "#/$defs/CaptureMeta"
+      },
+      "params": {
+        "$ref": "#/$defs/CaptureParams"
+      },
+      "served_by": "agent",
+      "tier": "pixels"
     },
     "element.actionability": {
       "effect": "read_only",
@@ -14397,17 +14469,6 @@
       "served_by": "agent",
       "tier": "input"
     },
-    "element.locate": {
-      "effect": "read_only",
-      "output": {
-        "$ref": "#/$defs/Matches"
-      },
-      "params": {
-        "$ref": "#/$defs/LocateParams"
-      },
-      "served_by": "agent",
-      "tier": "core"
-    },
     "element.long_press": {
       "effect": "acts",
       "output": {
@@ -14418,17 +14479,6 @@
       },
       "served_by": "agent",
       "tier": "input"
-    },
-    "element.perform_action": {
-      "effect": "acts",
-      "output": {
-        "$ref": "#/$defs/ActOutcome"
-      },
-      "params": {
-        "$ref": "#/$defs/ActParams"
-      },
-      "served_by": "agent",
-      "tier": "core"
     },
     "element.pinch": {
       "effect": "acts",
@@ -14463,13 +14513,13 @@
       "served_by": "agent",
       "tier": "core"
     },
-    "element.scroll_until_visible": {
+    "element.scroll_until": {
       "effect": "acts",
       "output": {
         "$ref": "#/$defs/ActOutcome"
       },
       "params": {
-        "$ref": "#/$defs/ScrollUntilVisibleParams"
+        "$ref": "#/$defs/ScrollUntilParams"
       },
       "served_by": "agent",
       "tier": "input"
@@ -14551,7 +14601,7 @@
       "served_by": "agent",
       "tier": "input"
     },
-    "input.perform_actions": {
+    "input.perform": {
       "effect": "acts",
       "output": {
         "$ref": "#/$defs/ActOutcome"
@@ -14562,7 +14612,7 @@
       "served_by": "driver",
       "tier": "input"
     },
-    "input.release_actions": {
+    "input.release": {
       "effect": "acts",
       "output": {
         "$ref": "#/$defs/Released"
@@ -14573,7 +14623,7 @@
       "served_by": "agent",
       "tier": "input"
     },
-    "inspect.layer_tree": {
+    "inspect.layers": {
       "effect": "read_only",
       "output": {
         "$ref": "#/$defs/InspectReading"
@@ -14584,7 +14634,7 @@
       "served_by": "agent",
       "tier": "inspect"
     },
-    "inspect.render_tree": {
+    "inspect.render": {
       "effect": "read_only",
       "output": {
         "$ref": "#/$defs/InspectReading"
@@ -14595,7 +14645,7 @@
       "served_by": "agent",
       "tier": "inspect"
     },
-    "inspect.widget_tree": {
+    "inspect.widgets": {
       "effect": "read_only",
       "output": {
         "$ref": "#/$defs/InspectReading"
@@ -14606,16 +14656,16 @@
       "served_by": "agent",
       "tier": "inspect"
     },
-    "overlay.show_build_status": {
-      "effect": "annotates",
+    "motion.set": {
+      "effect": "acts",
       "output": {
-        "$ref": "#/$defs/Empty"
+        "$ref": "#/$defs/MotionState"
       },
       "params": {
-        "$ref": "#/$defs/BuildStatusParams"
+        "$ref": "#/$defs/MotionParams"
       },
       "served_by": "agent",
-      "tier": "control"
+      "tier": "session"
     },
     "perf.expect": {
       "effect": "read_only",
@@ -14650,7 +14700,7 @@
       "served_by": "agent",
       "tier": "perf"
     },
-    "recording.start": {
+    "record.start": {
       "effect": "read_only",
       "output": {
         "$ref": "#/$defs/Recording"
@@ -14661,7 +14711,7 @@
       "served_by": "agent",
       "tier": "record"
     },
-    "recording.stop": {
+    "record.stop": {
       "effect": "read_only",
       "output": {
         "$ref": "#/$defs/RecordSummary"
@@ -14672,6 +14722,61 @@
       "served_by": "agent",
       "tier": "record"
     },
+    "run.reload": {
+      "effect": "destructive",
+      "output": {
+        "$ref": "#/$defs/ReloadReport"
+      },
+      "params": {
+        "$ref": "#/$defs/ReloadParams"
+      },
+      "served_by": "supervisor",
+      "tier": "session"
+    },
+    "semantics.act": {
+      "effect": "acts",
+      "output": {
+        "$ref": "#/$defs/ActOutcome"
+      },
+      "params": {
+        "$ref": "#/$defs/ActParams"
+      },
+      "served_by": "agent",
+      "tier": "core"
+    },
+    "semantics.announcements": {
+      "effect": "read_only",
+      "output": {
+        "$ref": "#/$defs/AnnouncementJournal"
+      },
+      "params": {
+        "$ref": "#/$defs/AnnouncementsParams"
+      },
+      "served_by": "agent",
+      "tier": "record"
+    },
+    "semantics.locate": {
+      "effect": "read_only",
+      "output": {
+        "$ref": "#/$defs/Matches"
+      },
+      "params": {
+        "$ref": "#/$defs/LocateParams"
+      },
+      "served_by": "agent",
+      "tier": "core"
+    },
+    "semantics.read": {
+      "effect": "read_only",
+      "output": {
+        "$ref": "#/$defs/Tree"
+      },
+      "params": {
+        "$ref": "#/$defs/ReadParams"
+      },
+      "served_by": "agent",
+      "tier": "core"
+    },
     "session.attach": {
       "effect": "acts",
       "output": {
@@ -14681,7 +14786,7 @@
         "$ref": "#/$defs/AttachParams"
       },
       "served_by": "driver",
-      "tier": "control"
+      "tier": "session"
     },
     "session.capabilities": {
       "effect": "read_only",
@@ -14692,7 +14797,7 @@
         "$ref": "#/$defs/Empty"
       },
       "served_by": "driver",
-      "tier": "control"
+      "tier": "session"
     },
     "session.close": {
       "effect": "destructive",
@@ -14701,6 +14806,17 @@
       },
       "params": {
         "$ref": "#/$defs/CloseParams"
+      },
+      "served_by": "driver",
+      "tier": "core"
+    },
+    "session.launch": {
+      "effect": "acts",
+      "output": {
+        "$ref": "#/$defs/SessionInfo"
+      },
+      "params": {
+        "$ref": "#/$defs/LaunchParams"
       },
       "served_by": "driver",
       "tier": "core"
@@ -14714,7 +14830,7 @@
         "$ref": "#/$defs/FramesParams"
       },
       "served_by": "agent",
-      "tier": "control"
+      "tier": "session"
     },
     "wait.settled": {
       "effect": "read_only",
@@ -14725,7 +14841,7 @@
         "$ref": "#/$defs/SettledParams"
       },
       "served_by": "agent",
-      "tier": "control"
+      "tier": "session"
     },
     "wait.until": {
       "effect": "read_only",
@@ -14734,28 +14850,6 @@
       },
       "params": {
         "$ref": "#/$defs/WaitParams"
-      },
-      "served_by": "agent",
-      "tier": "core"
-    },
-    "window.announcements": {
-      "effect": "read_only",
-      "output": {
-        "$ref": "#/$defs/AnnouncementJournal"
-      },
-      "params": {
-        "$ref": "#/$defs/AnnouncementsParams"
-      },
-      "served_by": "agent",
-      "tier": "record"
-    },
-    "window.list": {
-      "effect": "read_only",
-      "output": {
-        "$ref": "#/$defs/Windows"
-      },
-      "params": {
-        "$ref": "#/$defs/Empty"
       },
       "served_by": "agent",
       "tier": "core"
@@ -14780,37 +14874,15 @@
         "$ref": "#/$defs/WindowParams"
       },
       "served_by": "agent",
-      "tier": "control"
+      "tier": "session"
     },
-    "window.rendered_screenshot": {
+    "windows.list": {
       "effect": "read_only",
       "output": {
-        "$ref": "#/$defs/Screenshot"
+        "$ref": "#/$defs/WindowList"
       },
       "params": {
-        "$ref": "#/$defs/ScreenshotParams"
-      },
-      "served_by": "agent",
-      "tier": "pixels"
-    },
-    "window.screenshot": {
-      "effect": "read_only",
-      "output": {
-        "$ref": "#/$defs/Screenshot"
-      },
-      "params": {
-        "$ref": "#/$defs/ScreenshotParams"
-      },
-      "served_by": "agent",
-      "tier": "core"
-    },
-    "window.snapshot": {
-      "effect": "read_only",
-      "output": {
-        "$ref": "#/$defs/Tree"
-      },
-      "params": {
-        "$ref": "#/$defs/ReadParams"
+        "$ref": "#/$defs/Empty"
       },
       "served_by": "agent",
       "tier": "core"

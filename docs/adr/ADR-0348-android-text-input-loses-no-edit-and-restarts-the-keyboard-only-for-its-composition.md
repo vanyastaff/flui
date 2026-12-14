@@ -115,11 +115,16 @@ authoritative when both changed the text, and its rule is a pure function tested
    (`show_keyboard(token)`), queued with the presentation's other host operations. Android's host
    calls `FluiView.showKeyboard` (`showSoftInput`) for the focused store, as a tap on an
    `EditText` does; the other hosts' platforms show it by themselves or have none, and do nothing.
-5. **Cut, Copy and extracted text.** `performContextMenuAction` copies the selection to the
-   `ClipboardManager`, and Cut also deletes it as one input method edit; a protected field refuses
-   both. `getExtractedText` answers at most `hintMaxChars` characters around the selection, never
-   splitting a surrogate pair, and keeps a `GET_EXTRACTED_TEXT_MONITOR` request of the current
-   connection until it is replaced, sending the text on every change.
+5. **Cut, Copy, Paste, Select All and extracted text.** `performContextMenuAction` flushes any
+   pending mirror edits (`FluiView.report`) and forwards Cut, Copy, Paste (`paste` and
+   `pasteAsPlainText`) and Select All to the owner thread via `nativeImeEditCommand`, stamped with
+   the mirror's current publication. The owner drops stale commands whose base precedes a
+   text-replacing publication and executes current ones through `TextStore::perform_edit_command`,
+   so concealed clipboard writes, protected-field refusals and ADR-0337 cut semantics apply
+   uniformly and the observer refreshes the Java mirror from the store's result. `getExtractedText`
+   answers at most `hintMaxChars` characters around the selection, never splitting a surrogate
+   pair, and keeps a `GET_EXTRACTED_TEXT_MONITOR` request of the current connection until it is
+   replaced, sending the text on every change.
 6. **Drag and drop.** `onDragEvent` is the target: an offer is minted from the `ClipDescription`
    when a drag enters, and the drop is answered from the target's cached feedback. The view holds
    the drop's `ClipData` and its URI permissions under the offer's key before it asks for the

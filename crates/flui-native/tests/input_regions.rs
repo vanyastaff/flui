@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePoint, DeviceRect, Rect};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, OwnerPlatform, Platform as _};
 use flui_platform::Availability;
@@ -12,7 +13,6 @@ use flui_platform::WindowOptions;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::input::regions::{DeviceInputRegion, InputRegion, InputRegionKind, ResizeEdge};
 use flui_platform::{DispatchEventResult, PlatformInput};
-use parking_lot::Mutex;
 
 use crate::run_table;
 
@@ -66,7 +66,7 @@ fn device(left: i32, top: i32, right: i32, bottom: i32) -> DeviceInputRegion {
 fn headless_reports_input_regions_and_sends_only_changes() {
     let owner = owner();
     let handler = flui_testing::window_handler::RecordingWindowHandler::new();
-    let capabilities = Arc::new(Mutex::new(None));
+    let capabilities = Arc::new(CrossThreadMutex::new(None));
     let seen = Arc::clone(&capabilities);
     handler.react_to_input(move |input| {
         if let PlatformInput::Capabilities(value) = input {

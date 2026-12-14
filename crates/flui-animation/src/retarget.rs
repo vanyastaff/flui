@@ -126,6 +126,16 @@ impl MotionSpec {
             curve: SharedCurve::new(curve),
         }
     }
+
+    /// Whether a segment under this spec jumps straight to its target without
+    /// ticking (a curve shorter than one millisecond).
+    #[must_use]
+    pub fn is_immediate(&self) -> bool {
+        match self {
+            Self::Curve { duration, .. } => duration.as_secs_f64() < MIN_CURVE_SECONDS,
+            Self::Spring(_) => false,
+        }
+    }
 }
 
 /// 200 ms ease-in-out: the motion an implicit animation uses until told

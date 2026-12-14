@@ -1,0 +1,122 @@
+//! Per-slot external texture upload, staging-flush panic containment, and
+//! [`FramePainter`] registry lending for [`GpuContext`].
+
+use flui_foundation::panic::FirstPanic;
+use flui_layer::TextureUpdates;
+
+use crate::{
+    error::Result,
+    executor::SlotId,
+    gpu_context::{GpuContext, not_attached},
+    painter::FramePainter,
+    resources::external_textures::ExternalTextureRegistry,
+};
+
+impl GpuContext {
+    /// Apply `updates` to `slot`'s external textures.
+    ///
+    /// # Errors
+    /// [`Error::InvalidRenderTarget`](crate::error::Error::InvalidRenderTarget)
+    /// for a slot that is not attached; the first frame no texture of the
+    /// device can hold, the others still applied.
+    pub(crate) fn apply_slot_textures(
+        &mut self,
+        slot: SlotId,
+        updates: TextureUpdates,
+    ) -> Result<()> {
+        if self.slots.get(slot).is_none() {
+            return Err(not_attached());
+        }
+        if updates.frames.is_empty() && !self.textures.contains_key(&slot) {
+            return Ok(());
+        }
+        self.textures
+            .entry(slot)
+            .or_default()
+            .apply(&self.domain, updates)
+    }
+
+    /// Put `slot`'s external textures on the current device before its frame
+    /// takes the painter, flushing any partial staging writes if an upload
+    /// panics.
+    pub(super) fn prepare_textures(&mut self, slot: SlotId) -> bool {
+        let Some(kept) = self.textures.get_mut(&slot) else {
+            return false;
+        };
+        let domain = &self.domain;
+        let mut caught = FirstPanic::new();
+        let wrote = caught.contain(|| kept.prepare(domain));
+        if wrote.is_none() {
+            let _flushed = caught.contain(|| self.flush_texture_writes());
+            caught.resume();
+        }
+        let wrote = wrote.unwrap_or(true);
+        #[cfg(test)]
+        {
+            self.faults.texture_writes += usize::from(wrote);
+        }
+        wrote
+    }
+
+    /// Run frame setup following [`Self::prepare_textures`], flushing pending
+    /// texture writes before resuming if setup panics.
+    pub(super) fn after_uploads<T>(
+        &mut self,
+        wrote: bool,
+        setup: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let mut caught = FirstPanic::new();
+        let made = caught.contain(|| setup(&mut *self));
+        if let Some(made) = made {
+            return made;
+        }
+        if wrote {
+            let _flushed = caught.contain(|| self.flush_texture_writes());
+        }
+        caught.resume();
+        unreachable!("BUG: a contained call that did not return holds its panic")
+    }
+
+    /// Submit texture writes a frame made and did not submit so `write_texture`
+    /// staging memory is retired promptly.
+    pub(super) fn flush_texture_writes(&self) {
+        let flushed = self
+            .domain
+            .prepare(Vec::new(), Vec::new())
+            .and_then(|prepared| self.domain.submit(prepared));
+        #[cfg(test)]
+        self.faults
+            .texture_flushes
+            .set(self.faults.texture_flushes.get() + 1);
+        drop(flushed);
+    }
+
+    /// Lend `slot`'s external textures to `painter` for the slot's frame,
+    /// handing back the painter's own registry for [`Self::take_back_textures`].
+    pub(super) fn lend_textures(
+        &mut self,
+        slot: SlotId,
+        painter: &mut FramePainter,
+    ) -> Option<ExternalTextureRegistry> {
+        let mut lent = self.textures.get_mut(&slot)?.lend(&self.domain);
+        painter.swap_external_textures(&mut lent);
+        Some(lent)
+    }
+
+    /// Take `slot`'s external textures back from `painter`, restoring the
+    /// painter's own registry from [`Self::lend_textures`].
+    pub(super) fn take_back_textures(
+        &mut self,
+        slot: SlotId,
+        painter: &mut FramePainter,
+        own: Option<ExternalTextureRegistry>,
+    ) {
+        let Some(mut registry) = own else {
+            return;
+        };
+        painter.swap_external_textures(&mut registry);
+        if let Some(kept) = self.textures.get_mut(&slot) {
+            kept.take_back(registry);
+        }
+    }
+}

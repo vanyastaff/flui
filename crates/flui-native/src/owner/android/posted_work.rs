@@ -20,12 +20,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::capability::MainThreadRefused;
-use parking_lot::Mutex;
 use web_time::Instant;
 
 /// One piece of work, until the main thread or the owner takes it.
-pub(crate) type Slot<W> = Arc<Mutex<Option<W>>>;
+pub(crate) type Slot<W> = Arc<CrossThreadMutex<Option<W>>>;
 
 /// Work the queue holds: run once in a frame `F`, or refused.
 pub(crate) trait Work<F> {
@@ -46,7 +46,7 @@ impl Work<flui_platform::capability::JniFrame> for flui_platform::capability::Po
 }
 
 /// What [`PostedQueue::admit`] did with a piece of work.
-pub(crate) enum Admitted<W> {
+pub(crate) enum Admitted<W: Send> {
     /// Waiting in this slot for the main thread.
     Posted(Slot<W>),
     /// Refused for want of room, the refusal held until a place frees.
@@ -54,19 +54,19 @@ pub(crate) enum Admitted<W> {
 }
 
 /// A waiting piece of work and when it was posted.
-struct Waiting<W> {
+struct Waiting<W: Send> {
     posted: Instant,
     slot: Slot<W>,
 }
 
-impl<W> Waiting<W> {
+impl<W: Send> Waiting<W> {
     fn is_taken(&self) -> bool {
         self.slot.lock().is_none()
     }
 }
 
 /// The work posted and not yet taken, owner side.
-pub(crate) struct PostedQueue<W> {
+pub(crate) struct PostedQueue<W: Send> {
     waiting: Vec<Waiting<W>>,
     /// Work refused for want of room, whose refusal waits for a place.
     deferred: Vec<W>,
@@ -74,7 +74,7 @@ pub(crate) struct PostedQueue<W> {
     limit: Duration,
 }
 
-impl<W> PostedQueue<W> {
+impl<W: Send> PostedQueue<W> {
     /// A queue of at most `capacity` waiting pieces, each refused once it
     /// waited `limit`.
     pub(crate) fn new(capacity: usize, limit: Duration) -> Self {
@@ -99,7 +99,7 @@ impl<W> PostedQueue<W> {
             self.deferred.push(work);
             return Admitted::Deferred;
         }
-        let slot = Arc::new(Mutex::new(Some(work)));
+        let slot = Arc::new(CrossThreadMutex::new(Some(work)));
         self.waiting.push(Waiting {
             posted: now,
             slot: Arc::clone(&slot),
@@ -162,7 +162,7 @@ impl<W> PostedQueue<W> {
 /// # Errors
 ///
 /// What `reach` failed with.
-pub(crate) fn take_and_run<W: Work<F>, F, E>(
+pub(crate) fn take_and_run<W: Work<F> + Send, F, E>(
     slot: &Slot<W>,
     reach: impl FnOnce(&mut dyn FnMut(Option<F>)) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -187,7 +187,7 @@ pub(crate) fn take_and_run<W: Work<F>, F, E>(
 /// The work left in `slot` when the closure that held it ended without
 /// running it (dropped unrun), refused as `HandOffFailed`. A work that ran,
 /// or panicked running, left the slot empty: nothing is owed here.
-pub(crate) fn refuse_unrun<W: Work<F>, F>(slot: &Slot<W>) {
+pub(crate) fn refuse_unrun<W: Work<F> + Send, F>(slot: &Slot<W>) {
     let work = slot.lock().take();
     if let Some(work) = work {
         work.refuse(MainThreadRefused::HandOffFailed);
@@ -199,8 +199,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::capability::MainThreadRefused;
-    use parking_lot::Mutex;
     use web_time::Instant;
 
     use super::{Admitted, PostedQueue, Work, refuse_unrun, take_and_run};
@@ -211,7 +211,7 @@ mod tests {
     /// `PostedWork` does, is refused as `HandOffFailed` when dropped unended.
     struct Recorded {
         name: &'static str,
-        log: Arc<Mutex<Vec<String>>>,
+        log: Arc<CrossThreadMutex<Vec<String>>>,
         ended: bool,
     }
 
@@ -240,7 +240,7 @@ mod tests {
         }
     }
 
-    fn posted<W>(admitted: Admitted<W>) -> super::Slot<W> {
+    fn posted<W: Send>(admitted: Admitted<W>) -> super::Slot<W> {
         match admitted {
             Admitted::Posted(slot) => slot,
             Admitted::Deferred => panic!("expected room"),
@@ -323,9 +323,9 @@ mod tests {
     /// ends once, its drop included.
     #[test]
     fn the_main_thread_runs_the_work_it_reaches_and_refuses_the_rest() {
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(CrossThreadMutex::new(Vec::new()));
         let slot = |name| {
-            Arc::new(Mutex::new(Some(Recorded {
+            Arc::new(CrossThreadMutex::new(Some(Recorded {
                 name,
                 log: Arc::clone(&log),
                 ended: false,

@@ -19,19 +19,18 @@ fn gpu_mipmap_pyramid_filters_minified_checkerboard_unlike_mip_zero() {
         return;
     };
 
-    // 64x64 image of 4x4 black/white checker blocks (`((x / 4) + (y / 4)) % 2 == 0`):
-    // - On mip 0 (64x64), source coordinate `(10.0, 10.0)` sits at the exact centre of
-    //   the `[8..12) x [8..12)` 4x4 white block, so bilinear filtering on mip 0 samples
-    //   4 white texels and yields pure `[255, 255, 255, 255]`.
-    // - At 8x minification (`64x64 -> 8x8`, mip level 3), each `8x8` source footprint
-    //   averages two 4x4 white blocks and two 4x4 black blocks to `[128, 128, 128, 255]`.
-    // Shifting the 8x8 destination rect by `+0.25` px places interior pixel `(5, 5)`'s
-    // fragment centre `(5.5, 5.5)` (1.25 px inside the rect, avoiding 0.5 px edge AA)
-    // at `u = (5.5 - 4.25) / 8.0 = 10.0 / 64.0`.
+    // 64x64 image of 4x4 black/white checker blocks shifted by 2 texels
+    // (`(((x + 2) / 4) + ((y + 2) / 4)) % 2 == 0`):
+    // - The 8x8 destination at `(4, 4)` lies on the device grid (ADR-0425 §4), so interior
+    //   pixel `(5, 5)`'s fragment centre `(5.5, 5.5)` samples source coordinate
+    //   `(5.5 - 4.0) × 8 = 12.0`, the centre of the `[10..14) x [10..14)` white block. Bilinear
+    //   filtering on mip 0 samples 4 white texels and yields pure `[255, 255, 255, 255]`.
+    // - At 8x minification (`64x64 -> 8x8`, mip level 3), each `8x8` source footprint holds
+    //   4 texels of each parity along each axis and averages to `[128, 128, 128, 255]`.
     let mut checker_4x4 = Vec::with_capacity(64 * 64 * 4);
     for y in 0..64u32 {
         for x in 0..64u32 {
-            let v = if ((x / 4) + (y / 4)).is_multiple_of(2) {
+            let v = if (((x + 2) / 4) + ((y + 2) / 4)).is_multiple_of(2) {
                 255u8
             } else {
                 0u8
@@ -50,18 +49,18 @@ fn gpu_mipmap_pyramid_filters_minified_checkerboard_unlike_mip_zero() {
         Rect::from_xywh(0.0, 0.0, 48.0, 16.0),
         &Paint::fill(Color::BLACK),
     );
-    // 1. Control without mipmaps: mip 0 bilinear at `src = (2.0, 2.0)` reads pure white.
+    // 1. Control without mipmaps: mip 0 bilinear at the white block's centre reads pure white.
     canvas.draw_image_region(
         unmipmapped,
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-        Rect::from_xywh(4.25, 4.25, 8.0, 8.0),
+        Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
         None,
     );
-    // 2. Mipmapped `draw_image_region` at the identical subpixel alignment reads ~128 grey.
+    // 2. Mipmapped `draw_image_region` at the identical alignment reads ~128 grey.
     canvas.draw_image_region(
         mipmapped.clone(),
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
-        Rect::from_xywh(20.25, 4.25, 8.0, 8.0),
+        Rect::from_xywh(20.0, 4.0, 8.0, 8.0),
         None,
     );
     // 3. Mipmapped `Shader::Image` with `FilterQuality::High` at the identical alignment.
@@ -94,4 +93,125 @@ fn gpu_mipmap_pyramid_filters_minified_checkerboard_unlike_mip_zero() {
             "with mipmaps, 8x minified sample at ({x}, {y}) averages to ~128 grey on mip 3, got {px:?}"
         );
     }
+}
+
+#[test]
+fn gpu_mipmap_pyramid_premultiplies_alpha_and_eliminates_dark_halos_at_transparent_edges() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    // 64x64 checkerboard of opaque pure white `[255, 255, 255, 255]` and transparent black `[0, 0, 0, 0]`.
+    // Every 2x2 / 8x8 mip cell has 50% opaque white + 50% transparent coverage (`straight = [255, 255, 255, 128]`).
+    // Drawn over a pure white `[255, 255, 255, 255]` backdrop, `1.0 * 0.5 + 1.0 * (1.0 - 0.5) == 1.0` (`[255, 255, 255, 255]`),
+    // never a dark `[191, 191, 191, 255]` grey halo from straight-alpha box downsampling.
+    let mut white_transparent = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            if ((x + y) % 2) == 0 {
+                white_transparent.extend_from_slice(&[255, 255, 255, 255]);
+            } else {
+                white_transparent.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    let mipmapped = Image::from_rgba8(64, 64, white_transparent).with_mipmaps();
+
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    // Left half: pure white backdrop; right half: pure black backdrop.
+    canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        &Paint::fill(Color::WHITE),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(16.0, 0.0, 16.0, 16.0),
+        &Paint::fill(Color::BLACK),
+    );
+    canvas.draw_image_region(
+        mipmapped.clone(),
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
+        None,
+    );
+    // Also draw through `Shader::Image` (`FilterQuality::High`) over white at `(4..12, 4..12)` shifted to `(36..44, 4..12)`,
+    // and draw a 50%-translucent red `[255, 0, 0, 128]` mipmapped image over black at `(52..60, 4..12)`.
+    canvas.draw_rect(
+        Rect::from_xywh(32.0, 0.0, 16.0, 16.0),
+        &Paint::fill(Color::WHITE),
+    );
+    let img_shader = ImageShader::from_image(mipmapped.clone(), TileMode::Repeat, TileMode::Repeat)
+        .with_filter_quality(FilterQuality::High)
+        .with_transform([[0.125, 0.0, 36.0], [0.0, 0.125, 4.0], [0.0, 0.0, 1.0]]);
+    canvas.draw_rect(
+        Rect::from_xywh(36.0, 4.0, 8.0, 8.0),
+        &Paint::fill(Color::WHITE).with_shader(Shader::image(img_shader)),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(48.0, 0.0, 16.0, 16.0),
+        &Paint::fill(Color::BLACK),
+    );
+    let translucent_red =
+        Image::from_rgba8(16, 16, [255u8, 0, 0, 128].repeat(16 * 16)).with_mipmaps();
+    canvas.draw_image_region(
+        translucent_red,
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        Rect::from_xywh(49.0, 4.0, 6.0, 8.0),
+        None,
+    );
+    let opaque_green = Image::from_rgba8(16, 16, [0u8, 255, 0, 255].repeat(16 * 16)).with_mipmaps();
+    canvas.draw_image_region(
+        opaque_green,
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        Rect::from_xywh(57.0, 4.0, 6.0, 8.0),
+        Some(&Paint::fill(Color::rgba(255, 255, 255, 128))),
+    );
+    canvas.draw_image_region(
+        mipmapped,
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        Rect::from_xywh(20.0, 4.0, 8.0, 8.0),
+        None,
+    );
+    builder.add_picture(canvas.finish());
+
+    let bytes = renderer
+        .render_scene(&builder.build(), (64, 16))
+        .expect("render premultiplied mipmap over white and black");
+
+    let over_white = pixel_at(&bytes, 64, 8, 8);
+    assert!(
+        over_white[0] >= 252
+            && over_white[1] >= 252
+            && over_white[2] >= 252
+            && over_white[3] == 255,
+        "50%-coverage white mipmap over white backdrop must stay pure white without dark straight-alpha halo, got {over_white:?}"
+    );
+    let shader_over_white = pixel_at(&bytes, 64, 40, 8);
+    assert!(
+        shader_over_white[0] >= 252
+            && shader_over_white[1] >= 252
+            && shader_over_white[2] >= 252
+            && shader_over_white[3] == 255,
+        "50%-coverage white mipmap via ImageShader over white backdrop must stay pure white without dark straight-alpha halo, got {shader_over_white:?}"
+    );
+    let red_over_black = pixel_at(&bytes, 64, 52, 8);
+    assert!(
+        red_over_black[0].abs_diff(128) <= 4 && red_over_black[1] == 0 && red_over_black[2] == 0,
+        "50%-translucent red mipmapped image over black must composite to ~128 red (not unpremultiplied 255), got {red_over_black:?}"
+    );
+    let tinted_green_over_black = pixel_at(&bytes, 64, 60, 8);
+    assert!(
+        tinted_green_over_black[1].abs_diff(128) <= 4
+            && tinted_green_over_black[0] == 0
+            && tinted_green_over_black[2] == 0,
+        "opaque green mipmapped image with 50%-alpha Paint tint over black must premultiply tint to ~128 green, got {tinted_green_over_black:?}"
+    );
+    let over_black = pixel_at(&bytes, 64, 24, 8);
+    assert!(
+        over_black[0].abs_diff(128) <= 6
+            && over_black[1].abs_diff(128) <= 6
+            && over_black[2].abs_diff(128) <= 6
+            && over_black[3] == 255,
+        "50%-coverage white mipmap over black backdrop must composite to ~128 grey, got {over_black:?}"
+    );
 }

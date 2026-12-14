@@ -48,9 +48,10 @@ use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::shown::OverflowClip;
 use flui_foundation::TextDirection;
 use flui_foundation::Variable;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::paint::Clip;
 use flui_rendering::{
     constraints::BoxConstraints,
@@ -144,8 +145,8 @@ pub struct RenderToolbarItems {
     child_count: usize,
     /// How many items the last layout put in the row.
     row_len: usize,
-    /// Whether the last layout's content is bigger than its size.
-    clipped: bool,
+    /// Whether the last layout's content is bigger than its size (`crate::shown`).
+    overflow: OverflowClip,
     /// The width the overflow button took in the last collapsed layout.
     collapsed_button_width: f64,
 }
@@ -160,7 +161,7 @@ impl RenderToolbarItems {
             split,
             child_count: 0,
             row_len: 0,
-            clipped: false,
+            overflow: OverflowClip::new(),
             collapsed_button_width: 0.0,
         }
     }
@@ -547,6 +548,7 @@ impl RenderBox for RenderToolbarItems {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Variable, Self::ParentData>,
     ) -> flui_rendering::RenderResult<Size> {
+        self.overflow.begin();
         let constraints = *ctx.constraints();
         let count = ctx.child_count();
         let arrangement = self.arrange(constraints, count, |i, c| ctx.layout_child(i, c))?;
@@ -555,14 +557,14 @@ impl RenderBox for RenderToolbarItems {
         }
         self.child_count = count;
         self.row_len = arrangement.row_len;
-        self.clipped = arrangement.clipped;
         if !self.expanded {
             self.collapsed_button_width = arrangement.button_width;
         }
         self.split
             .record
             .set(Some((arrangement.row_len, Self::item_count(count))));
-        Ok(arrangement.size)
+        self.overflow
+            .commit(ctx, Ok((arrangement.size, arrangement.clipped)))
     }
 
     fn compute_dry_layout(
@@ -630,6 +632,12 @@ impl RenderBox for RenderToolbarItems {
         self.shows(child_slot)
     }
 
+    /// Semantics and input-region walks clip shown children when the toolbar
+    /// overflows its bounds.
+    fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {
+        self.overflow.clip(Clip::HardEdge, size)
+    }
+
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let paint_shown = |ctx: &mut PaintContext<'_, Variable>| {
             for i in 0..self.child_count {
@@ -638,8 +646,7 @@ impl RenderBox for RenderToolbarItems {
                 }
             }
         };
-        if self.clipped {
-            let bounds = Rect::from_origin_size(Point::ZERO, ctx.size());
+        if let Some(bounds) = self.overflow.clip(Clip::HardEdge, ctx.size()) {
             ctx.with_clip_rect(bounds, Clip::HardEdge, paint_shown);
         } else {
             paint_shown(ctx);

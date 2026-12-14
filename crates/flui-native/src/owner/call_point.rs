@@ -4,7 +4,7 @@
 //!
 //! A handler waits between calls in a [`HandlerSlot`], wherever its host keeps
 //! it: a field of a state mutex, a `RefCell` the owner thread borrows, a
-//! window's own `Mutex<Option<_>>`. [`call`] takes it out under the slot's
+//! window's own `CrossThreadMutex<Option<_>>`. [`call`] takes it out under the slot's
 //! lock or borrow, releases them, runs it inside a panic boundary, and then
 //! puts it back, unless a handler was installed while it ran: the newer one
 //! stays and the one that ran is retired. Every caller holds no lock or borrow
@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::panic::resume_unwind;
 
 use flui_foundation::panic::catch;
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use super::panic_boundary::contain_owner_callback;
 
@@ -209,7 +209,7 @@ pub(crate) trait Guarded {
 }
 
 #[cfg(any(target_os = "ios", all(test, not(target_arch = "wasm32"))))]
-impl<T: ?Sized> Guarded for Mutex<T> {
+impl<T: ?Sized + Send> Guarded for CrossThreadMutex<T> {
     type Target = T;
 
     fn with<R>(&self, body: impl FnOnce(&mut T) -> R) -> R {
@@ -243,7 +243,7 @@ impl<S: HandlerSlot + ?Sized> HandlerSlot for &S {
 }
 
 /// A handler slot of its own, as a window keeps each of its callbacks.
-impl<H> HandlerSlot for Mutex<Option<H>> {
+impl<H: Send> HandlerSlot for CrossThreadMutex<Option<H>> {
     type Handler = H;
 
     fn take(&self) -> Option<H> {

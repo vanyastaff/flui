@@ -169,8 +169,11 @@ pub(crate) fn presentation_window(
     let occluded_surface = host.occluded_surface();
     // The runner names the platform it was built for: the tree follows its
     // conventions, and host observations replace the gesture values the OS
-    // publishes (ADR-0212 §4). A browser's page follows the platform-neutral
-    // ones.
+    // publishes (ADR-0212 §4). On the web, the browser's host OS supplies the
+    // conventions while `WindowSystem::Browser` keeps browser window policies.
+    #[cfg(target_arch = "wasm32")]
+    let platform = flui_native::web_client_platform();
+    #[cfg(not(target_arch = "wasm32"))]
     let platform = window_system()
         .platform()
         .unwrap_or(flui_platform::TargetPlatform::Unknown);
@@ -733,7 +736,7 @@ mod tests {
     /// Checks a unique window *size* rather than mere `is_some()`, so this
     /// cannot pass merely because an earlier test left SOME window installed
     /// — only THIS test's window, with THIS test's unmistakable marker size,
-    /// proves `set_redraw_window` ran before the callback.
+    /// proves `register_redraw_window` ran before the callback.
     ///
     /// If reverted: swap the order of the two calls below (request the
     /// redraw, then store the window — the pre-fix shape) and this fails:
@@ -775,7 +778,7 @@ mod tests {
         // `APP_RUNTIME` fresh inside the closure (zero captures for the
         // runtime itself) sidesteps that entirely.
         //
-        // Reads through `with_redraw_window`, NOT `wake_frame`/`request_redraw`:
+        // Reads through `with_latest_redraw_window`, NOT `wake_frame`/`request_redraw`:
         // a headless window's `request_redraw` dispatches this very callback
         // synchronously, so calling anything that re-locks the redraw-poke
         // slot from in here (the two are on the same thread, same call
@@ -787,7 +790,7 @@ mod tests {
                 let matches_marker = APP_RUNTIME
                     .with(|slot| {
                         slot.borrow()
-                            .with_redraw_window(|w| w.state().outer.size() == marker_size)
+                            .with_latest_redraw_window(|w| w.state().outer.size() == marker_size)
                     })
                     .unwrap_or(false);
                 saw_marker_window_cb.store(matches_marker, Ordering::SeqCst);
@@ -796,25 +799,23 @@ mod tests {
         );
 
         // Mirrors the FIXED order in `bootstrap_desktop`/`run_android`:
-        // store the window BEFORE requesting the initial redraw. `wake_frame`
-        // (not a direct `request_redraw()` on the window) clones the window
-        // out from under the lock before calling through, so this call
-        // cannot deadlock against the callback's own `with_redraw_window`
+        // store the window BEFORE requesting the initial redraw.
+        // `wake_frame_on_current_thread` clones the registered windows out from
+        // under the TLS borrow before calling through, so this call cannot
+        // deadlock against the callback's own `with_latest_redraw_window`
         // re-entry above.
-        APP_RUNTIME.with(|slot| {
-            let state = slot.borrow();
-            state.set_redraw_window(window);
-            state.wake_frame();
-        });
+        let displaced = APP_RUNTIME.with(|slot| slot.borrow().register_redraw_window(window));
+        drop(displaced);
+        crate::app::runtime::AppRuntime::wake_frame_on_current_thread(&APP_RUNTIME);
 
         assert!(
             saw_marker_window.load(Ordering::SeqCst),
-            "set_redraw_window must have taken effect before the initial redraw \
+            "register_redraw_window must have taken effect before the initial redraw \
              fires the frame callback that could read the redraw-poke slot",
         );
         // Clean up so this test's window does not linger for whatever test
         // runs next on this pool thread.
-        let released = APP_RUNTIME.with(|slot| slot.borrow().clear_redraw_window());
+        let released = APP_RUNTIME.with(|slot| slot.borrow().clear_redraw_windows());
         drop(released);
     }
 

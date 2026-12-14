@@ -68,7 +68,7 @@ Where ADR-0092's text and the code disagree and no record's `Supersedes` line na
 |---|---|---|
 | Parley 0.11.1 and fontique 0.11.1 | Parley 0.13.0, over `parley_engine` 0.13 and fontique 0.13 | `Cargo.toml:543`, `Cargo.lock` |
 | `deny.toml` lets `winit` and `convert_case` depend on `unicode-segmentation` | `convert_case` alone; no `winit` in the graph depends on it | `deny.toml:153-155`, `Cargo.lock` |
-| Each painter owns its atlas, one per window; a shared `GpuContext` atlas is ADR-0091's proposal | The painter of a `GpuContext` owns the atlas, and one context's painter serves every surface of it (ADR-0305) | `crates/flui-engine/src/gpu_context.rs` (`take_painter`), `painter.rs:304-316` |
+| Each painter owns its atlas, one per window; a shared `GpuContext` atlas is ADR-0091's proposal | The painter of a `GpuContext` owns the atlas, and one context's painter serves every surface of it (ADR-0305) | `crates/flui-engine/src/gpu_context/warmup.rs` (`take_painter`), `painter.rs:304-316` |
 | `clippy.toml` holds no `#[expect]`ed lock site in `flui-painting` since step 6a | One: `HostFaceCache`, off the text path (ADR-0408) | `crates/flui-painting/src/text_layout/context.rs:526-530` |
 | The collection is fed once per app | Once per app; a development restart builds a fresh collection from the faces the feed delivered, without a second scan (ADR-0393 §4) | `HostFaceCache::collection`, `context.rs:513-631` |
 | Without `bundled-fonts`, an unbound generic takes the host scan's pick | That, and with no host face either, the first registered family that sets Latin text binds every generic | `FontCollection::new` docs, `context.rs:77-88` |
@@ -128,11 +128,12 @@ measurement.
   nearest grapheme boundary, a selection box covers one bidi direction on one line, and a caret
   never passes the kept text (flui-painting `ARCHITECTURE.md`, mapping decisions 15 and 19).
 - The context's shape cache is keyed by every field of the spec, the width, alignment and line
-  limit among them. A spec laid out once is remembered by its hash and allocates nothing; the
-  second time it is laid out the paragraph is kept, and later layouts of an equal spec share the
-  kept layout and its painting without shaping. It holds at most 128 paragraphs and 512 KiB by
-  its estimate, none above 32 KiB, and drops them all on a collection generation change and on
-  `reclaim`.
+  limit among them. A spec laid out once is remembered by its hash alone; the second time it is
+  laid out the paragraph is kept, and later layouts of an equal spec share the kept layout and
+  its painting without shaping. It remembers 16 384 hashes and holds at most 16 384 paragraphs
+  and 32 MiB by its estimate, none above 32 KiB, least recently used out: the labels of a page of
+  a few thousand rows, so a page shown again is not shaped again, where Skia's 128 entries hold
+  one screen. It drops them all on a collection generation change and on `reclaim`.
 
 ### §2. One add-only font collection per app, handed down; its generation is the change event
 
@@ -341,7 +342,7 @@ separating from recording.
   and `font_collection_contract`
   (`the_runtime_launches_one_host_feed_for_every_ui_runtime`, `two_runtimes_hold_different_collections`);
   the restart rows ADR-0393 lists for §4.
-- §3: the compiler: `PipelineOwner::new`'s `compile_fail` doctests, and the trybuild fixtures
+- §3: the compiler: the trybuild fixtures `context_free_pipeline`, `default_pipeline`,
   `text_loan_across_query` and `text_loan_across_erased_layout` (`crates/flui-rendering/tests/compile_fail/`);
   clippy `disallowed-types` in `crates/flui-painting/clippy.toml`;
   `two_ui_runtimes_shape_in_parallel`; flui-runtime's `two_ui_runtimes_hold_contexts_over_the_one_collection_they_were_given`,

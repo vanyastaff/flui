@@ -1,6 +1,6 @@
 //! Quartz window identities independent of screen visibility or capture support.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::CFDictionary;
@@ -15,7 +15,7 @@ use crate::error::{ToolError, ToolResult};
 
 /// All native window owners, including minimized and offscreen windows.
 /// A failed or incomplete snapshot is an error, never evidence of closure.
-pub fn window_owners() -> ToolResult<HashMap<u32, u32>> {
+pub fn window_owners() -> ToolResult<FxHashMap<u32, u32>> {
     let failed = || {
         ToolError::platform(
             "listing native window owners",
@@ -23,7 +23,7 @@ pub fn window_owners() -> ToolResult<HashMap<u32, u32>> {
         )
     };
     let windows = create_window_list(kCGWindowListOptionAll, kCGNullWindowID).ok_or_else(failed)?;
-    let expected: HashSet<u32> = windows.iter().map(|id| *id).collect();
+    let expected: FxHashSet<u32> = windows.iter().map(|id| *id).collect();
     let descriptions = create_description_from_array(windows).ok_or_else(failed)?;
     #[expect(
         unsafe_code,
@@ -47,11 +47,11 @@ pub fn window_owners() -> ToolResult<HashMap<u32, u32>> {
 
 fn owners_from_descriptions(
     descriptions: impl IntoIterator<Item = CFDictionary<CFString, CFType>>,
-    expected: &HashSet<u32>,
+    expected: &FxHashSet<u32>,
     number: &CFString,
     owner: &CFString,
-) -> ToolResult<HashMap<u32, u32>> {
-    let mut owners = HashMap::new();
+) -> ToolResult<FxHashMap<u32, u32>> {
+    let mut owners = FxHashMap::default();
     for row in descriptions {
         let read = |key: &CFString| {
             row.find(key)
@@ -97,7 +97,7 @@ mod tests {
                 CFNumber::from(0_i32).as_CFType(),
             ),
         ]);
-        let owners = owners_from_descriptions([row], &HashSet::from([17]), &number, &owner)
+        let owners = owners_from_descriptions([row], &FxHashSet::from_iter([17]), &number, &owner)
             .expect("BUG: offscreen windows retain their native identity");
         assert_eq!(owners.get(&17), Some(&42));
     }
@@ -106,7 +106,7 @@ mod tests {
     fn incomplete_and_malformed_snapshots_are_not_closure_evidence() {
         let number = CFString::new("number");
         let owner = CFString::new("owner");
-        let expected = HashSet::from([17]);
+        let expected = FxHashSet::from_iter([17]);
         assert!(owners_from_descriptions([], &expected, &number, &owner).is_err());
         for value in [
             CFString::new("42").as_CFType(),
@@ -128,6 +128,8 @@ mod tests {
             owners_from_descriptions([row.clone(), row.clone()], &expected, &number, &owner)
                 .is_err()
         );
-        assert!(owners_from_descriptions([row], &HashSet::from([18]), &number, &owner).is_err());
+        assert!(
+            owners_from_descriptions([row], &FxHashSet::from_iter([18]), &number, &owner).is_err()
+        );
     }
 }

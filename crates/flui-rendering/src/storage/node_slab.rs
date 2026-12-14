@@ -1,26 +1,30 @@
 //! Slot storage for the render tree, with a lease for the layout walk.
 //!
-//! A [`NodeSlab`] is a `Vec` of slots with a free list, and the only place that mints a
-//! [`RenderId`] or empties a slot. Each slot has a header (its generation, an in-flight bit, the
-//! parent link and where it last sat among its siblings, all outside the `UnsafeCell`) and a
-//! state: vacant, occupied by a [`RenderNode`], or retired. The layout walk takes one
-//! [`TreeLease`] and enters slots one at a time as it reaches them, instead of borrowing every node
-//! of the dirty subtree up front; an [`EnteredNode`] is the walk's only way to a node.
+//! A [`NodeSlab`] is a `Vec` of slots with a free list and a [`GenSlots`] ledger beside it, and
+//! the only place that mints a [`RenderId`] or empties a slot. Each slot has a header (an
+//! occupancy bit, an in-flight bit, the parent link and where it last sat among its siblings, all
+//! outside the `UnsafeCell`) and a state: vacant, occupied by a [`RenderNode`], or retired. The
+//! layout walk takes one [`TreeLease`] and enters slots one at a time as it reaches them, instead
+//! of borrowing every node of the dirty subtree up front; an [`EnteredNode`] is the walk's only
+//! way to a node.
 //!
 //! # Generations
 //!
-//! A slot's generation is its occupant's, or, while the slot is vacant, the one its next id will
-//! carry. Emptying a slot advances it, so every id of the old occupant goes stale. Ids carry
-//! generations up to [`Generation::LAST`], below [`RETIRED`]; a slot whose generation cannot
-//! advance past its last takes [`RETIRED`] instead and leaves circulation for good. An id
-//! therefore matches its slot's
-//! generation exactly while its node occupies the slot, and that comparison is the whole check
-//! a lease makes.
+//! The ledger holds each slot's generation (ADR-0313): its occupant's, or, while the slot is
+//! vacant, the one its next id will carry. Emptying a slot commits the ledger's step, so every id
+//! of the old occupant goes stale. A slot at [`Generation::LAST`] has no step: its removal closes
+//! it ([`SlotState::Retired`]), the ledger keeps `LAST` for it, and it never returns to the free
+//! list. A closed slot's ledger entry still equals its last occupant's ids, so the generation
+//! alone cannot tell that occupant from its absence; the header's occupancy bit does. An id names
+//! a node exactly while its slot is occupied and the ledger carries the id's generation for it,
+//! and that pair is the whole check a lease makes.
 //!
 //! # Lease invariants
 //!
 //! 1. A lease holds the slab's exclusive borrow for its whole life, so nothing inserts, removes or
-//!    reallocates while it exists, every slot pointer stays valid and no generation changes.
+//!    reallocates while it exists, every slot pointer stays valid, and neither the ledger nor an
+//!    occupancy bit changes. The lease reads the ledger through a shared borrow split from that
+//!    exclusive one.
 //! 2. Every slot pointer derives from the one base pointer taken from `Vec::as_mut_ptr`, so each
 //!    carries whole-allocation provenance.
 //! 3. A reference into a slot's node exists only through an [`EnteredNode`]. [`TreeLease::enter`]
@@ -30,6 +34,8 @@
 //! 4. The headers are read and written through field projections of the raw slot pointer, never
 //!    through a reference to the whole slot, so reading the header of a slot whose node is borrowed
 //!    up the call stack touches no memory that borrow covers.
+//!
+//! [`Generation::LAST`]: flui_foundation::generation::Generation::LAST
 
 #![expect(
     unsafe_code,
@@ -38,17 +44,12 @@
 
 use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomData;
-use std::num::NonZeroU32;
 use std::ptr::NonNull;
 
 use flui_foundation::RenderId;
-use flui_foundation::generation::Generation;
+use flui_foundation::generation::GenSlots;
 
 use super::node::RenderNode;
-
-/// The header of a slot that has used every generation. It is above [`Generation::LAST`], so no
-/// id carries it and no id matches a retired slot.
-const RETIRED: NonZeroU32 = NonZeroU32::MAX;
 
 /// What a slot holds. On a 32-bit target the node is under clippy's 200-byte variant gap, so
 /// the lint fires only where pointers are 64 bits.
@@ -65,14 +66,14 @@ enum SlotState {
         next_free: Option<u32>,
     },
     Occupied(RenderNode),
-    /// Out of generations: no node, and never on the free list again.
+    /// Closed at the slot's last generation: no node, and never on the free list again.
     Retired,
 }
 
 struct Slot {
-    /// The occupant's generation, the next id's while vacant, [`RETIRED`] once retired. Written
-    /// through `&mut NodeSlab` alone.
-    generation: NonZeroU32,
+    /// Whether the state is [`SlotState::Occupied`], readable while the state is borrowed. Set at
+    /// insert and cleared at vacate, through `&mut NodeSlab` alone.
+    occupied: bool,
     /// Set while an [`EnteredNode`] of the slot lives.
     in_flight: Cell<bool>,
     /// The occupant's parent, written by [`NodeSlab::set_parent`] alone. It lives here and not in
@@ -88,17 +89,27 @@ struct Slot {
     state: UnsafeCell<SlotState>,
 }
 
-/// The id of the node in slot `index` at `generation`.
-fn id_at(index: usize, generation: NonZeroU32) -> RenderId {
+/// Whether `id` names the node of a slot whose occupancy bit is `occupied`: the slot holds a node
+/// and the ledger carries the id's generation for it. The one check every resolve makes.
+#[inline]
+fn names_occupant(occupied: bool, generations: &GenSlots, id: RenderId) -> bool {
+    occupied && generations.generation(id.index()) == Some(id.generation())
+}
+
+/// The id of the node in slot `index`, at the generation the ledger carries for it.
+fn id_at(index: usize, generations: &GenSlots) -> RenderId {
     let index = u32::try_from(index).expect("BUG: a slot index is checked against u32 at insert");
-    let generation = Generation::try_from(generation)
-        .expect("BUG: an occupied slot's generation is at most Generation::LAST");
+    let generation = generations
+        .generation(index)
+        .expect("BUG: the ledger carries a generation for every slot");
     RenderId::new_gen(index, generation)
 }
 
 /// Render-node storage. Ids are slot indices with the slot's generation.
 pub(super) struct NodeSlab {
     slots: Vec<Slot>,
+    /// Each slot's generation, parallel to `slots`.
+    generations: GenSlots,
     free_head: Option<u32>,
     len: usize,
 }
@@ -116,6 +127,7 @@ impl NodeSlab {
     pub(super) const fn new() -> Self {
         Self {
             slots: Vec::new(),
+            generations: GenSlots::new(),
             free_head: None,
             len: 0,
         }
@@ -124,6 +136,7 @@ impl NodeSlab {
     pub(super) fn with_capacity(capacity: usize) -> Self {
         Self {
             slots: Vec::with_capacity(capacity),
+            generations: GenSlots::new(),
             free_head: None,
             len: 0,
         }
@@ -141,7 +154,7 @@ impl NodeSlab {
     fn resolve(&self, id: RenderId) -> Option<&Slot> {
         self.slots
             .get(id.index() as usize)
-            .filter(|slot| slot.generation == id.generation().as_nonzero())
+            .filter(|slot| names_occupant(slot.occupied, &self.generations, id))
     }
 
     pub(super) fn contains(&self, id: RenderId) -> bool {
@@ -159,17 +172,20 @@ impl NodeSlab {
     }
 
     pub(super) fn get_mut(&mut self, id: RenderId) -> Option<&mut RenderNode> {
-        let slot = self
-            .slots
+        let Self {
+            slots, generations, ..
+        } = self;
+        let slot = slots
             .get_mut(id.index() as usize)
-            .filter(|slot| slot.generation == id.generation().as_nonzero())?;
+            .filter(|slot| names_occupant(slot.occupied, generations, id))?;
         match slot.state.get_mut() {
             SlotState::Occupied(node) => Some(node),
             SlotState::Vacant { .. } | SlotState::Retired => None,
         }
     }
 
-    /// Stores `node` in the first free slot, or a new one, and mints its id.
+    /// Stores `node` in the first free slot, or a new one, and mints its id. A listed slot's
+    /// generation was stepped when it was emptied; a new slot's is the ledger's fresh first.
     pub(super) fn insert(&mut self, node: RenderNode) -> RenderId {
         let index = if let Some(head) = self.free_head {
             let slot = &mut self.slots[head as usize];
@@ -177,6 +193,7 @@ impl NodeSlab {
                 unreachable!("BUG: the free list names a slot that is not vacant");
             };
             *slot.state.get_mut() = SlotState::Occupied(node);
+            slot.occupied = true;
             self.free_head = next_free;
             head as usize
         } else {
@@ -184,16 +201,22 @@ impl NodeSlab {
             u32::try_from(index)
                 .expect("BUG: render tree exceeds u32::MAX slots; RenderId index field is 32 bits");
             self.slots.push(Slot {
-                generation: NonZeroU32::MIN,
+                occupied: true,
                 in_flight: Cell::new(false),
                 parent: Cell::new(None),
                 index_in_parent: Cell::new(0),
                 state: UnsafeCell::new(SlotState::Occupied(node)),
             });
+            self.generations.mint_fresh();
+            debug_assert_eq!(
+                self.generations.slot_count(),
+                self.slots.len(),
+                "BUG: the ledger grows with the slots"
+            );
             index
         };
         self.len += 1;
-        id_at(index, self.slots[index].generation)
+        id_at(index, &self.generations)
     }
 
     /// Empties the slot `id`'s node occupies and returns the node, which the caller drops after
@@ -214,21 +237,22 @@ impl NodeSlab {
         nodes
     }
 
-    /// Empties an occupied slot and advances its generation, or retires the slot when no
-    /// generation below [`RETIRED`] is left. Nothing after the first write can fail, so the slot,
-    /// its generation and the free list are consistent on every exit.
+    /// Empties an occupied slot and commits the ledger's step, or retires the slot when the
+    /// ledger has no step past its generation. The step is peeked before the first write and its
+    /// commit cannot fail, so the slot, the ledger and the free list are consistent on every exit.
     fn vacate(&mut self, index: usize) -> Option<RenderNode> {
         let slot = self.slots.get_mut(index)?;
         if !matches!(slot.state.get_mut(), SlotState::Occupied(_)) {
             return None;
         }
+        debug_assert!(
+            slot.occupied,
+            "BUG: an occupied state has its occupancy bit set"
+        );
         let link =
             u32::try_from(index).expect("BUG: a slot index is checked against u32 at insert");
-        let next = Generation::try_from(slot.generation)
-            .ok()
-            .and_then(Generation::next)
-            .map(Generation::as_nonzero);
-        let emptied = match next {
+        let release = self.generations.peek(link);
+        let emptied = match release {
             Some(_) => SlotState::Vacant {
                 next_free: self.free_head,
             },
@@ -237,10 +261,11 @@ impl NodeSlab {
         let SlotState::Occupied(node) = std::mem::replace(slot.state.get_mut(), emptied) else {
             unreachable!("BUG: checked occupied just above");
         };
+        slot.occupied = false;
         slot.parent.set(None);
         slot.in_flight.set(false);
-        slot.generation = next.unwrap_or(RETIRED);
-        if next.is_some() {
+        if let Some(release) = release {
+            self.generations.commit(release);
             self.free_head = Some(link);
         }
         self.len -= 1;
@@ -251,7 +276,7 @@ impl NodeSlab {
         self.slots.iter().enumerate().filter_map(|(index, slot)| {
             // SAFETY: as in `get`.
             match unsafe { &*slot.state.get() } {
-                SlotState::Occupied(node) => Some((id_at(index, slot.generation), node)),
+                SlotState::Occupied(node) => Some((id_at(index, &self.generations), node)),
                 SlotState::Vacant { .. } | SlotState::Retired => None,
             }
         })
@@ -291,15 +316,20 @@ impl NodeSlab {
         let Some(head) = self.free_head else {
             return false;
         };
-        self.slots[head as usize].generation = Generation::LAST.as_nonzero();
+        self.generations
+            .seed_generation(head, flui_foundation::generation::Generation::LAST.as_u32());
         true
     }
 
     /// Takes the exclusive borrow for a layout walk.
     pub(super) fn lease(&mut self) -> TreeLease<'_> {
+        let Self {
+            slots, generations, ..
+        } = self;
         TreeLease {
-            base: self.slots.as_mut_ptr(),
-            len: self.slots.len(),
+            base: slots.as_mut_ptr(),
+            len: slots.len(),
+            generations,
             _slab: PhantomData,
         }
     }
@@ -310,6 +340,8 @@ impl NodeSlab {
 pub(crate) struct TreeLease<'a> {
     base: *mut Slot,
     len: usize,
+    /// The slab's ledger, borrowed beside `base` from the lease's exclusive borrow of the slab.
+    generations: &'a GenSlots,
     _slab: PhantomData<&'a mut NodeSlab>,
 }
 
@@ -323,8 +355,8 @@ pub(crate) enum EnterRefusal {
 }
 
 impl<'tree> TreeLease<'tree> {
-    /// The slot `id`'s node occupies, or `None` for a stale id. A retired slot carries a
-    /// generation no id has, so the generation alone answers.
+    /// The slot `id`'s node occupies, or `None` for a stale id. Answers from the header's
+    /// occupancy bit and the ledger, never the state, which an entry up the stack may hold.
     #[inline]
     fn slot(&self, id: RenderId) -> Option<*mut Slot> {
         let index = id.index() as usize;
@@ -334,11 +366,11 @@ impl<'tree> TreeLease<'tree> {
         // SAFETY: `index < len` keeps the offset inside the allocation `base` came from
         // (invariants 1 and 2).
         let slot = unsafe { self.base.add(index) };
-        // SAFETY: a field projection of a slot inside the leased allocation; the generation is a
-        // header outside the `UnsafeCell` (invariant 4) and nothing writes it while the lease
+        // SAFETY: a field projection of a slot inside the leased allocation; the occupancy bit is
+        // a header outside the `UnsafeCell` (invariant 4) and nothing writes it while the lease
         // lives (invariant 1).
-        let generation = unsafe { (*slot).generation };
-        (generation == id.generation().as_nonzero()).then_some(slot)
+        let occupied = unsafe { (*slot).occupied };
+        names_occupant(occupied, self.generations, id).then_some(slot)
     }
 
     /// The in-flight bit of a slot [`Self::slot`] resolved.
@@ -396,6 +428,7 @@ impl<'tree> TreeLease<'tree> {
         Ok(EnteredNode {
             lease: self,
             id,
+            slot,
             node,
         })
     }
@@ -411,6 +444,8 @@ impl<'tree> TreeLease<'tree> {
 pub(crate) struct EnteredNode<'lease, 'tree> {
     lease: &'lease TreeLease<'tree>,
     id: RenderId,
+    /// The entered slot, whose in-flight bit the drop clears.
+    slot: *mut Slot,
     node: NonNull<RenderNode>,
 }
 
@@ -441,16 +476,16 @@ impl EnteredNode<'_, '_> {
 
 impl Drop for EnteredNode<'_, '_> {
     fn drop(&mut self) {
-        // The id resolves: no generation changes while the lease lives (invariant 1).
-        if let Some(slot) = self.lease.slot(self.id) {
-            self.lease.in_flight(slot).set(false);
-        }
+        // The slot pointer stays valid while the lease lives (invariant 1) and nothing empties the
+        // slot meanwhile, so the entry clears the bit it set without resolving its id again.
+        self.lease.in_flight(self.slot).set(false);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use flui_foundation::Leaf;
+    use flui_foundation::generation::Generation;
     use flui_foundation::geometry::Size;
 
     use super::*;
@@ -524,7 +559,8 @@ mod tests {
         // The id the vacant slot's next occupant will carry matches its generation.
         let next = RenderId::new_gen(
             a.index(),
-            flui_foundation::generation::Generation::try_from(slab.slots[0].generation)
+            slab.generations
+                .generation(a.index())
                 .expect("BUG: a vacant slot's generation is an id's"),
         );
 
@@ -551,6 +587,59 @@ mod tests {
         assert!(lease.is_child_of(b, a));
         assert_eq!(lease.enter(a).err(), Some(EnterRefusal::InFlight));
         drop(held);
+    }
+
+    /// The ledger keeps a closed slot's last generation, so the last occupant's id still equals
+    /// it: only the occupancy bit refuses that id once the slot is retired.
+    #[test]
+    fn a_slot_closed_at_the_last_generation_resolves_its_last_id_nowhere() {
+        let mut slab = NodeSlab::new();
+        let parent = slab.insert(node());
+        let first = slab.insert(node());
+        assert!(slab.remove(first).is_some());
+        assert!(slab.age_free_head(), "the removal freed a slot");
+        let last = slab.insert(node());
+        assert_eq!(last.index(), first.index(), "the freed slot is taken again");
+        assert_eq!(last.generation(), Generation::LAST);
+        slab.set_parent(last, Some(parent));
+
+        assert!(slab.remove(last).is_some(), "the last occupant is removed");
+        assert_eq!(
+            slab.generations.generation(last.index()),
+            Some(Generation::LAST),
+            "the ledger keeps the closed slot's last generation"
+        );
+        assert!(slab.get(last).is_none());
+        assert!(!slab.contains(last));
+        assert!(slab.get_mut(last).is_none());
+        assert!(slab.remove(last).is_none(), "a closed slot removes nothing");
+        slab.set_parent(last, Some(parent));
+        slab.set_index_in_parent(last, 7);
+        assert_eq!(slab.parent(last), None, "a stale id writes no parent");
+        assert_eq!(slab.index_in_parent(last), None);
+
+        // A header that still named a parent would answer only through the occupancy check: the
+        // lease must refuse the id from the header bit and the ledger alone.
+        slab.slots[last.index() as usize].parent.set(Some(parent));
+        {
+            let lease = slab.lease();
+            assert_eq!(lease.enter(last).err(), Some(EnterRefusal::Missing));
+            assert_eq!(lease.parent(last), None);
+            assert!(!lease.is_child_of(last, parent));
+        }
+        slab.slots[last.index() as usize].parent.set(None);
+
+        let next = slab.insert(node());
+        assert_ne!(
+            next.index(),
+            last.index(),
+            "a closed slot is never listed again"
+        );
+        assert!(
+            slab.get(last).is_none(),
+            "the last id stays stale after the next insert"
+        );
+        assert_eq!(slab.len(), 2);
     }
 
     static_assertions::assert_not_impl_any!(EnteredNode<'_, '_>: Send, Sync);

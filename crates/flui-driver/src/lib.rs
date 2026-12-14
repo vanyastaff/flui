@@ -36,9 +36,6 @@
 //! - **Failures** are typed ([`Error`]), one variant per wire code, and a check that could not be
 //!   made is `cannot_verify` in the [`Report`](protocol::report::Report), never a pass.
 
-// Tables keyed by minted ids hash with `rustc_hash` (AGENTS.md, "Current forms"); a table keyed by outside values says so under `#[expect]`.
-#![warn(clippy::disallowed_types)]
-
 mod client;
 mod compose;
 mod connection;

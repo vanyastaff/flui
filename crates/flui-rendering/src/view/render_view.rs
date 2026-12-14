@@ -23,6 +23,7 @@ pub struct RenderView;
 
 impl RenderView {
     /// Creates the root render object.
+    #[must_use]
     pub fn new() -> Self {
         Self
     }

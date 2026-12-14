@@ -10,12 +10,12 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use flui_foundation::DataTransferId;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::DragDropEvent;
 use flui_platform::transfer::data::{
     DropFeedback, RepresentationIndex, TransferActions, TransferError, TransferFormat,
     TransferLimits, TransferPayload, TransferRequest,
 };
-use parking_lot::Mutex;
 
 use super::super::clip::ClipSource;
 use super::{
@@ -577,7 +577,7 @@ fn a_stalled_cancel_delays_no_deadline() {
 /// ends with nothing left to time, its flag is clear for the next read, and
 /// the panic is raised after.
 fn a_panic_in_the_watch_misses_no_deadline() {
-    let drops = std::sync::Arc::new(parking_lot::Mutex::new(Drops::default()));
+    let drops = std::sync::Arc::new(CrossThreadMutex::new(Drops::default()));
     let start = Instant::now();
     let mut after = After::default();
     let (mut requests, _running) = entered_reads(&mut drops.lock(), start, &mut after);
@@ -620,13 +620,13 @@ fn a_panic_in_the_watch_misses_no_deadline() {
 /// A panic in one cancellation does not stop the rest, and the worker's flag
 /// is clear when it ends.
 fn a_panic_in_one_cancel_unblocks_the_rest() {
-    let drops = parking_lot::Mutex::new(Drops::default());
+    let drops = CrossThreadMutex::new(Drops::default());
     let start = Instant::now();
     let mut after = After::default();
     let (_requests, running) = entered_reads(&mut drops.lock(), start, &mut after);
     drops.lock().expire(start + READ_TIMEOUT * 2, &mut after);
     assert!(after.cancel_worker);
-    let cancelled = parking_lot::Mutex::new(Vec::new());
+    let cancelled = CrossThreadMutex::new(Vec::new());
     std::thread::scope(|scope| {
         let ended = scope
             .spawn(|| {
@@ -638,7 +638,7 @@ fn a_panic_in_one_cancel_unblocks_the_rest() {
             .join();
         assert!(ended.is_err(), "the panic is raised once the worker ends");
     });
-    let mut cancelled = cancelled.into_inner();
+    let mut cancelled = std::mem::take(&mut *cancelled.lock());
     cancelled.sort_unstable();
     let mut expected: Vec<_> = running.iter().map(|read| read.ticket).collect();
     expected.sort_unstable();
@@ -664,7 +664,10 @@ fn no_thread() -> std::io::Result<()> {
 
 /// `MAX_READS + 1` requests for the image of a fresh drop: the requests, and
 /// what placing them left.
-fn more_than_a_place_each(drops: &Mutex<Drops>, now: Instant) -> (Vec<TransferRequest>, After) {
+fn more_than_a_place_each(
+    drops: &CrossThreadMutex<Drops>,
+    now: Instant,
+) -> (Vec<TransferRequest>, After) {
     let mut after = After::default();
     let id = hovering(&mut drops.lock(), &["image/png"]);
     dropped(&mut drops.lock(), id);
@@ -679,7 +682,7 @@ fn more_than_a_place_each(drops: &Mutex<Drops>, now: Instant) -> (Vec<TransferRe
 /// for any of them, the places they give back go to the waiting read, which
 /// is refused the same, and the next read tries for a watch again.
 fn a_watch_that_cannot_start_refuses_its_reads() {
-    let drops = Mutex::new(Drops::default());
+    let drops = CrossThreadMutex::new(Drops::default());
     let now = Instant::now();
     let (mut requests, after) = more_than_a_place_each(&drops, now);
     let mut watches = 0_usize;
@@ -720,7 +723,7 @@ fn a_watch_that_cannot_start_refuses_its_reads() {
 /// A read whose thread cannot start is refused `SourceGone` and gives its
 /// place to the next, which is refused the same, under one watch.
 fn a_read_that_cannot_start_is_refused() {
-    let drops = Mutex::new(Drops::default());
+    let drops = CrossThreadMutex::new(Drops::default());
     let now = Instant::now();
     let (mut requests, after) = more_than_a_place_each(&drops, now);
     let mut watches = 0_usize;
@@ -757,7 +760,7 @@ fn a_read_that_cannot_start_is_refused() {
 /// watch tries again: a watch starts though no deadline is left to time, and
 /// its turn asks for the worker again and looks again `CANCEL_RETRY` later.
 fn a_cancel_worker_that_cannot_start_is_tried_again() {
-    let drops = Mutex::new(Drops::default());
+    let drops = CrossThreadMutex::new(Drops::default());
     let start = Instant::now();
     let mut after = After::default();
     let (mut requests, running) = entered_reads(&mut drops.lock(), start, &mut after);
@@ -807,7 +810,7 @@ fn a_cancel_worker_that_cannot_start_is_tried_again() {
 /// settling ends: the late reads time out and, once their threads end, the
 /// next requests are refused.
 fn with_no_thread_every_request_is_answered() {
-    let drops = Mutex::new(Drops::default());
+    let drops = CrossThreadMutex::new(Drops::default());
     let start = Instant::now();
     let mut after = After::default();
     let (mut requests, running) = entered_reads(&mut drops.lock(), start, &mut after);
@@ -844,7 +847,7 @@ fn with_no_thread_every_request_is_answered() {
 /// accepted with, though the four reads ahead of it block for good, and the
 /// watch stays for it after theirs have passed.
 fn a_waiting_request_times_out_behind_blocked_reads() {
-    let drops = Mutex::new(Drops::default());
+    let drops = CrossThreadMutex::new(Drops::default());
     let start = Instant::now();
     let mut after = After::default();
     let (mut running, _reads) = entered_reads(&mut drops.lock(), start, &mut after);

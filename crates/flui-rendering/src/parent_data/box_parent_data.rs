@@ -40,12 +40,14 @@ pub struct BoxParentData {
 impl BoxParentData {
     /// Create parent data with specific offset.
     #[inline]
+    #[must_use]
     pub const fn new(offset: Offset) -> Self {
         Self { offset }
     }
 
     /// Create parent data with zero offset (at parent's origin).
     #[inline]
+    #[must_use]
     pub const fn zero() -> Self {
         Self {
             offset: Offset::ZERO,
@@ -54,6 +56,7 @@ impl BoxParentData {
 
     /// Builder: set offset (consumes self).
     #[inline]
+    #[must_use]
     pub const fn with_offset(mut self, offset: Offset) -> Self {
         self.offset = offset;
         self
@@ -61,6 +64,7 @@ impl BoxParentData {
 
     /// Check if offset is at origin.
     #[inline]
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         self.offset == Offset::ZERO
     }

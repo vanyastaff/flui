@@ -6,10 +6,9 @@
 
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
-use parking_lot::Mutex;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_native::{HostWindow, WindowOpen};
 use flui_platform::{SessionEndPhase, WindowCapabilities, WindowExecutionState, WindowMode};
@@ -231,16 +230,16 @@ async fn page() -> (Probe, Running, PageWindow) {
 }
 
 /// A log a test reads and a callback writes.
-type Log<T> = Arc<Mutex<Vec<T>>>;
+type Log<T> = Rc<RefCell<Vec<T>>>;
 
 fn recorder<T: Send + 'static>() -> (Log<T>, Log<T>) {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    (Arc::clone(&seen), seen)
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    (Rc::clone(&seen), seen)
 }
 
 /// Each execution state the window's snapshots carry after this call, once
 /// per change.
-fn record_executions(window: &PageWindow) -> Arc<Mutex<Vec<WindowExecutionState>>> {
+fn record_executions(window: &PageWindow) -> Rc<RefCell<Vec<WindowExecutionState>>> {
     let (seen, log) = recorder();
     let observed = std::rc::Rc::downgrade(&window.window);
     let last = Cell::new(window.state().execution);
@@ -250,7 +249,7 @@ fn record_executions(window: &PageWindow) -> Arc<Mutex<Vec<WindowExecutionState>
         };
         let execution = window.state().execution;
         if execution != last.replace(execution) {
-            log.lock().push(execution);
+            log.borrow_mut().push(execution);
         }
     });
     seen
@@ -270,7 +269,7 @@ async fn web_freeze_and_resume_set_the_execution_state() {
     fire_document("resume");
 
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow_mut(),
         [
             WindowExecutionState::Suspended,
             WindowExecutionState::Running
@@ -352,7 +351,7 @@ async fn web_fullscreenchange_republishes_the_window_state() {
     let (_probe, running, window) = page().await;
     let (seen, log) = recorder();
     window.handler.react_to_state_change(move || {
-        log.lock().push(());
+        log.borrow_mut().push(());
     });
     let before = window.state();
     assert_eq!(before.mode, WindowMode::Normal);
@@ -360,14 +359,14 @@ async fn web_fullscreenchange_republishes_the_window_state() {
     set_foreign_fullscreen();
     fire_document("fullscreenchange");
     assert_eq!(window.state().mode, WindowMode::Normal);
-    assert!(seen.lock().is_empty());
+    assert!(seen.borrow_mut().is_empty());
 
     set_fullscreen(true);
     fire_document("fullscreenchange");
     let entered = window.state();
     assert_eq!(entered.mode, WindowMode::Fullscreen);
     assert!(entered.revision > before.revision);
-    assert_eq!(seen.lock().len(), 1);
+    assert_eq!(seen.borrow_mut().len(), 1);
 
     fire_document("fullscreenchange");
     assert_eq!(
@@ -375,18 +374,18 @@ async fn web_fullscreenchange_republishes_the_window_state() {
         entered.revision,
         "no change, no revision"
     );
-    assert_eq!(seen.lock().len(), 1);
+    assert_eq!(seen.borrow_mut().len(), 1);
 
     set_fullscreen(false);
     fire_document("fullscreenchange");
     assert_eq!(window.state().mode, WindowMode::Normal);
-    assert_eq!(seen.lock().len(), 2);
+    assert_eq!(seen.borrow_mut().len(), 2);
 
     // A container of the canvas going fullscreen takes the canvas with it.
     set_container_fullscreen();
     fire_document("fullscreenchange");
     assert_eq!(window.state().mode, WindowMode::Fullscreen);
-    assert_eq!(seen.lock().len(), 3);
+    assert_eq!(seen.borrow_mut().len(), 3);
     running.quit();
     settle().await;
 }
@@ -396,17 +395,17 @@ async fn web_context_loss_is_prevented_and_reported_as_surface_status() {
     let (_probe, running, window) = page().await;
     let (seen, log) = recorder();
     window.handler.react_to_surface_change(move |change| {
-        log.lock().push(change);
+        log.borrow_mut().push(change);
     });
 
     assert!(
         fire_on_canvas("webglcontextlost"),
         "without preventDefault the browser never restores the context"
     );
-    assert_eq!(*seen.lock(), [SurfaceChange::Release]);
+    assert_eq!(*seen.borrow_mut(), [SurfaceChange::Release]);
     fire_on_canvas("webglcontextrestored");
     assert_eq!(
-        *seen.lock(),
+        *seen.borrow_mut(),
         [SurfaceChange::Release, SurfaceChange::Rebuild]
     );
     running.quit();
@@ -430,14 +429,14 @@ async fn web_page_events_leave_with_the_window() {
     let executions = record_executions(&window);
     let (surfaces, surface_log) = recorder();
     window.handler.react_to_surface_change(move |change| {
-        surface_log.lock().push(change);
+        surface_log.borrow_mut().push(change);
     });
 
     // The window hears both while it is open.
     fire_document("freeze");
     assert!(fire_on_canvas("webglcontextlost"));
-    assert_eq!(executions.lock().len(), 1);
-    assert_eq!(surfaces.lock().len(), 1);
+    assert_eq!(executions.borrow_mut().len(), 1);
+    assert_eq!(surfaces.borrow_mut().len(), 1);
     let target = window.surface_target();
     assert!(
         target.window_handle().is_ok() && target.display_handle().is_ok(),
@@ -474,8 +473,8 @@ async fn web_page_events_leave_with_the_window() {
         "a closed window no longer takes the context loss"
     );
     fire_document("resume");
-    assert_eq!(executions.lock().len(), 1, "nothing after close");
-    assert_eq!(surfaces.lock().len(), 1, "nothing after close");
+    assert_eq!(executions.borrow_mut().len(), 1, "nothing after close");
+    assert_eq!(surfaces.borrow_mut().len(), 1, "nothing after close");
     running.quit();
     settle().await;
 }

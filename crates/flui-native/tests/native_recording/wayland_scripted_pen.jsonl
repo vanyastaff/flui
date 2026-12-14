@@ -1,0 +1,11 @@
+{"flui_native_recording":4,"backend":"wayland","epoch_ns":60,"uptime_ns":76465033604519,"reserved_contact":18446744073709551615,"devices":[{"device":2,"kinds":["pen"]}]}
+{"row":"add_device","device":1,"kind":"mouse","time_ns":1007050}
+{"row":"add_device","device":2,"kind":"pen","time_ns":1026302}
+{"row":"reading","reading":{"surface":1,"device":2,"contact":0,"kind":"pen","action":"enter","time":{"epoch_ns":23160723},"position":[60.0,40.0]}}
+{"row":"reading","reading":{"surface":1,"device":2,"contact":0,"kind":"pen","action":"move","time":{"epoch_ns":23160723},"position":[60.0,40.0]}}
+{"row":"reading","reading":{"surface":1,"device":2,"contact":0,"kind":"pen","action":"move","time":{"epoch_ns":23162488},"position":[64.0,44.0],"pressure":0.0,"angles":{"tilt_degrees":{"x":30.0,"y":-15.0}}}}
+{"row":"reading","reading":{"surface":1,"device":2,"contact":0,"kind":"pen","action":{"press":1},"time":{"epoch_ns":23163922},"position":[64.0,44.0],"pressure":0.2500038147554742,"angles":{"tilt_degrees":{"x":30.0,"y":-15.0}}}}
+{"row":"reading","reading":{"surface":1,"device":2,"contact":0,"kind":"pen","action":"move","time":{"epoch_ns":23164940},"position":[80.0,50.0],"pressure":0.7499961852445258,"angles":{"tilt_degrees":{"x":30.0,"y":-15.0}}}}
+{"row":"reading","reading":{"surface":1,"device":2,"contact":0,"kind":"pen","action":"move","time":{"epoch_ns":23165804},"position":[80.0,50.0],"pressure":0.0,"angles":{"tilt_degrees":{"x":30.0,"y":-15.0}}}}
+{"row":"reading","reading":{"surface":1,"device":2,"contact":0,"kind":"pen","action":{"release":1},"time":{"epoch_ns":23165804},"pressure":0.0,"angles":{"tilt_degrees":{"x":30.0,"y":-15.0}}}}
+{"row":"reading","reading":{"surface":1,"device":2,"contact":0,"kind":"pen","action":"leave","time":{"epoch_ns":23166655},"pressure":0.0,"angles":{"tilt_degrees":{"x":30.0,"y":-15.0}}}}

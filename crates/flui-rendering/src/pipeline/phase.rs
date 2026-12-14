@@ -14,42 +14,20 @@
 //!
 //! An owner has no phase methods of its own:
 //!
-//! ```compile_fail
-//! use flui_rendering::pipeline::PipelineOwner;
-//! let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-//! owner.run_paint();                       // error[E0599]: run_paint is on the paint pass only
-//! ```
+//! `tests/compile_fail/paint_from_idle.rs` pins the diagnostic (`tests/compile_fail.rs`).
 //!
 //! A pass runs its own phase and no other:
 //!
-//! ```compile_fail
-//! use flui_rendering::pipeline::PipelineOwner;
-//! let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-//! let mut layout = owner.layout_pass();
-//! layout.run_paint();                      // error[E0599]: run_paint is on the paint pass, not layout
-//! ```
+//! `tests/compile_fail/paint_from_layout.rs` pins the diagnostic (`tests/compile_fail.rs`).
 //!
 //! And while a pass borrows the owner, no frame runs on it:
 //!
-//! ```compile_fail
-//! use flui_layer::SceneOwner;
-//! use flui_rendering::pipeline::PipelineOwner;
-//! let mut scene = SceneOwner::new();
-//! let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-//! let layout = owner.layout_pass();
-//! let _ = owner.run_frame(&mut scene.writer()); // error[E0499]: the layout pass still borrows it
-//! drop(layout);
-//! ```
+//! `tests/compile_fail/frame_from_layout.rs` pins the diagnostic (`tests/compile_fail.rs`).
 //!
 //! The phase markers are sealed in this module; downstream crates cannot
 //! invent a new `PipelinePhase` impl:
 //!
-//! ```compile_fail
-//! struct CustomPhase;
-//! impl flui_rendering::pipeline::PipelinePhase for CustomPhase {
-//!     const NAME: &'static str = "Custom";   // error[E0277]: not Sealed
-//! }
-//! ```
+//! `tests/compile_fail/custom_pipeline_phase.rs` pins the diagnostic (`tests/compile_fail.rs`).
 //!
 //! The legitimate sequence type-checks and runs. `run_layout`, `run_paint` and
 //! `run_semantics` return [`crate::error::RenderResult<()>`] (compositing

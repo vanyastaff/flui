@@ -13,23 +13,23 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{ClipboardError, ClipboardRead, capability::Resolver};
-use parking_lot::Mutex;
 
 use crate::clipboard::linux::MAX_READERS;
 use crate::clipboard::text::TextForm;
 
 /// The readers of one read under way; `None` once it was answered. Shared
 /// with the thread that waits for the answer, so a lock and not a cell.
-type Waiting<Reader> = Arc<Mutex<Option<Vec<Reader>>>>;
+type Waiting<Reader> = Arc<CrossThreadMutex<Option<Vec<Reader>>>>;
 
 /// The reads under way of one selection (the clipboard's, or the primary
 /// one), each of one offer, with the readers waiting on each.
-pub(super) struct Reads<Offer, Reader> {
+pub(super) struct Reads<Offer, Reader: Send> {
     under_way: Vec<(Offer, Waiting<Reader>)>,
 }
 
-impl<Offer, Reader> Default for Reads<Offer, Reader> {
+impl<Offer, Reader: Send> Default for Reads<Offer, Reader> {
     fn default() -> Self {
         Self {
             under_way: Vec::new(),
@@ -38,7 +38,7 @@ impl<Offer, Reader> Default for Reads<Offer, Reader> {
 }
 
 /// What becomes of a read.
-pub(super) enum Admitted<Reader> {
+pub(super) enum Admitted<Reader: Send> {
     /// It waits on the read of its offer already under way.
     Joined,
     /// It is the first of its offer: the caller starts the read, which this
@@ -52,9 +52,9 @@ pub(super) enum Admitted<Reader> {
 /// The end of one read under way: its readers, each to be answered. Dropped
 /// with its readers not taken (no thread could be started), it drops them,
 /// which ends each read as abandoned.
-pub(super) struct Answer<Reader>(Waiting<Reader>);
+pub(super) struct Answer<Reader: Send>(Waiting<Reader>);
 
-impl<Reader> Answer<Reader> {
+impl<Reader: Send> Answer<Reader> {
     /// The readers that waited on the read, which is over: a read of the
     /// same offer from here starts another.
     pub(super) fn readers(self) -> Vec<Reader> {
@@ -62,7 +62,7 @@ impl<Reader> Answer<Reader> {
     }
 }
 
-impl<Reader> Drop for Answer<Reader> {
+impl<Reader: Send> Drop for Answer<Reader> {
     fn drop(&mut self) {
         // A reader's drop wakes its owner: outside the lock.
         let abandoned = self.0.lock().take();
@@ -70,7 +70,7 @@ impl<Reader> Drop for Answer<Reader> {
     }
 }
 
-impl<Offer: PartialEq, Reader> Reads<Offer, Reader> {
+impl<Offer: PartialEq, Reader: Send> Reads<Offer, Reader> {
     /// Admit `reader`'s read of `offer`.
     pub(super) fn admit(&mut self, offer: Offer, reader: Reader) -> Admitted<Reader> {
         self.under_way
@@ -91,7 +91,7 @@ impl<Offer: PartialEq, Reader> Reads<Offer, Reader> {
             // Answered since the look above: this read starts another.
             self.under_way.swap_remove(index);
         }
-        let waiting = Arc::new(Mutex::new(Some(vec![reader])));
+        let waiting = Arc::new(CrossThreadMutex::new(Some(vec![reader])));
         self.under_way.push((offer, Arc::clone(&waiting)));
         Admitted::Started(Answer(waiting))
     }

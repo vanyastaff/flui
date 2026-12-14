@@ -190,15 +190,7 @@ impl ReadGraph for EventContext<'_> {
 /// The writer an [`EventContext`] lends cannot outlive the closure that received
 /// it:
 ///
-/// ```compile_fail,E0521
-/// use flui_view::{Writer, WriterSource};
-///
-/// fn keep(source: &WriterSource) -> &'static mut Writer {
-///     let mut out = None;
-///     source.write(|ctx| out = Some(&mut **ctx));
-///     out.expect("written")
-/// }
-/// ```
+/// `tests/ui/writer_escapes_the_dispatch.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 #[derive(Clone)]
 pub struct WriterSource {
     graph: Reactive,
@@ -214,13 +206,14 @@ impl WriterSource {
     /// but is not a transaction or proof that the target widget is mounted.
     /// The target must separately invalidate its stored source on disposal.
     pub fn check_context(&self, ctx: &EventContext<'_>) -> Result<(), EventContextError> {
-        if self.graph.inner.borrow().closed {
+        let inner = self.graph.inner.borrow();
+        if inner.closed {
             return Err(EventContextError::Detached);
         }
         if self.graph.id() != ctx.writer.graph.id() {
             return Err(EventContextError::ForeignPresentation);
         }
-        if let Some(element) = self.graph.inner.borrow().building {
+        if let Some(element) = Reactive::building_element(&inner, self.graph.id()) {
             return Err(EventContextError::WrittenDuringBuild { element });
         }
         Ok(())
@@ -252,13 +245,7 @@ impl fmt::Debug for WriterSource {
 /// Sealed: `EventContext` and the `Writer` it lends are the only implementors.
 /// The graph is not one, so naming it is never a way to write.
 ///
-/// ```compile_fail,E0277
-/// use flui_view::{Reactive, SignalWriteExt};
-///
-/// let graph = Reactive::new();
-/// let count = graph.signal(0u32);
-/// let _ = count.set(&graph, 1);
-/// ```
+/// `tests/ui/signal_write_through_the_graph.rs` pins the diagnostic (`tests/trybuild_ui.rs`).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot write a signal",
     label = "not a write context",
@@ -448,7 +435,7 @@ mod tests {
     }
 
     fn scheduled(inbox: &ExternalBuildInbox) -> Vec<ElementId> {
-        let mut ids: Vec<_> = inbox.lock().ids().to_vec();
+        let mut ids: Vec<_> = inbox.ids_for_test();
         ids.sort();
         ids
     }
@@ -469,11 +456,37 @@ mod tests {
         assert_eq!(scheduled(&inbox), vec![e1]);
         assert!(
             inbox
-                .lock()
                 .get(e1)
                 .expect("e1 is queued")
                 .contains(RebuildReason::SignalChange)
         );
         assert_eq!(a.peek(&r, |v| *v), Ok(10));
+    }
+
+    #[test]
+    fn check_context_refuses_while_a_sibling_presentation_is_building() {
+        let shared = crate::reactive::BuildInProgress::new();
+        let (first, _) = graph_with_inbox();
+        let (second, _) = graph_with_inbox();
+        first.share_build_in_progress(shared.clone());
+        second.share_build_in_progress(shared);
+
+        let source = WriterSource::new(first.clone());
+        let building = ElementId::new(42);
+        second.begin_element_build(building);
+        let outcome = source.write(|ctx| source.check_context(ctx));
+        second.end_element_build(building, true);
+
+        assert_eq!(
+            outcome,
+            Err(EventContextError::WrittenDuringBuild { element: building })
+        );
+        assert_eq!(source.write(|ctx| source.check_context(ctx)), Ok(()));
+
+        first.withdraw_owner(false);
+        assert_eq!(
+            source.write(|ctx| source.check_context(ctx)),
+            Err(EventContextError::Detached)
+        );
     }
 }

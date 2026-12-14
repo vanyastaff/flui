@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 use std::time::Duration;
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Rect, Size};
@@ -59,7 +59,7 @@ fn known_key_still_resolves_after_exhaustion() {
     let ids: Vec<DisplayId> = (0..64)
         .map(|n| registry.mint(&DisplayKey::Injected(n)).expect("id"))
         .collect();
-    let distinct: HashSet<DisplayId> = ids.iter().copied().collect();
+    let distinct: FxHashSet<DisplayId> = ids.iter().copied().collect();
     assert_eq!(distinct.len(), ids.len(), "an id was issued twice");
     for (n, id) in ids.iter().enumerate() {
         assert_eq!(
@@ -119,7 +119,7 @@ fn an_id_from_another_registry_does_not_resolve() {
     );
     assert_ne!(our_id, their_id, "the issuing registry takes part in Eq");
     assert_eq!(
-        HashSet::from([our_id, their_id]).len(),
+        FxHashSet::from_iter([our_id, their_id]).len(),
         2,
         "the issuing registry takes part in Hash"
     );

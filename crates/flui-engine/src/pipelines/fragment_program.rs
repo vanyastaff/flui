@@ -298,15 +298,6 @@ impl FragmentProgramPipelines {
         let key = (program.id().get(), mode, is_mesh);
 
         if !self.fragment_pipelines.contains_key(&key) {
-            if self.fragment_pipelines.len() >= MAX_FRAGMENT_PIPELINES
-                && let Some((&lru_key, _)) = self
-                    .fragment_pipelines
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.last_used)
-            {
-                self.fragment_pipelines.remove(&lru_key);
-            }
-
             let full_wgsl = format!(
                 "{}\n{}\n{}",
                 crate::shaders::FRAGMENT_PROGRAM_PREFIX,
@@ -314,21 +305,15 @@ impl FragmentProgramPipelines {
                 crate::shaders::FRAGMENT_PROGRAM_SUFFIX,
             );
             #[cfg(not(target_arch = "wasm32"))]
+            validate_host_module(&full_wgsl, program.label())?;
+
+            if self.fragment_pipelines.len() >= MAX_FRAGMENT_PIPELINES
+                && let Some((&lru_key, _)) = self
+                    .fragment_pipelines
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
             {
-                use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
-                let parsed = wgpu::naga::front::wgsl::parse_str(&full_wgsl).map_err(|err| {
-                    Error::InvalidFragmentShader {
-                        label: program.label().to_owned(),
-                        reason: err.emit_to_string(&full_wgsl),
-                    }
-                })?;
-                let mut validator = Validator::new(ValidationFlags::all(), Capabilities::empty());
-                validator
-                    .validate(&parsed)
-                    .map_err(|err| Error::InvalidFragmentShader {
-                        label: program.label().to_owned(),
-                        reason: err.to_string(),
-                    })?;
+                self.fragment_pipelines.remove(&lru_key);
             }
             let shader = gpu
                 .device()
@@ -404,6 +389,96 @@ impl FragmentProgramPipelines {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
+    use wgpu::naga::{
+        AddressSpace, ShaderStage,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+    let reject = |reason: String| Error::InvalidFragmentShader {
+        label: label.to_owned(),
+        reason,
+    };
+    let parsed = wgpu::naga::front::wgsl::parse_str(full_wgsl)
+        .map_err(|err| reject(err.emit_to_string(full_wgsl)))?;
+    let mut validator = Validator::new(ValidationFlags::all(), Capabilities::empty());
+    let module_info = validator
+        .validate(&parsed)
+        .map_err(|err| reject(err.to_string()))?;
+
+    if !parsed.overrides.is_empty() {
+        return Err(reject(
+            "pipeline-overridable constants are not permitted in FragmentProgram".to_owned(),
+        ));
+    }
+    let expected_entries = [
+        ("vs_main", ShaderStage::Vertex),
+        ("vs_mesh", ShaderStage::Vertex),
+        ("fs_main", ShaderStage::Fragment),
+    ];
+    if parsed.entry_points.len() != expected_entries.len()
+        || parsed
+            .entry_points
+            .iter()
+            .zip(expected_entries)
+            .any(|(ep, (name, stage))| ep.name != name || ep.stage != stage)
+    {
+        return Err(reject(
+            "unexpected stage entry points in wrapped FragmentProgram module".to_owned(),
+        ));
+    }
+
+    let mut seen_slots = 0u8;
+    let mut viewport_handle = None;
+    for (handle, var) in parsed.global_variables.iter() {
+        match (var.space, var.binding) {
+            (AddressSpace::Private, None) => {}
+            (space, Some(binding)) => {
+                let slot_bit = match (space, binding.group, binding.binding) {
+                    (AddressSpace::Uniform, 0, 0) => {
+                        viewport_handle = Some(handle);
+                        1u8 << 0
+                    }
+                    (AddressSpace::Handle, 0, 1) => 1u8 << 1,
+                    (AddressSpace::Uniform, 0, 2) => 1u8 << 2,
+                    (AddressSpace::Uniform, 1, 0) => 1u8 << 3,
+                    (AddressSpace::Uniform, 2, 0) => 1u8 << 4,
+                    _ => {
+                        return Err(reject(format!(
+                            "undeclared resource binding @group({}) @binding({})",
+                            binding.group, binding.binding
+                        )));
+                    }
+                };
+                if (seen_slots & slot_bit) != 0 {
+                    return Err(reject(format!(
+                        "duplicate resource binding @group({}) @binding({})",
+                        binding.group, binding.binding
+                    )));
+                }
+                seen_slots |= slot_bit;
+            }
+            (space, None) => {
+                return Err(reject(format!(
+                    "disallowed module-scope variable in address space {space:?}"
+                )));
+            }
+        }
+    }
+    // `@group(0) @binding(0)` (`viewport`) has `ShaderStages::VERTEX` visibility only in
+    // `create_viewport_bind_group_layout`, so `fs_main` (entry point index 2) must not reference it.
+    if let Some(vp) = viewport_handle {
+        let fs_info = module_info.get_entry_point(2);
+        if !fs_info[vp].is_empty() {
+            return Err(reject(
+                "fragment stage cannot reference vertex-only @group(0) @binding(0) viewport uniform"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use std::{cell::Cell, sync::Arc};
@@ -477,5 +552,59 @@ mod tests {
             .unwrap();
         assert_eq!(builds.replace(0), 0);
         let _ = Arc::strong_count(&device);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn host_module_validator_rejects_undeclared_bindings_overrides_and_extra_stages() {
+        let valid = format!(
+            "{}\nfn flui_fragment(_c: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ return vec4<f32>(uv, 0.0, 1.0); }}\n{}",
+            crate::shaders::FRAGMENT_PROGRAM_PREFIX,
+            crate::shaders::FRAGMENT_PROGRAM_SUFFIX,
+        );
+        super::validate_host_module(&valid, "valid_prog").expect("host layout slots pass");
+
+        for (label, injected) in [
+            (
+                "extra_group1_binding1",
+                "@group(1) @binding(1) var<uniform> sneak: vec4<f32>;\n\
+                 fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return sneak; }",
+            ),
+            (
+                "extra_group3",
+                "@group(3) @binding(0) var<uniform> sneak: vec4<f32>;\n\
+                 fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return sneak; }",
+            ),
+            (
+                "storage_buffer",
+                "@group(1) @binding(1) var<storage, read> sneak: array<vec4<f32>>;\n\
+                 fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return sneak[0]; }",
+            ),
+            (
+                "pipeline_override",
+                "override sneak_gain: f32 = 1.0;\n\
+                 fn flui_fragment(_c: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(uv * sneak_gain, 0.0, 1.0); }",
+            ),
+            (
+                "extra_entry_point",
+                "@fragment fn extra_fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n\
+                 fn flui_fragment(_c: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(uv, 0.0, 1.0); }",
+            ),
+            (
+                "fragment_reads_vertex_only_viewport",
+                "fn flui_fragment(_c: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(viewport.size, 0.0, 1.0); }",
+            ),
+        ] {
+            let wrapped = format!(
+                "{}\n{}\n{}",
+                crate::shaders::FRAGMENT_PROGRAM_PREFIX,
+                injected,
+                crate::shaders::FRAGMENT_PROGRAM_SUFFIX,
+            );
+            assert!(
+                super::validate_host_module(&wrapped, label).is_err(),
+                "{label} must be rejected before wgpu pipeline creation"
+            );
+        }
     }
 }

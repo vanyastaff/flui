@@ -27,25 +27,10 @@ impl PipelineOwner {
         P: crate::protocol::Protocol,
         crate::storage::RenderNode: From<Box<dyn crate::traits::RenderObject<P>>>,
     {
-        // Convert to RenderNode using From impl (zero-cost, compile-time dispatch)
         let node: crate::storage::RenderNode = render_object.into();
         let id = self.render_tree.insert(node);
         let depth = self.render_tree.depth(id).unwrap_or(0) as usize;
-
-        // Bootstrap the IS_REPAINT_BOUNDARY flag from the
-        // render_object's static answer before the dirty pushes (so
-        // the compositing walk has accurate boundary info on first
-        // run_compositing).
-        self.bootstrap_repaint_boundary_flag(id);
-
-        // ADR-0013: hand the freshly-inserted node its self-dirty handle.
-        self.attach_inserted_node(id);
-
-        // New nodes need layout and paint
-        self.add_node_needing_layout(id, depth);
-        self.schedule_initial_paint(id);
-
-        id
+        self.finish_rootless_insert(id, depth)
     }
 
     /// Inserts a Box-protocol child and records canonical membership impacts.
@@ -74,29 +59,11 @@ impl PipelineOwner {
         parent_id: RenderId,
         render_object: Box<dyn crate::traits::RenderObject<BoxProtocol>>,
     ) -> Option<RenderId> {
-        // Get parent depth before insertion
         let parent_depth = self.render_tree.depth(parent_id)?;
-
-        // Insert child (using Box protocol)
         let child_id = self
             .render_tree
             .insert_box_child(parent_id, render_object)?;
-        let child_depth = parent_depth + 1;
-
-        // Bootstrap the IS_REPAINT_BOUNDARY flag from the
-        // child render_object's static answer before any compositing
-        // walk runs.
-        self.bootstrap_repaint_boundary_flag(child_id);
-
-        // ADR-0013: hand the freshly-inserted child its self-dirty handle.
-        self.attach_inserted_node(child_id);
-
-        // Layout commits the child's geometry and schedules its eventual paint;
-        // membership invalidation applies the parent's other required phases.
-        self.add_node_needing_layout(child_id, child_depth as usize);
-        self.note_render_child_membership_changed(parent_id);
-
-        Some(child_id)
+        Some(self.finish_child_insert(parent_id, parent_depth, child_id))
     }
 
     /// Inserts a Sliver-protocol child and records canonical membership
@@ -110,11 +77,11 @@ impl PipelineOwner {
     ///
     /// This method:
     /// 1. Inserts the render object as a Sliver child in the RenderTree
-    /// 2. Hands it its ADR-0013 self-dirty handle via `attach`
-    /// 3. Adds the child to the dirty layout list
-    /// 4. Applies `LAYOUT | COMPOSITING_BITS | SEMANTICS` to the parent
+    /// 2. Adds the child to the dirty layout list
+    /// 3. Applies `LAYOUT | COMPOSITING_BITS | SEMANTICS` to the parent
     ///    (semantics queueing remains gated by whether semantics is enabled)
-    /// 5. Defers paint queueing until the successful layout pass
+    /// 4. Defers paint queueing until the successful layout pass
+    /// 5. Hands it its ADR-0013 self-dirty handle via `attach`
     ///
     /// # Arguments
     ///
@@ -129,29 +96,11 @@ impl PipelineOwner {
         parent_id: RenderId,
         render_object: Box<dyn crate::traits::RenderObject<SliverProtocol>>,
     ) -> Option<RenderId> {
-        // Get parent depth before insertion
         let parent_depth = self.render_tree.depth(parent_id)?;
-
-        // Insert child (using Sliver protocol)
         let child_id = self
             .render_tree
             .insert_sliver_child(parent_id, render_object)?;
-        let child_depth = parent_depth + 1;
-
-        // Bootstrap the IS_REPAINT_BOUNDARY flag from the
-        // child render_object's static answer before any compositing
-        // walk runs.
-        self.bootstrap_repaint_boundary_flag(child_id);
-
-        // ADR-0013: hand the freshly-inserted child its self-dirty handle.
-        self.attach_inserted_node(child_id);
-
-        // Layout commits the child's geometry and schedules its eventual paint;
-        // membership invalidation applies the parent's other required phases.
-        self.add_node_needing_layout(child_id, child_depth as usize);
-        self.note_render_child_membership_changed(parent_id);
-
-        Some(child_id)
+        Some(self.finish_child_insert(parent_id, parent_depth, child_id))
     }
 
     /// Inserts a raw `RenderNode` directly into the tree.
@@ -166,20 +115,69 @@ impl PipelineOwner {
     pub fn insert_render_node(&mut self, node: crate::storage::RenderNode) -> RenderId {
         let id = self.render_tree.insert(node);
         let depth = self.render_tree.depth(id).unwrap_or(0) as usize;
+        self.finish_rootless_insert(id, depth)
+    }
 
-        // Bootstrap the IS_REPAINT_BOUNDARY flag (matches the
-        // `insert` / `insert_child_render_object` paths so every code
-        // path that adds nodes leaves the compositing flag in sync
-        // with the trait answer).
-        self.bootstrap_repaint_boundary_flag(id);
+    fn finish_rootless_insert(&mut self, id: RenderId, depth: usize) -> RenderId {
+        let mut woke = self.scheduler.commit_node_needing_layout(id, depth);
+        woke |= self
+            .scheduler
+            .commit_needs_compositing_bits_update(&self.render_tree, id);
+        woke |= self.scheduler.commit_initial_paint(id, depth);
 
-        // ADR-0013: hand the freshly-inserted node its self-dirty handle.
-        self.attach_inserted_node(id);
-
-        self.add_node_needing_layout(id, depth);
-        self.schedule_initial_paint(id);
-
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        first.contain(|| self.bootstrap_repaint_boundary_flag(id));
+        first.contain(|| self.attach_inserted_node(id));
+        if !first.is_held() && woke {
+            first.contain(|| self.scheduler.notify_visual_update());
+        }
+        if first.is_held() {
+            // A parentless node whose insertion unwinds before returning `id`
+            // has no caller holding its id (for example `render_custody::adopt`),
+            // so roll it back before resuming to prevent an orphan render node.
+            first.contain(|| {
+                let _ = self.remove_render_object(id);
+            });
+            first.resume();
+        }
         id
+    }
+
+    fn finish_child_insert(
+        &mut self,
+        parent_id: RenderId,
+        parent_depth: u16,
+        child_id: RenderId,
+    ) -> RenderId {
+        let child_depth = usize::from(parent_depth) + 1;
+        let mut woke = self
+            .scheduler
+            .commit_node_needing_layout(child_id, child_depth);
+        woke |=
+            self.scheduler
+                .commit_needs_layout(&mut self.render_tree, parent_id, &mut |visited| {
+                    self.layout_poison.unpoison(visited);
+                });
+        woke |= self
+            .scheduler
+            .commit_needs_compositing_bits_update(&self.render_tree, child_id);
+        woke |= self
+            .scheduler
+            .commit_needs_compositing_bits_update(&self.render_tree, parent_id);
+        if self.semantics_enabled() {
+            woke |= self
+                .scheduler
+                .commit_node_needing_semantics(parent_id, parent_depth as usize);
+        }
+
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        first.contain(|| self.bootstrap_repaint_boundary_flag(child_id));
+        first.contain(|| self.attach_inserted_node(child_id));
+        if woke {
+            first.contain(|| self.scheduler.notify_visual_update());
+        }
+        first.resume();
+        child_id
     }
 
     /// Sets the root render object and marks it as needing layout.
@@ -262,5 +260,195 @@ impl PipelineOwner {
         if let Some(node) = self.render_tree.get_mut(id) {
             let _ = node.attach(handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constraints::{BoxConstraints, SliverGeometry};
+    use crate::context::{BoxLayoutContext, SliverLayoutContext};
+    use crate::parent_data::{BoxParentData, SliverPhysicalParentData};
+    use crate::pipeline::{LocalRenderInvalidationHandle, TextContextHandle};
+    use crate::traits::{RenderBox, RenderObject, RenderSliver};
+    use flui_foundation::geometry::Size;
+    use flui_foundation::inspect::{Fields, Inspect};
+    use flui_foundation::{Leaf, Variable};
+
+    #[derive(Debug, Default)]
+    struct CleanParentBox;
+
+    impl Inspect for CleanParentBox {
+        fn kind(&self) -> &'static str {
+            "CleanParentBox"
+        }
+
+        fn inspect(&self, _: &mut Fields<'_>) {}
+    }
+
+    impl RenderBox for CleanParentBox {
+        type Arity = Variable;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+        ) -> crate::RenderResult<Size> {
+            let c = ctx.constraints().loosen();
+            for i in 0..ctx.child_count() {
+                let _ = ctx.layout_child(i, c)?;
+            }
+            Ok(ctx.constraints().biggest())
+        }
+    }
+
+    #[derive(Debug)]
+    struct PanicInAttachBox;
+
+    impl Inspect for PanicInAttachBox {
+        fn kind(&self) -> &'static str {
+            "PanicInAttachBox"
+        }
+
+        fn inspect(&self, _: &mut Fields<'_>) {}
+    }
+
+    impl RenderBox for PanicInAttachBox {
+        type Arity = Leaf;
+        type ParentData = BoxParentData;
+
+        fn perform_layout(
+            &mut self,
+            _ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
+        ) -> crate::RenderResult<Size> {
+            Ok(Size::new(10.0, 10.0))
+        }
+
+        fn attach(&mut self, _handle: LocalRenderInvalidationHandle) {
+            panic!("attach boom");
+        }
+    }
+
+    #[derive(Debug)]
+    struct PanicInAttachSliver;
+
+    impl Inspect for PanicInAttachSliver {
+        fn kind(&self) -> &'static str {
+            "PanicInAttachSliver"
+        }
+
+        fn inspect(&self, _: &mut Fields<'_>) {}
+    }
+
+    impl RenderSliver for PanicInAttachSliver {
+        type Arity = Leaf;
+        type ParentData = SliverPhysicalParentData;
+
+        fn perform_layout(
+            &mut self,
+            _ctx: &mut SliverLayoutContext<'_, Leaf, SliverPhysicalParentData>,
+        ) -> crate::RenderResult<SliverGeometry> {
+            Ok(SliverGeometry::ZERO)
+        }
+
+        fn attach(&mut self, _handle: LocalRenderInvalidationHandle) {
+            panic!("sliver attach boom");
+        }
+    }
+
+    #[test]
+    fn panicking_attach_leaves_inserted_nodes_and_parents_marked_dirty() {
+        let mut owner = PipelineOwner::new(TextContextHandle::standalone());
+        let parent = owner
+            .set_root_render_object(Box::new(CleanParentBox) as Box<dyn RenderObject<BoxProtocol>>);
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+        owner.layout_pass().run_layout().expect("initial layout");
+        owner.clear_all_dirty_nodes();
+        assert_eq!(owner.dirty_node_count(), 0);
+        assert!(!owner.render_tree.get(parent).unwrap().needs_layout());
+
+        // 1. `insert_child_render_object` whose `attach` panics must still have scheduled
+        //    both the newly-linked child and parent membership dirty (and compositing bits)
+        //    before invoking `attach`.
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.insert_child_render_object(
+                parent,
+                Box::new(PanicInAttachBox) as Box<dyn RenderObject<BoxProtocol>>,
+            )
+        }));
+        assert!(caught.is_err());
+        let inserted_box = *owner
+            .render_tree
+            .children(parent)
+            .last()
+            .expect("box child linked");
+        assert!(
+            owner.scheduler.has_layout_queued(parent)
+                && owner.scheduler.has_layout_queued(inserted_box)
+                && owner.render_tree.get(parent).unwrap().needs_layout()
+                && owner
+                    .render_tree
+                    .get(inserted_box)
+                    .unwrap()
+                    .needs_compositing_bits_update(),
+            "PipelineOwner must queue both parent and inserted box child for layout and compositing bits before calling RenderObject::attach"
+        );
+
+        // Drain layout and clear dirty lists before testing sliver child insertion.
+        owner.layout_pass().run_layout().expect("recover layout");
+        owner.clear_all_dirty_nodes();
+        assert_eq!(owner.dirty_node_count(), 0);
+        assert!(!owner.render_tree.get(parent).unwrap().needs_layout());
+
+        // 2. `insert_sliver_child_render_object` must likewise mark child + parent dirty before `attach`.
+        let caught_sliver = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.insert_sliver_child_render_object(
+                parent,
+                Box::new(PanicInAttachSliver) as Box<dyn RenderObject<SliverProtocol>>,
+            )
+        }));
+        assert!(caught_sliver.is_err());
+        let inserted_sliver = *owner
+            .render_tree
+            .children(parent)
+            .last()
+            .expect("sliver child linked");
+        assert!(
+            owner.scheduler.has_layout_queued(parent)
+                && owner.scheduler.has_layout_queued(inserted_sliver)
+                && owner.render_tree.get(parent).unwrap().needs_layout()
+                && owner
+                    .render_tree
+                    .get(inserted_sliver)
+                    .unwrap()
+                    .needs_compositing_bits_update(),
+            "PipelineOwner must queue both parent and inserted sliver child for layout and compositing bits before calling RenderObject::attach"
+        );
+
+        // 3. Parentless `insert` and `insert_render_node` whose `attach` panics roll back the
+        //    unreturned orphan node so `render_tree` and dirty queues leak nothing.
+        owner.clear_all_dirty_nodes();
+        let count_before = owner.render_tree.len();
+        let caught_rootless = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.insert(Box::new(PanicInAttachBox) as Box<dyn RenderObject<BoxProtocol>>)
+        }));
+        assert!(caught_rootless.is_err());
+        assert_eq!(
+            (owner.render_tree.len(), owner.dirty_node_count()),
+            (count_before, 0),
+            "PipelineOwner::insert must roll back an unreturned rootless node when attach panics"
+        );
+
+        let raw_node: crate::storage::RenderNode =
+            (Box::new(PanicInAttachBox) as Box<dyn RenderObject<BoxProtocol>>).into();
+        let caught_raw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.insert_render_node(raw_node)
+        }));
+        assert!(caught_raw.is_err());
+        assert_eq!(
+            (owner.render_tree.len(), owner.dirty_node_count()),
+            (count_before, 0),
+            "PipelineOwner::insert_render_node must roll back an unreturned rootless node when attach panics"
+        );
     }
 }

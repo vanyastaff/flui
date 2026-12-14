@@ -168,7 +168,13 @@ fn an_offscreen_frame_with_damage_off_records_every_chunk() {
     let scene = one_chunk_scene();
     let mut draw = |reason: FullReason| {
         context
-            .render(slot, drawn_frame(), &scene, DamageRegion::Full(reason))
+            .render(
+                slot,
+                drawn_frame(),
+                &scene,
+                DamageRegion::Full(reason),
+                flui_layer::TrackTime::REST,
+            )
             .expect("the slot draws");
         let counters = context.slot_counters(slot);
         (counters.chunks_recorded, counters.recording_cache_hits)
@@ -222,11 +228,23 @@ fn a_slot_of_another_format_replays_the_recordings_of_the_first() {
     // On the frames that admit its chunk.
     for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
         context
-            .render(rgba, drawn_frame(), &scene, full())
+            .render(
+                rgba,
+                drawn_frame(),
+                &scene,
+                full(),
+                flui_layer::TrackTime::REST,
+            )
             .expect("the first slot draws");
     }
     context
-        .render(bgra, drawn_frame(), &scene, full())
+        .render(
+            bgra,
+            drawn_frame(),
+            &scene,
+            full(),
+            flui_layer::TrackTime::REST,
+        )
         .expect("the second slot draws");
     let counters = context.slot_counters(bgra);
     assert_eq!(
@@ -235,7 +253,13 @@ fn a_slot_of_another_format_replays_the_recordings_of_the_first() {
         "the second format replays the first one's recording"
     );
     fresh
-        .render(bgra, drawn_frame(), &scene, full())
+        .render(
+            bgra,
+            drawn_frame(),
+            &scene,
+            full(),
+            flui_layer::TrackTime::REST,
+        )
         .expect("the fresh slot draws");
     assert_eq!(
         context.read_slot(bgra).expect("readback"),
@@ -269,6 +293,7 @@ fn unread_counters_are_keyed_per_slot_rather_than_shared() {
             drawn_frame(),
             &scene,
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+            flui_layer::TrackTime::REST,
         )
         .expect("slot a renders");
 
@@ -1266,7 +1291,7 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
         sender.drain_outcomes(slot, &mut settled);
         settled[0].status
     };
-    let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes.get();
+    let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes();
 
     assert_eq!(draw(&mut executor, Some(10)), FrameStatus::Presented);
     assert_eq!(
@@ -1667,7 +1692,8 @@ fn a_failed_window_frame_keeps_the_shared_caches() {
                     slot,
                     drawn_frame(),
                     &scene,
-                    DamageRegion::Full(flui_layer::FullReason::FirstFrame)
+                    DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                    flui_layer::TrackTime::REST,
                 )
                 .is_err(),
             "the no-op surface hands out no texture"
@@ -1749,6 +1775,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                         drawn_frame(),
                         &scene,
                         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                        flui_layer::TrackTime::REST,
                     )
                     .map(|_| ())
             } else {
@@ -1760,7 +1787,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                 )
             };
             assert_eq!(
-                (context.texture_writes, context.texture_flushes.get()),
+                (context.texture_writes(), context.texture_flushes()),
                 (0, 0),
                 "window {window}: a refused frame writes nothing to flush"
             );
@@ -1813,7 +1840,8 @@ fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledg
                 slot,
                 drawn_frame(),
                 &scene,
-                DamageRegion::Full(flui_layer::FullReason::FirstFrame)
+                DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                flui_layer::TrackTime::REST,
             )
         )
     };
@@ -1859,12 +1887,24 @@ fn a_lost_window_surface_is_left_for_its_owner_to_replace() {
     let scene = square_and_glyph();
     let full = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
     assert!(matches!(
-        context.render_window(slot, drawn_frame(), &scene, full),
+        context.render_window(
+            slot,
+            drawn_frame(),
+            &scene,
+            full,
+            flui_layer::TrackTime::REST
+        ),
         Err(Error::SurfaceReplacementNeeded)
     ));
     assert!(
         matches!(
-            context.render_window(slot, drawn_frame(), &scene, full),
+            context.render_window(
+                slot,
+                drawn_frame(),
+                &scene,
+                full,
+                flui_layer::TrackTime::REST
+            ),
             Ok(crate::executor::PresentOutcome::NotShown)
         ),
         "the slot holds no surface until its owner restores one"
@@ -1906,7 +1946,13 @@ fn adopting_a_probed_device_drops_every_window_surface() {
     let full = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
     assert!(
         context
-            .render_window(slot, drawn_frame(), &scene, full)
+            .render_window(
+                slot,
+                drawn_frame(),
+                &scene,
+                full,
+                flui_layer::TrackTime::REST
+            )
             .is_err(),
         "the held surface hands out no texture"
     );
@@ -1920,7 +1966,13 @@ fn adopting_a_probed_device_drops_every_window_surface() {
     );
     assert!(
         matches!(
-            context.render_window(slot, drawn_frame(), &scene, full),
+            context.render_window(
+                slot,
+                drawn_frame(),
+                &scene,
+                full,
+                flui_layer::TrackTime::REST
+            ),
             Ok(crate::executor::PresentOutcome::NotShown)
         ),
         "the slot holds no surface until its owner restores one"
@@ -2345,6 +2397,7 @@ fn a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices() {
 /// A context whose pipeline cache `storage` keeps, with its adapter's
 /// cache key; `None` off Vulkan, where no device has a pipeline cache.
 #[cfg(not(target_arch = "wasm32"))]
+#[expect(unsafe_code, reason = "loads a stored pipeline cache, an `unsafe fn`")]
 pub(super) fn cached_context_or_skip(
     storage: &flui_platform::testing::MemoryStorage,
 ) -> Option<(GpuContext, String)> {
@@ -2361,7 +2414,13 @@ pub(super) fn cached_context_or_skip(
         eprintln!("skipping: the Vulkan adapter offers no pipeline cache");
         return None;
     }
-    pollster::block_on(context.load_pipeline_cache(std::sync::Arc::new(storage.clone())));
+    // SAFETY: the tests put under the pipeline cache's name only what the
+    // engine saved, an empty value, bytes that are not an envelope, or an
+    // envelope whose digest no longer matches its payload; `decode` refuses
+    // all but the first.
+    pollster::block_on(unsafe {
+        context.load_pipeline_cache(std::sync::Arc::new(storage.clone()))
+    });
     assert!(
         context.is_pipeline_cache_seeded().is_some(),
         "a device on an adapter that offers PIPELINE_CACHE asks for it and keeps a cache"
@@ -2652,6 +2711,7 @@ fn render_opacity_over_text(context: &mut GpuContext, slot: SlotId) {
             drawn_frame(),
             &opacity_over_text(),
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+            flui_layer::TrackTime::REST,
         )
         .expect("the slot renders");
 }
@@ -3143,7 +3203,13 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
         .expect("the second slot attaches");
     for slot in [rgba, rgba, bgra, rgba] {
         context
-            .render(slot, drawn_frame(), &square_and_glyph(), full())
+            .render(
+                slot,
+                drawn_frame(),
+                &square_and_glyph(),
+                full(),
+                flui_layer::TrackTime::REST,
+            )
             .expect("the slot draws");
     }
     assert_eq!(
@@ -3155,12 +3221,24 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
     context.fail_next_frame();
     assert!(
         context
-            .render(bgra, drawn_frame(), &fragment_scene(), full())
+            .render(
+                bgra,
+                drawn_frame(),
+                &fragment_scene(),
+                full(),
+                flui_layer::TrackTime::REST
+            )
             .is_err(),
         "the second format's frame fails after it compiled"
     );
     context
-        .render(rgba, drawn_frame(), &square_and_glyph(), full())
+        .render(
+            rgba,
+            drawn_frame(),
+            &square_and_glyph(),
+            full(),
+            flui_layer::TrackTime::REST,
+        )
         .expect("the first slot draws");
     assert!(
         context.slot_counters(rgba).pipeline_builds >= 1,
@@ -3172,10 +3250,10 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
 /// back to the layer texture pool before it trims the pool, so the pool ends
 /// empty: on a critical reclaim and on the one when every slot is hidden.
 ///
-/// Red-check: trim the layer texture pool before `reclaim_auxiliary` and
-/// `GpuReplay::reclaim` in `FramePainter::reclaim` and the critical case
-/// keeps idle textures; do so in `reclaim_transient_pools` and the hidden
-/// case does.
+/// Red-check: trim `layer_texture_pool` before `frame_graph.release` and
+/// `release_replay` in `GpuResources::reclaim` and the critical
+/// (`ReclaimMode::Pressure`) or hidden (`ReclaimMode::HiddenTransient`) case
+/// keeps idle textures.
 #[cfg(feature = "testing")]
 #[test]
 fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {
@@ -3221,4 +3299,163 @@ fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {
         Some(0),
         "hiding every slot leaves no idle texture"
     );
+
+    context.set_visibility(slot, SlotVisibility::Shown);
+    render_opacity_over_text(&mut context, slot);
+    context
+        .painter
+        .as_mut()
+        .expect("the painter is kept")
+        .hold_frame_textures();
+    assert!(context.detach(slot), "detaching the last slot succeeds");
+    assert_eq!(
+        context
+            .transient_scratch_bytes()
+            .map(|(textures, _)| textures),
+        Some(0),
+        "detaching the last slot also reclaims transient pools"
+    );
+    assert!(
+        std::mem::size_of::<GpuContext>() < 4096,
+        "GpuContext stays compact on the stack with boxed FramePainter (got {} B)",
+        std::mem::size_of::<GpuContext>()
+    );
+}
+
+/// A layer that follows a track is drawn at the track's value at the time the backend is told
+/// to sample (ADR-0439 §3): a card on a translation track stands where the track has it at the
+/// start, mid-flight and at rest, and a card under an opacity track is drawn at the track's
+/// alpha. The expected places come from `TransformLayer::sample`, the matrix the hit test of
+/// `flui-rendering` reads, not from the painter.
+#[cfg(feature = "testing")]
+#[test]
+fn a_tracked_layer_is_drawn_at_its_tracks_value_at_the_sampled_time() {
+    use std::time::Duration;
+
+    use flui_foundation::geometry::Matrix4;
+    use flui_layer::{
+        CubicBezier, CubicBezierTrack, MotionTrack, OpacityLayer, TrackTime, TransformLayer,
+        TransformTrack,
+    };
+
+    use crate::executor::{RasterBackend, SlotMint};
+
+    const SIDE: u32 = 64;
+    const CARD: f64 = 8.0;
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let slot = SlotMint::default().mint().expect("a slot id");
+    context
+        .attach_offscreen(slot, (SIDE, SIDE), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("the slot attaches");
+    let start = TrackTime::from_nanos(5_000_000_000);
+    let flight = Duration::from_millis(100);
+    let linear = |from: f64, to: f64| {
+        MotionTrack::from(
+            CubicBezierTrack::try_new(CubicBezier::LINEAR, start, flight, from, to)
+                .expect("a track"),
+        )
+    };
+    let card = || {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, CARD, CARD),
+            &Paint::fill(Color::RED),
+        );
+        canvas.finish()
+    };
+    let pixel = |pixels: &[u8], x: f64, y: f64| -> [u8; 4] {
+        let index = ((y as u32 * SIDE + x as u32) * 4) as usize;
+        [
+            pixels[index],
+            pixels[index + 1],
+            pixels[index + 2],
+            pixels[index + 3],
+        ]
+    };
+    let mut draw = |scene: &Scene, at: TrackTime| {
+        context
+            .render(
+                slot,
+                drawn_frame(),
+                scene,
+                DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                at,
+            )
+            .expect("the slot draws");
+        context.read_slot(slot).expect("readback")
+    };
+    let times = [
+        start,
+        start.saturating_add(flight / 2),
+        start.saturating_add(flight),
+        TrackTime::REST,
+    ];
+
+    // A translation from (0, 0) to (40, 24).
+    let moving = TransformLayer::tracked(
+        Matrix4::IDENTITY,
+        TransformTrack::translation(linear(0.0, 40.0), linear(0.0, 24.0)),
+    );
+    let mut builder = SceneBuilder::new();
+    builder.push_transform(moving.clone());
+    builder.add_picture(card());
+    let scene = builder.build();
+    let background = pixel(&draw(&scene, start), 60.0, 60.0);
+    let mut corners = Vec::new();
+    for at in times {
+        let pixels = draw(&scene, at);
+        let (matrix, _motion) = moving.sample(at);
+        let (left, top) = matrix.transform_point(0.0, 0.0);
+        corners.push((left, top));
+        let inside = pixel(&pixels, left + CARD / 2.0, top + CARD / 2.0);
+        assert!(
+            inside[0] > 200 && inside[1] < 64 && inside[2] < 64,
+            "the card is drawn at ({left}, {top}): {inside:?}"
+        );
+        for (x, y) in [(left - 2.0, top + 4.0), (left + CARD + 2.0, top + 4.0)] {
+            if x < 0.0 {
+                continue;
+            }
+            assert_eq!(
+                pixel(&pixels, x, y),
+                background,
+                "nothing is drawn beside the card at ({x}, {y})"
+            );
+        }
+    }
+    assert_eq!(
+        corners,
+        [(0.0, 0.0), (20.0, 12.0), (40.0, 24.0), (40.0, 24.0)],
+        "the track's places at the start, mid-flight, at its end and at rest"
+    );
+
+    // An alpha from 1 to 0.
+    let mut builder = SceneBuilder::new();
+    builder.push(OpacityLayer::tracked(
+        linear(1.0, 0.0),
+        Offset::new(0.0, 0.0),
+    ));
+    builder.add_picture(card());
+    let scene = builder.build();
+    let [opaque, half, clear, rest] = times.map(|at| pixel(&draw(&scene, at), 4.0, 4.0));
+    assert!(opaque[0] > 200 && opaque[1] < 64, "{opaque:?}");
+    assert_eq!((clear, rest), (background, background));
+    // Mid-flight the card is half there: every channel the fade moves stands well between its
+    // ends, whatever the slot clears to.
+    for channel in 0..4 {
+        let (from, to, mid) = (
+            i32::from(opaque[channel]),
+            i32::from(clear[channel]),
+            i32::from(half[channel]),
+        );
+        if (from - to).abs() > 100 {
+            assert!(
+                (mid - from).abs() > 30 && (mid - to).abs() > 30,
+                "channel {channel}: {opaque:?} -> {half:?} -> {clear:?}"
+            );
+        }
+    }
+    assert_ne!(opaque, clear, "the fade is visible");
 }

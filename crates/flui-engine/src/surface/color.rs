@@ -118,6 +118,12 @@ impl ResolvedSurfaceColor {
         self.request.requested
     }
 
+    /// Updates the recorded display colour without re-resolving an `Srgb8`
+    /// surface whose format and encoding are independent of the display.
+    pub(crate) const fn set_display(&mut self, display: Option<DisplayColor>) {
+        self.request.display = display;
+    }
+
     /// What the surface delivers. Differs from [`requested`](Self::requested)
     /// when the surface could not meet it.
     #[must_use]
@@ -1218,7 +1224,7 @@ mod tests {
         painter
             .render_to_view(&view, &mut encoder)
             .expect("paint swatches");
-        queue.submit([encoder.finish()]);
+        queue.submit(encoder.finish());
 
         let (target, target_view) = crate::tests::support::create_sampleable_target(
             &device,

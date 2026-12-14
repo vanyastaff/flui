@@ -845,11 +845,8 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
             .replace_resident(logical_index, failed, replacement);
     }
 
-    fn snapshot_children(&self) -> Vec<ElementId> {
-        self.sparse_children
-            .iter_built()
-            .map(|(_, child)| child)
-            .collect()
+    fn extend_children(&self, out: &mut Vec<ElementId>) {
+        out.extend(self.sparse_children.iter_built().map(|(_, child)| child));
     }
 
     fn retire_children(&mut self) {

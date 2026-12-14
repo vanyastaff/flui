@@ -6,14 +6,18 @@ pub(crate) mod readback_dump;
 pub(crate) mod superellipse;
 pub(crate) mod support;
 
+mod card_batching;
 mod clip_layer_readback;
 mod coverage_blend_readback;
 mod damage_readback;
 mod gradient_blend_readback;
+mod grid_seam_readback;
 mod layer_blend;
 mod layer_effect;
+mod mesh_surface_readback;
 mod painter_reports;
 mod paragraph_readback;
+mod stroke_width_readback;
 mod version_readback;
 
 #[cfg(feature = "testing")]
@@ -47,10 +51,16 @@ mod mipmap_readback;
 #[cfg(feature = "testing")]
 mod morphology_filter;
 #[cfg(feature = "testing")]
-mod pixel_diff;
+mod path_shadow_readback;
+#[cfg(feature = "testing")]
+mod projective_layer_readback;
 #[cfg(feature = "testing")]
 mod rsuperellipse_readback;
+#[cfg(feature = "testing")]
+mod scene3d_lights_readback;
 #[cfg(feature = "testing")]
 mod scene3d_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;
+#[cfg(feature = "testing")]
+mod text_zoom_readback;

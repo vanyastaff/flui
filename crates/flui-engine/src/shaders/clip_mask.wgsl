@@ -52,9 +52,11 @@ fn path_contains(n: ClipNode, p: vec2<f32>) -> bool {
     }
     return select(winding != 0i, parity, n.flags.w == 1u);
 }
-fn contains(n: ClipNode, root: vec2<f32>) -> bool {
+fn node_point(n: ClipNode, root: vec2<f32>) -> vec2<f32> {
     let m = n.inverse;
-    let p = vec2<f32>(m.x*root.x + m.z*root.y, m.y*root.x + m.w*root.y) + n.translation.xy;
+    return vec2<f32>(m.x*root.x + m.z*root.y, m.y*root.x + m.w*root.y) + n.translation.xy;
+}
+fn contains_local(n: ClipNode, p: vec2<f32>) -> bool {
     if (HAS_PATHS && n.flags.x == 3u) { return path_contains(n, p); }
     let lo = n.bounds.xy;
     let hi = lo + n.bounds.zw;
@@ -76,6 +78,9 @@ fn contains(n: ClipNode, root: vec2<f32>) -> bool {
     }
     return true;
 }
+fn contains(n: ClipNode, root: vec2<f32>) -> bool {
+    return contains_local(n, node_point(n, root));
+}
 @fragment fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) f32 {
     let pixel = floor(position.xy);
     // The host proved every sample of every node agrees here (`MaskInterior`),
@@ -87,6 +92,28 @@ fn contains(n: ClipNode, root: vec2<f32>) -> bool {
         return 1.0;
     }
     let center = root_point(pixel + vec2<f32>(0.5));
+    // Single-node fast path: hoist the 112-byte uniform load and affine
+    // transform out of the 64-sample loop.
+    if (mapping.extent_counts.z == 1u) {
+        let n = nodes[0];
+        let subtract = n.flags.y == 1u;
+        if (n.flags.z != 0u || mapping.extent_counts.w <= 1u) {
+            let hit = contains(n, center);
+            return select(0.0, 1.0, select(hit, !hit, subtract));
+        }
+        let p0 = node_point(n, root_point(pixel + vec2<f32>(0.0625)));
+        let p_dx = node_point(n, root_point(pixel + vec2<f32>(0.1875, 0.0625))) - p0;
+        let p_dy = node_point(n, root_point(pixel + vec2<f32>(0.0625, 0.1875))) - p0;
+        var covered = 0u;
+        for (var sy = 0u; sy < 8u; sy += 1u) {
+            let row = p0 + f32(sy) * p_dy;
+            for (var sx = 0u; sx < 8u; sx += 1u) {
+                let hit = contains_local(n, row + f32(sx) * p_dx);
+                covered += select(0u, 1u, select(hit, !hit, subtract));
+            }
+        }
+        return f32(covered) / 64.0;
+    }
     // Keep the sample count uniform-driven: constant nested loops can cause
     // costly driver expansion. Hard leaves use the same center; AA leaves
     // retain the original 8x8 grid, including mixed hard/AA chains.

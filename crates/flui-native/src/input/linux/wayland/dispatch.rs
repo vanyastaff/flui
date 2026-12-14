@@ -138,6 +138,11 @@ const POINTER_FRAMES: u32 = 5;
 /// for each of a few tablets. A compositor announcing tools it never removes
 /// is refused past this rather than held forever.
 const MAX_TOOLS: usize = 16;
+/// The tablets a seat keeps. A tool's `proximity_in` names the tablet it is
+/// on, and wlroots sends it only to a client that holds that tablet, so a
+/// tablet is held until it is removed or its seat goes; one past this goes at
+/// once, and a tool on it reaches no window while it is on that tablet.
+const MAX_TABLETS: usize = 4;
 
 /// `CLOCK_MONOTONIC`, the clock compositors stamp input on.
 fn monotonic() -> Duration {
@@ -300,6 +305,9 @@ struct SeatObjects {
     tablet: Option<ZwpTabletSeatV2>,
     /// The tablet tools the tablet seat announced and has not removed.
     tools: Vec<HeldTool>,
+    /// The tablets the tablet seat announced and has not removed: held only
+    /// so that their tools come into proximity.
+    tablets: Vec<ZwpTabletV2>,
 }
 
 /// The protocol objects the input made.
@@ -316,6 +324,9 @@ struct Objects {
     constraints: Option<(u32, ZwpPointerConstraintsV1, QueueHandle<WaylandState>)>,
     /// What a locked pointer's motion is reported by.
     relative: Option<(u32, ZwpRelativePointerManagerV1)>,
+    /// Whether the seats' data devices start drag sessions, as the loop
+    /// told at its start.
+    drag_sessions: bool,
 }
 
 impl Objects {
@@ -613,6 +624,7 @@ impl Shared {
         WaylandInputGlobals {
             tablet: objects.tablet.is_some(),
             pointer_gestures: objects.gestures.is_some(),
+            data_device: objects.drag_sessions,
             pointer_gesture_hold: objects
                 .gestures
                 .as_ref()
@@ -706,6 +718,7 @@ impl SeatInput {
             touch: None,
             tablet,
             tools: Vec::new(),
+            tablets: Vec::new(),
         });
     }
 
@@ -1222,6 +1235,15 @@ impl WaylandInput for SeatInput {
         }
     }
 
+    fn drag_sessions(&self, started: bool) {
+        self.shared.objects.borrow_mut().drag_sessions = started;
+        // The snapshot a window opens with is the one held now: it states
+        // the drag at once, not at the next wire.
+        let mut failure = FirstPanic::new();
+        self.refresh_capabilities(&mut failure);
+        failure.resume();
+    }
+
     fn cursor_globals(&self, globals: CursorGlobals) {
         self.shared.objects.borrow_mut().cursor_source = Some(globals);
     }
@@ -1649,6 +1671,9 @@ fn release_seat(seat: SeatObjects, shared: &Shared, time: WireTime) {
         && touch.version() >= 3
     {
         touch.release();
+    }
+    for tablet in seat.tablets {
+        tablet.destroy();
     }
     for held in seat.tools {
         held.tool.destroy();
@@ -2430,12 +2455,30 @@ impl Dispatch<ZwpTabletSeatV2, SeatData> for WaylandState {
         _: &QueueHandle<Self>,
     ) {
         // FLUI reads neither a tablet (its tools carry the input) nor a pad
-        // (its buttons, rings and strips stay the compositor's shortcuts):
-        // each goes as it comes, so a compositor adding them without end
-        // leaves nothing live.
+        // (its buttons, rings and strips stay the compositor's shortcuts). A
+        // pad goes as it comes; a tablet is held, bounded, until removed,
+        // since its tools come into proximity only while it is.
         match &event {
             zwp_tablet_seat_v2::Event::TabletAdded { id } => {
-                id.destroy();
+                let held = shared_of(state).is_some_and(|shared| {
+                    let mut objects = shared.objects.borrow_mut();
+                    let Some(seat) = objects.seats.iter_mut().find(|seat| seat.key == data.seat)
+                    else {
+                        return false;
+                    };
+                    if seat.tablets.len() < MAX_TABLETS {
+                        seat.tablets.push(id.clone());
+                        true
+                    } else {
+                        tracing::debug!(
+                            "a Wayland tablet past {MAX_TABLETS} on its seat was refused"
+                        );
+                        false
+                    }
+                });
+                if !held {
+                    id.destroy();
+                }
                 return;
             }
             zwp_tablet_seat_v2::Event::PadAdded { id } => {
@@ -2579,15 +2622,23 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
 
 impl Dispatch<ZwpTabletV2, ()> for WaylandState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         tablet: &ZwpTabletV2,
-        _: zwp_tablet_v2::Event,
+        event: zwp_tablet_v2::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        // Destroyed as it was added: should an event still reach it,
-        // destroying it again sends nothing.
+        // Its name, ids and path say nothing FLUI reads; it goes when the
+        // compositor removes it, or with its seat.
+        if !matches!(event, zwp_tablet_v2::Event::Removed) {
+            return;
+        }
+        if let Some(shared) = shared_of(state) {
+            for seat in &mut shared.objects.borrow_mut().seats {
+                seat.tablets.retain(|held| held != tablet);
+            }
+        }
         tablet.destroy();
     }
 }

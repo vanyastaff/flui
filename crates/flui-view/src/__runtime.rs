@@ -56,7 +56,9 @@ pub use crate::flush_registry::{
     FlushWriter, SESSION_END_BUDGET, UnstoredWrites,
 };
 pub use crate::lifecycle::{CloseDelivery, LifecycleCloseWindow, LifecycleSource};
-pub use crate::navigation::url_owner::{UrlOwnerRegistration, UrlOwnerSlot};
+pub use crate::navigation::url_owner::{
+    BackParticipant, BackRegistration, UrlOwnerRegistration, UrlOwnerSlot,
+};
 pub use crate::owner::{
     BuildOwner, BuildPremise, BuildTotals, CapabilitySource, DuplicateGlobalKey, FrameBuildReport,
     GlobalKeyScope, LifecycleHook, PresentationCapabilities, RecoveredAt, RecoveredPanic,
@@ -615,17 +617,15 @@ impl<T: Copy> FramePhaseMarker<T> {
     }
 }
 
-/// A UI runtime-level `GlobalKey` registry spanning several [`WidgetsBinding`]s —
+/// A UI runtime-level `GlobalKey` registry spanning several [`WidgetsBinding`]s,
 /// one per presentation sharing a UI runtime's `GlobalKeyScope` (ADR-0043 §1).
 ///
 /// Assembled once over the presentations installed at the time
 /// [`Self::assemble`] runs, tried in the given order (a UI runtime's mount
 /// order). `GlobalKeyScope`'s uniqueness invariant guarantees at most one
-/// binding ever answers a given hash, so trying each in turn and returning
-/// the first hit is exact, not a heuristic — see
-/// `key::registry::build_composite`'s doc for why resolving the follow-up
-/// `with_element` call correctly (rather than by the same blind scan) needs
-/// a small correlation cache.
+/// binding ever answers a given key, so both `lookup` and `visit` try each
+/// member by key in turn and stop at the owning presentation without retaining
+/// a per-id correlation cache.
 #[derive(Debug)]
 pub struct GlobalKeyRegistryComposite(crate::key::registry::GlobalKeyRegistryHandle);
 
@@ -633,9 +633,9 @@ impl GlobalKeyRegistryComposite {
     /// Assemble a composite spanning `bindings`' own registries, in order.
     ///
     /// A composite of one binding is that binding's own registry: with a
-    /// single member, trying each in turn and remembering which one answered
-    /// both reduce to asking it, so a UI runtime with one presentation
-    /// enters its scope without building anything.
+    /// single member, trying each in turn reduces to asking it directly, so a
+    /// UI runtime with one presentation enters its scope without allocating a
+    /// composite wrapper.
     #[must_use]
     pub fn assemble<'a>(bindings: impl IntoIterator<Item = &'a WidgetsBinding>) -> Self {
         let mut bindings = bindings.into_iter();

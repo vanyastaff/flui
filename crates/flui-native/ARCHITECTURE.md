@@ -127,8 +127,7 @@ trait depends on `flui-platform` instead.
   the system hands only to `android_main`, through `android_platform(app)`.
 - **No public path names an OS type (ADR-0151 §8).** The crate's public API,
   hidden items included, names from outside the workspace only `cursor_icon`
-  (the contract's cursor), `parking_lot` (the lock the window's callback
-  setters hand out), `raw_window_handle`, `smallvec` (the pointer assembly's
+  (the contract's cursor), `raw_window_handle`, `smallvec` (the pointer assembly's
   inline buffers, hidden, for `tests/`) and `web_time` (the web's `Instant`),
   on every target it builds a host for: Linux, Windows and macOS with every
   feature, iOS, Android and wasm32 with their defaults. Beyond those crates:
@@ -906,14 +905,16 @@ trait depends on `flui-platform` instead.
   bit, a Wayland toplevel unconfigured, on no output or
   `suspended`, an Activity stopped, a scene in the background, a hidden
   document. Whether a covering by other windows is among them is the
-  capabilities' `reports_occlusion` (ADR-0357): native on AppKit; on X11
-  while no compositing manager owns `_NET_WM_CM_S<n>` (the server reads a
-  redirected window unobscured), each change of its owner heard through
-  XFixes; on Wayland where the window's
+  capabilities' `reports_occlusion` (ADR-0357): native on AppKit, emulated on Win32
+  (built off the owner thread in `window/windows/occlusion.rs` over Per-Monitor
+  V2 physical pixels, keeping active interactions seen and posting covering
+  changes to the owner); on X11 while no compositing manager owns `_NET_WM_CM_S<n>`
+  (the server reads a redirected window unobscured), each change of its owner
+  heard through XFixes; on Wayland where the window's
   `xdg_toplevel` is version 6 or newer (`SUSPENSION_VERSION`), whose
   `suspended` covers a toplevel the compositor does not show; absent on
-  Win32, which tells no covering and tracks none, and on Android, iOS and the
-  Web, whose window systems tell a stop or a hidden page and never a covering.
+  Android, iOS and the Web, whose window systems tell a stop or a hidden page
+  and never a covering.
   A host states "not seen" only from what it knows for certain, so nothing that
   stops frames and cancels pointer sequences rests on a guess. The pure `held_to` holds a size to the window's constraints
   for the hosts whose window system applies a size as given (AppKit's
@@ -1403,8 +1404,8 @@ trait depends on `flui-platform` instead.
   no notion apart from focus (AppKit's key window, the
   canvas focus, the scene and the Activity), so their activation is their
   focus. `window_facts_arrive_only_in_the_snapshot` pins one revision and
-  one notification per fact; a `compile_fail` doctest on `PlatformWindow`
-  pins that the getters are gone.
+  one notification per fact; `flui-platform`'s
+  `tests/compile_fail/a_window_fact_is_read_from_the_snapshot.rs` pins that the getters are gone.
   Every backend keeps its last snapshot in a `window::state::WindowStateCell`
   (built like `DisplaySource`): an OS event marks the cell stale, the next read
   samples the OS with no lock held, and a sample equal to the published one
@@ -1619,7 +1620,7 @@ trait depends on `flui-platform` instead.
   whichever is true to it — never held without end. The caps: open touches per
   device (`MAX_TOUCHES`, in the shared registry, so X11 and every backend too),
   a Wayland touch frame's steps and a tablet frame's button changes (delivered
-  in parts), tablet tools per seat, seats, outputs, the keys a keyboard holds
+  in parts), tablets and tablet tools per seat, seats, outputs, the keys a keyboard holds
   (in the shared `xkb::Keyboard`, which also refuses a key code outside its
   keymap), one queued keymap per seat, the X11 devices and valuators a
   query lists, and the X11 monitors the display source reads and the outputs
@@ -1671,7 +1672,7 @@ trait depends on `flui-platform` instead.
   file unread, so delivery reads one keymap of up to 8 MiB per seat. Each cap
   in the pure translation has a test that feeds 10 000 distinct events without
   the one that clears them and fails with the cap removed; the seat, output
-  and tablet-tool caps sit where a global or a tool is bound, which only a
+  and tablet caps sit where a global, a tablet or a tool is bound, which only a
   compositor reaches.
 
   What the application asks of a peer is bounded the same way where the peer
@@ -1687,11 +1688,13 @@ trait depends on `flui-platform` instead.
   (`a_send_past_the_writers_asks_the_provider_nothing`).
 
   Every object a Wayland compositor can make the client hold is one of four
-  kinds. **Destroyed on arrival:** a `zwp_tablet_v2` and a `zwp_tablet_pad_v2`
-  (FLUI reads neither), and a pad's group, ring or strip the moment an event
+  kinds. **Destroyed on arrival:** a `zwp_tablet_pad_v2`
+  (FLUI does not read it), and a pad's group, ring or strip the moment an event
   of its own or its parent's reaches it; a data offer or a primary selection
   offer an event brings to a device already let go of. **Capped:** outputs
-  (64), seats (16), tablet tools per seat (16), and one of each manager a
+  (64), seats (16), tablet tools per seat (16), tablets per seat (4; held,
+  though FLUI reads none, since wlroots sends a tool's `proximity_in` only to a
+  client holding the tablet it is on), and one of each manager a
   feature binds (the tablet, gestures and cursor-shape managers, the data
   device and primary selection managers, the text input manager; a second
   announcement is not bound); the loop's own globals are the first of each
@@ -4624,7 +4627,7 @@ cancels the press (`a_leave_with_a_button_held_cancels_the_press`); a touch
 frame is one pointer frame (`the_touches_of_a_frame_are_one_pointer_frame`);
 a tablet frame becomes enter, press or move, buttons, lift and leave
 (`a_tablet_frame_is_one_reading_per_change`); a pinch's scale since its
-start becomes each update's own factor
+start becomes each update's own factor, and its scale and rotation one update
 (`a_pinch_is_one_pan_zoom_about_the_cursor`); a swipe's steps sum into its
 travel where the cursor rests (`a_swipe_is_one_gesture_where_the_cursor_rests`);
 a hold rests until it lifts or a gesture starts
@@ -4642,9 +4645,11 @@ backend with the kiosk shell, and XTest input, so the window hears what
 Weston's `wl_pointer` and `wl_keyboard` send
 (`a_compositor_seat_reaches_the_window`). With `native-capture` its journal
 replays to exactly what the window heard and is checked in as
-`wayland_weston_mouse_wheel.jsonl`. Touch, tablet tools and pinches have no
-source in a headless compositor: their translation is held by the wire
-tests alone. A compositor without `cursor-shape` (Weston 13) gets the
+`wayland_weston_mouse_wheel.jsonl`. Touch, tablet tools and gestures have no
+device in a headless Weston: they reach the host over the wire from the
+compositor `wayland_scripted` scripts, and its recordings
+(`wayland_scripted_touch_and_pinch.jsonl`, `wayland_scripted_pen.jsonl`) are
+checked in beside it. A compositor without `cursor-shape` (Weston 13) gets the
 cursor theme's image (`wayland-cursor`, `XCURSOR_THEME` and `XCURSOR_SIZE`)
 on a surface of the pointer's own, drawn for the window's scale rounded up;
 `wayland_input` sees Weston 13 show the theme's pointer. A theme ships a few
@@ -4845,7 +4850,7 @@ touches by touch id (its crossings are no contact), events the server
 emulated (`XIPointerEmulated`: legacy wheel buttons, a touch's pointer)
 dropped, a scroll valuator's change in detents of its increment (fractional
 for a touchpad, unphased), the legacy wheel buttons of a device with no scroll
-valuator whole detents, a pinch one pan-zoom as on Wayland (each update's own
+valuator whole detents, a pinch one pan-zoom as on Wayland (each update one update with its own
 factor and clockwise radians), a swipe one gesture of the finger count the
 server names, its accelerated steps summed into its travel (XInput 2.4 has no
 hold), and a grab's

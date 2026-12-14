@@ -237,10 +237,10 @@ Unifying the two registries is #1254's question.
 - `FieldMask<D>` — a 64-bit field set typed by the provider's data type — and the opt-in
   `#[derive(InheritedData)]` (one `FIELD_<NAME>: FieldMask<Self>` constant per field plus
   `field_mask_diff`). `depend_on_field::<T, _>` takes `FieldMask<T::Data>`, so a selector of
-  another data type is a compile error (a `compile_fail` doctest pins it). Storage and the
+  another data type is a compile error (`flui-view`'s `tests/ui/field_mask_of_another_type_is_refused.rs` pins it). Storage and the
   object-safe context method carry the untyped `FieldSet`; the lowering (`FieldMask::erase`) is
-  crate-private, so outside `flui-view` a `FieldSet` is only `NONE`/`ALL` (a second `compile_fail`
-  doctest). The marker is invariant in `D`, and `BuildContext` is sealed so a downstream context
+  crate-private, so outside `flui-view` a `FieldSet` is only `NONE`/`ALL` (`tests/ui/field_mask_erase_is_private.rs`).
+  The marker is invariant in `D`, and `BuildContext` is sealed so a downstream context
   cannot forward an erased set to a different provider. Compose and SwiftUI track per property
   with no untyped selector; a typed mask is the closest static shape.
 - `InheritedView::changed_fields(old)` — `ALL`/`NONE` from `update_should_notify` by default,

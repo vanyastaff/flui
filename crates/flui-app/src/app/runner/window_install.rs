@@ -315,6 +315,12 @@ impl WindowInstall {
 
         let window = Rc::clone(self.window.native());
         let dispatcher = self.dispatcher();
+        WindowRoutes::of(&*window).route_back_requested(move || {
+            let _ = dispatch_platform_ui_runtime(
+                dispatcher,
+                RuntimeTask::Event(RuntimeEvent::SystemBack),
+            );
+        });
         // Bound to this host's owner now, so a late change after a replacement
         // wakes the retired owner only (a cheap defence; nothing pins it).
         let proxy = super::host::with_owner_platform(flui_native::OwnerPlatform::proxy);
@@ -346,6 +352,9 @@ impl WindowInstall {
         });
         let seed = window.state();
         *seen.borrow_mut() = Some(seed.clone());
+        if !seed.is_seen() {
+            super::owner_dispatch::sync_window_slot_visibility(self.prepared.address(), false);
+        }
         self.observe(WindowObservation::Snapshot {
             execution: seed.execution,
             focused: seed.focus.is_focused(),
@@ -382,7 +391,9 @@ impl WindowInstall {
         // The subscription precedes the seed. Keep redraw ownership published
         // before lifecycle reconciliation can synchronously request a frame.
         self.observe_window();
-        super::host::APP_RUNTIME.with(|slot| slot.borrow().set_redraw_window(window));
+        let displaced =
+            super::host::APP_RUNTIME.with(|slot| slot.borrow().register_redraw_window(window));
+        drop(displaced);
         self.submit()
             .outcome()
             .expect("BUG: the fresh web host completes its initial installation synchronously")?;

@@ -56,7 +56,6 @@
 //! - `testing` (with the `testing` feature): a scripted sink and a
 //!   presentation's scene totals, for driving a UI runtime headlessly.
 
-#![warn(clippy::disallowed_types)]
 #![cfg_attr(
     test,
     allow(
@@ -94,6 +93,7 @@ mod runtime_services;
 mod semantics_host;
 pub mod settledness;
 pub mod sink;
+mod system_navigation;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod ui_runtime;

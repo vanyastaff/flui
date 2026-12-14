@@ -1,9 +1,9 @@
 ### Changed
 
-- **`flui-protocol`**: protocol 0.42 names every method `group.member` in a closed table of
+- **`flui-protocol`**: protocol 0.43 names every method `group.member` in a closed table of
   groups (`GROUPS`, each a `GroupKind`) and every event as a method is named
   ([ADR-0403](/docs/adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)).
-  An app that speaks 0.42 refuses older clients and every old name, with no alias.
+  An app that speaks 0.43 refuses older clients and every old name, with no alias.
   - Methods: `audit.a11y` is `audit.accessibility`, `build.report` is
     `overlay.show_build_status`, `capture.presented` and `capture.rendered` are
     `window.screenshot` and `window.rendered_screenshot`, `element.scroll_until` is

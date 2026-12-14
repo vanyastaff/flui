@@ -20,6 +20,9 @@ pub struct SurfaceBlitter {
     /// different formats, and a pipeline bakes its target's.
     blit_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, BlitPipeline>,
     transform_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, transform::TransformPipeline>,
+    /// Shared nearest-neighbour sampler reused across all swapchain formats
+    /// and both presentation blit pipeline kinds.
+    sampler: Option<wgpu::Sampler>,
     /// The driver's pipeline cache both kinds of pipeline are created through.
     driver_cache: Option<wgpu::PipelineCache>,
     /// The pipelines a frame built because no attach had built them for its
@@ -36,16 +39,12 @@ impl std::fmt::Debug for SurfaceBlitter {
     }
 }
 struct BlitPipeline {
-    pipeline: Arc<wgpu::RenderPipeline>,
-    bind_group_layout: Arc<wgpu::BindGroupLayout>,
-    /// Nearest-neighbour sampler — cached because its parameters never change.
-    sampler: Arc<wgpu::Sampler>,
-    /// Fullscreen-quad vertex buffer — cached because its contents never change.
-    vertex_buffer: Arc<wgpu::Buffer>,
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
     /// 2-slot LRU cache of `(intermediate_texture, bind_group)` matching the
     /// ping-pong pair of `RetainedTarget` (eliminates per-frame `create_view`
     /// and `create_bind_group` on presentation blits).
-    cached_bind_groups: [Option<(wgpu::Texture, wgpu::BindGroup)>; 2],
+    cached_bind_groups: crate::resources::small_lru::SmallLru<wgpu::Texture, wgpu::BindGroup, 2>,
 }
 
 impl SurfaceBlitter {
@@ -67,6 +66,7 @@ impl SurfaceBlitter {
             device,
             blit_pipelines: rustc_hash::FxHashMap::default(),
             transform_pipelines: rustc_hash::FxHashMap::default(),
+            sampler: None,
             driver_cache,
             demanded: std::cell::Cell::new(0),
         }
@@ -92,14 +92,43 @@ impl SurfaceBlitter {
         self.demanded.replace(0)
     }
 
+    /// Drop cached intermediate-texture bind groups so released retained
+    /// targets do not stay pinned in VRAM.
+    pub(crate) fn clear_bind_group_cache(&mut self) {
+        for entry in self.blit_pipelines.values_mut() {
+            entry.cached_bind_groups.clear();
+        }
+        for entry in self.transform_pipelines.values_mut() {
+            entry.clear_bind_group_cache();
+        }
+    }
+
+    /// Lazily create and return the shared nearest sampler reused by both
+    /// identity and colour-transform presentation blit paths.
+    fn nearest_sampler(&mut self) -> wgpu::Sampler {
+        self.sampler
+            .get_or_insert_with(|| {
+                self.device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("SurfaceBlitter Nearest Sampler"),
+                    address_mode_u: wgpu::AddressMode::ClampToEdge,
+                    address_mode_v: wgpu::AddressMode::ClampToEdge,
+                    address_mode_w: wgpu::AddressMode::ClampToEdge,
+                    mag_filter: wgpu::FilterMode::Nearest,
+                    min_filter: wgpu::FilterMode::Nearest,
+                    mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                    ..Default::default()
+                })
+            })
+            .clone()
+    }
+
     /// Release cached intermediate-texture bind groups under memory pressure.
     pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
-        for entry in self.blit_pipelines.values_mut() {
-            entry.cached_bind_groups = [None, None];
-        }
+        self.clear_bind_group_cache();
         if level == flui_foundation::memory::MemoryPressureLevel::Critical {
             self.blit_pipelines.clear();
             self.transform_pipelines.clear();
+            self.sampler = None;
         }
     }
 }
@@ -126,48 +155,26 @@ fn creator<'a>(
     }
 }
 
-/// Vertex for fullscreen quad rendering
-///
-/// Used by the intermediate-to-surface presentation blit.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct FullscreenVertex {
-    pub position: [f32; 2],
-    pub tex_coords: [f32; 2],
-}
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
 
-impl FullscreenVertex {
-    /// Create fullscreen quad vertices
-    ///
-    /// Returns 6 vertices forming 2 triangles that cover the entire screen.
-    pub(crate) fn fullscreen_quad() -> [Self; 6] {
-        [
-            // Triangle 1
-            Self {
-                position: [-1.0, -1.0],
-                tex_coords: [0.0, 1.0],
-            },
-            Self {
-                position: [1.0, -1.0],
-                tex_coords: [1.0, 1.0],
-            },
-            Self {
-                position: [-1.0, 1.0],
-                tex_coords: [0.0, 0.0],
-            },
-            // Triangle 2
-            Self {
-                position: [-1.0, 1.0],
-                tex_coords: [0.0, 0.0],
-            },
-            Self {
-                position: [1.0, -1.0],
-                tex_coords: [1.0, 1.0],
-            },
-            Self {
-                position: [1.0, 1.0],
-                tex_coords: [1.0, 0.0],
-            },
-        ]
+    #[test]
+    fn nearest_sampler_reused_across_calls_and_cleared_on_critical_reclaim() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let mut blitter = SurfaceBlitter::new(device, queue);
+        assert!(blitter.sampler.is_none());
+
+        let s1 = blitter.nearest_sampler();
+        let s2 = blitter.nearest_sampler();
+        assert_eq!(s1, s2, "shared nearest sampler must be reused");
+
+        blitter.reclaim(flui_foundation::memory::MemoryPressureLevel::Moderate);
+        assert!(blitter.sampler.is_some());
+
+        blitter.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+        assert!(blitter.sampler.is_none());
+        let s3 = blitter.nearest_sampler();
+        assert_ne!(s1, s3, "Critical reclaim forces a fresh nearest sampler");
     }
 }

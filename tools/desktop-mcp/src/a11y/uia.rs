@@ -13,7 +13,7 @@
 //! budget is ever fetched, however many children a provider claims. The
 //! runtime id (the handle's identity) is read live per element.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::time::Instant;
 
 use uiautomation::core::UICacheRequest;
@@ -203,7 +203,7 @@ pub struct Uia {
     anonymous: u64,
     /// Process start times looked up during the current read, one lookup
     /// per process rather than per element.
-    starts: HashMap<u32, Option<u64>>,
+    starts: FxHashMap<u32, Option<u64>>,
 }
 
 impl std::fmt::Debug for Uia {
@@ -258,7 +258,7 @@ impl Uia {
             value,
             elements: ElementCache::default(),
             anonymous: 0,
-            starts: HashMap::new(),
+            starts: FxHashMap::default(),
         })
     }
 
@@ -1318,7 +1318,7 @@ fn subtree_traversal_deadline(now: Instant, deadline: Instant) -> Instant {
 /// some may have been issued from its replacement before the final check.
 fn finish_subtree(
     read: Read,
-    touched: &HashSet<String>,
+    touched: &FxHashSet<String>,
     validation: ToolResult<()>,
     mut invalidate: impl FnMut(&str),
 ) -> ToolResult<Read> {
@@ -1504,7 +1504,7 @@ impl AccessibilityBackend for Uia {
             budget: 0,
             bytes: READ_BYTES,
             deadline,
-            seen: HashSet::new(),
+            seen: FxHashSet::default(),
             truncated: false,
         };
         let mut spare = max_nodes.clamp(1, NODE_BUDGET);
@@ -1601,7 +1601,7 @@ impl AccessibilityBackend for Uia {
             budget: max_nodes.clamp(1, NODE_BUDGET),
             bytes: READ_BYTES,
             deadline: subtree_traversal_deadline(Instant::now(), deadline),
-            seen: HashSet::new(),
+            seen: FxHashSet::default(),
             truncated: false,
         };
         let roots: Vec<Node> = self.build(&root, 0, &mut walk).into_iter().collect();
@@ -2039,7 +2039,7 @@ struct Walk {
     /// String bytes it may still report.
     bytes: usize,
     deadline: Instant,
-    seen: HashSet<String>,
+    seen: FxHashSet<String>,
     truncated: bool,
 }
 
@@ -2377,7 +2377,7 @@ mod tests {
                 roots: vec![crate::a11y::tests_node()],
                 truncated: true,
             },
-            &HashSet::new(),
+            &FxHashSet::default(),
             validation,
             |_| panic!("a timeout is not proof that an element is gone"),
         );
@@ -2388,7 +2388,7 @@ mod tests {
     fn subtree_failure_retires_handles_from_a_replaced_root() {
         let mut cache = ElementCache::default();
         let child = cache.insert("child", ());
-        let touched = HashSet::from([child.clone()]);
+        let touched = FxHashSet::from_iter([child.clone()]);
         let read = Read {
             roots: vec![crate::a11y::tests_node()],
             truncated: true,
@@ -2404,7 +2404,7 @@ mod tests {
         );
         assert!(matches!(result, Err(ToolError::Gone { .. })));
         assert!(matches!(cache.get(&child), Err(ToolError::Gone { .. })));
-        let result = finish_subtree(Read::default(), &HashSet::new(), Ok(()), |_| {
+        let result = finish_subtree(Read::default(), &FxHashSet::default(), Ok(()), |_| {
             panic!("a valid root retires nothing")
         });
         assert!(result.is_ok());

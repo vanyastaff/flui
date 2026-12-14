@@ -30,7 +30,7 @@ use flui_interaction::pointer::HitTestResult;
 pub use flui_layer::testing::inspect::{
     clip_paths, clip_rects, clip_rrects, first_picture_bounds, first_transform_matrix, layer_kind,
     opacity_alphas, picture_count, structure as layer_structure,
-    structure_with_depth as layer_structure_with_depth, transform_matrices,
+    structure_with_depth as layer_structure_with_depth, transform_matrices, transform_matrices_at,
 };
 
 // ============================================================================
@@ -120,6 +120,7 @@ pub fn hit_path_with_transforms(
 ///     .expect("transform must be invertible");
 /// assert_eq!(local, Offset::new(20.0, 20.0));
 /// ```
+#[must_use]
 pub fn localize_hit_point(transform: Matrix4, global_x: f64, global_y: f64) -> Option<Offset> {
     if !transform.is_invertible() {
         return None;

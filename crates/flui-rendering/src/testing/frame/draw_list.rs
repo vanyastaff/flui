@@ -185,7 +185,8 @@ impl<'a> IntoIterator for &'a DrawList {
 /// parent's after it. An explicit stack of open contents, so a deep chain of
 /// boundaries cannot overflow the test thread's stack. A follower is placed
 /// as the engine places it ([`SceneVersion::follower_transform`]), and one
-/// its leader does not place is skipped with everything under it.
+/// its leader does not place is skipped with everything under it, as is a mesh
+/// surface's subtree, which is drawn on a mesh.
 ///
 /// [`SceneVersion::follower_transform`]: flui_layer::SceneVersion::follower_transform
 pub fn scene_commands(
@@ -197,7 +198,8 @@ pub fn scene_commands(
     use flui_layer::{BoundaryContent, Entry, EntryAddress, EntryIndex, Layer, SceneNodeId};
 
     /// A content the walk is inside, and the space each of its entries so
-    /// far paints its children in: `None` under a follower nothing places.
+    /// far paints its children in: `None` under a follower nothing places or a
+    /// mesh surface.
     struct Open<'a> {
         node: SceneNodeId,
         content: &'a BoundaryContent,
@@ -239,11 +241,13 @@ pub fn scene_commands(
                     .expect("BUG: each effect entry has a layer, in paint order");
                 top.next_effect += 1;
                 let local = match layer {
-                    Layer::Transform(layer) => Some(*layer.transform()),
+                    Layer::Transform(layer) => Some(layer.transform()),
                     Layer::Follower(_) => version.follower_transform(EntryAddress {
                         node: top.node,
                         entry: index,
                     }),
+                    // Drawn on a mesh of a scene, at no place of the window (ADR-0438).
+                    Layer::MeshSurface(_) => None,
                     layer => {
                         let offset = layer.local_translation();
                         Some(Matrix4::translation(offset.dx, offset.dy, 0.0))
@@ -352,11 +356,11 @@ mod tests {
             root,
             Layer::Offset(OffsetLayer::new(Offset::new(100.0, 0.0))),
         );
-        let follower = tree.push_child(slot, Layer::Follower(FollowerLayer::new(led)));
+        let follower = tree.push_child(slot, Layer::from(FollowerLayer::new(led)));
         tree.push_child(follower, swatch(1));
         let hidden = tree.push_child(
             root,
-            Layer::Follower(FollowerLayer::new(unled).with_show_when_unlinked(false)),
+            Layer::from(FollowerLayer::new(unled).with_show_when_unlinked(false)),
         );
         tree.push_child(hidden, swatch(2));
         tree.push_child(root, swatch(3));

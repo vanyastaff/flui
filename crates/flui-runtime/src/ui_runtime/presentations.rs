@@ -345,6 +345,28 @@ impl UiRuntime {
             .map(|presentation| presentation.closing_requested.get())
     }
 
+    /// Hands `request` to the door of presentation `id`,
+    /// `PresentationState::dispatch_semantics_action`, and answers what the door answers: the
+    /// testing kit's route to the door the hosts and the development agent pass, its closing
+    /// checks and the tap regions' activation included (ADR-0424 §7).
+    ///
+    /// # Errors
+    ///
+    /// [`SemanticsActionError::PresentationClosed`](flui_semantics::SemanticsActionError::PresentationClosed)
+    /// when `id` is not resident or is closing; the error of the request's resolution
+    /// otherwise.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn dispatch_semantics_action_for_test(
+        &self,
+        id: PresentationId,
+        request: flui_semantics::SemanticsActionRequest,
+    ) -> Result<(), flui_semantics::SemanticsActionError> {
+        self.presentations.get(id).map_or(
+            Err(flui_semantics::SemanticsActionError::PresentationClosed),
+            |presentation| presentation.dispatch_semantics_action(request),
+        )
+    }
+
     /// The device pixel ratio `id`'s render pipeline paints and publishes
     /// semantics bounds at — for the dispatcher test proving a `Resized`
     /// event rescales exactly the presentation it was addressed to. `None`

@@ -87,10 +87,9 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Layer {
             Self::Leader(layer) => layer.render(renderer),
             Self::Follower(layer) => layer.render(renderer),
 
-            // Annotation layers (metadata only, no visual rendering)
-            Self::AnnotatedRegion(_) => {
-                // AnnotatedRegion is metadata-only, no visual rendering needed
-            } // Debug/Performance layers
+            // An annotation is metadata only, and the scene walk diverts a mesh surface's
+            // subtree itself (`FramePainter::begin_mesh_surface`): nothing to push here.
+            Self::AnnotatedRegion(_) | Self::MeshSurface(_) => {}
         }
     }
 
@@ -122,8 +121,8 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Layer {
             Self::Leader(layer) => layer.cleanup(renderer),
             Self::Follower(layer) => layer.cleanup(renderer),
 
-            // Annotation layers (metadata only, no cleanup needed)
-            Self::AnnotatedRegion(_) => {} // Debug/Performance layers
+            // Metadata and a diverted subtree: no cleanup needed
+            Self::AnnotatedRegion(_) | Self::MeshSurface(_) => {}
         }
     }
 }
@@ -219,7 +218,7 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Transform
         if self.is_identity() {
             return;
         }
-        renderer.push_transform(self.transform());
+        renderer.push_transform(self);
     }
 
     fn cleanup(&self, renderer: &mut R) {
@@ -239,8 +238,8 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Transform
 /// such as `Src` or `DstOver` composites its whole region with its own
 /// factors, and neither is what painting the children straight onto the
 /// parent does.
-fn opacity_is_identity(layer: &OpacityLayer) -> bool {
-    layer.is_opaque() && layer.blend() == flui_painting::paint::BlendMode::SrcOver
+fn opacity_is_identity(alpha: f64, layer: &OpacityLayer) -> bool {
+    alpha >= 1.0 && layer.blend() == flui_painting::paint::BlendMode::SrcOver
 }
 
 impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for OpacityLayer {
@@ -253,14 +252,20 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for OpacityLa
         if self.has_offset() {
             renderer.push_offset(self.offset());
         }
-        if !opacity_is_identity(self) {
-            renderer.push_opacity_blend(self.alpha() as f32, self.blend());
+        // The alpha at this frame's tick: a tracked layer's sample, any other layer's own
+        // (ADR-0439 §2). `render` and `cleanup` of one frame read the same tick.
+        let alpha = self.alpha_at(renderer.track_time());
+        if !opacity_is_identity(alpha, self) {
+            renderer.push_opacity_blend(alpha as f32, self.blend());
         }
     }
 
     fn cleanup(&self, renderer: &mut R) {
         // Pop in reverse order: first opacity, then offset.
-        if !opacity_is_identity(self) {
+        // The alpha at this frame's tick: a tracked layer's sample, any other layer's own
+        // (ADR-0439 §2). `render` and `cleanup` of one frame read the same tick.
+        let alpha = self.alpha_at(renderer.track_time());
+        if !opacity_is_identity(alpha, self) {
             renderer.pop_opacity();
         }
         if self.has_offset() {

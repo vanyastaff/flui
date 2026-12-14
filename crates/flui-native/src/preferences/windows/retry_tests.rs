@@ -3,7 +3,7 @@
 use super::*;
 use crate::WindowsPlatform;
 use crate::{PlatformError, platform::Platform};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows::Win32::UI::WindowsAndMessaging::WM_QUIT;
 
@@ -26,7 +26,7 @@ fn native_setting_message_replaces_the_cached_observation() {
         source.sample().expect("cached observation").text_scale(),
         Some(expected + 1.0)
     );
-    let observed = Arc::new(Mutex::new(None));
+    let observed = Arc::new(CrossThreadMutex::new(None));
     let output = Arc::clone(&observed);
     let (finish, finished) = std::sync::mpsc::channel();
     let (watchdog_tx, watchdog_rx) = std::sync::mpsc::channel();

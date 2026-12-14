@@ -1,14 +1,14 @@
-//! Affine resample: a texture seen through an affine map, read nearest,
-//! bilinearly, or through a separable 16-tap Mitchell-Netravali bicubic filter,
-//! into a new texture.
+//! Resample: a texture seen through an affine or projective map, read
+//! nearest, bilinearly, or through a separable 16-tap Mitchell-Netravali
+//! bicubic filter, into a target its caller binds.
 //!
-//! [`apply_resample`] is the pass a transform image filter lowers to. Each
-//! output texel shows the source at the map of its centre, so rotation,
-//! shear and scale need no special case. Past the source's edge the sampler
-//! clamps, and past a decal rect the caller gives it reads transparent
-//! black.
-
-use std::sync::Arc;
+//! [`apply_resample`] is the pass a transform image filter and a transform
+//! layer with a perspective row lower to (ADR-0437). Each output texel shows
+//! the source at the map of its centre, divided by its homogeneous coordinate,
+//! so rotation, shear, scale and perspective need no special case and the
+//! perspective is exact per fragment. Past the source's edge the sampler
+//! clamps, past a decal rect the caller gives it, and at or behind the camera
+//! plane (nearer than `homography::W_MIN`), it reads transparent black.
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
@@ -17,104 +17,100 @@ use flui_painting::paint::{ImageSampling, ImageTransform};
 pub(crate) use pipeline::ResamplePipeline;
 
 use crate::{
-    error::GeometryError, resources::GpuResources, resources::texture_pool::PooledTexture,
+    error::GeometryError,
+    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
+    graph::PassTarget,
+    resources::uniform_pool::UniformPool,
 };
 
 mod generated;
+mod homography;
 mod pipeline;
+
+pub(crate) use homography::Homography;
 
 use generated::resample;
 
-/// `source` (of `source_size` texels) resampled into a new texture of
-/// `output_size` texels: the output texel whose centre is `p` shows the
-/// source at `map · p`, both in texels from each texture's top-left corner,
-/// read through `filter`. A point outside `decal` (source texels) reads
-/// transparent black.
+/// `source` (of `source_size` texels) resampled into `target`: the output
+/// texel whose centre is `p` shows the source at `(X, Y) / Z`, where
+/// `(X, Y, Z) = map · (p, 1)`, both in texels from each texture's top-left
+/// corner, read through `filter`. A point outside `decal` (source texels), or
+/// whose `Z` is not positive or exceeds `1 / W_MIN` (a point at or behind the
+/// camera plane, [`Homography`]), reads transparent black. An affine map has
+/// `Z = 1` everywhere.
 #[expect(
     clippy::too_many_arguments,
     reason = "GPU pass functions require device/encoder/pipeline/resources plus the operation inputs"
 )]
 pub(crate) fn apply_resample(
-    map: glam::DAffine2,
+    map: glam::DMat3,
     filter: ResampleFilter,
-    source: &PooledTexture,
+    source: &wgpu::TextureView,
     source_size: (u32, u32),
     decal: Rect<f64>,
-    output_size: (u32, u32),
-    surface_format: wgpu::TextureFormat,
+    target: &PassTarget,
     pipeline: &ResamplePipeline,
-    resources: &mut GpuResources,
-    device: &Arc<wgpu::Device>,
+    uniform_pool: &mut UniformPool,
+    device: &wgpu::Device,
     encoder: &mut crate::frame::encoder::FrameEncoder,
-) -> PooledTexture {
-    let output =
-        resources
-            .layer_texture_pool_mut()
-            .acquire(output_size.0, output_size.1, surface_format);
-    let [xx, yx, xy, yy, x0, y0] = map.to_cols_array();
+) {
+    let (x_axis, y_axis, origin) = (map.x_axis, map.y_axis, map.z_axis);
     let (mode, cubic_bc) = match filter {
         ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
         ResampleFilter::Cubic(cubic) => (1_u32, [cubic.b(), cubic.c()]),
     };
-    let uniform = resample::ResampleUniforms::new(
-        [xx as f32, xy as f32, yx as f32, yy as f32],
-        [x0 as f32, y0 as f32],
-        [source_size.0 as f32, source_size.1 as f32],
+    // `resample.wgsl` tests `all(source >= decal.xy) && all(source <= decal.zw)`
+    // inclusively; emit inverted bounds for an empty decal so even `(0, 0)`
+    // decals to transparent black.
+    let decal_bounds = if decal.is_empty() {
+        [1.0_f32, 1.0, -1.0, -1.0]
+    } else {
         [
             decal.left() as f32,
             decal.top() as f32,
             decal.right() as f32,
             decal.bottom() as f32,
+        ]
+    };
+    let uniform = resample::ResampleUniforms::new(
+        [
+            x_axis.x as f32,
+            y_axis.x as f32,
+            x_axis.y as f32,
+            y_axis.y as f32,
         ],
+        [origin.x as f32, origin.y as f32],
+        [source_size.0 as f32, source_size.1 as f32],
+        decal_bounds,
         cubic_bc,
         mode,
         0,
+        [
+            x_axis.z as f32,
+            y_axis.z as f32,
+            origin.z as f32,
+            homography::W_MIN as f32,
+        ],
     );
-    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
     let sampler = match filter.filter_mode() {
         wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
         wgpu::FilterMode::Linear => &pipeline.linear_sampler,
     };
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Resample Bind Group"),
-        layout: &pipeline.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(source.view()),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    {
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("FLUI Resample Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output.view(),
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
+    encode_single_source_filter(
+        SingleSourceFilterPass {
+            label: "FLUI Resample Pass",
+            pipeline: &pipeline.pipeline,
+            bind_group_layout: &pipeline.bind_group_layout,
+            sampler,
+            uniform_bytes: cast_slice(&[uniform]),
+            source,
+            target,
             timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, &bind_group, &[]);
-        render_pass.draw(0..6, 0..1);
-    }
-    output
+        },
+        uniform_pool,
+        device,
+        encoder,
+    );
 }
 
 /// How a resample reads between texels.

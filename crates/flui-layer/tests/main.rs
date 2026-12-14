@@ -33,6 +33,8 @@ mod scene_links;
 mod scene_reclaim;
 #[path = "texture_registry.rs"]
 mod texture_registry;
+#[path = "track.rs"]
+mod track;
 
 /// Each row is a plain function; a failing row is named.
 fn run_rows(family: &str, rows: &[(&str, fn())]) {
@@ -448,6 +450,18 @@ fn scene_patch_damage() {
                 d::a_hidden_follower_hides_the_followers_of_the_leader_inside_it,
             ),
             (
+                "a_motion_flip_damages_the_scope_once",
+                d::a_motion_flip_damages_the_scope_once,
+            ),
+            (
+                "a_repaint_inside_a_mesh_surface_damages_its_viewport",
+                d::a_repaint_inside_a_mesh_surface_damages_its_viewport,
+            ),
+            (
+                "a_moving_link_adds_a_pixel_to_every_footprint_below_it",
+                d::a_moving_link_adds_a_pixel_to_every_footprint_below_it,
+            ),
+            (
                 "damage_under_a_fractional_clip_edge_takes_the_shared_pixel",
                 d::damage_under_a_fractional_clip_edge_takes_the_shared_pixel,
             ),
@@ -632,4 +646,65 @@ fn a_content_is_not_truncated_under_an_effect_opened_after_the_mark() {
 #[should_panic(expected = "BUG: a content is truncated to a mark that is not a place of it")]
 fn a_content_is_not_truncated_to_a_mark_of_another_content() {
     scene::a_content_is_not_truncated_to_a_mark_of_another_content();
+}
+
+/// A motion track is a pure function of time: a spring's exact response and a cubic Bézier
+/// easing, the layers that carry them, and the scene's account of when they settle
+/// (ADR-0439).
+#[test]
+fn motion_tracks() {
+    use track as t;
+    run_rows(
+        "motion_tracks",
+        &[
+            (
+                "a_spring_follows_its_equation_in_every_damping_case",
+                t::a_spring_follows_its_equation_in_every_damping_case,
+            ),
+            (
+                "a_spring_holds_its_rest_from_the_time_it_settles",
+                t::a_spring_holds_its_rest_from_the_time_it_settles,
+            ),
+            (
+                "a_spring_released_within_its_rest_distance_is_settled_at_once",
+                t::a_spring_released_within_its_rest_distance_is_settled_at_once,
+            ),
+            (
+                "a_retargeted_track_keeps_value_and_velocity",
+                t::a_retargeted_track_keeps_value_and_velocity,
+            ),
+            (
+                "a_bezier_track_follows_its_curve",
+                t::a_bezier_track_follows_its_curve,
+            ),
+            (
+                "a_scaled_track_draws_its_motion_in_the_new_unit",
+                t::a_scaled_track_draws_its_motion_in_the_new_unit,
+            ),
+            (
+                "a_refused_track_names_its_reason",
+                t::a_refused_track_names_its_reason,
+            ),
+            (
+                "a_tracked_layer_samples_its_matrix_and_alpha",
+                t::a_tracked_layer_samples_its_matrix_and_alpha,
+            ),
+            (
+                "a_scene_reports_when_its_last_track_settles",
+                t::a_scene_reports_when_its_last_track_settles,
+            ),
+        ],
+    );
+}
+
+/// Sampling tracks at a raster tick allocates nothing (ADR-0439, "Targets").
+#[test]
+fn sampling_a_track_allocates_nothing() {
+    track::sampling_a_track_allocates_nothing();
+}
+
+/// Warm `LayerDiffer::diff` over 200 boundaries allocates zero heap blocks.
+#[test]
+fn warm_layer_differ_over_200_boundaries_allocates_zero_heap() {
+    scene_damage::warm_layer_differ_over_200_boundaries_allocates_zero_heap();
 }

@@ -45,24 +45,28 @@ pub struct OffsetLayer {
 impl OffsetLayer {
     /// Translates the subtree by `offset`.
     #[inline]
+    #[must_use]
     pub const fn new(offset: Offset<f64>) -> Self {
         Self { offset }
     }
 
     /// The identity translation.
     #[inline]
+    #[must_use]
     pub const fn zero() -> Self {
         Self::new(Offset::ZERO)
     }
 
     /// The translation applied to the subtree.
     #[inline]
+    #[must_use]
     pub const fn offset(&self) -> Offset<f64> {
         self.offset
     }
 
     /// Whether this layer translates by nothing (the engine pushes no transform for it).
     #[inline]
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         self.offset.is_zero()
     }

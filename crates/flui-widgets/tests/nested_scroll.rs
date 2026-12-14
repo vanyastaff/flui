@@ -3679,6 +3679,11 @@ pub(crate) fn a_fling_handed_across_the_boundary_keeps_its_speed() {
         let first = (crossing + 1..track.len())
             .find(|&index| track[index].1 != track[index - 1].1)
             .expect("the outer list runs the residual");
+        assert_eq!(
+            first,
+            crossing + 1,
+            "{device:?}: the outer list moves on the frame right after the inner run ends: {track:?}"
+        );
         let outer_speed = (track[first].1 - track[first - 1].1) / frame;
         assert!(
             close_by(outer_speed, residual, 0.1),
@@ -4025,7 +4030,7 @@ pub(crate) fn shared_connection_hears_a_sequence_once() {
         laid.replay(&press(device, at(150.0, 100.0)));
         settle(&mut laid);
         let unique = |ids: &[InputSequenceId]| {
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = rustc_hash::FxHashSet::default();
             ids.iter().all(|id| seen.insert(*id))
         };
         let started = top.started();

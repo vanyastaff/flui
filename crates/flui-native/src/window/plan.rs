@@ -12,11 +12,11 @@
 #![forbid(unsafe_code)]
 
 use flui_foundation::geometry::{DevicePixelRatio, Point, Size};
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::{
     DisplaySnapshot, WindowCapabilities, WindowGeometry, WindowMode, WindowOptions, WindowPosition,
     WindowReveal,
 };
-use parking_lot::Mutex;
 
 use crate::window::desktop::DisplayFrame;
 
@@ -175,7 +175,7 @@ impl OpenPlan {
 /// frame.
 #[derive(Debug, Default)]
 pub(crate) struct FrameInset {
-    measured: Mutex<Option<Size<i32>>>,
+    measured: CrossThreadMutex<Option<Size<i32>>>,
 }
 
 impl FrameInset {

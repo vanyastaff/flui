@@ -23,4 +23,5 @@ fn trybuild_ui() {
     cases.pass("tests/compile_pass/scale_pan_or_scale.rs");
     cases.pass("tests/compile_pass/gesture_detail_constructors.rs");
     cases.pass("tests/compile_pass/owner_local_captures.rs");
+    cases.compile_fail("tests/compile_fail/a_focus_identity_is_not_a_pointer_id.rs");
 }

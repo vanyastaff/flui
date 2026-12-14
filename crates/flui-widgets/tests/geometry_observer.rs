@@ -50,20 +50,23 @@ struct Square {
     side: SharedSignal<f64>,
 }
 
-struct SquareState;
+struct SquareState {
+    side: Signal<f64>,
+}
 
 impl StatefulView for Square {
     type State = SquareState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        self.side.bind(ctx);
-        SquareState
+        SquareState {
+            side: self.side.bind(ctx),
+        }
     }
 }
 
 impl ViewState<Square> for SquareState {
-    fn build(&self, view: &Square, ctx: &dyn BuildContext) -> impl IntoView {
-        let side = view.side.get(ctx);
+    fn build(&self, _view: &Square, ctx: &dyn BuildContext) -> impl IntoView {
+        let side = self.side.get(ctx);
         SizedBox::new(side, side)
     }
 }
@@ -253,29 +256,30 @@ struct Heard {
     heard: Option<SharedSignal<u32>>,
 }
 
-struct HeardState;
+struct HeardState {
+    heard: Option<Signal<u32>>,
+}
 
 impl StatefulView for Heard {
     type State = HeardState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        if let Some(heard) = &self.heard {
-            heard.bind(ctx);
+        HeardState {
+            heard: self.heard.as_ref().map(|heard| heard.bind(ctx)),
         }
-        HeardState
     }
 }
 
 impl ViewState<Heard> for HeardState {
     fn build(&self, view: &Heard, ctx: &dyn BuildContext) -> impl IntoView {
-        let count = view.heard.as_ref().map_or(0, |heard| heard.get(ctx));
-        let heard = view.heard.clone();
+        let count = self.heard.map_or(0, |heard| heard.get(ctx));
+        let heard = self.heard;
         at_ten(Column::new((
             GeometryObserver::new(
                 move |ctx, _geometry| {
-                    if let Some(heard) = &heard {
+                    if let Some(heard) = heard {
                         heard
-                            .update_in(ctx, |count| *count += 1)
+                            .update(ctx, |count| *count += 1)
                             .expect("written after the frame");
                     }
                 },
@@ -321,6 +325,46 @@ fn an_observer_that_changes_nothing_requests_no_frame() {
     );
 }
 
+/// A square of `side` under an observer whose callback grows it by 20 up to
+/// 60, writing the side through the context the callback is handed.
+#[derive(Clone, StatefulView)]
+struct Grows {
+    side: SharedSignal<f64>,
+    reports: Reports,
+}
+
+struct GrowsState {
+    side: Signal<f64>,
+}
+
+impl StatefulView for Grows {
+    type State = GrowsState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        GrowsState {
+            side: self.side.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<Grows> for GrowsState {
+    fn build(&self, view: &Grows, ctx: &dyn BuildContext) -> impl IntoView {
+        let side = self.side;
+        let reports = Rc::clone(&view.reports);
+        let width = side.get(ctx);
+        GeometryObserver::new(
+            move |ctx: &mut EventContext<'_>, geometry: ObservedGeometry| {
+                reports.borrow_mut().push(geometry);
+                if geometry.size.width < 60.0 {
+                    side.set(ctx, geometry.size.width + 20.0)
+                        .expect("written after the frame");
+                }
+            },
+            SizedBox::new(width, width),
+        )
+    }
+}
+
 /// A callback that grows its own child by 20 up to 60: a shrink to 20 is
 /// heard, then 40 and 60, each in a frame of its own one frame after the
 /// size it read, and the window settles once the callback stops writing.
@@ -328,21 +372,10 @@ fn an_observer_that_changes_nothing_requests_no_frame() {
 fn an_observer_callback_that_resizes_its_subtree_settles() {
     let reports = Reports::default();
     let side = SharedSignal::new(60.0);
-    let grows = {
-        let reports = Rc::clone(&reports);
-        let side = side.clone();
-        move |ctx: &mut EventContext<'_>, geometry: ObservedGeometry| {
-            reports.borrow_mut().push(geometry);
-            if geometry.size.width < 60.0 {
-                side.set_in(ctx, geometry.size.width + 20.0)
-                    .expect("written after the frame");
-            }
-        }
-    };
-    let mut t = Tester::mount(at_ten(GeometryObserver::new(
-        grows,
-        Square { side: side.clone() },
-    )));
+    let mut t = Tester::mount(at_ten(Grows {
+        side: side.clone(),
+        reports: Rc::clone(&reports),
+    }));
     let widths = |reports: &Reports| -> Vec<f64> {
         reports
             .borrow()
@@ -750,4 +783,140 @@ fn an_observer_under_a_transform_that_scales_to_nothing_reports_nothing() {
     )));
     assert_eq!(placements(&reports), []);
     t.finish();
+}
+
+/// A scale-factor change that leaves a child stationary reports nothing, while
+/// a logical move canceled in device pixels (x = 20 at scale 1 to x = 10 at
+/// scale 2) is reported in logical pixels.
+#[test]
+fn a_scale_factor_change_reports_a_logical_move_and_not_a_stationary_child() {
+    use flui_foundation::geometry::DevicePixelRatio;
+
+    let reports = Reports::default();
+    let left = SharedSignal::new(20.0);
+    let mut t = Tester::mount(Align::new(Alignment::TOP_LEFT).child(Row::new(vec![
+        Square { side: left.clone() }.boxed(),
+        GeometryObserver::new(recording(&reports), SizedBox::new(20.0, 20.0)).boxed(),
+    ])));
+    assert_eq!(
+        placements(&reports),
+        [(square(20.0), Some(Point::new(20.0, 0.0)))]
+    );
+
+    // Scale 1 -> 2 with no logical move: stationary child is not reported.
+    t.platform()
+        .set_scale_factor(DevicePixelRatio::try_new(2.0).expect("valid dpr"));
+    t.settle();
+    assert_eq!(
+        placements(&reports),
+        [(square(20.0), Some(Point::new(20.0, 0.0)))],
+        "stationary child reports nothing on scale change"
+    );
+
+    // Reset to scale 1 (still stationary).
+    t.platform().set_scale_factor(DevicePixelRatio::ONE);
+    t.settle();
+    assert_eq!(placements(&reports).len(), 1);
+
+    // Move x = 20 -> 10 while scaling 1 -> 2: device x stays 20, logical x
+    // changes to 10 and must be reported.
+    left.set(10.0);
+    t.platform()
+        .set_scale_factor(DevicePixelRatio::try_new(2.0).expect("valid dpr"));
+    t.settle();
+    assert_eq!(
+        placements(&reports),
+        [
+            (square(20.0), Some(Point::new(20.0, 0.0))),
+            (square(20.0), Some(Point::new(10.0, 0.0))),
+        ],
+        "logical move canceled in device pixels is reported"
+    );
+    t.finish();
+}
+
+/// A child that goes offstage in a frame whose earlier post-frame callback
+/// panics, and returns onstage at its former place before the deferred
+/// delivery runs, still reports its return.
+#[test]
+fn an_offstage_round_trip_spanned_by_a_deferred_delivery_reports_the_return() {
+    #[derive(Clone, StatefulView)]
+    struct Gate {
+        offstage: SharedSignal<bool>,
+        child: BoxedView,
+    }
+
+    struct GateState {
+        offstage: Signal<bool>,
+    }
+
+    impl StatefulView for Gate {
+        type State = GateState;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            GateState {
+                offstage: self.offstage.bind(ctx),
+            }
+        }
+    }
+
+    impl ViewState<Gate> for GateState {
+        fn build(&self, view: &Gate, ctx: &dyn BuildContext) -> impl IntoView {
+            Offstage::new()
+                .offstage(self.offstage.get(ctx))
+                .child(view.child.clone())
+        }
+    }
+
+    let first_side = SharedSignal::new(20.0);
+    let offstage = SharedSignal::new(false);
+    let panics = Rc::new(Cell::new(false));
+    let second = Reports::default();
+    let failing = {
+        let panics = Rc::clone(&panics);
+        move |_ctx: &mut EventContext<'_>, _geometry: ObservedGeometry| {
+            assert!(!panics.get(), "observer failure");
+        }
+    };
+    let mut t = Tester::mount(at_ten(
+        Column::new((
+            GeometryObserver::new(
+                failing,
+                Square {
+                    side: first_side.clone(),
+                },
+            ),
+            Gate {
+                offstage: offstage.clone(),
+                child: GeometryObserver::new(recording(&second), SizedBox::new(20.0, 20.0)).boxed(),
+            },
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Start),
+    ));
+    assert_eq!(second.borrow().len(), 1, "initial report");
+
+    // Frame 1: first observer panics in the post-frame lane while second goes
+    // offstage, deferring second's removal delivery to the next frame.
+    panics.set(true);
+    first_side.set(30.0);
+    offstage.set(true);
+    let raised = catch(|| t.pump()).expect_err("first observer panics");
+    assert!(
+        format!("{raised:?}").contains("observer failure"),
+        "{raised:?}"
+    );
+    panics.set(false);
+    assert_eq!(second.borrow().len(), 1, "deferred by panic");
+
+    // Before frame 2 paints, restore first_side and bring second back onstage
+    // at its exact former place.
+    first_side.set(20.0);
+    offstage.set(false);
+    t.settle();
+    assert_eq!(
+        second.borrow().len(),
+        2,
+        "return from offstage is reported even when a deferred delivery spanned the round trip"
+    );
+    t.finish_unchecked("a frame of the test raised a panic on purpose");
 }

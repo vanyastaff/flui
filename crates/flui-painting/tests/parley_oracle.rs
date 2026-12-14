@@ -8,8 +8,8 @@
 //! the same face bytes, glyph, size and bin, recorded from it before it left
 //! the workspace (`support/raster_recorded.rs`).
 
+use rustc_hash::FxHashSet;
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use flui_painting::glyphs::{
@@ -397,7 +397,7 @@ pub(crate) fn rasterizer_matches_the_recorded_reference() {
         let mut shaper = Shaper::new();
         let family = shaper.register(sample.face.to_vec());
         let mut rasterizer = FontRasterizer::new();
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         for size in SIZES {
             for origin in ORIGINS {
                 let keys: Vec<GlyphKey> = place(

@@ -199,8 +199,6 @@
 // first on every target.
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
-// Ids the process or the OS mints hash with `rustc_hash`; std tables keyed by application values say so.
-#![warn(clippy::disallowed_types)]
 
 pub(crate) mod accessibility;
 // The typed Android SDK bindings `tools/android-sdk-bindings.sh` generates (ADR-0377 §5).
@@ -241,6 +239,10 @@ mod hosts;
 #[doc(hidden)]
 pub mod input;
 pub use input::event_timestamp_ns;
+#[cfg(any(target_arch = "wasm32", test))]
+mod web_platform;
+#[cfg(target_arch = "wasm32")]
+pub use web_platform::web_client_platform;
 
 // The identifier a host is started with (`CurrentHost::start_with`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -336,7 +338,7 @@ pub use owner::frame_timing::{frame_request_aged, frame_request_now, frame_reque
 // Each has this one path (ADR-0151 §9).
 pub use host_window::HostWindow;
 pub use platform::{AppHandler, ExitAnswer, Platform, QuitAnswer};
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(unix)]
 pub use process::current_user_id;
 #[cfg(windows)]
 pub use process::current_user_sid;

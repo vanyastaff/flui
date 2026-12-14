@@ -29,25 +29,6 @@ pub(super) struct RenderedMain {
     pub(super) installation: super::installed_host::Installation,
 }
 
-struct InstallRollback {
-    window: Rc<dyn PlatformWindow>,
-    dispatcher: Option<PresentationDispatcher>,
-    committed: bool,
-}
-impl Drop for InstallRollback {
-    fn drop(&mut self) {
-        if self.committed {
-            return;
-        }
-        if let Some(dispatcher) = self.dispatcher {
-            crate::app::application_control::contain(|| close_this_window(dispatcher));
-        }
-        crate::app::application_control::contain(|| {
-            super::discard_window(self.window.as_ref(), "a rolled-back main window");
-        });
-    }
-}
-
 /// What a window this module's runner renders into carries from its open to
 /// its installation: the handler it is opened with, and the placement it
 /// opens from when it remembers one.
@@ -160,11 +141,20 @@ where
     let presentation_window = super::presentation_window(Rc::clone(&host_window))
         .with_pointer_resampling(config.pointer_resampling);
     let window = Rc::clone(presentation_window.window());
-    let mut rollback = InstallRollback {
-        window: Rc::clone(&window),
-        dispatcher: None,
-        committed: false,
-    };
+    let mut rollback = std::mem::DropGuard::new(
+        (Rc::clone(&window), None::<PresentationDispatcher>),
+        |(window, dispatcher)| {
+            let released =
+                APP_RUNTIME.with(|slot| slot.borrow().release_redraw_window_for(window.id()));
+            crate::app::application_control::contain(|| drop(released));
+            if let Some(dispatcher) = dispatcher {
+                crate::app::application_control::contain(|| close_this_window(dispatcher));
+            }
+            crate::app::application_control::contain(|| {
+                super::discard_window(window.as_ref(), "a rolled-back main window");
+            });
+        },
+    );
     // The reveal deadline belongs to this presentation. The native frame
     // registry retains its metadata even while its driver is leased.
 
@@ -254,7 +244,7 @@ where
     let mut installation = prepare_ui_runtime_alongside(ui_runtime, Rc::clone(&window));
     installation.lend_opened(opened);
     let owner_dispatch = installation.dispatcher();
-    rollback.dispatcher = Some(owner_dispatch);
+    rollback.1 = Some(owner_dispatch);
 
     // 3c1. Wire this presentation into the close-request seam: the
     // application's own answer to "may this window close?", plus the entry
@@ -424,7 +414,9 @@ where
     // `dispatch_platform_ui_runtime`; if the slot were still empty at that
     // point, anything resolving it during that frame would silently
     // no-op instead of waking the loop.
-    APP_RUNTIME.with(|slot| slot.borrow().set_redraw_window(Rc::clone(&window)));
+    let displaced =
+        APP_RUNTIME.with(|slot| slot.borrow().register_redraw_window(Rc::clone(&window)));
+    drop(displaced);
 
     // Start the host through the shared lifecycle dispatch. Each
     // presentation derives its initial state from observed native facts,
@@ -440,7 +432,7 @@ where
     // Publication applies the initial observations before waking or announcing
     // the window. Reentrant callers retain the pending completion receipt.
     let installation = installation.submit();
-    rollback.committed = true;
+    let _ = std::mem::DropGuard::dismiss(rollback);
     Ok(RenderedMain {
         window: host_window,
         address: owner_dispatch.address,
@@ -617,7 +609,7 @@ impl DesktopFrameDriver {
         // The gate half of the wake runs inside one ui_runtime entry and
         // decides; the pump below enters the ui_runtime itself.
         let raster_deadline = self.raster.frame_deadline();
-        let (action, now, display_color, plugin_frame) = ui_runtime.enter(|ui_runtime| {
+        let (action, now, display_color, plugin_frame, seen) = ui_runtime.enter(|ui_runtime| {
             code_reload_frame.poll_and_apply(ui_runtime);
 
             let scheduler = ui_runtime.scheduler();
@@ -647,7 +639,13 @@ impl DesktopFrameDriver {
             // plugin's present stands the fallback down below, so the gate is
             // left no deferral to consume.
             if let Some(owned) = scene_plugin.own_frame(ui_runtime, raster) {
-                return (WakeAction::Skip, now, None, Some(owned));
+                return (
+                    WakeAction::Skip,
+                    now,
+                    None,
+                    Some(owned),
+                    ui_runtime.presentation_is_seen(presentation),
+                );
             }
 
             // The device's next rebuild is a dirty source as well as a wake
@@ -679,6 +677,7 @@ impl DesktopFrameDriver {
                     .window_display(presentation)
                     .and_then(|display| display.color),
                 None,
+                ui_runtime.presentation_is_seen(presentation),
             )
         });
 
@@ -722,8 +721,23 @@ impl DesktopFrameDriver {
         // The frame: `UiRuntime::pump` at `now` through the window's slot,
         // after the application's rebuild request, a changed display colour
         // profile (HDR switched, a move to another monitor, ADR-0256 §6) and
-        // a turn of the executor (`RasterSlot::pump`).
-        let presented = self.raster.pump(ui_runtime, now, display_color);
+        // a turn of the executor (`RasterSlot::pump`). A window that cannot
+        // be seen, as the runtime or its window says now (an observation can
+        // still wait in the owner's queue), is hidden again after its owed
+        // frame, even when the frame unwinds.
+        let mut caught = FirstPanic::new();
+        let presented = caught.contain(|| self.raster.pump(ui_runtime, now, display_color));
+        caught.contain(|| {
+            let window_seen = self
+                .reveal_window
+                .upgrade()
+                .is_none_or(|window| window.state().is_seen());
+            if !seen || !window_seen {
+                self.raster.show(false);
+            }
+        });
+        caught.resume();
+        let presented = presented.expect("BUG: the frame ran when no panic resumed");
 
         // Frame-pacing fallback (ADR-0353). A frame that reached `present()`
         // needs no bound: the present blocked at vsync or the compositor is

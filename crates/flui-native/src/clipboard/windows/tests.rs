@@ -23,7 +23,7 @@
 //! remote-desktop client reads every change): no assertion depends on its
 //! absence beyond waiting up to [`ANSWER_WITHIN`] for it to let go.
 
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -43,7 +43,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 const SAVE_WITHIN: Duration = Duration::from_secs(5 * 31);
 
 /// Serialises this module's tests within one process.
-static SERIAL: Mutex<()> = Mutex::new(());
+static SERIAL: CrossThreadMutex<()> = CrossThreadMutex::new(());
 
 /// The formats the guard saves and restores: plain global memory with no
 /// handle inside, reproduced whole by a copy of its bytes.
@@ -60,7 +60,7 @@ const SAVED_FORMATS: [u32; 5] = [
 struct ClipboardTest {
     /// `None` when the save was not answered in time: nothing is restored.
     saved: Option<Vec<(u32, Vec<u8>)>>,
-    _serial: MutexGuard<'static, ()>,
+    _serial: CrossThreadMutexGuard<'static, ()>,
 }
 
 impl ClipboardTest {
@@ -1001,4 +1001,61 @@ fn an_expiring_entry_clears_only_while_the_clipboard_still_holds_it() {
         ExpiredClear::Cleared
     );
     assert_eq!(read_and_wait(&clipboard), Ok(None));
+}
+
+#[test]
+fn windows_clipboard_round_trips_html_and_custom_mime_and_enforces_limits() {
+    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
+
+    let _test = ClipboardTest::begin();
+    let clipboard = WindowsClipboard::new();
+    let custom_mime = Mime::new("application/x-flui-clipboard-test");
+    let payload_bytes: Arc<[u8]> = Arc::from([0xDE_u8, 0xAD, 0xBE, 0xEF, 0x42]);
+    let write = ClipboardWrite::text("plain-fallback")
+        .with(TransferPayload::Html("<b>hello</b>".into()))
+        .with(TransferPayload::Custom {
+            mime: custom_mime.clone(),
+            bytes: Arc::clone(&payload_bytes),
+        });
+    assert_eq!(write_entry_and_wait(&clipboard, write), Ok(()));
+
+    let read_payload = |ask: ClipboardAsk| -> ClipboardPayloadRead {
+        let owner = SettlingOwner::new();
+        let (mut done, answer) = owner.pending::<ClipboardPayloadRead>();
+        clipboard.read(ask, answer);
+        owner
+            .settle_within(&mut done, ANSWER_WITHIN)
+            .expect("Win32 rich clipboard read settles")
+            .expect("not abandoned")
+    };
+
+    assert_eq!(
+        read_payload(ClipboardAsk::new(
+            vec![ClipboardFormat::Html, ClipboardFormat::Text],
+            TransferLimits::default(),
+        )),
+        Ok(Some(TransferPayload::Html("<b>hello</b>".into())))
+    );
+    assert_eq!(
+        read_payload(ClipboardAsk::new(
+            vec![ClipboardFormat::Media(custom_mime.clone())],
+            TransferLimits::default(),
+        )),
+        Ok(Some(TransferPayload::Custom {
+            mime: custom_mime.clone(),
+            bytes: payload_bytes,
+        }))
+    );
+    assert_eq!(
+        read_payload(ClipboardAsk::new(
+            vec![ClipboardFormat::Media(custom_mime)],
+            TransferLimits::default().with_max_bytes(2),
+        )),
+        Err(ClipboardError::TooLarge)
+    );
+    assert_eq!(
+        read_and_wait(&clipboard),
+        Ok(Some("plain-fallback".to_owned()))
+    );
 }

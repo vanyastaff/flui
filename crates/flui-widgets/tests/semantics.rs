@@ -1465,8 +1465,7 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
     let sink = Rc::clone(&delivered);
     laid.pipeline_owner().with_mut(|owner| {
         owner.set_semantics_update_callback(Rc::new(move |update| {
-            let ids: std::collections::HashSet<_> =
-                update.nodes.iter().map(|(id, _)| *id).collect();
+            let ids: rustc_hash::FxHashSet<_> = update.nodes.iter().map(|(id, _)| *id).collect();
             assert_eq!(
                 ids.len(),
                 update.nodes.len(),

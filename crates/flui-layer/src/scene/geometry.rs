@@ -19,7 +19,7 @@ use super::content::{BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::id::NodeKey;
 use super::version::{Address, NodeRecord, VersionInner};
 use crate::damage::closure::{device_spread, footprint, moved};
-use crate::layer::Layer;
+use crate::layer::{Layer, Motion};
 use crate::link::{MAX_FOLLOWER_NESTING, invert};
 use crate::{LayerLink, LeaderClip};
 
@@ -27,16 +27,18 @@ use crate::{LayerLink, LeaderClip};
 /// outward.
 ///
 /// A step names its map rather than holding one: a placement or a layer's
-/// offset is a translation, a transform layer's matrix is borrowed from the
-/// layer, and a follower's resolved map is held once by its chain
-/// ([`Links`]), so a step stays the size of a rect and a chain copies no
-/// matrices.
+/// offset is a translation, a transform layer is borrowed by reference, and a
+/// follower's resolved map is held once by its chain ([`Links`]), so a step
+/// stays the size of a rect and a chain copies no matrices.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Link<'v> {
     /// The inner space is the outer one moved by this offset.
     Translate(Offset),
-    /// The inner space's map into the outer one, a transform layer's own.
-    Matrix(&'v Matrix4),
+    /// The inner space's map into the outer one, a transform layer's own,
+    /// with the motion its driver states: the engine carries a moving
+    /// translation in whole device pixels, which can land what it holds up
+    /// to half a pixel from its true place (ADR-0425 §3).
+    Matrix(&'v crate::TransformLayer),
     /// The inner space's map into the outer one, a follower's: the resolved
     /// map at this index of its chain.
     Resolved(usize),
@@ -52,6 +54,25 @@ pub(crate) enum Link<'v> {
     Hidden,
 }
 
+impl Link<'_> {
+    /// The device pixels this step's map can land what it holds from its true
+    /// place, rounded up: one for a moving translation, which the engine
+    /// carries in whole device pixels (ADR-0425 §3), and none for any other
+    /// step. A moving matrix that is not a translation is drawn at its true
+    /// matrix and adds nothing.
+    fn carried(&self) -> f64 {
+        match self {
+            Self::Matrix(layer)
+                if layer.motion() == Motion::Moving
+                    && layer.transform().as_translation().is_some() =>
+            {
+                1.0
+            }
+            _ => 0.0,
+        }
+    }
+}
+
 /// A chain of steps, outermost first, and the follower maps its
 /// [`Link::Resolved`] steps name.
 #[derive(Debug, Clone, Default)]
@@ -62,9 +83,9 @@ pub(crate) struct Links<'v> {
 
 /// The map one step applies.
 #[derive(Clone, Copy)]
-enum Map<'m> {
+enum Map {
     Translate(Offset),
-    Matrix(&'m Matrix4),
+    Matrix(Matrix4),
 }
 
 impl<'v> Links<'v> {
@@ -84,11 +105,11 @@ impl<'v> Links<'v> {
 
     /// The map `link`, a step of this chain, applies; `None` for a step that
     /// maps nothing.
-    fn map(&self, link: &Link<'v>) -> Option<Map<'_>> {
+    fn map(&self, link: &Link<'v>) -> Option<Map> {
         match *link {
             Link::Translate(offset) => Some(Map::Translate(offset)),
-            Link::Matrix(matrix) => Some(Map::Matrix(matrix)),
-            Link::Resolved(index) => Some(Map::Matrix(&self.resolved[index])),
+            Link::Matrix(layer) => Some(Map::Matrix(layer.transform())),
+            Link::Resolved(index) => Some(Map::Matrix(self.resolved[index])),
             Link::Clip(_) | Link::Filter(_) | Link::Extent(_) | Link::Everywhere | Link::Hidden => {
                 None
             }
@@ -96,12 +117,12 @@ impl<'v> Links<'v> {
     }
 }
 
-impl Map<'_> {
+impl Map {
     /// `rect` mapped by this map, covered by a rect.
     fn rect(self, rect: Rect<f64>) -> Reach {
         match self {
             Self::Translate(offset) => translated(rect, offset),
-            Self::Matrix(matrix) => mapped(matrix, rect),
+            Self::Matrix(matrix) => mapped(&matrix, rect),
         }
     }
 
@@ -115,7 +136,7 @@ impl Map<'_> {
                     ctm.m[12 + row] += ctm.m[row] * offset.dx + ctm.m[4 + row] * offset.dy;
                 }
             }
-            Self::Matrix(matrix) => *ctm *= *matrix,
+            Self::Matrix(matrix) => *ctm *= matrix,
         }
     }
 }
@@ -158,7 +179,8 @@ impl Scope {
 
     /// The scope as the space `links` (outermost first) lead out to holds
     /// it, one step at a time from the innermost. A filter moves what it
-    /// takes and adds its spread to the kernel (`device_spread`); a clip
+    /// takes and adds its spread to the kernel (`device_spread`), and a
+    /// moving translation adds the pixel it carries (ADR-0425 §3); a clip
     /// over a scope with a kernel bounds it by the clip, its kernel spent,
     /// since a local bound cannot hold device pixels but the clip still
     /// bounds all they draw. A clip that cuts away all of a scope keeps the
@@ -174,7 +196,7 @@ impl Scope {
         for link in &links.steps {
             shrink.push(scale);
             if let Some(Map::Matrix(matrix)) = links.map(link) {
-                scale *= least_scale(matrix);
+                scale *= least_scale(&matrix);
             }
         }
         links
@@ -183,12 +205,12 @@ impl Scope {
             .zip(shrink)
             .rev()
             .fold(self, |scope, (link, scale)| match *link {
-                Link::Translate(_) | Link::Matrix(_) | Link::Resolved(_) => Self {
+                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => Self {
                     local: match (scope.local, links.map(link)) {
                         (Reach::Rect(rect), Some(map)) => map.rect(rect),
                         (other, _) => other,
                     },
-                    ..scope
+                    kernel: scope.kernel + link.carried(),
                 },
                 Link::Hidden => Self::EMPTY,
                 Link::Clip(clip) if scope.kernel > 0.0 && scope.local != Reach::Nothing => Self {
@@ -246,7 +268,7 @@ pub(crate) fn least_scale_of(links: &Links<'_>) -> f64 {
         .steps
         .iter()
         .filter_map(|link| match links.map(link) {
-            Some(Map::Matrix(matrix)) => Some(least_scale(matrix)),
+            Some(Map::Matrix(matrix)) => Some(least_scale(&matrix)),
             Some(Map::Translate(_)) | None => None,
         })
         .product()
@@ -388,40 +410,45 @@ enum Spread {
 /// mapped out through each of them to the surface, grown by `kernel` device
 /// pixels once mapped and before the links' clips and filters: the
 /// device-space spread of the filters inside it, which bounds in a local
-/// space cannot hold.
+/// space cannot hold. Each moving translation of the chain grows what it
+/// holds by one device pixel more, the clips, filters and extents inside it
+/// with the reach (ADR-0425 §3).
 pub(crate) fn map_out_spread(links: &Links<'_>, reach: Reach, kernel: f64) -> Reach {
     // The map from the space of each step that reads it (a clip, a filter,
-    // an extent) into the outermost, in chain order.
-    let mut ctms: SmallVec<[Matrix4; 4]> = SmallVec::new();
+    // an extent) into the outermost, in chain order, with the pixels the
+    // moving translations outside it carry.
+    let mut ctms: SmallVec<[(Matrix4, f64); 4]> = SmallVec::new();
     let mut ctm = Matrix4::IDENTITY;
+    let mut carried = 0.0;
     for link in &links.steps {
         match link {
-            Link::Clip(_) | Link::Filter(_) | Link::Extent(_) => ctms.push(ctm),
+            Link::Clip(_) | Link::Filter(_) | Link::Extent(_) => ctms.push((ctm, carried)),
             Link::Hidden | Link::Everywhere => {}
-            Link::Translate(_) | Link::Matrix(_) | Link::Resolved(_) => {
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);
                 }
+                carried += link.carried();
             }
         }
     }
     let mut out = match reach {
-        Reach::Rect(rect) => mapped(&ctm, rect).spread(kernel),
+        Reach::Rect(rect) => mapped(&ctm, rect).spread(kernel + carried),
         other => other,
     };
     for link in links.steps.iter().rev() {
         out = match *link {
-            Link::Translate(_) | Link::Matrix(_) | Link::Resolved(_) => out,
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => out,
             Link::Hidden => Reach::Nothing,
             Link::Everywhere => Reach::Unbounded,
             Link::Clip(_) | Link::Filter(_) | Link::Extent(_) => {
-                let ctm = ctms
+                let (ctm, carried) = ctms
                     .pop()
                     .expect("BUG: every clip, filter and extent of the chain has its map");
                 match *link {
-                    Link::Clip(clip) => clipped(out, pixels_of(mapped(&ctm, clip))),
+                    Link::Clip(clip) => clipped(out, pixels_of(mapped(&ctm, clip)).spread(carried)),
                     Link::Filter(filter) => filtered(filter, out, &ctm, Spread::Reach),
-                    Link::Extent(rect) => out.union(mapped(&ctm, rect)),
+                    Link::Extent(rect) => out.union(mapped(&ctm, rect).spread(carried)),
                     _ => out,
                 }
             }
@@ -686,7 +713,15 @@ impl<'v> Geometry<'v> {
         resolution: Option<Result<Matrix4, Unresolved>>,
     ) {
         match layer {
-            Layer::Transform(transform) => out.push(Link::Matrix(transform.transform())),
+            Layer::Transform(transform) => {
+                out.push(Link::Matrix(transform));
+                // A track moves what is inside with time alone: it can land anywhere the
+                // clips outside it allow, so no cull drops it and a change to it reaches
+                // them all (ADR-0439 §5).
+                if transform.track().is_some() {
+                    out.push(Link::Everywhere);
+                }
+            }
             Layer::Follower(_) => match resolution.unwrap_or_else(|| self.resolve(at, nesting)) {
                 Ok(transform) => out.push_resolved(transform),
                 Err(Unresolved::Hidden | Unresolved::TooDeep) => out.push(Link::Hidden),
@@ -724,6 +759,13 @@ impl<'v> Geometry<'v> {
                 Some(bounds) => out.push(Link::Extent(bounds)),
                 None => out.push(Link::Everywhere),
             },
+            // Whatever the subtree draws, and wherever, can show anywhere on the mesh the scene
+            // draws over its viewport and nowhere else: the extent makes every change reach the
+            // whole viewport, and the clip, outside it, keeps it there (ADR-0438).
+            Layer::MeshSurface(surface) => {
+                out.push(Link::Clip(surface.viewport()));
+                out.push(Link::Extent(surface.viewport()));
+            }
             _ => {}
         }
     }
@@ -863,7 +905,7 @@ impl<'v> Geometry<'v> {
                         kernel: 0.0,
                     });
                     let scale = match content.layers()[next_effect].as_layer() {
-                        Layer::Transform(transform) => least_scale(transform.transform()),
+                        Layer::Transform(transform) => least_scale(&transform.transform()),
                         // Resolved once here, for its scale and its links.
                         Layer::Follower(_) => {
                             let resolution = self.resolve(
@@ -1295,7 +1337,7 @@ fn product(links: &Links<'_>) -> Result<Matrix4, Unresolved> {
         match link {
             Link::Hidden => return Err(Unresolved::Hidden),
             Link::Clip(_) | Link::Filter(_) | Link::Extent(_) | Link::Everywhere => {}
-            Link::Translate(_) | Link::Matrix(_) | Link::Resolved(_) => {
+            Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                 if let Some(map) = links.map(link) {
                     map.after(&mut ctm);
                 }
@@ -1355,6 +1397,10 @@ pub(crate) struct Folded<'v> {
     /// lands moved by it, which [`Self::content_reach`] reads without the
     /// general map.
     shift: Option<(f64, f64)>,
+    /// The device pixels the moving translations of the chain carry, one
+    /// each (ADR-0425 §3): what it holds lands up to this far from its true
+    /// place.
+    carried: f64,
 }
 
 /// Two clips that cut `out` one after another, as one.
@@ -1378,6 +1424,7 @@ impl<'v> Folded<'v> {
             ctm: Matrix4::IDENTITY,
             outer: SmallVec::new(),
             shift: None,
+            carried: 0.0,
         };
         folded.extend(&links);
         folded
@@ -1393,6 +1440,7 @@ impl<'v> Folded<'v> {
             ctm: Matrix4::IDENTITY,
             outer: SmallVec::new(),
             shift: None,
+            carried: 0.0,
         };
         folded.extend(&links);
         Some(folded)
@@ -1417,6 +1465,7 @@ impl<'v> Folded<'v> {
             ctm: self.ctm,
             outer: self.outer.clone(),
             shift: self.shift,
+            carried: self.carried,
         };
         folded.extend(scratch);
         Some(folded)
@@ -1427,14 +1476,15 @@ impl<'v> Folded<'v> {
     fn extend(&mut self, links: &Links<'v>) {
         for link in &links.steps {
             let step = match *link {
-                Link::Translate(_) | Link::Matrix(_) | Link::Resolved(_) => {
+                Link::Translate(_) | Link::Matrix(..) | Link::Resolved(_) => {
                     if let Some(map) = links.map(link) {
                         map.after(&mut self.ctm);
                     }
+                    self.carried += link.carried();
                     continue;
                 }
                 Link::Clip(clip) => {
-                    let clip = pixels_of(mapped(&self.ctm, clip));
+                    let clip = pixels_of(mapped(&self.ctm, clip)).spread(self.carried);
                     if let Some(Outer::Clip(outer)) = self.outer.last_mut() {
                         *outer = meet(*outer, clip);
                         continue;
@@ -1442,13 +1492,16 @@ impl<'v> Folded<'v> {
                     Outer::Clip(clip)
                 }
                 Link::Filter(filter) => Outer::Filter(filter, self.ctm),
-                Link::Extent(rect) => Outer::Extent(mapped(&self.ctm, rect)),
+                Link::Extent(rect) => Outer::Extent(mapped(&self.ctm, rect).spread(self.carried)),
                 Link::Everywhere => Outer::Everywhere,
                 Link::Hidden => Outer::Hidden,
             };
             self.outer.push(step);
         }
-        self.shift = if self.outer.is_empty() && self.ctm.m.iter().all(|value| value.is_finite()) {
+        self.shift = if self.outer.is_empty()
+            && self.carried == 0.0
+            && self.ctm.m.iter().all(|value| value.is_finite())
+        {
             self.ctm.as_translation()
         } else {
             None
@@ -1460,7 +1513,7 @@ impl<'v> Folded<'v> {
     pub(crate) fn subtree_reach(&self, geometry: Geometry<'v>) -> Reach {
         let record = geometry.record(self.key);
         let local = match Reach::of(record.subtree()) {
-            Reach::Rect(rect) => mapped(&self.ctm, rect).spread(record.kernel()),
+            Reach::Rect(rect) => mapped(&self.ctm, rect).spread(record.kernel() + self.carried),
             other => other,
         };
         self.outward(local)
@@ -1524,10 +1577,11 @@ impl<'v> Folded<'v> {
         reach
     }
 
-    /// `bounds` under this chain's map, before the steps outside it.
+    /// `bounds` under this chain's map, grown by the pixels its moving
+    /// translations carry, before the steps outside it.
     fn mapped(&self, bounds: Bounds) -> Reach {
         match Reach::of(bounds) {
-            Reach::Rect(rect) => mapped(&self.ctm, rect),
+            Reach::Rect(rect) => mapped(&self.ctm, rect).spread(self.carried),
             other => other,
         }
     }

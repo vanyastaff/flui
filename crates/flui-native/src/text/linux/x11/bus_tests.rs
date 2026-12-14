@@ -21,11 +21,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::WindowId;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{Selection, TextStore, TextStoreHost};
 use flui_testing::text_store_kit::InMemoryTextStore;
-use parking_lot::Mutex;
 use web_time::Instant;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{self, FocusInEvent, NotifyDetail, NotifyMode};
@@ -72,7 +72,7 @@ impl Drop for PrivateBus {
 }
 
 /// What the stand-in heard, in order.
-type Heard = Arc<Mutex<Vec<String>>>;
+type Heard = Arc<CrossThreadMutex<Vec<String>>>;
 
 /// The stand-in's `org.freedesktop.IBus`: it hands out input contexts.
 struct StandInBus {

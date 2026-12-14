@@ -45,12 +45,16 @@
 //! new code" by content, would need either `-Z bindeps` (unstable) or a nested
 //! build; the tick counter stands in for it.
 
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
+use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_hot_reload::DynLib;
 use flui_hot_reload::PluginKind;
 use flui_hot_reload::ScenePlugin;
-use std::ffi::c_void;
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// A self-cleaning temp file path unique to this test process.
 struct TempPath(PathBuf);
@@ -271,7 +275,68 @@ fn a_panicking_app_root_skips_the_frame_and_the_next_build_mounts() {
     };
     assert!(refused.is_none(), "a panicking root is a skipped frame");
     assert!(mounted.is_some(), "the next build mounts the root again");
+    drop(refused);
     drop(mounted);
     drop(image);
+    plugin.unload();
+}
+
+/// A scene built by a `cdylib` plugin holds `SceneVersion` tables and `Arc`
+/// buffers allocated by the plugin image's own allocator. Dropping the
+/// `PluginScene` returns the whole scene to the plugin's `flui_app_drop` entry,
+/// so the host's global allocator neither allocates nor frees a single block
+/// during `build_scene` and `Drop`.
+#[test]
+fn a_built_scene_is_dropped_by_the_plugin_allocator_with_zero_host_heap_traffic() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the binary must install `CountingAllocator` as its global allocator"
+    );
+    let copy = TempPath::new("plugin_allocator_drop");
+    std::fs::copy(fixture_artifact_path(), copy.path()).expect("copy the fixture");
+    let plugin = ScenePlugin::load(copy.path()).expect("the fixture loads as a ScenePlugin");
+
+    #[expect(unsafe_code, reason = "`build_scene` is an `unsafe fn`")]
+    // SAFETY: nothing here clones a payload out of the scene, and `warm` drops
+    // before `plugin` unloads.
+    unsafe {
+        let warm = plugin
+            .build_scene(64.0, 64.0)
+            .expect("warm frame builds a scene");
+        assert!(
+            format!("{warm:?}").contains("PluginScene"),
+            "Debug formats the borrowed scene without moving it"
+        );
+        drop(warm);
+    }
+
+    let (counts, ()) = HeapCounts::during(|| {
+        // SAFETY: nothing here clones a payload out of either scene, and both
+        // drop before `plugin` unloads. Building a second frame at a different
+        // surface size replaces the pipeline's retained `SceneVersion`, making
+        // `first` the sole owner (`Arc` strong count 1) of the plugin-allocated
+        // `SceneVersion`, `NodeRecord` table, `BoundaryContent`, and `DisplayList`.
+        #[expect(unsafe_code, reason = "`build_scene` is an `unsafe fn`")]
+        let (first, second) = unsafe {
+            let first = plugin
+                .build_scene(128.0, 128.0)
+                .expect("first frame builds a scene");
+            let second = plugin
+                .build_scene(256.0, 256.0)
+                .expect("resized frame builds a new scene version");
+            (first, second)
+        };
+        assert!(
+            first.version().node(first.version().root()).is_some(),
+            "the borrowed scene exposes its root node in place"
+        );
+        drop(first);
+        drop(second);
+    });
+    assert_eq!(
+        counts,
+        HeapCounts::default(),
+        "building and dropping a plugin scene must neither allocate nor free on the host heap"
+    );
     plugin.unload();
 }

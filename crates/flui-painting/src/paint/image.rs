@@ -293,9 +293,32 @@ impl Image {
         self.clone()
     }
 
+    /// Creates a solid color image, rejecting dimensions whose RGBA8 byte
+    /// length overflows `usize`.
+    ///
+    /// # Errors
+    ///
+    /// [`ImageDataError::SizeOverflow`] if `width * height * 4` does not fit
+    /// in `usize`.
+    #[inline]
+    pub fn try_solid_color(width: u32, height: u32, color: Color) -> Result<Self, ImageDataError> {
+        let byte_len =
+            rgba8_byte_len(width, height).ok_or(ImageDataError::SizeOverflow { width, height })?;
+        let pixel = color.to_rgba8();
+        let data: Vec<u8> = pixel.iter().copied().cycle().take(byte_len).collect();
+
+        Self::try_from_rgba8(width, height, data)
+    }
+
     /// Creates a solid color image.
     ///
     /// Useful for placeholders, backgrounds, and testing.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `width * height * 4` overflows `usize`. Use
+    /// [`try_solid_color`](Self::try_solid_color) when the dimensions come from
+    /// outside the program.
     ///
     /// # Examples
     ///
@@ -309,17 +332,15 @@ impl Image {
     /// ```
     #[must_use]
     #[inline]
+    #[expect(
+        clippy::panic,
+        reason = "the documented `# Panics` contract; `try_solid_color` is the fallible form"
+    )]
     pub fn solid_color(width: u32, height: u32, color: Color) -> Self {
-        let pixel_count = (width * height) as usize;
-        let pixel = color.to_rgba8();
-        let data: Vec<u8> = pixel
-            .iter()
-            .copied()
-            .cycle()
-            .take(pixel_count * 4)
-            .collect();
-
-        Self::from_rgba8(width, height, data)
+        match Self::try_solid_color(width, height, color) {
+            Ok(image) => image,
+            Err(error) => panic!("Image::solid_color: {error}"),
+        }
     }
 
     /// Creates a fully transparent image.
@@ -578,5 +599,27 @@ impl ColorFilter {
             -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0,
             0.0, 1.0, 0.0,
         ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_solid_color_rejects_overflowing_dimensions() {
+        assert_eq!(
+            Image::try_solid_color(u32::MAX, u32::MAX, Color::RED),
+            Err(ImageDataError::SizeOverflow {
+                width: u32::MAX,
+                height: u32::MAX,
+            })
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Image::solid_color:")]
+    fn solid_color_panics_on_overflowing_dimensions() {
+        let _ = Image::solid_color(u32::MAX, u32::MAX, Color::RED);
     }
 }

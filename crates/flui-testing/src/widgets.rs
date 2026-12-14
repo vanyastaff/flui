@@ -47,7 +47,7 @@ use flui_interaction::ids::PointerId;
 use flui_objects::{
     RenderAnimatedInset, RenderAnimatedOpacity, RenderAnimatedSize, RenderClipOval, RenderClipPath,
     RenderClipRRect, RenderClipRect, RenderConstraintsTransformBox, RenderContainer,
-    RenderFittedBox, RenderImage, RenderIndexedStack, RenderOpacity, RenderParagraph,
+    RenderFittedBox, RenderGrid, RenderImage, RenderIndexedStack, RenderOpacity, RenderParagraph,
     RenderPhysicalModel, RenderPhysicalShape, RenderSliverOpacity, RenderStack, RenderWrap,
 };
 use flui_painting::Alignment;
@@ -669,8 +669,8 @@ impl LaidOut {
     ///
     /// Synchronous: the handler has run when this returns. The production
     /// path queues the request and runs it at the next pump's drain; this
-    /// resolves and invokes it immediately, at the same kind of frame
-    /// boundary.
+    /// hands it to the same door, the presentation's `dispatch_semantics_action`,
+    /// at once, at the same kind of frame boundary.
     ///
     /// # Errors
     ///
@@ -682,9 +682,11 @@ impl LaidOut {
         request: crate::a11y::ActionRequest,
     ) -> Result<(), crate::a11y::InvokeActionError> {
         let pipeline = self.pipeline_owner();
-        self.host
-            .ui_runtime()
-            .enter(|_| crate::a11y::invoke_semantics_action(&pipeline, request))
+        let host = self.host.ui_runtime();
+        let presentation = host.primary_window().presentation_id();
+        host.enter(|ui_runtime| {
+            crate::a11y::invoke_semantics_action(ui_runtime, presentation, &pipeline, request)
+        })
     }
 
     /// The owner-local post-frame handle the UI runtime installed on this tree's
@@ -1329,7 +1331,7 @@ impl LaidOut {
 
     /// Whether the render node at `id` must clip its children to its size:
     /// the `has_visual_overflow()` of the boxes that clip at their overflow
-    /// (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`,
+    /// (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
     /// `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
     /// `RenderAnimatedInset`). It is `true` when a child of the last layout
     /// that committed an answer lies outside the box, and before the first
@@ -1348,6 +1350,9 @@ impl LaidOut {
                 return render.has_visual_overflow();
             }
             if let Some(render) = node.downcast_render_object::<RenderWrap>() {
+                return render.has_visual_overflow();
+            }
+            if let Some(render) = node.downcast_render_object::<RenderGrid>() {
                 return render.has_visual_overflow();
             }
             if let Some(render) = node.downcast_render_object::<RenderFittedBox>() {

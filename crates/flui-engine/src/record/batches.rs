@@ -48,13 +48,16 @@ use crate::{
     record::vertex::Vertex,
 };
 
+mod bands;
 mod gradients;
 pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;
-pub(crate) use text::{GlyphCull, GlyphInk, outside_scissor};
+pub(crate) use text::{GlyphCull, GlyphInk, field_quad_bounds, outside_scissor};
 mod images;
 pub(crate) use images::ExternalTexturePlacement;
 mod paths;
+#[cfg(test)]
+mod pixel_edges;
 mod shapes;
 mod text;
 
@@ -116,6 +119,27 @@ impl SegmentPool {
             .iter()
             .position(|seg| seg.has_retained_capacity())?;
         Some(self.segments.remove(idx))
+    }
+
+    /// A parked vertex and index buffer pair, emptied onto `budget`, or a new
+    /// empty pair when none is parked.
+    pub(crate) fn take_ssaa_buffers(
+        &mut self,
+        budget: &mut crate::record::budget::RecordingBudget,
+    ) -> (
+        crate::record::budget::BudgetVec<Vertex>,
+        crate::record::budget::BudgetVec<u32>,
+    ) {
+        if let Some((mut vertices, mut indices)) = self.ssaa_buffers.pop() {
+            vertices.reset_with_budget(budget);
+            indices.reset_with_budget(budget);
+            (vertices, indices)
+        } else {
+            (
+                crate::record::budget::BudgetVec::new(),
+                crate::record::budget::BudgetVec::new(),
+            )
+        }
     }
 
     pub(crate) fn park_ssaa_buffers(
@@ -219,6 +243,23 @@ impl DrawBatcher {
             scratch_indices: Vec::new(),
             spatial_dedup: rustc_hash::FxHashMap::default(),
             isolated_state: Vec::new(),
+        }
+    }
+
+    /// Release pooled segments and scratch containers.
+    pub(crate) fn reclaim_scratch(&mut self) {
+        self.pool.clear();
+        self.spatial_dedup.clear();
+        self.spatial_dedup.shrink_to_fit();
+        self.isolated_state.clear();
+        self.isolated_state.shrink_to_fit();
+    }
+
+    /// Reclaim tessellation cache and, on `Critical`, segment/scratch pools.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        self.path_cache.reclaim(level);
+        if level != flui_foundation::memory::MemoryPressureLevel::Moderate {
+            self.reclaim_scratch();
         }
     }
 
@@ -383,6 +424,7 @@ impl DrawBatcher {
                 segment: shape_segment.seal(),
                 mode: key.blend_mode(),
                 device_bounds,
+                stage: None,
             }));
 
             return;
@@ -406,7 +448,7 @@ impl DrawBatcher {
                 index_count,
                 clip: state.active_clip(),
             },
-            &state.clip_chain(),
+            state.clip_chain_ref(),
         );
 
         // Draw-order contract: close the segment after any non-SrcOver blend.
@@ -464,17 +506,7 @@ impl DrawBatcher {
         pool.finish_current_segment(segment, draw_order);
 
         let clip_for_isolated = state.active_clip();
-        let (mut path_vertices, mut path_indices) =
-            if let Some((mut v, mut i)) = pool.ssaa_buffers.pop() {
-                v.reset_with_budget(&mut segment.budget);
-                i.reset_with_budget(&mut segment.budget);
-                (v, i)
-            } else {
-                (
-                    crate::record::budget::BudgetVec::new(),
-                    crate::record::budget::BudgetVec::new(),
-                )
-            };
+        let (mut path_vertices, mut path_indices) = pool.take_ssaa_buffers(&mut segment.budget);
         path_vertices.extend(&mut segment.budget, vertices);
         let device_bounds = vertices_aabb(&path_vertices);
         path_indices.extend_from_slice(&mut segment.budget, indices);

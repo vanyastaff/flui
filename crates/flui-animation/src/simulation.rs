@@ -377,11 +377,7 @@ impl<S: Simulation + ?Sized> Simulation for Box<S> {
 /// `ζ = c / (2 * sqrt(km))` only. An undamped spring (`ζ = 0`) is refused because
 /// it never comes to rest.
 ///
-/// ```compile_fail
-/// use flui_animation::SpringDescription;
-///
-/// let spring = SpringDescription { omega: 10.0, zeta: -1.0 };
-/// ```
+/// `tests/compile_fail/spring_description_is_not_a_literal.rs` pins the diagnostic (the facade's `tests/thread_boundary_ui.rs`).
 ///
 /// Construction through the validated public constructor compiles:
 ///
@@ -540,7 +536,18 @@ impl SpringDescription {
         }
     }
 
-    pub(crate) const fn damping_ratio(self) -> f64 {
+    /// The undamped angular frequency `ω = sqrt(stiffness / mass)`, in radians per second:
+    /// with [`damping_ratio`](Self::damping_ratio), the whole spring, as a motion track on
+    /// the raster side restates it (ADR-0439 §2).
+    #[must_use]
+    pub const fn natural_frequency(self) -> f64 {
+        self.omega
+    }
+
+    /// The damping ratio `ζ`: below 1 the spring overshoots, at 1 it reaches rest fastest
+    /// without overshoot, above 1 it creeps.
+    #[must_use]
+    pub const fn damping_ratio(self) -> f64 {
         self.zeta
     }
 
@@ -1191,7 +1198,14 @@ impl FrictionSimulation {
             return 0.0;
         }
         // x(t) = x0 + v*(d^t - 1)/ln d, so t = ln(1 + ln d*(x - x0)/v)/ln d.
-        let time = (self.drag_log * (x - self.position) / self.velocity).ln_1p() / self.drag_log;
+        // Scale by 0.5 when `x - self.position` overflows finite `f64` (e.g. near +-1e308).
+        let delta = x - self.position;
+        let ratio = if delta.is_finite() {
+            self.drag_log * delta / self.velocity
+        } else {
+            self.drag_log * ((0.5 * x) - (0.5 * self.position)) / (0.5 * self.velocity)
+        };
+        let time = ratio.ln_1p() / self.drag_log;
         if time > 0.0 { time } else { f64::INFINITY }
     }
 
@@ -1431,6 +1445,9 @@ impl BouncingScrollSimulation {
         bounds: SimulationBounds,
         tolerance: Tolerance,
     ) -> Result<Self, SimulationError> {
+        if drag.is_nan() || drag <= 0.0 || drag >= 1.0 {
+            return Err(refused(SimulationParameter::Drag, drag));
+        }
         let edge_spring =
             |edge, from, v| SpringSimulation::try_new(spring, from, edge, v, tolerance);
         let position = finite(SimulationParameter::Position, position)?;
@@ -1452,7 +1469,7 @@ impl BouncingScrollSimulation {
                 let edge_secs = if edge_secs.is_finite() {
                     edge_secs
                 } else {
-                    0.0
+                    friction.rest_secs
                 };
                 let spring = edge_spring(edge, edge, friction.speed(edge_secs))?;
                 BouncingPhase::Handoff {
@@ -1467,7 +1484,7 @@ impl BouncingScrollSimulation {
             BouncingPhase::Spring(spring) => spring.rest_secs,
             BouncingPhase::Handoff {
                 spring, edge_secs, ..
-            } => edge_secs + spring.rest_secs,
+            } => representable(edge_secs + spring.rest_secs)?,
         };
         Ok(Self { phase, rest_secs })
     }
@@ -1485,6 +1502,8 @@ impl Simulation for BouncingScrollSimulation {
             } => {
                 if before_start(time) {
                     friction.position
+                } else if time >= self.rest_secs {
+                    spring.end
                 } else if time < *edge_secs {
                     friction.glide(time)
                 } else {
@@ -1505,6 +1524,8 @@ impl Simulation for BouncingScrollSimulation {
             } => {
                 if before_start(time) {
                     friction.velocity
+                } else if time >= self.rest_secs {
+                    0.0
                 } else if time < *edge_secs {
                     friction.speed(time)
                 } else {
@@ -1516,5 +1537,122 @@ impl Simulation for BouncingScrollSimulation {
 
     fn is_done(&self, time: f64) -> bool {
         time >= self.rest_secs
+    }
+}
+
+#[cfg(test)]
+mod bouncing_handoff_tests {
+    use super::*;
+
+    #[test]
+    fn bouncing_scroll_handoff_is_at_rest_at_rest_secs_and_validates_drag_out_of_bounds() {
+        let spring = SpringDescription::with_damping_ratio(1.0, 500.0, 0.75).expect("spring");
+        let bounds = SimulationBounds::try_new(0.0, 100.0).expect("bounds");
+
+        assert!(
+            BouncingScrollSimulation::try_new(
+                spring,
+                f64::NAN,
+                -10.0,
+                0.0,
+                bounds,
+                Tolerance::DEFAULT,
+            )
+            .is_err(),
+            "BouncingScrollSimulation::try_new must validate drag even when starting out of bounds"
+        );
+        assert!(
+            BouncingScrollSimulation::try_new(spring, 1.5, 110.0, 0.0, bounds, Tolerance::DEFAULT,)
+                .is_err(),
+            "out-of-range drag >= 1.0 must be rejected out of bounds too"
+        );
+
+        // Search a handoff case where IEEE-754 `(edge_secs + spring.rest_secs) - edge_secs` rounds
+        // below `spring.rest_secs`, or verify directly that at `rest_secs` the simulation rests at
+        // the edge with zero velocity.
+        let mut found_rounding_case = false;
+        for step in 1..=200 {
+            let drag = 0.9 + f64::from(step) * 0.00045;
+            let bounds_far = SimulationBounds::try_new(0.0, 5_000.0).expect("bounds");
+            let sim = BouncingScrollSimulation::try_new(
+                spring,
+                drag,
+                0.0,
+                1_200.0,
+                bounds_far,
+                Tolerance::DEFAULT,
+            )
+            .expect("sim");
+            if let BouncingPhase::Handoff {
+                spring: handoff_spring,
+                edge_secs,
+                ..
+            } = &sim.phase
+                && (sim.rest_secs - *edge_secs) < handoff_spring.rest_secs
+            {
+                found_rounding_case = true;
+            }
+            assert!(sim.is_done(sim.rest_secs));
+            assert_eq!(
+                sim.x(sim.rest_secs),
+                5_000.0,
+                "at rest_secs, x(rest_secs) must equal the resting bound (step={step})"
+            );
+            assert_eq!(
+                sim.dx(sim.rest_secs),
+                0.0,
+                "at rest_secs, dx(rest_secs) must be 0.0 (step={step})"
+            );
+        }
+        assert!(
+            found_rounding_case,
+            "the sweep must include at least one IEEE-754 rounding handoff case"
+        );
+    }
+
+    #[test]
+    fn bouncing_scroll_near_boundary_handoff_is_continuous_at_t_zero() {
+        let spring = SpringDescription::with_damping_ratio(1.0, 500.0, 0.75).expect("spring");
+        let drag: f64 = 0.135;
+        // Start at `-1_000_000.0` aiming just past `0.0`: `final_x` near `1.0` has ULP `2^-52`
+        // while `edge_max - position` near `1_000_001.0` has ULP `2^-33`, so `edge_max < final_x`
+        // rounds `edge_max - position` above `-velocity / ln(drag)` and makes `time_at_x` `+inf`.
+        let position = -1_000_000.0;
+        let mut tested = 0;
+        for step in 1..=64 {
+            let target_final = 1.0 + f64::from(step) * 1e-11;
+            let velocity = -(target_final - position) * drag.ln();
+            let friction =
+                FrictionSimulation::try_new(drag, position, velocity, Tolerance::DEFAULT)
+                    .expect("f");
+            let edge_max = f64::from_bits(friction.final_x.to_bits() - 16);
+            if !edge_max.is_finite()
+                || edge_max >= friction.final_x
+                || friction.time_at_x(edge_max).is_finite()
+            {
+                continue;
+            }
+            tested += 1;
+            let bounds = SimulationBounds::try_new(position, edge_max).expect("bounds");
+            let sim = BouncingScrollSimulation::try_new(
+                spring,
+                drag,
+                position,
+                velocity,
+                bounds,
+                Tolerance::DEFAULT,
+            )
+            .expect("sim");
+
+            let early = sim.x(1e-6);
+            assert!(
+                (early - position).abs() < 10.0,
+                "x(1e-6) must stay continuous near start position {position} instead of teleporting 1e6 px to edge {edge_max}: got {early}"
+            );
+        }
+        assert!(
+            tested > 0,
+            "sweep must exercise at least one boundary rounding handoff where time_at_x is +inf"
+        );
     }
 }

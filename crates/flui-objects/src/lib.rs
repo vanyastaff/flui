@@ -10,10 +10,10 @@
 //!
 //! # Organization
 //!
-//! Objects are grouped into six domain families:
+//! Objects are grouped into seven domain families:
 //!
 //! - `layout` — sizing, padding, alignment, baseline, aspect ratio, flex, wrap, overflow bar,
-//!   first that fits, flow, list body, stack, indexed stack, theater, table, transform,
+//!   first that fits, flow, list body, stack, indexed stack, theater, table, grid, transform,
 //!   fractional translation, fitted box, intrinsics, overflow and limits, rotation, custom layout
 //!   delegates, layout builder, container, toolbar items
 //! - `proxy` — paint-effect and annotation proxies (opacity, clips, decoration, color, custom
@@ -24,7 +24,9 @@
 //!   region, hit slop, content shape, input region, interactive, press pass-through, offstage,
 //!   metadata)
 //! - `text` — [`RenderEditable`], [`RenderIcon`], [`RenderParagraph`]
-//! - `image` — [`RenderImage`], [`RenderTexture`]
+//! - `image`: [`RenderImage`] and the [`DisplayDemand`] its layout writes, [`RenderTexture`]
+//! - `scene3d`: [`RenderScene3dView`], a 3D scene over its box, hit where a mesh is, its child
+//!   shown on a mesh
 //! - `sliver` — the `RenderSliver*` objects other than [`RenderSliverSubtreeAnchor`], and
 //!   [`RenderViewport`] and [`RenderShrinkWrappingViewport`] (the Box viewports that drive them)
 //!
@@ -38,9 +40,6 @@
 
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
-// Ids and fingerprints the process mints hash with `rustc_hash`; a table keyed
-// by values an application supplies says so at its site.
-#![warn(clippy::disallowed_types)]
 
 mod animation_sample;
 mod decoration_position;
@@ -50,6 +49,7 @@ mod interaction;
 mod layout;
 mod opacity_sample;
 mod proxy;
+mod scene3d;
 mod shimmer;
 mod shown;
 mod sliver;
@@ -58,9 +58,10 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, MainAxisAlignment,
-    MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TrackSize,
-    TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
+    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
+    MAX_GRID_TRACKS, MainAxisAlignment, MainAxisSize, OverflowBarAlignment, OverflowBoxFit,
+    PositionedSpec, StackFit, TrackSize, TranslationFraction, VerticalDirection, WrapAlignment,
+    WrapCrossAlignment,
 };
 pub use layout::{
     AspectRatioFactor, BuildDuringLayoutCell, FractionFactor, HeaderShrink, HeaderShrinkCell,
@@ -69,11 +70,12 @@ pub use layout::{
     RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderContainer,
     RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFirstThatFits,
     RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
-    RenderFractionallySizedBox, RenderIndexedStack, RenderIntrinsicHeight, RenderIntrinsicWidth,
-    RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar, RenderPadding,
-    RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack, RenderTable,
-    RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle,
-    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit, WrapSplit,
+    RenderFractionallySizedBox, RenderGrid, RenderIndexedStack, RenderIntrinsicHeight,
+    RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar,
+    RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack,
+    RenderTable, RenderTheater, RenderToolbarItems, RenderToolbarPages, RenderTransform,
+    RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput, SliverConstraintsCell,
+    SliverLayoutDimensions, ToolbarDivider, ToolbarItemsSplit, ToolbarPagesReport, WrapSplit,
 };
 
 // --- flat re-exports (shared by proxy and sliver) ---
@@ -105,6 +107,7 @@ pub use interaction::{
     FocusRingStyle, HitShape, MinTarget, MouseRegionCallback, RenderAbsorbPointer,
     RenderContentShape, RenderHitSlop, RenderIgnorePointer, RenderInputRegion, RenderInteractive,
     RenderListener, RenderMetadata, RenderMouseRegion, RenderOffstage, RenderPressPassThrough,
+    RenderTapRegion, RenderTapRegionScope,
 };
 
 // --- flat re-exports (text) ---
@@ -114,7 +117,10 @@ pub use text::{
 };
 
 // --- flat re-exports (image) ---
-pub use image::{RenderImage, RenderTexture};
+pub use image::{DisplayDemand, RenderImage, RenderTexture};
+
+// --- flat re-exports (scene3d) ---
+pub use scene3d::{RenderScene3dView, SurfaceBinding};
 
 // --- flat re-exports (sliver) ---
 pub use sliver::{

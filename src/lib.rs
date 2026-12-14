@@ -224,9 +224,7 @@ pub mod testing;
 /// not application surface: an application receives a `Vsync` handle from its
 /// tree and never ticks or closes a registry.
 ///
-/// ```compile_fail,E0603
-/// use flui::animation::__runtime::VsyncDriver;
-/// ```
+/// `tests/ui/thread_boundary/facade_animation_runtime_is_private.rs` pins the diagnostic (`tests/thread_boundary_ui.rs`).
 pub mod animation {
     pub use flui_animation::*;
     #[expect(
@@ -525,9 +523,7 @@ pub use flui_widgets as widgets;
 /// `thread_boundary_ui` pins the module-privacy diagnostic alongside valid
 /// facade view and internal composition-root callers.
 ///
-/// ```compile_fail,E0603
-/// use flui::view::__runtime;
-/// ```
+/// `tests/ui/thread_boundary/facade_runtime_seam_is_private.rs` pins the diagnostic (`tests/thread_boundary_ui.rs`).
 pub mod view {
     pub use flui_view::*;
     #[expect(

@@ -8,7 +8,7 @@ use std::{
 };
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, Win32WindowHandle,
     WindowsDisplayHandle,
@@ -203,10 +203,10 @@ pub(crate) const fn window_capabilities(
     capabilities.observes_position = Availability::Native;
     capabilities.observes_minimized = Availability::Native;
     capabilities.places_at_open = Availability::Native;
-    // Win32 tells a window nothing when other windows cover it, and the host
-    // tracks no covering (`docs/gaps.md`): a cloak, a lock, a hidden or a
-    // minimized window is what it reports.
-    capabilities.reports_occlusion = Absent(CapabilityAbsence::NOT_YET_ON_THIS_HOST);
+    // Built from the desktop z-order by an off-owner worker
+    // (`OcclusionWatch`, ADR-0357 §2): Win32 makes no covering report of its
+    // own, so the capability is emulated.
+    capabilities.reports_occlusion = Emulated;
     capabilities.material = Native;
     // `ClipCursor` to the client area, or to one pixel of it with the mouse's
     // raw input (`cursor`).
@@ -261,6 +261,7 @@ impl WindowsWindow {
         } = shares;
         // A title bar of the application's is one this host draws the frame for.
         options.frame = options.frame.at_open(&windows.capabilities());
+        let owner_hwnd = options.owner.and_then(|id| windows.hwnd_of(id));
         // Admission refuses identity exhaustion before creating an HWND
         // whose ownership has not yet transferred to a context and wrapper.
         let (identity, created) = crate::owner::windows::WindowIdentity::admit(
@@ -269,6 +270,7 @@ impl WindowsWindow {
                 Self::create_native(
                     &options,
                     &opening,
+                    owner_hwnd,
                     displays.as_ref(),
                     &windows.system_scale_streak,
                 )
@@ -306,6 +308,7 @@ impl WindowsWindow {
     fn create_native(
         options: &WindowOptions,
         opening: &flui_platform::OpeningGeometry,
+        owner_hwnd: Option<HWND>,
         displays: &dyn crate::owner::windows::HostDisplays,
         system_scale_streak: &std::cell::Cell<crate::display::scale::ScaleStreak>,
     ) -> Result<(HWND, Size<i32>, f64, Option<RECT>), OpenWindowError> {
@@ -344,7 +347,13 @@ impl WindowsWindow {
                 options.resizable,
             ));
 
-            let ex_style = WS_EX_APPWINDOW;
+            // Owned top-level windows omit `WS_EX_APPWINDOW` so the taskbar
+            // groups them under their owner rather than adding a second button.
+            let ex_style = if owner_hwnd.is_some() {
+                windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0)
+            } else {
+                WS_EX_APPWINDOW
+            };
 
             // The options' size is the content size: ask Win32 for the outer
             // window that holds it at the target display's DPI, and place it
@@ -373,8 +382,8 @@ impl WindowsWindow {
                 spot.origin.map_or(CW_USEDEFAULT, |origin| origin.1),
                 width,
                 height,
-                None, // parent
-                None, // menu
+                owner_hwnd, // owner HWND (None for unowned top-level)
+                None,       // menu
                 Some(hinstance.into()),
                 None, // lpParam
             )
@@ -552,6 +561,12 @@ impl WindowsWindow {
                 super::proc::DELIVER_QUEUED,
                 queue.clone(),
             );
+            let covering_post = super::proc::WindowPost::new(
+                hwnd,
+                identity,
+                super::occlusion::COVERING_CHANGED,
+                queue.clone(),
+            );
             delivery.resume_through(super::proc::deliver_queued_turn(deliveries.clone()));
             // Each fact the window reports, its input's hover included, is
             // published from the owner context of this very window before its
@@ -585,11 +600,15 @@ impl WindowsWindow {
                 window_id,
                 capabilities: windows.capabilities(),
                 windows: Rc::downgrade(&windows),
+                accessibility: std::cell::OnceCell::new(),
                 window_state: Rc::downgrade(&state),
                 snapshot: Arc::clone(&snapshot),
                 exit_policy,
                 queue,
                 deliveries,
+                covering_post,
+                timed_frame: std::cell::RefCell::default(),
+                in_ole_drag: std::cell::Cell::new(false),
                 frame_post: frame_post.clone(),
                 delivery: Rc::clone(&delivery),
                 hooks: Rc::clone(&window_hooks),
@@ -670,6 +689,11 @@ impl WindowsWindow {
                 frame_post,
                 apartment: Rc::clone(&apartment),
             });
+            // SAFETY: `context_ptr` was just installed on `hwnd` on this owner
+            // thread and stays valid until `WM_NCDESTROY`.
+            let _ = (&*context_ptr)
+                .accessibility
+                .set(Rc::downgrade(&window.facets.accessibility));
             // The wrapper owns the window from here: a panic out of a hook
             // (or anything after it) drops it, which destroys the window and
             // retires its context.
@@ -885,7 +909,7 @@ impl WindowsWindow {
             retirement: self.delivery.retirement(),
             presented: self.delivery.presentation_reports(),
             frame_post: self.frame_post.clone(),
-            tracker: Mutex::default(),
+            tracker: CrossThreadMutex::default(),
         }
     }
 
@@ -1371,9 +1395,10 @@ impl crate::host_window::CoreHostWindow for WindowsWindow {
 }
 
 impl crate::host_window::HostWindow for WindowsWindow {
-    /// Win32 tells no covering (ADR-0357 §2).
+    /// DWM retains a covered window's flip-model surface and composites it the
+    /// moment the covering window moves away.
     fn occluded_surface(&self) -> flui_platform::OccludedSurface {
-        flui_platform::OccludedSurface::Discarded
+        flui_platform::OccludedSurface::Kept
     }
 
     /// The window's own bridge — the capability the composition root's
@@ -1427,6 +1452,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
         Some(Rc::clone(&self.facets.chrome))
+    }
+
+    fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+        None
     }
 
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
@@ -1518,9 +1547,16 @@ impl PlatformWindow for WindowsWindow {
         flui_platform::RedrawRequester::request_redraw(&self.surface());
     }
 
-    /// Never asked: Win32 tells no covering and keeps no covered window's
-    /// surface (`occluded_surface`), so no frame is owed to one (ADR-0389).
-    fn request_frame_at(&self, _: Option<flui_platform::EventTime>) {}
+    /// Arm or withdraw the window's timed frame request (`TimedFrame`, ADR-0389).
+    /// A handle the OS reused for another window is not this window's.
+    fn request_frame_at(&self, at: Option<flui_platform::EventTime>) {
+        let identity = self.identity;
+        let _ = super::proc::with_window_context(self.hwnd, "request_frame_at", |ctx| {
+            if ctx.identity == identity {
+                ctx.request_frame_at(self.hwnd, at);
+            }
+        });
+    }
 
     fn redraw_requester(&self) -> Arc<dyn flui_platform::RedrawRequester> {
         Arc::new(self.surface())
@@ -2007,7 +2043,7 @@ pub(crate) struct Win32Surface {
     presented: crate::owner::frame_timing::PresentationReports,
     /// What the statistics last reported, so each read reports only a new
     /// present.
-    tracker: Mutex<super::frame_timing::PresentTracker>,
+    tracker: CrossThreadMutex<super::frame_timing::PresentTracker>,
     /// The window's frame requests.
     frame_post: super::proc::FramePost,
 }

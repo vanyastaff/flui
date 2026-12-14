@@ -66,6 +66,9 @@ animation-diagnostics = ["flui-animation/diagnostics"]
 # draws no glyph of its family and turns nothing on.
 material-icons = ["flui-painting/material-icons"]
 cupertino-icons = ["flui-painting/cupertino-icons"]
+# Decode BC7, ETC2 and ASTC 4x4 KTX2 images on the CPU, so every `Ktx2Format`
+# shows on an adapter without the matching block compression (ADR-0431).
+ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
 # Additive. Re-exports the handle-less input capabilities
 # (`platform::input_capabilities`) and the second haptic tier with its requests
 # and outcomes (`platform::haptics`) until every backend passes its conformance

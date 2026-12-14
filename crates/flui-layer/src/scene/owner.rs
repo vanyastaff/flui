@@ -15,9 +15,9 @@ use smallvec::SmallVec;
 
 use self::patch::{Built, Patch, Scratch};
 pub use self::reclaim::{Applied, Reclaimed, ReleasedContents};
-use self::reclaim::{LAYER_SPARES_READ, RETIRING, SPARE_CHUNKS, SPARE_CONTENTS};
+use self::reclaim::{KEPT_CHUNK_ROOM, LAYER_SPARES_READ, RETIRING, SPARE_CHUNKS, SPARE_CONTENTS};
 use self::slots::{SlotState, Slots};
-use super::content::{BoundaryContent, Chunk, ContentBuilder, EntryIndex};
+use super::content::{BoundaryContent, Chunk, ContentBuilder, ContentMark, EntryIndex};
 use super::footprint::FootprintCost;
 use super::id::{ContentVersion, Lineage, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
@@ -136,6 +136,11 @@ pub struct ScenePublication {
     pub scene: SceneVersion,
     /// What changed since `base`.
     pub damage: DamageRegion,
+    /// The times the raster side samples the version's tracks at (ADR-0439 §3): stated by the
+    /// presentation that publishes the frame, from the frame's time and its display's refresh
+    /// interval, and carried onto the frame's [`SceneSnapshot`](crate::SceneSnapshot). `None`,
+    /// as [`SceneOwner::publication`] leaves it, draws every track at rest.
+    pub cadence: Option<crate::TrackCadence>,
 }
 
 /// What every apply so far cost, for the owner's tests and counters.
@@ -284,6 +289,7 @@ impl SceneOwner {
             links: Table::default(),
             textures: Table::default(),
             filtered: Table::default(),
+            tracked: Table::default(),
             retired_total: 0,
         })
     }
@@ -334,6 +340,7 @@ impl SceneOwner {
                 Some(_) => self.pending.damage(),
                 None => DamageRegion::Full(self.full),
             },
+            cadence: None,
         }
     }
 
@@ -436,6 +443,17 @@ impl SceneOwner {
             .chain(&self.spare_layers)
             .map(|spare| spare.layer_room())
             .sum()
+    }
+
+    /// The stream room of each emptied content the owner holds that kept a
+    /// stream of its own, in the order it took them back.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn spare_stream_rooms(&self) -> Vec<usize> {
+        self.spare_streams
+            .iter()
+            .map(|spare| spare.stream_room())
+            .collect()
     }
 
     /// Starts over under a new lineage: the version holds an empty root, the
@@ -818,6 +836,24 @@ impl SceneWriter<'_> {
             version,
             std::mem::take(commands),
         ))
+    }
+
+    /// Drops what `builder` took since `mark` ([`ContentBuilder::truncate`]):
+    /// the paint of a subtree a clip hides all of (ADR-0411). Each chunk it
+    /// drops that nothing else holds is emptied and kept for the next runs
+    /// ([`Self::chunk`]), as a released content's are, so a paint that learns
+    /// its subtree is hidden records the next one into the same buffers.
+    pub fn truncate(&mut self, builder: &mut ContentBuilder, mark: ContentMark) {
+        let spare = &mut self.owner.spare_chunks;
+        builder.truncate_handing(mark, |mut chunk| {
+            if spare.len() < SPARE_CHUNKS
+                && let Some(held) = Arc::get_mut(&mut chunk)
+                && held.room() <= KEPT_CHUNK_ROOM
+            {
+                held.empty();
+                spare.push(chunk);
+            }
+        });
     }
 
     /// Hands the owner a content the painter recorded for a patch that was

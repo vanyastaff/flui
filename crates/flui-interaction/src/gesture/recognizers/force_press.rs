@@ -576,9 +576,12 @@ impl GestureArenaMember for ForcePressGestureRecognizer {
 
 impl std::fmt::Debug for ForcePressGestureRecognizer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ForcePressGestureRecognizer")
-            .field("gesture_state", &self.gesture_state.borrow())
-            .field("settings", &self.settings)
+        let mut s = f.debug_struct("ForcePressGestureRecognizer");
+        match self.gesture_state.try_borrow() {
+            Ok(state) => s.field("gesture_state", &*state),
+            Err(_) => s.field("gesture_state", &"<borrowed>"),
+        };
+        s.field("settings", &self.settings)
             .field("thresholds", &self.thresholds)
             .finish_non_exhaustive()
     }

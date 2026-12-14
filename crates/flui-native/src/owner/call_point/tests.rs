@@ -2,7 +2,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 use super::{Called, Field, call, install, retire};
 
@@ -15,13 +15,13 @@ struct State {
     other: u32,
 }
 
-fn slot(state: &Mutex<State>) -> Field<'_, Mutex<State>, Handler> {
+fn slot(state: &CrossThreadMutex<State>) -> Field<'_, CrossThreadMutex<State>, Handler> {
     Field::new(state, |state| &mut state.handler)
 }
 
 /// Records its drop, and whether the state lock was free when it happened.
 struct Witness {
-    state: Arc<Mutex<State>>,
+    state: Arc<CrossThreadMutex<State>>,
     dropped: Arc<AtomicBool>,
     dropped_under_lock: Arc<AtomicBool>,
     panics: bool,
@@ -42,7 +42,7 @@ struct Observed {
     dropped_under_lock: Arc<AtomicBool>,
 }
 
-fn witness(state: &Arc<Mutex<State>>, panics: bool) -> (Witness, Observed) {
+fn witness(state: &Arc<CrossThreadMutex<State>>, panics: bool) -> (Witness, Observed) {
     let dropped = Arc::new(AtomicBool::new(false));
     let dropped_under_lock = Arc::new(AtomicBool::new(false));
     (
@@ -61,7 +61,7 @@ fn witness(state: &Arc<Mutex<State>>, panics: bool) -> (Witness, Observed) {
 
 #[test]
 fn a_vacant_slot_runs_nothing() {
-    let state = Mutex::new(State::default());
+    let state = CrossThreadMutex::new(State::default());
     let called = call(&slot(&state), |handler| handler());
     assert!(matches!(called, Called::Vacant));
     assert_eq!(call(&slot(&state), |handler| handler()).or_resume(9), 9);
@@ -71,7 +71,7 @@ fn a_vacant_slot_runs_nothing() {
 /// state, and goes back to its slot afterwards.
 #[test]
 fn a_handler_runs_outside_the_lock_and_returns_to_its_slot() {
-    let state = Arc::new(Mutex::new(State::default()));
+    let state = Arc::new(CrossThreadMutex::new(State::default()));
     let inner = Arc::clone(&state);
     state.lock().handler = Some(Box::new(move || {
         let mut state = inner
@@ -88,7 +88,7 @@ fn a_handler_runs_outside_the_lock_and_returns_to_its_slot() {
 /// after the call, outside the lock.
 #[test]
 fn a_handler_installed_during_a_call_replaces_the_one_that_ran() {
-    let state = Arc::new(Mutex::new(State::default()));
+    let state = Arc::new(CrossThreadMutex::new(State::default()));
     let (capture, observed) = witness(&state, false);
     let inner = Arc::clone(&state);
     state.lock().handler = Some(Box::new(move || {
@@ -106,7 +106,7 @@ fn a_handler_installed_during_a_call_replaces_the_one_that_ran() {
 /// destructor's panic.
 #[test]
 fn installing_retires_the_displaced_handler_outside_the_lock() {
-    let state = Arc::new(Mutex::new(State::default()));
+    let state = Arc::new(CrossThreadMutex::new(State::default()));
     let (capture, observed) = witness(&state, true);
     state.lock().handler = Some(Box::new(move || {
         let _ = &capture;
@@ -122,7 +122,7 @@ fn installing_retires_the_displaced_handler_outside_the_lock() {
 /// and the handler keeps its place.
 #[test]
 fn a_panicking_handler_keeps_its_place_and_its_payload() {
-    let state = Mutex::new(State::default());
+    let state = CrossThreadMutex::new(State::default());
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     state.lock().handler = Some(Box::new(move || {
@@ -148,7 +148,7 @@ fn a_panicking_handler_keeps_its_place_and_its_payload() {
 /// reported (ADR-0281 §3).
 #[test]
 fn a_failing_call_destroys_the_handler_it_displaced() {
-    let state = Arc::new(Mutex::new(State::default()));
+    let state = Arc::new(CrossThreadMutex::new(State::default()));
     let (capture, observed) = witness(&state, true);
     let inner = Arc::clone(&state);
     state.lock().handler = Some(Box::new(move || {
@@ -170,7 +170,7 @@ fn a_failing_call_destroys_the_handler_it_displaced() {
 /// A contained failure answers the fallback.
 #[test]
 fn a_contained_failure_answers_the_fallback() {
-    let state = Mutex::new(State::default());
+    let state = CrossThreadMutex::new(State::default());
     state.lock().handler = Some(Box::new(|| panic!("contained")));
     assert_eq!(
         call(&slot(&state), |handler| handler()).or_contain(5, "test handler"),
@@ -180,7 +180,7 @@ fn a_contained_failure_answers_the_fallback() {
 
 #[test]
 fn a_closed_slot_does_not_take_its_handler_back() {
-    let state = Mutex::new(State::default());
+    let state = CrossThreadMutex::new(State::default());
     let open = AtomicBool::new(true);
     state.lock().handler = Some(Box::new(|| 1));
     let closing = slot(&state).restoring_while(|| open.load(Ordering::SeqCst));
@@ -200,7 +200,7 @@ fn a_closed_slot_does_not_take_its_handler_back() {
 /// unwinding failure is the one caught (ADR-0281 §3).
 #[test]
 fn retiring_during_an_unwind_destroys_the_value() {
-    let state = Arc::new(Mutex::new(State::default()));
+    let state = Arc::new(CrossThreadMutex::new(State::default()));
     let (capture, observed) = witness(&state, true);
     struct RetireOnDrop(Option<Witness>);
     impl Drop for RetireOnDrop {
@@ -235,7 +235,7 @@ fn owner_callback_and_capture_panics_do_not_replace_an_existing_unwind() {
     // Win32 run guard tells the application it quits: the callback is
     // taken for good, so a failed call does not put it
     // back for the guard's own drop.
-    struct OneShot<'a>(&'a Mutex<Option<Box<dyn FnMut() + Send>>>);
+    struct OneShot<'a>(&'a CrossThreadMutex<Option<Box<dyn FnMut() + Send>>>);
     impl super::HandlerSlot for OneShot<'_> {
         type Handler = Box<dyn FnMut() + Send>;
         fn take(&self) -> Option<Self::Handler> {
@@ -248,7 +248,7 @@ fn owner_callback_and_capture_panics_do_not_replace_an_existing_unwind() {
             self.0.lock().replace(handler)
         }
     }
-    struct Guard(Mutex<Option<Box<dyn FnMut() + Send>>>);
+    struct Guard(CrossThreadMutex<Option<Box<dyn FnMut() + Send>>>);
     impl Drop for Guard {
         fn drop(&mut self) {
             call(&OneShot(&self.0), |callback| {
@@ -263,7 +263,7 @@ fn owner_callback_and_capture_panics_do_not_replace_an_existing_unwind() {
         let capture = Capture(Arc::clone(&dropped));
         let observed = Arc::clone(&invoked);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let guard = Guard(Mutex::new(Some(Box::new(move || {
+            let guard = Guard(CrossThreadMutex::new(Some(Box::new(move || {
                 let _ = &capture;
                 observed.fetch_add(1, Ordering::SeqCst);
                 panic!("callback failure");

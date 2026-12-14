@@ -2,6 +2,8 @@
 //! content token, placement and own region, and a comparison against the
 //! previous frame's records.
 
+use std::ops::Range;
+
 use rustc_hash::FxHashMap;
 
 use flui_foundation::geometry::{Matrix4, Rect};
@@ -50,7 +52,29 @@ use crate::{
 #[derive(Debug)]
 pub struct LayerDiffer {
     mode: DamageMode,
-    previous: Option<Frame>,
+    has_previous: bool,
+    previous: Frame,
+    current: Frame,
+    scratch: DifferScratch,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeptBoundary {
+    old_order: usize,
+    old_region: Option<Rect<f64>>,
+    new_region: Option<Rect<f64>>,
+}
+
+#[derive(Debug, Default)]
+struct DifferScratch {
+    filters: Vec<ForegroundFilter>,
+    chain: Vec<(Option<usize>, usize)>,
+    stack: Vec<(LayerId, Ctx)>,
+    closures: Closures,
+    kept: Vec<KeptBoundary>,
+    tails: Vec<usize>,
+    links: Vec<Option<usize>>,
+    in_place: Vec<bool>,
 }
 
 impl Default for LayerDiffer {
@@ -65,7 +89,10 @@ impl LayerDiffer {
     pub fn new(mode: DamageMode) -> Self {
         Self {
             mode,
-            previous: None,
+            has_previous: false,
+            previous: Frame::empty(),
+            current: Frame::empty(),
+            scratch: DifferScratch::default(),
         }
     }
 
@@ -73,42 +100,68 @@ impl LayerDiffer {
     /// is `Full`; switching [`DamageMode::Off`] also releases its records.
     pub fn set_mode(&mut self, mode: DamageMode) {
         self.mode = mode;
-        self.previous = None;
+        self.has_previous = false;
+        if matches!(mode, DamageMode::Off) {
+            self.previous = Frame::empty();
+            self.current = Frame::empty();
+            self.scratch = DifferScratch::default();
+        }
     }
 
     /// Drops the previous frame's records, so the next diff is `Full`.
     pub fn forget(&mut self) {
-        self.previous = None;
+        self.has_previous = false;
+        self.previous.clear();
     }
 
     /// How many boundary records the differ holds from the previous frame —
     /// zero with the mode off.
     #[must_use]
     pub fn retained_boundaries(&self) -> usize {
-        self.previous
-            .as_ref()
-            .map_or(0, |frame| frame.boundaries.len())
+        if self.has_previous {
+            self.previous.boundaries.len()
+        } else {
+            0
+        }
     }
 
     /// The damage of `tree` against the stamped tree this differ saw last, on
     /// a surface of `surface` physical pixels `(width, height)`.
     pub fn diff(&mut self, tree: &StampedTree, surface: (u32, u32)) -> DamageRegion {
         let DamageMode::On { full_above } = self.mode else {
-            self.previous = None;
+            self.has_previous = false;
+            self.previous = Frame::empty();
+            self.current = Frame::empty();
+            self.scratch = DifferScratch::default();
             return DamageRegion::Full(FullReason::DamageOff);
         };
         if surface.0 == 0 || surface.1 == 0 {
-            self.previous = None;
+            self.forget();
             return DamageRegion::Full(FullReason::SurfaceChanged);
         }
-        let current = Frame::capture(tree, surface);
-        let region = match (&self.previous, &current) {
-            (Some(previous), Some(current)) => compare(previous, current, full_above),
-            (None, _) => DamageRegion::Full(FullReason::FirstFrame),
-            (Some(_), None) => DamageRegion::Full(FullReason::Resync(ResyncReason::Rebuilt)),
-        };
-        self.previous = current;
-        region
+        let captured = self.current.capture(tree, surface, &mut self.scratch);
+        match (self.has_previous, captured) {
+            (true, true) => {
+                let region = compare(&self.previous, &self.current, full_above, &mut self.scratch);
+                std::mem::swap(&mut self.previous, &mut self.current);
+                region
+            }
+            (false, true) => {
+                std::mem::swap(&mut self.previous, &mut self.current);
+                self.has_previous = true;
+                DamageRegion::Full(FullReason::FirstFrame)
+            }
+            (false, false) => {
+                self.current.clear();
+                DamageRegion::Full(FullReason::FirstFrame)
+            }
+            (true, false) => {
+                self.has_previous = false;
+                self.previous.clear();
+                self.current.clear();
+                DamageRegion::Full(FullReason::Resync(ResyncReason::Rebuilt))
+            }
+        }
     }
 }
 
@@ -119,8 +172,12 @@ struct Frame {
     /// The root layer's boundary.
     root: RenderId,
     /// Every effect layer on some stamped layer's ancestor chain, cloned once
-    /// per frame; [`Record::effects`] indexes into it.
+    /// per frame; [`Frame::boundary_effects`] indexes into it.
     effects: Vec<Layer>,
+    /// Contiguous root-first effect indices sliced by [`Record::effects`].
+    boundary_effects: Vec<usize>,
+    /// Stamped boundaries in pre-order (paint order, back to front).
+    boundary_order: Vec<RenderId>,
     boundaries: FxHashMap<RenderId, Record>,
     /// Content no token vouches for, in surface pixels.
     volatile: Option<Rect<f64>>,
@@ -147,9 +204,9 @@ struct Record {
     content: ContentToken,
     /// Surface transform of the stamped layer's children.
     transform: Matrix4,
-    /// Effect layers above and at the stamped layer, root first, as indices
-    /// into [`Frame::effects`].
-    effects: Vec<usize>,
+    /// Slice into [`Frame::boundary_effects`] for the effect layers above and
+    /// at the stamped layer, root first.
+    effects: Range<usize>,
     /// The pixels the boundary's own content can reach: its subtree minus
     /// every nested boundary's.
     region: Option<Rect<f64>>,
@@ -165,7 +222,7 @@ enum Reach {
     Exact,
     /// Anywhere inside this rect (the whole surface for `None`): under an
     /// image filter, whose output spreads past its input, or a perspective
-    /// transform this walk does not bound.
+    /// transform this walk does not bound, or a mesh surface.
     Within(Option<Rect<f64>>),
 }
 
@@ -185,24 +242,52 @@ struct Ctx {
 }
 
 impl Frame {
-    /// Walks `tree` once; `None` when its boundaries cannot be paired with
-    /// another frame's (an unstamped root, or one boundary stamped twice).
-    fn capture(tree: &StampedTree, surface: (u32, u32)) -> Option<Self> {
-        let root = tree.get(tree.root())?.render_id()?;
-        let full = Rect::from_ltrb(0.0, 0.0, f64::from(surface.0), f64::from(surface.1));
-        let mut frame = Self {
-            surface,
-            root,
+    fn empty() -> Self {
+        Self {
+            surface: (0, 0),
+            root: RenderId::new(1),
             effects: Vec::new(),
+            boundary_effects: Vec::new(),
+            boundary_order: Vec::new(),
             boundaries: FxHashMap::default(),
             volatile: None,
             closures: Closures::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.effects.clear();
+        self.boundary_effects.clear();
+        self.boundary_order.clear();
+        self.boundaries.clear();
+        self.volatile = None;
+        self.closures.clear();
+    }
+
+    /// Walks `tree` once into `self`; `false` when its boundaries cannot be
+    /// paired with another frame's (an unstamped root, or one boundary stamped
+    /// twice).
+    fn capture(
+        &mut self,
+        tree: &StampedTree,
+        surface: (u32, u32),
+        scratch: &mut DifferScratch,
+    ) -> bool {
+        self.clear();
+        let Some(root) = tree.get(tree.root()).and_then(crate::LayerNode::render_id) else {
+            return false;
         };
-        let mut filters: Vec<ForegroundFilter> = Vec::new();
-        // (parent link, index into `frame.effects`): a persistent list, so a
-        // layer's chain is its parent's plus at most one link.
-        let mut chain: Vec<(Option<usize>, usize)> = Vec::new();
-        let mut stack: Vec<(LayerId, Ctx)> = vec![(
+        let full = Rect::from_ltrb(0.0, 0.0, f64::from(surface.0), f64::from(surface.1));
+        self.surface = surface;
+        self.root = root;
+
+        let filters = &mut scratch.filters;
+        let chain = &mut scratch.chain;
+        let stack = &mut scratch.stack;
+        filters.clear();
+        chain.clear();
+        stack.clear();
+        stack.push((
             tree.root(),
             Ctx {
                 transform: Matrix4::IDENTITY,
@@ -213,7 +298,7 @@ impl Frame {
                 volatile: false,
                 filter: None,
             },
-        )];
+        ));
 
         while let Some((id, parent)) = stack.pop() {
             let Some(node) = tree.get(id) else {
@@ -223,7 +308,7 @@ impl Frame {
             let mut ctx = parent;
 
             match layer {
-                Layer::Transform(transform) => ctx.transform *= *transform.transform(),
+                Layer::Transform(transform) => ctx.transform *= transform.transform(),
                 Layer::Follower(_) => {
                     // Placed at composite time against its leader, which may
                     // sit in another boundary: nothing here vouches for where
@@ -258,8 +343,8 @@ impl Frame {
                 ctx.filter = Some(filters.len() - 1);
             }
             if is_effect(layer) {
-                frame.effects.push(layer.clone());
-                chain.push((ctx.effects, frame.effects.len() - 1));
+                self.effects.push(layer.clone());
+                chain.push((ctx.effects, self.effects.len() - 1));
                 ctx.effects = Some(chain.len() - 1);
             }
             if let Some(bounds) = clip_bounds(layer)
@@ -279,18 +364,26 @@ impl Frame {
                 });
             }
 
+            // A mesh surface's subtree shows anywhere on its mesh: the scene's viewport, which
+            // `clip_bounds` just cut the clip to (ADR-0438).
+            if matches!(layer, Layer::MeshSurface(_)) {
+                ctx.reach = Reach::Within(ctx.clip);
+            }
+
             if let Some(stamp) = tree.stamp(id) {
                 let render_id = stamp.render_id();
-                if frame.boundaries.contains_key(&render_id) {
-                    return None;
+                if self.boundaries.contains_key(&render_id) {
+                    return false;
                 }
-                let order = frame.boundaries.len();
-                frame.boundaries.insert(
+                let order = self.boundaries.len();
+                let effects = materialize_into(chain, ctx.effects, &mut self.boundary_effects);
+                self.boundary_order.push(render_id);
+                self.boundaries.insert(
                     render_id,
                     Record {
                         content: stamp.content().clone(),
                         transform: ctx.transform,
-                        effects: materialize(&chain, ctx.effects),
+                        effects,
                         region: None,
                         order,
                     },
@@ -316,7 +409,7 @@ impl Frame {
                         .volatile_extent()
                         .and_then(|extent| place(extent, &ctx, full, true))
                     {
-                        frame.volatile = Some(join(frame.volatile, rect));
+                        self.volatile = Some(join(self.volatile, rect));
                     }
                     picture.picture().damage_extent()
                 }
@@ -347,19 +440,17 @@ impl Frame {
                     if filter.color_filter().modifies_transparent_black() =>
                 {
                     clipped = false;
-                    frame.closures.push(Closure::Unbounded);
+                    self.closures.push(Closure::Unbounded);
                     Some(DamageExtent::Unbounded)
                 }
                 Layer::ImageFilter(filter) if filter.filter().modifies_transparent_black() => {
                     clipped = false;
-                    frame.closures.push(Closure::Unbounded);
+                    self.closures.push(Closure::Unbounded);
                     Some(DamageExtent::Unbounded)
                 }
                 Layer::BackdropFilter(backdrop) => {
                     clipped = false;
-                    frame
-                        .closures
-                        .push_effect(layer, &ctx.transform, Rect::ZERO);
+                    self.closures.push_effect(layer, &ctx.transform, Rect::ZERO);
                     Some(DamageExtent::rect(backdrop.bounds()))
                 }
                 _ => None,
@@ -373,11 +464,11 @@ impl Frame {
                 filters[filter].input = Some(join(filters[filter].input, input));
             }
             if let Some(rect) = extent.and_then(|extent| place(extent, &ctx, full, clipped)) {
-                if let Some(record) = ctx.owner.and_then(|owner| frame.boundaries.get_mut(&owner)) {
+                if let Some(record) = ctx.owner.and_then(|owner| self.boundaries.get_mut(&owner)) {
                     record.region = Some(join(record.region, rect));
                 }
                 if ctx.volatile {
-                    frame.volatile = Some(join(frame.volatile, rect));
+                    self.volatile = Some(join(self.volatile, rect));
                 }
             }
 
@@ -392,7 +483,7 @@ impl Frame {
                 continue;
             };
             let closure = filter_closure(&filters[index].filter, &filters[index].transform, input);
-            frame.closures.push(closure);
+            self.closures.push(closure);
             let footprint = match closure {
                 Closure::Bounded { writes, .. } => writes,
                 Closure::None | Closure::Unbounded => full,
@@ -401,12 +492,17 @@ impl Frame {
                 filters[parent].input = Some(join(filters[parent].input, footprint));
             }
         }
-        Some(frame)
+        true
     }
 }
 
 /// The damage of `current` against `previous`.
-fn compare(previous: &Frame, current: &Frame, full_above: f64) -> DamageRegion {
+fn compare(
+    previous: &Frame,
+    current: &Frame,
+    full_above: f64,
+    scratch: &mut DifferScratch,
+) -> DamageRegion {
     let rebuilt = DamageRegion::Full(FullReason::Resync(ResyncReason::Rebuilt));
     if previous.surface != current.surface {
         return DamageRegion::Full(FullReason::SurfaceChanged);
@@ -446,10 +542,7 @@ fn compare(previous: &Frame, current: &Frame, full_above: f64) -> DamageRegion {
             add(old.region);
         }
     }
-    for (old, new) in moved_in_paint_order(previous, current) {
-        add(old.region);
-        add(new.region);
-    }
+    add_moved_in_paint_order(previous, current, scratch, &mut add);
     add(previous.volatile);
     add(current.volatile);
 
@@ -465,26 +558,26 @@ fn compare(previous: &Frame, current: &Frame, full_above: f64) -> DamageRegion {
     // it reads and writes (ADR-0304 §6), and damage that meets a backdrop
     // group as either frame holds it takes the group. The differ answers one
     // rect.
-    let mut closures = current.closures.clone();
-    closures.extend_groups(&previous.closures);
+    scratch.closures.copy_from(&current.closures);
+    scratch.closures.extend_groups(&previous.closures);
     let rect = match close_over(
         DamageRegion::Region(Region::new(rect)),
-        &closures,
+        &scratch.closures,
         current.surface,
     ) {
         DamageRegion::Region(region) => region.bounds(),
         other => return other,
     };
     let surface_area = f64::from(current.surface.0) * f64::from(current.surface.1);
-    if rect.area() as f64 > full_above * surface_area {
-        DamageRegion::Full(FullReason::AboveThreshold)
-    } else {
+    if rect.area() as f64 <= full_above * surface_area {
         DamageRegion::Region(Region::new(rect))
+    } else {
+        DamageRegion::Full(FullReason::AboveThreshold)
     }
 }
 
-/// The kept boundaries whose paint order changed relative to the others, as
-/// `(previous, current)` records.
+/// Adds both regions of every kept boundary whose paint order changed relative
+/// to the others.
 ///
 /// A boundary keeps its token and placement when a parent only reorders its
 /// children, and the parent's own region excludes theirs, so without this two
@@ -495,23 +588,39 @@ fn compare(previous: &Frame, current: &Frame, full_above: f64) -> DamageRegion {
 /// order flipped has at least one member outside it, and damaging that
 /// member's regions repaints every pixel the two share. Boundaries added or
 /// removed shift no one: only relative order among kept ones counts.
-fn moved_in_paint_order<'a>(
-    previous: &'a Frame,
-    current: &'a Frame,
-) -> Vec<(&'a Record, &'a Record)> {
-    let mut kept: Vec<(&Record, &Record)> = current
-        .boundaries
-        .iter()
-        .filter_map(|(render_id, new)| Some((previous.boundaries.get(render_id)?, new)))
-        .collect();
-    kept.sort_unstable_by_key(|(_, new)| new.order);
+///
+/// [`Frame::boundary_order`] already holds `current`'s boundaries in exact
+/// paint order (`0..N`), so collecting kept boundaries needs no sort.
+fn add_moved_in_paint_order(
+    previous: &Frame,
+    current: &Frame,
+    scratch: &mut DifferScratch,
+    add: &mut impl FnMut(Option<Rect<f64>>),
+) {
+    let kept = &mut scratch.kept;
+    kept.clear();
+    for &render_id in &current.boundary_order {
+        if let (Some(old), Some(new)) = (
+            previous.boundaries.get(&render_id),
+            current.boundaries.get(&render_id),
+        ) {
+            kept.push(KeptBoundary {
+                old_order: old.order,
+                old_region: old.region,
+                new_region: new.region,
+            });
+        }
+    }
 
     // Patience sort: `tails[k]` is the index into `kept` ending the best
     // increasing run of length `k + 1`; `links` walks each run back.
-    let mut tails: Vec<usize> = Vec::new();
-    let mut links: Vec<Option<usize>> = vec![None; kept.len()];
-    for (index, (old, _)) in kept.iter().enumerate() {
-        let length = tails.partition_point(|&tail| kept[tail].0.order < old.order);
+    let tails = &mut scratch.tails;
+    let links = &mut scratch.links;
+    tails.clear();
+    links.clear();
+    links.resize(kept.len(), None);
+    for (index, entry) in kept.iter().enumerate() {
+        let length = tails.partition_point(|&tail| kept[tail].old_order < entry.old_order);
         links[index] = length.checked_sub(1).map(|shorter| tails[shorter]);
         if length == tails.len() {
             tails.push(index);
@@ -519,37 +628,50 @@ fn moved_in_paint_order<'a>(
             tails[length] = index;
         }
     }
-    let mut in_place = vec![false; kept.len()];
+    let in_place = &mut scratch.in_place;
+    in_place.clear();
+    in_place.resize(kept.len(), false);
     let mut cursor = tails.last().copied();
     while let Some(index) = cursor {
         in_place[index] = true;
         cursor = links[index];
     }
-    kept.into_iter()
-        .zip(in_place)
-        .filter_map(|(pair, stays)| (!stays).then_some(pair))
-        .collect()
+    for (entry, &stays) in kept.iter().zip(in_place.iter()) {
+        if !stays {
+            add(entry.old_region);
+            add(entry.new_region);
+        }
+    }
 }
 
 /// Whether a boundary sits under the same transform and the same effects in
 /// both frames.
 fn same_placement(previous: &Frame, old: &Record, current: &Frame, new: &Record) -> bool {
+    let old_effects = &previous.boundary_effects[old.effects.clone()];
+    let new_effects = &current.boundary_effects[new.effects.clone()];
     old.transform.m == new.transform.m
-        && old.effects.len() == new.effects.len()
-        && old
-            .effects
+        && old_effects.len() == new_effects.len()
+        && old_effects
             .iter()
-            .zip(&new.effects)
+            .zip(new_effects)
             .all(|(&a, &b)| previous.effects[a].same_effect(&current.effects[b]))
 }
 
-/// The effect chain ending at `head`, root first.
-fn materialize(chain: &[(Option<usize>, usize)], head: Option<usize>) -> Vec<usize> {
-    let mut effects: Vec<usize> = std::iter::successors(head, |&link| chain[link].0)
-        .map(|link| chain[link].1)
-        .collect();
-    effects.reverse();
-    effects
+/// Appends the effect chain ending at `head`, root first, into `out` and
+/// returns its range.
+fn materialize_into(
+    chain: &[(Option<usize>, usize)],
+    head: Option<usize>,
+    out: &mut Vec<usize>,
+) -> Range<usize> {
+    let start = out.len();
+    let mut cursor = head;
+    while let Some(link) = cursor {
+        out.push(chain[link].1);
+        cursor = chain[link].0;
+    }
+    out[start..].reverse();
+    start..out.len()
 }
 
 /// `extent` in surface pixels under `ctx`, clipped to the surface and, when
@@ -604,16 +726,19 @@ fn is_effect(layer: &Layer) -> bool {
             | Layer::ImageFilter(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
+            | Layer::MeshSurface(_)
     )
 }
 
-/// The local rect a clip layer confines its subtree to, if it clips.
+/// The local rect a clip layer confines its subtree to, if it clips, or the viewport a mesh
+/// surface's subtree shows in.
 fn clip_bounds(layer: &Layer) -> Option<Rect<f64>> {
     match layer {
         Layer::ClipRect(clip) if clip.is_clipping() => Some(clip.bounds()),
         Layer::ClipRRect(clip) if clip.is_clipping() => Some(clip.bounds()),
         Layer::ClipPath(clip) if clip.is_clipping() => Some(clip.bounds()),
         Layer::ClipSuperellipse(clip) if clip.is_clipping() => Some(clip.bounds()),
+        Layer::MeshSurface(surface) => Some(surface.viewport()),
         _ => None,
     }
 }

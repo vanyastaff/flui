@@ -126,3 +126,55 @@ fn rgba16f_plus_blend_under_antialias_clip_preserves_hdr_sum_above_one() {
     assert!(sdr[sdr_idx + 2].abs_diff(128) <= 1);
     assert_eq!(sdr[sdr_idx + 3], 255);
 }
+
+#[test]
+fn rgba16f_erode_image_filter_preserves_hdr_channels_above_one_and_shrinks_at_decal_edge() {
+    use flui_painting::paint::ImageFilter;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    let mut builder = SceneBuilder::new();
+    let mut backdrop_cv = Canvas::new();
+    backdrop_cv.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 16.0, 16.0),
+        &Paint::fill(Color::BLACK),
+    );
+    builder.add_picture(backdrop_cv.finish());
+    builder.push_image_filter(ImageFilter::erode(2.0));
+    let mut canvas = Canvas::new();
+    // Build a 12x12 HDR source patch at `(2..14, 2..14)` with RGB > 1.0 via `BlendMode::Plus`.
+    canvas.draw_rect(
+        Rect::from_xywh(2.0, 2.0, 12.0, 12.0),
+        &Paint::fill(Color::rgba(192, 160, 64, 255)),
+    );
+    canvas.draw_rect(
+        Rect::from_xywh(2.0, 2.0, 12.0, 12.0),
+        &Paint::fill(Color::rgba(192, 160, 64, 255)).with_blend_mode(BlendMode::Plus),
+    );
+    builder.add_picture(canvas.finish());
+    builder.pop();
+    let scene = builder.build();
+
+    let hdr = renderer
+        .render_scene_rgba16f(&scene, (16, 16))
+        .expect("Rgba16Float erode filter renders");
+    let center = hdr[(8 * 16 + 8) as usize];
+    let eroded_border = hdr[(8 * 16 + 2) as usize];
+
+    let expected_r = 384.0_f32 / 255.0;
+    let expected_g = 320.0_f32 / 255.0;
+    let expected_b = 128.0_f32 / 255.0;
+    assert!(
+        (center[0] - expected_r).abs() < 5e-3
+            && (center[1] - expected_g).abs() < 5e-3
+            && (center[2] - expected_b).abs() < 5e-3
+            && (center[3] - 1.0).abs() < 5e-3,
+        "Rgba16Float erode must preserve interior HDR RGB > 1.0 without clamping to 1.0: got {center:?}"
+    );
+    assert!(
+        eroded_border[0] < 1e-3 && eroded_border[1] < 1e-3 && eroded_border[2] < 1e-3,
+        "erode radius 2 must shrink 2px border against transparent decal edge over black backdrop: got {eroded_border:?}"
+    );
+}

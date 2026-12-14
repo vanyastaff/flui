@@ -12,7 +12,15 @@ impl PresentationState {
     /// What a frame of this presentation would reach while it is unseen,
     /// from its window's state now; `None` once the window is gone.
     fn occluded_sight(&self, session: Session) -> Option<Sight> {
-        self.with_window(|window| Sight::of(&window.state(), self.occluded_surface, session))
+        let assistive_active = self.semantics.platform_semantics_enabled();
+        self.with_window(|window| {
+            Sight::of(
+                &window.state(),
+                self.occluded_surface,
+                assistive_active,
+                session,
+            )
+        })
     }
 
     /// Re-read at `now` what the presentation owes its surface: called when

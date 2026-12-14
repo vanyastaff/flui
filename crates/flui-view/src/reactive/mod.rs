@@ -125,6 +125,8 @@ struct Node {
     /// The value; `None` while a freed slot, or while a read/write closure
     /// holds it on loan (see the module docs on re-entrancy).
     value: Option<Box<dyn Any>>,
+    /// The element whose lifetime owns this slot, if any.
+    owner: Option<ElementId>,
     /// Elements that read this slot during their last build.
     element_readers: Membership<ElementId>,
 }
@@ -210,10 +212,11 @@ struct Inner {
     owned_by_element: FxHashMap<ElementId, SmallVec<[SignalSlot; 2]>>,
     /// The element whose `build` is running, if any.
     building: Option<ElementId>,
-    /// The read set of the element now building, taken out by
-    /// `begin_element_build`: dropped when the build completes, restored when
-    /// it unwinds (a panicking build says nothing about what it reads).
-    previous_reads: SmallVec<[u32; 4]>,
+    /// The read set of the element now building, copied into a reusable buffer
+    /// by `begin_element_build`: cleared retaining capacity when the build
+    /// completes, restored when it unwinds (a panicking build says nothing
+    /// about what it reads).
+    previous_reads: Vec<u32>,
     scheduler: Option<ExternalBuildScheduler>,
     /// Elements whose `release_element` is running: they admit no new owned
     /// slot.
@@ -365,7 +368,7 @@ impl Reactive {
             // outlive it, and adding it to that release would let a destructor
             // that recreates itself keep the release running forever. The
             // refusal names a handle that is already released.
-            let index = Self::claim_index(&mut inner, None);
+            let index = Self::claim_index(&mut inner, None, None);
             let generation = inner
                 .generations
                 .generation(index)
@@ -384,7 +387,7 @@ impl Reactive {
                 value,
             ));
         }
-        let index = Self::claim_index(&mut inner, Some(Box::new(value)));
+        let index = Self::claim_index(&mut inner, Some(Box::new(value)), owner);
         let generation = inner
             .generations
             .generation(index)
@@ -401,12 +404,17 @@ impl Reactive {
     /// whose generation is exhausted is closed at its release and never
     /// returns to the free list (see [`Self::release_index`]), so no handle of
     /// an earlier occupant can match the new one.
-    fn claim_index(inner: &mut Inner, value: Option<Box<dyn Any>>) -> u32 {
+    fn claim_index(
+        inner: &mut Inner,
+        value: Option<Box<dyn Any>>,
+        owner: Option<ElementId>,
+    ) -> u32 {
         if let Some(index) = inner.free.pop() {
             inner.generations.mint_recycled(index);
             let node = &mut inner.nodes[index as usize];
             node.live = true;
             node.value = value;
+            node.owner = owner;
             node.element_readers.clear();
             index
         } else {
@@ -415,6 +423,7 @@ impl Reactive {
             inner.nodes.push(Node {
                 live: true,
                 value,
+                owner,
                 element_readers: Membership::default(),
             });
             inner.generations.mint_fresh();
@@ -572,6 +581,14 @@ impl Reactive {
             if self.check(&inner, slot).is_err() {
                 return;
             }
+            if let Some(owner) = inner.nodes[slot.index() as usize].owner.take()
+                && let Some(owned) = inner.owned_by_element.get_mut(&owner)
+            {
+                owned.retain(|owned_slot| *owned_slot != slot);
+                if owned.is_empty() {
+                    inner.owned_by_element.remove(&owner);
+                }
+            }
             Self::release_index(&mut inner, slot.index())
         };
         Self::retire_released(std::iter::once(retired));
@@ -588,6 +605,7 @@ impl Reactive {
         }
         let node = &mut inner.nodes[index as usize];
         node.live = false;
+        node.owner = None;
         let retired = node.value.take();
         // A slot whose generation space is exhausted closes here: re-listing
         // it would step into a generation one of its old handles carries.
@@ -621,15 +639,32 @@ impl Reactive {
     // ------------------------------------------------------------ elements
 
     /// Called by `build_or_recover` right before `element`'s `build`: forget
-    /// every slot it read last time so this build re-derives the set from
-    /// scratch, and arm the build-time refusals.
+    /// every slot it read last time (retaining `previous_reads` and
+    /// `Membership` heap capacity) so this build re-derives the set and
+    /// peer scheduling order without heap churn, and arm the build-time
+    /// refusals.
     pub(crate) fn begin_element_build(&self, element: ElementId) {
         let mut inner = self.inner.borrow_mut();
-        inner.previous_reads = inner
-            .element_reads
-            .get(&element)
-            .map_or_default(Membership::snapshot);
-        Self::forget_element_reads(&mut inner, element);
+        {
+            let Inner {
+                nodes,
+                element_reads,
+                previous_reads,
+                ..
+            } = &mut *inner;
+            previous_reads.clear();
+            if !element_reads.is_empty()
+                && let Some(reads) = element_reads.get_mut(&element)
+            {
+                previous_reads.extend(reads.iter().copied());
+                reads.clear_retaining_capacity();
+                for &index in &*previous_reads {
+                    if let Some(node) = nodes.get_mut(index as usize) {
+                        node.element_readers.remove(&element);
+                    }
+                }
+            }
+        }
         inner.building = Some(element);
         let guard = inner.phase.enter();
         inner.phase_guard = Some(guard);
@@ -671,26 +706,40 @@ impl Reactive {
     /// write can rebuild it once the failing condition is fixed.
     pub(crate) fn end_element_build(&self, element: ElementId, completed: bool) {
         let mut inner = self.inner.borrow_mut();
-        let previous = std::mem::take(&mut inner.previous_reads);
         if inner.building == Some(element) {
             inner.building = None;
             inner.restore_outer_build();
             inner.phase_guard = None;
         }
         if completed {
+            inner.previous_reads.clear();
+            if !inner.element_reads.is_empty()
+                && inner
+                    .element_reads
+                    .get(&element)
+                    .is_some_and(Membership::is_empty)
+            {
+                inner.element_reads.remove(&element);
+            }
             return;
         }
-        for index in previous {
-            let Some(node) = inner.nodes.get_mut(index as usize) else {
+        let Inner {
+            nodes,
+            element_reads,
+            previous_reads,
+            ..
+        } = &mut *inner;
+        for &index in &*previous_reads {
+            let Some(node) = nodes.get_mut(index as usize) else {
                 continue;
             };
             if !node.live {
                 continue;
             }
             node.element_readers.insert(element);
-            let reads = inner.element_reads.entry(element).or_default();
-            reads.insert(index);
+            element_reads.entry(element).or_default().insert(index);
         }
+        previous_reads.clear();
     }
 
     fn forget_element_reads(inner: &mut Inner, element: ElementId) {
@@ -715,10 +764,15 @@ impl Reactive {
         if self.check(&inner, slot).is_err() {
             return;
         }
-        let node = &mut inner.nodes[slot.index() as usize];
-        node.element_readers.insert(element);
-        let reads = inner.element_reads.entry(element).or_default();
-        reads.insert(slot.index());
+        let index = slot.index();
+        inner.nodes[index as usize].element_readers.insert(element);
+        if let Some(reads) = inner.element_reads.get_mut(&element) {
+            reads.insert(index);
+        } else {
+            let mut reads = Membership::default();
+            reads.insert(index);
+            inner.element_reads.insert(element, reads);
+        }
     }
 
     /// The element unmounted: it reads nothing any more, and every slot
@@ -731,7 +785,7 @@ impl Reactive {
     /// [`Reactive::try_signal_owned_by`]), so the release ends after one pass
     /// and leaves no slot owned by the departed element.
     pub(crate) fn release_element(&self, element: ElementId) {
-        let retired = {
+        let (released, values) = {
             let mut inner = self.inner.borrow_mut();
             if inner.preserving_close {
                 return;
@@ -747,17 +801,19 @@ impl Reactive {
                 return;
             };
             inner.retiring.push(element);
-            let mut retired = Vec::new();
+            let mut released: SmallVec<[SignalSlot; 4]> = SmallVec::with_capacity(owned.len());
+            let mut values: SmallVec<[Option<Box<dyn Any>>; 4]> =
+                SmallVec::with_capacity(owned.len());
             for slot in owned {
                 // A closed graph still releases this element's live
                 // slots, so `check`'s closed refusal does not apply.
                 if slot.graph() == self.id && inner.generation_matches(&slot) {
-                    retired.push((slot, Self::release_index(&mut inner, slot.index())));
+                    released.push(slot);
+                    values.push(Self::release_index(&mut inner, slot.index()));
                 }
             }
-            retired
+            (released, values)
         };
-        let (released, values): (Vec<_>, Vec<_>) = retired.into_iter().unzip();
         let mut first = FirstPanic::new();
         Self::retire_released_into(values, &mut first);
         {
@@ -794,14 +850,6 @@ impl Reactive {
     #[must_use]
     pub fn snapshot(&self) -> Vec<SlotInfo> {
         let inner = self.inner.borrow();
-        let mut owners: FxHashMap<u32, ElementId> = FxHashMap::default();
-        for (element, slots) in &inner.owned_by_element {
-            for slot in slots {
-                if self.check(&inner, *slot).is_ok() {
-                    owners.insert(slot.index(), *element);
-                }
-            }
-        }
         inner
             .nodes
             .iter()
@@ -817,7 +865,7 @@ impl Reactive {
                 SlotInfo {
                     slot: SignalSlot::new(self.id, index, generation.as_u32()),
                     readers: node.element_readers.to_vec(),
-                    owner: owners.get(&index).copied(),
+                    owner: node.owner,
                 }
             })
             .collect()
@@ -1319,7 +1367,7 @@ mod tests {
     }
 
     fn scheduled(inbox: &ExternalBuildInbox) -> Vec<ElementId> {
-        let mut ids: Vec<_> = inbox.lock().ids().to_vec();
+        let mut ids: Vec<_> = inbox.ids_for_test();
         ids.sort();
         ids
     }
@@ -1338,7 +1386,6 @@ mod tests {
         assert_eq!(scheduled(&inbox), vec![e1]);
         assert!(
             inbox
-                .lock()
                 .get(e1)
                 .expect("e1 is queued")
                 .contains(RebuildReason::SignalChange)
@@ -1729,6 +1776,35 @@ mod tests {
             super::next_graph_id(&fresh),
             Ok(1),
             "no graph is given NO_GRAPH"
+        );
+    }
+
+    #[test]
+    fn release_prunes_owned_by_element_without_waiting_for_unmount() {
+        let (r, _inbox) = graph_with_inbox();
+        let e1 = ElementId::new(1);
+        let slots: Vec<SignalSlot> = (0..16_u32)
+            .map(|idx| r.signal_owned_by(e1, idx).slot())
+            .collect();
+        assert_eq!(
+            r.inner
+                .borrow()
+                .owned_by_element
+                .get(&e1)
+                .map_or(0, SmallVec::len),
+            16
+        );
+        for &slot in &slots[..8] {
+            r.release(slot);
+        }
+        assert_eq!(r.snapshot().len(), 8);
+        assert!(r.snapshot().iter().all(|info| info.owner == Some(e1)));
+        for &slot in &slots[8..] {
+            r.release(slot);
+        }
+        assert!(
+            !r.inner.borrow().owned_by_element.contains_key(&e1),
+            "explicitly releasing every slot owned by an element must prune owned_by_element"
         );
     }
 }

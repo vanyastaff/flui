@@ -281,7 +281,8 @@ fn each_change_of_the_innermost_route_is_told_once() {
 }
 
 /// Without a sink, a named route is announced politely in the update that
-/// shows it, a route nothing names says nothing, and a route whose update
+/// shows it, a route nothing names says nothing, a route named past
+/// `Announcer::MAX_MESSAGE_BYTES` is shown unspoken, and a route whose update
 /// failed and that is gone by the retry is never spoken.
 #[test]
 fn without_a_sink_a_named_route_is_announced() {
@@ -327,6 +328,23 @@ fn without_a_sink_a_named_route_is_announced() {
             .iter()
             .all(|(_, node)| !node.value().is_some_and(|value| value.contains("Profile")))),
         "the retry shows the route the tree shows, which is not Profile"
+    );
+
+    drop(updates);
+    let long = "a".repeat(flui_semantics::Announcer::MAX_MESSAGE_BYTES + 1);
+    let before = routes.updates.borrow().len();
+    routes.page(6, Some(&long));
+    routes.owner.flush();
+    let polite = accesskit::NodeId(routes.announcements.node_id(Urgency::Polite).as_u64());
+    let updates = routes.updates.borrow();
+    assert!(updates.len() > before, "the route is shown");
+    assert!(
+        updates[before..].iter().all(|update| update
+            .nodes
+            .iter()
+            .filter(|(id, _)| *id == polite)
+            .all(|(_, node)| !node.value().is_some_and(|value| value.contains(&long)))),
+        "a route name past the bound is not spoken"
     );
 }
 

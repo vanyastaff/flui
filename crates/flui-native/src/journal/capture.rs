@@ -27,13 +27,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use flui_foundation::sync::CrossThreadReentrantMutex;
 use flui_platform::EventTime;
 use flui_platform::input::pointer::PointerKind;
 use flui_platform::{
     DisplaySnapshot, ImeEvent, SessionEndPhase, SystemNotice, SystemPreferences, WindowState,
 };
 use flui_protocol::native_recording::{CloseAnswer, CloseCause, CutReason, Stream};
-use parking_lot::{Mutex, ReentrantMutex};
 
 use crate::error::PlatformError;
 use crate::input::assembly::{
@@ -189,19 +189,31 @@ type Sink = Box<dyn FnMut(CaptureSource, Captured<'_>) + Send>;
 /// on its own thread finds the sink out and is skipped instead of
 /// deadlocking.
 struct Session {
-    sink: ReentrantMutex<RefCell<Option<Sink>>>,
-    next_source: Mutex<Option<u32>>,
+    sink: CrossThreadReentrantMutex<RefCell<Option<Sink>>>,
     /// Whether the sink wants rows now, as its owner last said: a source
     /// whose rows cost work to build (a text store lock) reads it and builds
     /// nothing while it is `false`. A value, never a question to the sink.
     wanted: Arc<AtomicBool>,
 }
 
+/// The capture new registries on this thread report to, and the number its
+/// next source takes: only this thread numbers sources, so the counter needs
+/// no lock. `None` before the first capture and once every number is taken.
+struct Installed {
+    session: Weak<Session>,
+    next_source: Option<u32>,
+}
+
 thread_local! {
     /// The capture new registries on this thread report to. Exists only in
     /// debug builds with `native-capture`; no behavior reads it.
     #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
-    static INSTALLED: RefCell<Weak<Session>> = const { RefCell::new(Weak::new()) };
+    static INSTALLED: RefCell<Installed> = const {
+        RefCell::new(Installed {
+            session: Weak::new(),
+            next_source: None,
+        })
+    };
 }
 
 /// Keeps a capture installed; dropping it ends the capture for every
@@ -222,8 +234,8 @@ impl Drop for CaptureGuard {
         let own = Arc::downgrade(&self.session);
         INSTALLED.with(|installed| {
             let mut installed = installed.borrow_mut();
-            if installed.ptr_eq(&own) {
-                *installed = Weak::new();
+            if installed.session.ptr_eq(&own) {
+                installed.session = Weak::new();
             }
         });
     }
@@ -245,11 +257,15 @@ pub fn capture_wanting(
     wanted: Arc<AtomicBool>,
 ) -> CaptureGuard {
     let session = Arc::new(Session {
-        sink: ReentrantMutex::new(RefCell::new(Some(Box::new(sink)))),
-        next_source: Mutex::new(Some(0)),
+        sink: CrossThreadReentrantMutex::new(RefCell::new(Some(Box::new(sink)))),
         wanted,
     });
-    INSTALLED.with(|installed| *installed.borrow_mut() = Arc::downgrade(&session));
+    INSTALLED.with(|installed| {
+        *installed.borrow_mut() = Installed {
+            session: Arc::downgrade(&session),
+            next_source: Some(0),
+        };
+    });
     CaptureGuard { session }
 }
 
@@ -304,16 +320,16 @@ impl Journal {
     /// A journal numbered within the installed capture, or reporting nowhere
     /// when none is installed or the capture has numbered every source it can.
     fn numbered() -> Self {
-        let session = INSTALLED.with(|installed| installed.borrow().clone());
-        let source = session.upgrade().and_then(|live| {
-            let mut next = live.next_source.lock();
-            let source = (*next)?;
-            *next = source.checked_add(1);
-            Some(CaptureSource(source))
+        let numbered = INSTALLED.with(|installed| {
+            let mut installed = installed.borrow_mut();
+            if installed.session.strong_count() == 0 {
+                return None;
+            }
+            let source = installed.next_source?;
+            installed.next_source = source.checked_add(1);
+            Some((installed.session.clone(), CaptureSource(source)))
         });
-        Self {
-            session: source.map(|source| (session, source)),
-        }
+        Self { session: numbered }
     }
 
     /// Report `call` to the capture, if it is still installed. The sink is

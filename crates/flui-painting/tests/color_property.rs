@@ -36,7 +36,7 @@ pub(crate) fn normalized_admission_and_hashing_are_canonical() {
                 .all(|v| v.is_finite() && !v.is_sign_negative())
         );
     }
-    let mut colors = std::collections::HashSet::new();
+    let mut colors = rustc_hash::FxHashSet::default();
     colors.insert(Color::from_rgba_f32_array([-0.0; 4]));
     assert!(colors.contains(&Color::TRANSPARENT));
     assert!(!colors.insert(Color::TRANSPARENT));

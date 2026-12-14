@@ -24,6 +24,7 @@ pub enum Gradient {
 impl Gradient {
     /// Returns the colors in this gradient.
     #[inline]
+    #[must_use]
     pub fn colors(&self) -> &[Color] {
         match self {
             Gradient::Linear(g) => &g.colors,
@@ -34,6 +35,7 @@ impl Gradient {
 
     /// Returns the color stops in this gradient, if any.
     #[inline]
+    #[must_use]
     pub fn stops(&self) -> Option<&[f64]> {
         match self {
             Gradient::Linear(g) => g.stops.as_deref(),
@@ -91,6 +93,7 @@ pub struct LinearGradient {
 impl LinearGradient {
     /// Creates a linear gradient.
     #[inline]
+    #[must_use]
     pub fn new(
         begin: Alignment,
         end: Alignment,
@@ -109,6 +112,7 @@ impl LinearGradient {
 
     /// Creates a simple linear gradient from left to right.
     #[inline]
+    #[must_use]
     pub fn horizontal(colors: Vec<Color>) -> Self {
         Self::new(
             Alignment::CENTER_LEFT,
@@ -121,6 +125,7 @@ impl LinearGradient {
 
     /// Creates a simple linear gradient from top to bottom.
     #[inline]
+    #[must_use]
     pub fn vertical(colors: Vec<Color>) -> Self {
         Self::new(
             Alignment::TOP_CENTER,
@@ -151,6 +156,7 @@ impl LinearGradient {
     /// );
     /// ```
     #[inline]
+    #[must_use]
     pub fn simple(start_color: Color, end_color: Color, begin: Alignment, end: Alignment) -> Self {
         Self::new(
             begin,
@@ -173,6 +179,7 @@ impl LinearGradient {
     /// let gradient = LinearGradient::diagonal(vec![Color::RED, Color::YELLOW, Color::BLUE]);
     /// ```
     #[inline]
+    #[must_use]
     pub fn diagonal(colors: Vec<Color>) -> Self {
         Self::new(
             Alignment::TOP_LEFT,
@@ -193,6 +200,7 @@ impl LinearGradient {
     /// Geometry extrapolates outside `0..=1`; colors saturate at the endpoints.
     /// Repeated stops preserve a hard transition.
     #[inline]
+    #[must_use]
     pub fn lerp(a: &Self, b: &Self, t: f64) -> Option<Self> {
         if !t.is_finite()
             || !valid_alignment(a.begin)
@@ -268,6 +276,7 @@ pub struct RadialGradient {
 impl RadialGradient {
     /// Creates a radial gradient.
     #[inline]
+    #[must_use]
     pub fn new(
         center: Alignment,
         radius: f64,
@@ -290,6 +299,7 @@ impl RadialGradient {
 
     /// Creates a simple radial gradient centered in the box.
     #[inline]
+    #[must_use]
     pub fn centered(radius: f64, colors: Vec<Color>) -> Self {
         Self::new(
             Alignment::CENTER,
@@ -317,6 +327,7 @@ impl RadialGradient {
     /// let gradient = RadialGradient::circular(vec![Color::WHITE, Color::BLACK]);
     /// ```
     #[inline]
+    #[must_use]
     pub fn circular(colors: Vec<Color>) -> Self {
         Self::new(
             Alignment::CENTER,
@@ -340,6 +351,7 @@ impl RadialGradient {
     /// toward `Alignment(0, 0)` instead would jump whenever that center is
     /// anywhere else.
     #[inline]
+    #[must_use]
     pub fn lerp(a: &Self, b: &Self, t: f64) -> Option<Self> {
         if !t.is_finite()
             || !valid_alignment(a.center)
@@ -443,6 +455,7 @@ pub struct SweepGradient {
 impl SweepGradient {
     /// Creates a sweep gradient.
     #[inline]
+    #[must_use]
     pub fn new(
         center: Alignment,
         colors: Vec<Color>,
@@ -464,6 +477,7 @@ impl SweepGradient {
     /// Creates a simple sweep gradient centered in the box that goes full
     /// circle.
     #[inline]
+    #[must_use]
     pub fn centered(colors: Vec<Color>) -> Self {
         Self::new(
             Alignment::CENTER,
@@ -484,6 +498,7 @@ impl SweepGradient {
         clippy::cast_possible_truncation,
         reason = "narrowing checks the renderer's angle representation before publication"
     )]
+    #[must_use]
     pub fn lerp(a: &Self, b: &Self, t: f64) -> Option<Self> {
         if !t.is_finite()
             || !valid_alignment(a.center)
@@ -905,6 +920,7 @@ pub struct GradientRotation {
 impl GradientRotation {
     /// Creates a new gradient rotation.
     #[inline]
+    #[must_use]
     pub const fn new(radians: f64) -> Self {
         Self { radians }
     }

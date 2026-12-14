@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/field_mask_of_another_type_is_refused.rs:10:16
+   |
+10 |     wants_size(FieldMask::<Theme>::bit(0));
+   |     ---------- ^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `FieldMask<Size>`, found `FieldMask<Theme>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected struct `FieldMask<Size>`
+              found struct `FieldMask<Theme>`
+note: function defined here
+  --> tests/ui/field_mask_of_another_type_is_refused.rs:9:8
+   |
+ 9 |     fn wants_size(_mask: FieldMask<Size>) {}
+   |        ^^^^^^^^^^ ----------------------

@@ -1,0 +1,7 @@
+error[E0046]: not all trait items implemented, missing: `reveal_after_first_frame`
+  --> tests/compile_fail/a_window_says_how_it_reveals.rs:12:5
+   |
+12 |     impl PlatformWindow for Deferred {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `reveal_after_first_frame` in implementation
+   |
+   = help: implement the missing item: `fn reveal_after_first_frame(&self) { todo!() }`

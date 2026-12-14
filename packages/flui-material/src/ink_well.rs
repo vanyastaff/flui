@@ -986,26 +986,21 @@ mod tests {
     }
 
     struct SwitchedWellState {
-        enabled: SharedSignal<bool>,
-        handler: SharedSignal<bool>,
+        enabled: Signal<bool>,
+        handler: Signal<bool>,
     }
 
     impl StatefulView for SwitchedWell {
         type State = SwitchedWellState;
-        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
             SwitchedWellState {
-                enabled: self.enabled.clone(),
-                handler: self.handler.clone(),
+                enabled: self.enabled.bind(ctx),
+                handler: self.handler.bind(ctx),
             }
         }
     }
 
     impl ViewState<SwitchedWell> for SwitchedWellState {
-        fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-            self.enabled.bind(ctx);
-            self.handler.bind(ctx);
-        }
-
         fn build(&self, view: &SwitchedWell, ctx: &dyn BuildContext) -> impl IntoView {
             let well = InkWell::new()
                 .child(

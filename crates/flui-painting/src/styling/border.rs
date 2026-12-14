@@ -22,12 +22,14 @@ pub enum BorderStyle {
 impl BorderStyle {
     /// Returns true if this style is solid.
     #[inline]
+    #[must_use]
     pub const fn is_solid(&self) -> bool {
         matches!(self, BorderStyle::Solid)
     }
 
     /// Returns true if this style is none.
     #[inline]
+    #[must_use]
     pub const fn is_none(&self) -> bool {
         matches!(self, BorderStyle::None)
     }
@@ -104,6 +106,7 @@ impl<T: CoordinateSpace> BorderSide<T> {
 
     /// Creates a border side with no border.
     #[inline]
+    #[must_use]
     pub fn none() -> Self {
         Self {
             color: Color::BLACK,
@@ -115,24 +118,28 @@ impl<T: CoordinateSpace> BorderSide<T> {
 
     /// Creates a copy of this border side with the given color.
     #[inline]
+    #[must_use]
     pub const fn with_color(self, color: Color) -> Self {
         Self { color, ..self }
     }
 
     /// Creates a copy of this border side with the given width.
     #[inline]
+    #[must_use]
     pub const fn with_width(self, width: T) -> Self {
         Self { width, ..self }
     }
 
     /// Creates a copy of this border side with the given style.
     #[inline]
+    #[must_use]
     pub const fn with_style(self, style: BorderStyle) -> Self {
         Self { style, ..self }
     }
 
     /// Creates a copy of this border side with the given stroke alignment.
     #[inline]
+    #[must_use]
     pub const fn with_stroke_alignment(self, stroke_align: f64) -> Self {
         Self {
             stroke_align,
@@ -165,6 +172,7 @@ impl BorderSide {
     /// A border is visible if its style is solid and its width is greater than
     /// 0.
     #[inline]
+    #[must_use]
     pub fn is_visible(&self) -> bool {
         self.style.is_solid() && self.width > 0.0
     }
@@ -219,6 +227,7 @@ where
 
     /// Scale the width of this border side by the given factor.
     #[inline]
+    #[must_use]
     pub fn scale(&self, factor: f64) -> Self {
         Self {
             width: self.width * factor,
@@ -257,18 +266,21 @@ pub enum BorderPosition {
 impl BorderPosition {
     /// Returns all border positions in order: Top, Right, Bottom, Left
     #[inline]
+    #[must_use]
     pub const fn all() -> [Self; 4] {
         [Self::Top, Self::Right, Self::Bottom, Self::Left]
     }
 
     /// Returns true if this is a horizontal position (Top or Bottom)
     #[inline]
+    #[must_use]
     pub const fn is_horizontal(&self) -> bool {
         matches!(self, Self::Top | Self::Bottom)
     }
 
     /// Returns true if this is a vertical position (Left or Right)
     #[inline]
+    #[must_use]
     pub const fn is_vertical(&self) -> bool {
         matches!(self, Self::Left | Self::Right)
     }

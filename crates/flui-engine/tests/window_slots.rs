@@ -422,6 +422,7 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
         frame: flui_foundation::FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
+        at: flui_layer::TrackTime,
     ) -> flui_engine::Result<flui_engine::executor::PresentOutcome> {
         let queued = self.restore.borrow_mut().take();
         if let Some((sender, surface)) = queued {
@@ -429,7 +430,7 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
                 .send(RasterCommand::Restore { slot, surface })
                 .expect("accepted");
         }
-        self.inner.render(slot, frame, scene, damage)
+        self.inner.render(slot, frame, scene, damage, at)
     }
 
     fn render_immediate(

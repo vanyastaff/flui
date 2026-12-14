@@ -183,7 +183,7 @@ fn binding_frame_coalescing_moves_bounded_history() {
     binding.flush_pending_moves();
     reset_allocations();
     for movement in &moves[1..] {
-        let _ = binding.dispatch_pointer_on(InputSurface::Window, movement, |_| {
+        let _ = binding.dispatch_pointer_on(InputSurface::Window, movement, |_| -> HitTestResult {
             panic!("a contact keeps its route")
         });
     }
@@ -619,4 +619,241 @@ fn arena_decisions_allocate_nothing_for_observation_without_observers() {
         0,
         "with no observer registered the arena records nothing"
     );
+}
+
+/// The record of a contact's regions is built at its down; a move of the contact reads one
+/// latch of it and allocates nothing more than the same move with no region mounted.
+#[test]
+fn a_move_allocates_nothing_for_the_regions_of_its_contact() {
+    use flui_interaction::{
+        binding::GestureBinding, pointer::HitTestResult, testing::ScriptedTapRegion,
+    };
+    use flui_platform::input::pointer::{
+        PointerButton, PointerButtons, PointerPress, PointerSource,
+    };
+    let measure = |regions: usize| {
+        let binding = GestureBinding::new();
+        let mounted: Vec<_> = (0..regions)
+            .map(|index| {
+                let region = ScriptedTapRegion::register(binding.tap_regions());
+                region.set_consumes_outside(index == 0);
+                region
+            })
+            .collect();
+        let mut route = HitTestResult::new();
+        if let Some(region) = mounted.last() {
+            route.add(region.entry(RenderId::new(1)));
+        }
+        let pointer = PointerSource::new(
+            flui_platform::input::pointer::PointerId::new(core::num::NonZeroU64::MIN),
+            PointerKind::Touch,
+        );
+        let buttons = PointerButtons::only(PointerButton::PRIMARY);
+        let moved = |millis: u64| {
+            PointerEvent::Move(PointerMove::new(
+                pointer,
+                buttons,
+                route_sample(millis * 1_000_000, millis as f64 * 40.0, 0.0),
+            ))
+        };
+        binding.handle_pointer_event(
+            &PointerEvent::Down(PointerPress::new(
+                pointer,
+                PointerButton::PRIMARY,
+                PointerButtons::NONE,
+                route_sample(0, 0.0, 0.0),
+            )),
+            |_| route.clone(),
+        );
+        // Warm the coalescer and latch the slop before counting.
+        binding.handle_pointer_event(&moved(1), |_| HitTestResult::new());
+        binding.flush_pending_moves();
+        reset_allocations();
+        binding.handle_pointer_event(&moved(2), |_| HitTestResult::new());
+        binding.flush_pending_moves();
+        let counted = allocations();
+        if let Some(region) = mounted.first() {
+            assert_eq!(region.phases().len(), 1, "the region heard the down only");
+        }
+        binding.handle_lifecycle_pause();
+        counted
+    };
+    let bare = measure(0);
+    for regions in [1, 8] {
+        assert_eq!(
+            measure(regions),
+            bare,
+            "a move of a contact {regions} regions listed allocates as one with none"
+        );
+    }
+}
+
+#[test]
+fn pointer_router_add_route_and_dispatch_avoid_identity_allocations() {
+    use flui_interaction::pointer::PointerRouter;
+
+    let router = PointerRouter::new();
+    let event = make_move_event(Offset::ZERO, PointerKind::Mouse).expect("move event");
+    let pointer = event.pointer_id().expect("pointer id");
+    let handler: flui_interaction::pointer::PointerRouteHandler = Rc::new(|_| {});
+
+    // Warm the router's internal per-pointer and global handler buffers, then remove the
+    // temporary entries so vector capacity remains warm without active handlers.
+    for _ in 0..4 {
+        router.add_route(pointer, Rc::clone(&handler));
+        router.add_global_handler(Rc::clone(&handler));
+    }
+    router.remove_route(pointer, &handler);
+    assert!(router.remove_global_handler(&handler));
+    // Re-seed one per-pointer entry so the FxHashMap bucket and inner Vec stay allocated,
+    // plus three more to warm the inner Vec capacity to 4, then remove the three extras.
+    let anchor: flui_interaction::pointer::PointerRouteHandler = Rc::new(|_| {});
+    router.add_route(pointer, Rc::clone(&anchor));
+    for _ in 0..3 {
+        router.add_route(pointer, Rc::clone(&handler));
+    }
+    router.remove_route(pointer, &handler);
+
+    reset_allocations();
+    for _ in 0..3 {
+        router.add_route(pointer, Rc::clone(&handler));
+    }
+    for _ in 0..4 {
+        router.add_global_handler(Rc::clone(&handler));
+    }
+    router.route(&event);
+    assert_eq!(
+        allocations(),
+        0,
+        "registering into warm capacity and dispatching <=4 per-pointer and global handlers must allocate 0 heap blocks"
+    );
+
+    // A re-entrant `clear()` during dispatch must invalidate the `removals` fast path so
+    // remaining snapshotted handlers do not fire after `clear()`.
+    let clear_router = Rc::new(PointerRouter::new());
+    let calls = Rc::new(Cell::new(0_usize));
+    let router_in_first = Rc::clone(&clear_router);
+    let calls_in_first = Rc::clone(&calls);
+    clear_router.add_global_handler(Rc::new(move |_| {
+        calls_in_first.set(calls_in_first.get() + 1);
+        router_in_first.clear();
+    }));
+    let calls_in_second = Rc::clone(&calls);
+    clear_router.add_global_handler(Rc::new(move |_| {
+        calls_in_second.set(calls_in_second.get() + 100);
+    }));
+    clear_router.route(&event);
+    assert_eq!(
+        calls.get(),
+        1,
+        "re-entrant PointerRouter::clear must stop later snapshotted handlers from firing"
+    );
+}
+
+#[test]
+fn focus_move_and_global_key_dispatch_allocate_no_heap() {
+    use flui_interaction::focus::{FocusManager, FocusNode, FocusScopeNode, KeyEventResult};
+    use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyState, NamedKey};
+
+    let manager = FocusManager::new();
+    let scope_a = FocusScopeNode::new();
+    let scope_b = FocusScopeNode::new();
+    manager
+        .root_scope()
+        .attach_node(scope_a.as_focus_node())
+        .expect("scope a");
+    scope_a
+        .attach_node(scope_b.as_focus_node())
+        .expect("scope b");
+
+    let first = FocusNode::new();
+    let second = FocusNode::new();
+    scope_b.attach_node(&first).expect("first");
+    scope_b.attach_node(&second).expect("second");
+
+    for _ in 0..4 {
+        manager.add_global_key_handler(Rc::new(|_| KeyEventResult::Ignored));
+    }
+    let key = KeyEvent::new(
+        KeyState::Up,
+        Key::Named(NamedKey::F1),
+        Code::F1,
+        EventTime::from_nanos(1),
+    );
+
+    // Warm focus move and key dispatch once.
+    let _ = first.request_focus();
+    let _ = second.request_focus();
+    let _ = manager.dispatch_key_event(&key);
+
+    reset_allocations();
+    let _ = first.request_focus();
+    let _ = second.request_focus();
+    let _ = manager.dispatch_key_event(&key);
+    assert_eq!(
+        allocations(),
+        0,
+        "focus transitions at depth <= 16 and key dispatch with <= 8 global handlers must allocate 0 heap blocks"
+    );
+}
+
+#[test]
+fn directional_focus_step_avoids_cloning_candidates_outside_stopped_scope() {
+    use flui_foundation::geometry::Rect;
+    use flui_interaction::focus::{
+        FocusDirection, FocusManager, FocusNode, FocusScopeNode, TraversalEdgeBehavior,
+    };
+
+    let manager = FocusManager::new();
+    let local_scope = FocusScopeNode::new();
+    local_scope.set_traversal_edge_behavior(TraversalEdgeBehavior::Stop);
+    manager
+        .root_scope()
+        .attach_node(local_scope.as_focus_node())
+        .expect("local scope");
+
+    let left = FocusNode::new();
+    left.set_rect(Rect::from_ltwh(0.0, 0.0, 20.0, 20.0));
+    let right = FocusNode::new();
+    right.set_rect(Rect::from_ltwh(40.0, 0.0, 20.0, 20.0));
+    local_scope.attach_node(&left).expect("left");
+    local_scope.attach_node(&right).expect("right");
+
+    // Mount 500 unrelated focus nodes under a sibling scope. A stopped local scope must never
+    // materialize or scan those 500 nodes into `Vec<SpatialCandidate>`.
+    let other_scope = FocusScopeNode::new();
+    manager
+        .root_scope()
+        .attach_node(other_scope.as_focus_node())
+        .expect("other scope");
+    let mut outside = Vec::with_capacity(500);
+    for idx in 0..500 {
+        let node = FocusNode::new();
+        node.set_rect(Rect::from_ltwh(
+            100.0 + f64::from(idx) * 10.0,
+            0.0,
+            8.0,
+            8.0,
+        ));
+        other_scope.attach_node(&node).expect("outside");
+        outside.push(node);
+    }
+
+    let _ = left.request_focus();
+    let (_, stepped) = HeapCounts::during(|| manager.focus_in_direction(FocusDirection::Right));
+    assert!(stepped);
+    assert!(right.has_primary_focus());
+
+    // Measure bytes allocated during a directional step inside the 2-node stopped scope: collecting
+    // 502 `SpatialCandidate`s would allocate >= 16_000 bytes on 64-bit targets, whereas scoping to
+    // reachable boundaries allocates < 512 bytes.
+    let _ = left.request_focus();
+    let (counts, stepped_again) =
+        HeapCounts::during(|| manager.focus_in_direction(FocusDirection::Right));
+    assert!(stepped_again);
+    assert!(
+        counts.allocated_bytes < 1024,
+        "directional_step inside a 2-node stopped scope must not collect 500 outside nodes: {counts:?}"
+    );
+    assert_eq!(outside.len(), 500);
 }

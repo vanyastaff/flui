@@ -142,6 +142,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderTexture", || {
         box_node(RenderTexture::new(TextureId::new(7), FilterQuality::Low))
     }),
+    ("RenderScene3dView", || {
+        box_node(RenderScene3dView::new(super::cube_scene()))
+    }),
     ("RenderParagraph", || {
         box_node(RenderParagraph::new(
             TextSpan::new("a paragraph of text"),
@@ -428,6 +431,17 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
+    ("RenderGrid", || {
+        // Two content columns of 50: the grid fits the larger window and overflows the smaller.
+        box_node(
+            RenderGrid::new()
+                .with_columns(vec![TrackSize::Intrinsic { flex: None }; 2])
+                .with_column_gap(4.0),
+        )
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
+    }),
     ("RenderTheater", || {
         box_node(RenderTheater::new().with_skip_count(1))
             .child(leaf())
@@ -453,6 +467,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
+    ("RenderToolbarPages", || {
+        box_node(RenderToolbarPages::new(ToolbarPagesReport::new()))
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+            .child(leaf())
+    }),
     ("RenderAbsorbPointer", || {
         box_node(RenderAbsorbPointer::new(true)).child(leaf())
     }),
@@ -467,6 +488,14 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderPressPassThrough", || {
         box_node(RenderPressPassThrough::new()).child(leaf())
+    }),
+    ("RenderTapRegion", || {
+        let registry = flui_interaction::pointer::TapRegionRegistry::new();
+        let region = flui_interaction::testing::ScriptedTapRegion::register(&registry);
+        box_node(RenderTapRegion::new(region.id(), SubtreeAnchor::new())).child(leaf())
+    }),
+    ("RenderTapRegionScope", || {
+        box_node(RenderTapRegionScope::new()).child(leaf())
     }),
     ("RenderIgnorePointer", || {
         box_node(RenderIgnorePointer::new(true)).child(leaf())
@@ -745,7 +774,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
         "300",
     ),
     ("RenderToolbarItems", "row_len", "2"),
+    ("RenderToolbarPages", "page_count", "1"),
     ("RenderFirstThatFits", "shown", "1"),
+    ("RenderGrid", "has_visual_overflow", "false"),
     ("RenderListener", "has_child", "true"),
     ("RenderSliverClipRect", "clip", "0,0 400x40"),
     ("RenderSliverClipRRect", "clip", "0,0 400x40"),

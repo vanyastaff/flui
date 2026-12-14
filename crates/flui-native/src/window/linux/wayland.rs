@@ -104,6 +104,7 @@ mod toplevel {
     use std::sync::{Arc, Weak};
 
     use flui_foundation::geometry::{DevicePixelRatio, Size};
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::input::capabilities::InputCapabilities;
     use flui_platform::{
         AdmittedCommand, ApplyError, CloseDecision, Cursor, CursorError, CursorGrab,
@@ -114,7 +115,6 @@ mod toplevel {
     };
     use flui_platform::{PortalParent, PortalParentAnswer};
     use flui_semantics::platform::PlatformAccessibility;
-    use parking_lot::Mutex;
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
         RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle, WindowHandle,
@@ -146,7 +146,7 @@ mod toplevel {
 
     use super::activation::{TokenRequest, Tokens, token_requests};
     use super::client_frame::surfaces::{ClientFrame, FrameGlobals, FrameRecord, TitleFonts};
-    use super::client_frame::{self, Action, Frame, Look, Offers};
+    use super::client_frame::{self, Action, Frame, FramelessChrome, Look, Offers};
     use super::configure::{
         Activation, GeometryConfigure, Sizing, ToplevelStates, WmCapabilities, capabilities, clamp,
         pointer_reported, protocol_extent,
@@ -182,29 +182,29 @@ mod toplevel {
     /// and what other threads asked of it. The user data of every object of
     /// the window, so it is `Send + Sync`; nothing here runs a handler.
     pub(crate) struct ToplevelRecord {
-        protocol: Mutex<Told>,
+        protocol: CrossThreadMutex<Told>,
         /// A frame was asked for.
         redraw: AtomicBool,
         /// The frame callback that is out, if any: the compositor has not
         /// shown the last frame yet, and the next waits for it, for its grace
         /// at most, which grows while callbacks go unanswered
         /// (`frame::Callbacks`).
-        callbacks: Mutex<Callbacks>,
+        callbacks: CrossThreadMutex<Callbacks>,
         /// The presentation feedbacks the surface asked for, until the
         /// compositor answers each or the window forgets it.
-        feedbacks: Mutex<presented::CommitFeedbacks>,
+        feedbacks: CrossThreadMutex<presented::CommitFeedbacks>,
         /// The handler granted a close request it was asked after the fact.
         close_granted: AtomicBool,
         /// The activation tokens the compositor and the launcher gave the
         /// window, which it has not handed back yet.
-        tokens: Mutex<Tokens>,
+        tokens: CrossThreadMutex<Tokens>,
         /// The compositor answered a frame callback: it has shown the window
         /// at least once, so the window can be activated.
         frame_shown: AtomicBool,
         /// How many activation tokens came, and how many the window handed
         /// back, for a test (`testing::wayland::compositor_report`).
         #[cfg(any(test, feature = "testing"))]
-        tokens_counted: Mutex<(u32, u32)>,
+        tokens_counted: CrossThreadMutex<(u32, u32)>,
         /// A test has every configure carry `suspended`, as a compositor of
         /// xdg-shell version 6 would (`testing::wayland::suspend`).
         #[cfg(any(test, feature = "testing"))]
@@ -322,15 +322,15 @@ mod toplevel {
     impl ToplevelRecord {
         fn new() -> Self {
             Self {
-                protocol: Mutex::new(Told::default()),
+                protocol: CrossThreadMutex::new(Told::default()),
                 redraw: AtomicBool::new(false),
-                callbacks: Mutex::default(),
-                feedbacks: Mutex::default(),
+                callbacks: CrossThreadMutex::default(),
+                feedbacks: CrossThreadMutex::default(),
                 close_granted: AtomicBool::new(false),
-                tokens: Mutex::new(Tokens::default()),
+                tokens: CrossThreadMutex::new(Tokens::default()),
                 frame_shown: AtomicBool::new(false),
                 #[cfg(any(test, feature = "testing"))]
-                tokens_counted: Mutex::new((0, 0)),
+                tokens_counted: CrossThreadMutex::new((0, 0)),
                 #[cfg(any(test, feature = "testing"))]
                 suspended_by_test: AtomicBool::new(false),
             }
@@ -548,7 +548,7 @@ mod toplevel {
         /// (`xdg-foreign`); `None` where the compositor offers no exporter.
         exporter: Option<ZxdgExporterV2>,
         /// The exports requests still hold, which the window's close releases.
-        exports: Arc<Mutex<Exports>>,
+        exports: Arc<CrossThreadMutex<Exports>>,
         /// The last user input, which an activation token names.
         last_input: LastInput,
         live: LiveOutputs,
@@ -557,6 +557,8 @@ mod toplevel {
         /// Drag and drop, which the window joined as it opened.
         drag: Rc<dyn WaylandDrag>,
         applied: RefCell<Applied>,
+        /// Shared open toplevel map so `retire` removes this window's id.
+        toplevels: Rc<RefCell<rustc_hash::FxHashMap<WindowId, XdgToplevel>>>,
         closed: Cell<bool>,
         /// Whether the accessibility bridge was last told the window is the
         /// active one.
@@ -793,10 +795,22 @@ mod toplevel {
             // desktop entry from its first configure.
             toplevel.set_app_id(windows.class.name().to_owned());
             toplevel.set_title(options.title.clone());
+            if let Some(parent) = options
+                .owner
+                .and_then(|owner_id| windows.toplevel_of(owner_id))
+            {
+                toplevel.set_parent(Some(&parent));
+            }
+            let registered_toplevel = toplevel.clone();
             let size = clamp(content.get(), constraints);
             match options.mode {
                 WindowMode::Maximized => toplevel.set_maximized(),
-                WindowMode::Fullscreen => toplevel.set_fullscreen(None),
+                WindowMode::Fullscreen => {
+                    let output = options
+                        .position
+                        .and_then(|position| owner.output_for_display(position.display()));
+                    toplevel.set_fullscreen(output.as_ref());
+                }
                 // A client cannot open its window minimized: it is minimized
                 // once mapped, which needs a frame.
                 _ => {}
@@ -891,6 +905,7 @@ mod toplevel {
                 input,
                 drag,
                 applied: RefCell::new(applied),
+                toplevels: Rc::clone(&windows.toplevels),
                 closed: Cell::new(false),
                 bridge_focus: Cell::new(false),
                 cursor_scale: Cell::new(1.0),
@@ -918,6 +933,10 @@ mod toplevel {
                 text: Rc::clone(&window.facets.text).seat_text(),
             });
             // From here a failure retires the window like any other close.
+            windows
+                .toplevels
+                .borrow_mut()
+                .insert(id, registered_toplevel);
             if let Err(error) = owner.roundtrip() {
                 window.release();
                 return Err(error);
@@ -1013,12 +1032,25 @@ mod toplevel {
         /// the window draws none, a frame it drew is hidden. Returns whether
         /// the content surface needs a commit to show it. No handler runs.
         fn sync_frame(&self) -> bool {
-            let Some(globals) = &self.frame_globals else {
-                return false;
-            };
             if self.closed.get() {
                 return false;
             }
+            {
+                let applied = self.applied.borrow();
+                let decoration = self.decoration(&applied);
+                let frameless =
+                    (applied.reported_frame(decoration) == WindowFrame::None).then(|| {
+                        FramelessChrome {
+                            resizable: applied.resizable,
+                            maximized: applied.sizing.states().maximized,
+                            offers: Offers::from(applied.told.wm),
+                        }
+                    });
+                self.frame_record.set_frameless(frameless);
+            }
+            let Some(globals) = &self.frame_globals else {
+                return false;
+            };
             let (frame, scale, title, resizable) = {
                 let applied = self.applied.borrow();
                 let frame = applied.own_frame(
@@ -1460,6 +1492,7 @@ mod toplevel {
             // `closed` is already set, so nothing later releases what this
             // close skips. The first panic resumes at the end.
             let mut failure = flui_foundation::panic::FirstPanic::new();
+            self.toplevels.borrow_mut().remove(&self.id);
             failure.contain(|| self.facets.accessibility.detach());
             failure.contain(|| self.facets.text.detach());
             failure.contain(|| self.delivery.dispatch_close());
@@ -1475,6 +1508,7 @@ mod toplevel {
             // and the role objects always go and the handler is always let go
             // of. The first panic resumes at the end.
             let mut failure = flui_foundation::panic::FirstPanic::new();
+            self.toplevels.borrow_mut().remove(&self.id);
             // No later request names a serial the closed window took.
             failure.contain(|| self.last_input.surface_gone(&self.surface.0));
             // Before the role objects go: no export outlives its toplevel.
@@ -2015,10 +2049,14 @@ mod toplevel {
             Some(Rc::clone(&self.facets.chrome))
         }
 
+        fn system_navigation(&self) -> Option<Rc<dyn flui_platform::PlatformSystemNavigation>> {
+            None
+        }
+
         /// Sessions start from the window under the pointer grab it holds
-        /// (`wl_data_source`).
+        /// (`wl_data_source`), where the seats' data devices start any.
         fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-            Some(Rc::clone(&self.drag).source(self.id))
+            Rc::clone(&self.drag).source(self.id)
         }
 
         /// A new export of the window for this one request (`xdg-foreign`):
@@ -2030,7 +2068,7 @@ mod toplevel {
             match &self.exporter {
                 Some(exporter) if !self.closed.get() => {
                     let pending = Arc::new(PendingExport {
-                        answer: Mutex::new(Some(answer)),
+                        answer: CrossThreadMutex::new(Some(answer)),
                         connection: self.connection.clone(),
                         exports: Arc::clone(&self.exports),
                     });
@@ -2049,9 +2087,9 @@ mod toplevel {
     /// One export a portal request waits for: who hears the handle, the
     /// connection its release is sent on, and the window's exports it joins.
     pub(crate) struct PendingExport {
-        answer: Mutex<Option<PortalParentAnswer>>,
+        answer: CrossThreadMutex<Option<PortalParentAnswer>>,
         connection: Connection,
-        exports: Arc<Mutex<Exports>>,
+        exports: Arc<CrossThreadMutex<Exports>>,
     }
 
     /// The exports of one window that requests still hold, and whether the
@@ -2065,7 +2103,7 @@ mod toplevel {
 
     impl Exports {
         /// The window closed: release every export still held.
-        fn close(exports: &Mutex<Self>) {
+        fn close(exports: &CrossThreadMutex<Self>) {
             let held = {
                 let mut exports = exports.lock();
                 exports.closed = true;
@@ -2079,7 +2117,7 @@ mod toplevel {
 
     /// One export, released once: by the request's end or the window's.
     struct ExportCell {
-        exported: Mutex<Option<ZxdgExportedV2>>,
+        exported: CrossThreadMutex<Option<ZxdgExportedV2>>,
         connection: Connection,
     }
 
@@ -2233,6 +2271,9 @@ mod toplevel {
         title_fonts: TitleFonts,
         /// The class every window carries as its app id.
         class: AppClass,
+        /// Open toplevels by `WindowId`, used by `WindowOptions::owner` to set
+        /// `xdg_toplevel.set_parent` before the first commit.
+        toplevels: Rc<RefCell<rustc_hash::FxHashMap<WindowId, XdgToplevel>>>,
     }
 
     impl std::fmt::Debug for WaylandWindows {
@@ -2249,7 +2290,12 @@ mod toplevel {
                 positions,
                 title_fonts: TitleFonts::default(),
                 class,
+                toplevels: Rc::new(RefCell::new(rustc_hash::FxHashMap::default())),
             }
+        }
+
+        fn toplevel_of(&self, id: WindowId) -> Option<XdgToplevel> {
+            self.toplevels.borrow().get(&id).cloned()
         }
     }
 
@@ -2607,7 +2653,7 @@ mod toplevel {
                 return;
             };
             let cell = Arc::new(ExportCell {
-                exported: Mutex::new(Some(exported.clone())),
+                exported: CrossThreadMutex::new(Some(exported.clone())),
                 connection: pending.connection.clone(),
             });
             // Taken out before it is answered: answering runs no code of the

@@ -333,6 +333,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         let max_layout_cycles = MAX_LAYOUT_CYCLES_PER_CHILD * ctx.child_count();
         let mut accepted = false;
         let mut degraded = false;
+        let mut provisional = false;
         let mut effective_extent = 0.0;
         // The corrections this pass handed the proposal, each applied whatever the pass reads
         // later and kept on every exit below (see `RenderViewport`'s pass).
@@ -366,6 +367,10 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
                 degraded = true;
                 break;
             }
+            if ctx.descendant_layout_provisional() {
+                provisional = true;
+                break;
+            }
 
             let did_accept_viewport_dimension =
                 layout_offset.apply_viewport_dimension(effective_extent);
@@ -380,14 +385,17 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         }
         // A budget spent on corrections over a stand-in is a degraded pass as well.
         let degraded = degraded || (!accepted && ctx.descendant_layout_degraded());
-        if degraded {
+        let provisional = provisional || (!accepted && ctx.descendant_layout_provisional());
+        if degraded || provisional {
             // The proposal that holds the pass's corrections is not accepted.
             self.core.keep_corrections(corrected);
-            tracing::warn!(
-                child_count = ctx.child_count(),
-                "RenderShrinkWrappingViewport laid out over a degraded \
-         descendant; scroll dimensions were not published this frame"
-            );
+            if degraded {
+                tracing::warn!(
+                    child_count = ctx.child_count(),
+                    "RenderShrinkWrappingViewport laid out over a degraded \
+             descendant; scroll dimensions were not published this frame"
+                );
+            }
         } else if !accepted {
             tracing::warn!(
                 child_count = ctx.child_count(),
@@ -437,6 +445,13 @@ impl<O: ViewportOffset + 'static> Inspect for RenderShrinkWrappingViewport<O> {
 impl<O: ViewportOffset + 'static> RenderBox for RenderShrinkWrappingViewport<O> {
     type Arity = Variable;
     type ParentData = BoxParentData;
+
+    /// A repaint boundary (ADR-0441): its content records apart from the
+    /// boundary above it, so a repaint outside the scroll view neither walks
+    /// nor composes the slivers it holds.
+    fn is_repaint_boundary(&self) -> bool {
+        true
+    }
 
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("scroll_offset", &self.core.layout.scroll_offset)

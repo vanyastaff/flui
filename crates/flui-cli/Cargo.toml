@@ -1,7 +1,9 @@
 [package]
 publish = ["crates-io"]
 name = "flui-cli"
-version.workspace = true
+# `flui-cli 0.1.0` was published on crates.io on 2026-09-22, so `flui-cli` ships
+# as `0.1.1` alongside the `0.1.0` framework release train.
+version = "0.1.1-dev"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -53,8 +55,11 @@ bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "zip"
 
 [dependencies]
-parking_lot.workspace = true
-# The one internal dependency is the contract crate `flui-protocol`, for the
+# `sync`: the locks the CLI shares with its spinner, pipe-reader, browser and serve threads (ADR-0418).
+# The driver below already brings it into the install graph.
+flui-foundation = { workspace = true }
+# Beside `flui-foundation`'s locks and `flui-driver`'s recording writer, the internal
+# dependency is the contract crate `flui-protocol`, for the
 # driver agent's launch contract and wire types (ADR-0239). The build pipeline
 # (`src/build/`) and the source watcher (`src/watch.rs`) are modules here, the hot-reload
 # runtime half stays in `flui-hot-reload`, linked by the app, with the env-var
@@ -168,11 +173,19 @@ rustix = { version = "1.1", default-features = false, features = [
 ] }
 
 # `SetHandleInformation`: the CLI's own stdio handles are made
-# non-inheritable at startup (see `proc::keep_own_stdio_private`), the one
-# `unsafe` call in the crate; std has no safe way to do it. `widestring` spells
-# the DACL of the pipe `flui run --agent` serves a page's app on.
+# non-inheritable at startup (see `proc::keep_own_stdio_private`), the current
+# user's SID is read from the process token (`agent::listener::current_user_sid`),
+# and `CreateFileW` opens a session's staged credentials file with a protected
+# DACL granting that SID alone (`agent::write_private`). `widestring` spells the
+# SDDL of that file and of the pipe `flui run --agent` serves a page's app on.
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
 widestring = { workspace = true }
 
 [dev-dependencies]
@@ -184,10 +197,6 @@ tokio = { workspace = true, features = ["macros"] }
 # `cargo install` graph. No `version`: a path-only dev-dependency is dropped
 # from the published manifest, so the CLI publishes without the framework.
 flui-hot-reload = { path = "../../packages/flui-hot-reload" }
-# Only for the tests holding `app_id::AppId` to `flui_foundation::AppId`'s grammar and
-# `app_id::executable_class` to its namesake; path-only, so dropped from the published
-# manifest like the line above.
-flui-foundation = { path = "../flui-foundation" }
 # Only for the test holding the packaged asset keys (`build::assets`) to
 # `flui_platform::assets::AssetKey`'s allow-list; path-only like the lines above.
 flui-platform = { path = "../flui-platform" }

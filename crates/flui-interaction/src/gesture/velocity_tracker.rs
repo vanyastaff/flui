@@ -578,28 +578,45 @@ impl VelocityTracker {
     /// makes no claim about fit quality); `duration` and `offset` are
     /// computed from the newest and oldest eligible samples.
     fn compute_weighted(&self, weights: [f64; 3]) -> Option<VelocityEstimate> {
-        // The intervals run between the four newest distinct instants of the
-        // window. Moves drained in one frame share a timestamp; the newest
-        // position at an instant stands for it, so a batched pair is one
-        // sample rather than an interval of zero velocity.
-        let mut distinct: [Option<PointAtTime>; 4] = [None; 4];
-        let mut count = 0usize;
-        let (newest, oldest, _) = self.walk_window(|sample, _| {
-            let repeated =
-                count > 0 && distinct[count - 1].is_some_and(|newer| newer.time == sample.time);
-            if count < distinct.len() && !repeated {
-                distinct[count] = Some(sample);
-                count += 1;
+        // Collect window samples, sort chronologically (preserving arrival
+        // order for identical timestamps), coalesce same-timestamp duplicates,
+        // and take the four newest distinct instants (newest first).
+        let mut window: [Option<PointAtTime>; HISTORY_SIZE] = [None; HISTORY_SIZE];
+        let mut n = 0usize;
+        self.walk_window(|sample, _| {
+            if n < window.len() {
+                window[n] = Some(sample);
+                n += 1;
             }
         })?;
+        window[..n].reverse();
+        window[..n].sort_by_key(|s| s.expect("BUG: walk wrote window[0..n]").time);
+        let chron_oldest = window[0].expect("BUG: walk_window returned Some");
+        let chron_newest = window[n - 1].expect("BUG: walk_window returned Some");
+
+        let mut dedup: [Option<PointAtTime>; HISTORY_SIZE] = [None; HISTORY_SIZE];
+        let mut m = 0usize;
+        for slot in &window[..n] {
+            let s = slot.expect("BUG: walk wrote window[0..n]");
+            if m > 0 && dedup[m - 1].expect("BUG: dedup[..m] populated").time == s.time {
+                dedup[m - 1] = Some(s);
+            } else {
+                dedup[m] = Some(s);
+                m += 1;
+            }
+        }
+        let mut distinct: [Option<PointAtTime>; 4] = [None; 4];
+        for (dst, src) in distinct.iter_mut().zip(dedup[..m].iter().rev()) {
+            *dst = *src;
+        }
         let estimated_velocity = self
             .output
             .publish(self.estimated_weighted_velocity(weights, &distinct));
 
         Some(VelocityEstimate::new(
-            finite_offset(newest.position, oldest.position),
+            finite_offset(chron_newest.position, chron_oldest.position),
             estimated_velocity,
-            time_between(newest.time, oldest.time),
+            time_between(chron_newest.time, chron_oldest.time),
             1.0,
         ))
     }
@@ -647,16 +664,17 @@ impl VelocityTracker {
 /// The 2-point velocity from `start` to `end`, returned in `(dx, dy)` f64
 /// form for precision arithmetic; zero for samples of one instant.
 fn two_sample_velocity(start: PointAtTime, end: PointAtTime) -> (f64, f64) {
-    // dt is in microseconds; convert to milliseconds for the divisor so
-    // we preserve precision.
-    let dt_us = end.time.saturating_duration_since(start.time).as_micros();
-    if dt_us == 0 {
+    if end.time == start.time {
         return (0.0, 0.0);
     }
-    let dt_ms = dt_us as f64 / 1000.0;
-    // Divide by seconds before scaling the displacement: multiplying a large
-    // representable displacement by 1000 first could overflow unnecessarily.
-    let seconds = dt_ms / 1000.0;
+    let seconds = if end.time >= start.time {
+        end.time.duration_since(start.time).as_secs_f64()
+    } else {
+        -start.time.duration_since(end.time).as_secs_f64()
+    };
+    if seconds == 0.0 {
+        return (0.0, 0.0);
+    }
     let dx_px_s = (end.position.dx - start.position.dx) / seconds;
     let dy_px_s = (end.position.dy - start.position.dy) / seconds;
     (dx_px_s, dy_px_s)
@@ -720,8 +738,8 @@ impl VelocityTracker {
             let Some(sample) = self.samples[cursor] else {
                 break;
             };
-            let age = newest.time.saturating_duration_since(sample.time);
-            let delta = previous.time.saturating_duration_since(sample.time);
+            let age = time_between(newest.time, sample.time);
+            let delta = time_between(previous.time, sample.time);
             if age > HORIZON || delta > ASSUME_POINTER_STOPPED {
                 break;
             }
@@ -735,7 +753,12 @@ impl VelocityTracker {
             };
         }
 
-        let oldest = chron[n.saturating_sub(1)].unwrap_or(newest);
+        // Reverse into arrival order, then stably sort chronologically by time
+        // so out-of-order samples are not collapsed as zero-dt duplicates.
+        chron[..n].reverse();
+        chron[..n].sort_by_key(|s| s.expect("BUG: walk wrote chron[0..n]").time);
+        let oldest = chron[0].unwrap_or(newest);
+        let chron_newest = chron[n.saturating_sub(1)].unwrap_or(newest);
         if n < 2 {
             return Some(VelocityEstimate::new(
                 Offset::ZERO,
@@ -745,25 +768,21 @@ impl VelocityTracker {
             ));
         }
 
-        // Reverse into chronological order and strip zero-dt duplicates
-        // (the walk guarantees monotone times, but identical timestamps can
-        // occur on coarse clocks and would divide by zero).
         let mut xs: [f64; HISTORY_SIZE] = [0.0; HISTORY_SIZE];
         let mut ys: [f64; HISTORY_SIZE] = [0.0; HISTORY_SIZE];
         let mut dts: [f64; HISTORY_SIZE] = [0.0; HISTORY_SIZE];
         let mut m = 0usize;
         let mut last_time: Option<Instant> = None;
-        for i in (0..n).rev() {
-            // Invariant: slots 0..n were written by the walk above.
-            let s = chron[i].expect("BUG: walk wrote chron[0..n] and i < n");
+        for slot in &chron[..n] {
+            let s = slot.expect("BUG: walk wrote chron[0..n]");
             if let Some(prev_time) = last_time {
-                let dt = s.time.saturating_duration_since(prev_time).as_secs_f64();
-                if dt <= 0.0 {
+                if s.time == prev_time {
                     // Same-timestamp duplicate: keep the newer position only.
                     xs[m - 1] = s.position.dx;
                     ys[m - 1] = s.position.dy;
                     continue;
                 }
+                let dt = s.time.duration_since(prev_time).as_secs_f64();
                 dts[m - 1] = dt;
             }
             xs[m] = s.position.dx;
@@ -784,12 +803,72 @@ impl VelocityTracker {
         let vy = self.impulse_axis(&ys[..m], &dts[..m - 1]);
 
         Some(VelocityEstimate::new(
-            finite_offset(newest.position, oldest.position),
+            finite_offset(chron_newest.position, oldest.position),
             self.output.publish(Offset::new(vx, vy)),
-            newest.time.saturating_duration_since(oldest.time),
+            chron_newest.time.saturating_duration_since(oldest.time),
             // The impulse model makes no fit-quality claim (AOSP reports the
             // value unconditionally).
             1.0,
         ))
+    }
+}
+
+#[cfg(test)]
+mod timestamp_order_tests {
+    use super::*;
+
+    #[test]
+    fn two_sample_velocity_preserves_sub_microsecond_intervals() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_nanos(500);
+        let (vx, vy) = two_sample_velocity(
+            PointAtTime {
+                position: Offset::new(0.0, 0.0),
+                time: t0,
+            },
+            PointAtTime {
+                position: Offset::new(0.001, 0.0),
+                time: t1,
+            },
+        );
+        assert!((vx - 2000.0).abs() < 1e-3 && vy == 0.0, "got ({vx}, {vy})");
+    }
+
+    #[test]
+    fn impulse_estimator_handles_out_of_order_timestamps() {
+        let t0 = Instant::now();
+        let mut tracker =
+            VelocityTracker::with_estimator(PointerKind::Touch, VelocityEstimator::Impulse);
+        tracker.add_position(t0 + Duration::from_millis(20), Offset::new(200.0, 0.0));
+        tracker.add_position(t0, Offset::new(0.0, 0.0));
+        tracker.add_position(t0 + Duration::from_millis(10), Offset::new(100.0, 0.0));
+        let velocity = tracker.velocity_at(t0 + Duration::from_millis(20));
+        assert!(
+            velocity.pixels_per_second.dx > 5000.0,
+            "out-of-order samples must yield positive velocity, got {:?}",
+            velocity.pixels_per_second
+        );
+    }
+
+    #[test]
+    fn weighted_estimator_coalesces_non_adjacent_duplicates_and_out_of_order_samples() {
+        let t0 = Instant::now();
+        let mut tracker =
+            VelocityTracker::with_estimator(PointerKind::Touch, VelocityEstimator::Ios);
+        tracker.add_position(t0, Offset::new(0.0, 0.0));
+        tracker.add_position(t0 + Duration::from_millis(10), Offset::new(50.0, 0.0));
+        tracker.add_position(t0 + Duration::from_millis(20), Offset::new(200.0, 0.0));
+        // Non-adjacent duplicate at t0 + 10ms supersedes the earlier 50.0 sample.
+        tracker.add_position(t0 + Duration::from_millis(10), Offset::new(100.0, 0.0));
+        let velocity = tracker.velocity_at(t0 + Duration::from_millis(20));
+        // Two intervals (t0->t0+10ms and t0+10ms->t0+20ms) each clamp to
+        // MAX_VELOCITY (8000 px/s); with iOS weights [0.6, 0.35, 0.05] on
+        // [v(2)=0, v(1)=8000, v(0)=8000] this yields 3200 px/s. Without
+        // coalescing the non-adjacent duplicate, one interval collapses to 0.
+        assert!(
+            (velocity.pixels_per_second.dx - 3200.0).abs() < 1e-6,
+            "weighted estimator must coalesce non-adjacent duplicates, got {:?}",
+            velocity.pixels_per_second
+        );
     }
 }

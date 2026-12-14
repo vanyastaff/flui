@@ -196,17 +196,8 @@ impl UiRuntime {
     /// ```
     ///
     /// The draw step on its own, without begin and end frame, is not
-    /// reachable. `trybuild_ui::ui_tests` pins the private-method diagnostic
-    /// alongside a valid host pump caller:
-    ///
-    /// ```compile_fail
-    /// use flui_runtime::sink::FrameSink;
-    /// use flui_runtime::ui_runtime::UiRuntime;
-    ///
-    /// fn frame(ui_runtime: &mut UiRuntime, sink: &mut dyn FrameSink) -> bool {
-    ///     ui_runtime.render_frame(sink)
-    /// }
-    /// ```
+    /// reachable: `tests/ui/render_frame_is_private.rs` pins the private-method
+    /// diagnostic, beside a valid host pump caller (`tests/compiler_guards.rs`).
     ///
     /// The clock is read once. That instant is the scheduler's frame
     /// timestamp and the time the UI runtime's `Vsync` controllers tick at
