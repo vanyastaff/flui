@@ -1746,20 +1746,23 @@ cost a pressure notice justifies and the passing of time does not.
 
 `RasterExecutor` holds the idle state (`Idle::Since` the last draw, or `Released`). A draw is a
 render the backend was asked for, whatever came of it: a frame, a tick of a tracked scene, or a
-scene lent to `render_immediate`; a frame of a slot that is not shown is none. A turn in which a
+scene lent to `render_immediate`; a frame of a slot that is not shown, or stamped for another
+surface, is none. A turn in which a
 slot drew moves the deadline; the turn at or past it marks the release taken and then asks for it,
 so a release that panics resumes from that turn and is not asked again. The executor starts
 released, so one that never drew owes nothing, and a turn of a released executor reads no clock.
 `RasterExecutor::idle_release_at` answers the deadline. A raster thread waits for it with its
 rebuild and its next tick. An inline owner reads it from the executor, so a turn that unwound
-loses none: in flui-app it is part of the loop's turn deadline (`AppRuntime::turn_deadline`), the
+loses none: in flui-app it is part of the loop's turn deadline (`AppRuntime::turn_deadline`), a
+release that becomes owed asks the loop for one owner turn so that a loop which reads that
+deadline only after such a turn reads it, the
 owner's turn at that instant turns the executor (`RasterHost::release_idle`), and no window is
 asked for a frame. Tests:
 `a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once`,
 `a_tick_drawn_holds_the_idle_release_off`,
 `a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle`,
 `an_inline_executors_idle_release_is_the_owners_turns_and_no_frames` and
-`a_window_that_drew_asks_the_loop_for_the_turn_that_releases`.
+`the_owners_turn_at_the_idle_release_gives_the_pools_back`.
 
 ### Reflected and scaled primitive bounds remain local
 

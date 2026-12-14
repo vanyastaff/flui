@@ -1238,8 +1238,10 @@ impl<B: RasterBackend> RasterExecutor<B> {
         } else {
             (FrameStatus::Failed, None, SurfaceLoss::Kept, None, None)
         };
-        // A slot not shown or not configured was asked for nothing.
-        let rendered = rendered && verdict != FrameStatus::NotShown;
+        // A slot not shown, or a frame stamped for another surface, asked the
+        // backend for nothing.
+        let rendered =
+            rendered && !matches!(verdict, FrameStatus::NotShown | FrameStatus::SurfaceStale);
         // A render that panicked dropped the painter every slot shares (ADR-0305 §7): counted
         // before the settlement is written, so an owner that drains it reads the count too.
         if matches!(render_failure, Some(SlotFailure::Panicked(_))) {

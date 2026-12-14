@@ -1734,12 +1734,25 @@ pub(super) fn serve_clipboard_expiries() {
 
 /// The owner's turn turns an inline raster executor whose idle release is
 /// due, which gives its transient GPU pools back; no frame serves that
-/// (`RasterHost::release_idle`). A raster host already turning does it in
-/// that turn.
+/// (`SharedRasterHost::release_idle`).
 pub(super) fn serve_raster_idle_release() {
     let host = APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone());
-    let now = web_time::Instant::now();
-    let _turned = host.try_with(|host| host.release_idle(now));
+    host.release_idle(super::run_clock::now());
+}
+
+/// Ask the loop for one owner turn, after which it reads its turn deadline:
+/// for a deadline that became owed outside such a turn (a frame's turn of the
+/// raster executor arming its idle release). Nothing while no loop is
+/// installed.
+pub(super) fn ask_owner_turn() {
+    let wake = APP_RUNTIME.with(|slot| {
+        slot.try_borrow()
+            .ok()
+            .and_then(|state| state.owner_turn_wake.clone())
+    });
+    if let Some(wake) = wake {
+        let _woken = wake();
+    }
 }
 
 /// Have the running application's inline raster executor give its transient
