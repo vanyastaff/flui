@@ -7,7 +7,7 @@
 - **Имена:** методы и глаголы `Tester` здесь записаны так, как их решает
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
   (`element.scroll_until_visible`, `audit.accessibility`, `Tester::snapshot`, `type_text`); `settle`
-  и `wait_settled` остаются за ADR-0400. Код носит эти имена с протокола 0.42.
+  и `wait_settled` остаются за ADR-0400. Код носит эти имена с протокола 0.43.
 
 ## Правила исполнения
 

@@ -42,7 +42,7 @@
 
 - **Names:** the methods, tiers and tools here are spelled as
   [ADR-0403](../../../adr/ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md)
-  decides them. The code spells the methods, the events and the tiers so since protocol 0.42; the
+  decides them. The code spells the methods, the events and the tiers so since protocol 0.43; the
   seven hand-written `flui mcp` tool names and the reads of its §6 are not built (`docs/gaps.md`).
 
 ## Execution rules
@@ -1700,7 +1700,7 @@ graph LR
      them: the runtime, which owns the bound, or the service, which knows the role? (first
      read 5; second read 26)
   10. **The schema.** Whatever the record adds to a closed union of the wire (a handle kind, a
-      kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.42 if
+      kind of held state) is a break (ADR-0342): it is weighed there, with ADR-0403's 0.43 if
       it can be, or as a second break if not. (second read 17)
   That record is [ADR-0421](../../../adr/ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md), Accepted: a window's runtime owns every hold a client leaves, under the client's lease, which opens and ends by a command of the owner's inbox; a row states what it leaves and what authority it needs, and `repeats` is the one rule for a request sent again; a request the client stops waiting for is withdrawn; a handle carries a short tag of the run that minted it, and the hello names the tag and the run's epoch; `session.holds` says what is held; `flui mcp` reads as an observer and keeps no record of holds, and `flui drive` keeps a hold only in a `flui drive session`. Its §11 answers each question by its number here, and its §12 states the rewrite of R28, R28a, R29, R29a, R30 and this card that the change building it makes, with every record, test and code user of the forms it removes.
 - **Tracked from ADR-0403's last read.** Each is owed by the change that builds the part it
