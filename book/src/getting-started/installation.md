@@ -67,6 +67,22 @@ and neither needs anything in the project ([hot reload](https://github.com/vanya
 [CLI guide](https://github.com/vanyastaff/flui/blob/main/crates/flui-cli/README.md) for template
 and build options.
 
+## The `flui` command
+
+`flui --help` lists every subcommand; these are the ones an application author reaches for first:
+
+| Command | What it does |
+|---|---|
+| `flui create` | Scaffold a project from a template (`counter`, `basic`, `empty`, `widget`) |
+| `flui run` | Build and run with hot reload; `--device` picks a device from `flui devices`, a browser included |
+| `flui build` | Build the application for a target, `--release` for a release build |
+| `flui test` | Run the project's tests |
+| `flui doctor` | Check the toolchains and SDKs each target needs |
+| `flui devices`, `flui emulators` | List devices; start an emulator or a simulator |
+| `flui run --agent`, `flui mcp` | Serve the running application to an AI agent over MCP: it reads the semantics tree, finds widgets and acts on them |
+| `flui record` | Record a running application's input as a file that `flui::testing` replays |
+| `flui add`, `flui platform` | Link a capability crate; add or remove a platform |
+
 ## Run a bundled example instead
 
 To try FLUI without generating a project first, run one of the bundled examples from the

@@ -82,6 +82,17 @@ core, the framework, and the application layer. Official packages (`flui-materia
 `flui-cupertino`, `flui-devtools`, `flui-hot-reload`) build on `flui-sdk` alone, as a
 third-party package would. An application depends on the `flui` facade crate only.
 
+Why this shape:
+
+- **Box and sliver layout, not CSS.** Most Rust GUI stacks lay out with Taffy (flexbox and
+  grid). FLUI's constraint protocols give pinned, floating and overlapping scrolling, intrinsic
+  sizes and relayout boundaries, the model Jetpack Compose also converged on.
+- **Pure Rust, one toolchain.** Bridges such as flutter_rust_bridge put Rust logic inside a
+  Flutter app with the Dart VM beside it. FLUI keeps the widget model and drops the second
+  runtime.
+- **Testing and agents are part of the framework.** Headless tests drive a real application
+  through its semantics tree, and the same tree is what `flui mcp` gives an AI agent.
+
 More: [`docs/architecture.md`](docs/architecture.md) (the pipeline as built),
 [`docs/crates.md`](docs/crates.md) (every crate and its tier), and
 [`docs/adr/`](docs/adr/) (the decision behind each part).
