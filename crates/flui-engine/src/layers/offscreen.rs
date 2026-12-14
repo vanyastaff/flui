@@ -739,12 +739,33 @@ fn fold_layer_filter_chain(
     filters: &LayerFilterChain,
     stage: Option<crate::graph::frame::StageId>,
     content: PassTarget,
-    pipelines: &crate::pipelines::set::PipelineSet,
+    pipelines: &mut crate::pipelines::set::PipelineSet,
     resources: &mut crate::resources::GpuResources,
     device: &std::sync::Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PassTarget {
     let mut acc = content;
+    if filters.len() > 1 {
+        let color_chain = pipelines.color_chain(device);
+        for (index, chunk) in filters
+            .chunks(crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS)
+            .enumerate()
+        {
+            let frame_graph = resources.frame_graph();
+            let next = frame_graph.target(frame_graph.layer(stage).1[index]);
+            crate::filters::color_chain::apply_color_chain(
+                chunk,
+                &acc.view,
+                &next,
+                color_chain,
+                resources.uniform_pool_mut(),
+                device,
+                encoder,
+            );
+            acc = next;
+        }
+        return acc;
+    }
     for (index, filter) in filters.iter().enumerate() {
         let frame_graph = resources.frame_graph();
         let next = frame_graph.target(frame_graph.layer(stage).1[index]);

@@ -372,6 +372,8 @@ shader_texts! {
     RESAMPLE = wgsl_source!("effects/resample.wgsl");
     /// Advanced blend-mode composite (`filters::advanced_blend`).
     ADVANCED_BLEND = composed_wgsl!("advanced_blend");
+    /// Fused multi-stage colour-filter chain (`filters::color_chain`).
+    COLOR_CHAIN = composed_wgsl!("effects/color_chain");
     /// Per-pixel 5×4 colour-matrix filter (`filters::color_matrix`).
     COLOR_MATRIX = composed_wgsl!("effects/color_matrix");
     /// Per-pixel sRGB gamma transfer function (`filters::gamma`).
