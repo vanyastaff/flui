@@ -33,10 +33,15 @@
 #![deny(missing_docs)]
 
 /// The unit tests count what a control's state path asks of the heap
-/// (`button_style_button`'s steady-state test); the counters are per thread.
-#[cfg(test)]
-#[global_allocator]
-static ALLOCATOR: flui_testing::heap::CountingAllocator = flui_testing::heap::CountingAllocator;
+/// (`button_style_button`'s steady-state test); the counters are per thread. The gate sits
+/// inside the module, since a root item of a catalog crate is gated by a feature alone
+/// (`every_catalog_export_is_shown_or_classified` reads the root).
+mod test_heap {
+    #![cfg(test)]
+
+    #[global_allocator]
+    static ALLOCATOR: flui_testing::heap::CountingAllocator = flui_testing::heap::CountingAllocator;
+}
 
 mod ambient_strings;
 mod animated_icons;
