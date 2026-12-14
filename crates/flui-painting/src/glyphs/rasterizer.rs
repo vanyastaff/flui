@@ -453,12 +453,8 @@ impl GlyphRasterizer for FontRasterizer {
             self.outline.transform(transform);
         }
 
-        // 4. Multi-channel signed distance field (`MSDF`) for transformed / 3D text.
-        if key.msdf() {
-            return super::msdf::generate_msdf(&self.outline, GlyphContent::MSDF_PX_RANGE);
-        }
-
-        // 5. Crisp 2D analytic scanline coverage mask (`Format::Alpha`).
+        // 4. Reject non-finite or oversized outlines before either MSDF or
+        //    analytic coverage rasterization.
         const MAX_MASK_AXIS: u32 = 2048;
         if !self.outline.points.is_empty() {
             let mut min_x = f32::INFINITY;
@@ -474,10 +470,23 @@ impl GlyphRasterizer for FontRasterizer {
                 min_y = min_y.min(p.y);
                 max_y = max_y.max(p.y);
             }
-            if (max_x - min_x) > MAX_MASK_AXIS as f32 || (max_y - min_y) > MAX_MASK_AXIS as f32 {
+            let span_x = max_x - min_x;
+            let span_y = max_y - min_y;
+            if !span_x.is_finite()
+                || !span_y.is_finite()
+                || span_x > MAX_MASK_AXIS as f32
+                || span_y > MAX_MASK_AXIS as f32
+            {
                 return None;
             }
         }
+
+        // 5. Multi-channel signed distance field (`MSDF`) for transformed / 3D text.
+        if key.msdf() {
+            return super::msdf::generate_msdf(&self.outline, GlyphContent::MSDF_PX_RANGE);
+        }
+
+        // 6. Crisp 2D analytic scanline coverage mask (`Format::Alpha`).
         let mut data = Vec::new();
         let placement = Mask::with_scratch(self.outline.path(), &mut self.scratch)
             .format(Format::Alpha)

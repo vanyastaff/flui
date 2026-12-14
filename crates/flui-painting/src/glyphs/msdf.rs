@@ -276,26 +276,38 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
         reason = "px_range is a small positive constant around 4.0"
     )]
     let pad = (px_range.ceil() as i32).max(2);
+    let min_x_f = f64::from(min_x).floor();
+    let min_y_f = f64::from(min_y).floor();
+    let max_x_f = f64::from(max_x).ceil();
+    let max_y_f = f64::from(max_y).ceil();
+    if !(min_x_f.is_finite() && min_y_f.is_finite() && max_x_f.is_finite() && max_y_f.is_finite()) {
+        return None;
+    }
+    let lo_limit = f64::from(i32::MIN + pad);
+    let hi_limit = f64::from(i32::MAX - pad);
+    if min_x_f < lo_limit || min_y_f < lo_limit || max_x_f > hi_limit || max_y_f > hi_limit {
+        return None;
+    }
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "glyph bounds at finite font sizes fit comfortably in i32"
+        reason = "f64 bounds checked against exact i32::MIN + pad ..= i32::MAX - pad above"
     )]
-    let left = (min_x.floor() as i32).saturating_sub(pad);
+    let left = (min_x_f as i32) - pad;
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "glyph bounds at finite font sizes fit comfortably in i32"
+        reason = "f64 bounds checked against exact i32::MIN + pad ..= i32::MAX - pad above"
     )]
-    let bottom = (min_y.floor() as i32).saturating_sub(pad);
+    let bottom = (min_y_f as i32) - pad;
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "glyph bounds at finite font sizes fit comfortably in i32"
+        reason = "f64 bounds checked against exact i32::MIN + pad ..= i32::MAX - pad above"
     )]
-    let right = (max_x.ceil() as i32).saturating_add(pad);
+    let right = (max_x_f as i32) + pad;
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "glyph bounds at finite font sizes fit comfortably in i32"
+        reason = "f64 bounds checked against exact i32::MIN + pad ..= i32::MAX - pad above"
     )]
-    let top = (max_y.ceil() as i32).saturating_add(pad);
+    let top = (max_y_f as i32) + pad;
 
     let width = u32::try_from(right.saturating_sub(left)).ok()?;
     let height = u32::try_from(top.saturating_sub(bottom)).ok()?;
@@ -897,6 +909,54 @@ mod tests {
             !(r2 == g2 && g2 == b2),
             "adjacent sharp-corner edges must carry distinct MSDF channel values off the bisector, got {:?}",
             [r2, g2, b2]
+        );
+    }
+
+    #[test]
+    fn generate_msdf_rejects_out_of_i32_bounds_instead_of_saturating() {
+        let huge = 1e12_f32;
+        let delta = 1e6_f32;
+        let outline = OutlineBuf {
+            points: vec![
+                Point::new(huge, huge),
+                Point::new(huge + delta, huge),
+                Point::new(huge + delta, huge + delta),
+                Point::new(huge, huge + delta),
+            ],
+            verbs: vec![
+                Verb::MoveTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::Close,
+            ],
+        };
+        assert!(
+            generate_msdf(&outline, 4.0).is_none(),
+            "coordinates outside i32 range must return None rather than saturating to i32::MAX"
+        );
+        // 2^31 (`2_147_483_648.0_f32`) rounds to `i32::MAX` in `f32`, so checking in
+        // `f64` is required to reject it cleanly.
+        let near_max = 2_147_483_520.0_f32;
+        let boundary = 2_147_483_648.0_f32;
+        let boundary_outline = OutlineBuf {
+            points: vec![
+                Point::new(near_max, 0.0),
+                Point::new(boundary, 0.0),
+                Point::new(boundary, 128.0),
+                Point::new(near_max, 128.0),
+            ],
+            verbs: vec![
+                Verb::MoveTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::Close,
+            ],
+        };
+        assert!(
+            generate_msdf(&boundary_outline, 4.0).is_none(),
+            "2^31 boundary must return None instead of saturating to i32::MAX"
         );
     }
 }
