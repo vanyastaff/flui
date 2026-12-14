@@ -475,29 +475,7 @@ fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
             return;
         }
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("Instanced Scene3d allocation test"),
-        ..Default::default()
-    }))
-    .expect("allocation test device");
-    let device = Arc::new(device);
-    let queue = Arc::new(queue);
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Instanced Scene3d target"),
-        size: wgpu::Extent3d {
-            width: 256,
-            height: 256,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
     let cubes = |count: usize| {
         let camera = Camera3d::perspective([0.0, 3.0, 4.0], [0.0, 0.0, 0.0], 50.0_f64.to_radians());
@@ -537,8 +515,32 @@ fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
         builder.build()
     };
 
-    // The heap counts of the encode of each of four frames of `scene`.
+    // The heap counts of the encode of each of four frames of `scene`. Each run
+    // gets an isolated device so deferred tombstones and descriptor-pool bucket
+    // growth from the first painter's teardown never shift the second run's counts.
     let encode_allocations = |scene: &flui_layer::Scene| {
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("Instanced Scene3d allocation test"),
+            ..Default::default()
+        }))
+        .expect("allocation test device");
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Instanced Scene3d target"),
+            size: wgpu::Extent3d {
+                width: 256,
+                height: 256,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut painter = FramePainter::with_shared_device(
             Arc::clone(&device),
             Arc::clone(&queue),
@@ -561,6 +563,8 @@ fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             painter.finish_frame();
         }
+        drop(painter);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
         counts
     };
 

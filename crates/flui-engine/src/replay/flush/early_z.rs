@@ -40,6 +40,150 @@ const FRINGE: f32 = 1.5;
 
 const IDENTITY_MAPPING: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
+struct DepthAttachment {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// Scratch arenas and 2-slot `Depth32Float` attachment LRU owned by
+/// [`super::GpuReplay`] for Painter's-Order Early-Z passes (ADR-0427 §3).
+pub(crate) struct EarlyZState {
+    depth_textures: crate::resources::small_lru::SmallLru<(u32, u32), DepthAttachment, 2>,
+    opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
+    rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
+    circles: Vec<crate::record::instancing::CompactCircleInstance>,
+    glyphs: Vec<crate::record::instancing::CompactGlyphInstance>,
+    linear_gradients: Vec<crate::record::effects::LinearGradientInstance>,
+    shadows: Vec<crate::record::instancing::ShadowInstance>,
+    run_bounds: Vec<(u8, [f32; 4])>,
+    run_links: Vec<(u16, u16)>,
+}
+
+impl EarlyZState {
+    pub(crate) fn new() -> Self {
+        Self {
+            depth_textures: crate::resources::small_lru::SmallLru::new(),
+            opaque_rects: Vec::new(),
+            rounded_rects: Vec::new(),
+            circles: Vec::new(),
+            glyphs: Vec::new(),
+            linear_gradients: Vec::new(),
+            shadows: Vec::new(),
+            run_bounds: Vec::new(),
+            run_links: Vec::new(),
+        }
+    }
+
+    pub(crate) fn reclaim_critical(&mut self) {
+        self.depth_textures.clear();
+        self.opaque_rects.clear();
+        self.opaque_rects.shrink_to_fit();
+        self.rounded_rects.clear();
+        self.rounded_rects.shrink_to_fit();
+        self.circles.clear();
+        self.circles.shrink_to_fit();
+        self.glyphs.clear();
+        self.glyphs.shrink_to_fit();
+        self.linear_gradients.clear();
+        self.linear_gradients.shrink_to_fit();
+        self.shadows.clear();
+        self.shadows.shrink_to_fit();
+        self.run_bounds.clear();
+        self.run_bounds.shrink_to_fit();
+        self.run_links.clear();
+        self.run_links.shrink_to_fit();
+    }
+
+    fn clear_batches(&mut self) {
+        self.opaque_rects.clear();
+        self.rounded_rects.clear();
+        self.circles.clear();
+        self.glyphs.clear();
+        self.linear_gradients.clear();
+        self.shadows.clear();
+    }
+
+    fn acquire_depth_view(
+        &mut self,
+        viewport_size: (u32, u32),
+        device: &wgpu::Device,
+        resources: &mut GpuResources,
+    ) -> Option<wgpu::TextureView> {
+        let (vp_w, vp_h) = viewport_size;
+        self.depth_textures
+            .try_get_or_insert_with(
+                &viewport_size,
+                || viewport_size,
+                || -> Result<DepthAttachment, ()> {
+                    let depth_bytes = (vp_w.max(1) as usize)
+                        .saturating_mul(vp_h.max(1) as usize)
+                        .saturating_mul(4);
+                    if resources
+                        .reserve_prepared(crate::device::domain::PreparedCost {
+                            gpu_bytes: depth_bytes,
+                            cpu_bytes: 0,
+                            objects: 2,
+                        })
+                        .is_err()
+                    {
+                        // Tight prepared budget cannot admit a depth attachment: fall
+                        // back cleanly to the non-depth ordered path before reserving
+                        // gradient stop slots or uploading any compact vertex buffers.
+                        return Err(());
+                    }
+                    let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Early-Z Depth Buffer"),
+                        size: wgpu::Extent3d {
+                            width: vp_w.max(1),
+                            height: vp_h.max(1),
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Depth32Float,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    });
+                    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+                    Ok(DepthAttachment {
+                        _texture: depth_tex,
+                        view: depth_view,
+                    })
+                },
+            )
+            .ok()
+            .map(|att| att.view.clone())
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reserve_run_bounds_for_test(&mut self, additional: usize) {
+        self.run_bounds.reserve(additional);
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn reserve_scratch_for_test(&mut self) {
+        self.opaque_rects.reserve(64);
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn retained_scratch_capacity(&self) -> usize {
+        self.opaque_rects.capacity()
+            + self.rounded_rects.capacity()
+            + self.circles.capacity()
+            + self.glyphs.capacity()
+            + self.linear_gradients.capacity()
+            + self.shadows.capacity()
+            + self.run_bounds.capacity()
+            + self.run_links.capacity()
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn run_bounds_capacity(&self) -> usize {
+        self.run_bounds.capacity()
+    }
+}
+
 fn is_strictly_opaque_rect(inst: &RectInstance) -> bool {
     inst.color[3] >= 1.0
         && inst.stroke_width == 0.0
@@ -380,8 +524,8 @@ impl super::GpuReplay {
             return Ok(false);
         }
 
-        let mut run_bounds = std::mem::take(&mut self.z_run_bounds);
-        let mut run_links = std::mem::take(&mut self.z_run_links);
+        let mut run_bounds = std::mem::take(&mut self.early_z.run_bounds);
+        let mut run_links = std::mem::take(&mut self.early_z.run_links);
         let mut batches = BatchOrder::new(&mut run_bounds, &mut run_links, viewport_size);
         let admitted = (|| {
             for run in &segment.runs {
@@ -505,58 +649,17 @@ impl super::GpuReplay {
             true
         })();
         let family_order = admitted.then(|| batches.order()).flatten();
-        self.z_run_bounds = run_bounds;
-        self.z_run_links = run_links;
+        self.early_z.run_bounds = run_bounds;
+        self.early_z.run_links = run_links;
         let Some((family_order, family_count)) = family_order else {
             return Ok(false);
         };
 
         self.prepare_viewport_binding(device, pipelines, resources)?;
 
-        let Ok(depth_view) = self
-            .depth_textures
-            .try_get_or_insert_with(
-                &viewport_size,
-                || viewport_size,
-                || -> Result<crate::replay::DepthAttachment, ()> {
-                    let depth_bytes = (vp_w.max(1) as usize)
-                        .saturating_mul(vp_h.max(1) as usize)
-                        .saturating_mul(4);
-                    if resources
-                        .reserve_prepared(crate::device::domain::PreparedCost {
-                            gpu_bytes: depth_bytes,
-                            cpu_bytes: 0,
-                            objects: 2,
-                        })
-                        .is_err()
-                    {
-                        // Tight prepared budget cannot admit a depth attachment: fall
-                        // back cleanly to the non-depth ordered path before reserving
-                        // gradient stop slots or uploading any compact vertex buffers.
-                        return Err(());
-                    }
-                    let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-                        label: Some("Early-Z Depth Buffer"),
-                        size: wgpu::Extent3d {
-                            width: vp_w.max(1),
-                            height: vp_h.max(1),
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Depth32Float,
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                        view_formats: &[],
-                    });
-                    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-                    Ok(crate::replay::DepthAttachment {
-                        _texture: depth_tex,
-                        view: depth_view,
-                    })
-                },
-            )
-            .map(|att| att.view.clone())
+        let Some(depth_view) = self
+            .early_z
+            .acquire_depth_view(viewport_size, device, resources)
         else {
             return Ok(false);
         };
@@ -603,12 +706,7 @@ impl super::GpuReplay {
         // Assign monotonic decreasing Z values in (0.0, 1.0) in painter's order.
         let total_steps = segment.rect_batch.len() + segment.runs.len();
         let denom = (total_steps + 2) as f32;
-        self.z_opaque_rects.clear();
-        self.z_rounded_rects.clear();
-        self.z_circles.clear();
-        self.z_glyphs.clear();
-        self.z_linear_gradients.clear();
-        self.z_shadows.clear();
+        self.early_z.clear_batches();
         let mut step = 0usize;
         for run in &segment.runs {
             match &run.kind {
@@ -623,7 +721,7 @@ impl super::GpuReplay {
                             step += 1;
                             let z = 1.0 - (step as f32) / denom;
                             if is_strictly_opaque_rect(inst) && region.scissor == pass_scissor {
-                                self.z_opaque_rects.push(
+                                self.early_z.opaque_rects.push(
                                     crate::record::instancing::CompactOpaqueRectInstance {
                                         bounds: inst.bounds,
                                         color: inst.color,
@@ -631,7 +729,7 @@ impl super::GpuReplay {
                                     },
                                 );
                             } else {
-                                self.z_rounded_rects.push(
+                                self.early_z.rounded_rects.push(
                                     crate::record::instancing::CompactRoundedRectInstance {
                                         bounds: inst.bounds,
                                         color: inst.color,
@@ -650,8 +748,8 @@ impl super::GpuReplay {
                     step += 1;
                     let z = 1.0 - (step as f32) / denom;
                     for inst in &segment.circle_batch.instances[range.clone()] {
-                        self.z_circles
-                            .push(crate::record::instancing::CompactCircleInstance {
+                        self.early_z.circles.push(
+                            crate::record::instancing::CompactCircleInstance {
                                 center_radius_z: [
                                     inst.transform_translate[0],
                                     inst.transform_translate[1],
@@ -659,7 +757,8 @@ impl super::GpuReplay {
                                     z,
                                 ],
                                 color: inst.color,
-                            });
+                            },
+                        );
                     }
                 }
                 DrawRun::Glyph(range) => {
@@ -672,14 +771,15 @@ impl super::GpuReplay {
                             origin,
                         ));
                         for inst in &segment.glyph_batch.instances[piece] {
-                            self.z_glyphs
-                                .push(crate::record::instancing::CompactGlyphInstance {
+                            self.early_z.glyphs.push(
+                                crate::record::instancing::CompactGlyphInstance {
                                     dst_rect: inst.dst_rect,
                                     atlas_z: [inst.atlas[0], inst.atlas[1], inst.atlas[2], z],
                                     color: inst.color,
                                     clip_id: inst.clip_id,
                                     scissor,
-                                });
+                                },
+                            );
                         }
                     }
                 }
@@ -689,7 +789,7 @@ impl super::GpuReplay {
                     for inst in &segment.linear_gradient_batch.instances[range.clone()] {
                         let mut copy = *inst;
                         copy.transform_translate[2] = z;
-                        self.z_linear_gradients.push(copy);
+                        self.early_z.linear_gradients.push(copy);
                     }
                 }
                 DrawRun::Shadow(range) => {
@@ -698,7 +798,7 @@ impl super::GpuReplay {
                     for inst in &segment.shadow_batch.instances[range.clone()] {
                         let mut copy = *inst;
                         copy.flags_and_depth[1] = z.to_bits();
-                        self.z_shadows.push(copy);
+                        self.early_z.shadows.push(copy);
                     }
                 }
                 _ => unreachable!("BUG: the admission walk refuses every other run"),
@@ -706,7 +806,7 @@ impl super::GpuReplay {
         }
         // Front-to-back order for strictly opaque rects: hardware Hi-Z rejects
         // all occluded fragments before running a single fragment shader.
-        self.z_opaque_rects.reverse();
+        self.early_z.opaque_rects.reverse();
 
         let mut upload = |label: &'static str, bytes: &[u8]| {
             (!bytes.is_empty()).then(|| {
@@ -718,19 +818,25 @@ impl super::GpuReplay {
         };
         let rect_buffer = upload(
             "Early-Z Opaque Rects",
-            bytemuck::cast_slice(&self.z_opaque_rects),
+            bytemuck::cast_slice(&self.early_z.opaque_rects),
         );
         let rounded_buffer = upload(
             "Early-Z Rounded Rects",
-            bytemuck::cast_slice(&self.z_rounded_rects),
+            bytemuck::cast_slice(&self.early_z.rounded_rects),
         );
-        let circle_buffer = upload("Early-Z Circles", bytemuck::cast_slice(&self.z_circles));
-        let glyph_buffer = upload("Early-Z Glyphs", bytemuck::cast_slice(&self.z_glyphs));
+        let circle_buffer = upload(
+            "Early-Z Circles",
+            bytemuck::cast_slice(&self.early_z.circles),
+        );
+        let glyph_buffer = upload("Early-Z Glyphs", bytemuck::cast_slice(&self.early_z.glyphs));
         let linear_buffer = upload(
             "Early-Z Linear Gradients",
-            bytemuck::cast_slice(&self.z_linear_gradients),
+            bytemuck::cast_slice(&self.early_z.linear_gradients),
         );
-        let shadow_buffer = upload("Early-Z Shadows", bytemuck::cast_slice(&self.z_shadows));
+        let shadow_buffer = upload(
+            "Early-Z Shadows",
+            bytemuck::cast_slice(&self.early_z.shadows),
+        );
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Ordered Geometry Runs (Early-Z)"),
@@ -768,7 +874,7 @@ impl super::GpuReplay {
         if let Some(rect_buf) = &rect_buffer {
             pass.set_pipeline(&pipelines.instanced_rect_opaque_z);
             pass.set_vertex_buffer(1, rect_buf.slice(..));
-            pass.draw_indexed(0..6, 0, 0..self.z_opaque_rects.len() as u32);
+            pass.draw_indexed(0..6, 0, 0..self.early_z.opaque_rects.len() as u32);
         }
 
         // Pass 2: each translucent family as one batch, depth-tested against
@@ -786,14 +892,14 @@ impl super::GpuReplay {
                             None => pass.set_pipeline(&pipelines.instanced_rrect_unclipped_z),
                         }
                         pass.set_vertex_buffer(1, rounded_buf.slice(..));
-                        pass.draw_indexed(0..6, 0, 0..self.z_rounded_rects.len() as u32);
+                        pass.draw_indexed(0..6, 0, 0..self.early_z.rounded_rects.len() as u32);
                     }
                 }
                 FAMILY_CIRCLE => {
                     if let Some(circle_buf) = &circle_buffer {
                         pass.set_pipeline(&pipelines.instanced_circle_unclipped_z);
                         pass.set_vertex_buffer(1, circle_buf.slice(..));
-                        pass.draw_indexed(0..6, 0, 0..self.z_circles.len() as u32);
+                        pass.draw_indexed(0..6, 0, 0..self.early_z.circles.len() as u32);
                     }
                 }
                 FAMILY_GLYPH => {
@@ -809,7 +915,7 @@ impl super::GpuReplay {
                         }
                         pass.set_bind_group(1, glyph_bg, &[]);
                         pass.set_vertex_buffer(1, glyph_buf.slice(..));
-                        pass.draw_indexed(0..6, 0, 0..self.z_glyphs.len() as u32);
+                        pass.draw_indexed(0..6, 0, 0..self.early_z.glyphs.len() as u32);
                     }
                 }
                 FAMILY_LINEAR => {
@@ -817,14 +923,14 @@ impl super::GpuReplay {
                         pass.set_pipeline(&pipelines.linear_gradient_unclipped_z);
                         pass.set_bind_group(1, stops_bg, &[]);
                         pass.set_vertex_buffer(1, linear_buf.slice(..));
-                        pass.draw_indexed(0..6, 0, 0..self.z_linear_gradients.len() as u32);
+                        pass.draw_indexed(0..6, 0, 0..self.early_z.linear_gradients.len() as u32);
                     }
                 }
                 FAMILY_SHADOW => {
                     if let Some(shadow_buf) = &shadow_buffer {
                         pass.set_pipeline(&pipelines.shadow_z);
                         pass.set_vertex_buffer(1, shadow_buf.slice(..));
-                        pass.draw_indexed(0..6, 0, 0..self.z_shadows.len() as u32);
+                        pass.draw_indexed(0..6, 0, 0..self.early_z.shadows.len() as u32);
                     }
                 }
                 _ => unreachable!("BUG: BatchOrder holds only the five families"),
@@ -912,5 +1018,78 @@ mod tests {
             let expected = brute_force_order(&items);
             assert_eq!(got, expected, "trial {trial} mismatch");
         }
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod early_z_state_tests {
+    use super::EarlyZState;
+    use crate::{
+        device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits},
+        resources::GpuResources,
+    };
+
+    #[test]
+    fn early_z_state_caches_two_depth_sizes_refuses_over_budget_and_reclaims_arenas() {
+        let (device, queue) = crate::tests::support::noop_device_and_queue();
+        let domain = DeviceDomain::with_limits(
+            std::sync::Arc::clone(&device),
+            queue,
+            PreparedIrLimits {
+                cost: PreparedCost {
+                    // 4x4 (64 B) + 8x8 (256 B) = 320 B fits; 16x16 (1024 B) does not.
+                    gpu_bytes: 350,
+                    cpu_bytes: 1024 * 1024,
+                    objects: 64,
+                },
+                submissions: 16,
+                frame_submissions: 16,
+            },
+        );
+        let mut resources = GpuResources::new(domain);
+        let mut state = EarlyZState::new();
+
+        let view_4x4 = state
+            .acquire_depth_view((4, 4), &device, &mut resources)
+            .expect("4x4 depth attachment fits quota");
+        let view_8x8 = state
+            .acquire_depth_view((8, 8), &device, &mut resources)
+            .expect("8x8 depth attachment fits quota");
+        assert_eq!(
+            state.acquire_depth_view((4, 4), &device, &mut resources),
+            Some(view_4x4),
+            "2-slot LRU reuses 4x4 without recharging quota"
+        );
+        assert!(
+            state
+                .acquire_depth_view((16, 16), &device, &mut resources)
+                .is_none(),
+            "over-quota depth allocation falls back without panicking"
+        );
+        assert_eq!(
+            state.acquire_depth_view((8, 8), &device, &mut resources),
+            Some(view_8x8),
+            "refused insertion leaves existing LRU entries intact"
+        );
+
+        state.opaque_rects.reserve(16);
+        state.rounded_rects.reserve(16);
+        state.circles.reserve(16);
+        state.glyphs.reserve(16);
+        state.linear_gradients.reserve(16);
+        state.shadows.reserve(16);
+        state.run_bounds.reserve(16);
+        state.run_links.reserve(16);
+
+        state.reclaim_critical();
+        assert!(state.depth_textures.is_empty());
+        assert_eq!(state.opaque_rects.capacity(), 0);
+        assert_eq!(state.rounded_rects.capacity(), 0);
+        assert_eq!(state.circles.capacity(), 0);
+        assert_eq!(state.glyphs.capacity(), 0);
+        assert_eq!(state.linear_gradients.capacity(), 0);
+        assert_eq!(state.shadows.capacity(), 0);
+        assert_eq!(state.run_bounds.capacity(), 0);
+        assert_eq!(state.run_links.capacity(), 0);
     }
 }
