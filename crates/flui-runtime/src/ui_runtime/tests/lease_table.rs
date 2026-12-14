@@ -360,6 +360,82 @@ fn the_clock_runs_at_its_own_rate_once_its_lease_ends() {
     assert!(host_demand(state), "the end asked for a frame");
 }
 
+/// A driver that sets the clock back to its own rate holds no rate: its end restores none and
+/// asks for no frame for it. A driver that never set a rate leaves a rate set apart from the
+/// leases alone.
+///
+/// Fails if a lease's end restores a rate the lease does not hold.
+#[test]
+fn a_lease_restores_only_the_rate_it_holds() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let state = ui_runtime.presentations.get(id).expect("open");
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    for rate in [0.5, 1.0] {
+        served(
+            &ui_runtime,
+            lease
+                .call::<method::ClockSet>(clock_rate(window.id(), rate))
+                .expect("room"),
+        )
+        .expect("the rate is set");
+    }
+    let _report = ui_runtime.drain_commands();
+    state
+        .apply_motion(ClockRequest::new().rate(0.25))
+        .expect("a rate set apart from the leases");
+    state.clock().clear_demand(DemandKind::Host);
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(!host_demand(state), "the end restored no rate");
+    assert_eq!(
+        state
+            .leased_motion_rate()
+            .map(flui_animation::PlaybackRate::get),
+        Some(0.25),
+        "a driver that set its rate back leaves the clock's"
+    );
+
+    let lease = open(&ui_runtime, &window, ClientRole::Driver).expect("the seat is free");
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    assert_eq!(
+        state
+            .leased_motion_rate()
+            .map(flui_animation::PlaybackRate::get),
+        Some(0.25),
+        "a driver that set no rate leaves the clock's"
+    );
+}
+
+/// The end of the lease whose build status the window draws clears it and asks for the frame
+/// that draws the window without it.
+///
+/// Fails if the end clears the status without asking for a frame.
+#[test]
+fn a_cleared_build_status_asks_for_a_frame() {
+    let (ui_runtime, window) = shown();
+    let id = ui_runtime.presentation_id();
+    let state = ui_runtime.presentations.get(id).expect("open");
+    let lease = open(&ui_runtime, &window, ClientRole::Observer).expect("an observer");
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::OverlayShowBuildStatus>(BuildStatusParams::new(
+                window.id(),
+                BuildState::Building,
+            ))
+            .expect("room"),
+    )
+    .expect("the status is drawn");
+    let _report = ui_runtime.drain_commands();
+    state.clock().clear_demand(DemandKind::Host);
+    lease.end();
+    let _report = ui_runtime.drain_commands();
+    assert!(!state.build_banner.is_shown(), "the end cleared the status");
+    assert!(host_demand(state), "the end asked for a frame");
+}
+
 /// A build status is the window's one report, cleared only by the end of the lease whose
 /// report it is: an observer's report outlives the driver's end, and the driver's report, made
 /// after it, outlives the observer's.

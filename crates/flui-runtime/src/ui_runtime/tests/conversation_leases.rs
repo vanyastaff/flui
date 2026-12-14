@@ -559,3 +559,67 @@ fn a_call_that_timed_out_waiting_for_its_lease_was_not_sent() {
     );
     assert_eq!(leased_rate(&ui_runtime, presentation), Some(0.5));
 }
+
+/// A driver's conversation that goes ends its leases before it runs the service's
+/// `on_driver_gone`: a hook that asks the window for a driver's lease asks after the end is
+/// queued, so the owner admits it.
+///
+/// Fails if the conversation runs the hook, or frees its seat, before its leases' ends are
+/// queued, so the hook's ask finds the seat still held.
+#[test]
+fn a_driver_gone_hook_finds_the_conversations_leases_ended() {
+    let ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .attach_root_widget(&SizedBox::new(40.0, 40.0))
+        .expect("root attaches");
+    let presentation = ui_runtime.presentation_id();
+    let agent = ui_runtime
+        .dev_agent_window(presentation)
+        .expect("the runtime hosts the presentation");
+    let asked: Arc<std::sync::Mutex<Option<flui_view::dev_agent::AgentAnswer<_>>>> = Arc::default();
+    let hook = {
+        let asked = Arc::clone(&asked);
+        move || {
+            let answer = agent.lease(ClientRole::Driver).expect("room");
+            *asked.lock().expect("unpoisoned") = Some(answer);
+        }
+    };
+    let wire = Wire {
+        service: Service::new(ServiceConfig {
+            token: TOKEN.to_owned(),
+            app: AppDescription::new("leases", "headless"),
+            limits: Limits::default(),
+            on_driver_gone: Some(Box::new(hook)),
+            records_native: false,
+        }),
+        now: Instant::now(),
+        waker: CountingWaker::new().shared().waker(),
+    };
+    let window = wire.serve(&ui_runtime, presentation);
+    let mut driver = wire.greet(ClientRole::Driver).expect("the seat is free");
+    let answered = wire.ask(
+        &mut driver,
+        &ui_runtime,
+        1,
+        "clock.set",
+        clock(window, Some(0.5)),
+    );
+    assert!(answered.get("result").is_some(), "{answered}");
+
+    drop(driver);
+    let _report = ui_runtime.drain_commands();
+    let lease = asked
+        .lock()
+        .expect("unpoisoned")
+        .take()
+        .expect("the hook ran")
+        .try_take()
+        .expect("the drain answers the hook's ask")
+        .expect("the conversation's lease ended before the hook asked");
+    assert_eq!(lease.role(), ClientRole::Driver);
+    assert_eq!(
+        leased_rate(&ui_runtime, presentation),
+        None,
+        "the ended lease's rate was let go"
+    );
+}

@@ -363,14 +363,24 @@ fn dropping_the_lease_lets_go_what_it_holds_and_answers_its_queued_work() {
     assert_eq!(*seen.borrow(), ["down", "cancel", "down", "up"]);
 }
 
-/// A lease's end lets go of every hold even when the app's code panics on the way: two held
-/// contacts whose cancel handler panics both times are both cancelled, the first panic is the one
-/// the owner's turn raises, and the recordings released after the input give back their places
-/// in the runtime's count of eight, so two observers then find room for six.
+/// A waker whose wake panics.
+struct PanicsWhenWoken;
+
+impl std::task::Wake for PanicsWhenWoken {
+    fn wake(self: Arc<Self>) {
+        panic!("the asker's waker panicked");
+    }
+}
+
+/// A lease's end lets go of every hold even when code it does not own panics on the way: two held
+/// contacts whose cancel handler panics both times are both cancelled, a parked wait whose
+/// asker's waker panics is still answered `gone`, the first panic is the one the owner's turn
+/// raises, and the kinds released after them are released too: the recordings give back their
+/// places in the runtime's count of eight, so two observers then find room for six, the clock
+/// runs at its own rate again and the seat is free.
 ///
-/// Fails if the first panic stops the release (the second contact stays down, or the recordings
-/// keep their places and the second observer's first start is refused), or if the second panic is the
-/// one raised.
+/// Fails if a panic stops the release (the second contact stays down, the wait stays parked, the
+/// recordings keep their places, the rate stays leased), or if a later panic is the one raised.
 #[test]
 fn a_panic_in_a_release_still_releases_the_rest() {
     let cancels = Rc::new(std::cell::Cell::new(0_u32));
@@ -419,11 +429,65 @@ fn a_panic_in_a_release_still_releases_the_rest() {
             .expect("a driver holds four recordings");
     }
 
+    let mut slowed = lease
+        .call::<method::ClockSet>(flui_protocol::clock::ClockParams::new(
+            lease.window(),
+            flui_protocol::clock::ClockRequest::new().rate(0.5),
+        ))
+        .expect("the inbox has room");
+    assert_eq!(
+        answered(&mut host, &mut slowed, 4)
+            .0
+            .expect("the driver sets the rate")
+            .rate,
+        0.5
+    );
+    let mut wait = lease
+        .call::<method::WaitFrames>(
+            serde_json::from_value(serde_json::json!({
+                "window": lease.window(),
+                "frames": 1_000_000,
+                "timeout_ms": 60_000,
+            }))
+            .expect("the parameters a client writes"),
+        )
+        .expect("the inbox has room");
+    let _ = host.pump(Duration::from_millis(16));
+    wait.register(&std::task::Waker::from(Arc::new(PanicsWhenWoken)));
+    assert!(wait.try_take().is_none(), "the wait is parked");
+
     lease.end();
     let caught = flui_foundation::panic::catch(|| host.pump(Duration::from_millis(16)))
         .expect_err("the cancel handler's panic reaches the owner's turn");
     assert_eq!(caught.text(), Some("cancel 1"), "the first panic is kept");
     assert_eq!(cancels.get(), 2, "the second contact is let go too");
+    let gone = wait
+        .try_take()
+        .expect("the wait is answered")
+        .expect_err("the lease ended");
+    assert_eq!(gone.code, ErrorCode::Gone, "{gone:?}");
+    assert!(
+        !host.input_taps().is_recording(),
+        "the recordings were let go after the panics"
+    );
+    let next = host
+        .lease(&window, ClientRole::Driver)
+        .expect("the seat is free");
+    let mut read = next
+        .call::<method::ClockSet>(flui_protocol::clock::ClockParams::new(
+            next.window(),
+            flui_protocol::clock::ClockRequest::new(),
+        ))
+        .expect("the inbox has room");
+    assert_eq!(
+        answered(&mut host, &mut read, 4)
+            .0
+            .expect("the clock is read")
+            .rate,
+        1.0,
+        "the clock runs at its own rate"
+    );
+    next.end();
 
     let watchers = [(); 2].map(|()| {
         host.lease(&window, ClientRole::Observer)
@@ -1865,4 +1929,40 @@ fn a_queued_release_asks_for_the_frame_that_plays_it() {
         .try_take()
         .expect("played at the frame it asked for")
         .expect("the release runs");
+}
+
+/// A key the driver's lease holds down goes up when the lease ends: the window's journal reads
+/// the key's down, then its up.
+///
+/// Fails if the end lets go of the lease's contacts and leaves its keys down.
+#[test]
+fn a_held_key_goes_up_at_its_leases_end() {
+    let (mut host, _agent, window, _seen) = shown();
+    let from = read_journal(&mut host, &window, None, None)
+        .span
+        .map(|span| span.to);
+    let lease = host.lease(&window, ClientRole::Driver).expect("leased");
+    let mut press = inject(
+        &lease,
+        vec![InputSource::Keys {
+            id: "keyboard".to_owned(),
+            actions: vec![KeyAction::Down {
+                key: "Shift".to_owned(),
+            }],
+        }],
+    );
+    answered(&mut host, &mut press, 10)
+        .0
+        .expect("the key goes down");
+    lease.end();
+    for _ in 0..3 {
+        let _ = host.pump(Duration::from_millis(16));
+    }
+    let kinds: Vec<InputKind> = read_journal(&mut host, &window, from, None)
+        .entries
+        .iter()
+        .map(|entry| entry.kind)
+        .filter(|kind| matches!(kind, InputKind::KeyDown | InputKind::KeyUp))
+        .collect();
+    assert_eq!(kinds, [InputKind::KeyDown, InputKind::KeyUp]);
 }
